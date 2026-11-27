@@ -110,7 +110,7 @@ An agent is a named configuration for an underlying tool such as `codex`, `claud
 | `/agent add <name>` | Add a built-in agent template; does not overwrite an existing agent with a different configuration |
 | `/agent rm <name>` | Delete an agent |
 
-Built-in template names: `codex`, `claude`, `ante`, `pi`, `openclaw`, `gemini`, `cursor`, `copilot`, `droid`, `deepseek-harness`, `factory-droid`, `factorydroid`, `goose`, `grok-build`, `hermes`, `iflow`, `kilocode`, `kimi`, `kiro`, `mcode`, `mux`, `octomind`, `omp`, `opencode`, `pool`, `qoder`, `qwen`, `reasonix`, `trae`, `zeroclaw`.
+Built-in template names: `codex`, `claude`, `ante`, `pi`, `openclaw`, `gemini`, `cursor`, `copilot`, `droid`, `deepseek-harness`, `factory-droid`, `factorydroid`, `goose`, `grok-build`, `hermes`, `iflow`, `kilocode`, `kimi`, `kiro`, `mcode`, `mux`, `octomind`, `omp`, `opencode`, `pool`, `qoder`, `qwen`, `reasonix`, `trae`, `zeroclaw`, `antigravity`, `devin`, `fast-agent`, `fx`, `junie`.
 
 ```text
 /agent add codex

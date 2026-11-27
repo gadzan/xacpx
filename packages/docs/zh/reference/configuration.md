@@ -164,6 +164,11 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 | `reasonix` | `"reasonix"` |
 | `trae` | `"trae"` |
 | `zeroclaw` | `"zeroclaw"` |
+| `antigravity` | `"antigravity"` |
+| `devin` | `"devin"` |
+| `fast-agent` | `"fast-agent"` |
+| `fx` | `"fx"` |
+| `junie` | `"junie"` |
 
 通过聊天使用 `/agent add <name>` 添加模板，或在终端使用 `xacpx agent add <name>` 添加。添加配置完全相同的代理是幂等的；若名称冲突但配置不同，会提示先删除现有代理。
 

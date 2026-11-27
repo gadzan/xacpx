@@ -110,7 +110,7 @@
 | `/agent add <name>` | 添加内置代理模板；不会覆盖已有不同配置的同名代理 |
 | `/agent rm <name>` | 删除代理 |
 
-内置模板名称：`codex`、`claude`、`ante`、`pi`、`openclaw`、`gemini`、`cursor`、`copilot`、`droid`、`deepseek-harness`、`factory-droid`、`factorydroid`、`goose`、`grok-build`、`hermes`、`iflow`、`kilocode`、`kimi`、`kiro`、`mcode`、`mux`、`octomind`、`omp`、`opencode`、`pool`、`qoder`、`qwen`、`reasonix`、`trae`、`zeroclaw`。
+内置模板名称：`codex`、`claude`、`ante`、`pi`、`openclaw`、`gemini`、`cursor`、`copilot`、`droid`、`deepseek-harness`、`factory-droid`、`factorydroid`、`goose`、`grok-build`、`hermes`、`iflow`、`kilocode`、`kimi`、`kiro`、`mcode`、`mux`、`octomind`、`omp`、`opencode`、`pool`、`qoder`、`qwen`、`reasonix`、`trae`、`zeroclaw`、`antigravity`、`devin`、`fast-agent`、`fx`、`junie`。
 
 ```text
 /agent add codex

@@ -708,6 +708,11 @@ The following built-in templates are used when you send `/agent add <name>` via 
 | `reasonix` | `"reasonix"` | None (uses `reasonix acp` when the `reasonix` binary is on PATH; acpx doesn't list this driver) |
 | `trae` | `"trae"` | None (uses acpx default) |
 | `zeroclaw` | `"zeroclaw"` | None (uses acpx default) |
+| `antigravity` | `"antigravity"` | None (uses acpx default; fixed-choice questions need an interactive client, so acpx cancels them even under `--approve-all`) |
+| `devin` | `"devin"` | None (uses acpx default) |
+| `fast-agent` | `"fast-agent"` | None (uses acpx default; launched via `uvx`, so needs `uvx` on PATH) |
+| `fx` | `"fx"` | None (uses acpx default) |
+| `junie` | `"junie"` | None (uses acpx default) |
 
 `hermes` is not in acpx's builtin registry, so xacpx supplies its launch command at spawn time: a bundled stdio shim (`dist/adapters/hermes-acp-shim.js`) that runs `hermes acp` and strips the advertised `sessionCapabilities.resume` from the initialize response. This works around hermes-agent replaying the full transcript on every `session/resume` ([NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)) by forcing acpx onto its replay-guarded `session/load` path; the shim command is resolved at runtime and never written into `config.json`. It requires [Hermes Agent](https://hermes-agent.nousresearch.com/) installed locally with its ACP extra (`uv pip install -e '.[acp]'`) and provider credentials configured under `~/.hermes/`. Setting an explicit `agents.<name>.command` (other than the literal `hermes acp`, which is treated as the template default) bypasses the shim. Note that the shim command embeds the node executable and xacpx install paths, so upgrading node or relocating the install changes the command string acpx keys session records by — acpx then starts a fresh backend session record for hermes instead of reusing the old one.
 

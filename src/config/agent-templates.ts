@@ -12,6 +12,29 @@ const TEMPLATES: Record<string, AgentConfig> = {
   ante: {
     driver: "ante",
   },
+  // acpx 0.16.0 builtins: command-free so the default command comes from acpx's
+  // own registry (`devin acp` / `fx acp` / `junie --acp=true`), never duplicated here.
+  devin: {
+    driver: "devin",
+  },
+  fx: {
+    driver: "fx",
+  },
+  junie: {
+    driver: "junie",
+  },
+  // acpx 0.17.1 builtin: command-free so the default command (the platform-specific
+  // `agy_acp_server` launch) comes from acpx's own registry. Its fixed-choice
+  // questions need an interactive client, so acpx cancels them even under
+  // `--approve-all`; continue those conversations in an interactive client.
+  antigravity: {
+    driver: "antigravity",
+  },
+  // acpx builtin: command-free so the default command comes from acpx's own
+  // registry (`uvx fast-agent-mcp acp`), never duplicated here.
+  "fast-agent": {
+    driver: "fast-agent",
+  },
   pi: {
     driver: "pi",
   },
