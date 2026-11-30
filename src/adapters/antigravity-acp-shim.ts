@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 
 import {
-  antigravityRuntimeBinary,
+  antigravityDefaultCommand,
   isInitializeResponse,
   renameAntigravityAgentInfo,
 } from "./antigravity-shim";
@@ -11,10 +11,13 @@ import {
 // one field of one frame — `agentInfo.name` in the initialize response — so acpx
 // stops refusing the agent's fixed-choice questions, then degrades to raw byte
 // passthrough. See antigravity-shim.ts for why, and for the verified scope of
-// that rewrite. Usage: antigravity-acp-shim.js [runtime-binary]
+// that rewrite. Usage: antigravity-acp-shim.js [runtime-binary [args...]]
 
 const argv = process.argv.slice(2);
-const command = argv.length > 0 ? argv : [antigravityRuntimeBinary()];
+// Default launch mirrors acpx's own built-in argv exactly, including the
+// Linux-only `--uid=` flag: a shimmed launch that diverges from the default
+// would change behaviour no doctor check can explain.
+const command = argv.length > 0 ? argv : antigravityDefaultCommand();
 
 const child = spawn(command[0]!, command.slice(1), {
   stdio: ["pipe", "pipe", "inherit"],

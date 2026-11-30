@@ -101,7 +101,13 @@ export async function checkAntigravity(options: AntigravityCheckOptions): Promis
 
   // The profile root is `GEMINI_HOME`, NOT `HOME` — acpx documents this, and
   // reading `~/.antigravity-acp` instead would report a false failure.
-  const home = options.env?.GEMINI_HOME ?? options.home ?? homedir();
+  //
+  // `process.env` is the fallback, not `{}`: the production caller passes only
+  // `{ config }`, so an absent `env` must still honour a `GEMINI_HOME` the
+  // operator actually set — otherwise the check reads `~/.gemini` and reports a
+  // false failure on a correctly configured machine (or a false pass while the
+  // runtime, which honours `GEMINI_HOME`, fails at spawn).
+  const home = options.env?.GEMINI_HOME ?? process.env.GEMINI_HOME ?? options.home ?? homedir();
   const settingsPath = join(home, SETTINGS_RELATIVE_PATH);
   const authType = readAuthType(await readSettings(settingsPath));
   if (authType === undefined) {

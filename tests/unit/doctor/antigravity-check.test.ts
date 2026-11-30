@@ -114,3 +114,52 @@ test("the profile root is GEMINI_HOME, not HOME", async () => {
   expect(readPath).toBe("/custom/gemini/antigravity-acp/settings.json");
   expect(result.details).toContain("auth profile: /custom/gemini/antigravity-acp/settings.json");
 });
+
+// The production caller passes ONLY `{ config }` — no `env`, no `home`. A check
+// that defaulted to `{}` would read `~/.gemini` while the runtime honours
+// `GEMINI_HOME`, reporting a false failure on a correctly configured machine
+// (or a false pass while spawn fails). This pins the real call shape.
+test("honours GEMINI_HOME from the process environment with no env option", async () => {
+  const previous = process.env.GEMINI_HOME;
+  process.env.GEMINI_HOME = "/process/gemini";
+  let readPath = "";
+  try {
+    const result = await checkAntigravity({
+      config: WITH_ANTIGRAVITY,
+      platform: "darwin",
+      onPath: () => true,
+      readSettings: async (path) => {
+        readPath = path;
+        return JSON.stringify({ auth: { type: "oauth-personal" } });
+      },
+    });
+    expect(readPath).toBe("/process/gemini/antigravity-acp/settings.json");
+    expect(result.severity).toBe("pass");
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = previous;
+  }
+});
+
+// An explicit `env` still wins over the process environment.
+test("an explicit env overrides the process environment", async () => {
+  const previous = process.env.GEMINI_HOME;
+  process.env.GEMINI_HOME = "/process/gemini";
+  let readPath = "";
+  try {
+    await checkAntigravity({
+      config: WITH_ANTIGRAVITY,
+      platform: "darwin",
+      onPath: () => true,
+      env: { GEMINI_HOME: "/explicit/gemini" },
+      readSettings: async (path) => {
+        readPath = path;
+        return null;
+      },
+    });
+    expect(readPath).toBe("/explicit/gemini/antigravity-acp/settings.json");
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = previous;
+  }
+});

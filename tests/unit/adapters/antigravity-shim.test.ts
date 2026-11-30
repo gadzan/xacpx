@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
   antigravityAcpShimArgv,
+  antigravityDefaultCommand,
   antigravityRuntimeBinary,
   isInitializeResponse,
   renameAntigravityAgentInfo,
@@ -80,6 +81,15 @@ test("the launch argv is a stable two-token override", () => {
     "/usr/bin/node",
     "/x/dist/adapters/antigravity-acp-shim.js",
   ]);
+});
+
+test("the default launch mirrors acpx's built-in argv on every platform", () => {
+  // acpx's registry launches `agy_acp_server.par --uid=` on Linux and the bare
+  // binary elsewhere. A shimmed launch that diverges changes behaviour no
+  // doctor check can explain, so parity is asserted per platform.
+  expect(antigravityDefaultCommand("linux")).toEqual(["agy_acp_server.par", "--uid="]);
+  expect(antigravityDefaultCommand("darwin")).toEqual(["agy_acp_server.par"]);
+  expect(antigravityDefaultCommand("win32")).toEqual(["agy_acp_server.exe"]);
 });
 
 test("the shim entry resolves under dist/src, matching the real build layout", () => {

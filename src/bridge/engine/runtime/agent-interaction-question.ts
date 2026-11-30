@@ -44,8 +44,13 @@ const INTERACTION_TOOL_CALL_ID_PREFIX = "interaction_";
 /** Form field key for the single question the synthesized form carries. */
 const INTERACTION_ANSWER_KEY = "answer";
 
-/** Bounds mirrored from ELICITATION_SCHEMA_LIMITS so an oversized question is
- * rejected here with a precise reason instead of by the shared normalizer. */
+/**
+ * Local bounds, deliberately TIGHTER than `ELICITATION_SCHEMA_LIMITS` (which
+ * allows 256 chars for an option value and label). Rejecting here produces a
+ * precise reason instead of the normalizer's generic one; anything that slips
+ * past is still cancelled by the normalizer, so this only fails closed
+ * earlier — never later.
+ */
 const MAX_QUESTION_CHARS = 8_000;
 const MAX_OPTIONS = 100;
 const MAX_OPTION_VALUE_CHARS = 200;
@@ -174,12 +179,15 @@ export function buildInteractionElicitationRequest(raw: unknown): { ok: true; re
 }
 
 /**
- * The `optionId` a user picked, or `undefined` when the answer is not one of
- * the offered ids.
+ * The answer the user picked, or `undefined` when there is no usable string.
  *
- * The single-select field guarantees the value is one of the offered options,
- * so this reads the answer rather than trusting it — a renderer that returned
- * anything else must not reach upstream as a selected option.
+ * This READS the answer; it does not vouch for it. The single-select field
+ * constrains what the renderer can submit, but a value outside the offered set
+ * still reaches upstream as `{ outcome: "selected", optionId }` — where acpx's
+ * `decisionToResponse` matches it against the agent's own options and cancels
+ * anything unrecognised. So an unknown id degrades to a cancel one layer up
+ * rather than being silently dropped here; adding a local membership check
+ * would only move that decision, not change the outcome.
  */
 export function readInteractionAnswerOptionId(
   content: Record<string, unknown> | null | undefined,

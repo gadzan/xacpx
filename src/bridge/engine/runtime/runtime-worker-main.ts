@@ -72,7 +72,7 @@ interface WorkerState {
   permissionSnapshot?: RuntimePermissionConfig;
   permissionGeneration: number;
   pendingPermissions: Map<string, { resolve: (d: { outcome: string }) => void; reject: (e: Error) => void; generation: number; workerGeneration: string }>;
-  pendingElicitations: Map<string, { resolve: (d: RuntimeElicitationDecision) => void; reject: (e: Error) => void; promptRequestId: string; workerGeneration: string; abort: AbortController }>;
+  pendingElicitations: Map<string, { resolve: (d: RuntimeElicitationDecision) => void; reject: (e: Error) => void; promptRequestId: string; workerGeneration: string; abort?: AbortController }>;
   workerGeneration: string;
   activeInteractionId?: string;
   /**
@@ -294,16 +294,19 @@ async function answerInteractionQuestion(
   };
   const { promise: pending, reject: rejectQuestion, resolve: resolveQuestion } =
     Promise.withResolvers<RuntimeElicitationDecision>();
-  const requestCancel = new AbortController();
-  const handlerSignal = AbortSignal.any([ctx.signal, requestCancel.signal]);
+  // Unlike an `elicitation/create`, a permission request has no request-scoped
+  // withdrawal to propagate: acpx owns the only signal that can end it, and it
+  // aborts `ctx.signal` when the turn or the request goes away. So there is no
+  // second controller here — one would never be aborted.
   state.pendingElicitations.set(elicitationRequestId, {
     resolve: resolveQuestion,
     reject: rejectQuestion,
     promptRequestId,
     workerGeneration: state.workerGeneration,
-    abort: requestCancel,
+    // No `abort`: see the comment above — a permission request has no
+    // request-scoped withdrawal to propagate.
   });
-  const abort = bindElicitationAbort(handlerSignal, () => {
+  const abort = bindElicitationAbort(ctx.signal, () => {
     state.pendingElicitations.delete(elicitationRequestId);
     rejectQuestion(new Error("interaction question cancelled"));
     process.stdout.write(encodeWorkerMessage({

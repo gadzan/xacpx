@@ -251,10 +251,14 @@ test("E2E: a route-less turn's question carries no route identity", async () => 
   } as unknown as ConstructorParameters<typeof RuntimeEngine>[0]);
 
   try {
-    const res = await engine.prompt({ ...base, text: "ask me" }, async () => {});
+    // Scope deliberately limited to what this harness proves: the WORKER
+    // forwards the question with no route identity. The engine-level stub below
+    // bypasses the daemon broker, so it cannot prove the end-to-end outcome —
+    // the real broker refuses a route-less elicitation before any renderer runs
+    // (see the broker-level test below).
+    await engine.prompt({ ...base, text: "ask me" }, async () => {});
     expect(elicitationSeen).toHaveLength(1);
     expect(elicitationSeen[0]).not.toHaveProperty("interactionId");
-    expect(res.text).toContain("answer=target_production");
   } finally {
     await engine.shutdown().catch(() => {});
     await rm(dir, { recursive: true, force: true });
@@ -349,3 +353,54 @@ test("E2E: an ordinary tool approval still reaches the permission resolver", asy
     await rm(dir, { recursive: true, force: true });
   }
 }, 120_000);
+
+/**
+ * Broker-level proof of the route-less outcome the engine-level E2E above can
+ * only assert the shape of.
+ *
+ * The daemon broker refuses any elicitation with no trusted route before a
+ * renderer is consulted, so a question arriving from a scheduled/peer/
+ * orchestration turn ends cancelled — the agent sees a protocol cancel, not a
+ * guessed answer. The request here is exactly the shape the worker synthesizes
+ * (see `buildInteractionElicitationRequest`), so this covers the shipped chain
+ * rather than a hand-built equivalent.
+ */
+test("the broker cancels a synthesized question that carries no route", async () => {
+  const { ElicitationInteractionBroker } = await import("../../../../../src/interactions/elicitation-interaction-broker.js");
+  const { createTurnInteractionRegistry } = await import("../../../../../src/interactions/turn-interaction-registry.js");
+  const { buildInteractionElicitationRequest } = await import(
+    "../../../../../src/bridge/engine/runtime/agent-interaction-question.js"
+  );
+
+  const synthesized = buildInteractionElicitationRequest({
+    sessionId: "session-1",
+    toolCall: { toolCallId: "interaction_deploy_target", title: "Which deployment target?", kind: "other" },
+    options: [{ optionId: "target_production", name: "Production", kind: "allow_once" }],
+  });
+  if (!synthesized.ok) throw new Error("expected synthesis to succeed");
+
+  let rendered = 0;
+  const broker = new ElicitationInteractionBroker({
+    getChannelByChatKey: () =>
+      ({
+        elicitationModes: ["form"],
+        requestElicitation: async () => {
+          rendered += 1;
+          throw new Error("a route-less question must never reach a renderer");
+        },
+      }) as never,
+    registry: createTurnInteractionRegistry(),
+  });
+
+  // No interactionId: precisely the shape the worker forwards for a turn that
+  // carried none.
+  const result = await broker.resolveElicitation({
+    promptRequestId: "prompt-1",
+    elicitationRequestId: "elicit-1",
+    agentName: "antigravity",
+    request: synthesized.request,
+  });
+
+  expect(result).toEqual({ action: "cancel" });
+  expect(rendered).toBe(0);
+});

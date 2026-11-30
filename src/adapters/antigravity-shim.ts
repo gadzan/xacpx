@@ -22,19 +22,16 @@ import { fileURLToPath } from "node:url";
  *
  * SCOPE OF THE REWRITE — verified against acpx 0.23.0
  *
- * `agentInfo.name` is read in exactly five places. Four are Codex-only and are
- * no-ops for any other name (`preferCodexPermissionRefusal` and
- * `codexPermissionNotice` both early-return unless the name is
- * `@agentclientprotocol/codex-acp`). So the rename changes precisely one
- * upstream behaviour: the antigravity refusal stops firing.
+ * `initResult.agentInfo.name` is read in four places in acpx's client. Three of
+ * them feed `preferCodexPermissionRefusal` / `codexPermissionNotice`, which both
+ * early-return unless the name is `@agentclientprotocol/codex-acp`, so they are
+ * no-ops for any other name. The fourth is the antigravity refusal this shim
+ * exists to remove. So the rename changes precisely one upstream behaviour.
  *
  * This is a WORKAROUND, not a fix. If acpx grows a host capability for
  * interaction questions, delete this shim and declare it instead
  * (`src/bridge/engine/runtime/runtime-adapter.ts` already has the field).
  */
-
-/** The self-reported name acpx's antigravity refusal is keyed on. */
-const ANTIGRAVITY_ACP_NAME = "antigravity-acp";
 
 /**
  * What the agent reports through the shim instead. Deliberately NOT another
@@ -43,9 +40,26 @@ const ANTIGRAVITY_ACP_NAME = "antigravity-acp";
  */
 const SHIMMED_AGENT_NAME = "antigravity";
 
+/** The self-reported name acpx's antigravity refusal is keyed on. */
+const ANTIGRAVITY_ACP_NAME = "antigravity-acp";
+
 /** Runtime executable, per platform — matches acpx's own built-in default. */
 export function antigravityRuntimeBinary(platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
+}
+
+/**
+ * The launch argv acpx uses for this driver by default, mirrored exactly so a
+ * shimmed launch is indistinguishable from an unshimmed one.
+ *
+ * The Linux `--uid=` flag is part of acpx's built-in default
+ * (`agent-registry.ts`), not an optional extra: dropping it would change
+ * behaviour in a way no doctor check can explain, because the check only looks
+ * for the binary on PATH.
+ */
+export function antigravityDefaultCommand(platform: NodeJS.Platform = process.platform): string[] {
+  const binary = antigravityRuntimeBinary(platform);
+  return platform === "linux" ? [binary, "--uid="] : [binary];
 }
 
 const DIST_MARKER = "/dist/";
