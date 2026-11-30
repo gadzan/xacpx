@@ -12,10 +12,15 @@ import { LOCAL_INSTANCE_ID } from "./config.js";
  * forwarding all of them would stream another account's turns into this browser.
  * Session actions reach those sessions through alias resolution instead, which
  * maps a display alias onto the one stored record.
+ *
+ * `relay:agent-message:<alias>` is the exception: peer-triggered turns (Bot ↔ Bot,
+ * Session → Bot) run under that key, and dropping them here would silently lose
+ * every interconnect reply in this console. `topic_peer_*` stays hidden — that
+ * filtering happens on the topic timeline, not on this chat-key gate.
  */
 export function isLocalScope(chatKey: unknown): boolean {
   if (typeof chatKey !== "string" || chatKey.length === 0) return true;
-  return chatKey.startsWith("web:") || chatKey.startsWith("bot:");
+  return chatKey.startsWith("web:") || chatKey.startsWith("bot:") || chatKey.startsWith("relay:agent-message:");
 }
 
 export function eventChatKey(type: string, payload: unknown): unknown {
