@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config, mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { ref, type App } from "vue";
 import {
   RELAY_CAPABILITIES,
   errorCapability,
@@ -24,6 +25,7 @@ import { useInstancesStore } from "../stores/instances";
 import { useDirectBotsStore } from "../stores/direct-bots";
 import { useGroupsStore } from "../stores/groups";
 import { useChatStore } from "../stores/chat";
+import { primaryKeyFor, splitPrimaryKey, useSplitLayoutStore } from "../stores/split-layout";
 import { useComposerStore } from "../stores/composer";
 import BotDialog from "../components/BotDialog.vue";
 import ConversationPromptInput from "../components/ConversationPromptInput.vue";
@@ -2402,6 +2404,79 @@ describe("Direct Bot Components", () => {
       ];
     }
 
+    it("split column: swaps the two-line header for the shared 28px strip", async () => {
+      seedBot();
+      const wrapper = mount(DirectBotPane, {
+        props: { instanceId: "i1", botId: "b1", paneMode: "primary", splitCompactHeader: true },
+        global: { plugins: [i18n] },
+      });
+      await flushPromises();
+      // No 44px two-line header and no duplicate name/avatar: the workbench's 32px
+      // identity row carries those, and this row is metadata only.
+      expect(wrapper.find("header[data-conversation-header]").exists()).toBe(false);
+      expect(wrapper.find("h2").exists()).toBe(false);
+      const strip = wrapper.find('[data-test="split-bot-strip"]');
+      expect(strip.exists()).toBe(true);
+      // The topic switcher leads the row (it is the Bot's primary navigation).
+      expect(strip.find('[data-test="topic-menu"]').exists()).toBe(true);
+      // Chips: workspace, agent, model, role — all the shared 20px micro-chip.
+      expect(strip.text()).toContain("repo");
+      expect(strip.text()).toContain("codex");
+      expect(strip.text()).toContain("Code QA");
+      expect(strip.find(".split-chip").exists()).toBe(true);
+      // Trailing controls stay reachable, compacted to icon buttons.
+      expect(strip.find('[data-test="edit-bot-button"]').classes()).toContain("h-6");
+      expect(strip.find('[data-test="delete-bot-button"]').classes()).toContain("h-6");
+    });
+
+    it("a Bot that is also a background page reads its HOST layout, not its own", async () => {
+      seedBot();
+      // The selected Bot b1 owns a standalone one-column layout (it was split and
+      // promoted on desktop at some point)...
+      const store = useSplitLayoutStore();
+      store.ensureLayout(primaryKeyFor({ kind: "bot", instanceId: "i1", botId: "b1" }));
+      // ...and now lives as page 2 of session a1's layout, which is what renders it.
+      const hostKey = primaryKeyFor({ kind: "session", instanceId: "i1", sessionAlias: "a1" });
+      store.ensureLayout(hostKey);
+      store.addColumn(hostKey, { kind: "bot", instanceId: "i1", botId: "b1" }, "manual");
+      store.focusColumn(hostKey, store.layoutFor(hostKey).columns[1]!.id);
+
+      const wrapper = mount(DirectBotPane, {
+        props: { instanceId: "i1", botId: "b1", paneMode: "split" },
+        global: {
+          plugins: [i18n, {
+            install: (app: App) => { app.provide(splitPrimaryKey, ref(hostKey)); },
+          }],
+        },
+      });
+      await flushPromises();
+      // The counter comes from the host layout (2 pages), not from the Bot's own
+      // single-column layout — otherwise the pill would vanish.
+      const pill = wrapper.find('[data-test="mobile-split-pages-btn"]');
+      expect(pill.exists()).toBe(true);
+      expect(pill.text()).toContain("2/2");
+      // ...and tapping it opens that same layout's pages sheet.
+      await pill.trigger("click");
+      expect(store.splitSheet).toEqual({ kind: "pages", primary: hostKey });
+    });
+
+    it("a standalone Bot pane with no layout keeps its sheet's add-page entry", async () => {
+      seedBot();
+      const wrapper = mount(DirectBotPane, { global: { plugins: [i18n] } });
+      await flushPromises();
+      // No layout at all: no pill, but the sheet still offers starting a split.
+      expect(wrapper.find('[data-test="mobile-split-pages-btn"]').exists()).toBe(false);
+      await wrapper.find('[data-test="mobile-bot-more"]').trigger("click");
+      const add = wrapper.find('[data-test="mobile-bot-more-sheet"] [data-test="sheet-split-add"]');
+      expect(add.exists()).toBe(true);
+      await add.trigger("click");
+      await flushPromises();
+      expect(useSplitLayoutStore().splitSheet).toEqual({
+        kind: "add",
+        primary: primaryKeyFor({ kind: "bot", instanceId: "i1", botId: "b1" }),
+      });
+    });
+
     it("mobile ⋯ sheet's topic row closes itself and opens the shared topic sheet", async () => {
       seedBot();
       const directBots = useDirectBotsStore();
@@ -2607,8 +2682,9 @@ describe("Direct Bot Components", () => {
       expect(del.classes()).toContain("text-danger-text");
       expect(del.classes()).toContain("hover:bg-danger/10");
 
-      // "Talk with" opens the same other-bots + groups lists as the desktop nav menu.
-      // It replaces the ⋯ sheet rather than stacking on it: one sheet dialog at a time.
+      // "Talk with" opens the other-bots + groups lists. Desktop has no such
+      // menu any more; this sheet is the only entry, and it replaces the ⋯ sheet
+      // rather than stacking on it: one sheet dialog at a time.
       // The retired self row is filtered out of the candidates, so only Tester lists.
       await sheet.find('[data-test="sheet-bot-nav"]').trigger("click");
       const nav = wrapper.find('[data-test="bot-nav-sheet"]');
@@ -2651,7 +2727,10 @@ describe("Direct Bot Components", () => {
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     });
 
-    it("navigates to another Bot or a Group without treating @ as a handoff", async () => {
+    it("keeps \"talk with\" out of the desktop header and in the mobile sheet", async () => {
+      // The desktop header no longer carries the nav control: the sidebar already
+      // lists every Bot and Group. The mobile ⋯ sheet keeps it, because there the
+      // sidebar is not reachable.
       const directBots = useDirectBotsStore();
       const groups = useGroupsStore();
       directBots.instanceId = "i1";
@@ -2666,12 +2745,11 @@ describe("Direct Bot Components", () => {
         { id: "g1", kind: "group", title: "Release", botIds: ["b1", "b2"], createdAt: "now", updatedAt: "now" },
       ];
       const wrapper = mount(DirectBotPane, { global: { plugins: [i18n] } });
-      await wrapper.find('[data-test="direct-nav-button"]').trigger("click");
-      await wrapper.find('[data-test="direct-nav-bot"]').trigger("click");
-      expect(wrapper.emitted("navigateBot")?.[0]).toEqual(["i1", "b2"]);
-      await wrapper.find('[data-test="direct-nav-button"]').trigger("click");
-      await wrapper.find('[data-test="direct-nav-group"]').trigger("click");
-      expect(wrapper.emitted("navigateGroup")?.[0]).toEqual(["i1", "g1"]);
+      expect(wrapper.find('[data-test="direct-nav-button"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="direct-nav-menu"]').exists()).toBe(false);
+      // Edit / delete stay in the desktop header.
+      expect(wrapper.find('[data-test="edit-bot-button"]').exists()).toBe(true);
+      expect(wrapper.find('[data-test="delete-bot-button"]').exists()).toBe(true);
     });
     it("opens the New Topic dialog with focus, traps Tab, and restores focus on Escape", async () => {
       const instances = useInstancesStore();

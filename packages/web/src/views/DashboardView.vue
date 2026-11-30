@@ -24,8 +24,10 @@ import AgentIcon from "../components/AgentIcon.vue";
 import MobileSheet from "../components/MobileSheet.vue";
 import QuickSwitchSheet from "../components/QuickSwitchSheet.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
+import MobileSessionBar from "../components/MobileSessionBar.vue";
 import ChatPane from "../components/ChatPane.vue";
 import SplitWorkbench from "../components/SplitWorkbench.vue";
+import MobileSplitSheets from "../components/MobileSplitSheets.vue";
 import EmptySessionState, { type RecentSessionItem } from "../components/EmptySessionState.vue";
 import DirectBotPane from "../components/DirectBotPane.vue";
 import GroupPane from "../components/GroupPane.vue";
@@ -49,7 +51,7 @@ import { createEdgeSwipe } from "../lib/edge-swipe";
 import { clampPanelWidth, createPanelResize } from "../lib/resize-panel";
 import { setNotificationClickHandler, initTabFocusTracker } from "../lib/local-notification";
 import { adoptHomeEntry, backInFlight, goHomeReclaiming, navigateBack, useMobileBack, type BackLayer } from "../lib/mobile-back";
-import { Search, Moon, Sun, Settings, X, ArrowLeft, FileText, List, Monitor, PanelLeftClose, PanelLeftOpen, PanelRightOpen, SquareTerminal, MoreHorizontal, Plus, MessageSquare, LayoutList, Bell } from "lucide-vue-next";
+import { Search, Moon, Sun, Settings, X, ArrowLeft, FileText, List, Monitor, PanelLeftClose, PanelLeftOpen, PanelRightOpen, SquareTerminal, MoreHorizontal, Plus, MessageSquare, LayoutList, Bell, Columns2 } from "lucide-vue-next";
 
 const theme = useThemeStore();
 const instances = useInstancesStore();
@@ -83,7 +85,9 @@ const rightTab = ref<"tasks" | "files">("files");
 const desktopTabOpen = ref(false);
 
 /** Split-workbench primary: the currently viewed ordinary session or Direct Bot.
- *  Desktop only (see showSplit); Group + non-chat center tabs stay single-pane. */
+ *  Group + non-chat center tabs stay single-pane. The workbench mounts on desktop
+ *  AND on mobile: a single column renders exactly the legacy single pane, while
+ *  multiple columns become swipeable pages below lg. */
 const splitPrimary = computed<SplitPaneTarget | null>(() => {
   if (groupsStore.isGroupSelected) return null;
   if (directBotsStore.isBotSelected && directBotsStore.instanceId && directBotsStore.selectedBotId) {
@@ -94,11 +98,20 @@ const splitPrimary = computed<SplitPaneTarget | null>(() => {
   }
   return null;
 });
+const splitLayoutKey = computed(() => (splitPrimary.value ? primaryKeyFor(splitPrimary.value) : null));
+/** How many panes the current selection's layout holds (1 when it has none yet). */
+const splitColumnCount = computed(() => {
+  const key = splitLayoutKey.value;
+  if (!key) return 0;
+  return splitLayout.layoutsByPrimary[key]?.columns.length ?? 0;
+});
 const showSplit = computed(() => {
-  if (!isDesktop.value || !splitPrimary.value) return false;
+  if (!splitPrimary.value) return false;
   // A file/diff/terminal tab open for the current session keeps its single-pane view.
   if (currentKey.value && centerTabs.activeFor(currentKey.value) !== "chat") return false;
-  return true;
+  // Below lg a lone page keeps the legacy single pane: opening a session must not
+  // re-parent it. Two or more pages become swipeable full-width pages.
+  return isDesktop.value || splitColumnCount.value > 1;
 });
 function onSplitPromote(target: SplitPaneTarget): void {
   if (target.kind === "session") onSelect(target.instanceId, target.sessionAlias);
@@ -416,13 +429,50 @@ function closeDesktop(): void {
 type MobileSheetId = "more" | "tabs" | "fabInstance" | "quickSwitch";
 const activeSheet = ref<MobileSheetId | null>(null);
 function openSheet(id: MobileSheetId): void { activeSheet.value = id; }
+/** Quick switch opened for a background page lists THAT page's instance: the page
+ *  calls in with its own instance id, bypassing the selection-derived default. */
+const quickSwitchOverride = ref<string | null>(null);
+function openQuickSwitchFor(instanceId: string): void {
+  if (isDesktop.value) return;
+  quickSwitchOverride.value = instanceId;
+  openSheet("quickSwitch");
+}
 /** The quick-switch sheet opens from the conversation page's title (<lg only).
  *  Desktop keeps the sidebar for navigation, so the tap is inert there. */
 function openQuickSwitch(): void {
   if (isDesktop.value) return;
   openSheet("quickSwitch");
 }
-function closeSheet(): void { activeSheet.value = null; }
+/** The split entry at the top of the session ⋯ sheet. Multi-page opens the pages
+ *  sheet showing `1/N`; a single page offers adding one instead. Null when the
+ *  split layout is not part of this sheet's world (desktop etc. never reach it). */
+const mobileSplitPagesButton = computed<{ testId: string; label: string } | null>(() => {
+  if (isDesktop.value || !splitPrimary.value) return null;
+  const layout = splitLayoutKey.value ? splitLayout.layoutsByPrimary[splitLayoutKey.value] : undefined;
+  // A selection with no layout yet is a single page that has not been split.
+  const columns = layout?.columns ?? [];
+  const count = columns.length || 1;
+  const focused = columns.findIndex((c) => c.id === layout?.focusedColumnId);
+  const current = focused < 0 ? 0 : focused;
+  if (count > 1) {
+    return {
+      testId: "sheet-split-pages",
+      label: `${t("split.pages.title")} (${current + 1}/${count})`,
+    };
+  }
+  return { testId: "sheet-split-add", label: t("split.pages.add") };
+});
+/** Leave the ⋯ sheet first: the split sheet stacks on its own store state and
+ *  closing avoids two sheets fighting over the back gesture. */
+function openSplitSheetFromSheet(): void {
+  if (!splitPrimary.value) return;
+  const primary = primaryKeyFor(splitPrimary.value);
+  const multi = mobileSplitPagesButton.value?.testId === "sheet-split-pages";
+  if (!multi) splitLayout.ensureLayout(primary);
+  closeSheet();
+  splitLayout.openSplitSheet(multi ? "pages" : "add", primary);
+}
+function closeSheet(): void { activeSheet.value = null; quickSwitchOverride.value = null; }
 /** The single InstanceTree instance: the drawer's tree on desktop (and with a selection),
  *  the main-area list on the mobile home. The FAB drives its create-session dialog
  *  through the exposed `openNewSession`. */
@@ -434,7 +484,8 @@ const isGroupSelected = computed(() => groupsStore.isGroupSelected);
  *  or the Bot / Group's own instance when that pane is up. Null when nothing is
  *  selected (the sheet then has nothing to list). */
 const quickSwitchInstanceId = computed<string | null>(() =>
-  chat.instanceId
+  quickSwitchOverride.value
+  ?? chat.instanceId
   ?? (isBotSelected.value ? directBotsStore.instanceId : null)
   ?? (isGroupSelected.value ? groupsStore.instanceId : null),
 );
@@ -474,6 +525,9 @@ function goHome(): void {
   closeSheet();
   rightOpen.value = false;
   closeDesktop();
+  // A split sheet is a back layer of its own: leaving the pane closes it, so the
+  // next entry into a session never lands on a stale page manager.
+  splitLayout.closeSplitSheet();
   chat.clearSelection();
   directBotsStore.clearSelection();
   groupsStore.clearSelection();
@@ -512,30 +566,14 @@ function fullLayers(): BackLayer[] {
 }
 useMobileBack({ pane: paneLayer, full: fullLayers });
 /** Session view on <lg: the single session bar (+ connection strip). Bot / group views
- *  render their own chrome, so the bar steps aside even if a stale session key lingers. */
-const mobileSessionBar = computed(() => !!currentKey.value && !isBotSelected.value && !isGroupSelected.value);
+ *  render their own chrome, so the bar steps aside even if a stale session key lingers.
+ *  A multi-page mobile workbench renders a scoped bar per page instead. */
+const mobileSessionBar = computed(() => !!currentKey.value && !isBotSelected.value && !isGroupSelected.value && !mobileSplitMulti.value);
+/** Mobile multi-page workbench: the pager owns the top chrome (one scoped bar per
+ *  page), so the outer single-session bar steps aside. */
+const mobileSplitMulti = computed(() => !isDesktop.value && showSplit.value && splitColumnCount.value > 1);
 /** Session, bot, or group view: the global header steps aside for the single mobile bar. */
 const mobileSingleBar = computed(() => !!currentKey.value || isBotSelected.value || isGroupSelected.value);
-
-const sessionRow = computed(() =>
-  chat.instanceId && chat.sessionAlias ? instances.findSessionRow(chat.instanceId, chat.sessionAlias) : undefined,
-);
-// The session's acpx driver for the bar's agent glyph — same resolution as ChatPane's
-// header (row-carried driver first, agents map as the fallback for older instances).
-const sessionDriver = computed(() =>
-  sessionRow.value?.driver
-  ?? (chat.instanceId ? instances.byId(chat.instanceId)?.agents.find((a) => a.name === sessionRow.value?.agent)?.driver : undefined),
-);
-/** "instance · agent · branch". Missing parts are skipped, so the separator never leads
- *  and never doubles; branch comes from the session's git summary once it has loaded. */
-const sessionSubtitle = computed(() => {
-  const parts: string[] = [];
-  const inst = chat.instanceId ? instances.byId(chat.instanceId) : undefined;
-  if (inst?.name) parts.push(inst.name);
-  if (sessionRow.value?.agent) parts.push(sessionRow.value.agent);
-  if (files.gitSummary?.branch) parts.push(files.gitSummary.branch);
-  return parts.join(" · ");
-});
 
 /** Non-chat center tabs of the current session — the count the ⋯ sheet leads with. */
 const openTabCount = computed(() => (currentKey.value ? centerTabs.tabsFor(currentKey.value).length : 0));
@@ -775,12 +813,12 @@ onMounted(async () => {
       // Bot-dispatched sessions auto-open as split columns under the visible Bot's
       // layout: refresh that instance's sessions first so the new row resolves, then
       // open (a dismissed session stays closed until reopened from the Bot pane).
-      // Desktop only (the workbench never mounts elsewhere), and aware of Bot
-      // columns: a dispatch from a Bot running in any column of the current
-      // layout auto-opens there, not just from the selected Bot.
+      // Aware of Bot columns: a dispatch from a Bot running in any column of the
+      // current layout auto-opens there, not just from the selected Bot. Desktop
+      // focuses the new column; mobile adds it silently so the page being read or
+      // typed on never yanks away (the 1/N badge and a toast say it arrived).
       if (
         dispatched?.sessionAlias
-        && isDesktop.value
         && inner?.message?.conversationId
         && splitPrimary.value
       ) {
@@ -798,7 +836,17 @@ onMounted(async () => {
         });
         if (matchesSelection || matchesColumn) {
           void instances.loadSessions(event.instanceId).catch(() => {});
-          splitLayout.autoOpenDispatchedSession(layoutKey, event.instanceId, dispatched.sessionAlias);
+          const before = splitLayout.layoutsByPrimary[layoutKey]?.columns.length ?? 0;
+          const opened = splitLayout.autoOpenDispatchedSession(
+            layoutKey,
+            event.instanceId,
+            dispatched.sessionAlias,
+            isDesktop.value ? undefined : { focus: false },
+          );
+          const after = splitLayout.layoutsByPrimary[layoutKey]?.columns.length ?? 0;
+          if (opened && !isDesktop.value && after > before) {
+            pushToast("info", "split.dispatched.quietAdded", { alias: dispatched.sessionAlias });
+          }
         }
       }
     }
@@ -940,37 +988,19 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- Mobile single top bar (session view, <lg). ONE 52px row replaces the old global
-         header + second bar + ChatPane chip stack: ← returns to the home list (there is
-         no instances drawer on mobile), the right button opens the ⋯
-         sheet that now carries files / tasks / terminal / desktop / the open
-         center tabs. Desktop keeps the global header and the chip row untouched. -->
-    <div v-if="mobileSessionBar" data-test="mobile-session-bar"
-          class="flex h-[calc(3.25rem+env(safe-area-inset-top))] shrink-0 items-center gap-1.5 bg-bg px-2 pt-[env(safe-area-inset-top)] lg:hidden">
-      <button type="button" data-test="mobile-back" :aria-label='$t("nav.back")' :title='$t("nav.back")' :disabled="backInFlight"
-              class="glass-control grid h-11 w-11 shrink-0 place-items-center rounded-full text-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-              @click="navigateBack"><ArrowLeft :size="20" /></button>
-      <!-- The title is the quick-switch trigger (<lg): one glass capsule holding
-           the driver icon and both title lines, the same shape as the Direct and
-           Group bars. Tapping it opens the half-screen with recent conversations
-           + this instance's Bots / groups (design mobile.md §6.1). -->
-      <button type="button" data-test="mobile-session-title" :aria-label='$t("quickSwitch.title")'
-              class="glass-control flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full py-1 pl-1 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              @click="openQuickSwitch">
-        <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-surface-2">
-          <AgentIcon :driver="sessionDriver" :title="sessionRow?.agent" :size="18" />
-        </span>
-        <span class="flex min-w-0 flex-1 flex-col">
-          <span class="w-full truncate text-xs font-semibold text-fg">{{ sessionRow?.displayName || chat.sessionAlias }}</span>
-          <span data-test="mobile-session-subtitle" class="w-full truncate text-xs text-fg-muted">{{ sessionSubtitle }}</span>
-        </span>
-      </button>
-      <button type="button" data-test="mobile-more" :aria-label='$t("common.more")'
-              class="glass-control grid h-11 w-11 shrink-0 place-items-center rounded-full text-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              @click="openSheet('more')"><MoreHorizontal :size="20" /></button>
-    </div>
+    <!-- Mobile session bar: the single-pane bar and every page of a multi-page
+         mobile workbench share one component, so a Session page carries the same
+         chrome wherever it appears. -->
+    <MobileSessionBar v-if="mobileSessionBar"
+                        :instance-id="chat.instanceId ?? ''"
+                        :session-alias="chat.sessionAlias ?? ''"
+                        :branch="files.gitSummary?.branch ?? null"
+                        @back="navigateBack"
+                        @quick-switch="openQuickSwitch"
+                        @more="openSheet('more')" />
     <!-- Connection strip sits directly under the mobile bar (only after the connection
-         has been open at least once — see MobileConnStrip). -->
+         has been open at least once — see MobileConnStrip). A multi-page workbench
+         shows one under each of its own page bars instead, never both. -->
     <MobileConnStrip v-if="mobileSessionBar" />
 
     <div class="flex flex-1 overflow-hidden">
@@ -1044,12 +1074,15 @@ onUnmounted(() => {
           <SplitWorkbench
             v-if="showSplit && splitPrimary"
             :primary="splitPrimary"
-            class="absolute inset-0 z-10"
+            :split-compact-header="true"
+            :is-desktop="isDesktop"
             @promote="onSplitPromote"
             @show-files="onShowFiles"
             @navigate-bot="onSelectBot"
             @navigate-group="onSelectGroup"
             @back="navigateBack"
+            @quick-switch="openQuickSwitchFor"
+            @page-more="openSheet('more')"
           >
             <template #actions>
               <ConversationActions v-if="isDesktop"
@@ -1058,6 +1091,9 @@ onUnmounted(() => {
                                    @desktop="toggleDesktopViewer" />
             </template>
           </SplitWorkbench>
+          <!-- The page manager and the add-page picker sit above the workbench: a
+               lone mobile page keeps the legacy pane and still needs both. -->
+          <MobileSplitSheets v-if="!isDesktop" @promote="onSplitPromote" />
           <DirectBotPane
             v-if="directBotsStore.isBotSelected && !showSplit"
             class="absolute inset-0 z-10"
@@ -1189,6 +1225,12 @@ onUnmounted(() => {
     <!-- Session ⋯ sheet: everything the mobile bar cannot show. No model entry — the
          model stays on the composer chip. -->
     <MobileSheet v-if="activeSheet === 'more'" :title='$t("common.more")' test-id="mobile-more-sheet" @close="closeSheet">
+      <button v-if="mobileSplitPagesButton" type="button" :data-test="mobileSplitPagesButton.testId"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              @click="openSplitSheetFromSheet">
+        <Columns2 :size="18" class="shrink-0 text-fg-muted" />
+        <span class="min-w-0 flex-1 truncate">{{ mobileSplitPagesButton.label }}</span>
+      </button>
       <button type="button" data-test="sheet-open-tabs"
               class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
               @click="openSheet('tabs')">

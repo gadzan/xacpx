@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { computed } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -16,11 +16,13 @@ import SplitWorkbench from "../components/SplitWorkbench.vue";
 import DispatchedSessionCard from "../components/DispatchedSessionCard.vue";
 import ChatPane from "../components/ChatPane.vue";
 import DirectBotPane from "../components/DirectBotPane.vue";
+import MobileConnStrip from "../components/MobileConnStrip.vue";
 import MessageList from "../components/MessageList.vue";
 import PromptInput from "../components/PromptInput.vue";
 import DashboardView from "../views/DashboardView.vue";
 import { api } from "../api/client";
 import { MSG } from "@ganglion/xacpx-relay-protocol";
+import { goHomeReclaiming } from "../lib/mobile-back";
 
 // DashboardView drives on real browser APIs; copy the behavioral-suite harness:
 // stub the WS client (capturing its callbacks), the router and the brand icons.
@@ -190,23 +192,45 @@ describe("split workbench store flows", () => {
 
 describe("SplitWorkbench.vue", () => {
   // Pane stubs render their #actions slot so the single-column + button (which
-  // docks into the pane header) stays queryable.
+  // docks into the pane header) stays queryable. Teleport is stubbed by the
+  // default mount because the picker panel renders through one: stubbing keeps it
+  // inside the wrapper for `wrapper.find`. The test that pins the panel's escape
+  // below mounts with the real Teleport instead.
   const paneStubs = {
     ChatPane: {
       name: "ChatPane",
-      props: ["instanceId", "sessionAlias", "paneMode"],
+      props: ["instanceId", "sessionAlias", "paneMode", "splitCompactHeader"],
       template: '<div data-stub="chat-pane"><slot name="actions" /></div>',
     },
     DirectBotPane: {
       name: "DirectBotPane",
-      props: ["instanceId", "botId", "topicId", "paneMode"],
+      props: ["instanceId", "botId", "topicId", "paneMode", "splitCompactHeader"],
       template: '<div data-stub="direct-bot-pane"><slot name="actions" /></div>',
     },
   };
   function mountWorkbench(primary: SplitPaneTarget = sessionTarget("a1")) {
     return mount(SplitWorkbench, {
       props: { primary },
+      global: { stubs: { ...paneStubs, Teleport: true } },
+    });
+  }
+  /** Real Teleport: for asserting the layers that render on <body> (the picker,
+   *  the reorder preview pill). */
+  function mountOnBody(primary: SplitPaneTarget = sessionTarget("a1")) {
+    return mount(SplitWorkbench, {
+      props: { primary },
+      attachTo: document.body,
       global: { stubs: paneStubs },
+    });
+  }
+  /** The mobile (<lg) workbench: same columns, rendered as full-width pages. Panes
+   *  stay stubbed so the pager and its sheets can be asserted without the
+   *  timeline; the real MobileSessionBar is exercised (it only needs the instance
+   *  store, which seedInstance fills). */
+  function mountMobile(primary: SplitPaneTarget = sessionTarget("a1")) {
+    return mount(SplitWorkbench, {
+      props: { primary, isDesktop: false },
+      global: { stubs: { ...paneStubs, Teleport: true } },
     });
   }
 
@@ -245,6 +269,374 @@ describe("SplitWorkbench.vue", () => {
     expect(wrapper.findAll('[data-test="split-column"]')).toHaveLength(1);
     expect(store.layoutFor(primaryKeyFor(sessionTarget("a1"))).dismissedSessionKeys)
       .toContain("session::i1::a2");
+  });
+
+  it("the picker closes on an outside pointerdown but not from its own surface", async () => {
+    seedInstance();
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    await wrapper.find('[data-test="split-add"]').trigger("click");
+    const picker = wrapper.find('[data-test="split-picker"]');
+    expect(picker.exists()).toBe(true);
+    // A press inside the panel (the search field, a row) keeps it open: the panel
+    // carries the shared data-dd-panel marker.
+    picker.element.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="split-picker"]').exists()).toBe(true);
+    // Anywhere else dismisses it, exactly like every other dropdown.
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="split-picker"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("multi-column: 32px identity row + the pane's shared 28px strip", async () => {
+    seedInstance();
+    const wrapper = mount(SplitWorkbench, {
+      props: { primary: sessionTarget("a1"), splitCompactHeader: true },
+      global: { stubs: { ...paneStubs, Teleport: true } },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="split-add"]').trigger("click");
+    await wrapper.find('[data-test="split-pick-session"]').trigger("click");
+    await flushPromises();
+    const headers = wrapper.findAll('[data-test="split-column-header"]');
+    expect(headers).toHaveLength(2);
+    // One fixed 32px identity row; the pane below owns the 28px strip, so both
+    // column tops total 60px and never drift apart.
+    expect(headers[0]!.classes()).toContain("h-8");
+    // No seam of its own: the identity row and the chip strip share one surface,
+    // so the column reads as a single header rather than two stacked boxes.
+    expect(headers[0]!.classes()).not.toContain("border-b");
+    expect(headers[0]!.classes()).not.toContain("backdrop-blur-md");
+    // The pane is told to drop its own 44px header for the shared strip.
+    const panes = wrapper.findAllComponents({ name: "ChatPane" });
+    expect(panes).toHaveLength(2);
+    for (const pane of panes) expect(pane.props("splitCompactHeader")).toBe(true);
+    // Secondary column's promote/close shrink to 24px icon buttons but keep
+    // their accessible names and test ids.
+    const promote = wrapper.find('[data-test="split-promote"]');
+    expect(promote.attributes("aria-label")).toBeTruthy();
+    expect(promote.classes()).toContain("h-6");
+    expect(wrapper.find('[data-test="split-close"]').classes()).toContain("h-6");
+    // Identity appears once: the name lives in the identity row only, never
+    // duplicated in the metadata strip below it.
+    expect(wrapper.text()).toContain("a1");
+  });
+
+  it("single column: the pane keeps its own header (no compact strip)", async () => {
+    seedInstance();
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "ChatPane" }).props("splitCompactHeader")).toBe(false);
+  });
+
+  it("mobile single page: no pager, no page counter, the pane keeps its own chrome", async () => {
+    seedInstance();
+    const wrapper = mountMobile();
+    await flushPromises();
+    // A single page renders exactly like the legacy single pane: the plain
+    // workbench container, no snap pager, no scoped bar, no count.
+    expect(wrapper.find('[data-test="split-workbench"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-session-bar"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-split-pages-btn"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="split-column"]')).toHaveLength(1);
+  });
+
+  it("mobile multi-page: a scroll-snap pager with one scoped bar per session page", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountMobile();
+    await flushPromises();
+    const pager = wrapper.find('[data-test="mobile-split-pager"]');
+    expect(pager.exists()).toBe(true);
+    expect(pager.classes()).toContain("snap-x");
+    expect(pager.classes()).toContain("snap-mandatory");
+    const pages = wrapper.findAll('[data-test="split-column"]');
+    expect(pages).toHaveLength(2);
+    for (const page of pages) expect(page.classes()).toContain("snap-start");
+    // No desktop identity rows and no dividers: pages never sit side by side.
+    expect(wrapper.find('[data-test="split-column-header"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="split-divider"]').exists()).toBe(false);
+    // Each Session page carries its own bar, and each bar shows the counter.
+    const bars = wrapper.findAll('[data-test="mobile-session-bar"]');
+    expect(bars).toHaveLength(2);
+    expect(bars[0]!.text()).toContain("a1");
+    expect(bars[1]!.text()).toContain("a2");
+    const counters = wrapper.findAll('[data-test="mobile-split-pages-btn"]');
+    expect(counters).toHaveLength(2);
+    // The counter is layout-global: adding a page focuses it, so both bars read 2/2.
+    expect(counters[0]!.text()).toContain("2/2");
+    expect(counters[1]!.text()).toContain("2/2");
+    // Focus the first page: every bar follows, because there is one focus.
+    store.focusColumn(primary, store.layoutFor(primary).columns[0]!.id);
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="mobile-split-pages-btn"]')[1]!.text()).toContain("1/2");
+  });
+
+  it("mobile swipe writes the focused page back into the layout", async () => {
+    vi.useFakeTimers();
+    try {
+      seedInstance(["a1", "a2"]);
+      const store = useSplitLayoutStore();
+      const primary = primaryKeyFor(sessionTarget("a1"));
+      store.ensureLayout(primary);
+      const second = store.addColumn(primary, sessionTarget("a2"), "manual")!;
+      store.focusColumn(primary, store.layoutFor(primary).columns[0]!.id);
+      const wrapper = mountMobile();
+      await flushPromises();
+      const pager = wrapper.find('[data-test="mobile-split-pager"]').element as HTMLElement;
+      Object.defineProperty(pager, "clientWidth", { configurable: true, get: () => 400 });
+      let scrollLeft = 0;
+      Object.defineProperty(pager, "scrollLeft", {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (v: number) => { scrollLeft = v; },
+      });
+      scrollLeft = 400;
+      await pager.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(150);
+      await flushPromises();
+      expect(store.layoutFor(primary).focusedColumnId).toBe(second.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a running page lights the counter's dot from any other page", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.focusColumn(primary, store.layoutFor(primary).columns[0]!.id);
+    const wrapper = mountMobile();
+    await flushPromises();
+    // Idle: no dot anywhere.
+    expect(wrapper.findAll('[data-test="mobile-split-pages-busy"]')).toHaveLength(0);
+
+    // Page 2 starts streaming while the user reads page 1.
+    const chat = useChatStore();
+    chat.seedActiveTurns([{ instanceId: "i1", sessionAlias: "a2", parts: [], status: "running", startedAt: 1 } as never]);
+    await flushPromises();
+    // Every page's counter reports it, because there is one shared focus.
+    expect(wrapper.findAll('[data-test="mobile-split-pages-busy"]')).toHaveLength(2);
+
+    // Reading the busy page makes it "this page", not "another page".
+    store.focusColumn(primary, store.layoutFor(primary).columns[1]!.id);
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="mobile-split-pages-busy"]')).toHaveLength(0);
+  });
+
+  it("mobile page bars route back, quick switch and the primary page's sheet", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountMobile();
+    await flushPromises();
+
+    await wrapper.findAll('[data-test="mobile-back"]')[0]!.trigger("click");
+    await wrapper.findAll('[data-test="mobile-session-title"]')[1]!.trigger("click");
+    await wrapper.findAll('[data-test="mobile-more"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("back")).toBeTruthy();
+    expect(wrapper.emitted("quickSwitch")?.[0]?.[0]).toBe("i1");
+    expect(wrapper.emitted("pageMore")).toBeTruthy();
+
+    // A background page's ⋯ is the split sheet, not the (primary-only) session sheet.
+    await wrapper.findAll('[data-test="mobile-more"]')[1]!.trigger("click");
+    await flushPromises();
+    expect(store.splitSheet).toEqual({ kind: "pages", primary });
+  });
+
+  it("the page counter opens the store-hosted page sheet, not a local one", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountMobile();
+    await flushPromises();
+    await wrapper.findAll('[data-test="mobile-split-pages-btn"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(store.splitSheet).toEqual({ kind: "pages", primary });
+    // The sheets live above the workbench (DashboardView) so a lone mobile page,
+    // which has no workbench, can open them too.
+    expect(wrapper.find('[data-test="mobile-split-pages-sheet"]').exists()).toBe(false);
+  });
+
+  it("reorders columns by dragging the header, keeping ids and widths", async () => {
+    seedInstance(["a1", "a2", "a3"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    const second = store.addColumn(primary, sessionTarget("a2"), "manual")!;
+    store.addColumn(primary, sessionTarget("a3"), "manual");
+    store.resizeAdjacentColumns(primary, 1, 0.1);
+    const widths = store.layoutFor(primary).columns.map((c) => c.widthFraction);
+    const wrapper = mountOnBody();
+    await flushPromises();
+
+    const header = wrapper.findAll('[data-test="split-column-header"]')[1]!;
+    const sections = wrapper.findAll('[data-test="split-column"]');
+    sections.forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 900, height: 600, top: 0, left: 0, right: 900, bottom: 600, x: 0, y: 0 }),
+    });
+
+    // A 2px nudge is a click, not a drag.
+    await header.trigger("pointerdown", { pointerId: 3, button: 0, clientX: 400, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 3, clientX: 402, clientY: 10 });
+    expect(document.querySelector('[data-test="split-drag-preview"]')).toBeNull();
+
+    // Past the threshold the drag starts: preview pill plus insertion seam.
+    await header.trigger("pointermove", { pointerId: 3, clientX: 120, clientY: 10 });
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="split-drop-indicator"]')).not.toBeNull();
+
+    await header.trigger("pointerup", { pointerId: 3, clientX: 120, clientY: 10 });
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).toBeNull();
+    expect(document.querySelector('[data-test="split-drop-indicator"]')).toBeNull();
+
+    const columns = store.layoutFor("session::i1::a2").columns;
+    expect(columns.map((c) => c.id)).toEqual([second.id, columns[1]!.id, columns[2]!.id]);
+    // Widths travel with their column.
+    expect(columns.map((c) => c.widthFraction)).toEqual([widths[1], widths[0], widths[2]]);
+  });
+
+  it("dragging the first column elsewhere promotes it to the global selection", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountOnBody();
+    await flushPromises();
+    const header = wrapper.findAll('[data-test="split-column-header"]')[0]!;
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    await header.trigger("pointerdown", { pointerId: 4, button: 0, clientX: 20, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 4, clientX: 700, clientY: 10 });
+    await header.trigger("pointerup", { pointerId: 4, clientX: 700, clientY: 10 });
+    await flushPromises();
+    const emitted = wrapper.emitted("promote");
+    expect(emitted).toBeTruthy();
+    expect(emitted![0]![0]).toEqual(sessionTarget("a2"));
+    expect(store.layoutsByPrimary[primary]).toBeUndefined();
+  });
+
+  it("Escape cancels a header drag without touching the layout", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const before = store.layoutFor(primary).columns.map((c) => c.id);
+    const wrapper = mountOnBody();
+    await flushPromises();
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    const header = wrapper.findAll('[data-test="split-column-header"]')[0]!;
+    await header.trigger("pointerdown", { pointerId: 5, button: 0, clientX: 20, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 5, clientX: 700, clientY: 10 });
+    expect(document.querySelector('[data-test="split-drag-preview"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).toBeNull();
+    await header.trigger("pointerup", { pointerId: 5, clientX: 700, clientY: 10 });
+    await flushPromises();
+    expect(store.layoutFor(primary).columns.map((c) => c.id)).toEqual(before);
+  });
+
+  it("a light tug inside the source column shows no seam and drops back home", async () => {
+    seedInstance(["a1", "a2", "a3"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.addColumn(primary, sessionTarget("a3"), "manual");
+    const before = store.layoutFor(primary).columns.map((c) => c.id);
+    const wrapper = mountOnBody();
+    await flushPromises();
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    const header = wrapper.findAll('[data-test="split-column-header"]')[1]!;
+    // The identity row always advertises the drag affordance.
+    expect(header.classes()).toContain("cursor-grab");
+    expect(header.classes()).toContain("select-none");
+    // Column 1 spans 300..600: a tug to 406 is past the 5px threshold but still
+    // over the source column's own seam, so no indicator renders.
+    await header.trigger("pointerdown", { pointerId: 6, button: 0, clientX: 400, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 6, clientX: 406, clientY: 10 });
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="split-drop-indicator"]')).toBeNull();
+    await header.trigger("pointerup", { pointerId: 6, clientX: 406, clientY: 10 });
+    await flushPromises();
+    expect(store.layoutFor(primary).columns.map((c) => c.id)).toEqual(before);
+  });
+
+  it("the insertion seam accounts for horizontal scroll", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountOnBody();
+    await flushPromises();
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 900, height: 600, top: 0, left: 0, right: 900, bottom: 600, x: 0, y: 0 }),
+    });
+    Object.defineProperty(container.element, "scrollLeft", { configurable: true, get: () => 200 });
+    // Scrolled 200px right: column 0 occupies viewport -200..100, column 1 100..400.
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          width: 300, height: 600, top: 0,
+          left: i * 300 - 200, right: (i + 1) * 300 - 200, bottom: 600, x: i * 300 - 200, y: 0,
+        }),
+      });
+    });
+    const header = wrapper.findAll('[data-test="split-column-header"]')[0]!;
+    await header.trigger("pointerdown", { pointerId: 7, button: 0, clientX: 20, clientY: 10 });
+    // Viewport x=350 sits in column 1's right half → seam 2, i.e. content x=600.
+    await header.trigger("pointermove", { pointerId: 7, clientX: 350, clientY: 10 });
+    await flushPromises();
+    const indicator = document.querySelector('[data-test="split-drop-indicator"]') as HTMLElement | null;
+    expect(indicator).not.toBeNull();
+    expect(indicator!.style.left).toBe("600px");
+    await header.trigger("pointerup", { pointerId: 7, clientX: 350, clientY: 10 });
+    await flushPromises();
   });
 
   it("the picker lists enabled bots and opens a bot column", async () => {
@@ -293,6 +685,67 @@ describe("SplitWorkbench.vue", () => {
     columns = store.layoutFor(primary).columns;
     expect(columns[0]!.widthFraction).toBeCloseTo(0.5);
     expect(columns[1]!.widthFraction).toBeCloseTo(0.5);
+  });
+
+  it("the divider is a 1px hairline with a wide invisible grab zone", async () => {
+    seedInstance();
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    const divider = wrapper.find('[data-test="split-divider"]');
+    // One pixel of paint, so the two panes' `bg-surface` tops meet edge to edge
+    // instead of showing a canvas-coloured gap.
+    expect(divider.classes()).toContain("w-px");
+    expect(divider.classes()).not.toContain("w-1");
+    expect(divider.classes()).toContain("bg-hairline");
+    // The grab area comes from a transparent ::before, not from the paint box.
+    expect(divider.classes()).toContain("before:-left-1");
+    expect(divider.classes()).toContain("before:-right-1");
+    expect(divider.classes()).toContain("before:content-['']");
+    // Resting colour is the hairline; dragging highlights it.
+    expect(divider.classes()).not.toContain("bg-accent");
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0 }),
+    });
+    await divider.trigger("pointerdown", { pointerId: 3, clientX: 500 });
+    await flushPromises();
+    expect(wrapper.find('[data-test="split-divider"]').classes()).toContain("bg-accent");
+  });
+
+  it("dragging one divider highlights only that divider", async () => {
+    seedInstance(["a1", "a2", "a3"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.addColumn(primary, sessionTarget("a3"), "manual");
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0 }),
+    });
+    const dividers = wrapper.findAll('[data-test="split-divider"]');
+    expect(dividers).toHaveLength(2);
+
+    // Grab the second seam: only it lights up, the other stays a hairline.
+    await dividers[1]!.trigger("pointerdown", { pointerId: 4, clientX: 700 });
+    await flushPromises();
+    const lit = wrapper.findAll('[data-test="split-divider"]');
+    expect(lit[0]!.classes()).not.toContain("bg-accent");
+    expect(lit[1]!.classes()).toContain("bg-accent");
+
+    await dividers[1]!.trigger("pointerup", { pointerId: 4 });
+    await flushPromises();
+    for (const line of wrapper.findAll('[data-test="split-divider"]')) {
+      expect(line.classes()).not.toContain("bg-accent");
+    }
   });
 
   it("divider drag resizes adjacent columns by pointer delta over width", async () => {
@@ -353,6 +806,31 @@ describe("SplitWorkbench.vue", () => {
     expect(wrapper.findAll('[data-test="split-add"]').length).toBe(1);
   });
 
+  it("teleports the picker out of the pane header and pins it fixed", async () => {
+    // The ChatPane header is glass (`backdrop-filter`), so it is the containing
+    // block and a stacking context for absolute descendants: an absolute panel
+    // there paints under the transcript that follows it in the DOM and takes no
+    // clicks, and the wheel scrolls those messages instead. Measured live in
+    // chromium at 1440x900 (elementFromPoint over the panel returned a <p> from
+    // the transcript). Only a teleported, fixed panel escapes that.
+    seedInstance();
+    const wrapper = mount(SplitWorkbench, {
+      props: { primary: sessionTarget("a1") },
+      attachTo: document.body,
+      global: { stubs: paneStubs },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="split-add"]').trigger("click");
+    await flushPromises();
+    const panel = document.querySelector('[data-test="split-picker"]') as HTMLElement | null;
+    expect(panel).not.toBeNull();
+    expect(panel!.parentElement).toBe(document.body);
+    expect(panel!.closest('[data-stub="chat-pane"]')).toBeNull();
+    expect(panel!.classList.contains("fixed")).toBe(true);
+    expect(panel!.classList.contains("absolute")).toBe(false);
+    wrapper.unmount();
+  });
+
   it("parent #actions renders once in single-col and never in split mode", async () => {
     seedInstance();
     const withActions = (primary: SplitPaneTarget) => mount(SplitWorkbench, {
@@ -360,6 +838,7 @@ describe("SplitWorkbench.vue", () => {
       slots: { actions: "<button data-test=\"parent-actions\">a</button>" },
       global: {
         stubs: {
+          Teleport: true,
           ChatPane: {
             name: "ChatPane",
             props: ["instanceId", "sessionAlias", "paneMode"],
@@ -760,5 +1239,155 @@ describe("DashboardView split workbench wiring", () => {
     await flushPromises();
     const layout = store.layoutFor(layoutKey);
     expect(layout.columns.some((c) => c.target.kind === "session" && c.target.sessionAlias === "s9")).toBe(true);
+  });
+
+  // ── mobile (<lg) ───────────────────────────────────────────────────────────
+  /** Mount the dashboard below lg. `matchMedia` is read once at setup, so it is
+   *  redefined before mounting and restored after. */
+  function mountMobileDashboard() {
+    const realWidth = window.innerWidth;
+    const realMatch = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 500 });
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    const wrapper = mount(DashboardView, {
+      attachTo: document.body,
+      global: { stubs: { ChatPane: true, DirectBotPane: true, InstanceTree: true, "router-link": true } },
+    });
+    onTestFinished(() => {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: realWidth });
+      Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: realMatch });
+    });
+    return wrapper;
+  }
+
+  it("mobile single page: the outer bar stays and the ⋯ sheet offers adding a page", async () => {
+    seedInstance(["a1"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    // Exactly one bar — the outer single-session one;
+    // the workbench renders no per-page chrome for a lone page.
+    expect(wrapper.findAll('[data-test="mobile-session-bar"]')).toHaveLength(1);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-split-pages-btn"]').exists()).toBe(false);
+
+    await wrapper.find('[data-test="mobile-more"]').trigger("click");
+    await flushPromises();
+    const add = document.querySelector('[data-test="mobile-more-sheet"] [data-test="sheet-split-add"]');
+    expect(add).not.toBeNull();
+    await (add as HTMLElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-split-add-sheet"]')).not.toBeNull();
+  });
+
+  it("mobile multi-page: per-page bars, a pager and a 1/N counter that opens the pages sheet", async () => {
+    seedInstance(["a1", "a2"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const store = useSplitLayoutStore();
+    const key = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(key);
+    store.addColumn(key, sessionTarget("a2"), "manual");
+    store.focusColumn(key, store.layoutFor(key).columns[0]!.id);
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    // The outer bar stepped aside: only the pager's own two page bars remain.
+    expect(wrapper.findAll('[data-test="mobile-session-bar"]')).toHaveLength(2);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(true);
+    const counters = wrapper.findAll('[data-test="mobile-split-pages-btn"]');
+    expect(counters).toHaveLength(2);
+    expect(counters[0]!.text()).toContain("1/2");
+
+    // Buttons overlap without colliding: the session bar is one compact row.
+    await wrapper.findAll('[data-test="mobile-more"]')[0]!.trigger("click");
+    await flushPromises();
+    const entry = document.querySelector('[data-test="mobile-more-sheet"] [data-test="sheet-split-pages"]');
+    expect(entry?.textContent).toContain("1/2");
+    await (entry as HTMLElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-split-pages-sheet"]')).not.toBeNull();
+  });
+
+  it("mobile dispatch joins the pager silently and keeps the current page", async () => {
+    seedBotSelection();
+    const instances = useInstancesStore();
+    vi.spyOn(instances, "loadSessions").mockResolvedValue(undefined);
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    const store = useSplitLayoutStore();
+    const layoutKey = primaryKeyFor(botTarget("b1"));
+    const botColumnId = store.layoutFor(layoutKey).columns[0]!.id;
+
+    captured.onEvent!(dispatchedEvent("t1", "s9"));
+    await flushPromises();
+    const layout = store.layoutFor(layoutKey);
+    expect(layout.columns).toHaveLength(2);
+    expect(layout.columns.some((c) => c.target.kind === "session" && c.target.sessionAlias === "s9")).toBe(true);
+    // The page the user is reading/typing on keeps the focus on mobile.
+    expect(layout.focusedColumnId).toBe(botColumnId);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(true);
+  });
+
+  it("mobile multi-page shows one connection strip per page, not an extra outer one", async () => {
+    seedInstance(["a1", "a2"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const store = useSplitLayoutStore();
+    const key = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(key);
+    store.addColumn(key, sessionTarget("a2"), "manual");
+    store.focusColumn(key, store.layoutFor(key).columns[0]!.id);
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    // The outer bar stepped aside, so only the per-page strips remain: one each,
+    // never the outer one on top of them.
+    expect(wrapper.findAll('[data-test="mobile-session-bar"]')).toHaveLength(2);
+    expect(wrapper.findAllComponents(MobileConnStrip)).toHaveLength(2);
+
+    // Control: a single page has exactly the outer bar's strip.
+    store.removeColumn(key, store.layoutFor(key).columns[1]!.id);
+    await flushPromises();
+    expect(wrapper.findAllComponents(MobileConnStrip)).toHaveLength(1);
+  });
+
+  it("leaving the pane closes an open split sheet", async () => {
+    seedInstance(["a1", "a2"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const store = useSplitLayoutStore();
+    const key = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(key);
+    store.addColumn(key, sessionTarget("a2"), "manual");
+    store.openSplitSheet("pages", key);
+    mountMobileDashboard();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-split-pages-sheet"]')).not.toBeNull();
+
+    // Leaving the pane (the pane back layer's close) must take the page manager with
+    // it: the next session must never open on a stale sheet.
+    goHomeReclaiming();
+    await flushPromises();
+    expect(store.splitSheet).toBeNull();
+    expect(document.querySelector('[data-test="mobile-split-pages-sheet"]')).toBeNull();
+    expect(chat.instanceId).toBeNull();
   });
 });

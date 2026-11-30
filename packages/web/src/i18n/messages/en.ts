@@ -1448,11 +1448,20 @@ export default {
     closePane: "Close split",
     maxReached: "Split view holds up to 4 columns.",
     alreadyOpen: "Already open in this view.",
+    moreDetails: "Show full details",
     dispatched: {
       open: "Open in split",
       locate: "Go to split",
       running: "Running",
       idle: "Idle",
+      quietAdded: "Added to split pages in the background: {alias}",
+    },
+    pages: {
+      title: "Split pages",
+      current: "Current",
+      add: "+ Add split page",
+      moveUp: "Move up",
+      moveDown: "Move down",
     },
   },
 } as const;

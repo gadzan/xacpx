@@ -59,8 +59,9 @@ it("renders a git summary chip and clicking it opens the Changes tab", async () 
   const w = mount(ChatPane);
   await w.vm.$nextTick();
   // Set after mount so the immediate watch (which clears it via the mocked rpc)
-  // doesn't overwrite our fixture.
-  files.gitSummary = { workspace: "gaia", changedCount: 3 };
+  // doesn't overwrite our fixture. The pane reads its own workspace's entry, so
+  // the fixture goes into that key (see files.gitSummaryByKey).
+  files.gitSummaryByKey["i1\0gaia"] = { workspace: "gaia", changedCount: 3 };
   await w.vm.$nextTick();
   const chip = w.find('[data-test="git-summary"]');
   expect(chip.exists()).toBe(true);
@@ -68,6 +69,31 @@ it("renders a git summary chip and clicking it opens the Changes tab", async () 
   await chip.trigger("click");
   expect(files.tab).toBe("changes");
   expect(w.emitted("show-files")).toBeTruthy();
+});
+
+it("split column: swaps the 44px header for the shared 28px strip", async () => {
+  seedInstance();
+  const chat = useChatStore();
+  chat.select("i1", "backend");
+  // The scoped pane loads its own transcript on mount; the api mock resolves nothing.
+  vi.mocked(api.get).mockResolvedValue({ messages: [], hasMore: false } as never);
+  vi.mocked(api.rpc).mockResolvedValue({ workspace: "gaia", files: [], diff: "", truncated: false } as never);
+  const w = mount(ChatPane, {
+    props: { instanceId: "i1", sessionAlias: "backend", paneMode: "split", splitCompactHeader: true },
+  });
+  await w.vm.$nextTick();
+  // No 44px glass header and no duplicate title: the workbench's 32px identity
+  // row already names the column, and this row is metadata only.
+  expect(w.find("[data-conversation-header]").exists()).toBe(false);
+  expect(w.find("h1").exists()).toBe(false);
+  const strip = w.find('[data-test="split-context-strip"]');
+  expect(strip.exists()).toBe(true);
+  // Same chips, same test ids, inside the shared strip.
+  expect(strip.find('[data-test="ctx-chip-workspace"]').text()).toContain("gaia");
+  expect(strip.find('[data-test="ctx-chip-instance"]').text()).toContain("prod-box");
+  expect(strip.find('[data-test="ctx-chip-agent"]').text()).toContain("codex");
+  // Every chip is the shared 20px micro-chip, so Bot and Session rows match.
+  expect(strip.find('[data-test="ctx-chip-workspace"]').classes()).toContain("split-chip");
 });
 
 it("shows the thinking bubble in the transcript while a live turn is active (no composer HUD)", async () => {

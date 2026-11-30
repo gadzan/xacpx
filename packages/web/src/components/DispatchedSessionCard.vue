@@ -54,6 +54,7 @@ const isOpen = computed(() => {
 
 function openInSplit(): void {
   if (!dispatched.value) return;
+  void instances.loadSessions(props.instanceId).catch(() => {});
   splitLayout.reopenDispatchedSession(currentPrimary.value, props.instanceId, sessionAlias.value);
 }
 </script>

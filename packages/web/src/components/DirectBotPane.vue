@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import {
   ChevronDown,
   ArrowLeft,
+  Columns2,
   Folder,
   MessagesSquare,
   Hash,
@@ -34,8 +35,10 @@ import type {
 import { MSG, isErrorPayload } from "@ganglion/xacpx-relay-protocol";
 import { api } from "../api/client";
 import BotAvatar from "./BotAvatar.vue";
-import MobileSheet from "./MobileSheet.vue";
+import BotHeaderActions from "./BotHeaderActions.vue";
 import MobileConnStrip from "./MobileConnStrip.vue";
+import MobileSheet from "./MobileSheet.vue";
+import MobileSplitPagesButton from "./MobileSplitPagesButton.vue";
 import { avatarHasOpenInteraction, botAvatarState } from "../lib/bot-avatar-state";
 import ConversationTimeline from "./ConversationTimeline.vue";
 import ConversationPromptInput from "./ConversationPromptInput.vue";
@@ -54,10 +57,10 @@ import NewTopicDialog from "./NewTopicDialog.vue";
 import ForkTopicDialog, { type ForkTopicRequest } from "./ForkTopicDialog.vue";
 import { isTerminalRunState } from "../stores/groups";
 import TopicSwitcher from "./TopicSwitcher.vue";
-import DropdownPanel from "./DropdownPanel.vue";
+import OverflowChipStrip from "./OverflowChipStrip.vue";
 import { useDropdown, useIsMobile } from "../lib/use-dropdown";
+import { locateTarget } from "../stores/split-layout";
 import { backInFlight } from "../lib/mobile-back";
-import type { DropdownGroup } from "../lib/use-dropdown";
 
 const emit = defineEmits<{
   navigateBot: [instanceId: string, botId: string];
@@ -67,10 +70,53 @@ const emit = defineEmits<{
 }>();
 
 const directBotsStore = useDirectBotsStore();
+const splitLayout = useSplitLayoutStore();
 const groupsStore = useGroupsStore();
 const instancesStore = useInstancesStore();
 const { t } = useI18n();
 
+/** The layout primary hosting this pane (provided by SplitWorkbench; null for
+ *  the standalone primary pane). Scoped columns open dispatched sessions here. */
+const injectedPrimaryKey = inject(splitPrimaryKey, null);
+
+/** The layout + position of the pane this component renders. A pane hosted in a
+ *  workbench column trusts that layout's injected key: the same Bot can also own
+ *  its own standalone single-column layout, and scanning for it first would
+ *  report the wrong page count and open the wrong sheet. Only an independently
+ *  mounted pane (the primary Bot view, no workbench) derives its key from the
+ *  selection. */
+const pagerContext = computed(() => {
+  const target = scopedTarget.value ?? (
+    directBotsStore.instanceId && directBotsStore.selectedBotId
+      ? { kind: "bot" as const, instanceId: directBotsStore.instanceId, botId: directBotsStore.selectedBotId }
+      : null
+  );
+  if (!target) return null;
+  const injected = injectedPrimaryKey?.value;
+  if (injected) {
+    const layout = splitLayout.layoutsByPrimary[injected];
+    const index = layout?.columns.findIndex((column) => paneKeyFor(column.target) === paneKeyFor(target)) ?? -1;
+    if (layout && index >= 0) return { target, primary: injected, index, total: layout.columns.length };
+  }
+  const found = locateTarget(splitLayout.layoutsByPrimary, target);
+  // A Bot with no layout yet is a lone page that has not been split.
+  return {
+    target,
+    primary: found?.primary ?? primaryKeyFor(target),
+    index: found ? found.index : 0,
+    total: found ? found.layout.columns.length : 1,
+  };
+});
+function openBotPagesSheet(): void {
+  if (!pagerContext.value) return;
+  splitLayout.openSplitSheet("pages", pagerContext.value.primary);
+}
+function openBotAddSheet(): void {
+  const context = pagerContext.value;
+  if (!context) return;
+  splitLayout.ensureLayout(context.primary);
+  splitLayout.openSplitSheet("add", context.primary);
+}
 const bot = computed(() => scopedTarget.value ? scopedBot.value : directBotsStore.currentBot);
 // One copy set for the empty Bot page: the intro hint follows the composer's
 // state (enabled -> "send a message", disabled Bot -> enable it first, loading ->
@@ -405,16 +451,9 @@ const memberGroups = computed(() => {
   return (groupsStore.groupsByInstance[instanceId] ?? []).filter((group) => group.botIds.includes(currentId));
 });
 
-const navDd = useDropdown();
-const navGroups = computed<DropdownGroup[]>(() => [
-  { label: t("bot.nav.talkWith"), rows: otherBots.value.map((other) => ({ value: `bot:${other.id}`, label: other.name, testId: "direct-nav-bot" })) },
-  { label: t("bot.nav.collaborate"), rows: memberGroups.value.map((group) => ({ value: `group:${group.id}`, label: group.title, testId: "direct-nav-group" })) },
-]);
-
 function openOtherBot(botId: string): void {
   const instanceId = viewInstanceId.value;
   if (!instanceId) return;
-  navDd.closeMenu();
   closeSheet();
   emit("navigateBot", instanceId, botId);
 }
@@ -422,15 +461,8 @@ function openOtherBot(botId: string): void {
 function openGroup(groupId: string): void {
   const instanceId = viewInstanceId.value;
   if (!instanceId) return;
-  navDd.closeMenu();
   closeSheet();
   emit("navigateGroup", instanceId, groupId);
-}
-
-function onNavSelect(value: string): void {
-  const [kind, id] = value.split(":") as ["bot" | "group", string];
-  if (kind === "bot") openOtherBot(id);
-  else openGroup(id);
 }
 
 async function renameTopic(topicId: string, title: string) {
@@ -558,6 +590,10 @@ const props = defineProps<{
   botId?: string;
   topicId?: string;
   paneMode?: "primary" | "split";
+  /** Split workbench, multi-column: the 32px column header above already names this
+   *  Bot, so the metadata row becomes the shared 28px chip strip instead of this
+   *  two-line 44px header. Single column keeps the original header untouched. */
+  splitCompactHeader?: boolean;
 }>();
 
 /** Split-workbench target: when instanceId+botId are provided, identity (avatar, name,
@@ -572,6 +608,7 @@ const scopedTarget = computed(() =>
     ? null
     : props.instanceId && props.botId
       ? {
+          kind: "bot" as const,
           instanceId: props.instanceId,
           botId: props.botId,
           ...(props.topicId ? { topicId: props.topicId } : {}),
@@ -792,12 +829,6 @@ const timelineFeed = useConversationTimelineFeed({
   reloadKey: timelineReloadKey,
 });
 
-const splitLayout = useSplitLayoutStore();
-/** The layout primary hosting this pane (provided by SplitWorkbench; null for
- *  the standalone primary pane). Scoped columns open dispatched sessions here. */
-const injectedPrimaryKey = inject(splitPrimaryKey, null);
-const dispatchedDd = useDropdown();
-
 /** Sessions this topic dispatched (system dispatch notices), de-duplicated by alias.
  *  Scoped columns read their own timeline feed; the primary pane reads the selection. */
 const dispatchedSessions = computed(() => {
@@ -851,7 +882,6 @@ function openDispatchedInSplit(sessionAlias: string): void {
   const instanceId = dispatchedInstanceId();
   const primary = dispatchedBotPrimary();
   if (!instanceId || !primary) return;
-  dispatchedDd.closeMenu();
   void instancesStore.loadSessions(instanceId).catch(() => {});
   splitLayout.reopenDispatchedSession(primary, instanceId, sessionAlias);
 }
@@ -861,7 +891,6 @@ function focusDispatched(sessionAlias: string): void {
   const instanceId = dispatchedInstanceId();
   const primary = dispatchedBotPrimary();
   if (!instanceId || !primary) return;
-  dispatchedDd.closeMenu();
   const column = dispatchedColumns(primary, instanceId, sessionAlias)[0];
   if (column) splitLayout.focusColumn(primary, column.id);
   else {
@@ -920,9 +949,12 @@ const paneScrollKey = computed(() => {
         </span>
         <span class="max-w-36 truncate text-xs font-semibold text-fg">{{ bot?.name ?? $t("bot.nav.title") }}</span>
       </div>
-      <button type="button" data-test="mobile-bot-more" :aria-label='$t("common.more")'
-              class="glass-control glass-btn pointer-events-auto grid h-11 w-11 place-items-center rounded-full text-fg"
-              @click="openSheet('more')"><MoreHorizontal :size="20" /></button>
+      <div class="pointer-events-auto flex shrink-0 items-center gap-1.5">
+        <MobileSplitPagesButton v-if="pagerContext && pagerContext.total > 1" :primary="pagerContext.primary" />
+        <button type="button" data-test="mobile-bot-more" :aria-label='$t("common.more")'
+                class="glass-control glass-btn grid h-11 w-11 place-items-center rounded-full text-fg"
+                @click="openSheet('more')"><MoreHorizontal :size="20" /></button>
+      </div>
     </div>
     <!-- Parked topic trigger (<lg): see openMobileTopics. Only the TRIGGER moves
          offscreen — its sheet is a sibling, so it must not inherit clip, opacity or
@@ -952,7 +984,7 @@ const paneScrollKey = computed(() => {
          purpose (same as GroupPane): a backdrop-filtered ancestor becomes the containing
          block for fixed/absolute descendants and would trap TopicSwitcher's popover,
          confirm dialog and row menu inside this header. -->
-    <header data-conversation-header class="hidden lg:flex shrink-0 min-h-11 items-center gap-2.5 bg-surface px-3 lg:px-5 py-1.5">
+    <header v-if="!props.splitCompactHeader" data-conversation-header class="hidden lg:flex shrink-0 min-h-11 items-center gap-2.5 bg-surface px-3 lg:px-5 py-1.5">
       <div class="flex items-center gap-3 min-w-0">
         <BotAvatar :key="avatarActivityKey" :avatar="bot?.avatar" :driver="botDriver" :name="bot?.name" :size="32"
                    :blink-key="blinkKey"
@@ -1008,86 +1040,97 @@ const paneScrollKey = computed(() => {
         </div>
       </div>
 
-      <!-- Actions: Edit, Delete -->
+      <!-- Actions: dispatched sessions, edit, delete. "Talk with another Bot" lives
+           in the mobile ⋯ sheet only: the desktop sidebar already lists every Bot
+           and Group, so the header control was a second way to the same places. -->
       <div class="ml-auto flex shrink-0 items-center gap-0.5">
-        <div class="relative">
-          <button
-            type="button"
-            :ref="(el) => (navDd.trigger = el as HTMLElement | null)"
-            data-test="direct-nav-button"
-            :aria-haspopup="true"
-            :aria-expanded="navDd.open"
-            class="flex items-center gap-1 rounded-sm px-1 text-xs transition-colors"
-            :class="navDd.open ? 'bg-surface-2 text-fg' : 'text-fg-muted hover:bg-surface-2 hover:text-fg'"
-            @click="navDd.toggle()"
-          >
-            {{ $t("bot.nav.talkWith") }}
-            <ChevronDown :size="12" class="shrink-0 transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="navDd.open ? 'rotate-180' : ''" />
-          </button>
-          <DropdownPanel :dd="navDd" width="w-64" placement="bottom-end"
-                         :title='$t("bot.nav.talkWith")' test-id="direct-nav-menu" role="menu"
-                         :groups="navGroups" @select="onNavSelect" />
-        </div>
-      <!-- Actions: dispatched sessions, nav, edit, delete -->
-      <div v-if="dispatchedSessions.length > 0" class="relative shrink-0">
-        <button
-          type="button"
-          :ref="(el) => (dispatchedDd.trigger = el as HTMLElement | null)"
-          data-test="dispatched-menu-button"
-          :aria-haspopup="true"
-          :aria-expanded="dispatchedDd.open"
-          class="flex items-center gap-1 rounded-md border border-hairline bg-bg/50 px-2 py-0.5 text-xs font-medium transition-colors dark:bg-white/[0.04]"
-          :class="dispatchedDd.open ? 'bg-fill-strong text-fg' : 'text-fg-muted hover:bg-fill-hover hover:text-fg'"
-          @click="dispatchedDd.toggle()"
-        >
-          {{ $t("bot.chat.dispatchedTitle") }} ({{ dispatchedSessions.length }})
-          <ChevronDown :size="12" class="shrink-0 transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="dispatchedDd.open ? 'rotate-180' : ''" />
-        </button>
-        <div v-if="dispatchedDd.open" data-test="dispatched-menu"
-             class="absolute right-0 top-full z-40 mt-1 max-h-72 w-72 overflow-y-auto thin-scroll rounded-lg border border-hairline bg-raised shadow-float">
-          <div v-for="row in dispatchedSessions" :key="row.sessionAlias" data-test="dispatched-row"
-               class="flex w-full items-center gap-2 border-b border-hairline px-3 py-2 last:border-b-0">
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-xs font-medium text-fg">{{ row.displayName ?? row.sessionAlias }}</span>
-              <span class="block truncate text-xs text-fg-muted">{{ row.agent }}</span>
-            </span>
-            <span class="flex shrink-0 items-center gap-1">
-              <button type="button" data-test="dispatched-open"
-                      class="rounded-md border border-hairline px-1.5 py-0.5 text-xs font-medium text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg"
-                      @click="openDispatchedInSplit(row.sessionAlias)">{{ $t("bot.chat.dispatchedOpen") }}</button>
-              <button v-if="isDispatchedOpen(row.sessionAlias)" type="button" data-test="dispatched-focus"
-                      class="rounded-md border border-hairline px-1.5 py-0.5 text-xs font-medium text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg"
-                      @click="focusDispatched(row.sessionAlias)">{{ $t("bot.chat.dispatchedFocus") }}</button>
-            </span>
-          </div>
-        </div>
-      </div>
-        <button
-          v-if="!scopedTarget"
-          type="button"
-          data-test="edit-bot-button"
-          :title="$t('bot.actions.edit')"
-          :aria-label="$t('bot.actions.edit')"
-          class="grid h-8 w-8 place-items-center rounded-lg text-fg-muted transition-colors hover:bg-raised hover:text-fg"
-          @click="editDialogOpen = true"
-        >
-          <Pencil :size="14" />
-        </button>
-        <button
-          v-if="!scopedTarget"
-          type="button"
-          data-test="delete-bot-button"
-          :title="bot?.retired ? $t('bot.removal.removed') : $t('bot.removal.action')"
-          :aria-label="$t('bot.removal.action')"
-          :disabled="bot?.retired === true"
-          class="grid h-8 w-8 place-items-center rounded-lg text-fg-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
-          @click="openRemoval"
-        >
-          <Trash2 :size="14" />
-        </button>
+        <BotHeaderActions
+          :rows="dispatchedSessions"
+          :is-open="isDispatchedOpen"
+          :scoped="!!scopedTarget"
+          :retired="bot?.retired === true"
+          @edit="editDialogOpen = true"
+          @remove="openRemoval"
+          @open-dispatched="openDispatchedInSplit"
+          @focus-dispatched="focusDispatched" />
       </div>
       <slot name="actions" />
     </header>
+
+    <!-- Split workbench, multi-column: the 32px column header above already names this
+         Bot, so this row carries only the metadata — the same shared 28px strip the
+         Session column renders, which is what keeps both column tops at 60px. -->
+    <OverflowChipStrip v-else data-test="split-bot-strip">
+      <template #leading>
+        <div class="max-w-[11rem] min-w-0">
+          <TopicSwitcher
+            v-if="!isMobile"
+            variant="direct"
+            :topics="viewTopics"
+            :active-topic-id="viewActiveTopicId"
+            :preview-topic="previewTopic"
+            :rename-topic="renameTopic"
+            :archive-topic="archiveTopic"
+            :restore-topic="restoreTopic"
+            :teardown-topic="teardownTopic"
+            :clear-topic="clearTopic"
+            :fork-topic="!scopedTarget && forkSupported ? openForkFromTopic : undefined"
+            :abandon-unknown-runs="abandonUnknownRuns"
+            @select="onTopicSelect"
+            @create="onCreateTopicRequest"
+          />
+        </div>
+      </template>
+      <span v-if="bot?.workspace" class="split-chip" :title="bot.workspace">
+        <Folder :size="11" class="shrink-0 text-warn" aria-hidden="true" />
+        <span class="truncate">{{ bot.workspace }}</span>
+      </span>
+      <span v-if="bot?.agent" class="split-chip" :title="bot.agent">
+        <span class="truncate">{{ bot.agent }}</span>
+      </span>
+      <span v-if="bot?.model" class="split-chip" :title="bot.model">
+        <span class="truncate">{{ bot.model }}</span>
+      </span>
+      <span v-if="bot?.role?.trim()" class="split-chip" :title="bot.role">
+        <span class="truncate">{{ bot.role }}</span>
+      </span>
+      <template #trailing>
+        <BotHeaderActions
+          compact
+          :rows="dispatchedSessions"
+          :is-open="isDispatchedOpen"
+          :scoped="!!scopedTarget"
+          :retired="bot?.retired === true"
+          @edit="editDialogOpen = true"
+          @remove="openRemoval"
+          @open-dispatched="openDispatchedInSplit"
+          @focus-dispatched="focusDispatched" />
+      </template>
+      <template #popover>
+        <div class="flex flex-col gap-1">
+          <div data-test="overflow-popover-status" class="flex items-center gap-2 px-2 py-1 text-xs">
+            <span class="h-2 w-2 shrink-0 rounded-full" :class="bot?.enabled ? 'bg-run' : 'bg-fg-muted'" aria-hidden="true" />
+            <span class="text-fg">{{ bot?.enabled ? t('bot.status.enabled') : t('bot.status.disabled') }}</span>
+          </div>
+          <div v-if="bot?.role?.trim()" data-test="overflow-popover-role" class="px-2 py-1 text-xs">
+            <span class="block text-[10px] uppercase tracking-wide text-fg-muted">{{ t('bot.dialog.role') }}</span>
+            <span class="block break-words text-fg">{{ bot.role }}</span>
+          </div>
+          <div v-if="bot?.workspace" data-test="overflow-popover-workspace" class="px-2 py-1 text-xs">
+            <span class="block text-[10px] uppercase tracking-wide text-fg-muted">{{ t('files.title') }}</span>
+            <span class="block break-all font-mono text-fg">{{ bot.workspace }}</span>
+          </div>
+          <div v-if="bot?.agent" data-test="overflow-popover-agent" class="px-2 py-1 text-xs">
+            <span class="block text-[10px] uppercase tracking-wide text-fg-muted">{{ t('bot.fields.agent') }}</span>
+            <span class="block break-all text-fg">{{ bot.agent }}</span>
+          </div>
+          <div v-if="bot?.model" data-test="overflow-popover-model" class="px-2 py-1 text-xs">
+            <span class="block text-[10px] uppercase tracking-wide text-fg-muted">{{ t('bot.dialog.model') }}</span>
+            <span class="block break-all font-mono text-fg">{{ bot.model }}</span>
+          </div>
+        </div>
+      </template>
+    </OverflowChipStrip>
 
     <div v-if="bot?.retired" data-test="removed-bot-banner" class="bg-surface/60 px-3 lg:px-5 py-1.5 text-xs text-fg-muted">
       {{ $t("bot.removal.removedBanner") }}
@@ -1302,8 +1345,21 @@ const paneScrollKey = computed(() => {
       @close="forkTarget = null"
     />
 
-    <!-- Bot ⋯ sheet (<lg): the desktop header's nav / edit / delete entries. -->
+    <!-- Bot ⋯ sheet (<lg): topics, "talk with", edit, delete. The desktop header
+         carries topics, dispatched sessions, edit and delete; "talk with" is
+         mobile-only because the sidebar already lists Bots and Groups there. -->
     <MobileSheet v-if="activeSheet === 'more'" :title='$t("common.more")' test-id="mobile-bot-more-sheet" @close="closeSheet">
+      <!-- The pager entries lead: in a split view this sheet is one tap away from
+           the pages, and a single page offers adding one. -->
+      <button v-if="pagerContext" type="button"
+              :data-test="pagerContext.total > 1 ? 'sheet-split-pages' : 'sheet-split-add'"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              @click="pagerContext.total > 1 ? (closeSheet(), openBotPagesSheet()) : (closeSheet(), openBotAddSheet())">
+        <Columns2 :size="18" class="shrink-0 text-fg-muted" />
+        <span class="min-w-0 flex-1 truncate">{{ pagerContext.total > 1
+          ? `${t('split.pages.title')} (${pagerContext.index + 1}/${pagerContext.total})`
+          : t('split.pages.add') }}</span>
+      </button>
       <!-- Topics live here on mobile (the floating header has no subtitle row). The
            row hands off to the parked trigger, so the topic sheet outlives this one. -->
       <button v-if="timelineSupported" type="button" data-test="sheet-bot-topic"
@@ -1336,7 +1392,7 @@ const paneScrollKey = computed(() => {
       </button>
     </MobileSheet>
 
-    <!-- "Talk with" sheet: the same other-bots + groups lists as the desktop nav menu. -->
+    <!-- "Talk with" sheet: other Bots plus the Groups this Bot belongs to. -->
     <MobileSheet v-if="activeSheet === 'nav'" :title='$t("bot.nav.talkWith")' test-id="bot-nav-sheet" @close="closeSheet">
       <p class="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{{ $t("bot.nav.talkWith") }}</p>
       <button v-for="other in otherBots" :key="other.id" type="button" data-test="sheet-bot-option"

@@ -53,6 +53,11 @@ export const useFilesStore = defineStore("files", () => {
   // Standalone read-only summary for the header chip — independent of the browsed
   // workspace above, so showing it never disturbs file-browser navigation state.
   const gitSummary = ref<GitSummary | null>(null);
+  /** Same summaries keyed by `${instanceId}\0${workspace}`. The single `gitSummary`
+   *  above follows whichever workspace was loaded last, which a split workbench
+   *  cannot afford: two columns on different workspaces would show the same
+   *  branch. Panes read their own entry through `gitSummaryFor`. */
+  const gitSummaryByKey = ref<Record<string, GitSummary | null>>({});
   const query = ref("");
   const results = ref<string[]>([]);
   const searchTruncated = ref(false);
@@ -70,7 +75,12 @@ export const useFilesStore = defineStore("files", () => {
   let diffRequestId = 0;
   let workspaceEpoch = 0;
   let lastListTreeError = "";
-  let gitSummaryRevision = 0;
+  /** One revision per `${instanceId}\0${workspace}`: two columns on different
+   *  workspaces load concurrently, and a shared counter would let the second
+   *  column's request cancel the first one's response. */
+  const gitSummaryRevisions = new Map<string, number>();
+  /** Which workspace the legacy single `gitSummary` mirrors — the most recently
+   *  requested one, so the single pane keeps working unchanged. */
   let activeGitSummaryKey = "";
   const searchOpts = ref<{ mode: "name" | "content"; matchCase: boolean; wholeWord: boolean; regex: boolean; include: string; exclude: string }>({
     mode: "content", matchCase: false, wholeWord: false, regex: false, include: "", exclude: "",
@@ -129,9 +139,28 @@ export const useFilesStore = defineStore("files", () => {
   function resetForAccountChange(): void {
     reset({ persist: false });
     instanceId.value = null;
-    gitSummaryRevision += 1;
+    gitSummaryRevisions.clear();
     activeGitSummaryKey = "";
     gitSummary.value = null;
+    gitSummaryByKey.value = {};
+  }
+
+  function gitSummaryKey(id: string, ws: string): string {
+    return `${id}\0${ws}`;
+  }
+  /** Git summary for one workspace, independent of what any other pane loaded.
+   *  `null` until a load settles (or the workspace is not a git repo). */
+  function gitSummaryFor(id: string | null | undefined, ws: string | null | undefined): GitSummary | null {
+    if (!id || !ws) return null;
+    return gitSummaryByKey.value[gitSummaryKey(id, ws)] ?? null;
+  }
+  /** Write one workspace's summary into its keyed slot. The legacy single value
+   *  mirrors only the most recently requested workspace, so the single-pane
+   *  header keeps working unchanged without coupling the columns. */
+  function writeGitSummary(id: string, ws: string, summary: GitSummary | null): void {
+    const key = gitSummaryKey(id, ws);
+    gitSummaryByKey.value = { ...gitSummaryByKey.value, [key]: summary };
+    if (key === activeGitSummaryKey) gitSummary.value = summary;
   }
 
   async function selectWorkspace(id: string, ws: string): Promise<void> {
@@ -227,22 +256,26 @@ export const useFilesStore = defineStore("files", () => {
       return;
     }
     const key = `${id}\0${ws}`;
-    const revision = ++gitSummaryRevision;
-    if (activeGitSummaryKey !== key) gitSummary.value = null;
-    activeGitSummaryKey = key;
+    const revision = (gitSummaryRevisions.get(key) ?? 0) + 1;
+    gitSummaryRevisions.set(key, revision);
     const user = cacheUser();
+    const isCurrent = () => gitSummaryRevisions.get(key) === revision && cacheUser() === user;
+    if (activeGitSummaryKey !== key) {
+      activeGitSummaryKey = key;
+      gitSummary.value = null;
+    }
     if (user) {
       const hot = viewCache.peek<{ summary: GitSummary | null }>(user, "git-summary", id, ws);
       const cached = hot ?? await viewCache.read<{ summary: GitSummary | null }>(user, "git-summary", id, ws);
-      if (revision !== gitSummaryRevision || activeGitSummaryKey !== key || cacheUser() !== user) return;
-      if (cached) gitSummary.value = cached.summary;
+      if (!isCurrent()) return;
+      if (cached) writeGitSummary(id, ws, cached.summary);
     }
     try {
       const r = await api.rpc<FsDiffResult>(id, "control.fs.diff", { workspace: ws });
-      if (revision !== gitSummaryRevision || activeGitSummaryKey !== key) return;
+      if (!isCurrent()) return;
       if (isErrorPayload(r)) {
         if (isNotGitError(r)) {
-          gitSummary.value = null;
+          writeGitSummary(id, ws, null);
           if (user && cacheUser() === user) {
             void viewCache.write(user, "git-summary", id, ws, { summary: null });
           }
@@ -251,16 +284,17 @@ export const useFilesStore = defineStore("files", () => {
       }
       const branch = typeof r.branch === "string" ? r.branch : undefined;
       const detached = r.detached === true;
-      gitSummary.value = {
+      const summary: GitSummary = {
         workspace: ws,
         changedCount: r.files.length,
         ...(branch ? { branch } : {}),
         ...(detached ? { detached: true } : {}),
       };
-      if (user && cacheUser() === user) void viewCache.write(user, "git-summary", id, ws, { summary: gitSummary.value });
+      writeGitSummary(id, ws, summary);
+      if (user && cacheUser() === user) void viewCache.write(user, "git-summary", id, ws, { summary });
     } catch {
       // A transient refresh failure keeps a cache-seeded summary visible.
-      if (revision === gitSummaryRevision && activeGitSummaryKey === key && !user) gitSummary.value = null;
+      if (isCurrent() && !user) writeGitSummary(id, ws, null);
     }
   }
 
@@ -531,9 +565,9 @@ export const useFilesStore = defineStore("files", () => {
   watch(() => auth.account?.username ?? null, () => resetForAccountChange(), { flush: "sync" });
 
   return {
-    instanceId, workspace, path, entries, file, diff, diffPath, notGit, changed, gitSummary, tab, query, results, searchTruncated, searching, loading, error,
+    instanceId, workspace, path, entries, file, diff, diffPath, notGit, changed, gitSummary, gitSummaryByKey, tab, query, results, searchTruncated, searching, loading, error,
     root, sep: sepChar, tree, expanded, loadingDirs, hits, searchOpts,
-    reset, selectWorkspace, list, open, openFile, up, search, loadDiff, loadStatus, loadGitSummary, refresh,
+    reset, selectWorkspace, list, open, openFile, up, search, loadDiff, loadStatus, loadGitSummary, gitSummaryFor, refresh,
     listTree, toggleExpand, absPath,
     createEntry, renameEntry, deleteEntry, downloadEntry,
     readFile, readDiff, saveFile,

@@ -98,6 +98,9 @@ export default {
         press: "var(--shadow-press)",
         pop: "var(--shadow-pop)",
         dialog: "var(--shadow-dialog)",
+        // The message input: same glass rim, but the resting composer shadow
+        // instead of the overlay one (see style.css).
+        composer: "var(--shadow-composer)",
         // Buttons carry their own weight: a specular top edge plus one low,
         // hue-tinted shadow for a filled primary, a plain contact shadow for a
         // raised (secondary) face. Never the overlay shadow — see style.css.
@@ -105,6 +108,7 @@ export default {
         "btn-raised": "var(--shadow-btn-raised)",
         glass: "inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border)",
         "glass-float": "inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--glass-shadow)",
+        "glass-composer": "inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--shadow-composer)",
       },
       zIndex: {
         // The overlay ladder. Tailwind's numeric scale stops at 50, so the
