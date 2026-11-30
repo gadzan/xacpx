@@ -1,5 +1,5 @@
 /**
- * Windows legacy raw `--agent` selector vs acpx@0.22.0 (spike written against 0.13.0; backfill verified still present on 0.15.1, 0.16.0, 0.19.5, and 0.22.0).
+ * Windows legacy raw `--agent` selector vs acpx@0.23.0 (spike written against 0.13.0; backfill verified still present on 0.15.1, 0.16.0, 0.19.5, 0.22.0, and — by source comparison, since Case A/B are Windows-only — 0.23.0).
  *
  * Proves historical built-in sessions resume when xacpx passes only the raw
  * command as selector — no xacpx-managed migration overlay, no guessed argv.
@@ -324,9 +324,14 @@ for (const kind of TRANSPORTS) {
   }, { timeout: 180_000 });
 }
 
-test("sanity: installed acpx is 0.19.x or 0.22.x (spike depends on built-in backfill)", async () => {
+test("sanity: installed acpx is 0.19.x, 0.22.x or 0.23.x (spike depends on built-in backfill)", async () => {
   const versionFile = join(process.cwd(), "node_modules", "acpx", "package.json");
   const pkg = JSON.parse(await readFile(versionFile, "utf8")) as { version: string };
-  expect(pkg.version.startsWith("0.19.") || pkg.version.startsWith("0.22.")).toBe(true);
+  // 0.23.0 is attested by source, not by this spike: acpx's
+  // `src/acp/builtin-command-migration.ts` and `src/agent-registry.ts` are
+  // byte-identical to 0.22.0, so the legacy raw-selector backfill behaves the
+  // same. Case A/B below are Windows-only and cannot re-verify it on the Unix
+  // jobs, which is why the source comparison is the evidence recorded here.
+  expect(pkg.version.startsWith("0.19.") || pkg.version.startsWith("0.22.") || pkg.version.startsWith("0.23.")).toBe(true);
   expect(ACPX.length).toBeGreaterThan(0);
 });

@@ -164,6 +164,11 @@ Built-in templates (use `driver` only; let `acpx` resolve the alias):
 | `reasonix` | `"reasonix"` |
 | `trae` | `"trae"` |
 | `zeroclaw` | `"zeroclaw"` |
+| `antigravity` | `"antigravity"` |
+| `devin` | `"devin"` |
+| `fast-agent` | `"fast-agent"` |
+| `fx` | `"fx"` |
+| `junie` | `"junie"` |
 
 Add templates via chat with `/agent add <name>` or from the terminal with `xacpx agent add <name>`. Adding an agent that already has the same configuration is idempotent; a name conflict with different settings prompts you to delete first.
 

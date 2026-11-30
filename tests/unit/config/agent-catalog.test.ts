@@ -209,3 +209,42 @@ test("the acpx 0.20/0.22 builtins probe their own binaries when not builtin", ()
     expect(none.find((e) => e.driver === driver)!.installed).toBe("unknown");
   }
 });
+
+// acpx 0.16–0.17 builtins (plus fast-agent) that xacpx's template list had drifted
+// behind: command-free templates, so the launch argv stays owned by acpx's registry.
+test("antigravity, devin, fast-agent, fx and junie are command-free usable templates", () => {
+  for (const driver of ["antigravity", "devin", "fast-agent", "fx", "junie"]) {
+    expect(getAgentTemplate(driver)).toEqual({ driver });
+    expect(listAgentTemplates()).toContain(driver);
+  }
+  expect(registry.resolve("devin")).toEqual(["devin", "acp"]);
+  expect(registry.resolve("fast-agent")).toEqual(["uvx", "fast-agent-mcp", "acp"]);
+  expect(registry.resolve("fx")).toEqual(["fx", "acp"]);
+  expect(registry.resolve("junie")).toEqual(["junie", "--acp=true"]);
+});
+
+test("antigravity probes its platform launch binary and fast-agent is builtin via uvx", () => {
+  // acpx launches antigravity through `agy_acp_server.par` (`.exe` on win32).
+  const seen: string[] = [];
+  catalog(cfg({}), { probe: (bin) => { seen.push(bin); return false; } });
+  expect(seen).toContain(process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par");
+  const cat = catalog(cfg({}), { probe: () => false });
+  expect(cat.find((e) => e.driver === "fast-agent")!.installed).toBe("builtin");
+  for (const [driver, binary] of [
+    ["devin", "devin"],
+    ["fx", "fx"],
+    ["junie", "junie"],
+  ] as const) {
+    const yes = catalog(cfg({}), { probe: (bin) => bin === binary });
+    expect(yes.find((e) => e.driver === driver)!.installed).toBe("yes");
+    expect(cat.find((e) => e.driver === driver)!.installed).toBe("unknown");
+  }
+});
+
+// Sync guard: every built-in acpx agent must have a template here, else `/agent add`
+// and both web pickers can't reach it. Aliases (factory-droid/factorydroid → droid)
+// are resolvable but not listed by `list()`, so they are not expected.
+test("every acpx built-in agent has an xacpx template (sync guard)", () => {
+  const missing = registry.list().filter((driver) => getAgentTemplate(driver) === null);
+  expect(missing).toEqual([]);
+});

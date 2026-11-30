@@ -9,6 +9,7 @@ import { createDaemonController } from "../daemon/create-daemon-controller";
 import { isProcessAlive, resolveDaemonPaths, resolveRuntimeDirFromConfigPath } from "../daemon/daemon-files";
 import { resolveRuntimePaths, type RuntimePaths } from "../main";
 import { StateStore, type StateLoadReport } from "../state/state-store";
+import { checkAntigravity } from "./checks/antigravity-check";
 import { checkAcpx } from "./checks/acpx-check";
 import { checkConversationRouter } from "./checks/conversation-router-check";
 import { checkBridge } from "./checks/bridge-check";
@@ -49,6 +50,7 @@ interface DoctorDeps {
   checkLogs?: typeof checkLogs;
   checkWechat?: typeof checkWechat;
   checkAcpx?: typeof checkAcpx;
+  checkAntigravity?: typeof checkAntigravity;
   checkBridge?: typeof checkBridge;
   checkPlugins?: typeof checkPlugins;
   checkOrchestrationHealth?: () => Promise<DoctorCheckResult>;
@@ -132,6 +134,21 @@ export async function runDoctor(options: DoctorRunOptions = {}, deps: DoctorDeps
           loadConfig: sharedLoadConfig,
           resolveRuntimePaths: () => runtimePaths,
         }),
+    },
+    {
+      id: "antigravity",
+      run: async () => {
+        // An unreadable config is not this check's failure to report: the config
+        // check already owns it, and every other consumer tolerates the same
+        // condition. Treat it as "no agent uses the driver" and skip.
+        let config: AppConfig;
+        try {
+          config = await sharedLoadConfig(runtimePaths.configPath);
+        } catch {
+          return { id: "antigravity", label: "Antigravity", severity: "skip", summary: "configuration could not be loaded" };
+        }
+        return await (deps.checkAntigravity ?? checkAntigravity)({ config });
+      },
     },
     {
       id: "bridge",

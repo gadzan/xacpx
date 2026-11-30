@@ -31,8 +31,10 @@ const DIST_MARKER = "/dist/";
  * Path to the shim entry script. Unbundled dev runs (module URL still ends in .ts)
  * resolve the sibling .ts source, which the dev runtime (bun) executes directly —
  * checked FIRST so a checkout path that happens to contain `/dist/` cannot
- * misresolve. Bundled builds (cli.js AND bridge/bridge-main.js both sit under
- * dist/) anchor on the last `/dist/` segment.
+ * misresolve. Bundled builds keep the entrypoints directly under `dist/`
+ * (cli.js AND bridge/bridge-main.js both sit there), so the built entry is
+ * `<dist>/adapters/hermes-acp-shim.js`. `tests/unit/scripts/shim-build-output.test.ts`
+ * fails if that path stops existing on disk.
  */
 export function resolveHermesAcpShimEntry(moduleUrl: string = import.meta.url): string {
   if (moduleUrl.endsWith(".ts")) {

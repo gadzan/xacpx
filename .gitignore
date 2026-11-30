@@ -4,6 +4,10 @@ wexin-agent-sdk
 node_modules/
 dist
 !/packages/relay-protocol/dist/
+
+# Playwright artifacts (reports + failure screenshots) — never version control.
+test-results/
+playwright-report/
 .worktrees/
 # Test-built Runtime Worker bundles. They must live inside the repository's
 # package scope so their external `acpx/runtime` import resolves, but they are
@@ -37,3 +41,6 @@ packages/docs/.vitepress/dist
 
 # Agent session decision logs (never product artifacts)
 /.audit/
+
+# bun transpiler cache redirected here by the eval sandbox
+Library/
