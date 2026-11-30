@@ -416,6 +416,74 @@ describe("SplitWorkbench.vue", () => {
     expect(store.layoutFor(primary).columns.map((c) => c.id)).toEqual(before);
   });
 
+  it("a light tug inside the source column shows no seam and drops back home", async () => {
+    seedInstance(["a1", "a2", "a3"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.addColumn(primary, sessionTarget("a3"), "manual");
+    const before = store.layoutFor(primary).columns.map((c) => c.id);
+    const wrapper = mountOnBody();
+    await flushPromises();
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    const header = wrapper.findAll('[data-test="split-column-header"]')[1]!;
+    // The identity row always advertises the drag affordance.
+    expect(header.classes()).toContain("cursor-grab");
+    expect(header.classes()).toContain("select-none");
+    // Column 1 spans 300..600: a tug to 406 is past the 5px threshold but still
+    // over the source column's own seam, so no indicator renders.
+    await header.trigger("pointerdown", { pointerId: 6, button: 0, clientX: 400, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 6, clientX: 406, clientY: 10 });
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="split-drop-indicator"]')).toBeNull();
+    await header.trigger("pointerup", { pointerId: 6, clientX: 406, clientY: 10 });
+    await flushPromises();
+    expect(store.layoutFor(primary).columns.map((c) => c.id)).toEqual(before);
+  });
+
+  it("the insertion seam accounts for horizontal scroll", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountOnBody();
+    await flushPromises();
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 900, height: 600, top: 0, left: 0, right: 900, bottom: 600, x: 0, y: 0 }),
+    });
+    Object.defineProperty(container.element, "scrollLeft", { configurable: true, get: () => 200 });
+    // Scrolled 200px right: column 0 occupies viewport -200..100, column 1 100..400.
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          width: 300, height: 600, top: 0,
+          left: i * 300 - 200, right: (i + 1) * 300 - 200, bottom: 600, x: i * 300 - 200, y: 0,
+        }),
+      });
+    });
+    const header = wrapper.findAll('[data-test="split-column-header"]')[0]!;
+    await header.trigger("pointerdown", { pointerId: 7, button: 0, clientX: 20, clientY: 10 });
+    // Viewport x=350 sits in column 1's right half → seam 2, i.e. content x=600.
+    await header.trigger("pointermove", { pointerId: 7, clientX: 350, clientY: 10 });
+    await flushPromises();
+    const indicator = document.querySelector('[data-test="split-drop-indicator"]') as HTMLElement | null;
+    expect(indicator).not.toBeNull();
+    expect(indicator!.style.left).toBe("600px");
+    await header.trigger("pointerup", { pointerId: 7, clientX: 350, clientY: 10 });
+    await flushPromises();
+  });
+
   it("the picker lists enabled bots and opens a bot column", async () => {
     seedInstance();
     const wrapper = mountWorkbench();

@@ -151,7 +151,9 @@ interface ReorderDrag {
   active: boolean;
   x: number;
   y: number;
-  dropIndex: number;
+  /** Insertion seam, or null while the pointer is still over the source column's
+   *  own seam — dropping there reads as no move, so no indicator renders. */
+  dropIndex: number | null;
 }
 const headerDrag = ref<ReorderDrag | null>(null);
 let edgeScrollTimer = 0;
@@ -163,17 +165,21 @@ function columnRects(): DOMRect[] {
     .map((el) => el.getBoundingClientRect());
 }
 
-/** Which seam the pointer is over, as an insertion index. The seam the source
- *  column already occupies is skipped, so dropping back home reads as no move. */
-function dropIndexAt(clientX: number): number {
+/** Which seam the pointer is over, as an insertion index — or null while it is
+ *  still over the source column's own seam. The seam is computed first without
+ *  skipping anything: skipping the source seams inside the scan shifts every
+ *  later seam one step left, so a 6px nudge past the threshold would already
+ *  read as "move right". */
+function dropIndexAt(clientX: number): number | null {
   const drag = headerDrag.value;
-  if (!drag) return 0;
+  if (!drag) return null;
   const rects = columnRects();
+  let seam = rects.length;
   for (let i = 0; i < rects.length; i += 1) {
-    if (i === drag.fromIndex || i === drag.fromIndex + 1) continue;
-    if (clientX < rects[i]!.left + rects[i]!.width / 2) return i;
+    if (clientX < rects[i]!.left + rects[i]!.width / 2) { seam = i; break; }
   }
-  return rects.length;
+  if (seam === drag.fromIndex || seam === drag.fromIndex + 1) return null;
+  return seam;
 }
 
 function stopEdgeScroll(): void {
@@ -213,7 +219,7 @@ function onHeaderPointerDown(event: PointerEvent, index: number): void {
     active: false,
     x: event.clientX,
     y: event.clientY,
-    dropIndex: index,
+    dropIndex: null,
   };
 }
 
@@ -238,6 +244,7 @@ function finishDrag(event: PointerEvent): void {
   headerDrag.value = null;
   stopEdgeScroll();
   if (!drag.active) return;
+  if (drag.dropIndex === null) return;
   const toIndex = drag.dropIndex > drag.fromIndex ? drag.dropIndex - 1 : drag.dropIndex;
   const result = splitLayout.moveColumn(primaryKey.value, drag.fromIndex, toIndex);
   // The first column IS the layout primary: when the drag changed it, the global
@@ -262,13 +269,17 @@ function onReorderKeydown(event: KeyboardEvent): void {
   stopEdgeScroll();
 }
 
-/** Insertion seam, in the scrolling content's own coordinates. */
-const dropIndicatorLeft = computed<number>(() => {
+/** Insertion seam, in the scrolling content's own coordinates. Null while the
+ *  pointer is still over the source column's own seam — no indicator renders. */
+const dropIndicatorLeft = computed<number | null>(() => {
   const drag = headerDrag.value;
   const container = containerRef.value;
-  if (!drag?.active || !container) return 0;
+  if (!drag?.active || !container || drag.dropIndex === null) return null;
   const rects = columnRects();
-  const base = container.getBoundingClientRect().left + container.scrollLeft;
+  // Viewport rects minus the scrolled distance: scrolling right moves the
+  // content left under the viewport, so the content origin sits scrollLeft
+  // to the LEFT of the container's viewport edge.
+  const base = container.getBoundingClientRect().left - container.scrollLeft;
   if (drag.dropIndex <= 0) return (rects[0]?.left ?? 0) - base;
   if (drag.dropIndex >= rects.length) return (rects[rects.length - 1]?.right ?? 0) - base;
   return (rects[drag.dropIndex - 1]!.right + rects[drag.dropIndex]!.left) / 2 - base;
@@ -369,9 +380,9 @@ watch(listsSignature, () => {
 <template>
   <div ref="containerRef" data-test="split-workbench" class="relative flex h-full min-h-0 overflow-x-auto">
     <!-- Reorder insertion seam, drawn in the scrolling content's own coordinates. -->
-    <div v-if="headerDrag?.active" data-test="split-drop-indicator"
+    <div v-if="headerDrag?.active && dropIndicatorLeft !== null" data-test="split-drop-indicator"
          class="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-accent"
-         :style="{ left: `${dropIndicatorLeft}px` }" aria-hidden="true" />
+         :style="{ left: `${dropIndicatorLeft ?? 0}px` }" aria-hidden="true" />
     <template v-for="(column, index) in columns" :key="column.id">
       <!-- Draggable divider between columns (Pointer Events; dblclick equalizes). -->
       <div v-if="index > 0" data-test="split-divider"
@@ -393,8 +404,8 @@ watch(listsSignature, () => {
         <!-- Identity row (34px). Draggable: the grip and the blank header surface
              reorder the columns; the controls inside it do not. -->
         <header v-if="columns.length > 1" data-test="split-column-header"
-                class="flex h-[34px] shrink-0 items-center gap-1.5 border-b border-hairline bg-surface px-2"
-                :class="headerDrag?.active && headerDrag.fromIndex === index ? 'opacity-60' : ''"
+                class="flex h-[34px] shrink-0 cursor-grab select-none items-center gap-1.5 border-b border-hairline bg-surface px-2"
+                :class="headerDrag?.active && headerDrag.fromIndex === index ? 'opacity-60 cursor-grabbing' : ''"
                 @pointerdown="onHeaderPointerDown($event, index)"
                 @pointermove="onHeaderPointerMove"
                 @pointerup="finishDrag"

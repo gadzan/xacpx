@@ -258,7 +258,7 @@ export const useSplitLayoutStore = defineStore("splitLayout", {
       const noop = { newPrimary: primary, primaryChanged: false };
       if (!layout) return noop;
       const cols = layout.columns;
-      if (fromIndex === toIndex || fromIndex < 0 || fromIndex >= cols.length || toIndex < 0 || toIndex > cols.length) {
+      if (fromIndex === toIndex || fromIndex < 0 || fromIndex >= cols.length || toIndex < 0 || toIndex >= cols.length) {
         return noop;
       }
       const [moved] = cols.splice(fromIndex, 1);

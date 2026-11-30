@@ -54,7 +54,7 @@ const dd = useDropdown();
       <span v-else class="tabular-nums">{{ rows.length }}</span>
       <ChevronDown :size="12" class="shrink-0 transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="dd.open ? 'rotate-180' : ''" />
     </button>
-    <div v-if="dd.open" data-test="dispatched-menu"
+    <div v-if="dd.open" data-test="dispatched-menu" data-dd-panel
          class="absolute right-0 top-full z-40 mt-1 max-h-72 w-72 overflow-y-auto thin-scroll rounded-lg border border-hairline bg-raised shadow-float">
       <div v-for="row in rows" :key="row.sessionAlias" data-test="dispatched-row"
            class="flex w-full items-center gap-2 border-b border-hairline px-3 py-2 last:border-b-0">

@@ -107,8 +107,16 @@ function requestOpen(): void {
   hoverTimer = window.setTimeout(openNow, OPEN_DELAY_MS);
 }
 
-/** The pointer may travel from the strip into the popover without closing it:
- *  both ends cancel the other's timer. */
+/** The pointer entered the panel from the strip: travelling between the two
+ *  must not close it. Unlike `requestOpen`, this never starts the open timer —
+ *  the panel only opens from an overflowing strip (or the ⋯ trigger). */
+function cancelClose(): void {
+  clearTimeout(hoverTimer);
+  clearTimeout(leaveTimer);
+}
+
+/** The pointer left both the strip and the panel: give it a beat to come back
+ *  before closing, so travelling between the two never flickers. */
 function requestClose(): void {
   clearTimeout(hoverTimer);
   clearTimeout(leaveTimer);
@@ -178,7 +186,7 @@ onBeforeUnmount(() => {
     <div v-if="popoverOpen" ref="panel" data-test="overflow-popover"
          class="fixed z-40 max-w-[min(28rem,calc(100vw-16px))] rounded-lg border border-hairline bg-raised p-2 shadow-float"
          :style="popoverStyle"
-         @mouseenter="requestOpen"
+         @mouseenter="cancelClose"
          @mouseleave="requestClose">
       <slot name="popover" />
     </div>

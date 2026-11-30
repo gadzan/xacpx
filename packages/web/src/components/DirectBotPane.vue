@@ -1038,7 +1038,7 @@ const paneScrollKey = computed(() => {
       </template>
       <span v-if="bot?.workspace" class="split-chip" :title="bot.workspace">
         <Folder :size="11" class="shrink-0 text-warn" aria-hidden="true" />
-        <span class="max-w-[9rem] truncate">{{ bot.workspace }}</span>
+        <span class="truncate">{{ bot.workspace }}</span>
       </span>
       <span v-if="bot?.agent" class="split-chip" :title="bot.agent">
         <span class="truncate">{{ bot.agent }}</span>

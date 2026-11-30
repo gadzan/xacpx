@@ -351,7 +351,7 @@ onUnmounted(() => clearInterval(timer));
               :title="paneGitSummary.branch || $t('chat.viewChanges')"
               @click="files.tab = 'changes'; emit('show-files')">
         <GitBranch :size="11" class="shrink-0" :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'" />
-        <span v-if="paneGitSummary.branch" class="max-w-[7rem] truncate font-mono">{{ paneGitSummary.branch }}</span>
+        <span v-if="paneGitSummary.branch" class="truncate font-mono">{{ paneGitSummary.branch }}</span>
         <span v-else-if="paneGitSummary.detached" class="italic">{{ $t("files.detached") }}</span>
         <span class="h-1 w-1 shrink-0 rounded-full" :class="paneGitSummary.changedCount > 0 ? 'bg-warn' : 'bg-fg-muted'" aria-hidden="true" />
         <span :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'">{{ paneGitSummary.changedCount }}</span>
