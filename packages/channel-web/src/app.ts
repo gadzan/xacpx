@@ -5,6 +5,8 @@ import { MemoryMessageStore, compactHistoryMessage, createControlBridge, history
 import {
   MSG,
   RELAY_CAPABILITIES,
+  MAX_TOOL_STEPS,
+  REASONING_CAP,
   encodeEnvelope,
   isErrorPayload,
   parseControlPayload,
@@ -12,6 +14,8 @@ import {
   type ControlEventDto,
   type LiveTurnSnapshotDto,
   type SessionHistoryRowDto,
+  type ToolStepDto,
+  type TurnPartDto,
   type WebAgentDirectoryEndpointDto,
   type WebServerEvent,
 } from "@ganglion/xacpx-relay-protocol";
@@ -80,7 +84,51 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
   const ports = { current: options.port };
   const now = options.now ?? Date.now;
   const messages = new MemoryMessageStore(() => new Date(now()));
-  const turns = new Map<string, { text: string; startedAt: number }>();
+  interface LocalTurnBuffer {
+    text: string;
+    startedAt: number;
+    steps: Map<string, ToolStepDto>;
+    reasoning: string;
+    parts: TurnPartDto[];
+    /** Last message id at turn-start (0 = empty transcript). History places this
+     *  turn's `out` row right after it, so a peer card that lands mid-turn still
+     *  sits above the reply it caused. Mirrors the hub's durable live-slot. */
+    slotAfterId: number;
+    peerTriggerMessageId?: string;
+    nodeId?: string;
+  }
+  const turns = new Map<string, LocalTurnBuffer>();
+  const blankTurn = (startedAt: number): LocalTurnBuffer => ({
+    text: "",
+    startedAt,
+    steps: new Map(),
+    reasoning: "",
+    parts: [],
+    slotAfterId: 0,
+  });
+  const pushTextPart = (turn: LocalTurnBuffer, chunk: string): void => {
+    const last = turn.parts[turn.parts.length - 1];
+    if (last?.type === "text") last.text += chunk;
+    else turn.parts.push({ type: "text", text: chunk });
+  };
+  const pushReasoningPart = (turn: LocalTurnBuffer, chunk: string): void => {
+    const last = turn.parts[turn.parts.length - 1];
+    if (last?.type === "reasoning") {
+      last.text = (last.text + chunk).slice(0, REASONING_CAP);
+      return;
+    }
+    // Don't open a reasoning part on a blank chunk: some models stream
+    // empty/whitespace thought deltas that would render as an empty panel.
+    if (!chunk.trim()) return;
+    turn.parts.push({ type: "reasoning", text: chunk.slice(0, REASONING_CAP) });
+  };
+  const pushToolPart = (turn: LocalTurnBuffer, step: ToolStepDto): void => {
+    const i = turn.parts.findIndex((p) => p.type === "tool" && p.step.toolCallId === step.toolCallId);
+    if (i >= 0) (turn.parts[i] as Extract<TurnPartDto, { type: "tool" }>).step = step;
+    else turn.parts.push({ type: "tool", step });
+  };
+  const turnStatusOf = (ok: boolean, cancelled?: boolean): "done" | "cancelled" | "error" =>
+    cancelled ? "cancelled" : ok ? "done" : "error";
   const sessions = new Set<string>();
   const clients = new Set<Client>();
   const instanceName = localInstanceName(config);
@@ -271,7 +319,12 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     if (!("sessionAlias" in event) || typeof event.sessionAlias !== "string") return;
     const alias = event.sessionAlias;
     if (event.type === "turn-started") {
-      turns.set(alias, { text: "", startedAt: now() });
+      const startedAt = typeof event.startedAt === "number" ? event.startedAt : now();
+      turns.set(alias, {
+        ...blankTurn(startedAt),
+        ...(event.peerOrigin?.requestMessageId ? { peerTriggerMessageId: event.peerOrigin.requestMessageId } : {}),
+        ...(typeof event.nodeId === "string" ? { nodeId: event.nodeId } : {}),
+      });
       if (typeof event.queueItemId === "string") {
         const promoted = messages.promoteQueued({ instanceId: LOCAL_INSTANCE_ID, sessionAlias: alias, queueItemId: event.queueItemId });
         const waiting = earlyStarts.get(alias);
@@ -281,18 +334,136 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
           ids.add(event.queueItemId);
           earlyStarts.set(alias, ids);
         }
+        if (typeof event.nodeId === "string") {
+          messages.attachNodeId(LOCAL_INSTANCE_ID, alias, event.nodeId, { queueItemId: event.queueItemId });
+        }
       }
+      // A carried prompt (scheduled fire or drained queue) still needs its `in`
+      // row when no optimistic local prompt already wrote it: without this the
+      // transcript would show a reply with no visible cause. The in-flight RPC
+      // count tells an optimistic local prompt apart from a foreign one, and the
+      // tail check covers the race where the RPC already settled.
+      if (typeof event.prompt === "string" && event.prompt.length > 0 && typeof event.queueItemId !== "string") {
+        if (event.scheduled) {
+          const taskId = (event.scheduled as { taskId?: unknown }).taskId;
+          if (typeof taskId !== "string" || !messages.hasScheduledInbound(LOCAL_INSTANCE_ID, alias, taskId)) {
+            messages.append(LOCAL_INSTANCE_ID, alias, "in", event.prompt, { scheduled: event.scheduled });
+          }
+        } else if ((inflightPrompts.get(alias) ?? 0) === 0) {
+          const tail = messages.listBySession(LOCAL_ACCOUNT, LOCAL_INSTANCE_ID, alias, { limit: 1 }).messages;
+          const last = tail[tail.length - 1];
+          if (!(last && last.direction === "in" && last.text === event.prompt)) {
+            messages.append(LOCAL_INSTANCE_ID, alias, "in", event.prompt);
+          }
+        }
+        if (typeof event.nodeId === "string") {
+          messages.attachNodeId(LOCAL_INSTANCE_ID, alias, event.nodeId);
+        }
+      }
+      // Snapshot the durable live-slot AFTER the inbound reconciliation above:
+      // the prompt row just written (promoted queued row or appended in-row) is
+      // part of this turn's cause, so the reply belongs after it — never after a
+      // peer card that arrives while this turn is still running.
+      const started = turns.get(alias);
+      if (started) started.slotAfterId = messages.lastId(LOCAL_INSTANCE_ID, alias) ?? 0;
     } else if (event.type === "session-history") {
       installRecoveredHistory(alias, event.messages);
     } else if (event.type === "turn-output") {
-      const turn = turns.get(alias) ?? { text: "", startedAt: now() };
+      const turn = turns.get(alias) ?? blankTurn(now());
       turn.text += event.chunk;
+      pushTextPart(turn, event.chunk);
       turns.set(alias, turn);
+    } else if (event.type === "tool-event") {
+      const turn = turns.get(alias) ?? blankTurn(now());
+      if (turn.steps.has(event.step.toolCallId) || turn.steps.size < MAX_TOOL_STEPS) {
+        turn.steps.set(event.step.toolCallId, event.step);
+        pushToolPart(turn, event.step);
+      }
+      turns.set(alias, turn);
+    } else if (event.type === "turn-thought") {
+      const turn = turns.get(alias) ?? blankTurn(now());
+      turn.reasoning = (turn.reasoning + event.chunk).slice(0, REASONING_CAP);
+      pushReasoningPart(turn, event.chunk);
+      turns.set(alias, turn);
+    } else if (event.type === "agent-message") {
+      const updated = messages.updateAgentMessage(LOCAL_INSTANCE_ID, alias, event.message);
+      if (!updated) {
+        const direction = event.message.direction === "sent" ? "out" : "in";
+        messages.append(
+          LOCAL_INSTANCE_ID,
+          alias,
+          direction,
+          event.message.content,
+          { agentMessage: event.message },
+          undefined,
+          undefined,
+          new Date(event.message.createdAt).toISOString(),
+        );
+        // A peer turn's inbound row is appended AFTER its turn-started, so the
+        // buffer still holds the core's node id: stamp the row now or the web
+        // never offers a fork on the prompt that triggered this turn. Gate on
+        // peerTriggerMessageId: a BUSY target writes the card while SOME OTHER
+        // turn's buffer is live, and stamping from that unrelated buffer would
+        // fork at the wrong prompt.
+        const pending = turns.get(alias);
+        if (
+          pending?.nodeId
+          && direction === "in"
+          && pending.peerTriggerMessageId === event.message.messageId
+        ) {
+          messages.attachNodeId(LOCAL_INSTANCE_ID, alias, pending.nodeId, {
+            peerMessageId: event.message.messageId,
+          });
+        }
+      }
+    } else if (event.type === "agent-message-completion") {
+      messages.patchAgentMessageCompletionStatus(
+        LOCAL_INSTANCE_ID,
+        alias,
+        event.messageId,
+        event.completionStatus,
+      );
     } else if (event.type === "turn-finished") {
-      const turn = turns.get(alias);
-      const text = typeof event.text === "string" && event.text.length > 0 ? event.text : turn?.text ?? "";
-      if (text) messages.append(LOCAL_INSTANCE_ID, alias, "out", text);
+      const a = turns.get(alias);
       turns.delete(alias);
+      const peerTriggerMessageId = a?.peerTriggerMessageId ?? event.peerOrigin?.requestMessageId;
+      const steps = a ? [...a.steps.values()] : [];
+      const hasReasoning = (a?.reasoning.trim() ?? "").length > 0;
+      const hasStructured = steps.length > 0 || hasReasoning;
+      // Streamed text and the final text normally agree; the final text wins when
+      // present. A failed turn with no streamed output falls back to errorMessage
+      // so the transcript never shows a prompt with no answer.
+      let text = "";
+      if (typeof event.text === "string" && event.text.length > 0) text = event.text;
+      else if (a && a.text) text = a.text;
+      else if (!event.ok && typeof event.errorMessage === "string") text = event.errorMessage;
+      // Silent overflow tips are toast-only: never persist an empty out row for them.
+      if (event.silent && !hasStructured && text === "") return;
+      if (hasStructured || text !== "" || event.ok) {
+        const turnStatus = turnStatusOf(event.ok, event.cancelled);
+        const trigger = peerTriggerMessageId ? { peerTriggerMessageId } : {};
+        const structured = hasStructured
+          ? {
+            toolSteps: steps,
+            ...(hasReasoning ? { reasoning: a!.reasoning } : {}),
+            ...(a!.parts.length ? { parts: a!.parts } : {}),
+            ...trigger,
+            turnStatus,
+          }
+          : { ...trigger, turnStatus };
+        messages.append(
+          LOCAL_INSTANCE_ID,
+          alias,
+          "out",
+          text,
+          structured,
+          undefined,
+          undefined,
+          undefined,
+          a?.startedAt ?? (typeof event.startedAt === "number" ? event.startedAt : undefined),
+          a ? a.slotAfterId : undefined,
+        );
+      }
     }
   };
 
@@ -395,9 +566,11 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     const live: LiveTurnSnapshotDto[] = [...turns.entries()].map(([sessionAlias, turn]) => ({
       instanceId: LOCAL_INSTANCE_ID,
       sessionAlias,
-      parts: turn.text ? [{ type: "text", text: turn.text }] : [],
-      status: turn.text ? "streaming" : "working",
+      parts: turn.parts.length > 0 ? turn.parts : turn.text ? [{ type: "text", text: turn.text }] : [],
+      status: turn.parts.length > 0 || turn.text ? "streaming" : "working",
       startedAt: turn.startedAt,
+      slotAfterId: turn.slotAfterId,
+      ...(turn.peerTriggerMessageId ? { peerTriggerMessageId: turn.peerTriggerMessageId } : {}),
     }));
     return c.json({ turns: live, usage: [], commands: [], conversationCommands: [] });
   });

@@ -1125,7 +1125,14 @@ export const useChatStore = defineStore("chat", () => {
       const pending = pendingCancels.get(k);
       if (pending) {
         pendingCancels.delete(k);
-        convergePendingCancelHistory(event.instanceId, e.sessionAlias, k, pending);
+        if (event.instanceId === instanceId.value && e.sessionAlias === sessionAlias.value) {
+          convergePendingCancelHistory(event.instanceId, e.sessionAlias, k, pending);
+        } else if (sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)]) {
+          removePendingCancelRowFor(event.instanceId, e.sessionAlias, k, pending);
+          void loadHistoryFor(event.instanceId, e.sessionAlias).catch(() => {});
+        } else {
+          convergePendingCancelHistory(event.instanceId, e.sessionAlias, k, pending);
+        }
       }
       finishedTurns.delete(k);
       const live = ensureTurn(k, e.startedAt);
@@ -1172,6 +1179,43 @@ export const useChatStore = defineStore("chat", () => {
       // rows append below this slot. Insert order — never infer from startedAt.
       if (selected) {
         live.slotAfterIndex = messages.value.length - 1;
+      } else {
+        // Split columns read the same backing record via getSessionState, so a
+        // background pane needs the same queue/prompt/slot update — otherwise the
+        // sub-column stays empty until it is selected. Unloaded sessions (no pane
+        // record yet) keep the old behavior: track the live turn only.
+        const pane = sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)];
+        if (pane) {
+          if (e.queueItemId) {
+            const queuedIndex = pane.messages.findIndex((message) => message.queueItemId === e.queueItemId);
+            if (queuedIndex >= 0) {
+              const [queued] = pane.messages.splice(queuedIndex, 1);
+              pane.messages.push(queued!);
+              touchTranscript();
+            } else if (e.prompt) {
+              pane.messages.push({
+                instanceId: event.instanceId,
+                sessionAlias: e.sessionAlias,
+                direction: "in",
+                text: e.prompt,
+                createdAt: new Date().toISOString(),
+                queueItemId: e.queueItemId,
+              });
+              touchTranscript();
+            }
+          } else if (e.prompt) {
+            pane.messages.push({
+              instanceId: event.instanceId,
+              sessionAlias: e.sessionAlias,
+              direction: "in",
+              text: e.prompt,
+              createdAt: new Date().toISOString(),
+              ...(e.scheduled ? { scheduled: e.scheduled } : {}),
+            });
+            touchTranscript();
+          }
+          live.slotAfterIndex = pane.messages.length - 1;
+        }
       }
     } else if (e.type === "turn-output") {
       const k = bufKey(event.instanceId, e.sessionAlias);
@@ -1217,8 +1261,8 @@ export const useChatStore = defineStore("chat", () => {
       queues.value[bufKey(event.instanceId, e.sessionAlias)] = e.items;
     } else if (e.type === "agent-message") {
       const selected = event.instanceId === instanceId.value && e.sessionAlias === sessionAlias.value;
-      if (selected) {
-        const existing = messages.value.find(
+      const applyAgentMessage = (target: ChatMessage[], onInsert: (index: number) => void): void => {
+        const existing = target.find(
           (m) =>
             m.structured?.agentMessage &&
             m.structured.agentMessage.direction === e.message.direction &&
@@ -1242,17 +1286,32 @@ export const useChatStore = defineStore("chat", () => {
           const live = liveTurns.value[bufKey(event.instanceId, e.sessionAlias)];
           if (direction === "in" && live?.peerTriggerMessageId === e.message.messageId) {
             const at = Math.min(
-              Math.max((live.slotAfterIndex ?? messages.value.length - 1) + 1, 0),
-              messages.value.length,
+              Math.max((live.slotAfterIndex ?? target.length - 1) + 1, 0),
+              target.length,
             );
-            messages.value.splice(at, 0, row);
-            live.slotAfterIndex = at;
+            target.splice(at, 0, row);
+            onInsert(at);
           } else {
-            messages.value.push(row);
+            target.push(row);
           }
         }
         touchTranscript();
+      };
+      if (selected) {
+        const liveKey = bufKey(event.instanceId, e.sessionAlias);
+        applyAgentMessage(messages.value, (at) => {
+          const live = liveTurns.value[liveKey];
+          if (live) live.slotAfterIndex = at;
+        });
       } else {
+        const pane = sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)];
+        if (pane) {
+          const liveKey = bufKey(event.instanceId, e.sessionAlias);
+          applyAgentMessage(pane.messages, (at) => {
+            const live = liveTurns.value[liveKey];
+            if (live) live.slotAfterIndex = at;
+          });
+        }
         const k = bufKey(event.instanceId, e.sessionAlias);
         const next = new Set(unread.value);
         next.add(k);
@@ -1260,10 +1319,12 @@ export const useChatStore = defineStore("chat", () => {
       }
     } else if (e.type === "agent-message-completion") {
       // v0.3 completion-status PATCH: flip the terminal status on the existing
-      // sender card row. Never append or synthesize a row from this event.
+      // sender card. Never append or synthesize a row from this event. Split
+      // columns share the same backing record, so patch a loaded background pane
+      // too; unloaded sessions keep the old behavior (no row to patch yet).
       const selected = event.instanceId === instanceId.value && e.sessionAlias === sessionAlias.value;
-      if (selected) {
-        const existing = messages.value.find(
+      const patchCompletion = (target: ChatMessage[]): void => {
+        const existing = target.find(
           (m) =>
             m.structured?.agentMessage &&
             m.structured.agentMessage.messageId === e.messageId,
@@ -1278,12 +1339,20 @@ export const useChatStore = defineStore("chat", () => {
           });
           touchTranscript();
         }
+      };
+      if (selected) {
+        patchCompletion(messages.value);
+      } else {
+        const pane = sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)];
+        if (pane) patchCompletion(pane.messages);
       }
     } else if (e.type === "session-history") {
       // hub. If we're viewing it, reload history so the backlog appears (otherwise it's
       // already persisted and the next loadHistory on select will show it).
       if (event.instanceId === instanceId.value && e.sessionAlias === sessionAlias.value) {
         void loadHistory().catch(() => {});
+      } else if (sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)]) {
+        void loadHistoryFor(event.instanceId, e.sessionAlias).catch(() => {});
       }
     } else if (e.type === "turn-finished") {
       const status: TurnStatus = e.cancelled ? "cancelled" : e.ok ? "done" : "error";
@@ -1295,12 +1364,28 @@ export const useChatStore = defineStore("chat", () => {
       // This converges immediately even if the follow-up history request fails.
       const pending = pendingCancels.get(k);
       let terminalAlreadyInHistory = false;
+      // Split columns share the same backing record: route the Stop-guard and the
+      // live flush through the per-pane helpers when the finish lands on a loaded
+      // background pane, so the sub-column shows the reply instead of dropping it.
+      // Exactly one of flushTurn / flushTurnFor and loadHistory / loadHistoryFor
+      // runs per finish — never both — so the selected proxy and the pane record
+      // cannot double-append the same terminal row.
+      const bgPane = !selected
+        ? sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)]
+        : undefined;
       if (pending) {
         pendingCancels.delete(k);
-        removePendingCancelRow(event.instanceId, e.sessionAlias, k, pending);
-        terminalAlreadyInHistory = selected
-          && pending.turn !== undefined
-          && hasAuthoritativeTurnRow(pending.turn);
+        if (selected) {
+          removePendingCancelRow(event.instanceId, e.sessionAlias, k, pending);
+          terminalAlreadyInHistory = pending.turn !== undefined
+            && hasAuthoritativeTurnRow(pending.turn);
+        } else if (bgPane) {
+          removePendingCancelRowFor(event.instanceId, e.sessionAlias, k, pending);
+          terminalAlreadyInHistory = pending.turn !== undefined
+            && hasAuthoritativeTurnRowInPane(event.instanceId, e.sessionAlias, pending.turn);
+        } else {
+          removePendingCancelRow(event.instanceId, e.sessionAlias, k, pending);
+        }
         if (!terminalAlreadyInHistory && !liveTurns.value[k] && pending.turn) {
           liveTurns.value[k] = pending.turn;
         }
@@ -1310,17 +1395,24 @@ export const useChatStore = defineStore("chat", () => {
       // do not synthesize the same terminal row a second time.
       finishedTurns.add(k);
       if (!terminalAlreadyInHistory) {
-        flushTurn(event.instanceId, e.sessionAlias, status, e.errorMessage);
-      } else if (status === "error" && selected) {
-        // flushTurn normally owns the selected-session error banner; when the
-        // authoritative row is already present and local flush is intentionally
-        // skipped for dedupe, preserve that user-visible terminal error.
-        error.value = e.errorMessage ?? "turn-failed";
+        if (selected) flushTurn(event.instanceId, e.sessionAlias, status, e.errorMessage);
+        else if (bgPane) flushTurnFor(event.instanceId, e.sessionAlias, status, e.errorMessage);
+        else flushTurn(event.instanceId, e.sessionAlias, status, e.errorMessage);
+      } else if (status === "error") {
+        if (selected) {
+          // flushTurn normally owns the selected-session error banner; when the
+          // authoritative row is already present and local flush is intentionally
+          // skipped for dedupe, preserve that user-visible terminal error.
+          error.value = e.errorMessage ?? "turn-failed";
+        } else if (bgPane) {
+          bgPane.error = e.errorMessage ?? "turn-failed";
+        }
       }
       // Keep the immediate live flush for responsiveness, then converge on the
       // persisted rows. Starting this request invalidates any older history read,
       // so HTTP/WS arrival order cannot delete or permanently duplicate the final.
       if (selected) void loadHistory().catch(() => {});
+      else if (bgPane) void loadHistoryFor(event.instanceId, e.sessionAlias).catch(() => {});
       // A result that landed in a session the user isn't viewing earns an unread dot.
       if (!selected && (status === "done" || status === "error")) {
         const k = bufKey(event.instanceId, e.sessionAlias);
