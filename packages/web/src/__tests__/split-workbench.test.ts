@@ -190,7 +190,10 @@ describe("split workbench store flows", () => {
 
 describe("SplitWorkbench.vue", () => {
   // Pane stubs render their #actions slot so the single-column + button (which
-  // docks into the pane header) stays queryable.
+  // docks into the pane header) stays queryable. Teleport is stubbed by the
+  // default mount because the picker panel renders through one: stubbing keeps it
+  // inside the wrapper for `wrapper.find`. The test that pins the panel's escape
+  // below mounts with the real Teleport instead.
   const paneStubs = {
     ChatPane: {
       name: "ChatPane",
@@ -206,7 +209,7 @@ describe("SplitWorkbench.vue", () => {
   function mountWorkbench(primary: SplitPaneTarget = sessionTarget("a1")) {
     return mount(SplitWorkbench, {
       props: { primary },
-      global: { stubs: paneStubs },
+      global: { stubs: { ...paneStubs, Teleport: true } },
     });
   }
 
@@ -372,6 +375,31 @@ describe("SplitWorkbench.vue", () => {
     expect(wrapper.findAll('[data-test="split-add"]').length).toBe(1);
   });
 
+  it("teleports the picker out of the pane header and pins it fixed", async () => {
+    // The ChatPane header is glass (`backdrop-filter`), so it is the containing
+    // block and a stacking context for absolute descendants: an absolute panel
+    // there paints under the transcript that follows it in the DOM and takes no
+    // clicks, and the wheel scrolls those messages instead. Measured live in
+    // chromium at 1440x900 (elementFromPoint over the panel returned a <p> from
+    // the transcript). Only a teleported, fixed panel escapes that.
+    seedInstance();
+    const wrapper = mount(SplitWorkbench, {
+      props: { primary: sessionTarget("a1") },
+      attachTo: document.body,
+      global: { stubs: paneStubs },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="split-add"]').trigger("click");
+    await flushPromises();
+    const panel = document.querySelector('[data-test="split-picker"]') as HTMLElement | null;
+    expect(panel).not.toBeNull();
+    expect(panel!.parentElement).toBe(document.body);
+    expect(panel!.closest('[data-stub="chat-pane"]')).toBeNull();
+    expect(panel!.classList.contains("fixed")).toBe(true);
+    expect(panel!.classList.contains("absolute")).toBe(false);
+    wrapper.unmount();
+  });
+
   it("parent #actions renders once in single-col and never in split mode", async () => {
     seedInstance();
     const withActions = (primary: SplitPaneTarget) => mount(SplitWorkbench, {
@@ -379,6 +407,7 @@ describe("SplitWorkbench.vue", () => {
       slots: { actions: "<button data-test=\"parent-actions\">a</button>" },
       global: {
         stubs: {
+          Teleport: true,
           ChatPane: {
             name: "ChatPane",
             props: ["instanceId", "sessionAlias", "paneMode"],
