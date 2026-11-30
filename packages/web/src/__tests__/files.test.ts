@@ -298,7 +298,55 @@ describe("files store", () => {
     expect(s.gitSummary).toEqual({ workspace: "ws", changedCount: 0, branch: "fresh" });
   });
 
-  it("loadGitSummary clears the summary for a non-git workspace (error payload)", async () => {
+  it("loadGitSummary keeps a per-workspace entry so split columns never bleed", async () => {
+    const s = useFilesStore();
+    rpc.mockResolvedValueOnce({ workspace: "ws-a", branch: "main", files: [], diff: "", truncated: false });
+    await s.loadGitSummary("i1", "ws-a");
+    rpc.mockResolvedValueOnce({ workspace: "ws-b", branch: "feature", files: [{ path: "a.ts", status: " M" }], diff: "", truncated: false });
+    await s.loadGitSummary("i1", "ws-b");
+    expect(s.gitSummaryFor("i1", "ws-a")).toEqual({ workspace: "ws-a", changedCount: 0, branch: "main" });
+    expect(s.gitSummaryFor("i1", "ws-b")).toEqual({ workspace: "ws-b", changedCount: 1, branch: "feature" });
+    // The legacy single value still tracks the latest load for the single pane.
+    expect(s.gitSummary?.branch).toBe("feature");
+    // An unknown workspace has no summary, and no key lookup fabricates one.
+    expect(s.gitSummaryFor("i1", "ws-missing")).toBeNull();
+    expect(s.gitSummaryFor(null, "ws-a")).toBeNull();
+  });
+
+  it("two workspaces loading concurrently keep their own summary when responses arrive out of order", async () => {
+    const s = useFilesStore();
+    // No signed-in user: skips the view-cache path, so the diff RPC is the only gate.
+    let resolveA!: (value: unknown) => void;
+    let resolveB!: (value: unknown) => void;
+    rpc.mockImplementationOnce(() => new Promise((resolve) => { resolveA = resolve; }));
+    const loadA = s.loadGitSummary("i1", "ws-a");
+    rpc.mockImplementationOnce(() => new Promise((resolve) => { resolveB = resolve; }));
+    const loadB = s.loadGitSummary("i1", "ws-b");
+    // The second column's response lands first; the first column's must still win
+    // its own slot instead of being discarded as stale.
+    resolveB({ workspace: "ws-b", branch: "feature", files: [{ path: "b.ts", status: " M" }], diff: "", truncated: false });
+    await loadB;
+    resolveA({ workspace: "ws-a", branch: "main", files: [], diff: "", truncated: false });
+    await loadA;
+    expect(s.gitSummaryFor("i1", "ws-a")).toEqual({ workspace: "ws-a", changedCount: 0, branch: "main" });
+    expect(s.gitSummaryFor("i1", "ws-b")).toEqual({ workspace: "ws-b", changedCount: 1, branch: "feature" });
+    // The legacy single value follows the most recently requested workspace.
+    expect(s.gitSummary?.branch).toBe("feature");
+  });
+
+  it("a second load of the same workspace supersedes the first", async () => {
+    const s = useFilesStore();
+    let resolveFirst!: (value: unknown) => void;
+    rpc.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
+    const first = s.loadGitSummary("i1", "ws");
+    rpc.mockResolvedValueOnce({ workspace: "ws", branch: "fresh", files: [], diff: "", truncated: false });
+    await s.loadGitSummary("i1", "ws");
+    resolveFirst({ workspace: "ws", branch: "stale", files: [], diff: "", truncated: false });
+    await first;
+    expect(s.gitSummaryFor("i1", "ws")?.branch).toBe("fresh");
+  });
+
+  it("loadGitSummary clears only its own key for a non-git workspace (error payload)", async () => {
     const s = useFilesStore();
     rpc.mockResolvedValueOnce({ error: { code: "internal", message: "not-a-git-repo" } });
     await s.loadGitSummary("i1", "ws");

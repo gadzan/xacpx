@@ -142,11 +142,16 @@ export function useDropdown(): DropdownController {
     if (keyboardOwner && keyboardOwner !== dd) return;
     const inTextField = e.target instanceof HTMLElement &&
       (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
+    // A text field inside the panel owns its editing keys while the panel offers
+    // nothing to navigate (the split picker's search box): Home/End and the
+    // arrows must move the caret, not the highlight. Once rows are registered,
+    // the arrows navigate as they do in a search-backed list.
+    const fieldOwnsKeys = inTextField && nav.count === 0;
     switch (e.key) {
-      case "ArrowDown": e.preventDefault(); dd.highlight = step(dd.highlight, 1); break;
-      case "ArrowUp": e.preventDefault(); dd.highlight = step(dd.highlight, -1); break;
-      case "Home": e.preventDefault(); dd.highlight = nav.count ? 0 : -1; break;
-      case "End": e.preventDefault(); dd.highlight = nav.count - 1; break;
+      case "ArrowDown": if (fieldOwnsKeys) break; e.preventDefault(); dd.highlight = step(dd.highlight, 1); break;
+      case "ArrowUp": if (fieldOwnsKeys) break; e.preventDefault(); dd.highlight = step(dd.highlight, -1); break;
+      case "Home": if (fieldOwnsKeys) break; e.preventDefault(); dd.highlight = nav.count ? 0 : -1; break;
+      case "End": if (fieldOwnsKeys) break; e.preventDefault(); dd.highlight = nav.count - 1; break;
       case "Enter":
         // Enter inside a text field with nothing navigable belongs to the field
         // (e.g. the row rename form); otherwise it selects the highlight.

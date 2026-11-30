@@ -18,10 +18,15 @@ import { paneKeyFor } from "../stores/split-layout";
 import { useDirectBotsStore } from "../stores/direct-bots";
 import type { InteractionValueDto } from "@ganglion/xacpx-relay-protocol";
 import { AlertTriangle, Bot, Folder, GitBranch, Loader2, X } from "lucide-vue-next";
+import OverflowChipStrip from "./OverflowChipStrip.vue";
 
 const emit = defineEmits<{ (e: "show-files"): void }>();
 
-const props = defineProps<{ instanceId?: string; sessionAlias?: string; paneMode?: "primary" | "split" }>();
+const props = defineProps<{ instanceId?: string; sessionAlias?: string; paneMode?: "primary" | "split"; /** Split workbench, multi-column: the column header above already names this
+  *  pane, so this row renders the shared 28px metadata strip instead of the
+  *  single-pane 44px title + chip row. Single column (or no workbench) keeps the
+  *  original header untouched. */
+  splitCompactHeader?: boolean }>();
 
 const chat = useChatStore();
 const instances = useInstancesStore();
@@ -282,6 +287,11 @@ watch(
   },
   { immediate: true },
 );
+// This column's own summary, keyed by its workspace: a second column on another
+// workspace must not overwrite the first one's branch (see files.gitSummaryByKey).
+const paneGitSummary = computed(() =>
+  files.gitSummaryFor(effInstanceId.value, currentSession.value?.workspace),
+);
 
 // Always-on 1 Hz clock. Feeds the booting "starting… Ns" readout above. The live turn's
 // liveness signal is the ThinkingDots bubble in MessageList; no status HUD lives here.
@@ -294,7 +304,7 @@ onUnmounted(() => clearInterval(timer));
   <div class="flex h-full flex-1 flex-col" :data-pane-mode="paneMode ?? 'single'">
     <!-- header (desktop only: <lg the single mobile top bar in DashboardView /
          DirectBotPane carries the title + subtitle instead of this chip row) -->
-    <div data-conversation-header class="hidden border-b border-hairline lg:flex shrink-0 min-h-11 lg:h-11 items-center gap-2.5 bg-transparent px-3 lg:px-5 py-1.5 lg:py-0">
+    <div v-if="!props.splitCompactHeader" data-conversation-header class="hidden border-b border-hairline lg:flex shrink-0 min-h-11 lg:h-11 items-center gap-2.5 bg-transparent px-3 lg:px-5 py-1.5 lg:py-0">
       <h1 :title="currentSession?.displayName || effSessionAlias || undefined"
           class="hidden min-w-0 truncate lg:block text-sm font-semibold tracking-tight text-fg">{{ currentSession?.displayName || effSessionAlias }}</h1>
       <!-- Chip strip scrolls horizontally (swipe on touch) so long workspace/branch names
@@ -313,19 +323,71 @@ onUnmounted(() => clearInterval(timer));
               class="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-hairline bg-bg/45 py-0.5 pl-1.5 pr-2 text-xs font-medium text-fg-muted"><span class="font-mono text-accent-text">@</span><span>{{ instance.name }}</span></span>
         <span v-if="currentSession?.agent" data-test="ctx-chip-agent"
               class="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline bg-bg/45 py-0.5 pl-1.5 pr-2 text-xs font-medium text-fg-muted"><Bot :size="11" class="shrink-0 text-accent" /><span>{{ currentSession.agent }}</span></span>
-        <button v-if="files.gitSummary" data-test="git-summary"
+        <button v-if="paneGitSummary" data-test="git-summary"
                 class="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline bg-bg/45 py-0.5 pl-1.5 pr-2 text-xs font-medium text-fg-muted hover:bg-fill-hover"
-                :title="files.gitSummary.branch || $t('chat.viewChanges')"
+                :title="paneGitSummary.branch || $t('chat.viewChanges')"
                 @click="files.tab = 'changes'; emit('show-files')">
-          <GitBranch :size="11" class="shrink-0" :class="files.gitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'" />
-          <span v-if="files.gitSummary.branch" class="font-mono">{{ files.gitSummary.branch }}</span>
-          <span v-else-if="files.gitSummary.detached" class="italic">{{ $t("files.detached") }}</span>
-          <span class="h-1 w-1 shrink-0 rounded-full" :class="files.gitSummary.changedCount > 0 ? 'bg-warn' : 'bg-fg-muted'" aria-hidden="true" />
-          <span :class="files.gitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'">{{ files.gitSummary.changedCount }} {{ $t("chat.changed") }}</span>
+          <GitBranch :size="11" class="shrink-0" :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'" />
+          <span v-if="paneGitSummary.branch" class="font-mono">{{ paneGitSummary.branch }}</span>
+          <span v-else-if="paneGitSummary.detached" class="italic">{{ $t("files.detached") }}</span>
+          <span class="h-1 w-1 shrink-0 rounded-full" :class="paneGitSummary.changedCount > 0 ? 'bg-warn' : 'bg-fg-muted'" aria-hidden="true" />
+          <span :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'">{{ paneGitSummary.changedCount }} {{ $t("chat.changed") }}</span>
         </button>
       </div>
       <slot name="actions" />
     </div>
+    <!-- Split workbench, multi-column: the 32px column header above already names this
+         pane, so this row carries only the metadata — the same shared 28px strip the Bot
+         column renders, which is what keeps both column tops at exactly 60px. -->
+    <OverflowChipStrip v-else data-test="split-context-strip">
+      <button v-if="currentSession?.workspace" data-test="ctx-chip-workspace" type="button"
+              class="split-chip" :title='$t("chat.browseFiles")'
+              @click="emit('show-files')"><Folder :size="11" class="shrink-0 text-warn" /><span class="truncate">{{ currentSession.workspace }}</span></button>
+      <span v-if="instance?.name" data-test="ctx-chip-instance" class="split-chip">
+        <span class="font-mono text-accent-text">@</span><span class="truncate">{{ instance.name }}</span></span>
+      <span v-if="currentSession?.agent" data-test="ctx-chip-agent" class="split-chip">
+        <Bot :size="11" class="shrink-0 text-accent" /><span class="truncate">{{ currentSession.agent }}</span></span>
+      <button v-if="paneGitSummary" data-test="git-summary" type="button" class="split-chip"
+              :title="paneGitSummary.branch || $t('chat.viewChanges')"
+              @click="files.tab = 'changes'; emit('show-files')">
+        <GitBranch :size="11" class="shrink-0" :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'" />
+        <span v-if="paneGitSummary.branch" class="truncate font-mono">{{ paneGitSummary.branch }}</span>
+        <span v-else-if="paneGitSummary.detached" class="italic">{{ $t("files.detached") }}</span>
+        <span class="h-1 w-1 shrink-0 rounded-full" :class="paneGitSummary.changedCount > 0 ? 'bg-warn' : 'bg-fg-muted'" aria-hidden="true" />
+        <span :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'">{{ paneGitSummary.changedCount }}</span>
+      </button>
+      <template #popover>
+        <div class="flex flex-col gap-1">
+          <button v-if="currentSession?.workspace" type="button" data-test="overflow-popover-workspace"
+                  class="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg"
+                  @click="emit('show-files')">
+            <Folder :size="13" class="shrink-0 text-warn" aria-hidden="true" />
+            <span class="min-w-0 flex-1"><span class="block text-[10px] uppercase tracking-wide text-fg-muted">{{ $t('files.title') }}</span><span class="block break-all font-mono text-fg">{{ currentSession.workspace }}</span></span>
+          </button>
+          <div v-if="instance?.name" data-test="overflow-popover-instance"
+               class="flex items-center gap-2 px-2 py-1 text-xs text-fg-muted">
+            <span class="font-mono text-accent-text">@</span>
+            <span class="min-w-0 flex-1"><span class="block text-[10px] uppercase tracking-wide">{{ $t('nav.instances') }}</span><span class="block break-all text-fg">{{ instance.name }}</span></span>
+          </div>
+          <div v-if="currentSession?.agent" data-test="overflow-popover-agent"
+               class="flex items-center gap-2 px-2 py-1 text-xs text-fg-muted">
+            <Bot :size="13" class="shrink-0 text-accent" aria-hidden="true" />
+            <span class="min-w-0 flex-1"><span class="block text-[10px] uppercase tracking-wide">{{ $t('session.agent') }}</span><span class="block break-all text-fg">{{ currentSession.agent }}</span></span>
+          </div>
+          <button v-if="paneGitSummary" type="button" data-test="overflow-popover-git"
+                  class="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg"
+                  :title="$t('chat.viewChanges')"
+                  @click="files.tab = 'changes'; emit('show-files')">
+            <GitBranch :size="13" class="shrink-0" :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'" aria-hidden="true" />
+            <span class="min-w-0 flex-1">
+              <span class="block text-[10px] uppercase tracking-wide">{{ $t('files.changes') }}</span>
+              <span class="block break-all font-mono text-fg">{{ paneGitSummary.branch ?? $t('files.detached') }}</span>
+              <span class="block" :class="paneGitSummary.changedCount > 0 ? 'text-warn' : 'text-fg-muted'">{{ paneGitSummary.changedCount }} {{ $t('chat.changed') }}</span>
+            </span>
+          </button>
+        </div>
+      </template>
+    </OverflowChipStrip>
     <div v-if="paneError" data-test="chat-error"
          class="mx-3 mt-2 flex items-start gap-2 rounded-lg bg-danger/10 px-3 py-2 text-danger-text">
       <AlertTriangle :size="14" class="mt-0.5 shrink-0" aria-hidden="true" />

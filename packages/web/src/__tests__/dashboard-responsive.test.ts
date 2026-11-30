@@ -293,8 +293,10 @@ test("opening a file overlays the viewer but keeps the chat mounted (inert) so s
   const chatBefore = wrapper.findComponent(ChatPane);
   expect(chatBefore.exists()).toBe(true);
   // Bound inert is false when no tab is active (the stub surfaces the raw bound value; on
-  // the real single-root ChatPane Vue drops the attribute entirely when false).
-  expect(chatBefore.attributes("inert")).toBe("false");
+  // the real single-root ChatPane Vue drops the attribute entirely when false). A
+  // single-column workbench column does not bind `inert` at all — nothing overlays it —
+  // so an absent attribute means the same thing here.
+  expect(chatBefore.attributes("inert") ?? "false").toBe("false");
   expect(wrapper.findComponent(FileViewer).exists()).toBe(false);
   // Opening a file tab mounts a FileViewer pane. ChatPane is NOT unmounted or hidden via
   // display:none in the sense of losing layout — v-show only toggles CSS display, so its
