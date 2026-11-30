@@ -200,10 +200,14 @@ watch(listsSignature, () => {
            @pointerup="onDividerPointerUp"
            @pointercancel="onDividerPointerUp"
            @dblclick="onDividerDblClick" />
+      <!-- No focus ring on the column. Which pane is primary is already stated by
+           the column header (its actions live there, and `设为主视图` is on the
+           others), and a ring around whichever column you last touched read as a
+           selection box rather than as information. `focusColumn` still tracks the
+           focused column: it drives the layout primary and the promote target. -->
       <section data-test="split-column" :data-column-id="column.id"
                class="flex min-h-0 min-w-0 flex-col"
                :style="{ flex: `${column.widthFraction} 1 0%`, minWidth: `${MIN_WIDTH_PX}px` }"
-               :class="column.id === layout.focusedColumnId ? 'ring-1 ring-inset ring-hairline-strong' : ''"
                @pointerdown="focusColumn(column.id)">
         <!-- Unsplit: no redundant headers/rail — the pane owns its chrome and the
              + button docks into its #actions slot next to ConversationActions. -->
