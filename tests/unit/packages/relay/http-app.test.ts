@@ -392,6 +392,33 @@ test("conversation.prompt Hub-stamps humanIngress from the authenticated account
   });
 });
 
+test("session clear/history RPCs are chat-scoped (chatKey stamped, client-forged chatKey overridden)", async () => {
+  const { app, instances, loginToken, login, rpcCalls } = await makeApp();
+  const { cookie } = await login(loginToken);
+  const tokenRes = await app.request("/api/instances/pairing-token", {
+    method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "pc" }),
+  });
+  const { token } = (await tokenRes.json()) as { token: string };
+  const redeemed = instances.redeemPairingToken(token)!;
+
+  // Both validators require chatKey. The dashboard sends `{ alias }` only for
+  // clear; history is the same family. Without the stamp the button is
+  // invalid-payload, and a client-supplied chatKey would address WeChat/Feishu.
+  for (const { type, payload } of [
+    { type: MSG.sessionsClear, payload: { chatKey: "weixin:victim", alias: "s" } },
+    { type: MSG.sessionsHistory, payload: { chatKey: "weixin:victim", sessionAlias: "s" } },
+  ]) {
+    rpcCalls.length = 0;
+    const res = await app.request(`/api/instances/${redeemed.instanceId}/rpc`, {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ type, payload }),
+    });
+    expect(res.status).toBe(200);
+    const stamped = rpcCalls[0]?.payload as { chatKey?: string };
+    expect(stamped.chatKey).toBe(`relay:${redeemed.accountId}`);
+  }
+});
+
 test("session archive/unarchive RPCs are chat-scoped (chatKey stamped, else the connector crashes)", async () => {
   const { app, instances, loginToken, login, rpcCalls } = await makeApp();
   const { cookie } = await login(loginToken);
