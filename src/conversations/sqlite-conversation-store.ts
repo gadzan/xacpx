@@ -190,6 +190,7 @@ interface MessageRow {
   handoff_json?: string | null;
   group_say_json?: string | null;
   dispatched_session_json?: string | null;
+  peer_receipt_json?: string | null;
   id: string;
   conversation_id: string;
   topic_id: string;
@@ -388,6 +389,7 @@ CREATE TABLE IF NOT EXISTS messages (
   group_say_json TEXT,
   member_turn_id TEXT,
   dispatched_session_json TEXT,
+  peer_receipt_json TEXT,
   forked_from_message_id TEXT,
   UNIQUE (topic_id, seq)
 );
@@ -743,6 +745,7 @@ function mapMessage(row: MessageRow): ConversationMessage {
     ...(row.handoff_json ? { handoff: JSON.parse(row.handoff_json) as ConversationMessage["handoff"] } : {}),
     ...(row.group_say_json ? { groupSay: JSON.parse(row.group_say_json) as ConversationMessage["groupSay"] } : {}),
     ...(row.dispatched_session_json ? { dispatchedSession: JSON.parse(row.dispatched_session_json) as ConversationMessage["dispatchedSession"] } : {}),
+    ...(row.peer_receipt_json ? { peerReceipt: JSON.parse(row.peer_receipt_json) as ConversationMessage["peerReceipt"] } : {}),
     ...(optionalString(row.run_id) ? { runId: row.run_id as string } : {}),
     ...(optionalString(row.member_turn_id) ? { memberTurnId: row.member_turn_id as string } : {}),
     createdAt: row.created_at,
@@ -1023,6 +1026,7 @@ export class SqliteConversationStore implements ConversationStore {
     this.ensureDispatchMultiMemberShape();
     this.ensurePublicHandoffSchema();
     this.ensureDispatchedSessionSchema();
+    this.ensurePeerReceiptSchema();
     this.ensureRoundtableColumns();
     this.ensureMessageMemberTurnColumn();
     this.ensureForkedFromMessageColumn();
@@ -4951,6 +4955,68 @@ export class SqliteConversationStore implements ConversationStore {
     if (!this.sqlite.all<{ name: string }>(`PRAGMA table_info(messages)`).some((column) => column.name === "dispatched_session_json")) {
       this.sqlite.exec(`ALTER TABLE messages ADD COLUMN dispatched_session_json TEXT`);
     }
+  }
+
+  /**
+   * `messages.peer_receipt_json` (Direct peer message projection). New
+   * databases get it from SCHEMA; older ones upgrade in place. Nullable so
+   * every legacy row reads absent; no backfill — only new peer notices
+   * written by appendSystemPeerMessage carry it.
+   */
+  private ensurePeerReceiptSchema(): void {
+    if (!this.sqlite.all<{ name: string }>(`PRAGMA table_info(messages)`).some((column) => column.name === "peer_receipt_json")) {
+      this.sqlite.exec(`ALTER TABLE messages ADD COLUMN peer_receipt_json TEXT`);
+    }
+  }
+
+  /**
+   * Append a system notice projecting one Direct peer message onto a public
+   * Direct timeline. Sent notices live in the source Topic transcript;
+   * received notices live in the target Bot's default public Topic. The
+   * private peer Topic that executed the delivery stays hidden. The notice
+   * is read-only observability: it never triggers execution and is never
+   * indexed into public memory. Duplicate projections for the same
+   * (messageId, direction) are ignored so send retries stay idempotent.
+   * Returns the persisted row, or undefined when the projection exists.
+   */
+  appendSystemPeerMessage(input: {
+    conversationId: string;
+    topicId: string;
+    content: string;
+    peerReceipt: NonNullable<ConversationMessage["peerReceipt"]>;
+    senderBotId?: string;
+    runId?: string;
+    memberTurnId?: string;
+    replyTo?: string;
+    now?: string;
+  }): ConversationMessage | undefined {
+    const existing = this.sqlite.get<{ id: string }>(
+      `SELECT id FROM messages WHERE peer_receipt_json IS NOT NULL
+       AND json_extract(peer_receipt_json, '$.messageId') = ?
+       AND json_extract(peer_receipt_json, '$.direction') = ?`,
+      [input.peerReceipt.messageId, input.peerReceipt.direction],
+    );
+    if (existing) return undefined;
+    const seq = this.allocateSeq(input.conversationId, input.topicId);
+    const messageId = this.ids.messageId();
+    const now = input.now ?? new Date().toISOString();
+    this.sqlite.run(
+      `INSERT INTO messages (id, conversation_id, topic_id, seq, role, sender_bot_id, content, run_id, created_at, member_turn_id, peer_receipt_json)
+       VALUES (?, ?, ?, ?, 'system', ?, ?, ?, ?, ?, ?)`,
+      [
+        messageId,
+        input.conversationId,
+        input.topicId,
+        seq,
+        input.senderBotId ?? null,
+        input.content,
+        input.runId ?? null,
+        now,
+        input.memberTurnId ?? null,
+        JSON.stringify(input.peerReceipt),
+      ],
+    );
+    return this.requireMessage(messageId);
   }
 
   /**

@@ -1616,11 +1616,11 @@ test("real Direct transport sends to cold Bot in private peer scope, deduplicate
   expect(physical).toHaveLength(2);expect(physical[1]?.session.alias).not.toBe(physical[0]?.session.alias);
   const targetConv=createDirectConversationId(b.id),peer=Object.values(current.state.conversation_topics).find(t=>!!t.peerScope)!;
   expect(peer.conversationId).toBe(targetConv);expect(current.control.listTopics(targetConv).some(t=>t.id===peer.id)).toBe(false);
-  expect(current.control.conversationHistory({conversationId:targetConv,topicId:createDirectTopicId(b.id)}).messages).toHaveLength(0);
+  const targetHistory=current.control.conversationHistory({conversationId:targetConv,topicId:createDirectTopicId(b.id)}).messages;expect(targetHistory).toHaveLength(1);expect(targetHistory[0]?.role).toBe("system");expect(targetHistory[0]?.peerReceipt).toMatchObject({direction:"received",content:"PRIVATE WORK",peerBotId:a.id});const sourceHistory=current.control.conversationHistory({...scope}).messages.filter(m=>m.peerReceipt!==undefined);expect(sourceHistory).toHaveLength(1);expect(sourceHistory[0]?.peerReceipt).toMatchObject({direction:"sent",content:"PRIVATE WORK",peerBotId:b.id});
   const peerRuns=current.runtime.store.listRuns(targetConv,peer.id);expect(peerRuns).toHaveLength(1);expect(peerRuns[0]?.state).toBe("completed");
   const request=current.runtime.store.getMessage(peerRuns[0]!.requestMessageId)!;expect(request.role).toBe("bot");expect(request.senderBotId).toBe(a.id);expect(request.inputMetadata?.peer?.depth).toBe(1);
   expect(()=>current.control.getRun(peerRuns[0]!.id)).toThrow();
-  expect(published.filter(event=>event.type==="conversation-message" && event.message.topicId===peer.id)).toHaveLength(0);
+  expect(published.filter(event=>event.type==="conversation-message" && event.message.topicId===peer.id)).toHaveLength(0);expect(published.filter(event=>event.type==="conversation-message" && event.message.peerReceipt?.direction==="received")).toHaveLength(1);expect(published.filter(event=>event.type==="conversation-message" && event.message.peerReceipt?.direction==="sent")).toHaveLength(1);
   await expect(current.control.operateConversationWorktree({action:"preview",runId:peerRuns[0]!.id,botIds:[b.id]})).rejects.toMatchObject({code:"run_not_found"});
   await expect(current.control.promptConversation({conversationId:targetConv,topicId:peer.id,requestId:peerRuns[0]!.requestId,text:request.content})).rejects.toMatchObject({code:"topic_not_found"});
   expect(()=>current.runtime.directMessaging.listReachable({coordinatorSession:sourceToken,sourceHandle:sourceToken})).toThrow();

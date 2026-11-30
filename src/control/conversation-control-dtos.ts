@@ -633,6 +633,7 @@ export function toConversationMessage(message: ConversationMessage): Conversatio
     ...(message.sourceTurn?.turnId ? { promptRequestId: message.sourceTurn.turnId } : {}),
     ...(message.media && message.media.length > 0 ? { attachments: message.media.map(toAttachmentMetadata) } : {}),
     ...(message.dispatchedSession ? { dispatchedSession: { ...message.dispatchedSession } } : {}),
+    ...(message.peerReceipt ? { peerReceipt: { ...message.peerReceipt, peer: { ...message.peerReceipt.peer } } } : {}),
   };
 }
 

@@ -516,6 +516,25 @@ export interface DispatchedSessionRecordDto {
     workspace: string;
     taskPreview?: string;
 }
+/** Durable projection of one Direct Bot peer message onto a public Direct
+ *  timeline. Present only on role:"system" peer notices; the private peer
+ *  Topic that executed the delivery stays hidden. */
+export interface DirectPeerReceiptDto {
+    messageId: string;
+    direction: "sent" | "received";
+    peer: PeerMessagePeer;
+    content: string;
+    /** ISO timestamp of the projection; the card renders from this. */
+    createdAt: string;
+    replyTo?: string;
+    /** Target Bot for a bot→bot send, or the source Bot for a received notice. */
+    peerBotId?: string;
+    /** Target session alias (display form) for a bot→session send. */
+    peerSessionAlias?: string;
+    /** Durable physical execution that sent this message, when sent from a Run. */
+    runId?: string;
+    memberTurnId?: string;
+}
 export interface ConversationMessageDto {
     handoff?: {
         senderMemberTurnId: string;
@@ -543,6 +562,8 @@ export interface ConversationMessageDto {
     forkedFromMessageId?: string;
     /** Present only on role:"system" dispatch notices; never carries hidden runtime aliases. */
     dispatchedSession?: DispatchedSessionRecordDto;
+    /** Present only on role:"system" Direct peer notices; never carries hidden runtime aliases. */
+    peerReceipt?: DirectPeerReceiptDto;
     /** Safe display metadata only; never carries daemon filePath. Omitted when the message has no attachments. */
     attachments?: AttachmentMetadata[];
 }

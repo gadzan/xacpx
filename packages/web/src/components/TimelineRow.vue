@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { AlertCircle, Clock, GitFork, ListTree, MessageSquare } from "lucide-vue-next";
 import type { ConversationMessageDto } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "./TranscriptRow.vue";
+import AgentMessageCard from "./AgentMessageCard.vue";
 import ConversationBubble from "./ConversationBubble.vue";
 import ConversationMeta from "./ConversationMeta.vue";
 import BotAvatar from "./BotAvatar.vue";
@@ -11,6 +12,7 @@ import StreamMarkdown from "./StreamMarkdown.vue";
 import ThinkingDots from "./ThinkingDots.vue";
 import TraceLiveStack from "./TraceLiveStack.vue";
 import { deriveTurnPresentation } from "../lib/turn-presentation";
+import { peerReceiptToHistoryEntry } from "../lib/peer-receipt";
 import {
   participantFor,
   type RoomParticipant,
@@ -67,6 +69,13 @@ function speakerOf(botId: string | undefined): RoomParticipant | undefined {
 }
 
 const author = computed(() => speakerOf(message.value?.senderBotId));
+
+/** Direct peer notice: the same sent/received card sessions render, built
+ *  from the receipt (the private peer Topic stays hidden). */
+const peerMessageEntry = computed(() =>
+  message.value?.peerReceipt
+    ? peerReceiptToHistoryEntry({ conversationId: message.value.conversationId, peerReceipt: message.value.peerReceipt })
+    : null);
 
 /** The detail target of a bot message or activity: its exact MemberTurn when
  *  the read model proved ownership, else the Run (the drawer resolves the
@@ -327,6 +336,16 @@ const noticeToneClass = computed(() => {
       </ConversationMeta>
     </template>
   </TranscriptRow>
+
+  <!-- Direct peer notice: sent/received card, like sessions. -->
+  <div
+    v-else-if="row.kind === 'message' && message?.peerReceipt && peerMessageEntry"
+    data-test="timeline-peer-message"
+    :data-direction="peerMessageEntry.direction"
+    class="w-full"
+  >
+    <AgentMessageCard :message="peerMessageEntry" />
+  </div>
 
   <!-- Other system message: one light line. -->
   <div

@@ -3,6 +3,11 @@ import {
   encodeAgentHandle,
   decodeAgentHandle,
 } from "../orchestration/agent-handle";
+import { createDirectConversationId } from "../domain/ids";
+import {
+  emitConversationProductEvent,
+  type ConversationProductEventSink,
+} from "./conversation-product-events";
 import type {
   AgentEndpointView,
   AgentSenderBinding,
@@ -15,7 +20,7 @@ import { toDisplaySessionAlias } from "../channels/channel-scope";
 import type { BotService } from "../bots/bot-service";
 import type { ConversationStore } from "./conversation-store";
 import type { ConversationRunService } from "./conversation-run-service";
-import type { ConversationSessionPeerScope } from "./conversation-types";
+import type { ConversationMessage, ConversationSessionPeerScope, DirectPeerReceipt, MemberTurnRecord } from "./conversation-types";
 import type { AgentMention } from "@ganglion/xacpx-relay-protocol";
 import type { ResolvedDirectMention } from "./direct-input-metadata";
 import { ConversationError } from "./conversation-error";
@@ -253,6 +258,9 @@ export class DirectMessagingService {
       now?: () => Date;
       listSessions?: () => DirectSessionSummary[];
       deliverToSession?: (input: SessionPeerDeliveryInput) => Promise<unknown>;
+      /** Sink for public-timeline peer notices. Absent in unit compositions
+       *  that only assert delivery. */
+      onProductEvent?: ConversationProductEventSink;
     },
   ) {
     this.registry = new DirectBotEndpointRegistry(
@@ -297,6 +305,93 @@ export class DirectMessagingService {
     this.closed = true;
     this.bindings.clear();
     this.sent.clear();
+  }
+
+  /**
+   * Public home for a sent projection: the executing Topic when it is
+   * human-visible, else the source Bot's default public Topic. Private peer
+   * Topics never surface a timeline, so a chained send still lands where the
+   * human reads it.
+   */
+  private sentProjectionTarget(source: MemberTurnRecord): { conversationId: string; topicId: string } | undefined {
+    try {
+      if (!this.input.runs.isPeerTopic(source.topicId)) {
+        return { conversationId: source.conversationId, topicId: source.topicId };
+      }
+    } catch {
+      // fall through to the default public Topic
+    }
+    return this.defaultPublicTopic(source.botId);
+  }
+
+  /** Default public Topic of a Bot's Direct conversation. */
+  private defaultPublicTopic(botId: string): { conversationId: string; topicId: string } | undefined {
+    try {
+      const conversationId = createDirectConversationId(botId);
+      const topicId = this.input.runs.defaultTopicId(conversationId);
+      if (!topicId) return undefined;
+      return { conversationId, topicId };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Best-effort observability: project one sent/received peer message onto
+   * a public Direct timeline as a role:"system" notice. Never throws:
+   * delivery already succeeded and a receipt write must not fail the tool
+   * call. The private peer Topic that executed the delivery stays hidden;
+   * the notice is read-only and never triggers execution or public-memory
+   * indexing.
+   */
+  private projectPeerReceipt(input: {
+    conversationId: string;
+    topicId: string;
+    messageId: string;
+    direction: "sent" | "received";
+    peer: DirectPeerReceipt["peer"];
+    content: string;
+    createdAt: string;
+    replyTo?: string;
+    peerBotId?: string;
+    peerSessionAlias?: string;
+    senderBotId?: string;
+    runId?: string;
+    memberTurnId?: string;
+  }): void {
+    try {
+      const name = input.peer.displayName || input.peer.handle;
+      const persisted = this.input.store.appendSystemPeerMessage({
+        conversationId: input.conversationId,
+        topicId: input.topicId,
+        content: input.direction === "sent"
+          ? `Sent peer message to ${name}.`
+          : `Received peer message from ${name}.`,
+        peerReceipt: {
+          messageId: input.messageId,
+          direction: input.direction,
+          peer: input.peer,
+          content: input.content,
+          createdAt: input.createdAt,
+          ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+          ...(input.peerBotId ? { peerBotId: input.peerBotId } : {}),
+          ...(input.peerSessionAlias ? { peerSessionAlias: input.peerSessionAlias } : {}),
+          ...(input.runId ? { runId: input.runId } : {}),
+          ...(input.memberTurnId ? { memberTurnId: input.memberTurnId } : {}),
+        },
+        ...(input.senderBotId ? { senderBotId: input.senderBotId } : {}),
+        ...(input.runId ? { runId: input.runId } : {}),
+        ...(input.memberTurnId ? { memberTurnId: input.memberTurnId } : {}),
+      });
+      if (persisted) {
+        emitConversationProductEvent(this.input.onProductEvent, {
+          type: "conversation-message",
+          message: persisted as ConversationMessage,
+        });
+      }
+    } catch {
+      // Observability only: a receipt write must never fail delivery.
+    }
   }
   private sender(binding: AgentSenderBinding) {
     const token = binding.sourceHandle;
@@ -444,6 +539,27 @@ export class DirectMessagingService {
         messageId,
         ...(args.replyTo ? { replyTo: args.replyTo } : {}),
       });
+      const sentTarget = this.sentProjectionTarget(source);
+      if (sentTarget) {
+        this.projectPeerReceipt({
+          ...sentTarget,
+          messageId,
+          direction: "sent",
+          peer: {
+            handle: target.endpoint.handle,
+            displayName: target.endpoint.displayName ?? target.sessionAlias,
+            agent: target.endpoint.agent,
+            ...(target.endpoint.workspace ? { workspace: target.endpoint.workspace } : {}),
+          },
+          peerSessionAlias: target.endpoint.displayName ?? target.sessionAlias,
+          content: args.content,
+          createdAt: this.input.now?.().toISOString() ?? new Date().toISOString(),
+          ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+          senderBotId: source.botId,
+          runId: source.runId,
+          memberTurnId: source.id,
+        });
+      }
       return {
         messageId,
         status: "queued",
@@ -495,6 +611,47 @@ export class DirectMessagingService {
         this.registry.resolve(source.botId, args.to!);
       },
     });
+    const sentTarget = this.sentProjectionTarget(source);
+    if (sentTarget) {
+      this.projectPeerReceipt({
+        ...sentTarget,
+        messageId,
+        direction: "sent",
+        peer: {
+          handle: target.endpoint.handle,
+          displayName: target.endpoint.displayName ?? targetBotId,
+          agent: target.endpoint.agent,
+          ...(target.endpoint.workspace ? { workspace: target.endpoint.workspace } : {}),
+        },
+        peerBotId: targetBotId,
+        content: args.content,
+        createdAt: this.input.now?.().toISOString() ?? new Date().toISOString(),
+        ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+        senderBotId: source.botId,
+        runId: source.runId,
+        memberTurnId: source.id,
+      });
+    }
+    const receivedTarget = this.defaultPublicTopic(targetBotId);
+    if (receivedTarget) {
+      this.projectPeerReceipt({
+        ...receivedTarget,
+        messageId,
+        direction: "received",
+        peer: {
+          handle: fromHandle,
+          displayName: senderBot.name,
+          agent: senderBot.agent,
+          workspace: senderBot.workspace,
+        },
+        peerBotId: source.botId,
+        content: args.content,
+        createdAt: this.input.now?.().toISOString() ?? new Date().toISOString(),
+        ...(args.replyTo ? { replyTo: args.replyTo } : {}),
+        senderBotId: source.botId,
+        runId: accepted.run.id,
+      });
+    }
     return {
       messageId,
       status: "queued",
@@ -559,7 +716,25 @@ export class DirectMessagingService {
         },
       },
     });
-    void accepted;
+    const receivedTarget = this.defaultPublicTopic(input.toBotId);
+    if (receivedTarget) {
+      const session = this.input.state.sessions[input.fromSessionAlias];
+      this.projectPeerReceipt({
+        ...receivedTarget,
+        messageId: input.messageId,
+        direction: "received",
+        peer: {
+          handle: input.fromSessionAlias,
+          displayName: input.fromName,
+          agent: typeof session?.agent === "string" ? session.agent : "session",
+          ...(typeof session?.workspace === "string" ? { workspace: session.workspace } : {}),
+        },
+        content: input.content,
+        createdAt: this.input.now?.().toISOString() ?? new Date().toISOString(),
+        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+        runId: accepted.run.id,
+      });
+    }
     return { messageId: input.messageId };
   }
 }
