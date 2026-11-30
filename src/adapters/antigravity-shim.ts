@@ -91,7 +91,7 @@ export function resolveAntigravityAcpShimEntry(moduleUrl: string = import.meta.u
   }
   const idx = moduleUrl.lastIndexOf(DIST_MARKER);
   if (idx !== -1) {
-    return fileURLToPath(new URL(`${moduleUrl.slice(0, idx + DIST_MARKER.length)}src/adapters/antigravity-acp-shim.js`, moduleUrl));
+    return fileURLToPath(new URL(`${moduleUrl.slice(0, idx + DIST_MARKER.length)}adapters/antigravity-acp-shim.js`));
   }
   return fileURLToPath(new URL("./antigravity-acp-shim.js", moduleUrl));
 }

@@ -17,13 +17,14 @@ import { hermesAcpShimArgv, resolveHermesAcpShimEntry } from "../../../src/adapt
  * a type error or a bundling warning — it is a spawn failure at session start,
  * on a machine that has no dev tree.
  *
- * `resolveAntigravityAcpShimEntry` anchors on `<dist>/src/adapters/...` because
- * `bun build` preserves the `src/` tree under `dist/`. That nesting is a
- * function of the entrypoint set, so adding or removing an entrypoint could
- * re-flatten `dist/` and silently 404 the shim. Note the hermes shim anchors on
- * the OLDER `<dist>/adapters/...` layout, which the current build no longer
- * produces — this test covers the real output for both, so a divergence in
- * either direction fails here rather than in production.
+ * Both resolvers anchor on `<dist>/adapters/...`, which is what `bun build
+ * --outdir ./dist --root ./src` emits. That flatness is load-bearing far beyond
+ * these two files: `package.json`'s `bin`, `scripts/verify-publish.mjs`'s
+ * required-file list, `src/sessions/session-service.ts`'s worker path, and the
+ * Windows packaged-CLI smoke all name `dist/cli.js` and friends literally.
+ * `--root ./src` is what pins it: without it, `bun build` infers a common
+ * root from the entrypoint set, and adding an entrypoint (antigravity-acp-shim)
+ * silently re-nested every output under `dist/src/`.
  */
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -35,7 +36,7 @@ const ROOT = resolve(import.meta.dir, "../../..");
  * suite runs from a checkout and would exercise the dev branch instead of the
  * one that ships.
  */
-const BUNDLED_MODULE_URL = pathToFileURL(join(ROOT, "dist", "src", "config", "resolve-agent-command.js")).href;
+const BUNDLED_MODULE_URL = pathToFileURL(join(ROOT, "dist", "config", "resolve-agent-command.js")).href;
 
 function bundledShimEntries(): Array<{ name: string; entry: string; exists: boolean }> {
   return [
@@ -56,7 +57,7 @@ test("every bundled shim entry resolves to a .js file under the dist tree", () =
   for (const shim of bundledShimEntries()) {
     expect(shim.entry.endsWith(".js")).toBe(true);
     expect(shim.entry.startsWith(join(ROOT, "dist"))).toBe(true);
-    expect(shim.entry).toMatch(/[\\/]dist[\\/]src[\\/]adapters[\\/][a-z-]+-acp-shim\.js$/);
+    expect(shim.entry).toMatch(/[\\/]dist[\\/]adapters[\\/][a-z-]+-acp-shim\.js$/);
   }
 });
 

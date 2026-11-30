@@ -99,11 +99,11 @@ test("the default launch mirrors acpx's built-in argv on every platform", () => 
   expect(antigravityDefaultCommand("win32")).toEqual(["agy_acp_server.exe"]);
 });
 
-test("the shim entry resolves under dist/src, matching the real build layout", () => {
-  // Bundled build: `bun build` preserves the src/ tree under dist/, so the
-  // shim entry is <dist>/src/adapters/..., not <dist>/adapters/...
-  expect(resolveAntigravityAcpShimEntry("file:///x/dist/src/config/resolve-agent-command.js")).toBe(
-    "/x/dist/src/adapters/antigravity-acp-shim.js",
+test("the shim entry resolves directly under dist, matching the real build layout", () => {
+  // Bundled build: entrypoints sit directly under dist/, so the shim entry is
+  // <dist>/adapters/..., not <dist>/src/adapters/...
+  expect(resolveAntigravityAcpShimEntry("file:///x/dist/config/resolve-agent-command.js")).toBe(
+    "/x/dist/adapters/antigravity-acp-shim.js",
   );
   // Unbundled dev run: the module URL still ends in .ts, so the sibling source.
   expect(resolveAntigravityAcpShimEntry("file:///x/src/adapters/antigravity-shim.ts")).toBe(

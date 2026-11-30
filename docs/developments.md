@@ -183,7 +183,7 @@ Key scripts in `package.json`:
 
 | Script | Purpose |
 | --- | --- |
-| `bun run build` | Main package: `bun build` produces `dist/src/cli.js`, `dist/src/bridge/bridge-main.js`, `dist/src/bridge/engine/runtime/runtime-worker-main.js`, the adapter shims and guards (`dist/src/adapters/hermes-acp-shim.js`, `antigravity-acp-shim.js`, `acp-output-guard-main.js`, `acp-read-only-guard-main.js`), `dist/src/conversations/default-router-main.js` and `dist/src/plugin-api.js`; `tsc -p tsconfig.plugin-api.json` then produces `dist/plugin-api.d.ts` |
+| `bun run build` | Main package: `bun build` produces `dist/cli.js`, `dist/bridge/bridge-main.js`, `dist/bridge/engine/runtime/runtime-worker-main.js`, the adapter shims and guards (`dist/adapters/hermes-acp-shim.js`, `antigravity-acp-shim.js`, `acp-output-guard-main.js`, `acp-read-only-guard-main.js`), `dist/conversations/default-router-main.js` and `dist/plugin-api.js`; `tsc -p tsconfig.plugin-api.json` then produces `dist/plugin-api.d.ts`. `--root ./src` is required: without it `bun build` infers a common root from the entrypoint set, so adding an entrypoint re-nests every output under `dist/src/` and breaks `bin`, `scripts/verify-publish.mjs`, the worker path in `src/sessions/session-service.ts`, and the Windows packaged-CLI smoke, all of which name `dist/…` literally |
 | `bun run build:plugin-api` | Refresh `dist/plugin-api.d.ts` on its own (used when writing new public types) |
 | `bun run build:channel-feishu` | Main package + feishu plugin |
 | `bun run build:channel-yuanbao` | Main package + yuanbao plugin |

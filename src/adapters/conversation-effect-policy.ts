@@ -48,12 +48,7 @@ export function wrapReadOnlyAgentArgv(argv: readonly string[], moduleUrl = impor
   const entry = moduleUrl.endsWith(".ts")
     ? new URL("./acp-read-only-guard-main.ts", moduleUrl)
     : new URL(dist >= 0
-      // `bun build` preserves the `src/` tree under `dist/`, so the built guard
-      // entry is `<dist>/src/adapters/...`. Anchoring on `<dist>/adapters/`
-      // (the pre-nesting layout) made every packaged read-only run spawn a file
-      // that does not exist — an ENOENT at session start, invisible to dev runs
-      // which take the `.ts` branch above.
-      ? `${moduleUrl.slice(0, dist + 6)}src/adapters/acp-read-only-guard-main.js`
+      ? `${moduleUrl.slice(0, dist + 6)}adapters/acp-read-only-guard-main.js`
       : "./acp-read-only-guard-main.js", moduleUrl);
   return [process.execPath, fileURLToPath(entry), "--", ...unwrapAcpOutputGuardArgv(argv)];
 }
