@@ -16,9 +16,13 @@ const STEP_TIMEOUT_MS = Number(
   process.env.RUN_TESTS_STEP_TIMEOUT_MS ?? (root === "tests/compat" ? 600_000 : 180_000),
 );
 
-const protocolBuildCode = await runOne("bun", ["run", "build:relay-protocol"]);
-if (protocolBuildCode !== 0) {
-  process.exit(protocolBuildCode ?? 1);
+// build:control-bridge runs build:plugin-api, and that runs
+// build:relay-protocol first. Dropping either step would leave every test
+// without the protocol package or dist/plugin-api.d.ts, which this typecheck
+// imports.
+const bridgeBuildCode = await runOne("bun", ["run", "build:control-bridge"]);
+if (bridgeBuildCode !== 0) {
+  process.exit(bridgeBuildCode ?? 1);
 }
 
 const buildCode = await runOne("bun", [
@@ -33,6 +37,14 @@ const buildCode = await runOne("bun", [
 ]);
 if (buildCode !== 0) {
   process.exit(buildCode ?? 1);
+}
+
+// The local web channel loads @ganglion/xacpx-channel-relay/terminal, which is
+// the built dist/terminal.js. That file imports the plugin API JavaScript
+// produced just above; declarations alone are not enough.
+const channelRelayBuildCode = await runOne("bun", ["run", "build:channel-relay"]);
+if (channelRelayBuildCode !== 0) {
+  process.exit(channelRelayBuildCode ?? 1);
 }
 
 const runtimeWorkerBuildCode = await runOne("bun", [

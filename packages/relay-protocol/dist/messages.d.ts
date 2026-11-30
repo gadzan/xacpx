@@ -18,11 +18,22 @@ export declare const MSG: {
     readonly sessionsList: "control.sessions.list";
     readonly sessionsCreate: "control.sessions.create";
     readonly sessionsNativeList: "control.sessions.native.list";
+    /**
+     * Recover an ordinary session's prior transcript from the agent's own on-disk
+     * record.
+     *
+     * The dashboard keeps a client-side cache, but that cache is only a speed-up:
+     * the daemon is the source of truth. Without this request a session opened on a
+     * fresh browser (or after the in-memory transcript was lost) has no way back to
+     * history the daemon can still read.
+     */
+    readonly sessionsHistory: "control.sessions.history";
     readonly sessionsRemove: "control.sessions.remove";
     readonly sessionsArchive: "control.sessions.archive";
     readonly sessionsUnarchive: "control.sessions.unarchive";
     readonly sessionsRename: "control.sessions.rename";
     readonly sessionsFork: "control.sessions.fork";
+    readonly sessionsClear: "control.sessions.clear";
     readonly agentsList: "control.agents.list";
     readonly workspacesList: "control.workspaces.list";
     readonly workspacesCreate: "control.workspaces.create";
@@ -408,6 +419,28 @@ export interface SessionsNativeListPayload {
 export interface SessionsNativeListResult {
     sessions: NativeSessionDto[];
 }
+/** One recovered turn, shaped for rendering. */
+export interface SessionHistoryMessageDto {
+    direction: "in" | "out";
+    text: string;
+    /** Ordered transcript for agent turns; absent when only flat text is known. */
+    parts?: Array<{
+        kind: string;
+        text?: string;
+    }>;
+}
+export interface SessionsHistoryPayload {
+    /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
+    chatKey: string;
+    sessionAlias: string;
+    /** Return at most this many of the most recent messages. */
+    limit?: number;
+}
+export interface SessionsHistoryResult {
+    messages: SessionHistoryMessageDto[];
+    /** True when older messages exist beyond `limit`. */
+    hasMore: boolean;
+}
 export interface SessionsRemovePayload {
     /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
     chatKey: string;
@@ -415,6 +448,17 @@ export interface SessionsRemovePayload {
 }
 export interface SessionsRemoveResult {
     wasActive: boolean;
+}
+/** Start a fresh context for one session without removing it: the alias survives,
+ *  the transport session is replaced. Backed by the same reset the `/clear` command runs. */
+export interface SessionsClearPayload {
+    /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
+    chatKey: string;
+    alias: string;
+}
+export interface SessionsClearResult {
+    /** Human-readable confirmation from the reset, for surfacing in the UI. */
+    output: string;
 }
 export interface SessionsArchivePayload {
     chatKey: string;
@@ -455,6 +499,11 @@ export interface SessionsForkPayload {
     /** Absent forks the latest stable head. A `node` point is only accepted when
      *  the connector advertises `session.fork.message.v1`. */
     sourcePoint?: SessionForkSourcePointDto;
+    /** Optional switch target: a configured agent name that runs the new session.
+     *  Absent (or equal to the source agent) keeps the source agent. Only sent
+     *  when the connector advertises `session.fork.agent.v1`; older connectors
+     *  reject the shape, so the Web hides the entry without the capability. */
+    targetAgent?: string;
 }
 export type SessionsForkResult = SessionDto;
 export interface AgentsListResult {
@@ -1470,6 +1519,12 @@ export declare const RELAY_CAPABILITIES: {
      *  fork until this is advertised. Additive to `session.fork.handoff.v1`,
      *  whose semantics stay exactly the latest-stable head. */
     readonly sessionForkMessageV1: "session.fork.message.v1";
+    /** `control.sessions.fork` with an optional `targetAgent`: the core creates
+     *  the target session under a different configured agent in the same
+     *  workspace and hands off the same bounded history. Additive to
+     *  `session.fork.handoff.v1`; old connectors reject the shape, so the Web
+     *  hides the switch entry without this capability. */
+    readonly sessionForkAgentV1: "session.fork.agent.v1";
     /** A Group Roundtable target (`mode: "roundtable"`) is accepted end to end:
      *  the connector validator and the core both implement pre-generated
      *  sequential discussion. The Web hides the "discuss" entry when absent. */

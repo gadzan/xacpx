@@ -89,6 +89,18 @@ xacpx channel add feishu     # 按提示输入 appId/appSecret
 xacpx restart
 ```
 
+本机网页控制台直接在本机提供共享看板，不需要 relay hub，默认监听
+`127.0.0.1:7138`：
+
+```bash
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web          # http://127.0.0.1:7138
+xacpx restart
+```
+
+用 `--port` 和 `--host` 改地址。`--host` 如果是非回环地址必须同时给 `--token`，
+并且要写浏览器实际打开的地址，不能写 `0.0.0.0`。终端页默认开启，`--no-terminal` 关闭。
+
 端到端流程见[频道管理](/zh/guide/channel-management)，自己写插件见[频道插件开发](/zh/plugins/development)。
 
 ## 诊断 —— `xacpx doctor`
@@ -167,10 +179,10 @@ xacpx mcp-stdio --coordinator-session <session> --source-handle <handle> --works
 
 ## Relay hub — `xacpx-relay`
 
-[自托管 Relay Hub](/zh/guide/relay-self-hosting) 用的**独立**命令（不属于 `xacpx` CLI）。用 `npm i -g @ganglion/xacpx-relay` 安装——看板（`@ganglion/xacpx-relay-web`）已内嵌在该包中，无需单独安装或构建。
+[自托管 Relay Hub](/zh/guide/relay-self-hosting) 用的**独立**命令（不属于 `xacpx` CLI）。用 `npm i -g @ganglion/xacpx-relay` 安装——它会同时拉取看板包 `@ganglion/xacpx-web`，无需单独安装或构建。
 
 ```bash
-xacpx-relay start [--db <path>] [--web-root <dir>] [--host 0.0.0.0] [--http-port 8787] [--ws-port <n>] [--history-retention-days 30] [--request-timeout-ms 120000] [--trust-proxy]
+xacpx-relay start [--db <path>] [--web-root <dir>] [--host 0.0.0.0] [--http-port 8787] [--ws-port <n>] [--request-timeout-ms 120000] [--trust-proxy]
 # 省略 --ws-port = 实例网关合并到 HTTP 端口；仅在需要独立网关端口时才传
 xacpx-relay add token [--label <note>] [--db <path>]
 xacpx-relay add invite [--label <note>] [--ttl <30m|12h|7d>] [--url <hub-base-url>] [--db <path>]
@@ -183,7 +195,7 @@ xacpx-relay update [--check]
 
 | 命令 | 说明 |
 |---|---|
-| `start` | 启动 hub。`--db` 默认 `~/.xacpx-relay/relay.db`（自动创建目录）。`--web-root` 默认指向内置的 `packages/relay-web/dist`，不传也能提供看板 UI。没有 `stop`/`status`——用 `SIGTERM`。 |
+| `start` | 启动 hub。`--db` 默认 `~/.xacpx-relay/relay.db`（自动创建目录）。`--web-root` 默认解析已安装的 `@ganglion/xacpx-web`，不传也能提供看板 UI。`--history-retention-days` 已退休（接受但忽略）；聊天记录按设备保存。没有 `stop`/`status`——用 `SIGTERM`。 |
 | `add token` | 创建用户并生成登录令牌，**只打印一次**。同一个令牌既用于网页看板登录（粘贴到"访问令牌"输入框），也用于连接器（`--token`）。 |
 | `add invite` | 生成**一次性邀请码**并打印兑换链接（`/invite/<code>`）。对方打开链接、点击兑换即可自助创建账号并获得令牌。`--ttl` 默认 `7d`。详见[邀请码](/zh/guide/relay-self-hosting#add-invite-通过链接邀请他人)。 |
 | `ls` | 列出所有令牌（短 id、标签、创建时间、已连接实例数）及未用/已用邀请码。 |

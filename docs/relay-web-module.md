@@ -1,4 +1,6 @@
-# Relay Web 看板模块说明（packages/relay-web）
+# Relay Web 看板模块说明（packages/web，`@ganglion/xacpx-web`）
+
+源码在 `packages/web`。下文若仍出现 `packages/relay-web/...`，指的是搬迁前的同一棵树，现路径把该前缀换成 `packages/web`。
 
 relay hub 的 Web 看板（阶段三 + 阶段四 + 阶段五）：登录后跨实例管理 acpx 会话的三栏 IM 界面。
 设计 spec：docs/superpowers/specs/2026-06-13-relay-hub-design.md；服务端见 docs/relay-module.md。
@@ -84,7 +86,8 @@ relay hub 的 Web 看板（阶段三 + 阶段四 + 阶段五）：登录后跨�
   供首屏未连接时渲染中性 connecting 态而非报错。
 - `views/SettingsView.vue`（路由 `/settings`）：实例接入 token 生成器（回显
   `xacpx channel add relay --url ... --token ...` 命令）、主题切换、登出、
-  只读历史保留摘要（来自 `GET /api/config`，保留策略服务端配置、v1 不可在 Web 改）。
+  只读历史保留摘要（来自 `GET /api/config`：`client-side` 走客户端口径——本设备每会话最近
+  1000 条/8MB，只读展示；旧 hub 走 legacy 分支）。
   （邀请/角色已移除——认证改为纯令牌，见 docs/relay-module.md。）
 
 ## 聊天流式缓冲（阶段四加固）
@@ -222,6 +225,13 @@ relay hub 的 Web 看板（阶段三 + 阶段四 + 阶段五）：登录后跨�
 - 未迁移：Composer / GroupComposer 的发送按钮（动画外壳受保护，见方案 B 4.6）、登录页整宽主按钮
   （自带 `login-btn` 形态）、以及分段控件 / 芯片（它们是切换态，不是按钮：主题、语言、source、
   workspace 模式、分组模式）。
+
+## 开关（`UiSwitch.vue`）
+
+全站唯一的开关：44×26 轨道放在 44×44 透明命中盘里，圆点在两个状态都距轨道边 3px
+（`44 - 2*3 - 20 = 18` 的行程），所以拇指不会偏向一侧。设置页的桌面通知与「管理实例」
+里的自动协作 / 终端 / 文件三个开关共用它；此前两处各写一份，管理弹窗那份开启态右边
+只剩 4px、关闭态左边 2px，肉眼就是「圆点没对齐」。新增开关一律用它，不要再手写轨道。
 
 ## 玻璃三档（`style.css`）
 
@@ -530,7 +540,7 @@ Direct 页复用同一个 `ForkTopicDialog`，入口和能力各自独立：公�
 Group 作曲器里的“自动协作”只在两者同时成立时出现：`control.conversations.router.get` 为 `ready`，且 `control.jev.get` 报告 `keyConfigured: true`。否则（包括读取未返回、旧 daemon 不支持 Jev RPC）该选项完全隐藏，不显示禁用项或原因；默认的负责人模式不变。自动 Run 由路由行承载，行内只显示气泡状态、`waitingQuestion` 和人能处理的原因：Router 自己的 `routingReason`（置信度、回退说明）不再平铺在转录里。执行过程浮层只保留成员自己的过程与需要用户处理的信息（`waitingQuestion`、`blockedReason`、成句的失败原因——裸 token 形式的内核原因码不显示）；派发指令（任务、期望输出）默认折叠，指派 ID、依赖 ID、预算、路由状态、工作区说明和轨迹的 `completenessReason` 都不进浮层。`waiting-human` 保持等待，界面不会把它改成 running。停止会结束这次 Run。停止之后选择一名成员再发送，那是一次新的请求。此版本没有“由我启动这一步”。
 
 实例管理弹层（会话 tab 的齿轮）General 面板提供群组自动协作、Relay 终端和文件写入三个开关。群组自动协作分区显示 daemon 解析出的状态，不暴露 Router 命令、鉴权环境变量或配置路径。开关绑定持久化的 `config.enabled`，不来自可用性状态：探测失败的实例照样显示已开启，并给出修复说明。打开弹层走 `control.conversations.router.update` 的空补丁（纯读，不写盘不探测），切换走同一个 RPC 的非空补丁。开启时若实例没有配置 `conversations.router.command`，daemon 自动写入仓库自带的默认 Router 并运行探测。旧 daemon 对 `update` 答 `unknown-type` 时，store 回落到 `control.conversations.router.get`，面板显示只读状态和升级提示。`conversation-router-changed` 事件触发重读。
-Jev 路由配置收拢在“Jev 路由”折叠区，包含 endpoint、API key（只显示掩码，输入即替换，可清除）、可选代理、只读模型 `jev-1.13.0`、保存和连接测试。API key 保存在实例 daemon 侧，不会回传 dashboard。
+Jev 路由配置收拢在群组自动协作分区内的“Jev 路由”折叠区，包含 endpoint、API key（只显示掩码，输入即替换，可清除）、可选代理、只读模型 `jev-1.13.0`、保存和连接测试。API key 保存在实例 daemon 侧，不会回传 dashboard。
 终端开关读取及更新实例 `channels[id=relay].options.terminal.enabled`，默认关闭；RPC 返回需重启标记，因为 RMUX runtime 与已公布能力在 Relay channel 启动时建立。设置保存后重启该实例的 Relay channel 才会改变实际终端能力。该开关不控制 legacy root `terminal.enabled`。旧 connector 对新 RPC 返回 `unknown-type` 时显示升级提示。
 
 终端不是热切换，和文件写入开关不同，原因在启动期建立的三个不变量：能力集 `terminal.rmux.recovery.v1` / `terminal.multi-view.v1` 只在握手时上报（hub 按 socket 身份落库，改能力必须重连并重新握手）；`bootstrapTerminal()` 一次完成 registry → RMUX sidecar → reconcile，`onRequest` 的路由判断读的是启动期赋值的 `this.terminal` / `terminalReady`；关闭方向还要求 durable registry 先 reaping 再销毁 sidecar（`retireRelayTerminals`），中途打断会留下 tombstone。要热切换就得让 channel 在同一进程内重建 sidecar 并重发能力，而 hub 侧握手的实例记录只在连接时更新，等于变相重启 channel——所以维持「保存即持久化、重启 channel 生效」。
@@ -846,9 +856,9 @@ Git 状态使用 `control.git.status`；写 RPC 为 `control.git.stage/unstage/u
 ## 生产托管与开发
 
 - **生产**：`xacpx-relay start --web-root <dist>` 由 relay 服务静态托管构建产物（SPA fallback）；
-- **开发**：`bun run --cwd packages/relay-web dev` 起 Vite dev server，
-  Vite 代理把 `/api` 与 `/ws` 转发到 `:8787`（见 `packages/relay-web/vite.config.ts`）；
-- **构建**：仓库根 `bun run build:relay-web`（先 build relay-protocol 再 vite build）；
+- **开发**：`bun run --cwd packages/web dev` 起 Vite dev server，
+  Vite 代理把 `/api` 与 `/ws` 转发到 `:8787`（见 `packages/web/vite.config.ts`）；
+- **构建**：仓库根 `bun run build:web`（先 build relay-protocol 再 vite build）；`build:relay-web` 仍是它的别名。
 - **测试**：仓库根 `bun run test:web`（Vitest）。
 
 ## RMUX 共享终端（看板行为）
@@ -890,13 +900,13 @@ Git 状态使用 `control.git.status`；写 RPC 为 `control.git.stage/unstage/u
   - `navigateFallback: "/index.html"` 配 `navigateFallbackDenylist: [/^\/api/, /^\/ws/, /^\/desktop\/(observe|instance)/]`——SPA 路由走缓存 index，但**绝不影响 hub 的 `/api`、`/ws`**，也不能把 HTML 塞给 desktop 二进制升级（那会破坏 noVNC 握手）；
   - SW 在 `src/main.ts` 通过 `virtual:pwa-register` 的 `registerSW({ immediate: true })` 显式注册（`injectRegister: false`）；`devOptions.enabled: false`，`vite dev` 不起 SW（避免开发期缓存困扰）。
 - **图标**：只有一个源文件 `assets/pwa-source.svg`（暗底满铺 + 品牌蓝绿 X，与 `BrandLogo.vue` 同步），manifest **只发 any 图标、没有 maskable**——maskable 会让 iOS 把瓦片当 adaptive 处理、缩进安全区并留一圈白边（图标本身是不透明满铺，任何 launcher 都边缘到边缘渲染，与 HAPI PWA 一致）。生成的 PNG 提交在 `public/`（`pwa-64x64` / `pwa-192x192` / `pwa-512x512`，另有 `apple-touch-icon-180x180` 与 `favicon.ico`）。重新生成：`bun run --cwd packages/relay-web generate-pwa-icons`（`scripts/generate-pwa-icons.mjs`，故 CI 构建不依赖 sharp）。
-- **打包链路**：`vite build` 把 `sw.js`/`workbox-*.js`/`manifest.webmanifest`/图标都输出到 `dist/`，再由 `bundle:relay-web` 整体拷进 `relay/dist/relay-web`；hub 的 hono `serveStatic` 在根作用域服务（`manifest.webmanifest` 命中 hono mime → `application/manifest+json`，`sw.js` 默认作用域 `/`）。
+- **打包链路**：`vite build` 把 `sw.js`/`workbox-*.js`/`manifest.webmanifest`/图标都输出到 `packages/web/dist/`。hub 不再拷贝这份目录，而是从依赖的 `@ganglion/xacpx-web` 解析它，再用 hono `serveStatic` 在根作用域服务（`manifest.webmanifest` 命中 hono mime → `application/manifest+json`，`sw.js` 默认作用域 `/`）。
 - **部署前提（关键）**：Service Worker / 安装能力要求 **安全上下文**——`https://` 或 `localhost`。自托管 hub 走纯 `http://`（局域网 IP）时 SW 不会注册、也不可安装；需在反向代理上挂 TLS。详见 [relay-deployment.md](relay-deployment.md)。
 - **漂移守护**：`src/__tests__/pwa.test.ts` 校验 manifest 引用的每个图标都在 `public/` 存在、`autoUpdate` 未被删、denylist 覆盖 `/api`·`/ws`·`/desktop/(observe|instance)`，且**不存在 maskable 图标**。
 
 ## 阶段六：Turn 状态展示（turn-status display）
 
-### `LiveTurn` 模型与 store getters（packages/relay-web/src/stores/chat.ts）
+### `LiveTurn` 模型与 store getters（packages/web/src/stores/chat.ts）
 
 ```ts
 export type TurnStatus = "working" | "streaming" | "done" | "cancelled" | "error";
@@ -1158,7 +1168,7 @@ relay hub 并持久化到 `attachments` 列，用于历史重显。非图片文�
 - **Bot / Group 管理弹层的移动端布局**：`BotDialog.vue` 与 `GroupDialog.vue` 使用 Teleport 挂到 `body`，避免实例侧栏的 `transform` 把 fixed 遮罩限制在侧栏内。遮罩按动态视口高度和设备安全区留白；标题与操作栏不收缩，仅表单内容滚动。Group 的 fieldset 显式允许收缩，长成员名称和说明不会撑宽窄屏表单。
 
 - **侧栏模式切换**：左栏顶部一行 `Sessions | Bots | Groups` 模式切换，全侧栏共用一行，切一次同时切换所有实例卡片（见上文「侧栏导航 tab」），采用分段控件（segmented control）样式：凹槽轨道 `bg-fill-track rounded-btn p-0.5`，分段 `h-6 rounded-sm`，选中段 `bg-raised shadow-press font-semibold text-fg`，未选中段 `text-fg-muted hover:bg-fill-hover`（`data-test="instance-nav-track"`）。切到 Bots 时展示 Bot 列表（头像、名称、角色；禁用的 Bot 以弱化头像和名称呈现，不再单独画启用状态圆点），切到 Groups 时展示 Group 列表。Bots 与 Groups 列表顶部各自有标题行和总数；空间不足时模式标签保持单行并以省略号截断，不换行也不撑破导航行。会话过滤（睡眠会话）只在实例头部的过滤菜单里，且仅在 Sessions 模式展开时出现；
-- **Bot CRUD（`BotDialog.vue`）**：支持创建与编辑 Bot（name、avatar、role、instructions、agent、workspace、model、effort、enabled；不含 cwd）。新建时工作区默认选择「新建专属工作区」，由所选实例的 daemon 在 `~/.xacpx/bots/` 下创建并注册，也可选择实例已有工作区；自动选项在请求中省略 `workspace`。没有已注册工作区时仍可创建 Bot。编辑时工作区下拉以已注册工作区为底，另按状态叠加最多两项：Bot 当前工作区即使未注册也保持可见（`removeWorkspace` 只校验会话与 `dedicated` 标记、不校验 Bot 引用，Bot 可能活过它的注册），而该专属槽位只有在 daemon 通过 `dedicatedWorkspace` 暴露 marker 时才以「专属工作区」标注、不再以裸名作为普通选项（旧 core 没有 marker，仍按裸名显示当前值），实例声明 `bots.dedicated-workspace-update.v1` 且该 Bot 尚无专属工作区时另有「新建专属工作区」，提交 `dedicatedWorkspace: true` 交给 daemon 分配。model / effort 使用 `ModelPicker` 和 `control.agents.capabilities.get`，不再使用写死的 effort 列表。编辑时按 `profileRevision` 回填 instructions，只提交用户改过的字段。旧的 `control.bots.delete` 仍只删除没有依赖的 Bot。
+- **Bot CRUD（`BotDialog.vue`）**：支持创建与编辑 Bot（name、avatar、role、instructions、agent、workspace、model、effort、enabled；不含 cwd）。表单借鉴 OpenBot 的分组：Identity / Brain / Knows / Does / Rules，只重排现有字段，并给每组一行说明；OpenBot 的权限、文件夹、备用模型、通知等页面没有 per-Bot 后端，因此不提供空入口。新建时工作区默认选择「新建专属工作区」，由所选实例的 daemon 在 `~/.xacpx/bots/` 下创建并注册，也可选择实例已有工作区；自动选项在请求中省略 `workspace`。没有已注册工作区时仍可创建 Bot。编辑时工作区下拉以已注册工作区为底，另按状态叠加最多两项：Bot 当前工作区即使未注册也保持可见（`removeWorkspace` 只校验会话与 `dedicated` 标记、不校验 Bot 引用，Bot 可能活过它的注册），而该专属槽位只有在 daemon 通过 `dedicatedWorkspace` 暴露 marker 时才以「专属工作区」标注、不再以裸名作为普通选项（旧 core 没有 marker，仍按裸名显示当前值），实例声明 `bots.dedicated-workspace-update.v1` 且该 Bot 尚无专属工作区时另有「新建专属工作区」，提交 `dedicatedWorkspace: true` 交给 daemon 分配。model / effort 使用 `ModelPicker` 和 `control.agents.capabilities.get`，不再使用写死的 effort 列表。编辑时按 `profileRevision` 回填 instructions，只提交用户改过的字段。旧的 `control.bots.delete` 仍只删除没有依赖的 Bot。
 - **自定义动态头像（`BotAvatarEditor.vue` / `BotAvatarQuickView.vue` / `BotAvatar.vue`）**：Bot 弹层不再有「基本设置 / 头像外观」标签页；基本设置表单顶部直接展示头像。点击头像打开放大查看浮层（`BotAvatarQuickView.vue`，只读，不改变草稿）；该浮层是独立注册的一层（`useModalA11y`），Esc 或移动端返回只关闭浮层而不关弹层，焦点回到头像入口。头像右下角角标切到头像外观视图，标题栏返回按钮回到基本设置。外观视图支持 6 个预设、8 种形状、12 种颜色、16 种表情、动画开关及临时状态预览。预览模式由弹层草稿持有，两个视图间切换不丢失；保存只提交 dirty 头像，取消不写入，默认图标保存后以 `avatar: null` 清除配置。新建 Bot 时每次打开弹层随机生成一个角色头像（形状 / 颜色 / 表情），编辑沿用已保存配置。旧文本完整保留，不下载 URL 或执行 SVG。数据与验收见 [Bot 头像设计方案](superpowers/specs/2026-10-14-relay-web-bot-avatar-design.md)。
 - **头像状态与资源**：侧栏只展示身份，不聚合全局忙碌。Direct 按当前 Conversation / Topic / Run，Group 按精确 MemberTurn 与交互归属展示；完成动作只由已观察到的同任务完成事件授权，恢复快照与重连不回放。历史消息、选项、成员选择器和交接双头像静态渲染；可见动态头像共用一个帧时钟，离屏、隐藏、减少动态效果与卸载释放或暂停相应资源。普通 Session 与 Agent 品牌图标仍使用 `AgentIcon`。
 - **受控移除（`BotRemovalDialog.vue`）**：侧栏、Direct 页面和 Bot 对话框都能打开。先调用 `control.bots.remove.preview`，再由用户确认 `control.bots.remove`。文案说明群组历史保留，私聊历史是单独勾选。两人组成员关系会挡住确认，不会自动删群或踢掉另一名成员。清理失败或结果不确定时用同一个 `requestId` 重试。`lifecycle.operations.get` 可在刷新后查看这次清理。已移除 Bot 在列表和群组记录里显示为 removed bot，composer 不再发送。预览里带 `dedicatedWorkspace` 时，实例声明 `bots.dedicated-workspace-cleanup.v1` 才会多出一个「同时删除专属工作目录」的勾选；目录仍在使用（`inUse`）时不提供该勾选，只说明它会被保留。
@@ -1342,7 +1352,7 @@ Group store 的 MemberTurn 合并保留已收到的 durable assignment 与执行
   取消在途回合（`control.prompt.cancel`）、左栏实例树会话创建/删除 UI。
 - **阶段七**消息附件：`PromptInput` 附件入口 + `MessageAttachments` 渲染 + 客户端 512px 降采样持久 preview（见上节）。
 - **PR5** Direct Bot 会话：Relay Web direct Bot vertical slice，包含 `stores/direct-bots.ts`、`BotDialog.vue`、`DirectBotPane.vue`、`ConversationPromptInput.vue`、实例树模式切换与完整回归套件（当时的 `ConversationMessageList.vue` 消息列表是后来 `ConversationTimeline` 的前身，已删除）。
-- 历史保留策略为服务端配置（`--history-retention-days`），v1 在 Web 端只读、不可编辑（见 docs/relay-module.md）。
+- 历史保留为客户端配置（本设备留存：每会话最近 1000 条/8MB；`--history-retention-days` 已退休），Web 端只读展示（见 docs/relay-module.md）。
 
 ## Direct Bot composer completions (Issue #399)
 
@@ -1369,6 +1379,28 @@ The sheet is an overlay — the composer neither jumps nor resizes. Note that a 
 test asserting the sheet's DOM catches it.
 
 The direct-composer store isolates drafts by instance/Conversation/Topic/Bot. A contiguous edit shifts later UTF-16 ranges and removes references touched by the edit. Send freezes original text/references/target and requestId; rejection or uncertainty preserves the draft and repeat payload. Only an accepted result clears the identical captured draft, including when the view has switched. Scope/profile/event changes fence late capability responses; snapshots and agent-commands events refresh the command projection, including ready-empty advertisements. GroupComposer and the ordinary Session composer keep their existing data sources.
+
+## 分栏工作台与 Bot↔Session 双向交互（Milestone 2）
+
+### Herdr 风格横向分栏（`SplitWorkbench.vue` + `stores/split-layout.ts`）
+
+仅桌面宽屏（`showSplit` 要求 `isDesktop`，即 `≥lg`；Group 与非聊天中心 tab 保持单栏）。布局按 primary（当前普通会话或 Direct Bot）键存储，最多 **4 列**、单列最小 **280px**、宽度归一化（和为 1）：列间 4px 拖拽条（Pointer Events，按容器宽度增量收敛）、双击均分。单栏时不渲染任何分栏 chrome（无列头、无右侧竖条），`+ 分栏` 按钮收进主栏 `#actions` 插槽与 `ConversationActions` 并排；分栏后每列显示紧凑列头（图标、标题、聚焦边框、`设为主视图`/`关闭`），`+ 分栏` 停靠在最后一列列头（列数 < 4 时可见），附搜索选择器（会话按 displayName/alias/agent/实例过滤，Bot 按 name/实例过滤，已在栏的排除）。
+
+持久化：`localStorage` 存布局与列宽（键 `xacpx.splitLayouts.v1`，严格校验、非法即兜底），`sessionStorage` 存各 pane 滚动位置（键 `xacpx.splitScroll.v1`，150ms 节流 save，挂载/目标切换/内容就绪时恢复；`atBottom` 吸底）。`SplitWorkbench` 通过 `provide(splitPrimaryKey)` 把布局 primary 注入给列内 pane 与 `DispatchedSessionCard`（standalone 时降级为选中 Bot/会话推导）。`ChatPane` 的 `@show-files`、`DirectBotPane` 的 `@navigate-bot/@navigate-group/@back` 全部透传给 `DashboardView`。 prune 规则：只在实例 `sessionsLoaded && !sessionsHasMore`（完整列表）且 Bot 列表 `botsLoaded` 时才清理找不到了的目标，分页中的列表永不删列。
+
+### 多栏并发 store
+
+- `stores/chat.ts`：`sessionsByKey`（`sessionKeyFor`）+ `ensureSessionLoaded/loadHistoryFor/loadOlderFor/sendPromptFor/cancelTurnFor`，顶层保持 selectedKey 代理——`select()` 语义与 legacy 完全一致（分栏列永远走显式 key API，不调 `select`）。
+- `direct-bots.ts`：`botPanesByKey`（`botPaneKeyFor`）存各 Bot 的 `conversationId/topicId`；per-topic 实时态 `liveTurnsByTopic/activeRunsByTopic/activeMemberTurnsByTopic/topicRevision` 由 `applyEvent` 镜像（display-only，不碰选择），`ensureBotPaneScope/discoverScopedRun/sendPromptTo/cancelRunFor` 提供栏内解析/发送/停止。
+- 分栏 `ChatPane` 按 `(instanceId, sessionAlias)` 读 `liveTurnFor/planFor/queueFor/busyFor`（`QueueStrip` 同作用域 props），副栏 `DirectBotPane` 渲染真实 `ConversationTimeline` + per-topic live overlay + 作用域 `ConversationPromptInput`（`scope/scopeReady`，无 deliver 时直发 `sendPromptTo`）。
+
+### Session ↔ Bot 双向 `@` 自动补全
+
+`lib/agent-mention-ranking.ts` 对 Bot 与 Relay logical 一视同仁（同工作区 tier 0 / 同实例 1 / 跨实例 2，永不 Tier 3；verbatim 精确别名优先于 display 前缀）。`PromptInput` 与 `ConversationPromptInput` 按 `targetKind` 渲染 Bot/Session 徽章与副标题（缺省按 bot，`agentMentions` 透传；缺失 `targetKind` 读 bot 做 pre-M2 兼容）。
+
+### Bot 派发会话自动分栏
+
+`conversation-message` 事件带 `dispatchedSession` 且桌面端、且（主选 Bot 的当前话题，或当前布局内任意 Bot 列的 pane `conversationId` 命中该消息 `conversationId`）时，`DashboardView` 先 `loadSessions` 再 `autoOpenDispatchedSession`（已有关闭记录的不重开）。时间线内联 `DispatchedSessionCard`（运行中/空闲态、`打开`/`定位`）与 Bot 顶栏「派发会话 (N)」菜单（`打开`/`聚焦`）都走同一布局 primary（inject 优先）。已关闭的分栏可用 `reopenDispatchedSession` 取回并聚焦，`dismissedSessionKeys` 防止反复自动弹出。
 
 ## Ordinary session fork entry
 

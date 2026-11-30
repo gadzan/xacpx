@@ -16,10 +16,10 @@ test("root package publishes as xacpx and exposes plugin-api", () => {
   });
 });
 
-test("root package version is 0.24.10-beta.19", () => {
+test("root package version is 0.24.11-beta.0", () => {
   const pkg = readJson("package.json");
 
-  expect(pkg.version).toBe("0.24.10-beta.19");
+  expect(pkg.version).toBe("0.24.11-beta.0");
 });
 
 test("first-party channel plugins peer depend on xacpx", () => {
@@ -32,7 +32,7 @@ test("first-party channel plugins peer depend on xacpx", () => {
     expect(pkg.peerDependenciesMeta.weacpx).toBeUndefined();
     expect(pkg.publishConfig.access).toBe("public");
   }
-  expect(feishu.peerDependencies.xacpx).toBe(">=0.24.10-beta.19");
+  expect(feishu.peerDependencies.xacpx).toBe(">=0.24.11-beta.0");
   expect(yuanbao.peerDependencies.xacpx).toBe(">=0.17.0");
 });
 
@@ -75,8 +75,11 @@ const RELAY_PROTOCOL = "@ganglion/xacpx-relay-protocol";
 const RELAY_PROTOCOL_CONSUMERS = [
   "packages/channel-relay",
   "packages/relay",
-  "packages/relay-web",
 ] as const;
+
+// The dashboard bundles the protocol into dist/ and publishes with no runtime
+// dependencies, so its range lives in devDependencies.
+const RELAY_PROTOCOL_DEV_CONSUMERS = ["packages/web"] as const;
 
 function readJsonc(path: string) {
   return Bun.JSONC.parse(readFileSync(path, "utf8"));
@@ -93,12 +96,20 @@ test("relay-protocol workspace version and consumer deps match across manifests 
     const pkg = readJson(`${dir}/package.json`);
     expect(pkg.dependencies[RELAY_PROTOCOL]).toBe(range);
   }
+  for (const dir of RELAY_PROTOCOL_DEV_CONSUMERS) {
+    const pkg = readJson(`${dir}/package.json`);
+    expect(pkg.devDependencies[RELAY_PROTOCOL]).toBe(range);
+    expect(pkg.dependencies ?? {}).not.toHaveProperty(RELAY_PROTOCOL);
+  }
 
   const npmLock = readJson("package-lock.json");
   expect(npmLock.packages["packages/relay-protocol"].name).toBe(RELAY_PROTOCOL);
   expect(npmLock.packages["packages/relay-protocol"].version).toBe(version);
   for (const dir of RELAY_PROTOCOL_CONSUMERS) {
     expect(npmLock.packages[dir].dependencies[RELAY_PROTOCOL]).toBe(range);
+  }
+  for (const dir of RELAY_PROTOCOL_DEV_CONSUMERS) {
+    expect(npmLock.packages[dir].devDependencies[RELAY_PROTOCOL]).toBe(range);
   }
 
   const bunLock = readJsonc("bun.lock");
@@ -107,6 +118,28 @@ test("relay-protocol workspace version and consumer deps match across manifests 
   for (const dir of RELAY_PROTOCOL_CONSUMERS) {
     expect(bunLock.workspaces[dir].dependencies[RELAY_PROTOCOL]).toBe(range);
   }
+  for (const dir of RELAY_PROTOCOL_DEV_CONSUMERS) {
+    expect(bunLock.workspaces[dir].devDependencies[RELAY_PROTOCOL]).toBe(range);
+  }
+});
+
+test("the shared control bridge only type-imports the plugin API", () => {
+  const files = ["control-bridge.ts", "relay-interaction.ts"];
+  for (const file of files) {
+    const source = readFileSync(`packages/control-bridge/src/${file}`, "utf8");
+    const statements = source.split(";").filter((part) => part.includes('from "xacpx/plugin-api"'));
+    expect(statements.every((statement) => statement.trimStart().startsWith("import type"))).toBe(true);
+  }
+});
+
+test("relay and channel-relay install the shared control bridge", () => {
+  const bridge = readJson("packages/control-bridge/package.json");
+  const relay = readJson("packages/relay/package.json");
+  const channel = readJson("packages/channel-relay/package.json");
+  expect(bridge.name).toBe("@ganglion/xacpx-control-bridge");
+  expect(bridge.version).toBe("0.1.0");
+  expect(relay.dependencies["@ganglion/xacpx-control-bridge"]).toBe("^0.1.0");
+  expect(channel.dependencies["@ganglion/xacpx-control-bridge"]).toBe("^0.1.0");
 });
 
 test("npm lockfile has no versionless installed package entries", () => {

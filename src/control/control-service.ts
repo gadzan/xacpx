@@ -66,6 +66,7 @@ import { worktreeStatus } from "../conversations/conversation-worktree-types";
 import {
   getChannelIdFromChatKey,
   isSessionAliasVisibleInChannel,
+  resolveAddressableAlias,
   scopeDisplayAliasToInternal,
   toDisplaySessionAlias,
   toInternalSessionAlias,
@@ -272,6 +273,24 @@ export interface ControlNativeSessionInfo {
   cwd?: string;
 }
 
+/**
+ * Recovered turns, in the agent's own neutral shape.
+ *
+ * The rows are handed over verbatim rather than re-encoded: the dashboard's
+ * `session-history` event already maps this exact shape to wire rows, and a
+ * second, narrower encoding here (`{ kind, text? }`) silently dropped the tool
+ * event a `tool` part carries, so history recovered over this RPC rendered
+ * without the agent's process.
+ */
+export interface ControlSessionHistoryResult {
+  messages: NativeHistoryMessage[];
+  hasMore: boolean;
+}
+
+/** Default page of recovered turns; a session can carry thousands. */
+const DEFAULT_SESSION_HISTORY_LIMIT = 200;
+const MAX_SESSION_HISTORY_LIMIT = 1000;
+
 export interface ControlWorkspaceInfo {
   name: string;
   cwd: string;
@@ -323,6 +342,16 @@ export interface ControlServiceDeps {
   ) => Promise<{ wasActive: boolean }>;
   archiveSessionWithTransport: (internalAlias: string) => Promise<void>;
   unarchiveSession: (internalAlias: string) => Promise<void>;
+  /**
+   * Start a fresh context for one logical session, keeping its alias.
+   *
+   * Wired to the CommandRouter's `/clear` so the web path and the chat path run the
+   * same reset: transport session swapped, runtime incarnation released, a native
+   * (agent-side) session kept native, and every failure path rolling the alias back.
+   * Absent ⇒ `control.sessions.clear` reports `not-supported` rather than inventing
+   * a second, weaker reset here.
+   */
+  resetSessionContext?: (internalAlias: string) => Promise<string>;
   // List the agent-native sessions for an agent + workspace (web native-attach picker).
   listNativeSessions: (
     agent: string,
@@ -357,6 +386,13 @@ export interface ControlServiceDeps {
   sessionForks?: SessionForkStore;
   /** Test seam for the acpx-record history read; production uses the canonical scan. */
   readSessionForkHistory?: typeof readTransportSessionHistory;
+  /**
+   * Reads an ordinary session's prior transcript off the agent's own record.
+   *
+   * Injected so tests can stand in for the disk; production uses
+   * `readTransportSessionHistory`.
+   */
+  readSessionHistory?: typeof readTransportSessionHistory;
   // Read-only config views + a persisting workspace creator. Supplied by main.ts
   // where the live AppConfig and ConfigStore are in scope; created workspaces are
   // written back into the live config so SessionService validation sees them.
@@ -496,16 +532,26 @@ export interface ControlServiceDeps {
         nodeId: string;
         endpointId: string;
         displayName?: string;
+        sessionAlias?: string;
         agent: string;
         workspace?: string;
         state: "idle" | "running";
+        activity?: {
+          status: "idle" | "working" | "waiting";
+          summary?: string;
+        };
         capabilities: {
           receive: boolean;
           steer: boolean;
           queue: boolean;
           interrupt: boolean;
+          conversation?: boolean;
+          completion?: boolean;
         };
         labels?: string[];
+        endpointKind?: "logical" | "worker" | "bot";
+        botId?: string;
+        channelId?: string;
         updatedAt: number;
       }>
     >;
@@ -524,6 +570,7 @@ export interface ControlServiceDeps {
         nodeId: string;
         endpointId: string;
         displayName?: string;
+        sessionAlias?: string;
         agent: string;
         workspace?: string;
         state: "idle" | "running";
@@ -537,9 +584,11 @@ export interface ControlServiceDeps {
           queue: boolean;
           interrupt: boolean;
           conversation?: boolean;
+          completion?: boolean;
         };
         /** Remote-published presentation context, preserved verbatim. */
-        endpointKind?: "logical" | "worker";
+        endpointKind?: "logical" | "worker" | "bot";
+        botId?: string;
         channelId?: string;
       }>,
     ): void;
@@ -1543,16 +1592,27 @@ export class ControlService {
    */
   private assertOrdinaryAddressedAlias(chatKey: string, alias: string): void {
     const channelId = getChannelIdFromChatKey(chatKey);
-    const resolved =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(alias)?.alias
-      ?? this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, alias),
-      )?.alias;
+    const resolved = this.lookupInternalAlias(channelId, alias);
     const record =
-      this.deps.sessions.getLogicalSessionRecord?.(resolved ?? alias)
+      this.deps.sessions.getLogicalSessionRecord?.(resolved)
       ?? this.deps.sessions.getLogicalSessionRecord?.(alias)
       ?? this.deps.sessions.getLogicalSessionRecord?.(toInternalSessionAlias(channelId, alias));
     assertOrdinarySessionAddressable(record?.owner);
+  }
+
+  /**
+   * The stored internal alias for a display alias addressed from `channelId`.
+   *
+   * Inside the shared session scope the record may carry the sibling channel's
+   * prefix — the relay hub and the local web console list the same sessions, so an
+   * action here must reach a session created there. One helper keeps every lookup
+   * in agreement; before this, each site re-derived the prefix and they could not
+   * all be fixed at once.
+   */
+  private lookupInternalAlias(channelId: string, displayAlias: string): string {
+    return resolveAddressableAlias(channelId, displayAlias, (candidate) =>
+      this.deps.sessions.getResolvedSessionByInternalAlias?.(candidate)?.alias,
+    );
   }
 
   get events(): ControlEventBus {
@@ -1659,6 +1719,49 @@ export class ControlService {
     }));
   }
 
+  /**
+   * Recover an ordinary session's prior transcript from the agent's own record.
+   *
+   * The dashboard's cache only speeds up rendering; the daemon is the source of
+   * truth. A session opened in a fresh browser, or one whose in-memory transcript
+   * was lost, still has its turns on disk and this is the way back to them.
+   *
+   * Deliberately best-effort: an agent whose records this daemon cannot read
+   * yields an empty transcript rather than an error, because a session without
+   * recovered history is still a usable session.
+   */
+  async readSessionHistory(
+    chatKey: string,
+    sessionAlias: string,
+    limit?: number,
+  ): Promise<ControlSessionHistoryResult> {
+    const channelId = getChannelIdFromChatKey(chatKey);
+    const internalAlias = this.lookupInternalAlias(channelId, sessionAlias);
+    const record = this.deps.sessions.getLogicalSessionRecord?.(internalAlias);
+    const transportSession = record?.transport_session;
+    if (!record || !transportSession) {
+      return { messages: [], hasMore: false };
+    }
+    // `cwd` is NOT passed: the record's cwd and the session's workspace disagree
+    // often enough that filtering on it silently drops every message. The
+    // transport session name is already unique per agent launch.
+    const history: NativeHistoryMessage[] = await (
+      this.deps.readSessionHistory ?? readTransportSessionHistory
+    )({
+      transportSession,
+      onDiagnostic: (diagnostic) =>
+        this.deps.logger?.debug("control.session.history", diagnostic, {
+          sessionAlias,
+        }),
+    });
+    const cap = Math.min(Math.max(limit ?? DEFAULT_SESSION_HISTORY_LIMIT, 1), MAX_SESSION_HISTORY_LIMIT);
+    const kept = history.length > cap ? history.slice(-cap) : history;
+    return {
+      messages: kept,
+      hasMore: history.length > kept.length,
+    };
+  }
+
   async createSession(
     chatKey: string,
     alias: string,
@@ -1760,6 +1863,16 @@ export class ControlService {
   }
 
   /**
+   * Feature probe for connectors: this core can fork an ordinary session onto
+   * a different configured agent in the same workspace, handing off the same
+   * bounded history. The store that holds the fork records is the gate,
+   * exactly like the head probe.
+   */
+  supportsSessionForkAgent(): boolean {
+    return this.deps.sessionForks !== undefined;
+  }
+
+  /**
    * Fork a stable ordinary session into an independent logical + transport
    * session. The source's recorded history is rendered once into a bounded
    * handoff; the first effective prompt of the target injects it and consumes
@@ -1771,11 +1884,17 @@ export class ControlService {
    * when that turn ran, never by position, and a reset/clear/rewrite fails
    * closed instead of handing off a different prefix.
    *
-   * The target inherits the source's model and effort so it runs under the
-   * same provider settings. `modeId` and `replyMode` are explicit PR1 limits
+   * `targetAgent` names the configured agent that runs the new session branch.
+   * Absent (or equal to the source agent) keeps the source agent, model, and
+   * effort. A switch creates the target with the requested agent in the same
+   * workspace, inherits no model, and copies no effort: provider settings do
+   * not transfer across agents. The source session stays addressable; the
+   * target is a new logical session branch, not a continuation of the same id.
+   *
+   * `modeId` and `replyMode` are explicit PR1 limits
    * (the fork starts with defaults; `createSessionWithTransport` has no mode
    * or reply-mode parameter). `settingsPolicy` needs no inheritance: it is
-   * resolved live from the agent config, and the fork keeps the source agent.
+   * resolved live from the agent config, and a same-agent fork keeps the source agent.
    */
   async forkSession(input: {
     chatKey: string;
@@ -1785,6 +1904,8 @@ export class ControlService {
     /** Head fork when absent. A `node` point cuts at one recorded prompt turn
      *  and never includes later source turns. */
     sourcePoint?: SessionForkSourcePoint;
+    /** Switch target: a configured agent name. Absent keeps the source agent. */
+    targetAgent?: string;
   }): Promise<ControlSessionInfo> {
     // Overlapping same-id forks serialize here (keyed by chat scope + request
     // id) so the second waits and then hits the replay path. The store's
@@ -1817,6 +1938,7 @@ export class ControlService {
     targetAlias: string;
     requestId: string;
     sourcePoint?: SessionForkSourcePoint;
+    targetAgent?: string;
   }): Promise<ControlSessionInfo> {
     const store = this.deps.sessionForks;
     if (!store) {
@@ -1834,10 +1956,11 @@ export class ControlService {
       );
     }
     const requestedPoint = normalizeSessionForkSourcePoint(input.sourcePoint);
+    const requestedTargetAgent = input.targetAgent?.trim() ? input.targetAgent.trim() : undefined;
 
     this.assertOrdinaryAddressedAlias(input.chatKey, input.sourceAlias);
     const channelId = getChannelIdFromChatKey(input.chatKey);
-    const targetInternal = scopeDisplayAliasToInternal(channelId, targetAlias);
+    const targetInternal = this.lookupInternalAlias(channelId, targetAlias);
 
     // A replay must name the same scope and requested aliases: a reused request
     // id with a different payload is a client bug, not an idempotent retry.
@@ -1863,6 +1986,18 @@ export class ControlService {
         "this fork request id was already used with a different scope, source, or target",
       );
     }
+    // An explicit switch target that contradicts the stored record is a client
+    // bug, not a retry: fail here without needing the source.
+    if (
+      replay?.targetAgent
+      && requestedTargetAgent
+      && replay.targetAgent !== requestedTargetAgent
+    ) {
+      throw new SessionForkError(
+        "session-fork-request-mismatch",
+        "this fork request id was already used with a different target agent",
+      );
+    }
     // The source is resolved best-effort here so a replay survives source
     // deletion: when the source is gone but the record's target still exists,
     // the same request id returns that target instead of failing.
@@ -1880,6 +2015,16 @@ export class ControlService {
           "this fork request id was already used for a different source session",
         );
       }
+      // The stored effective agent must match the requested one: a head replay
+      // of a switch record (or a switch replay of a same-agent record) is a
+      // different request. Legacy rows carry no agent and count as same-agent
+      // here, so an explicit switch against them mismatches.
+      if (replay && !this.forkReplayTargetMatches(replay, requestedTargetAgent, source.agent)) {
+        throw new SessionForkError(
+          "session-fork-request-mismatch",
+          "this fork request id was already used with a different target agent",
+        );
+      }
     }
     // A pending replay renders the STORED source point and verifies the anchor
     // recorded with it; it must never fall back to the requested head.
@@ -1895,7 +2040,9 @@ export class ControlService {
         replayAnchor = replay.sourceAnchor;
         await this.clearPendingForkReplay(store, replay);
       } else {
-        return this.toControlSessionInfo(await this.resolveForkReplayTarget(replay));
+        return this.toControlSessionInfo(
+          await this.resolveForkReplayTarget(replay, requestedTargetAgent, source?.agent),
+        );
       }
     }
     if (!source) {
@@ -1997,11 +2144,28 @@ export class ControlService {
       );
     }
 
+    const switchingAgent = requestedTargetAgent !== undefined && requestedTargetAgent !== source.agent;
+    let effectiveTargetAgent = source.agent;
+    let inheritedModel: string | undefined = source.model;
+    if (switchingAgent) {
+      const configured = this.deps.agents.list().some((agent) => agent.name === requestedTargetAgent);
+      if (!configured) {
+        throw new SessionForkError(
+          "session-fork-agent-unavailable",
+          `agent "${requestedTargetAgent}" is not configured on this instance; configure it before switching`,
+        );
+      }
+      effectiveTargetAgent = requestedTargetAgent;
+      // Provider settings do not transfer across agents: the switch target
+      // starts with no inherited model and no copied effort.
+      inheritedModel = undefined;
+    }
+
     const created = await this.deps.createSessionWithTransport(
       targetInternal,
-      source.agent,
+      effectiveTargetAgent,
       source.workspace,
-      source.model,
+      inheritedModel,
     );
     const targetSessionId = created.logicalSessionId;
     if (!targetSessionId) {
@@ -2014,7 +2178,7 @@ export class ControlService {
     const createdAt = new Date().toISOString();
     let pendingId: string | undefined;
     try {
-      if (source.effort) {
+      if (!switchingAgent && source.effort) {
         await this.deps.sessions.setSessionEffort(created.alias, source.effort);
       }
       let pending: SessionForkRecord;
@@ -2029,6 +2193,7 @@ export class ControlService {
           createdAt,
           sourcePoint,
           ...(sourceAnchor !== undefined ? { sourceAnchor } : {}),
+          targetAgent: effectiveTargetAgent,
         });
       } catch (error) {
         if (!isSqliteUniqueViolation(error)) throw error;
@@ -2042,6 +2207,9 @@ export class ControlService {
             sourceAlias: requestedSourceAlias,
             targetAlias,
             sourcePoint,
+            targetAgent: effectiveTargetAgent,
+            sourceAgent: source.agent,
+            requestedTargetAgent,
             createdAlias: created.alias,
           }),
         );
@@ -2094,8 +2262,40 @@ export class ControlService {
     return sameSessionForkSourcePoint(replay.sourcePoint, requestedSourcePoint);
   }
 
-  /** The live target of a completed fork record, or a retry-with-new-id error. */
-  private async resolveForkReplayTarget(replay: SessionForkRecord): Promise<ResolvedSession> {
+  /**
+   * Whether a stored fork record may answer this request's agent: the replay
+   * must name the same effective agent. Absent `targetAgent` means the source
+   * agent, so replaying a switch record without it (or replaying a same-agent
+   * record as a switch) is a different request.
+   *
+   * Legacy rows predate the column and were always same-agent forks. With a
+   * live source they replay only for the source agent; without one the caller
+   * cannot compare, so `resolveForkReplayTarget` falls back to the resolved
+   * target's own agent.
+   */
+  private forkReplayTargetMatches(
+    replay: SessionForkRecord,
+    requestedTargetAgent: string | undefined,
+    sourceAgent: string | undefined,
+  ): boolean {
+    const expected = requestedTargetAgent ?? sourceAgent;
+    const stored = replay.targetAgent ?? sourceAgent;
+    if (expected === undefined || stored === undefined) return true;
+    return stored === expected;
+  }
+
+  /**
+   * The live target of a completed fork record, or a retry-with-new-id error.
+   * The target must run the agent the request names. A legacy row has no
+   * stored agent, so with no live source the live target's own agent is the
+   * comparison; a target that no longer runs the recorded agent never answers
+   * as a replay.
+   */
+  private async resolveForkReplayTarget(
+    replay: SessionForkRecord,
+    requestedTargetAgent?: string,
+    sourceAgent?: string,
+  ): Promise<ResolvedSession> {
     const alias = this.deps.sessions
       .listAllResolvedSessions()
       .find((session) => session.logicalSessionId === replay.targetSessionId)?.alias;
@@ -2104,6 +2304,16 @@ export class ControlService {
       throw new SessionForkError(
         "session-fork-target-exists",
         "this fork request already created a session that no longer exists; retry with a new request id",
+      );
+    }
+    const expected = requestedTargetAgent ?? sourceAgent;
+    if (
+      (expected !== undefined && (replay.targetAgent ?? resolved.agent) !== expected)
+      || (replay.targetAgent !== undefined && resolved.agent !== replay.targetAgent)
+    ) {
+      throw new SessionForkError(
+        "session-fork-request-mismatch",
+        "this fork request id created a session that runs a different agent",
       );
     }
     return resolved;
@@ -2140,6 +2350,9 @@ export class ControlService {
       sourceAlias: string;
       targetAlias: string;
       sourcePoint: SessionForkSourcePoint;
+      targetAgent: string;
+      sourceAgent: string;
+      requestedTargetAgent?: string;
       createdAlias: string;
     },
   ): Promise<ResolvedSession> {
@@ -2166,7 +2379,13 @@ export class ControlService {
         "this fork request id was already used with a different scope, source, or target",
       );
     }
-    return this.resolveForkReplayTarget(winner);
+    if ((winner.targetAgent ?? input.sourceAgent) !== input.targetAgent) {
+      throw new SessionForkError(
+        "session-fork-request-mismatch",
+        "this fork request id was already used with a different target agent",
+      );
+    }
+    return this.resolveForkReplayTarget(winner, input.requestedTargetAgent, input.sourceAgent);
   }
 
   private toControlSessionInfo(session: ResolvedSession): ControlSessionInfo {
@@ -2218,6 +2437,34 @@ export class ControlService {
     } finally {
       this.turnQueue.finishClear(chatKey, alias, internalAlias);
     }
+  }
+
+  /**
+   * Start a fresh context for one session without removing it.
+   *
+   * Addressed by alias rather than by "the chat's current session": the web client
+   * keeps its own selection and never writes it back to the chat key, so resolving
+   * through `current_session` would clear whichever session the daemon happened to
+   * hold — possibly a different one than the reader is looking at.
+   */
+  async clearSessionContext(
+    chatKey: string,
+    alias: string,
+  ): Promise<{ output: string }> {
+    if (!this.deps.resetSessionContext) {
+      throw new Error("session reset is not available on this transport");
+    }
+    this.assertOrdinaryAddressedAlias(chatKey, alias);
+    const internalAlias = await this.deps.sessions.resolveAliasForChat(
+      chatKey,
+      alias,
+    );
+    this.assertOrdinaryAddressedAlias(chatKey, internalAlias);
+    const output = await this.deps.resetSessionContext(internalAlias);
+    // The alias keeps its identity but now names a different transport session, so the
+    // dashboard's transport/native binding columns are stale until it refreshes.
+    this.deps.events.emit({ type: "sessions-changed" });
+    return { output };
   }
 
   async archiveSession(chatKey: string, alias: string): Promise<void> {
@@ -2379,11 +2626,7 @@ export class ControlService {
   ): Promise<ControlPromptResult> {
     const channelId = getChannelIdFromChatKey(input.chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(input.sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, input.sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, input.sessionAlias);
+      this.lookupInternalAlias(channelId, input.sessionAlias);
 
     const configTail =
       this.sessionConfigSetTails.get(internalAlias) ??
@@ -2454,11 +2697,7 @@ export class ControlService {
     this.assertOrdinaryAddressedAlias(input.chatKey, input.sessionAlias);
     const channelId = getChannelIdFromChatKey(input.chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(input.sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, input.sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, input.sessionAlias);
+      this.lookupInternalAlias(channelId, input.sessionAlias);
     return this.turnQueue.submit({
       chatKey: input.chatKey,
       sessionAlias: input.sessionAlias,
@@ -2479,21 +2718,13 @@ export class ControlService {
   queueLength(chatKey: string, sessionAlias: string): number {
     const channelId = getChannelIdFromChatKey(chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, sessionAlias);
+      this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.queueLength(chatKey, sessionAlias, internalAlias);
   }
   isBusy(chatKey: string, sessionAlias: string): boolean {
     const channelId = getChannelIdFromChatKey(chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, sessionAlias);
+      this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.isBusy(chatKey, sessionAlias, internalAlias);
   }
 
@@ -2504,22 +2735,14 @@ export class ControlService {
     this.assertOrdinaryAddressedAlias(chatKey, sessionAlias);
     const channelId = getChannelIdFromChatKey(chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, sessionAlias);
+      this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.cancelTurn(chatKey, sessionAlias, internalAlias);
   }
 
   #cancelTurnForPromptRequest(chatKey: string, sessionAlias: string, promptRequestId: string): boolean {
     const channelId = getChannelIdFromChatKey(chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, sessionAlias);
+      this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.cancelTurnForPromptRequest(chatKey, sessionAlias, promptRequestId, internalAlias);
   }
 
@@ -2530,11 +2753,7 @@ export class ControlService {
   ): "in-flight" | "settled" | "absent" {
     const channelId = getChannelIdFromChatKey(chatKey);
     const internalAlias =
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, sessionAlias);
+      this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.inspectPromptRequest(chatKey, sessionAlias, promptRequestId, internalAlias);
   }
 
@@ -2562,11 +2781,7 @@ export class ControlService {
     const channelId = getChannelIdFromChatKey(input.chatKey);
     const internalAlias =
       input.boundSessionAlias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(input.sessionAlias)?.alias ??
-      this.deps.sessions.getResolvedSessionByInternalAlias?.(
-        toInternalSessionAlias(channelId, input.sessionAlias),
-      )?.alias ??
-      scopeDisplayAliasToInternal(channelId, input.sessionAlias);
+      this.lookupInternalAlias(channelId, input.sessionAlias);
     const session = await this.deps.sessions.getSession(internalAlias);
     if (!session || session.archived === true) {
       throw new AgentMessagingError(
@@ -2684,7 +2899,7 @@ export class ControlService {
     itemId: string,
   ): { cancelled: boolean } {
     const channelId = getChannelIdFromChatKey(chatKey);
-    const internalAlias = scopeDisplayAliasToInternal(channelId, sessionAlias);
+    const internalAlias = this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.cancelQueuedItem(chatKey, sessionAlias, itemId, internalAlias);
   }
 
@@ -2694,13 +2909,13 @@ export class ControlService {
   ): Promise<{ cleared: boolean }> {
     this.assertOrdinaryAddressedAlias(chatKey, sessionAlias);
     const channelId = getChannelIdFromChatKey(chatKey);
-    const internalAlias = scopeDisplayAliasToInternal(channelId, sessionAlias);
+    const internalAlias = this.lookupInternalAlias(channelId, sessionAlias);
     return this.turnQueue.clearSession(chatKey, sessionAlias, internalAlias);
   }
 
   finishClear(chatKey: string, sessionAlias: string): void {
     const channelId = getChannelIdFromChatKey(chatKey);
-    const internalAlias = scopeDisplayAliasToInternal(channelId, sessionAlias);
+    const internalAlias = this.lookupInternalAlias(channelId, sessionAlias);
     this.turnQueue.finishClear(chatKey, sessionAlias, internalAlias);
   }
 
@@ -2791,33 +3006,7 @@ export class ControlService {
       nodeId: string;
       endpointId: string;
       displayName?: string;
-      agent: string;
-      state: "idle" | "running";
-      capabilities: {
-        receive: boolean;
-        steer: boolean;
-        queue: boolean;
-        interrupt: boolean;
-      };
-      labels?: string[];
-      updatedAt: number;
-    }>
-  > {
-    if (!this.deps.agentMessaging) return [];
-    return await this.deps.agentMessaging.getPublishedEndpoints();
-  }
-
-  updateRemoteAgentEndpoints(
-    nodeId: string,
-    endpoints: AgentEndpointView[],
-  ): void {
-    this.deps.agentMessaging?.updateRemoteEndpoints?.(nodeId, endpoints);
-  }
-  syncRemoteAgentDirectory(
-    endpoints: Array<{
-      nodeId: string;
-      endpointId: string;
-      displayName?: string;
+      sessionAlias?: string;
       agent: string;
       workspace?: string;
       state: "idle" | "running";
@@ -2831,9 +3020,67 @@ export class ControlService {
         queue: boolean;
         interrupt: boolean;
         conversation?: boolean;
+        completion?: boolean;
+      };
+      labels?: string[];
+      endpointKind?: "logical" | "worker" | "bot";
+      botId?: string;
+      channelId?: string;
+      updatedAt: number;
+    }>
+  > {
+    if (!this.deps.agentMessaging) return [];
+    const endpoints = await this.deps.agentMessaging.getPublishedEndpoints();
+    // Passthrough: preserve bot presentation (endpointKind "bot" + botId)
+    // and session routing (sessionAlias) verbatim; never synthesize them.
+    return endpoints.map((e) => ({
+      nodeId: e.nodeId,
+      endpointId: e.endpointId,
+      agent: e.agent,
+      state: e.state,
+      capabilities: e.capabilities,
+      updatedAt: e.updatedAt,
+      ...(e.displayName !== undefined ? { displayName: e.displayName } : {}),
+      ...(e.sessionAlias !== undefined ? { sessionAlias: e.sessionAlias } : {}),
+      ...(e.workspace !== undefined ? { workspace: e.workspace } : {}),
+      ...(e.activity !== undefined ? { activity: e.activity } : {}),
+      ...(e.labels !== undefined ? { labels: e.labels } : {}),
+      ...(e.endpointKind !== undefined ? { endpointKind: e.endpointKind } : {}),
+      ...(e.botId !== undefined ? { botId: e.botId } : {}),
+      ...(e.channelId !== undefined ? { channelId: e.channelId } : {}),
+    }));
+  }
+
+  updateRemoteAgentEndpoints(
+    nodeId: string,
+    endpoints: AgentEndpointView[],
+  ): void {
+    this.deps.agentMessaging?.updateRemoteEndpoints?.(nodeId, endpoints);
+  }
+  syncRemoteAgentDirectory(
+    endpoints: Array<{
+      nodeId: string;
+      endpointId: string;
+      displayName?: string;
+      sessionAlias?: string;
+      agent: string;
+      workspace?: string;
+      state: "idle" | "running";
+      activity?: {
+        status: "idle" | "working" | "waiting";
+        summary?: string;
+      };
+      capabilities: {
+        receive: boolean;
+        steer: boolean;
+        queue: boolean;
+        interrupt: boolean;
+        conversation?: boolean;
+        completion?: boolean;
       };
       /** Remote-published presentation context, preserved verbatim. */
-      endpointKind?: "logical" | "worker";
+      endpointKind?: "logical" | "worker" | "bot";
+      botId?: string;
       channelId?: string;
     }>,
   ): void {
@@ -3019,13 +3266,23 @@ export class ControlService {
             status: "ready",
             items: endpoints
               .slice(cursor, cursor + 64)
-              .map((e) => ({
-                handle: e.handle,
-                displayName: e.displayName ?? e.agent,
-                botId: e.address.endpointId.slice("product-bot-".length),
-                agent: e.agent,
-                workspace: e.workspace ?? "",
-              })),
+              .map((e) => (e.kind === "session" && e.sessionAlias
+                ? {
+                  handle: e.handle,
+                  displayName: e.displayName ?? e.agent,
+                  agent: e.agent,
+                  ...(e.workspace ? { workspace: e.workspace } : {}),
+                  targetKind: "session" as const,
+                  sessionAlias: toDisplaySessionAlias(e.sessionAlias),
+                }
+                : {
+                  handle: e.handle,
+                  displayName: e.displayName ?? e.agent,
+                  botId: e.address.endpointId.slice("product-bot-".length),
+                  agent: e.agent,
+                  ...(e.workspace ? { workspace: e.workspace } : {}),
+                  targetKind: "bot" as const,
+                })),
             ...(cursor + 64 < endpoints.length
               ? { nextCursor: cursor + 64 }
               : {}),

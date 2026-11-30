@@ -104,11 +104,13 @@ var MSG = {
   sessionsList: "control.sessions.list",
   sessionsCreate: "control.sessions.create",
   sessionsNativeList: "control.sessions.native.list",
+  sessionsHistory: "control.sessions.history",
   sessionsRemove: "control.sessions.remove",
   sessionsArchive: "control.sessions.archive",
   sessionsUnarchive: "control.sessions.unarchive",
   sessionsRename: "control.sessions.rename",
   sessionsFork: "control.sessions.fork",
+  sessionsClear: "control.sessions.clear",
   agentsList: "control.agents.list",
   workspacesList: "control.workspaces.list",
   workspacesCreate: "control.workspaces.create",
@@ -284,6 +286,7 @@ var RELAY_CAPABILITIES = {
   directTopicForkMessageV1: "direct.topics.fork.message.v1",
   sessionForkHandoffV1: "session.fork.handoff.v1",
   sessionForkMessageV1: "session.fork.message.v1",
+  sessionForkAgentV1: "session.fork.agent.v1",
   roundtableV1: "conversations.roundtable.v1",
   conversationTimelineV1: "conversations.timeline.v1",
   groupWorkspaceModeV1: "groups.workspace-mode.v1",
@@ -728,11 +731,33 @@ function validTopicSummary(value) {
   const c = value;
   return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.title === "string" && (c.status === "active" || c.status === "archived" || c.status === "deleting") && typeof c.createdAt === "string" && typeof c.updatedAt === "string" && validExecutionTarget(c.executionTarget) && (c.maxConcurrentMemberTurns === undefined || typeof c.maxConcurrentMemberTurns === "number" && Number.isInteger(c.maxConcurrentMemberTurns) && c.maxConcurrentMemberTurns >= 1 && c.maxConcurrentMemberTurns <= 64) && (c.contextGeneration === undefined || typeof c.contextGeneration === "number" && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1) && validTopicFork(c.forkedFrom) && (c.defaultDirect === undefined || c.defaultDirect === true);
 }
+function validDispatchedSession(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const d = value;
+  if (!Object.keys(d).every((key) => ["sessionAlias", "displayName", "agent", "workspace", "taskPreview"].includes(key)))
+    return false;
+  if (typeof d.sessionAlias !== "string" || d.sessionAlias.length === 0 || d.sessionAlias.length > 256)
+    return false;
+  if (d.sessionAlias.startsWith("brt_"))
+    return false;
+  if (/[\0-\x1F\x7F]/.test(d.sessionAlias))
+    return false;
+  if (typeof d.agent !== "string" || d.agent.length > 128)
+    return false;
+  if (typeof d.workspace !== "string" || d.workspace.length > 256)
+    return false;
+  if (d.displayName !== undefined && (typeof d.displayName !== "string" || d.displayName.length > 256))
+    return false;
+  if (d.taskPreview !== undefined && (typeof d.taskPreview !== "string" || d.taskPreview.length > 2000))
+    return false;
+  return true;
+}
 function validConversationMessage(value) {
   if (typeof value !== "object" || value === null)
     return false;
   const c = value;
-  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.topicId === "string" && typeof c.seq === "number" && (c.role === "human" || c.role === "bot" || c.role === "system") && typeof c.content === "string" && typeof c.createdAt === "string" && optStr(c.senderBotId) && optStr(c.replyTo) && optStr(c.runId) && optStr(c.promptRequestId) && optStr(c.forkedFromMessageId) && (c.handoff === undefined || c.role === "system" && typeof c.runId === "string" && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff));
+  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.topicId === "string" && typeof c.seq === "number" && (c.role === "human" || c.role === "bot" || c.role === "system") && typeof c.content === "string" && typeof c.createdAt === "string" && optStr(c.senderBotId) && optStr(c.replyTo) && optStr(c.runId) && optStr(c.promptRequestId) && optStr(c.forkedFromMessageId) && (c.handoff === undefined || c.role === "system" && typeof c.runId === "string" && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff)) && (c.dispatchedSession === undefined || c.role === "system" && validDispatchedSession(c.dispatchedSession));
 }
 function validPublicHandoff(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -1251,6 +1276,21 @@ function validDesktopServerEvent(candidate) {
       return false;
   }
 }
+var AGENT_DIRECTORY_ENDPOINT_KINDS = new Set(["logical", "worker", "bot"]);
+function validAgentDirectoryEndpoint(value) {
+  if (typeof value !== "object" || value === null)
+    return false;
+  const e = value;
+  if (typeof e.nodeId !== "string" || typeof e.endpointId !== "string" || typeof e.agent !== "string")
+    return false;
+  if (e.endpointKind !== undefined && (typeof e.endpointKind !== "string" || !AGENT_DIRECTORY_ENDPOINT_KINDS.has(e.endpointKind)))
+    return false;
+  if (e.botId !== undefined && typeof e.botId !== "string")
+    return false;
+  if (typeof e.sessionAlias === "string" && e.sessionAlias.startsWith("brt_"))
+    return false;
+  return true;
+}
 function parseWebServerEvent(envelope) {
   if (envelope.kind !== "event" || envelope.type !== WEB_EVENT_TYPE)
     return null;
@@ -1261,7 +1301,9 @@ function parseWebServerEvent(envelope) {
   if (typeof candidate.kind !== "string" || !WEB_EVENT_KINDS.has(candidate.kind))
     return null;
   if (candidate.kind === "agent-directory") {
-    return Array.isArray(candidate.endpoints) ? payload : null;
+    if (!Array.isArray(candidate.endpoints))
+      return null;
+    return candidate.endpoints.every(validAgentDirectoryEndpoint) ? payload : null;
   }
   if (typeof candidate.instanceId !== "string")
     return null;
@@ -1468,11 +1510,23 @@ var validateSessionsNativeList = (p) => {
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.agent) && isStr(o.workspace) ? o : null;
 };
+var validateSessionsHistory = (p) => {
+  const o = fields(p);
+  if (!o || !isStr(o.chatKey) || !isStr(o.sessionAlias))
+    return null;
+  if (o.limit !== undefined && (typeof o.limit !== "number" || !Number.isInteger(o.limit) || o.limit <= 0))
+    return null;
+  return o;
+};
 var validateSessionsRemove = (p) => {
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.alias) ? o : null;
 };
 var validateSessionsArchive = (p) => {
+  const o = fields(p);
+  return o && isStr(o.chatKey) && isStr(o.alias) ? o : null;
+};
+var validateSessionsClear = (p) => {
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.alias) ? o : null;
 };
@@ -1493,6 +1547,8 @@ var validateSessionsFork = (p) => {
   if (point !== undefined && !(isObj(point) && (point.type === "latest_stable" || point.type === "node" && isStr(point.nodeId)))) {
     return null;
   }
+  if (o.targetAgent !== undefined && !isStr(o.targetAgent))
+    return null;
   return o;
 };
 var validateWorkspacesCreate = (p) => {
@@ -2339,7 +2395,9 @@ var CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.sessionsList]: validateSessionsList,
   [MSG.sessionsCreate]: validateSessionsCreate,
   [MSG.sessionsNativeList]: validateSessionsNativeList,
+  [MSG.sessionsHistory]: validateSessionsHistory,
   [MSG.sessionsRemove]: validateSessionsRemove,
+  [MSG.sessionsClear]: validateSessionsClear,
   [MSG.sessionsArchive]: validateSessionsArchive,
   [MSG.sessionsUnarchive]: validateSessionsUnarchive,
   [MSG.sessionsRename]: validateSessionsRename,

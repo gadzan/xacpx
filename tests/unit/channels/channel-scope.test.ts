@@ -6,11 +6,13 @@ import {
   isLegacyWeixinChatKey,
   isSessionAliasVisibleInChannel,
   registerKnownChannelId,
+  resolveAddressableAlias,
   resolveSessionAliasForInput,
   scopeDisplayAliasToInternal,
   toDisplaySessionAlias,
   toInternalSessionAlias,
 } from "../../../src/channels/channel-scope";
+import { ownedDirectSessionAlias } from "../../../src/domain/ids";
 
 // After Phase C2, feishu is plugin-provided. These tests cover scope helpers
 // for known channel ids; register feishu as a known id so the existing
@@ -62,6 +64,66 @@ test("filters aliases visible in each channel", () => {
   expect(isSessionAliasVisibleInChannel("feishu:backend:codex", "weixin")).toBe(false);
   expect(isSessionAliasVisibleInChannel("backend:codex", "feishu")).toBe(false);
   expect(isSessionAliasVisibleInChannel("feishu:backend:codex", "feishu")).toBe(true);
+});
+
+test("the relay hub and the local web console share one session list", () => {
+  registerKnownChannelId("relay");
+  registerKnownChannelId("web");
+
+  // Two doors onto one machine: which one opened a session is not something the
+  // user should have to remember, so each must list the other's sessions.
+  expect(isSessionAliasVisibleInChannel("relay:backend", "web")).toBe(true);
+  expect(isSessionAliasVisibleInChannel("web:backend", "relay")).toBe(true);
+  expect(isSessionAliasVisibleInChannel("relay:backend", "relay")).toBe(true);
+  expect(isSessionAliasVisibleInChannel("web:backend", "web")).toBe(true);
+
+  // The shared scope is closed: it does not leak into any other channel, whose
+  // identical display aliases must stay separate accounts.
+  expect(isSessionAliasVisibleInChannel("relay:backend", "feishu")).toBe(false);
+  expect(isSessionAliasVisibleInChannel("feishu:backend", "web")).toBe(false);
+  expect(isSessionAliasVisibleInChannel("weixin:backend", "web")).toBe(false);
+});
+
+test("resolves an alias stored under the other door's prefix", () => {
+  const existing = ["relay:backend", "web:made-locally"];
+
+  // Listing shows these sessions in both places, so every alias-addressed action
+  // must resolve them too — otherwise a listed session cannot open its terminal.
+  expect(resolveSessionAliasForInput("web", "backend", existing)).toBe("relay:backend");
+  expect(resolveSessionAliasForInput("relay", "made-locally", existing)).toBe("web:made-locally");
+
+  // An alias with no record keeps this channel's own prefix, so a new session is
+  // created under the door the user is actually using.
+  expect(resolveSessionAliasForInput("web", "brand-new", existing)).toBe("web:brand-new");
+
+  // The shared scope stays closed: another channel never inherits its aliases.
+  expect(resolveSessionAliasForInput("feishu", "backend", existing)).toBe("feishu:backend");
+});
+
+test("lookup from web/relay does not bind a weixin session of the same display name", () => {
+  registerKnownChannelId("relay");
+  registerKnownChannelId("web");
+  const live = new Set(["backend", "relay:backend", "feishu:backend"]);
+  const resolve = (candidate: string) => (live.has(candidate) ? candidate : undefined);
+
+  // The dashboard lists `relay:backend` as display alias `backend`. Prompt,
+  // cancel, and history recovery must not land on the WeChat session stored
+  // under the bare name — listing already hides that record from this door.
+  expect(resolveAddressableAlias("web", "backend", resolve)).toBe("relay:backend");
+  expect(resolveAddressableAlias("relay", "backend", resolve)).toBe("relay:backend");
+
+  // A foreign prefix is the same class of miss: the hub/web client must not
+  // address a Feishu session by sending `feishu:backend`.
+  expect(resolveAddressableAlias("web", "feishu:backend", resolve)).toBe("web:feishu:backend");
+  expect(resolveAddressableAlias("relay", "feishu:backend", resolve)).toBe("relay:feishu:backend");
+
+  // Weixin still finds its own unprefixed record, and a Direct Bot alias stays
+  // reachable from the relay door that actually runs the turn.
+  expect(resolveAddressableAlias("weixin", "backend", resolve)).toBe("backend");
+  const botAlias = ownedDirectSessionAlias("bind_lookup");
+  live.add(botAlias);
+  expect(resolveAddressableAlias("web", botAlias, resolve)).toBe(botAlias);
+  expect(resolveAddressableAlias("relay", botAlias, resolve)).toBe(botAlias);
 });
 
 test("resolves input aliases with legacy weixin preference", () => {

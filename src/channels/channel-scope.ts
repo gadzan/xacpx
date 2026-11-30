@@ -66,12 +66,126 @@ export function toDisplaySessionAlias(internalAlias: string): string {
   return internalAlias;
 }
 
+/**
+ * Channels that present the same session list to the user.
+ *
+ * The relay hub and the local web console are two doors onto one machine: a
+ * session created in either must be visible in both. Which door opened it is an
+ * implementation detail, not something the user should have to remember, so
+ * their aliases stay channel-prefixed (the prefix is the transport session name
+ * and must not be rewritten) but the visibility rule treats the pair as one
+ * scope.
+ *
+ * Every other channel keeps its own prefix: Feishu, Discord and Yuanbao are
+ * separate accounts, where an identical display alias must not collide.
+ */
+const SHARED_SESSION_SCOPE: ReadonlySet<string> = new Set(["relay", "web"]);
+
+/**
+ * Whether a live session key is addressable from `channelId`.
+ *
+ * Listing already uses `isSessionAliasVisibleInChannel`. Lookup must apply the
+ * same rule: a weixin session is stored unprefixed, so a bare `resolve(alias)`
+ * hit is the weixin record, and the relay/web doors would otherwise prompt,
+ * cancel, or recover history against the WeChat session that happens to share
+ * the display name the dashboard just showed.
+ *
+ * Product-owned Direct/Group aliases (`brt_…`) are also stored unprefixed, but
+ * they are the join key for a Conversation binding reached through relay/web,
+ * so they stay addressable from those doors.
+ *
+ * `relay` / `web` prefixes are a routing rule, not a built-in report, so they
+ * may be absent from `KNOWN_CHANNEL_IDS` until the plugin loads. Treat them as
+ * in-scope here the same way listing treats the shared session list.
+ */
+function liveAliasIsAddressable(alias: string, channelId: string): boolean {
+  if (isProductOwnedSessionAlias(alias)) return true;
+  if (isSessionAliasVisibleInChannel(alias, channelId)) return true;
+  const [first] = alias.split(":", 1);
+  if (first && SHARED_SESSION_SCOPE.has(first) && alias.startsWith(`${first}:`)) {
+    return sessionScopeFor(channelId) === "relay";
+  }
+  return false;
+}
+
+/**
+ * Internal alias for `displayAlias` addressed from `channelId`, preferring a live
+ * record over a guessed prefix.
+ *
+ * The functions above answer "what should the key be"; this one answers "which key
+ * already exists", which is what every lookup needs. Inside the shared scope the
+ * stored record may carry the sibling's prefix, so a lookup that only tries this
+ * channel's own form misses a session the list just showed.
+ *
+ * A live hit is accepted only when that record is visible in this channel
+ * (or is a product-owned Direct/Group alias). Weixin sessions are stored
+ * unprefixed, so taking any bare `resolve(alias)` would bind a dashboard
+ * prompt to the WeChat session of the same display name.
+ *
+ * `resolve` tests whether a candidate alias names a live session; callers pass the
+ * session service lookup so this file stays free of that dependency.
+ */
+export function resolveAddressableAlias(
+  channelId: string,
+  displayAlias: string,
+  resolve: (candidate: string) => string | undefined,
+): string {
+  const normalized = displayAlias.trim();
+  if (normalized.length === 0) return scopeDisplayAliasToInternal(channelId, normalized);
+  const take = (candidate: string | undefined): string | undefined => {
+    if (!candidate) return undefined;
+    return liveAliasIsAddressable(candidate, channelId) ? candidate : undefined;
+  };
+  // An already-scoped alias names its own channel; never re-scope it — but only
+  // when that channel shares this door's session list. A `feishu:…` key from
+  // web/relay is a foreign session, not a sibling.
+  const [first] = normalized.split(":", 1);
+  if (first && (KNOWN_CHANNEL_IDS.has(first) || SHARED_SESSION_SCOPE.has(first))) {
+    if (liveAliasIsAddressable(normalized, channelId)) {
+      return take(resolve(normalized)) ?? normalized;
+    }
+  } else {
+    const direct = take(resolve(normalized));
+    if (direct) return direct;
+  }
+  const scoped = scopeDisplayAliasToInternal(channelId, normalized);
+  const scopedHit = take(resolve(scoped));
+  if (scopedHit) return scopedHit;
+  const siblingChannel = sharedScopeSibling(channelId);
+  if (siblingChannel) {
+    const siblingAlias = toInternalSessionAlias(siblingChannel, normalized);
+    const siblingHit = take(resolve(siblingAlias));
+    if (siblingHit) return siblingHit;
+  }
+  return scoped;
+}
+
+/** The scope a channel's session list belongs to; itself unless it shares one. */
+function sessionScopeFor(channelId: string): string {
+  return SHARED_SESSION_SCOPE.has(channelId) ? "relay" : channelId;
+}
+
+/**
+ * The other channel in this channel's shared session scope, if it has one.
+ *
+ * `relay` and `web` see the same sessions, so an alias stored under one prefix
+ * must be findable from the other. Channels outside the set have no sibling:
+ * their display aliases are separate accounts and must never cross.
+ */
+function sharedScopeSibling(channelId: string): string | undefined {
+  if (!SHARED_SESSION_SCOPE.has(channelId)) return undefined;
+  for (const id of SHARED_SESSION_SCOPE) {
+    if (id !== channelId) return id;
+  }
+  return undefined;
+}
+
 export function isSessionAliasVisibleInChannel(alias: string, channelId: string): boolean {
   const [first] = alias.split(":", 1);
   if (first && KNOWN_CHANNEL_IDS.has(first)) {
-    return first === channelId;
+    return sessionScopeFor(first) === sessionScopeFor(channelId);
   }
-  return channelId === "weixin";
+  return sessionScopeFor(channelId) === "weixin";
 }
 
 export function resolveSessionAliasForInput(
@@ -89,6 +203,21 @@ export function resolveSessionAliasForInput(
   const scopedAlias = toInternalSessionAlias(channelId, normalized);
   for (const alias of existingAliases) {
     if (alias === scopedAlias) return scopedAlias;
+  }
+  // The relay hub and the local web console share one session list, so an alias
+  // created through the other door must resolve here too. Without this, listing
+  // shows a session that every alias-addressed action then fails to find: opening
+  // a terminal resolves `web:<alias>` for a record stored as `relay:<alias>`,
+  // gets no match, and the open is refused.
+  //
+  // The stored record keeps its own prefix — that prefix is the transport session
+  // name — so this returns the sibling alias rather than a new one.
+  const siblingChannel = sharedScopeSibling(channelId);
+  if (siblingChannel) {
+    const siblingAlias = toInternalSessionAlias(siblingChannel, normalized);
+    for (const alias of existingAliases) {
+      if (alias === siblingAlias) return siblingAlias;
+    }
   }
   // A Direct Conversation product alias is stored UNscoped, so the channel-
   // scoped form can never match and the fallback below must look for the bare

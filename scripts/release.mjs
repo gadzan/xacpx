@@ -83,11 +83,11 @@ const TOOL_OWNED_PATHS = [
   ...CORE_FLOOR_TRACKERS.map((id) => `packages/${id}/src/index.ts`),
   "tests/unit/packages/package-metadata.test.ts",
   "tests/unit/packages/channel-relay/channel-relay-plugin.test.ts",
+  "tests/unit/packages/channel-web/plugin.test.ts",
   "tests/unit/packages/channel-feishu/feishu-plugin.test.ts",
   "tests/unit/packages/channel-discord/discord-plugin.test.ts",
   ...PACKAGE_REGISTRY.filter((pkg) => pkg.pluginEntryPath).map((pkg) => pkg.pluginEntryPath),
   "packages/relay-protocol/dist",
-  "packages/relay-web/package.json",
 ];
 
 const REGISTRY_ATTEMPTS = 24;
@@ -300,7 +300,7 @@ function buildPlan(options) {
     if (changedPaths[pkg.id].length > 0) changed.push(pkg.id);
   }
 
-  const { releases: releaseIds, floorTrackers } = expandReleaseSet({ changed });
+  const { releases: releaseIds, floorTrackers, webFollowers, bridgeFollowers, channelRelayFollowers } = expandReleaseSet({ changed });
 
   // Versions are decided from the ORIGINAL manifests, then written together, so
   // a derived edit (compat mirrors core) has both endpoints available.
@@ -330,6 +330,9 @@ function buildPlan(options) {
     bump: options.bump,
     releases,
     floorTrackers,
+    webFollowers,
+    bridgeFollowers,
+    channelRelayFollowers,
     waves: publishWaves(releaseIds),
     edits,
     changedPaths,
@@ -437,7 +440,6 @@ function readAllManifests() {
   const manifests = {};
   for (const pkg of PACKAGE_REGISTRY) manifests[pkg.manifestPath] = readJson(pkg.manifestPath);
   manifests[COMPAT_MANIFEST] = readJson(COMPAT_MANIFEST);
-  manifests["packages/relay-web/package.json"] = readJson("packages/relay-web/package.json");
   for (const id of CORE_FLOOR_TRACKERS) {
     const source = readFileSync(join(ROOT, `packages/${id}/src/index.ts`), "utf8");
     manifests[`${id}:minXacpxVersion`] = /minXacpxVersion:\s*"([^"]+)"/.exec(source)?.[1];
@@ -480,7 +482,13 @@ function printPlan(plan) {
   for (const release of plan.releases) {
     const why = plan.floorTrackers.includes(release.id)
       ? "  (republished so its published floor tracks core)"
-      : "";
+      : plan.webFollowers?.includes(release.id)
+        ? "  (republished so its published web range names this version)"
+        : plan.bridgeFollowers?.includes(release.id)
+          ? "  (republished so its published control-bridge range names this version)"
+          : plan.channelRelayFollowers?.includes(release.id)
+            ? "  (republished so its published channel-relay range names this version)"
+            : "";
     out.push(`  ${release.id.padEnd(16)} ${release.from} -> ${release.to}   ${release.tag}${why}`);
   }
   out.push("", "changed since last tag:");
@@ -801,8 +809,11 @@ function reconcileBunLock() {
     });
   }
 
-  for (const dir of ["packages/relay", "packages/relay-web", "packages/channel-relay"]) {
-    const range = readJson(`${dir}/package.json`).dependencies?.["@ganglion/xacpx-relay-protocol"];
+  for (const dir of ["packages/relay", "packages/web", "packages/channel-relay"]) {
+    const manifest = readJson(`${dir}/package.json`);
+    // web keeps the protocol in devDependencies (the published package has none).
+    const range = manifest.dependencies?.["@ganglion/xacpx-relay-protocol"]
+      ?? manifest.devDependencies?.["@ganglion/xacpx-relay-protocol"];
     if (!range) continue;
     eachWorkspaceBlock(dir, (block) => {
       const updated = block.replace(
@@ -954,9 +965,16 @@ function runGates(plan) {
     [join(ROOT, "scripts", "verify-publish.mjs"), "--packages", scope.verifyIds.join(",")],
     { cwd: ROOT, stdio: "inherit" },
   );
+  const prepared = new Set(scope.builds);
   for (const compile of scope.compiles) {
-    // Only reachable on a protocol release: these consumers are not shipping,
-    // but this release rewrites the protocol range they compile against.
+    // A protocol-only release has not built the packages these compiles import.
+    // Their declaration files have to exist before tsc, or a clean checkout fails.
+    for (const script of compile.prepare ?? []) {
+      if (prepared.has(script)) continue;
+      prepared.add(script);
+      console.log(`  preparing ${script} before ${compile.id}`);
+      execFileSync("bun", ["run", script], { cwd: ROOT, stdio: "inherit" });
+    }
     console.log(`  compiling ${compile.id}, which installs the protocol this release publishes`);
     execFileSync(compile.command, compile.args, {
       cwd: join(ROOT, compile.cwd ?? "."),
@@ -979,8 +997,12 @@ function buildPublishPlan() {
   const releases = [];
   for (const pkg of PACKAGE_REGISTRY) {
     const version = String(readJson(pkg.manifestPath).version ?? "");
+    // Ask about this exact tag instead of comparing against the newest one.
+    // `git tag --sort=-v:refname` ranks `0.6.4-beta.14` above `0.6.4`, so a
+    // graduated beta line never drops out of the resume set and `publish` then
+    // refuses its own tag ("tag already exists") on every retry.
+    if (git(["tag", "--list", tagFor(pkg.id, version)])) continue; // already released
     const lastTag = lastTagFor(pkg.id);
-    if (lastTag === tagFor(pkg.id, version)) continue; // already released
     const from = lastTag ? lastTag.slice(pkg.tagPrefix.length) : "";
     if (from === version) continue; // tag exists under a different prefix shape
     releases.push({ id: pkg.id, from, to: version, tag: tagFor(pkg.id, version) });

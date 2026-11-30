@@ -31,7 +31,7 @@
 
 - **频道**：内置 `weixin`；`feishu` / `yuanbao` / `discord` / `relay` 通过一方插件包分发；任何符合 `WeacpxPlugin` 契约的 npm 包都可以加进来。
 - **命令路由**：解析微信/飞书/元宝/Discord/CLI 收到的 `/ss`、`/agent`、`/group` 等 slash 命令，普通文本作为 prompt 喂给当前会话。
-- **Transport**：把"会话 ensure/prompt/cancel/setMode"统一为 `SessionTransport` 接口，具体实现两套——`acpx-cli`（直接 spawn `acpx`，可选 `node-pty` 分配 PTY）和 `acpx-bridge`（独立 bridge 子进程 + JSONL 协议）。
+- **Transport**：把会话操作（`ensure`/`prompt`/`cancel`/`setMode`/…）统一为 `SessionTransport` 接口，具体两条 lane——`acpx-cli`（直接 spawn `acpx`，可选 `node-pty` 分配 PTY）和 `acpx-bridge`（独立 bridge 子进程 + JSONL 协议）。按操作的编排已共享（`src/transport/acpx-session-*.ts`、`acpx-ensure-session.ts`、`acpx-streaming-prompt.ts`、`native-model-restore.ts`）并有跨 lane argv 对等测试；只有 argv 构造、runner、缓存与亲和守卫留在各 lane。
 - **Orchestration**（可选）：coordinator 会话下委派多个 worker，跟踪进度、问题、人类确认、分组汇总。可通过 `xacpx mcp-stdio` 暴露给外部 MCP host。
 - **Daemon**：`xacpx start` / `status` / `stop`，PID + status + log 落在 `~/.xacpx/runtime/`。
 - **Monorepo**：`packages/` 下的 channel 插件、relay 栈与文档站作为 Bun workspaces 与主包同仓发布；`platform-packages/` 与 `weacpx-compat/` 在 workspaces 之外。
@@ -95,9 +95,9 @@ xacpx/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
 │   ├── channel-relay/  # relay hub 连接器插件
-│   ├── relay/          # relay hub（bin: xacpx-relay；内嵌 relay-web）
+│   ├── relay/          # relay hub（bin: xacpx-relay；依赖 @ganglion/xacpx-web）
 │   ├── relay-protocol/ # 线协议 + DTO（零依赖）
-│   ├── relay-web/      # 看板 SPA（private；打包进 relay）
+│   ├── web/            # 看板（@ganglion/xacpx-web；无运行时依赖）
 │   └── docs/           # VitePress 文档站
 ├── platform-packages/  # @ganglion/xacpx-rmux-bridge-*（不在 root workspaces 内）
 ├── weacpx-compat/      # 已废弃的兼容 shim 包（转发 weacpx/plugin-api）
@@ -136,8 +136,8 @@ xacpx/
 | `src/channels/` | 频道注册中心；内置 weixin；暴露 `MessageChannelRuntime` 给插件 | `channels/types.ts`、`channels/plugin.ts` |
 | `src/commands/` | 命令解析 + handler + router | `command-router.ts`、`parse-command.ts` |
 | `src/sessions/` | 逻辑会话（state.json 持久化）+ AsyncMutex 串行化 | `session-service.ts` |
-| `src/transport/` | acpx 桥接抽象 + cli/bridge 两实现 | `transport/types.ts`、`acpx-cli/`、`acpx-bridge/` |
-| `src/bridge/` | acpx-bridge 子进程入口与 JSONL 协议 | `bridge-main.ts`、`bridge-server.ts`、`bridge-runtime.ts` |
+| `src/transport/` | acpx 桥接抽象 + 基于共享编排的 cli/bridge 双 lane | `transport/types.ts`、`acpx-cli/`、`acpx-bridge/`、`acpx-session-*.ts` |
+| `src/bridge/` | acpx-bridge 子进程入口、JSONL 协议、cli/runtime 引擎与路由 | `bridge-main.ts`、`bridge-server.ts`、`bridge-runtime.ts` |
 | `src/orchestration/` | 多 agent 编排服务 + IPC server/client + 状态机 | `orchestration-service.ts`、`orchestration-server.ts` |
 | `src/mcp/` | `xacpx mcp-stdio` 实现，把 orchestration 暴露成 MCP server | `xacpx-mcp-server.ts`、`xacpx-mcp-tools.ts` |
 | `src/daemon/` | daemon 控制器、status/PID 文件、运行时元数据 | `daemon-controller.ts`、`daemon-runtime.ts` |
@@ -189,8 +189,11 @@ packages/channel-<name>/
 | `bun run build:channel-yuanbao` | 主包 + yuanbao 插件 |
 | `bun run build:channel-discord` | 主包 + discord 插件 |
 | `bun run build:relay-protocol` | 线协议包（同时是 `build:plugin-api` 的依赖） |
-| `bun run build:relay` | relay hub；先跑 `build:relay-web`、最后 `bundle:relay-web`，看板随 hub 包出厂 |
+| `bun run build:web` | 看板包（`@ganglion/xacpx-web`） |
+| `bun run build:control-bridge` | 共享控制桥接包（`@ganglion/xacpx-control-bridge`）；会先生成插件 API 类型 |
+| `bun run build:relay` | relay hub；先构建看板和控制桥接包 |
 | `bun run build:channel-relay` | 主包 + relay 连接器插件 |
+| `bun run build:channel-web` | 本机网页频道（`@ganglion/xacpx-channel-web`）；会先构建看板和控制桥接包 |
 | `bun run build:packages` | 主包 + 以上全部包 |
 | `bun run verify:publish` | `build:packages` + `scripts/verify-publish.mjs`（发布前必跑） |
 | `bun run dev` | 前台跑主包源码（不需要先 build） |
@@ -202,8 +205,9 @@ packages/channel-<name>/
 - `bun build --target node --external node-pty`：`node-pty` 不打进 bundle，运行时由 `node_modules` 解析。`packages/*` 同理 `--external xacpx`。
 - 主包对外只导出 `xacpx/plugin-api`；其它路径（`xacpx/dist/*`、`xacpx/src/*`）**不是稳定 API**，别在外部依赖。
 - 插件包用 `tsc -p packages/<name>/tsconfig.json` 单独 emit `.d.ts`，因为 bun build 目前不出 `.d.ts`。
-- `packages/relay-web` 是 `private: true`，不单独发布：`bun run build:relay` 会把它的 `dist/` 拷进 `packages/relay/dist/relay-web`（`bundle:relay-web`），tarball 缺 `dist/relay-web/index.html` 时 `verify:publish` 直接失败。
+- `packages/web` 以 `@ganglion/xacpx-web` 单独发布，发布包没有运行时依赖。`bun run build:relay` 不再把它的 `dist/` 拷进 hub；hub 从这个包解析看板。web 包缺 `dist/index.html`，或 hub 不再依赖 `@ganglion/xacpx-web` 时，`verify:publish` 失败。
 - `platform-packages/*`（`@ganglion/xacpx-rmux-bridge-*` 平台二进制）在 root workspaces 之外，由 `scripts/pack-rmux-bridge-platform.mjs` 打包，不走 `build:packages`。
+- 根 `bun.lock` 对上述平台包只有*声明*、没有解析记录，因此 `bun install` 永远不会装其中一个，本地 checkout 会以 `terminal: false` 运行且只有一行日志。`node ./scripts/ensure-rmux-platform.mjs` 会装上当前 OS/arch 对应的那个（已存在但残缺时会先删除——bun 不会修补缺失文件）；`scripts/dev-channel-web.mjs` 在链接前自动执行它，`--check` 则只检查并报错。
 
 ---
 
@@ -402,7 +406,7 @@ bun run dry-run --chat-key wx:test -- \
 | 加一个新的 slash 命令 | `src/commands/parse-command.ts` 加 token；`src/commands/handlers/` 加 handler；`src/commands/command-router.ts` 注册；测试镜像到 `tests/unit/commands/` |
 | 改某个命令的回复格式 | `src/formatting/` 的 render 函数；命令在 router 里调对应 render |
 | 加一个新的频道（飞书/Slack/Discord …） | **不要**改 `src/channels/`，看 [docs/plugin-development.md](./plugin-development_zh.md)，在 `packages/channel-<type>/` 起新包 |
-| 改 acpx 调用方式（命令行参数、PTY、超时） | `src/transport/acpx-cli/` 或 `src/transport/acpx-bridge/`，保持 `SessionTransport` 接口稳定 |
+| 改 acpx 调用方式（命令行参数、PTY、超时） | lane 装配改 `src/transport/acpx-cli/` 或 `src/transport/acpx-bridge/`，共享编排改 `src/transport/acpx-session-*.ts`（以及 `acpx-ensure-session.ts` / `acpx-streaming-prompt.ts` / `native-model-restore.ts`），保持 `SessionTransport` 接口稳定 |
 | 加 / 改一项 orchestration 能力 | `src/orchestration/orchestration-service.ts` + `orchestration-ipc.ts` + `orchestration-server.ts`；测试在 `tests/unit/orchestration/` |
 | 改 daemon 启停行为 | `src/daemon/`；status 字段改了同步更 `daemon-status.ts` 与文档 |
 | 改 `xacpx doctor` | `src/doctor/index.ts` 与各 probe |

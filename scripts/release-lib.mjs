@@ -11,7 +11,7 @@
  * under `.github/workflows/publish-*.yml`.
  */
 
-/** @typedef {"core"|"relay-protocol"|"relay"|"channel-relay"|"channel-feishu"|"channel-discord"|"channel-yuanbao"} PackageId */
+/** @typedef {"core"|"relay-protocol"|"web"|"control-bridge"|"relay"|"channel-relay"|"channel-web"|"channel-feishu"|"channel-discord"|"channel-yuanbao"} PackageId */
 
 /**
  * Published packages, in publish-dependency order.
@@ -32,14 +32,30 @@ export const PACKAGE_REGISTRY = [
     wave: 1,
   },
   {
+    id: "web",
+    npmName: "@ganglion/xacpx-web",
+    tagPrefix: "web-v",
+    manifestPath: "packages/web/package.json",
+    // The dashboard is its own package. relay depends on it instead of embedding
+    // a copy, so a UI-only change no longer ships as a relay release.
+    sourcePaths: ["packages/web/src/", "packages/web/public/", "packages/web/assets/", "packages/web/index.js", "packages/web/index.d.ts"],
+    wave: 2,
+  },
+  {
+    id: "control-bridge",
+    npmName: "@ganglion/xacpx-control-bridge",
+    tagPrefix: "control-bridge-v",
+    manifestPath: "packages/control-bridge/package.json",
+    sourcePaths: ["packages/control-bridge/src/"],
+    wave: 2,
+  },
+  {
     id: "relay",
     npmName: "@ganglion/xacpx-relay",
     tagPrefix: "relay-v",
     manifestPath: "packages/relay/package.json",
-    // relay-web is private and bundled into relay at build time, so its changes
-    // ship as a relay release.
-    sourcePaths: ["packages/relay/src/", "packages/relay-web/src/", "packages/relay-web/public/", "packages/relay-web/assets/"],
-    wave: 2,
+    sourcePaths: ["packages/relay/src/"],
+    wave: 3,
   },
   {
     id: "channel-relay",
@@ -48,7 +64,7 @@ export const PACKAGE_REGISTRY = [
     manifestPath: "packages/channel-relay/package.json",
     sourcePaths: ["packages/channel-relay/src/"],
     pluginEntryPath: "packages/channel-relay/src/index.ts",
-    wave: 2,
+    wave: 3,
   },
   {
     id: "core",
@@ -56,7 +72,16 @@ export const PACKAGE_REGISTRY = [
     tagPrefix: "v",
     manifestPath: "package.json",
     sourcePaths: ["src/", "patches/"],
-    wave: 3,
+    wave: 4,
+  },
+  {
+    id: "channel-web",
+    npmName: "@ganglion/xacpx-channel-web",
+    tagPrefix: "channel-web-v",
+    manifestPath: "packages/channel-web/package.json",
+    sourcePaths: ["packages/channel-web/src/"],
+    pluginEntryPath: "packages/channel-web/src/index.ts",
+    wave: 4,
   },
   {
     id: "channel-feishu",
@@ -65,7 +90,7 @@ export const PACKAGE_REGISTRY = [
     manifestPath: "packages/channel-feishu/package.json",
     sourcePaths: ["packages/channel-feishu/src/"],
     pluginEntryPath: "packages/channel-feishu/src/index.ts",
-    wave: 3,
+    wave: 4,
   },
   {
     id: "channel-discord",
@@ -74,7 +99,7 @@ export const PACKAGE_REGISTRY = [
     manifestPath: "packages/channel-discord/package.json",
     sourcePaths: ["packages/channel-discord/src/"],
     pluginEntryPath: "packages/channel-discord/src/index.ts",
-    wave: 3,
+    wave: 4,
   },
   {
     id: "channel-yuanbao",
@@ -82,7 +107,7 @@ export const PACKAGE_REGISTRY = [
     tagPrefix: "channel-yuanbao-v",
     manifestPath: "packages/channel-yuanbao/package.json",
     sourcePaths: ["packages/channel-yuanbao/src/"],
-    wave: 3,
+    wave: 4,
   },
 ];
 
@@ -100,8 +125,11 @@ export const PACKAGE_REGISTRY = [
 export const RELEASE_ARTIFACTS = {
   core: { build: "build", verifyId: "root" },
   "relay-protocol": { build: "build:relay-protocol", verifyId: "relay-protocol" },
+  web: { build: "build:web", verifyId: "web" },
+  "control-bridge": { build: "build:control-bridge", verifyId: "control-bridge" },
   relay: { build: "build:relay", verifyId: "relay" },
   "channel-relay": { build: "build:channel-relay", verifyId: "channel-relay" },
+  "channel-web": { build: "build:channel-web", verifyId: "channel-web" },
   "channel-feishu": { build: "build:channel-feishu", verifyId: "channel-feishu" },
   "channel-discord": { build: "build:channel-discord", verifyId: "channel-discord" },
   "channel-yuanbao": { build: "build:channel-yuanbao", verifyId: "channel-yuanbao" },
@@ -118,8 +146,10 @@ export const RELEASE_ARTIFACTS = {
  * The one entry that is not "a package this release ships": a protocol release
  * rewrites the protocol range in consumers it is not publishing, so those
  * consumers are compiled even though their artifacts are not rebuilt. A consumer
- * that also ships is skipped — its own build compiles it, and relay's build
- * compiles relay-web, which is bundled into it.
+ * that also ships is skipped — its own build compiles it. `web` is one of
+ * those consumers even though its protocol range lives in devDependencies:
+ * the published package has no runtime dependencies, and vue-tsc is what
+ * notices a renamed protocol export.
  *
  * @param {string[]} releaseIds
  * @returns {{builds:string[], verifyIds:string[], compiles:Array<{id:string,command:string,args:string[],cwd?:string}>}|null}
@@ -128,7 +158,18 @@ export function gateScope(releaseIds) {
   const specs = releaseIds.map((id) => RELEASE_ARTIFACTS[id]);
   if (specs.some((spec) => spec === undefined)) return null;
   const covered = new Set(releaseIds);
-  if (covered.has("relay")) covered.add("relay-web");
+  // relay's own build runs `build:web` and `build:control-bridge`, and
+  // channel-relay's build runs `build:control-bridge`, so those are already
+  // typechecked.
+  if (covered.has("relay")) {
+    covered.add("web");
+    covered.add("control-bridge");
+  }
+  if (covered.has("channel-relay")) covered.add("control-bridge");
+  if (covered.has("channel-web")) {
+    covered.add("web");
+    covered.add("control-bridge");
+  }
   const compiles = releaseIds.includes("relay-protocol")
     ? PROTOCOL_CONSUMERS
       .filter((id) => !covered.has(id))
@@ -153,13 +194,30 @@ export function gateScope(releaseIds) {
  * `channel-yuanbao` is deliberately absent: its floor is `0.17.0` and it does
  * not import the newer runtime exports.
  */
-export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-feishu", "channel-discord"];
+export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-web", "channel-feishu", "channel-discord"];
 
 /** Files whose contents mirror a package version. */
 export const COMPAT_MANIFEST = "weacpx-compat/package.json";
 
 /** Every consumer whose protocol dependency range must equal the protocol version. */
-export const PROTOCOL_CONSUMERS = ["relay", "relay-web", "channel-relay"];
+export const PROTOCOL_CONSUMERS = ["relay", "web", "channel-relay", "channel-web", "control-bridge"];
+
+/**
+ * Packages whose published dependency on `@ganglion/xacpx-web` must name the
+ * web version that just shipped. npm's `^X.Y.Z` does not match `X.Y.Z-beta.N`,
+ * so a dashboard beta would otherwise make `npm i -g @ganglion/xacpx-relay`
+ * fail with ETARGET. These are republished with web, not merely rewritten.
+ */
+export const WEB_RANGE_FOLLOWERS = ["relay", "channel-web"];
+
+/** Same prerelease-range rule for the shared control bridge. */
+export const BRIDGE_RANGE_FOLLOWERS = ["relay", "channel-relay", "channel-web"];
+
+/**
+ * The local web channel imports `@ganglion/xacpx-channel-relay/terminal`.
+ * A prerelease of that package is not matched by the old caret range.
+ */
+export const CHANNEL_RELAY_RANGE_FOLLOWERS = ["channel-web"];
 
 /**
  * How to compile each protocol consumer, for the gate that runs when the
@@ -173,12 +231,30 @@ export const PROTOCOL_CONSUMERS = ["relay", "relay-web", "channel-relay"];
  * not cover this, because its `include` lists `src` only.
  *
  * Compiling is the cheap half of building. Measured here: 13s (relay), 17s
- * (channel-relay), 117s (relay-web, vue-tsc).
+ * (channel-relay), 117s (web, vue-tsc).
  */
 export const PROTOCOL_CONSUMER_COMPILE = {
-  relay: { command: "bun", args: ["x", "tsc", "-p", "packages/relay/tsconfig.json"] },
-  "channel-relay": { command: "bun", args: ["x", "tsc", "-p", "packages/channel-relay/tsconfig.json"] },
-  "relay-web": { command: "bun", args: ["x", "vue-tsc", "--noEmit"], cwd: "packages/relay-web" },
+  relay: {
+    command: "bun",
+    args: ["x", "tsc", "-p", "packages/relay/tsconfig.json"],
+    prepare: ["build:control-bridge"],
+  },
+  "channel-relay": {
+    command: "bun",
+    args: ["x", "tsc", "-p", "packages/channel-relay/tsconfig.json"],
+    prepare: ["build:control-bridge"],
+  },
+  web: { command: "bun", args: ["x", "vue-tsc", "--noEmit"], cwd: "packages/web", prepare: [] },
+  "control-bridge": {
+    command: "bun",
+    args: ["x", "tsc", "-p", "packages/control-bridge/tsconfig.json"],
+    prepare: ["build:plugin-api"],
+  },
+  "channel-web": {
+    command: "bun",
+    args: ["x", "tsc", "-p", "packages/channel-web/tsconfig.json"],
+    prepare: ["build:channel-relay"],
+  },
 };
 
 /** Files carrying the core-floor literals that must move with a core release. */
@@ -186,6 +262,7 @@ export const CORE_FLOOR_TEST_FILES = {
   "channel-relay": "tests/unit/packages/channel-relay/channel-relay-plugin.test.ts",
   "channel-feishu": "tests/unit/packages/channel-feishu/feishu-plugin.test.ts",
   "channel-discord": "tests/unit/packages/channel-discord/discord-plugin.test.ts",
+  "channel-web": "tests/unit/packages/channel-web/plugin.test.ts",
 };
 
 export const METADATA_TEST_FILE = "tests/unit/packages/package-metadata.test.ts";
@@ -398,18 +475,32 @@ export function detectChanged(changedPaths) {
  * must be republished only so a published floor keeps tracking core.
  *
  * @param {{changed:PackageId[]}} input
- * @returns {{releases:PackageId[], floorTrackers:PackageId[]}} `releases` in registry order
+ * @returns {{releases:PackageId[], floorTrackers:PackageId[], webFollowers:PackageId[], bridgeFollowers:PackageId[], channelRelayFollowers:PackageId[]}} `releases` in registry order
  */
 export function expandReleaseSet({ changed }) {
   const changedSet = new Set(changed);
   const coreReleased = changedSet.has("core");
+  const webReleased = changedSet.has("web");
+  const bridgeReleased = changedSet.has("control-bridge");
+  const channelRelayReleased = changedSet.has("channel-relay");
   const floorTrackers = coreReleased ? CORE_FLOOR_TRACKERS.filter((id) => !changedSet.has(id)) : [];
+  const webFollowers = webReleased ? WEB_RANGE_FOLLOWERS.filter((id) => !changedSet.has(id)) : [];
+  const bridgeFollowers = bridgeReleased ? BRIDGE_RANGE_FOLLOWERS.filter((id) => !changedSet.has(id)) : [];
+  const channelRelayFollowers = channelRelayReleased
+    ? CHANNEL_RELAY_RANGE_FOLLOWERS.filter((id) => !changedSet.has(id))
+    : [];
 
   // A core release always republishes every floor-tracker, even one with no
   // source change: its published peer range would otherwise point at an older
   // core than the one it was verified against.
   const all = new Set(changed);
   if (coreReleased) for (const id of CORE_FLOOR_TRACKERS) all.add(id);
+  // Same shape for the dashboard: the follower's published range has to name
+  // the web version, so rewriting the manifest without publishing it would
+  // leave `npm i -g` on the old range.
+  if (webReleased) for (const id of WEB_RANGE_FOLLOWERS) all.add(id);
+  if (bridgeReleased) for (const id of BRIDGE_RANGE_FOLLOWERS) all.add(id);
+  if (channelRelayReleased) for (const id of CHANNEL_RELAY_RANGE_FOLLOWERS) all.add(id);
 
   // A protocol release bumps the range in all three consumers, but a consumer
   // only gets republished if it has changes of its own: the range bump alone
@@ -417,7 +508,7 @@ export function expandReleaseSet({ changed }) {
   // range names them (`^X.Y.Z` excludes `X.Y.Z-beta.N`).
 
   const releases = PACKAGE_REGISTRY.filter((pkg) => all.has(pkg.id)).map((pkg) => pkg.id);
-  return { releases, floorTrackers };
+  return { releases, floorTrackers, webFollowers, bridgeFollowers, channelRelayFollowers };
 }
 
 /**
@@ -435,7 +526,7 @@ export function expandReleaseSet({ changed }) {
 export function publishWaves(releases) {
   const set = new Set(releases);
   const waves = [];
-  for (const wave of [1, 2, 3]) {
+  for (const wave of [1, 2, 3, 4]) {
     const ids = PACKAGE_REGISTRY.filter((pkg) => pkg.wave === wave && set.has(pkg.id)).map((pkg) => pkg.id);
     if (ids.length > 0) waves.push(ids);
   }
@@ -537,14 +628,49 @@ export function collectFloorViolations({ versions, manifests }) {
   if (protocol) {
     const expected = `^${protocol}`;
     for (const id of PROTOCOL_CONSUMERS) {
-      const entry = id === "relay-web"
-        ? { manifestPath: "packages/relay-web/package.json" }
-        : registryEntry(id);
+      const entry = registryEntry(id);
       const manifest = manifests[entry.manifestPath];
       if (!manifest) continue;
-      const range = manifest.dependencies?.["@ganglion/xacpx-relay-protocol"];
+      // `web` keeps the protocol in devDependencies: the published tarball has
+      // no runtime dependencies, and vite already bundled the types.
+      const deps = id === "web" ? manifest.devDependencies : manifest.dependencies;
+      const range = deps?.["@ganglion/xacpx-relay-protocol"];
       if (range !== expected) {
         violations.push(`${entry.manifestPath}: protocol range ${range} != ${expected}`);
+      }
+    }
+  }
+
+  const web = versions.web;
+  if (web) {
+    const expected = `^${web}`;
+    const relay = manifests[registryEntry("relay").manifestPath];
+    const range = relay?.dependencies?.["@ganglion/xacpx-web"];
+    if (relay && range !== expected) {
+      violations.push(`${registryEntry("relay").manifestPath}: web range ${range} != ${expected}`);
+    }
+  }
+
+  const bridge = versions["control-bridge"];
+  if (bridge) {
+    const expected = `^${bridge}`;
+    for (const id of BRIDGE_RANGE_FOLLOWERS) {
+      const manifest = manifests[registryEntry(id).manifestPath];
+      const range = manifest?.dependencies?.["@ganglion/xacpx-control-bridge"];
+      if (manifest && range !== expected) {
+        violations.push(`${registryEntry(id).manifestPath}: control-bridge range ${range} != ${expected}`);
+      }
+    }
+  }
+
+  const channelRelay = versions["channel-relay"];
+  if (channelRelay) {
+    const expected = `^${channelRelay}`;
+    for (const id of CHANNEL_RELAY_RANGE_FOLLOWERS) {
+      const manifest = manifests[registryEntry(id).manifestPath];
+      const range = manifest?.dependencies?.["@ganglion/xacpx-channel-relay"];
+      if (manifest && range !== expected) {
+        violations.push(`${registryEntry(id).manifestPath}: channel-relay range ${range} != ${expected}`);
       }
     }
   }
@@ -637,16 +763,58 @@ export function collectEdits({ releases, versions, previousVersions }) {
     const from = `^${previousVersions["relay-protocol"]}`;
     const to = `^${versions["relay-protocol"]}`;
     for (const id of PROTOCOL_CONSUMERS) {
-      const file = id === "relay-web"
-        ? "packages/relay-web/package.json"
-        : registryEntry(id).manifestPath;
       edits.push({
         kind: "json-value",
-        file,
-        path: ["dependencies", "@ganglion/xacpx-relay-protocol"],
+        file: registryEntry(id).manifestPath,
+        path: [id === "web" ? "devDependencies" : "dependencies", "@ganglion/xacpx-relay-protocol"],
         from,
         to,
         reason: "prerelease ranges must name the exact prerelease; `^X.Y.Z` would not match it",
+      });
+    }
+  }
+
+  if (released.has("web")) {
+    const from = `^${previousVersions.web}`;
+    const to = `^${versions.web}`;
+    for (const id of WEB_RANGE_FOLLOWERS) {
+      edits.push({
+        kind: "json-value",
+        file: registryEntry(id).manifestPath,
+        path: ["dependencies", "@ganglion/xacpx-web"],
+        from,
+        to,
+        reason: "npm excludes prereleases from a caret range, so the follower must name this web version",
+      });
+    }
+  }
+
+  if (released.has("control-bridge")) {
+    const from = `^${previousVersions["control-bridge"]}`;
+    const to = `^${versions["control-bridge"]}`;
+    for (const id of BRIDGE_RANGE_FOLLOWERS) {
+      edits.push({
+        kind: "json-value",
+        file: registryEntry(id).manifestPath,
+        path: ["dependencies", "@ganglion/xacpx-control-bridge"],
+        from,
+        to,
+        reason: "npm excludes prereleases from a caret range, so the follower must name this bridge version",
+      });
+    }
+  }
+
+  if (released.has("channel-relay")) {
+    const from = `^${previousVersions["channel-relay"]}`;
+    const to = `^${versions["channel-relay"]}`;
+    for (const id of CHANNEL_RELAY_RANGE_FOLLOWERS) {
+      edits.push({
+        kind: "json-value",
+        file: registryEntry(id).manifestPath,
+        path: ["dependencies", "@ganglion/xacpx-channel-relay"],
+        from,
+        to,
+        reason: "npm excludes prereleases from a caret range, so the follower must name this channel-relay version",
       });
     }
   }

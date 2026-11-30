@@ -95,9 +95,11 @@ import {
   type SessionEffortGetPayload,
   type SessionEffortSetPayload,
   type SessionsArchivePayload,
+  type SessionsClearPayload,
   type SessionsCreatePayload,
   type SessionsListPayload,
   type SessionsNativeListPayload,
+  type SessionsHistoryPayload,
   type SessionsRemovePayload,
   type SessionsForkPayload,
   type SessionsRenamePayload,
@@ -208,6 +210,12 @@ const validateSessionsNativeList: Validator<SessionsNativeListPayload> = (p) => 
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.agent) && isStr(o.workspace) ? (o as unknown as SessionsNativeListPayload) : null;
 };
+const validateSessionsHistory: Validator<SessionsHistoryPayload> = (p) => {
+  const o = fields(p);
+  if (!o || !isStr(o.chatKey) || !isStr(o.sessionAlias)) return null;
+  if (o.limit !== undefined && (typeof o.limit !== "number" || !Number.isInteger(o.limit) || o.limit <= 0)) return null;
+  return o as unknown as SessionsHistoryPayload;
+};
 const validateSessionsRemove: Validator<SessionsRemovePayload> = (p) => {
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.alias) ? (o as unknown as SessionsRemovePayload) : null;
@@ -215,6 +223,10 @@ const validateSessionsRemove: Validator<SessionsRemovePayload> = (p) => {
 const validateSessionsArchive: Validator<SessionsArchivePayload> = (p) => {
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.alias) ? (o as unknown as SessionsArchivePayload) : null;
+};
+const validateSessionsClear: Validator<SessionsClearPayload> = (p) => {
+  const o = fields(p);
+  return o && isStr(o.chatKey) && isStr(o.alias) ? (o as unknown as SessionsClearPayload) : null;
 };
 const validateSessionsUnarchive: Validator<SessionsUnarchivePayload> = (p) => {
   const o = fields(p);
@@ -236,6 +248,7 @@ const validateSessionsFork: Validator<SessionsForkPayload> = (p) => {
   ) {
     return null;
   }
+  if (o.targetAgent !== undefined && !isStr(o.targetAgent)) return null;
   return o as unknown as SessionsForkPayload;
 };
 const validateWorkspacesCreate: Validator<WorkspacesCreatePayload> = (p) => {
@@ -1264,8 +1277,9 @@ export const validateInteractionWithdraw: Validator<InteractionWithdrawPayload> 
  *  parseTerminalEventPayload), and the no-payload list RPCs
  *  (agentsList/workspacesList/agentsCatalog/orchestrationList/botsList). */
 export type ControlRpcType =
-  | typeof MSG.sessionsList | typeof MSG.sessionsCreate | typeof MSG.sessionsNativeList
+  | typeof MSG.sessionsList | typeof MSG.sessionsCreate | typeof MSG.sessionsNativeList | typeof MSG.sessionsHistory
   | typeof MSG.sessionsRemove | typeof MSG.sessionsArchive | typeof MSG.sessionsUnarchive
+  | typeof MSG.sessionsClear
   | typeof MSG.sessionsRename | typeof MSG.sessionsFork | typeof MSG.workspacesCreate | typeof MSG.agentsCreate
   | typeof MSG.agentsRemove | typeof MSG.workspacesRemove | typeof MSG.prompt
   | typeof MSG.promptCancel | typeof MSG.queueCancel | typeof MSG.commandExecute
@@ -1323,7 +1337,9 @@ export const CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.sessionsList]: validateSessionsList,
   [MSG.sessionsCreate]: validateSessionsCreate,
   [MSG.sessionsNativeList]: validateSessionsNativeList,
+  [MSG.sessionsHistory]: validateSessionsHistory,
   [MSG.sessionsRemove]: validateSessionsRemove,
+  [MSG.sessionsClear]: validateSessionsClear,
   [MSG.sessionsArchive]: validateSessionsArchive,
   [MSG.sessionsUnarchive]: validateSessionsUnarchive,
   [MSG.sessionsRename]: validateSessionsRename,

@@ -19,7 +19,7 @@ import {
 
 import type { AccountRow, AccountStore } from "../stores/accounts.js";
 import type { InstanceStore } from "../stores/instances.js";
-import type { MessageStore } from "../stores/messages.js";
+import type { MessageHistoryStore } from "../stores/messages.js";
 import type { TurnSlotAnchorStore } from "../stores/turn-slot-anchors.js";
 import type { InteractionRegistry } from "../interaction-registry.js";
 import type { PushSubscriptionStore } from "../stores/push-subscriptions.js";
@@ -55,7 +55,7 @@ export interface AppDeps {
   accounts: AccountStore;
   instances: InstanceStore;
   gateway: GatewayForApp;
-  messages: MessageStore;
+  messages: MessageHistoryStore; // ephemeral (MemoryMessageStore): hub keeps no durable transcript
   /** Live-slot anchors; cleared when a session or instance is deleted. */
   turnSlotAnchors?: TurnSlotAnchorStore;
   /** Snapshot the in-flight turns for an instance (for the active-turns endpoint). */
@@ -69,7 +69,15 @@ export interface AppDeps {
   webRoot?: string;
   sessionTtlMs?: number;
   pairingTtlMs?: number;
+  /**
+   * @deprecated Retired with server-side history: accepted so old
+   * `createApp` call sites keep compiling, but never read — the memory
+   * store self-caps and `/api/config` reports `client-side`.
+   */
   historyRetentionDays?: number;
+  /**
+   * @deprecated Same as `historyRetentionDays`: accepted, never read.
+   */
   maxMessagesPerSession?: number;
   /** Returns the hub's current version + whether a newer one is published. Injected
    *  by server.ts (cached). When omitted, /api/version reports current-only. */
@@ -119,6 +127,10 @@ const CHAT_SCOPED_TYPES = new Set<string>([
   // `relay:<accountId>` channel scope that prompt/list resolve against, else a
   // freshly created session is unreachable by a subsequent prompt.
   MSG.sessionsList, MSG.sessionsCreate, MSG.sessionsNativeList, MSG.sessionsRemove,
+  // History reads the daemon record for the alias resolved in this chat scope.
+  // Without the stamp a hub client can supply another channel's chatKey and
+  // recover that session's transcript.
+  MSG.sessionsHistory,
   // Archive/unarchive resolve the alias within the caller's chat scope too; without
   // the stamp the connector calls getChannelIdFromChatKey(undefined) and throws.
   MSG.sessionsArchive, MSG.sessionsUnarchive,
@@ -127,6 +139,10 @@ const CHAT_SCOPED_TYPES = new Set<string>([
   // The fork validator also requires chatKey, and both aliases must resolve in
   // the same relay:<accountId> scope as a later prompt.
   MSG.sessionsRename, MSG.sessionsFork,
+  // Clear is the same family: the dashboard sends `{ alias }` only, and the
+  // validator requires chatKey. Unstamped, the button is dead; a forged chatKey
+  // would reset a WeChat/Feishu session from the hub.
+  MSG.sessionsClear,
   // Model and effort get/set resolve the session within the caller's chat scope.
   MSG.sessionModelGet, MSG.sessionModelSet, MSG.sessionEffortGet, MSG.sessionEffortSet,
   // Terminal create carries sessionAlias; stamp chatKey/senderId/isOwner so the
@@ -485,6 +501,9 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     // registration order alone already keeps these public, but if the gate is
     // ever hoisted the exemption keeps behavior identical.
     if (c.req.path === "/api/login" || c.req.path === "/api/invites/redeem") return next();
+    // Host mode is read before login so a local dashboard can skip the login
+    // page. The payload has no account data.
+    if (c.req.path === "/api/config" && c.req.method === "GET") return next();
     const token = getCookie(c, SESSION_COOKIE);
     const account = token ? deps.accounts.getSessionAccount(token) : null;
     if (!account) return c.json({ error: "unauthorized" }, 401);
@@ -505,10 +524,35 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   app.get("/api/config", (c) => {
+    // History retirement: the hub keeps no durable transcript — message rows
+    // are process-local and relay-web IndexedDB is the durable client copy.
+    // Old clients only render `days`/`maxPerSession` (they would show
+    // "0 days · 0 messages" on zeroes), so keep reporting the last
+    // server-side defaults there; new clients key off `mode`.
+    let webPush = false;
+    try {
+      webPush = Boolean(deps.vapidPublicKey?.());
+    } catch {
+      webPush = false;
+    }
+    c.header("Cache-Control", "no-store");
     return c.json({
+      hostMode: "relay",
+      auth: { required: true, mode: "token" },
+      capabilities: {
+        multiInstance: true,
+        pairing: true,
+        invites: true,
+        webPush,
+        relayUpdate: true,
+        agentDirectory: true,
+        terminal: true,
+        desktop: true,
+      },
       historyRetention: {
-        days: deps.historyRetentionDays ?? 30,
-        maxPerSession: deps.maxMessagesPerSession ?? 2000,
+        mode: "client-side",
+        days: 30,
+        maxPerSession: 2000,
       },
     });
   });
@@ -609,7 +653,10 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const account = c.get("account");
     const instanceId = c.req.param("id");
     const removed = deps.instances.remove(instanceId, account.id);
-    if (removed) deps.turnSlotAnchors?.deleteByInstance(instanceId);
+    if (removed) {
+      deps.turnSlotAnchors?.deleteByInstance(instanceId);
+      deps.messages.deleteByInstance(instanceId);
+    }
     return removed ? c.json({ ok: true }) : c.json({ error: "not-found" }, 404);
   });
   app.get("/api/agent-directory", (c) => {
