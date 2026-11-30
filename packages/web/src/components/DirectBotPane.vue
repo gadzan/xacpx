@@ -54,10 +54,8 @@ import NewTopicDialog from "./NewTopicDialog.vue";
 import ForkTopicDialog, { type ForkTopicRequest } from "./ForkTopicDialog.vue";
 import { isTerminalRunState } from "../stores/groups";
 import TopicSwitcher from "./TopicSwitcher.vue";
-import DropdownPanel from "./DropdownPanel.vue";
 import { useDropdown, useIsMobile } from "../lib/use-dropdown";
 import { backInFlight } from "../lib/mobile-back";
-import type { DropdownGroup } from "../lib/use-dropdown";
 
 const emit = defineEmits<{
   navigateBot: [instanceId: string, botId: string];
@@ -405,16 +403,9 @@ const memberGroups = computed(() => {
   return (groupsStore.groupsByInstance[instanceId] ?? []).filter((group) => group.botIds.includes(currentId));
 });
 
-const navDd = useDropdown();
-const navGroups = computed<DropdownGroup[]>(() => [
-  { label: t("bot.nav.talkWith"), rows: otherBots.value.map((other) => ({ value: `bot:${other.id}`, label: other.name, testId: "direct-nav-bot" })) },
-  { label: t("bot.nav.collaborate"), rows: memberGroups.value.map((group) => ({ value: `group:${group.id}`, label: group.title, testId: "direct-nav-group" })) },
-]);
-
 function openOtherBot(botId: string): void {
   const instanceId = viewInstanceId.value;
   if (!instanceId) return;
-  navDd.closeMenu();
   closeSheet();
   emit("navigateBot", instanceId, botId);
 }
@@ -422,15 +413,8 @@ function openOtherBot(botId: string): void {
 function openGroup(groupId: string): void {
   const instanceId = viewInstanceId.value;
   if (!instanceId) return;
-  navDd.closeMenu();
   closeSheet();
   emit("navigateGroup", instanceId, groupId);
-}
-
-function onNavSelect(value: string): void {
-  const [kind, id] = value.split(":") as ["bot" | "group", string];
-  if (kind === "bot") openOtherBot(id);
-  else openGroup(id);
 }
 
 async function renameTopic(topicId: string, title: string) {
@@ -1008,28 +992,11 @@ const paneScrollKey = computed(() => {
         </div>
       </div>
 
-      <!-- Actions: Edit, Delete -->
+      <!-- Actions: dispatched sessions, edit, delete. "Talk with another Bot" lives
+           in the mobile ⋯ sheet only: the desktop sidebar already lists every Bot
+           and Group, so the header control was a second way to the same places. -->
       <div class="ml-auto flex shrink-0 items-center gap-0.5">
-        <div class="relative">
-          <button
-            type="button"
-            :ref="(el) => (navDd.trigger = el as HTMLElement | null)"
-            data-test="direct-nav-button"
-            :aria-haspopup="true"
-            :aria-expanded="navDd.open"
-            class="flex items-center gap-1 rounded-sm px-1 text-xs transition-colors"
-            :class="navDd.open ? 'bg-surface-2 text-fg' : 'text-fg-muted hover:bg-surface-2 hover:text-fg'"
-            @click="navDd.toggle()"
-          >
-            {{ $t("bot.nav.talkWith") }}
-            <ChevronDown :size="12" class="shrink-0 transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="navDd.open ? 'rotate-180' : ''" />
-          </button>
-          <DropdownPanel :dd="navDd" width="w-64" placement="bottom-end"
-                         :title='$t("bot.nav.talkWith")' test-id="direct-nav-menu" role="menu"
-                         :groups="navGroups" @select="onNavSelect" />
-        </div>
-      <!-- Actions: dispatched sessions, nav, edit, delete -->
-      <div v-if="dispatchedSessions.length > 0" class="relative shrink-0">
+        <div v-if="dispatchedSessions.length > 0" class="relative shrink-0">
         <button
           type="button"
           :ref="(el) => (dispatchedDd.trigger = el as HTMLElement | null)"
@@ -1302,7 +1269,9 @@ const paneScrollKey = computed(() => {
       @close="forkTarget = null"
     />
 
-    <!-- Bot ⋯ sheet (<lg): the desktop header's nav / edit / delete entries. -->
+    <!-- Bot ⋯ sheet (<lg): topics, "talk with", edit, delete. The desktop header
+         carries topics, dispatched sessions, edit and delete; "talk with" is
+         mobile-only because the sidebar already lists Bots and Groups there. -->
     <MobileSheet v-if="activeSheet === 'more'" :title='$t("common.more")' test-id="mobile-bot-more-sheet" @close="closeSheet">
       <!-- Topics live here on mobile (the floating header has no subtitle row). The
            row hands off to the parked trigger, so the topic sheet outlives this one. -->
@@ -1336,7 +1305,7 @@ const paneScrollKey = computed(() => {
       </button>
     </MobileSheet>
 
-    <!-- "Talk with" sheet: the same other-bots + groups lists as the desktop nav menu. -->
+    <!-- "Talk with" sheet: other Bots plus the Groups this Bot belongs to. -->
     <MobileSheet v-if="activeSheet === 'nav'" :title='$t("bot.nav.talkWith")' test-id="bot-nav-sheet" @close="closeSheet">
       <p class="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{{ $t("bot.nav.talkWith") }}</p>
       <button v-for="other in otherBots" :key="other.id" type="button" data-test="sheet-bot-option"

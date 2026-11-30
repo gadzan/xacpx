@@ -2607,8 +2607,9 @@ describe("Direct Bot Components", () => {
       expect(del.classes()).toContain("text-danger-text");
       expect(del.classes()).toContain("hover:bg-danger/10");
 
-      // "Talk with" opens the same other-bots + groups lists as the desktop nav menu.
-      // It replaces the ⋯ sheet rather than stacking on it: one sheet dialog at a time.
+      // "Talk with" opens the other-bots + groups lists. Desktop has no such
+      // menu any more; this sheet is the only entry, and it replaces the ⋯ sheet
+      // rather than stacking on it: one sheet dialog at a time.
       // The retired self row is filtered out of the candidates, so only Tester lists.
       await sheet.find('[data-test="sheet-bot-nav"]').trigger("click");
       const nav = wrapper.find('[data-test="bot-nav-sheet"]');
@@ -2651,7 +2652,10 @@ describe("Direct Bot Components", () => {
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     });
 
-    it("navigates to another Bot or a Group without treating @ as a handoff", async () => {
+    it("keeps \"talk with\" out of the desktop header and in the mobile sheet", async () => {
+      // The desktop header no longer carries the nav control: the sidebar already
+      // lists every Bot and Group. The mobile ⋯ sheet keeps it, because there the
+      // sidebar is not reachable.
       const directBots = useDirectBotsStore();
       const groups = useGroupsStore();
       directBots.instanceId = "i1";
@@ -2666,12 +2670,11 @@ describe("Direct Bot Components", () => {
         { id: "g1", kind: "group", title: "Release", botIds: ["b1", "b2"], createdAt: "now", updatedAt: "now" },
       ];
       const wrapper = mount(DirectBotPane, { global: { plugins: [i18n] } });
-      await wrapper.find('[data-test="direct-nav-button"]').trigger("click");
-      await wrapper.find('[data-test="direct-nav-bot"]').trigger("click");
-      expect(wrapper.emitted("navigateBot")?.[0]).toEqual(["i1", "b2"]);
-      await wrapper.find('[data-test="direct-nav-button"]').trigger("click");
-      await wrapper.find('[data-test="direct-nav-group"]').trigger("click");
-      expect(wrapper.emitted("navigateGroup")?.[0]).toEqual(["i1", "g1"]);
+      expect(wrapper.find('[data-test="direct-nav-button"]').exists()).toBe(false);
+      expect(wrapper.find('[data-test="direct-nav-menu"]').exists()).toBe(false);
+      // Edit / delete stay in the desktop header.
+      expect(wrapper.find('[data-test="edit-bot-button"]').exists()).toBe(true);
+      expect(wrapper.find('[data-test="delete-bot-button"]').exists()).toBe(true);
     });
     it("opens the New Topic dialog with focus, traps Tab, and restores focus on Escape", async () => {
       const instances = useInstancesStore();
