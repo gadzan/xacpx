@@ -127,6 +127,10 @@ const CHAT_SCOPED_TYPES = new Set<string>([
   // `relay:<accountId>` channel scope that prompt/list resolve against, else a
   // freshly created session is unreachable by a subsequent prompt.
   MSG.sessionsList, MSG.sessionsCreate, MSG.sessionsNativeList, MSG.sessionsRemove,
+  // History reads the daemon record for the alias resolved in this chat scope.
+  // Without the stamp a hub client can supply another channel's chatKey and
+  // recover that session's transcript.
+  MSG.sessionsHistory,
   // Archive/unarchive resolve the alias within the caller's chat scope too; without
   // the stamp the connector calls getChannelIdFromChatKey(undefined) and throws.
   MSG.sessionsArchive, MSG.sessionsUnarchive,
@@ -135,6 +139,10 @@ const CHAT_SCOPED_TYPES = new Set<string>([
   // The fork validator also requires chatKey, and both aliases must resolve in
   // the same relay:<accountId> scope as a later prompt.
   MSG.sessionsRename, MSG.sessionsFork,
+  // Clear is the same family: the dashboard sends `{ alias }` only, and the
+  // validator requires chatKey. Unstamped, the button is dead; a forged chatKey
+  // would reset a WeChat/Feishu session from the hub.
+  MSG.sessionsClear,
   // Model and effort get/set resolve the session within the caller's chat scope.
   MSG.sessionModelGet, MSG.sessionModelSet, MSG.sessionEffortGet, MSG.sessionEffortSet,
   // Terminal create carries sessionAlias; stamp chatKey/senderId/isOwner so the
