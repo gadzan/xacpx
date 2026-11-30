@@ -58,7 +58,7 @@ import ForkTopicDialog, { type ForkTopicRequest } from "./ForkTopicDialog.vue";
 import { isTerminalRunState } from "../stores/groups";
 import TopicSwitcher from "./TopicSwitcher.vue";
 import OverflowChipStrip from "./OverflowChipStrip.vue";
-import { useDropdown, useIsMobile } from "../lib/use-dropdown";
+import { useIsMobile } from "../lib/use-dropdown";
 import { locateTarget } from "../stores/split-layout";
 import { backInFlight } from "../lib/mobile-back";
 
@@ -923,7 +923,7 @@ const paneScrollKey = computed(() => {
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col bg-bg text-fg" :data-pane-mode="paneMode ?? 'single'">
+  <div class="relative flex h-full flex-col bg-bg text-fg lg:bg-transparent" :data-pane-mode="paneMode ?? 'single'">
     <!-- Mobile floating identity (<lg), modeled on the reference mock: the
          timeline runs full-height and the identity floats OVER it — back and ⋯ as
          glass discs at the edges, a centered glass pill (name only) with a large
@@ -984,60 +984,60 @@ const paneScrollKey = computed(() => {
          purpose (same as GroupPane): a backdrop-filtered ancestor becomes the containing
          block for fixed/absolute descendants and would trap TopicSwitcher's popover,
          confirm dialog and row menu inside this header. -->
-    <header v-if="!props.splitCompactHeader" data-conversation-header class="hidden lg:flex shrink-0 min-h-11 items-center gap-2.5 bg-surface px-3 lg:px-5 py-1.5">
-      <div class="flex items-center gap-3 min-w-0">
-        <BotAvatar :key="avatarActivityKey" :avatar="bot?.avatar" :driver="botDriver" :name="bot?.name" :size="32"
-                   :blink-key="blinkKey"
-                   :state="avatarState" :activity-key="avatarActivityKey" :observed-completion="observedCompletion"
-                   :disabled="bot ? !bot.enabled : false" :retired="bot?.retired" />
+    <!-- One horizontal flow, like ChatPane: avatar, name, then the metadata chips on the
+         same 44px baseline. The old two-row stack (name row + chip row) needed ~42px of a
+         44px bar, so it sat flush against both hairlines. A split column hides this bar;
+         its metadata moves to the shared 28px strip below. -->
+    <header v-if="!props.splitCompactHeader" data-conversation-header class="hidden lg:flex shrink-0 h-11 items-center gap-2.5 border-b border-hairline bg-transparent px-4">
+      <BotAvatar :key="avatarActivityKey" :avatar="bot?.avatar" :driver="botDriver" :name="bot?.name" :size="26" class="shrink-0"
+                 :blink-key="blinkKey"
+                 :state="avatarState" :activity-key="avatarActivityKey" :observed-completion="observedCompletion"
+                 :disabled="bot ? !bot.enabled : false" :retired="bot?.retired" />
 
-        <!-- Name, Role & Chips -->
-        <div class="flex min-w-0 flex-col">
-          <div class="flex items-center gap-2">
-            <h2 class="truncate text-sm font-semibold tracking-tight text-fg">{{ bot?.name ?? $t("bot.nav.title") }}</h2>
-            <span
-              class="h-2 w-2 rounded-full shrink-0"
-              :class="bot?.enabled ? 'bg-run' : 'bg-fg-muted'"
-              :title="bot?.enabled ? $t('bot.status.enabled') : $t('bot.status.disabled')"
-            />
-            <span v-if="bot && !bot.enabled" class="text-xs text-fg-muted font-medium">
-              ({{ $t("bot.status.disabled") }})
-            </span>
-          </div>
+      <h2 class="shrink-0 truncate text-sm font-semibold tracking-tight text-fg">{{ bot?.name ?? $t("bot.nav.title") }}</h2>
+      <!-- Enabled is the normal state, so it gets no badge at all; only the exception
+           (a disabled Bot) earns a quiet label. Three green dots in 200px were the
+           loudest thing in the chrome. -->
+      <span v-if="bot && !bot.enabled" class="shrink-0 rounded-md border border-hairline bg-bg/60 px-1.5 py-0.5 text-xs font-medium text-fg-muted">
+        {{ $t("bot.status.disabled") }}
+      </span>
 
-          <div v-if="timelineSupported" data-test="bot-header-meta" class="flex items-center gap-2 text-xs text-fg-muted flex-wrap">
-            <TopicSwitcher
-              v-if="!isMobile"
-              variant="direct"
-              :topics="viewTopics"
-              :active-topic-id="viewActiveTopicId"
-              :preview-topic="previewTopic"
-              :rename-topic="renameTopic"
-              :archive-topic="archiveTopic"
-              :restore-topic="restoreTopic"
-              :teardown-topic="teardownTopic"
-              :clear-topic="clearTopic"
-              :fork-topic="!scopedTarget && forkSupported ? openForkFromTopic : undefined"
-              :abandon-unknown-runs="abandonUnknownRuns"
-              @select="onTopicSelect"
-              @create="onCreateTopicRequest"
-            />
-            <span aria-hidden="true">·</span>
-            <!-- Role segment and its separator render together, and only for a
-                 non-blank role, so a role-less Bot reads "Default · repo · agent". -->
-            <template v-if="bot?.role?.trim()">
-              <span class="truncate font-medium text-fg/80">{{ bot.role }}</span>
-              <span aria-hidden="true">·</span>
-            </template>
-            <span class="flex items-center gap-1">
-              <Folder :size="10" />
-              <span>{{ bot?.workspace }}</span>
-            </span>
-            <span>·</span>
-            <span>{{ bot?.agent }}</span>
-            <span v-if="bot?.model">· {{ bot.model }}</span>
-          </div>
-        </div>
+      <!-- No `overflow-*` anywhere on this row: any overflow value other than
+           `visible` forces its cross axis to `auto` too, which would cut the Topic
+           popover off at this row's 22px height (it opens at `top-full`). Flexible
+           text truncates on its own instead. -->
+      <div v-if="timelineSupported" data-test="bot-header-meta" class="flex min-w-0 flex-1 items-center gap-1.5 whitespace-nowrap text-xs text-fg-muted">
+        <TopicSwitcher
+          class="shrink-0"
+          v-if="!isMobile"
+          variant="direct"
+          :topics="viewTopics"
+          :active-topic-id="viewActiveTopicId"
+          :preview-topic="previewTopic"
+          :rename-topic="renameTopic"
+          :archive-topic="archiveTopic"
+          :restore-topic="restoreTopic"
+          :teardown-topic="teardownTopic"
+          :clear-topic="clearTopic"
+          :fork-topic="!scopedTarget && forkSupported ? openForkFromTopic : undefined"
+          :abandon-unknown-runs="abandonUnknownRuns"
+          @select="onTopicSelect"
+          @create="onCreateTopicRequest"
+        />
+        <span aria-hidden="true">·</span>
+        <!-- Role segment and its separator render together, and only for a
+             non-blank role, so a role-less Bot reads "Default · repo · agent". -->
+        <template v-if="bot?.role?.trim()">
+          <span class="min-w-0 truncate font-medium text-fg/80">{{ bot.role }}</span>
+          <span aria-hidden="true">·</span>
+        </template>
+        <span class="flex min-w-0 items-center gap-1">
+          <Folder :size="10" class="shrink-0" />
+          <span class="min-w-0 truncate">{{ bot?.workspace }}</span>
+        </span>
+        <span>·</span>
+        <span class="min-w-0 truncate">{{ bot?.agent }}</span>
+        <span v-if="bot?.model" class="min-w-0 truncate">· {{ bot.model }}</span>
       </div>
 
       <!-- Actions: dispatched sessions, edit, delete. "Talk with another Bot" lives
@@ -1132,7 +1132,7 @@ const paneScrollKey = computed(() => {
       </template>
     </OverflowChipStrip>
 
-    <div v-if="bot?.retired" data-test="removed-bot-banner" class="bg-surface/60 px-3 lg:px-5 py-1.5 text-xs text-fg-muted">
+    <div v-if="bot?.retired" data-test="removed-bot-banner" class="border-b border-hairline bg-fg/[0.03] px-4 py-1.5 text-xs text-fg-muted">
       {{ $t("bot.removal.removedBanner") }}
     </div>
 
@@ -1193,7 +1193,7 @@ const paneScrollKey = computed(() => {
               :key="command.name"
               type="button"
               :data-test="`direct-starter-${command.name}`"
-              class="rounded-pill bg-fill-track px-3 py-1.5 text-xs font-medium text-fg transition-colors hover:bg-fill-hover [@media(pointer:coarse)]:min-h-11"
+              class="rounded-pill border border-hairline bg-bg/50 px-3 py-1.5 text-xs font-medium text-fg shadow-press transition-colors hover:bg-fill-hover dark:bg-white/[0.04] [@media(pointer:coarse)]:min-h-11"
               :title="command.description"
               @click="fillStarter(command.name)"
             >/{{ command.name }}</button>
@@ -1268,10 +1268,10 @@ const paneScrollKey = computed(() => {
       :deliver="scopedTarget ? undefined : directBotsStore.sendPrompt"
     />
     <div v-if="unavailable" data-test="run-detail-unavailable"
-         class="flex items-center justify-between bg-warn/10 px-3 lg:px-5 py-2 text-xs text-fg">
+         class="flex items-center justify-between border-b border-hairline bg-warn/[0.08] px-4 py-1.5 text-xs text-fg">
       <span>{{ $t("conversation.runDetail.unavailable") }}</span>
       <button type="button" data-test="run-detail-retry"
-              class="rounded-sm bg-raised text-fg hover:bg-surface-2 px-2 py-0.5 font-medium transition-colors"
+              class="rounded-btn border border-hairline bg-raised/75 px-2 py-0.5 font-medium text-fg shadow-btn-raised transition-colors hover:bg-raised dark:bg-white/[0.06] dark:hover:bg-white/[0.11]"
               @click="retryTimelineDetail">
         {{ $t("bot.prompt.retry") }}
       </button>
@@ -1293,10 +1293,10 @@ const paneScrollKey = computed(() => {
       composer may still be enabled, but the newest window is stale/holed.
       Primary pane only; scoped columns surface feed errors inline. -->
     <div v-if="!scopedTarget && directBotsStore.historyError && directBotsStore.activeTopicId"
-         class="flex items-center justify-between bg-danger/10 px-3 lg:px-5 py-2 text-xs text-danger-text">
+         class="flex items-center justify-between border-b border-hairline bg-danger/[0.07] px-4 py-1.5 text-xs text-danger-text">
       <span>{{ $t(`bot.errors.${directBotsStore.historyError}`) }}</span>
       <button type="button"
-              class="rounded-sm bg-raised text-fg hover:bg-surface-2 px-2 py-0.5 font-medium transition-colors"
+              class="rounded-btn border border-hairline bg-raised/75 px-2 py-0.5 font-medium text-fg shadow-btn-raised transition-colors hover:bg-raised dark:bg-white/[0.06] dark:hover:bg-white/[0.11]"
               @click="directBotsStore.instanceId && directBotsStore.activeConversationId && directBotsStore.loadHistory(directBotsStore.instanceId, directBotsStore.activeConversationId, directBotsStore.activeTopicId)">
         {{ $t("bot.prompt.retry") }}
       </button>
@@ -1363,7 +1363,7 @@ const paneScrollKey = computed(() => {
       <!-- Topics live here on mobile (the floating header has no subtitle row). The
            row hands off to the parked trigger, so the topic sheet outlives this one. -->
       <button v-if="timelineSupported" type="button" data-test="sheet-bot-topic"
-              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-fill-hover"
               @click="openMobileTopics">
         <Hash :size="18" class="shrink-0 text-fg-muted" />
         <span class="min-w-0 flex-1 truncate">{{ $t("mobileBar.switchTopic") }}</span>
@@ -1371,13 +1371,13 @@ const paneScrollKey = computed(() => {
         <ChevronDown :size="14" class="shrink-0 text-fg-muted" />
       </button>
       <button type="button" data-test="sheet-bot-nav"
-              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-fill-hover"
               @click="openSheet('nav')">
         <MessagesSquare :size="18" class="shrink-0 text-fg-muted" />
         <span>{{ $t("bot.nav.talkWith") }}</span>
       </button>
       <button type="button" data-test="sheet-bot-edit"
-              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-fill-hover"
               @click="editDialogOpen = true; closeSheet()">
         <Pencil :size="18" class="shrink-0 text-fg-muted" />
         <span>{{ $t("bot.actions.edit") }}</span>
@@ -1396,14 +1396,14 @@ const paneScrollKey = computed(() => {
     <MobileSheet v-if="activeSheet === 'nav'" :title='$t("bot.nav.talkWith")' test-id="bot-nav-sheet" @close="closeSheet">
       <p class="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{{ $t("bot.nav.talkWith") }}</p>
       <button v-for="other in otherBots" :key="other.id" type="button" data-test="sheet-bot-option"
-              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-fill-hover"
               @click="openOtherBot(other.id)">
         <span class="truncate">{{ other.name }}</span>
       </button>
       <p v-if="otherBots.length === 0" class="px-3 py-1.5 text-xs text-fg-muted">{{ $t("bot.nav.noOtherBot") }}</p>
       <p class="px-3 pb-1 pt-2 text-xs font-medium text-fg-muted">{{ $t("bot.nav.collaborate") }}</p>
       <button v-for="group in memberGroups" :key="group.id" type="button" data-test="sheet-group-option"
-              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-fill-hover"
               @click="openGroup(group.id)">
         <span class="truncate">{{ group.title }}</span>
       </button>

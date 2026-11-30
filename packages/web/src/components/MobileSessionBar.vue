@@ -54,7 +54,7 @@ const subtitle = computed(() => {
     <button type="button" data-test="mobile-session-title" :aria-label='t("quickSwitch.title")'
             class="glass-control flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded-full py-1 pl-1 pr-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             @click="emit('quickSwitch')">
-      <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-surface-2">
+      <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full ui-well">
         <AgentIcon :driver="driver" :title="sessionRow?.agent" :size="18" />
       </span>
       <span class="flex min-w-0 flex-1 flex-col">
