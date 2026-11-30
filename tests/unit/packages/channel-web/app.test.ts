@@ -174,6 +174,40 @@ describe("local web app", () => {
     detach();
   });
 
+  test("stamps the local chat scope on sessions.clear and overrides a forged chatKey", async () => {
+    const seen: Array<{ chatKey: string; alias: string }> = [];
+    const local = createLocalWebApp({
+      config: { host: "127.0.0.1", port: 7138, terminal: { enabled: false } },
+      port: 7138,
+      control: {
+        events: { subscribe: () => () => undefined },
+        clearSessionContext: async (chatKey: string, alias: string) => {
+          seen.push({ chatKey, alias });
+          return { output: "cleared" };
+        },
+      } as never,
+    });
+    const missing = await local.app.request("/api/instances/local/rpc", {
+      method: "POST",
+      headers: headers({ "content-type": "application/json" }),
+      body: JSON.stringify({ type: MSG.sessionsClear, payload: { alias: "demo" } }),
+    });
+    expect(missing.status).toBe(200);
+    const forged = await local.app.request("/api/instances/local/rpc", {
+      method: "POST",
+      headers: headers({ "content-type": "application/json" }),
+      body: JSON.stringify({
+        type: MSG.sessionsClear,
+        payload: { chatKey: "weixin:victim", alias: "demo" },
+      }),
+    });
+    expect(forged.status).toBe(200);
+    expect(seen).toEqual([
+      { chatKey: "web:local", alias: "demo" },
+      { chatKey: "web:local", alias: "demo" },
+    ]);
+  });
+
   test("stamps the local chat scope before a browser prompt reaches core", async () => {
     const seen: Array<Record<string, unknown>> = [];
     const local = createLocalWebApp({

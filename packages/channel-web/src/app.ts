@@ -34,6 +34,10 @@ const CHAT_SCOPED = new Set<string>([
   MSG.scheduledList, MSG.scheduledCreate, MSG.scheduledCancel,
   MSG.sessionsList, MSG.sessionsCreate, MSG.sessionsNativeList, MSG.sessionsHistory, MSG.sessionsRemove,
   MSG.sessionsArchive, MSG.sessionsUnarchive, MSG.sessionsRename, MSG.sessionsFork,
+  // Clear resolves the alias within the caller's chat scope and the validator
+  // requires chatKey. Without the stamp the dashboard's `{ alias }` payload is
+  // invalid-payload, and a client-supplied chatKey would reset another channel.
+  MSG.sessionsClear,
   MSG.sessionModelGet, MSG.sessionModelSet, MSG.sessionEffortGet, MSG.sessionEffortSet,
 ]);
 
