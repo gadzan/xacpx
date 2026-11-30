@@ -245,6 +245,42 @@ export const useSplitLayoutStore = defineStore("splitLayout", {
       if (layout.columns.length > 0) equalizeWidths(layout.columns);
       persistLayouts(this.layoutsByPrimary);
     },
+    /** Reorder columns in place (header drag). Every column keeps its id and its
+     *  widthFraction — a reorder must never undo the widths the user dragged.
+     *  When the first column changes, the layout moves to the new primary key,
+     *  exactly like promoteToPrimary, so the layout follows the leftmost column. */
+    moveColumn(
+      primary: string,
+      fromIndex: number,
+      toIndex: number,
+    ): { newPrimary: string; primaryChanged: boolean } {
+      const layout = this.layoutsByPrimary[primary];
+      const noop = { newPrimary: primary, primaryChanged: false };
+      if (!layout) return noop;
+      const cols = layout.columns;
+      if (fromIndex === toIndex || fromIndex < 0 || fromIndex >= cols.length || toIndex < 0 || toIndex > cols.length) {
+        return noop;
+      }
+      const [moved] = cols.splice(fromIndex, 1);
+      if (!moved) return noop;
+      cols.splice(toIndex, 0, moved);
+      if (fromIndex === 0 || toIndex === 0) {
+        const newPrimary = primaryKeyFor(cols[0]!.target);
+        if (newPrimary !== primary) {
+          this.layoutsByPrimary[newPrimary] = {
+            columns: cols,
+            focusedColumnId: moved.id,
+            dismissedSessionKeys: [...layout.dismissedSessionKeys],
+          };
+          delete this.layoutsByPrimary[primary];
+          persistLayouts(this.layoutsByPrimary);
+          return { newPrimary, primaryChanged: true };
+        }
+      }
+      layout.focusedColumnId = moved.id;
+      persistLayouts(this.layoutsByPrimary);
+      return noop;
+    },
     focusColumn(primary: string, columnId: string): void {
       const layout = this.layoutsByPrimary[primary];
       if (!layout) return;

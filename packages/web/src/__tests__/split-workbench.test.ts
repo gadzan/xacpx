@@ -197,12 +197,12 @@ describe("SplitWorkbench.vue", () => {
   const paneStubs = {
     ChatPane: {
       name: "ChatPane",
-      props: ["instanceId", "sessionAlias", "paneMode"],
+      props: ["instanceId", "sessionAlias", "paneMode", "splitCompactHeader"],
       template: '<div data-stub="chat-pane"><slot name="actions" /></div>',
     },
     DirectBotPane: {
       name: "DirectBotPane",
-      props: ["instanceId", "botId", "topicId", "paneMode"],
+      props: ["instanceId", "botId", "topicId", "paneMode", "splitCompactHeader"],
       template: '<div data-stub="direct-bot-pane"><slot name="actions" /></div>',
     },
   };
@@ -210,6 +210,15 @@ describe("SplitWorkbench.vue", () => {
     return mount(SplitWorkbench, {
       props: { primary },
       global: { stubs: { ...paneStubs, Teleport: true } },
+    });
+  }
+  /** Real Teleport: for asserting the layers that render on <body> (the picker,
+   *  the reorder preview pill). */
+  function mountOnBody(primary: SplitPaneTarget = sessionTarget("a1")) {
+    return mount(SplitWorkbench, {
+      props: { primary },
+      attachTo: document.body,
+      global: { stubs: paneStubs },
     });
   }
 
@@ -267,6 +276,144 @@ describe("SplitWorkbench.vue", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="split-picker"]').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it("multi-column: 34px identity row + the pane's shared 28px strip", async () => {
+    seedInstance();
+    const wrapper = mount(SplitWorkbench, {
+      props: { primary: sessionTarget("a1"), splitCompactHeader: true },
+      global: { stubs: { ...paneStubs, Teleport: true } },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="split-add"]').trigger("click");
+    await wrapper.find('[data-test="split-pick-session"]').trigger("click");
+    await flushPromises();
+    const headers = wrapper.findAll('[data-test="split-column-header"]');
+    expect(headers).toHaveLength(2);
+    // One fixed 34px identity row; the pane below owns the 28px strip, so both
+    // column tops total 62px and never drift apart.
+    expect(headers[0]!.classes()).toContain("h-[34px]");
+    expect(headers[0]!.classes()).not.toContain("backdrop-blur-md");
+    // The pane is told to drop its own 44px header for the shared strip.
+    const panes = wrapper.findAllComponents({ name: "ChatPane" });
+    expect(panes).toHaveLength(2);
+    for (const pane of panes) expect(pane.props("splitCompactHeader")).toBe(true);
+    // Secondary column's promote/close shrink to 24px icon buttons but keep
+    // their accessible names and test ids.
+    const promote = wrapper.find('[data-test="split-promote"]');
+    expect(promote.attributes("aria-label")).toBeTruthy();
+    expect(promote.classes()).toContain("h-6");
+    expect(wrapper.find('[data-test="split-close"]').classes()).toContain("h-6");
+    // Identity appears once: the name lives in the identity row only, never
+    // duplicated in the metadata strip below it.
+    expect(wrapper.text()).toContain("a1");
+  });
+
+  it("single column: the pane keeps its own header (no compact strip)", async () => {
+    seedInstance();
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    expect(wrapper.findComponent({ name: "ChatPane" }).props("splitCompactHeader")).toBe(false);
+  });
+
+  it("reorders columns by dragging the header, keeping ids and widths", async () => {
+    seedInstance(["a1", "a2", "a3"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    const second = store.addColumn(primary, sessionTarget("a2"), "manual")!;
+    store.addColumn(primary, sessionTarget("a3"), "manual");
+    store.resizeAdjacentColumns(primary, 1, 0.1);
+    const widths = store.layoutFor(primary).columns.map((c) => c.widthFraction);
+    const wrapper = mountOnBody();
+    await flushPromises();
+
+    const header = wrapper.findAll('[data-test="split-column-header"]')[1]!;
+    const sections = wrapper.findAll('[data-test="split-column"]');
+    sections.forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 900, height: 600, top: 0, left: 0, right: 900, bottom: 600, x: 0, y: 0 }),
+    });
+
+    // A 2px nudge is a click, not a drag.
+    await header.trigger("pointerdown", { pointerId: 3, button: 0, clientX: 400, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 3, clientX: 402, clientY: 10 });
+    expect(document.querySelector('[data-test="split-drag-preview"]')).toBeNull();
+
+    // Past the threshold the drag starts: preview pill plus insertion seam.
+    await header.trigger("pointermove", { pointerId: 3, clientX: 120, clientY: 10 });
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="split-drop-indicator"]')).not.toBeNull();
+
+    await header.trigger("pointerup", { pointerId: 3, clientX: 120, clientY: 10 });
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).toBeNull();
+    expect(document.querySelector('[data-test="split-drop-indicator"]')).toBeNull();
+
+    const columns = store.layoutFor("session::i1::a2").columns;
+    expect(columns.map((c) => c.id)).toEqual([second.id, columns[1]!.id, columns[2]!.id]);
+    // Widths travel with their column.
+    expect(columns.map((c) => c.widthFraction)).toEqual([widths[1], widths[0], widths[2]]);
+  });
+
+  it("dragging the first column elsewhere promotes it to the global selection", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountOnBody();
+    await flushPromises();
+    const header = wrapper.findAll('[data-test="split-column-header"]')[0]!;
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    await header.trigger("pointerdown", { pointerId: 4, button: 0, clientX: 20, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 4, clientX: 700, clientY: 10 });
+    await header.trigger("pointerup", { pointerId: 4, clientX: 700, clientY: 10 });
+    await flushPromises();
+    const emitted = wrapper.emitted("promote");
+    expect(emitted).toBeTruthy();
+    expect(emitted![0]![0]).toEqual(sessionTarget("a2"));
+    expect(store.layoutsByPrimary[primary]).toBeUndefined();
+  });
+
+  it("Escape cancels a header drag without touching the layout", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const before = store.layoutFor(primary).columns.map((c) => c.id);
+    const wrapper = mountOnBody();
+    await flushPromises();
+    wrapper.findAll('[data-test="split-column"]').forEach((section, i) => {
+      Object.defineProperty(section.element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ width: 300, height: 600, top: 0, left: i * 300, right: (i + 1) * 300, bottom: 600, x: i * 300, y: 0 }),
+      });
+    });
+    const header = wrapper.findAll('[data-test="split-column-header"]')[0]!;
+    await header.trigger("pointerdown", { pointerId: 5, button: 0, clientX: 20, clientY: 10 });
+    await header.trigger("pointermove", { pointerId: 5, clientX: 700, clientY: 10 });
+    expect(document.querySelector('[data-test="split-drag-preview"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    expect(document.querySelector('[data-test="split-drag-preview"]')).toBeNull();
+    await header.trigger("pointerup", { pointerId: 5, clientX: 700, clientY: 10 });
+    await flushPromises();
+    expect(store.layoutFor(primary).columns.map((c) => c.id)).toEqual(before);
   });
 
   it("the picker lists enabled bots and opens a bot column", async () => {

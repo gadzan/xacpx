@@ -298,7 +298,22 @@ describe("files store", () => {
     expect(s.gitSummary).toEqual({ workspace: "ws", changedCount: 0, branch: "fresh" });
   });
 
-  it("loadGitSummary clears the summary for a non-git workspace (error payload)", async () => {
+  it("loadGitSummary keeps a per-workspace entry so split columns never bleed", async () => {
+    const s = useFilesStore();
+    rpc.mockResolvedValueOnce({ workspace: "ws-a", branch: "main", files: [], diff: "", truncated: false });
+    await s.loadGitSummary("i1", "ws-a");
+    rpc.mockResolvedValueOnce({ workspace: "ws-b", branch: "feature", files: [{ path: "a.ts", status: " M" }], diff: "", truncated: false });
+    await s.loadGitSummary("i1", "ws-b");
+    expect(s.gitSummaryFor("i1", "ws-a")).toEqual({ workspace: "ws-a", changedCount: 0, branch: "main" });
+    expect(s.gitSummaryFor("i1", "ws-b")).toEqual({ workspace: "ws-b", changedCount: 1, branch: "feature" });
+    // The legacy single value still tracks the latest load for the single pane.
+    expect(s.gitSummary?.branch).toBe("feature");
+    // An unknown workspace has no summary, and no key lookup fabricates one.
+    expect(s.gitSummaryFor("i1", "ws-missing")).toBeNull();
+    expect(s.gitSummaryFor(null, "ws-a")).toBeNull();
+  });
+
+  it("loadGitSummary clears only its own key for a non-git workspace (error payload)", async () => {
     const s = useFilesStore();
     rpc.mockResolvedValueOnce({ error: { code: "internal", message: "not-a-git-repo" } });
     await s.loadGitSummary("i1", "ws");

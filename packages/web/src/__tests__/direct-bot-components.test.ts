@@ -2402,6 +2402,31 @@ describe("Direct Bot Components", () => {
       ];
     }
 
+    it("split column: swaps the two-line header for the shared 28px strip", async () => {
+      seedBot();
+      const wrapper = mount(DirectBotPane, {
+        props: { instanceId: "i1", botId: "b1", paneMode: "primary", splitCompactHeader: true },
+        global: { plugins: [i18n] },
+      });
+      await flushPromises();
+      // No 44px two-line header and no duplicate name/avatar: the workbench's 34px
+      // identity row carries those, and this row is metadata only.
+      expect(wrapper.find("header[data-conversation-header]").exists()).toBe(false);
+      expect(wrapper.find("h2").exists()).toBe(false);
+      const strip = wrapper.find('[data-test="split-bot-strip"]');
+      expect(strip.exists()).toBe(true);
+      // The topic switcher leads the row (it is the Bot's primary navigation).
+      expect(strip.find('[data-test="topic-menu"]').exists()).toBe(true);
+      // Chips: workspace, agent, model, role — all the shared 20px micro-chip.
+      expect(strip.text()).toContain("repo");
+      expect(strip.text()).toContain("codex");
+      expect(strip.text()).toContain("Code QA");
+      expect(strip.find(".split-chip").exists()).toBe(true);
+      // Trailing controls stay reachable, compacted to icon buttons.
+      expect(strip.find('[data-test="edit-bot-button"]').classes()).toContain("h-6");
+      expect(strip.find('[data-test="delete-bot-button"]').classes()).toContain("h-6");
+    });
+
     it("mobile ⋯ sheet's topic row closes itself and opens the shared topic sheet", async () => {
       seedBot();
       const directBots = useDirectBotsStore();

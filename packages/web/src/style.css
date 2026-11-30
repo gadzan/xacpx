@@ -220,6 +220,15 @@ body { @apply bg-bg text-fg font-sans antialiased; }
   box-shadow: var(--glass-control-shadow);
 }
 
+/* The split workbench's metadata micro-chip, shared by the Session and Bot
+   columns' 28px strip (OverflowChipStrip) so both rows are identical by
+   construction rather than by two call sites remembering the same classes. */
+@layer components {
+  .split-chip {
+    @apply flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm bg-surface-2 px-1.5 text-[11px] font-medium text-fg-muted;
+  }
+}
+
 /* Glass tokens. Only the surfaces listed above get these. */
 :root {
   --glass-bg: rgba(255, 255, 255, .72);          /* chrome-bar utilities */

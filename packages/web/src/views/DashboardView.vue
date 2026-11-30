@@ -1044,6 +1044,7 @@ onUnmounted(() => {
           <SplitWorkbench
             v-if="showSplit && splitPrimary"
             :primary="splitPrimary"
+            :split-compact-header="isDesktop"
             class="absolute inset-0 z-10"
             @promote="onSplitPromote"
             @show-files="onShowFiles"

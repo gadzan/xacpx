@@ -203,4 +203,50 @@ describe("split-layout store", () => {
     expect(moved.columns[0]!.id).toBe(b.id);
     expect(moved.focusedColumnId).toBe(b.id);
   });
+
+  it("moveColumn reorders in place, keeps ids and widths, and never touches the key mid-list", () => {
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a"));
+    store.ensureLayout(primary);
+    const b = store.addColumn(primary, sessionTarget("b"))!;
+    const c = store.addColumn(primary, sessionTarget("c"))!;
+    // Give the columns distinct widths, so a reorder that reset them would show.
+    store.resizeAdjacentColumns(primary, 1, 0.1);
+    const widths = store.layoutFor(primary).columns.map((col) => col.widthFraction);
+    const a = store.layoutFor(primary).columns[0]!;
+
+    const result = store.moveColumn(primary, 2, 0);
+    // Moving the first column DOES change the primary.
+    expect(result.primaryChanged).toBe(true);
+    expect(result.newPrimary).toBe("session::i1::c");
+    expect(store.layoutsByPrimary[primary]).toBeUndefined();
+    const layout = store.layoutFor(result.newPrimary);
+    expect(layout.columns.map((col) => col.id)).toEqual([c.id, a.id, b.id]);
+    // Widths travel with their column: a reorder must not undo the user's drag.
+    expect(layout.columns.map((col) => col.widthFraction)).toEqual([widths[2], widths[0], widths[1]]);
+
+    // A reorder that leaves column 0 alone keeps the key; one that swaps it in
+    // moves the layout to the new primary.
+    const swapped = store.moveColumn(result.newPrimary, 0, 2);
+    expect(swapped).toEqual({ newPrimary: "session::i1::a", primaryChanged: true });
+    const midList = store.moveColumn("session::i1::a", 1, 2);
+    expect(midList).toEqual({ newPrimary: "session::i1::a", primaryChanged: false });
+    expect(store.layoutFor("session::i1::a").columns.map((col) => col.id)).toEqual([a.id, c.id, b.id]);
+  });
+
+  it("moveColumn ignores no-ops and out-of-range indices", () => {
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("b"));
+    const before = store.layoutFor(primary).columns.map((col) => col.id);
+    expect(store.moveColumn(primary, 0, 0)).toEqual({ newPrimary: primary, primaryChanged: false });
+    expect(store.moveColumn(primary, -1, 0)).toEqual({ newPrimary: primary, primaryChanged: false });
+    expect(store.moveColumn(primary, 0, 9)).toEqual({ newPrimary: primary, primaryChanged: false });
+    expect(store.layoutFor(primary).columns.map((col) => col.id)).toEqual(before);
+    expect(store.moveColumn("session::i1::missing", 0, 1)).toEqual({
+      newPrimary: "session::i1::missing",
+      primaryChanged: false,
+    });
+  });
 });
