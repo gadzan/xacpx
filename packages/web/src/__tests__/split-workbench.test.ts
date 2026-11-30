@@ -247,6 +247,25 @@ describe("SplitWorkbench.vue", () => {
       .toContain("session::i1::a2");
   });
 
+  it("the picker closes on an outside pointerdown but not from its own surface", async () => {
+    seedInstance();
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    await wrapper.find('[data-test="split-add"]').trigger("click");
+    const picker = wrapper.find('[data-test="split-picker"]');
+    expect(picker.exists()).toBe(true);
+    // A press inside the panel (the search field, a row) keeps it open: the panel
+    // carries the shared data-dd-panel marker.
+    picker.element.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="split-picker"]').exists()).toBe(true);
+    // Anywhere else dismisses it, exactly like every other dropdown.
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="split-picker"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("the picker lists enabled bots and opens a bot column", async () => {
     seedInstance();
     const wrapper = mountWorkbench();

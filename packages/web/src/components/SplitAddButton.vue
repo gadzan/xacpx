@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bot, MessagesSquare, Search } from "lucide-vue-next";
+import { useDropdown } from "../lib/use-dropdown";
 import type { SplitPaneTarget } from "../stores/split-layout";
 
 export interface SplitPickItem {
@@ -20,7 +21,12 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const open = ref(false);
+/** The shared dropdown controller: an outside pointerdown closes the picker, Esc
+ *  closes it and returns focus to the trigger, and opening it closes whatever
+ *  dropdown was open. Its panel is custom (a search field plus two grouped
+ *  lists), so it carries the `data-dd-panel` marker rather than rendering
+ *  DropdownPanel. */
+const dd = useDropdown();
 const query = ref("");
 
 const filtered = computed(() => {
@@ -32,14 +38,16 @@ const filtered = computed(() => {
 });
 
 function toggle(): void {
-  open.value = !open.value;
-  if (open.value) {
-    query.value = "";
-    emit("opened");
+  if (dd.open) {
+    dd.closeMenu();
+    return;
   }
+  dd.openMenu();
+  query.value = "";
+  emit("opened");
 }
 function pick(item: SplitPickItem): void {
-  open.value = false;
+  dd.closeMenu();
   emit("pick", item);
 }
 </script>
@@ -47,10 +55,13 @@ function pick(item: SplitPickItem): void {
 <template>
   <span class="relative inline-flex shrink-0 items-center">
     <button type="button" data-test="split-add"
+            :ref="(el) => (dd.trigger = el as HTMLElement | null)"
+            :aria-haspopup="true"
+            :aria-expanded="dd.open"
             class="rounded-md px-1.5 py-0.5 text-xs font-medium text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg"
             :title="t('split.addSplit')"
             @click="toggle">{{ t("split.addSplit") }}</button>
-    <div v-if="open" data-test="split-picker"
+    <div v-if="dd.open" data-test="split-picker" data-dd-panel
          class="absolute right-0 top-full z-40 mt-1 max-h-80 w-72 overflow-y-auto thin-scroll rounded-lg border border-hairline bg-raised p-1.5 shadow-float">
       <div class="flex items-center gap-1.5 rounded-md border border-hairline bg-bg/50 px-2 py-1">
         <Search :size="12" class="shrink-0 text-fg-muted" aria-hidden="true" />
