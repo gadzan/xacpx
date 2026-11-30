@@ -450,7 +450,7 @@ watch(listsSignature, () => {
            panes meet edge to edge instead of showing a canvas-coloured gap. -->
       <div v-if="index > 0 && !mobilePager" data-test="split-divider"
            class="relative z-20 w-px shrink-0 cursor-col-resize touch-none select-none self-stretch bg-hairline transition-colors before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:content-[''] hover:bg-accent/60"
-           :class="dragState ? 'bg-accent' : ''"
+           :class="dragState?.leftIndex === index - 1 ? 'bg-accent' : ''"
            @pointerdown="onDividerPointerDown($event, index - 1)"
            @pointermove="onDividerPointerMove($event, index - 1)"
            @pointerup="onDividerPointerUp"

@@ -717,6 +717,37 @@ describe("SplitWorkbench.vue", () => {
     expect(wrapper.find('[data-test="split-divider"]').classes()).toContain("bg-accent");
   });
 
+  it("dragging one divider highlights only that divider", async () => {
+    seedInstance(["a1", "a2", "a3"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.addColumn(primary, sessionTarget("a3"), "manual");
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0 }),
+    });
+    const dividers = wrapper.findAll('[data-test="split-divider"]');
+    expect(dividers).toHaveLength(2);
+
+    // Grab the second seam: only it lights up, the other stays a hairline.
+    await dividers[1]!.trigger("pointerdown", { pointerId: 4, clientX: 700 });
+    await flushPromises();
+    const lit = wrapper.findAll('[data-test="split-divider"]');
+    expect(lit[0]!.classes()).not.toContain("bg-accent");
+    expect(lit[1]!.classes()).toContain("bg-accent");
+
+    await dividers[1]!.trigger("pointerup", { pointerId: 4 });
+    await flushPromises();
+    for (const line of wrapper.findAll('[data-test="split-divider"]')) {
+      expect(line.classes()).not.toContain("bg-accent");
+    }
+  });
+
   it("divider drag resizes adjacent columns by pointer delta over width", async () => {
     seedInstance();
     const store = useSplitLayoutStore();
