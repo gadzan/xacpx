@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import {
   ChevronDown,
   ArrowLeft,
+  Columns2,
   Folder,
   MessagesSquare,
   Hash,
@@ -35,8 +36,9 @@ import { MSG, isErrorPayload } from "@ganglion/xacpx-relay-protocol";
 import { api } from "../api/client";
 import BotAvatar from "./BotAvatar.vue";
 import BotHeaderActions from "./BotHeaderActions.vue";
-import MobileSheet from "./MobileSheet.vue";
 import MobileConnStrip from "./MobileConnStrip.vue";
+import MobileSheet from "./MobileSheet.vue";
+import MobileSplitPagesButton from "./MobileSplitPagesButton.vue";
 import { avatarHasOpenInteraction, botAvatarState } from "../lib/bot-avatar-state";
 import ConversationTimeline from "./ConversationTimeline.vue";
 import ConversationPromptInput from "./ConversationPromptInput.vue";
@@ -57,6 +59,7 @@ import { isTerminalRunState } from "../stores/groups";
 import TopicSwitcher from "./TopicSwitcher.vue";
 import OverflowChipStrip from "./OverflowChipStrip.vue";
 import { useDropdown, useIsMobile } from "../lib/use-dropdown";
+import { locateTarget } from "../stores/split-layout";
 import { backInFlight } from "../lib/mobile-back";
 
 const emit = defineEmits<{
@@ -67,10 +70,45 @@ const emit = defineEmits<{
 }>();
 
 const directBotsStore = useDirectBotsStore();
+const splitLayout = useSplitLayoutStore();
 const groupsStore = useGroupsStore();
 const instancesStore = useInstancesStore();
 const { t } = useI18n();
 
+/** The layout primary hosting this pane (provided by SplitWorkbench; null for
+ *  the standalone primary pane). Scoped columns open dispatched sessions here. */
+const injectedPrimaryKey = inject(splitPrimaryKey, null);
+
+/** The layout + position of the pane this component renders: the injected
+ *  workbench layout when hosted in one (always, below and above lg), otherwise
+ *  the selection-derived layout. Drives the mobile page pill and the ⋯ sheet's
+ *  split entries; null when no layout hosts this Bot yet. */
+const pagerContext = computed(() => {
+  const target = scopedTarget.value ?? (
+    directBotsStore.instanceId && directBotsStore.selectedBotId
+      ? { kind: "bot" as const, instanceId: directBotsStore.instanceId, botId: directBotsStore.selectedBotId }
+      : null
+  );
+  if (!target) return null;
+  const found = locateTarget(splitLayout.layoutsByPrimary, target);
+  // A Bot with no layout yet is a lone page that has not been split.
+  return {
+    target,
+    primary: found?.primary ?? primaryKeyFor(target),
+    index: found ? found.index : 0,
+    total: found ? found.layout.columns.length : 1,
+  };
+});
+function openBotPagesSheet(): void {
+  if (!pagerContext.value) return;
+  splitLayout.openSplitSheet("pages", pagerContext.value.primary);
+}
+function openBotAddSheet(): void {
+  const context = pagerContext.value;
+  if (!context) return;
+  splitLayout.ensureLayout(context.primary);
+  splitLayout.openSplitSheet("add", context.primary);
+}
 const bot = computed(() => scopedTarget.value ? scopedBot.value : directBotsStore.currentBot);
 // One copy set for the empty Bot page: the intro hint follows the composer's
 // state (enabled -> "send a message", disabled Bot -> enable it first, loading ->
@@ -562,6 +600,7 @@ const scopedTarget = computed(() =>
     ? null
     : props.instanceId && props.botId
       ? {
+          kind: "bot" as const,
           instanceId: props.instanceId,
           botId: props.botId,
           ...(props.topicId ? { topicId: props.topicId } : {}),
@@ -782,11 +821,6 @@ const timelineFeed = useConversationTimelineFeed({
   reloadKey: timelineReloadKey,
 });
 
-const splitLayout = useSplitLayoutStore();
-/** The layout primary hosting this pane (provided by SplitWorkbench; null for
- *  the standalone primary pane). Scoped columns open dispatched sessions here. */
-const injectedPrimaryKey = inject(splitPrimaryKey, null);
-
 /** Sessions this topic dispatched (system dispatch notices), de-duplicated by alias.
  *  Scoped columns read their own timeline feed; the primary pane reads the selection. */
 const dispatchedSessions = computed(() => {
@@ -907,9 +941,12 @@ const paneScrollKey = computed(() => {
         </span>
         <span class="max-w-36 truncate text-xs font-semibold text-fg">{{ bot?.name ?? $t("bot.nav.title") }}</span>
       </div>
-      <button type="button" data-test="mobile-bot-more" :aria-label='$t("common.more")'
-              class="glass-control glass-btn pointer-events-auto grid h-11 w-11 place-items-center rounded-full text-fg"
-              @click="openSheet('more')"><MoreHorizontal :size="20" /></button>
+      <div class="pointer-events-auto flex shrink-0 items-center gap-1.5">
+        <MobileSplitPagesButton v-if="pagerContext && pagerContext.total > 1" :primary="pagerContext.primary" />
+        <button type="button" data-test="mobile-bot-more" :aria-label='$t("common.more")'
+                class="glass-control glass-btn grid h-11 w-11 place-items-center rounded-full text-fg"
+                @click="openSheet('more')"><MoreHorizontal :size="20" /></button>
+      </div>
     </div>
     <!-- Parked topic trigger (<lg): see openMobileTopics. Only the TRIGGER moves
          offscreen — its sheet is a sibling, so it must not inherit clip, opacity or
@@ -1304,6 +1341,17 @@ const paneScrollKey = computed(() => {
          carries topics, dispatched sessions, edit and delete; "talk with" is
          mobile-only because the sidebar already lists Bots and Groups there. -->
     <MobileSheet v-if="activeSheet === 'more'" :title='$t("common.more")' test-id="mobile-bot-more-sheet" @close="closeSheet">
+      <!-- The pager entries lead: in a split view this sheet is one tap away from
+           the pages, and a single page offers adding one. -->
+      <button v-if="pagerContext" type="button"
+              :data-test="pagerContext.total > 1 ? 'sheet-split-pages' : 'sheet-split-add'"
+              class="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-sm text-fg transition-colors hover:bg-surface-2"
+              @click="pagerContext.total > 1 ? (closeSheet(), openBotPagesSheet()) : (closeSheet(), openBotAddSheet())">
+        <Columns2 :size="18" class="shrink-0 text-fg-muted" />
+        <span class="min-w-0 flex-1 truncate">{{ pagerContext.total > 1
+          ? `${t('split.pages.title')} (${pagerContext.index + 1}/${pagerContext.total})`
+          : t('split.pages.add') }}</span>
+      </button>
       <!-- Topics live here on mobile (the floating header has no subtitle row). The
            row hands off to the parked trigger, so the topic sheet outlives this one. -->
       <button v-if="timelineSupported" type="button" data-test="sheet-bot-topic"

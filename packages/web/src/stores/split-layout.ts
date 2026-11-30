@@ -26,6 +26,17 @@ export interface SplitLayoutState {
 export const SPLIT_MAX_COLUMNS = 4;
 export const SPLIT_MIN_WIDTH_PX = 280;
 
+/** Mobile (<lg) split sheet hosted by DashboardView, opened from any top bar
+ *  (single session, single Bot, or any multi-page). `primary` is the layout key
+ *  the sheet acts on. Kept in the store — not in DashboardView locals — because
+ *  the trigger lives outside DashboardView's bar half the time (DirectBotPane's
+ *  floating ⋯, the per-page bars inside the workbench). */
+export type MobileSplitSheetKind = "pages" | "add";
+export interface MobileSplitSheet {
+  kind: MobileSplitSheetKind;
+  primary: string;
+}
+
 const LAYOUTS_STORAGE_KEY = "xacpx.splitLayouts.v1";
 const SCROLL_STORAGE_KEY = "xacpx.splitScroll.v1";
 
@@ -38,6 +49,20 @@ export function paneKeyFor(target: SplitPaneTarget): string {
   const base = primaryKeyFor(target);
   if (target.kind === "bot" && target.topicId) return `${base}#${target.topicId}`;
   return base;
+}
+
+/** Locate the layout holding a pane target: the primary key, the layout, and the
+ *  column index. Scans every layout because a Bot pane (or a per-page mobile bar)
+ *  only knows its own target, not which layout hosts it. */
+export function locateTarget(
+  layouts: Record<string, SplitLayoutState>,
+  target: SplitPaneTarget,
+): { primary: string; layout: SplitLayoutState; index: number } | null {
+  for (const [primary, layout] of Object.entries(layouts)) {
+    const index = layout.columns.findIndex((c) => targetsEqual(c.target, target));
+    if (index >= 0) return { primary, layout, index };
+  }
+  return null;
 }
 
 function targetsEqual(a: SplitPaneTarget, b: SplitPaneTarget): boolean {
@@ -181,6 +206,8 @@ function persistScrollMemory(): void {
 export const useSplitLayoutStore = defineStore("splitLayout", {
   state: () => ({
     layoutsByPrimary: loadPersistedLayouts() as Record<string, SplitLayoutState>,
+    /** Mobile split sheet request (pages / add). Null when no sheet is open. */
+    splitSheet: null as MobileSplitSheet | null,
   }),
   actions: {
     ensureLayout(primary: string): SplitLayoutState {
@@ -229,11 +256,11 @@ export const useSplitLayoutStore = defineStore("splitLayout", {
       persistLayouts(this.layoutsByPrimary);
       return col;
     },
-    removeColumn(primary: string, columnId: string, opts?: { dismiss?: boolean }): void {
+    removeColumn(primary: string, columnId: string, opts?: { dismiss?: boolean }): string {
       const layout = this.layoutsByPrimary[primary];
-      if (!layout) return;
+      if (!layout) return primary;
       const idx = layout.columns.findIndex((c) => c.id === columnId);
-      if (idx < 0) return;
+      if (idx < 0) return primary;
       const [removed] = layout.columns.splice(idx, 1);
       if (opts?.dismiss && removed && removed.target.kind === "session") {
         const key = primaryKeyFor(removed.target);
@@ -243,7 +270,19 @@ export const useSplitLayoutStore = defineStore("splitLayout", {
         layout.focusedColumnId = layout.columns[0]?.id ?? "";
       }
       if (layout.columns.length > 0) equalizeWidths(layout.columns);
+      // Closing the first page breaks the "a layout is keyed by its first page"
+      // invariant: migrate it, or the next mount would build a second layout here.
+      const first = layout.columns[0];
+      const newPrimary = first ? primaryKeyFor(first.target) : primary;
+      if (first && newPrimary !== primary) {
+        this.layoutsByPrimary[newPrimary] = layout;
+        delete this.layoutsByPrimary[primary];
+        this.rekeyOpenSheet(primary, newPrimary);
+        persistLayouts(this.layoutsByPrimary);
+        return newPrimary;
+      }
       persistLayouts(this.layoutsByPrimary);
+      return primary;
     },
     /** Reorder columns in place (header drag). Every column keeps its id and its
      *  widthFraction — a reorder must never undo the widths the user dragged.
@@ -273,6 +312,7 @@ export const useSplitLayoutStore = defineStore("splitLayout", {
             dismissedSessionKeys: [...layout.dismissedSessionKeys],
           };
           delete this.layoutsByPrimary[primary];
+          this.rekeyOpenSheet(primary, newPrimary);
           persistLayouts(this.layoutsByPrimary);
           return { newPrimary, primaryChanged: true };
         }
@@ -336,26 +376,53 @@ export const useSplitLayoutStore = defineStore("splitLayout", {
       renormalizeWidths(moved.columns);
       this.layoutsByPrimary[newPrimary] = moved;
       delete this.layoutsByPrimary[primary];
+      this.rekeyOpenSheet(primary, newPrimary);
       persistLayouts(this.layoutsByPrimary);
       return newPrimary;
+    },
+    /** A layout's key is its first page, so reordering/promoting/closing the first
+     *  page migrates the layout. An open sheet points at that key: move it along,
+     *  or the sheet would render the (now empty) old layout. */
+    rekeyOpenSheet(from: string, to: string): void {
+      if (this.splitSheet?.primary === from) this.splitSheet = { ...this.splitSheet, primary: to };
+    },
+    /** Open the mobile "split pages" or "add page" sheet for a layout. */
+    openSplitSheet(kind: MobileSplitSheetKind, primary: string): void {
+      this.splitSheet = { kind, primary };
+    },
+    closeSplitSheet(): void {
+      this.splitSheet = null;
     },
     autoOpenDispatchedSession(
       primary: string,
       instanceId: string,
       sessionAlias: string,
+      /** Mobile background delivery passes `{ focus: false }`: the page joins the
+       *  pager without yanking the page the user is reading or typing on. */
+      opts?: { focus?: boolean },
     ): SplitColumn | null {
       const layout = this.ensureLayout(primary);
       const target: SplitPaneTarget = { kind: "session", instanceId, sessionAlias };
       const key = primaryKeyFor(target);
       if (layout.dismissedSessionKeys.includes(key)) return null;
+      const focus = opts?.focus ?? true;
       const existing = layout.columns.find((c) => targetsEqual(c.target, target));
       if (existing) {
-        layout.focusedColumnId = existing.id;
-        persistLayouts(this.layoutsByPrimary);
+        if (focus) {
+          layout.focusedColumnId = existing.id;
+          persistLayouts(this.layoutsByPrimary);
+        }
         return existing;
       }
       if (layout.columns.length >= SPLIT_MAX_COLUMNS) return null;
-      return this.addColumn(primary, target, "bot-dispatch");
+      // addColumn focuses the new column; a background add restores the focus.
+      const previousFocus = layout.focusedColumnId;
+      const added = this.addColumn(primary, target, "bot-dispatch");
+      if (added && !focus && previousFocus) {
+        layout.focusedColumnId = previousFocus;
+        persistLayouts(this.layoutsByPrimary);
+      }
+      return added;
     },
     reopenDispatchedSession(
       primary: string,

@@ -2,6 +2,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   SPLIT_MAX_COLUMNS,
+  locateTarget,
   paneKeyFor,
   primaryKeyFor,
   useSplitLayoutStore,
@@ -80,6 +81,25 @@ describe("split-layout store", () => {
     expect(layout.columns).toHaveLength(1);
     expect(layout.focusedColumnId).toBe(layout.columns[0]!.id);
     expect(layout.columns[0]!.widthFraction).toBeCloseTo(1);
+  });
+
+  it("closing the home column re-keys the layout and moves an open sheet with it", () => {
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a"));
+    store.ensureLayout(primary);
+    const b = store.addColumn(primary, sessionTarget("b"))!;
+    store.openSplitSheet("pages", primary);
+
+    const nextPrimary = store.removeColumn(primary, store.layoutFor(primary).columns[0]!.id);
+    expect(nextPrimary).toBe(primaryKeyFor(sessionTarget("b")));
+    expect(store.layoutsByPrimary[primary]).toBeUndefined();
+    expect(store.layoutsByPrimary[nextPrimary]?.columns.map((c) => c.id)).toEqual([b.id]);
+    // The open sheet followed the layout instead of pointing at an empty key.
+    expect(store.splitSheet).toEqual({ kind: "pages", primary: nextPrimary });
+
+    // Closing a later column keeps the key (and the sheet) where it is.
+    store.removeColumn(nextPrimary, b.id);
+    expect(store.splitSheet).toEqual({ kind: "pages", primary: nextPrimary });
   });
 
   it("resizeAdjacentColumns shifts the pair, clamps >=0.05 and keeps sum 1", () => {
@@ -248,5 +268,46 @@ describe("split-layout store", () => {
       newPrimary: "session::i1::missing",
       primaryChanged: false,
     });
+  });
+
+  it("locateTarget finds the layout and index hosting a pane target", () => {
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a"));
+    store.ensureLayout(primary);
+    const b = store.addColumn(primary, sessionTarget("b"))!;
+    const found = locateTarget(store.layoutsByPrimary, sessionTarget("b"));
+    expect(found?.primary).toBe(primary);
+    expect(found?.index).toBe(1);
+    expect(found?.layout.columns[1]!.id).toBe(b.id);
+    expect(locateTarget(store.layoutsByPrimary, sessionTarget("missing"))).toBeNull();
+  });
+
+  it("split sheets open for one layout kind at a time and close cleanly", () => {
+    const store = useSplitLayoutStore();
+    expect(store.splitSheet).toBeNull();
+    store.openSplitSheet("pages", "session::i1::a");
+    expect(store.splitSheet).toEqual({ kind: "pages", primary: "session::i1::a" });
+    store.openSplitSheet("add", "session::i1::a");
+    expect(store.splitSheet).toEqual({ kind: "add", primary: "session::i1::a" });
+    store.closeSplitSheet();
+    expect(store.splitSheet).toBeNull();
+  });
+
+  it("autoOpenDispatchedSession with focus:false never steals the focus", () => {
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a"));
+    store.ensureLayout(primary);
+    const firstId = store.layoutFor(primary).columns[0]!.id;
+    const added = store.autoOpenDispatchedSession(primary, "i1", "b", { focus: false });
+    expect(added).not.toBeNull();
+    expect(store.layoutFor(primary).columns).toHaveLength(2);
+    expect(store.layoutFor(primary).focusedColumnId).toBe(firstId);
+    // An already-open session also keeps the focus.
+    const again = store.autoOpenDispatchedSession(primary, "i1", "b", { focus: false });
+    expect(again?.id).toBe(added!.id);
+    expect(store.layoutFor(primary).focusedColumnId).toBe(firstId);
+    // Default behaviour still focuses.
+    store.autoOpenDispatchedSession(primary, "i1", "c");
+    expect(store.layoutFor(primary).focusedColumnId).not.toBe(firstId);
   });
 });

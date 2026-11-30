@@ -1447,6 +1447,14 @@ export default {
       locate: "定位到分栏",
       running: "运行中",
       idle: "空闲",
+      quietAdded: "已在后台加入分栏：{alias}",
+    },
+    pages: {
+      title: "分栏页面",
+      current: "当前",
+      add: "+ 添加分栏页面",
+      moveUp: "上移",
+      moveDown: "下移",
     },
   },
 };

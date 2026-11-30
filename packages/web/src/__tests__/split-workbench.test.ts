@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { computed } from "vue";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -221,6 +221,16 @@ describe("SplitWorkbench.vue", () => {
       global: { stubs: paneStubs },
     });
   }
+  /** The mobile (<lg) workbench: same columns, rendered as full-width pages. Panes
+   *  stay stubbed so the pager and its sheets can be asserted without the
+   *  timeline; the real MobileSessionBar is exercised (it only needs the instance
+   *  store, which seedInstance fills). */
+  function mountMobile(primary: SplitPaneTarget = sessionTarget("a1")) {
+    return mount(SplitWorkbench, {
+      props: { primary, isDesktop: false },
+      global: { stubs: { ...paneStubs, Teleport: true } },
+    });
+  }
 
   it("renders the primary session column with explicit target props", async () => {
     seedInstance();
@@ -314,6 +324,121 @@ describe("SplitWorkbench.vue", () => {
     const wrapper = mountWorkbench();
     await flushPromises();
     expect(wrapper.findComponent({ name: "ChatPane" }).props("splitCompactHeader")).toBe(false);
+  });
+
+  it("mobile single page: no pager, no page counter, the pane keeps its own chrome", async () => {
+    seedInstance();
+    const wrapper = mountMobile();
+    await flushPromises();
+    // A single page renders exactly like the legacy single pane: the plain
+    // workbench container, no snap pager, no scoped bar, no count.
+    expect(wrapper.find('[data-test="split-workbench"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-session-bar"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-split-pages-btn"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="split-column"]')).toHaveLength(1);
+  });
+
+  it("mobile multi-page: a scroll-snap pager with one scoped bar per session page", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountMobile();
+    await flushPromises();
+    const pager = wrapper.find('[data-test="mobile-split-pager"]');
+    expect(pager.exists()).toBe(true);
+    expect(pager.classes()).toContain("snap-x");
+    expect(pager.classes()).toContain("snap-mandatory");
+    const pages = wrapper.findAll('[data-test="split-column"]');
+    expect(pages).toHaveLength(2);
+    for (const page of pages) expect(page.classes()).toContain("snap-start");
+    // No desktop identity rows and no dividers: pages never sit side by side.
+    expect(wrapper.find('[data-test="split-column-header"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="split-divider"]').exists()).toBe(false);
+    // Each Session page carries its own bar, and each bar shows the counter.
+    const bars = wrapper.findAll('[data-test="mobile-session-bar"]');
+    expect(bars).toHaveLength(2);
+    expect(bars[0]!.text()).toContain("a1");
+    expect(bars[1]!.text()).toContain("a2");
+    const counters = wrapper.findAll('[data-test="mobile-split-pages-btn"]');
+    expect(counters).toHaveLength(2);
+    // The counter is layout-global: adding a page focuses it, so both bars read 2/2.
+    expect(counters[0]!.text()).toContain("2/2");
+    expect(counters[1]!.text()).toContain("2/2");
+    // Focus the first page: every bar follows, because there is one focus.
+    store.focusColumn(primary, store.layoutFor(primary).columns[0]!.id);
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="mobile-split-pages-btn"]')[1]!.text()).toContain("1/2");
+  });
+
+  it("mobile swipe writes the focused page back into the layout", async () => {
+    vi.useFakeTimers();
+    try {
+      seedInstance(["a1", "a2"]);
+      const store = useSplitLayoutStore();
+      const primary = primaryKeyFor(sessionTarget("a1"));
+      store.ensureLayout(primary);
+      const second = store.addColumn(primary, sessionTarget("a2"), "manual")!;
+      store.focusColumn(primary, store.layoutFor(primary).columns[0]!.id);
+      const wrapper = mountMobile();
+      await flushPromises();
+      const pager = wrapper.find('[data-test="mobile-split-pager"]').element as HTMLElement;
+      Object.defineProperty(pager, "clientWidth", { configurable: true, get: () => 400 });
+      let scrollLeft = 0;
+      Object.defineProperty(pager, "scrollLeft", {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (v: number) => { scrollLeft = v; },
+      });
+      scrollLeft = 400;
+      await pager.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(150);
+      await flushPromises();
+      expect(store.layoutFor(primary).focusedColumnId).toBe(second.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("mobile page bars route back, quick switch and the primary page's sheet", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountMobile();
+    await flushPromises();
+
+    await wrapper.findAll('[data-test="mobile-back"]')[0]!.trigger("click");
+    await wrapper.findAll('[data-test="mobile-session-title"]')[1]!.trigger("click");
+    await wrapper.findAll('[data-test="mobile-more"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("back")).toBeTruthy();
+    expect(wrapper.emitted("quickSwitch")?.[0]?.[0]).toBe("i1");
+    expect(wrapper.emitted("pageMore")).toBeTruthy();
+
+    // A background page's ⋯ is the split sheet, not the (primary-only) session sheet.
+    await wrapper.findAll('[data-test="mobile-more"]')[1]!.trigger("click");
+    await flushPromises();
+    expect(store.splitSheet).toEqual({ kind: "pages", primary });
+  });
+
+  it("the page counter opens the store-hosted page sheet, not a local one", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountMobile();
+    await flushPromises();
+    await wrapper.findAll('[data-test="mobile-split-pages-btn"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(store.splitSheet).toEqual({ kind: "pages", primary });
+    // The sheets live above the workbench (DashboardView) so a lone mobile page,
+    // which has no workbench, can open them too.
+    expect(wrapper.find('[data-test="mobile-split-pages-sheet"]').exists()).toBe(false);
   });
 
   it("reorders columns by dragging the header, keeping ids and widths", async () => {
@@ -1023,5 +1148,109 @@ describe("DashboardView split workbench wiring", () => {
     await flushPromises();
     const layout = store.layoutFor(layoutKey);
     expect(layout.columns.some((c) => c.target.kind === "session" && c.target.sessionAlias === "s9")).toBe(true);
+  });
+
+  // ── mobile (<lg) ───────────────────────────────────────────────────────────
+  /** Mount the dashboard below lg. `matchMedia` is read once at setup, so it is
+   *  redefined before mounting and restored after. */
+  function mountMobileDashboard() {
+    const realWidth = window.innerWidth;
+    const realMatch = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 500 });
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    const wrapper = mount(DashboardView, {
+      attachTo: document.body,
+      global: { stubs: { ChatPane: true, DirectBotPane: true, InstanceTree: true, "router-link": true } },
+    });
+    onTestFinished(() => {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: realWidth });
+      Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: realMatch });
+    });
+    return wrapper;
+  }
+
+  it("mobile single page: the outer bar stays and the ⋯ sheet offers adding a page", async () => {
+    seedInstance(["a1"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    // Exactly one bar — the outer single-session one;
+    // the workbench renders no per-page chrome for a lone page.
+    expect(wrapper.findAll('[data-test="mobile-session-bar"]')).toHaveLength(1);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="mobile-split-pages-btn"]').exists()).toBe(false);
+
+    await wrapper.find('[data-test="mobile-more"]').trigger("click");
+    await flushPromises();
+    const add = document.querySelector('[data-test="mobile-more-sheet"] [data-test="sheet-split-add"]');
+    expect(add).not.toBeNull();
+    await (add as HTMLElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-split-add-sheet"]')).not.toBeNull();
+  });
+
+  it("mobile multi-page: per-page bars, a pager and a 1/N counter that opens the pages sheet", async () => {
+    seedInstance(["a1", "a2"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const store = useSplitLayoutStore();
+    const key = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(key);
+    store.addColumn(key, sessionTarget("a2"), "manual");
+    store.focusColumn(key, store.layoutFor(key).columns[0]!.id);
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    // The outer bar stepped aside: only the pager's own two page bars remain.
+    expect(wrapper.findAll('[data-test="mobile-session-bar"]')).toHaveLength(2);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(true);
+    const counters = wrapper.findAll('[data-test="mobile-split-pages-btn"]');
+    expect(counters).toHaveLength(2);
+    expect(counters[0]!.text()).toContain("1/2");
+
+    // Buttons overlap without colliding: the session bar is one compact row.
+    await wrapper.findAll('[data-test="mobile-more"]')[0]!.trigger("click");
+    await flushPromises();
+    const entry = document.querySelector('[data-test="mobile-more-sheet"] [data-test="sheet-split-pages"]');
+    expect(entry?.textContent).toContain("1/2");
+    await (entry as HTMLElement).click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-split-pages-sheet"]')).not.toBeNull();
+  });
+
+  it("mobile dispatch joins the pager silently and keeps the current page", async () => {
+    seedBotSelection();
+    const instances = useInstancesStore();
+    vi.spyOn(instances, "loadSessions").mockResolvedValue(undefined);
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    const store = useSplitLayoutStore();
+    const layoutKey = primaryKeyFor(botTarget("b1"));
+    const botColumnId = store.layoutFor(layoutKey).columns[0]!.id;
+
+    captured.onEvent!(dispatchedEvent("t1", "s9"));
+    await flushPromises();
+    const layout = store.layoutFor(layoutKey);
+    expect(layout.columns).toHaveLength(2);
+    expect(layout.columns.some((c) => c.target.kind === "session" && c.target.sessionAlias === "s9")).toBe(true);
+    // The page the user is reading/typing on keeps the focus on mobile.
+    expect(layout.focusedColumnId).toBe(botColumnId);
+    expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(true);
   });
 });

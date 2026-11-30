@@ -1454,6 +1454,14 @@ export default {
       locate: "Go to split",
       running: "Running",
       idle: "Idle",
+      quietAdded: "Added to split pages in the background: {alias}",
+    },
+    pages: {
+      title: "Split pages",
+      current: "Current",
+      add: "+ Add split page",
+      moveUp: "Move up",
+      moveDown: "Move down",
     },
   },
 } as const;

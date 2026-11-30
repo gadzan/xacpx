@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Bot, GripVertical, MessagesSquare, X, ArrowLeftToLine } from "lucide-vue-next";
+import { Bot, ChevronDown, ChevronUp, GripVertical, MessagesSquare, Plus, Search, X, ArrowLeftToLine } from "lucide-vue-next";
 import {
   SPLIT_MAX_COLUMNS,
   SPLIT_MIN_WIDTH_PX,
-  paneKeyFor,
   primaryKeyFor,
   splitPrimaryKey,
   useSplitLayoutStore,
@@ -14,33 +13,54 @@ import {
   type SplitPaneTarget,
 } from "../stores/split-layout";
 import { useDirectBotsStore } from "../stores/direct-bots";
+import { useChatStore } from "../stores/chat";
 import { useInstancesStore } from "../stores/instances";
 import { pushToast } from "../lib/use-toasts";
+import { pageIndexForScroll, botColumnBusy } from "../lib/split-pager";
 import ChatPane from "./ChatPane.vue";
 import DirectBotPane from "./DirectBotPane.vue";
-import SplitAddButton, { type SplitPickItem } from "./SplitAddButton.vue";
+import MobileConnStrip from "./MobileConnStrip.vue";
+import MobileSessionBar from "./MobileSessionBar.vue";
+import SplitAddButton from "./SplitAddButton.vue";
 import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
+import { buildSplitPickItems, takenPaneKeys, type SplitPickItem } from "../lib/split-pick-items";
+import { splitBotDriver, splitTargetBranch, splitTargetDriver, splitTargetName, splitTargetSub } from "../lib/split-targets";
+import { botPaneKeyFor } from "../stores/direct-bots";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   primary: SplitPaneTarget;
   /** Desktop multi-column: the panes swap their own 44px header for the shared
    *  28px metadata strip, because this row already names the column. Single
    *  column (or a narrow viewport) keeps each pane's original header. */
   splitCompactHeader?: boolean;
-}>();
+  /** Viewport width class. Below lg the same columns render as full-width pages
+   *  (`scroll-snap`) instead of side-by-side panes. The default MUST stay: an
+   *  absent Boolean prop resolves to `false` before any explicit `false`, so
+   *  without it every mount would be treated as mobile. */
+  isDesktop?: boolean;
+}>(), { isDesktop: true });
 const emit = defineEmits<{
   promote: [target: SplitPaneTarget];
   showFiles: [];
   navigateBot: [instanceId: string, botId: string];
   navigateGroup: [instanceId: string, groupId: string];
   back: [];
+  /** A scoped page's title was tapped: open quick switch for that instance. */
+  quickSwitch: [instanceId: string];
+  /** Column 0's page bar asked for the session ⋯ sheet (its session IS the selection). */
+  pageMore: [];
 }>();
 
 const { t } = useI18n();
 const splitLayout = useSplitLayoutStore();
 const instances = useInstancesStore();
 const directBots = useDirectBotsStore();
+const chat = useChatStore();
+
+// Roots are a fragment (the container, the teleported drag pill), so a caller's
+// `class` cannot be inherited automatically; bind attrs on the container.
+defineOptions({ inheritAttrs: false });
 
 const MIN_WIDTH_PX = SPLIT_MIN_WIDTH_PX;
 const MAX_COLUMNS = SPLIT_MAX_COLUMNS;
@@ -61,23 +81,10 @@ const columns = computed<SplitColumn[]>(() => layout.value.columns);
 /** The panes render their compact 28px metadata row only once this row exists to
  *  carry the identity, i.e. on a real desktop multi-column workbench. */
 const compactPanes = computed(() => props.splitCompactHeader === true && columns.value.length > 1);
+/** Below lg the columns become full-width pages: only multi-page gets the pager. */
+const mobile = computed(() => props.isDesktop === false);
+const mobilePager = computed(() => mobile.value && columns.value.length > 1);
 
-function targetName(target: SplitPaneTarget): string {
-  if (target.kind === "session") {
-    return instances.findSessionRow(target.instanceId, target.sessionAlias)?.displayName
-      || target.sessionAlias;
-  }
-  return (directBots.botsByInstance[target.instanceId] ?? []).find((b) => b.id === target.botId)?.name
-    || target.botId;
-}
-function targetSub(target: SplitPaneTarget): string {
-  const instanceName = instances.byId(target.instanceId)?.name ?? target.instanceId;
-  if (target.kind === "session") {
-    const agent = instances.findSessionRow(target.instanceId, target.sessionAlias)?.agent;
-    return agent ? `${instanceName} · ${agent}` : instanceName;
-  }
-  return instanceName;
-}
 function columnBot(column: SplitColumn) {
   if (column.target.kind !== "bot") return undefined;
   const botId = column.target.botId;
@@ -86,31 +93,34 @@ function columnBot(column: SplitColumn) {
 /** The Bot's own driver, for its avatar glyph in the column header. */
 function columnBotDriver(column: SplitColumn): string | null | undefined {
   const bot = columnBot(column);
-  if (!bot) return undefined;
-  return instances.byId(column.target.instanceId)?.agents.find((a) => a.name === bot.agent)?.driver;
+  return bot ? splitBotDriver(column.target, bot.agent) : undefined;
 }
 function columnDriver(column: SplitColumn): string | null | undefined {
-  if (column.target.kind !== "session") return undefined;
-  const row = instances.findSessionRow(column.target.instanceId, column.target.sessionAlias);
-  return row?.driver
-    ?? instances.byId(column.target.instanceId)?.agents.find((a) => a.name === row?.agent)?.driver;
+  return splitTargetDriver(column.target);
+}
+function pageBranch(column: SplitColumn): string | null {
+  return splitTargetBranch(column.target);
 }
 
 function focusColumn(columnId: string): void {
   splitLayout.focusColumn(primaryKey.value, columnId);
 }
 function closeColumn(column: SplitColumn): void {
-  splitLayout.removeColumn(
+  const nextPrimary = splitLayout.removeColumn(
     primaryKey.value,
     column.id,
     column.target.kind === "session" ? { dismiss: true } : undefined,
   );
+  // Closing the first column re-keys the layout to the new first pane.
+  if (nextPrimary !== primaryKey.value) {
+    const first = splitLayout.layoutsByPrimary[nextPrimary]?.columns[0];
+    if (first) emit("promote", first.target);
+  }
 }
 function promoteColumn(column: SplitColumn): void {
   splitLayout.promoteToPrimary(primaryKey.value, column.id);
   emit("promote", column.target);
 }
-
 // --- column dividers: Pointer Events drag, dblclick equalizes ----------------
 // Deltas are incremental (last-pointer vs current) over the container width, so a
 // slow drag and a fast fling converge on the same fractions.
@@ -251,10 +261,7 @@ function finishDrag(event: PointerEvent): void {
   // selection has to follow or the sidebar and the workbench disagree. The new
   // primary is whatever now sits in column 0, which is not necessarily the
   // column the user dragged.
-  if (result.primaryChanged) {
-    const first = splitLayout.layoutsByPrimary[result.newPrimary]?.columns[0];
-    if (first) emit("promote", first.target);
-  }
+  followPrimaryChange(result);
 }
 
 function cancelDrag(event: PointerEvent): void {
@@ -298,35 +305,11 @@ onBeforeUnmount(() => {
 
 // --- + 分栏 picker ---------------------------------------------------------------
 // The button owns its open/query state (see SplitAddButton); the workbench only
-// supplies the not-yet-open targets and performs the pick.
-interface PickItem extends SplitPickItem {}
-
-const pickItems = computed<PickItem[]>(() => {
-  const taken = new Set(columns.value.map((column) => paneKeyFor(column.target)));
-  const items: PickItem[] = [];
-  for (const instance of instances.instances) {
-    if (!instance.online) continue;
-    for (const session of instance.sessions ?? []) {
-      const target: SplitPaneTarget = { kind: "session", instanceId: instance.id, sessionAlias: session.alias };
-      if (taken.has(paneKeyFor(target))) continue;
-      const label = session.displayName || session.alias;
-      items.push({
-        key: `session:${instance.id}:${session.alias}`,
-        kind: "session",
-        target,
-        label,
-        sub: `${instance.name} · ${session.agent}`,
-      });
-    }
-    for (const bot of directBots.botsByInstance[instance.id] ?? []) {
-      if (!bot.enabled || bot.retired) continue;
-      const target: SplitPaneTarget = { kind: "bot", instanceId: instance.id, botId: bot.id };
-      if (taken.has(paneKeyFor(target))) continue;
-      items.push({ key: `bot:${instance.id}:${bot.id}`, kind: "bot", target, label: bot.name, sub: instance.name });
-    }
-  }
-  return items;
-});
+// supplies the not-yet-open targets and performs the pick. The mobile add-page
+// sheet lists the same targets through the same builder.
+const pickItems = computed(() =>
+  buildSplitPickItems(instances.instances, directBots.botsByInstance, takenPaneKeys(columns.value)),
+);
 
 function onPickerOpened(): void {
   // Bots load lazily per instance; fetch whatever the picker may list.
@@ -335,11 +318,89 @@ function onPickerOpened(): void {
     void directBots.loadBots(instance.id).catch(() => {});
   }
 }
-function pick(item: PickItem): void {
+function pick(item: SplitPickItem): void {
   const added = splitLayout.addColumn(primaryKey.value, item.target, "manual");
   if (!added) {
     pushToast("info", columns.value.length >= MAX_COLUMNS ? "split.maxReached" : "split.alreadyOpen");
   }
+}
+
+// --- mobile pager (<lg): full-width pages, one visible at a time ----------------
+// The scroll offset is the source of truth for gestures; `focusedColumnId` is the
+// source of truth for everything else (sheets, dispatched cards, promote). They
+// sync through a short scroll debounce, and a programmatic scroll suppresses the
+// write-back so a smooth slide cannot fight the focus it is sliding towards.
+const PAGE_SCROLL_DEBOUNCE_MS = 120;
+const PROGRAMMATIC_SCROLL_MS = 500;
+const focusedIndex = computed(() =>
+  columns.value.findIndex((column) => column.id === layout.value.focusedColumnId),
+);
+let pageScrollTimer = 0;
+let programmaticTimer = 0;
+const pagerScrolling = ref(false);
+
+function onPagerScroll(): void {
+  if (!mobilePager.value || pagerScrolling.value) return;
+  clearTimeout(pageScrollTimer);
+  pageScrollTimer = window.setTimeout(() => {
+    const el = containerRef.value;
+    if (!el) return;
+    const index = pageIndexForScroll(el.scrollLeft, el.clientWidth, columns.value.length);
+    const column = columns.value[index];
+    if (column && column.id !== layout.value.focusedColumnId) focusColumn(column.id);
+  }, PAGE_SCROLL_DEBOUNCE_MS);
+}
+
+/** `scrollend` settles a slide immediately; the debounce above is the fallback
+ *  for browsers that never fire it. */
+function onPagerScrollEnd(): void {
+  if (!mobilePager.value || pagerScrolling.value) return;
+  clearTimeout(pageScrollTimer);
+  onPagerScroll();
+  const el = containerRef.value;
+  if (!el) return;
+  const index = pageIndexForScroll(el.scrollLeft, el.clientWidth, columns.value.length);
+  const column = columns.value[index];
+  if (column && column.id !== layout.value.focusedColumnId) focusColumn(column.id);
+}
+
+function scrollToPage(index: number): void {
+  const el = containerRef.value;
+  if (!mobilePager.value || !el || index < 0) return;
+  const target = index * el.clientWidth;
+  if (Math.abs(el.scrollLeft - target) < 1) return;
+  pagerScrolling.value = true;
+  el.scrollTo({ left: target, behavior: "smooth" });
+  clearTimeout(programmaticTimer);
+  programmaticTimer = window.setTimeout(() => { pagerScrolling.value = false; }, PROGRAMMATIC_SCROLL_MS);
+}
+
+// Everything that moves the focus (a sheet row, a dispatched card, a promote)
+// slides the pager to it once the new column is in the DOM.
+watch(
+  () => [mobilePager.value, layout.value.focusedColumnId] as const,
+  () => { void nextTick(() => scrollToPage(focusedIndex.value)); },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  clearTimeout(pageScrollTimer);
+  clearTimeout(programmaticTimer);
+});
+
+/** Is this column working right now? Drives the page rows' run dot. */
+function columnBusy(column: SplitColumn): boolean {
+  if (column.target.kind === "session") {
+    return chat.busyFor(column.target.instanceId, column.target.sessionAlias);
+  }
+  const pane = directBots.botPanesByKey[botPaneKeyFor(column.target.instanceId, column.target.botId)];
+  if (!pane?.conversationId || !pane.topicId) return false;
+  const run = directBots.activeRunForTopic(column.target.instanceId, pane.conversationId, pane.topicId);
+  return botColumnBusy(pane.conversationId, run?.state ?? null);
+}
+function followPrimaryChange(result: { newPrimary: string; primaryChanged: boolean }): void {
+  if (!result.primaryChanged) return;
+  const first = splitLayout.layoutsByPrimary[result.newPrimary]?.columns[0];
+  if (first) emit("promote", first.target);
 }
 
 // --- prune columns whose session/Bot vanished server-side ---------------------
@@ -378,14 +439,23 @@ watch(listsSignature, () => {
 </script>
 
 <template>
-  <div ref="containerRef" data-test="split-workbench" class="relative flex h-full min-h-0 overflow-x-auto">
+  <!-- One container serves both layouts: side-by-side columns on desktop, and on
+       <lg a scroll-snap pager whose pages are the same columns at full width. -->
+  <div ref="containerRef"
+       v-bind="$attrs"
+       :data-test="mobilePager ? 'mobile-split-pager' : 'split-workbench'"
+       class="relative flex h-full min-h-0 overflow-x-auto"
+       :class="mobilePager ? 'w-full snap-x snap-mandatory no-scrollbar' : ''"
+       @scroll.passive="onPagerScroll"
+       @scrollend="onPagerScrollEnd">
     <!-- Reorder insertion seam, drawn in the scrolling content's own coordinates. -->
     <div v-if="headerDrag?.active && dropIndicatorLeft !== null" data-test="split-drop-indicator"
          class="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-accent"
          :style="{ left: `${dropIndicatorLeft ?? 0}px` }" aria-hidden="true" />
     <template v-for="(column, index) in columns" :key="column.id">
-      <!-- Draggable divider between columns (Pointer Events; dblclick equalizes). -->
-      <div v-if="index > 0" data-test="split-divider"
+      <!-- Draggable divider between columns (Pointer Events; dblclick equalizes).
+           Desktop only: pages never sit side by side. -->
+      <div v-if="index > 0 && !mobilePager" data-test="split-divider"
            class="w-1 shrink-0 cursor-col-resize touch-none select-none self-stretch transition-colors hover:bg-accent/30"
            @pointerdown="onDividerPointerDown($event, index - 1)"
            @pointermove="onDividerPointerMove($event, index - 1)"
@@ -398,12 +468,29 @@ watch(listsSignature, () => {
            selection box rather than as information. `focusColumn` still tracks the
            focused column: it drives the layout primary and the promote target. -->
       <section data-test="split-column" :data-column-id="column.id"
-               class="flex min-h-0 min-w-0 flex-col"
-               :style="{ flex: `${column.widthFraction} 1 0%`, minWidth: `${MIN_WIDTH_PX}px` }"
+               :class="mobilePager
+                 ? 'flex h-full min-h-0 w-full shrink-0 snap-start snap-always flex-col'
+                 : 'flex min-h-0 min-w-0 flex-col'"
+               :style="mobilePager ? undefined : { flex: `${column.widthFraction} 1 0%`, minWidth: `${MIN_WIDTH_PX}px` }"
                @pointerdown="focusColumn(column.id)">
+        <!-- Mobile page chrome: every Session page carries its own scoped bar (page
+             0 == the selection, so its ⋯ is the real session sheet). Bot pages bring
+             their own floating bar from DirectBotPane. -->
+        <template v-if="mobilePager && column.target.kind === 'session'">
+          <MobileSessionBar :instance-id="column.target.instanceId"
+                            :session-alias="column.target.sessionAlias"
+                            :branch="splitTargetBranch(column.target)"
+                            :split-primary="primaryKey"
+                            @back="emit('back')"
+                            @quick-switch="emit('quickSwitch', column.target.instanceId)"
+                            @more="index === 0 ? emit('pageMore') : splitLayout.openSplitSheet('pages', primaryKey)" />
+          <!-- The (single) outer connection strip steps aside for the pager: each page
+               shows it itself, right under its own bar. -->
+          <MobileConnStrip />
+        </template>
         <!-- Identity row (34px). Draggable: the grip and the blank header surface
-             reorder the columns; the controls inside it do not. -->
-        <header v-if="columns.length > 1" data-test="split-column-header"
+             reorder the columns; the controls inside it do not. Desktop only. -->
+        <header v-if="!mobilePager && columns.length > 1" data-test="split-column-header"
                 class="flex h-[34px] shrink-0 cursor-grab select-none items-center gap-1.5 border-b border-hairline bg-surface px-2"
                 :class="headerDrag?.active && headerDrag.fromIndex === index ? 'opacity-60 cursor-grabbing' : ''"
                 @pointerdown="onHeaderPointerDown($event, index)"
@@ -425,7 +512,7 @@ watch(listsSignature, () => {
           </template>
           <MessagesSquare v-else :size="14" class="shrink-0 text-fg-muted" aria-hidden="true" />
           <span class="min-w-0 flex-1 truncate text-xs font-semibold text-fg"
-                :title="targetSub(column.target)">{{ targetName(column.target) }}</span>
+                :title="splitTargetSub(column.target)">{{ splitTargetName(column.target) }}</span>
           <span v-if="index === 0" class="flex shrink-0 items-center gap-0.5">
             <slot name="actions" />
           </span>
@@ -484,7 +571,7 @@ watch(listsSignature, () => {
          :style="{ left: `${headerDrag!.x + 10}px`, top: `${headerDrag!.y - 26}px` }">
       <AgentIcon v-if="dragColumn!.target.kind === 'session'" :driver="columnDriver(dragColumn!)" :size="13" class="shrink-0" />
       <Bot v-else :size="13" class="shrink-0 text-fg-muted" aria-hidden="true" />
-      <span class="truncate">{{ targetName(dragColumn!.target) }}</span>
+      <span class="truncate">{{ splitTargetName(dragColumn!.target) }}</span>
     </div>
   </Teleport>
 </template>
