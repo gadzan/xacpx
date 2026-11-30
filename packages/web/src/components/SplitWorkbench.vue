@@ -445,9 +445,12 @@ watch(listsSignature, () => {
          :style="{ left: `${dropIndicatorLeft ?? 0}px` }" aria-hidden="true" />
     <template v-for="(column, index) in columns" :key="column.id">
       <!-- Draggable divider between columns (Pointer Events; dblclick equalizes).
-           Desktop only: pages never sit side by side. -->
+           Desktop only: pages never sit side by side. A 1px hairline carries the
+           separation and a transparent ::before widens the grab to ~9px, so the
+           panes meet edge to edge instead of showing a canvas-coloured gap. -->
       <div v-if="index > 0 && !mobilePager" data-test="split-divider"
-           class="w-1 shrink-0 cursor-col-resize touch-none select-none self-stretch transition-colors hover:bg-accent/30"
+           class="relative z-20 w-px shrink-0 cursor-col-resize touch-none select-none self-stretch bg-hairline transition-colors before:absolute before:inset-y-0 before:-left-1 before:-right-1 before:content-[''] hover:bg-accent/60"
+           :class="dragState ? 'bg-accent' : ''"
            @pointerdown="onDividerPointerDown($event, index - 1)"
            @pointermove="onDividerPointerMove($event, index - 1)"
            @pointerup="onDividerPointerUp"
@@ -479,10 +482,12 @@ watch(listsSignature, () => {
                shows it itself, right under its own bar. -->
           <MobileConnStrip />
         </template>
-        <!-- Identity row (34px). Draggable: the grip and the blank header surface
-             reorder the columns; the controls inside it do not. Desktop only. -->
+        <!-- Identity row (32px). Draggable: the grip and the blank header surface
+             reorder the columns; the controls inside it do not. Desktop only. It
+             shares one `bg-surface` with the chip strip below, so the column reads
+             as a single header instead of two stacked boxes. -->
         <header v-if="!mobilePager && columns.length > 1" data-test="split-column-header"
-                class="flex h-[34px] shrink-0 cursor-grab select-none items-center gap-1.5 border-b border-hairline bg-surface px-2"
+                class="flex h-8 shrink-0 cursor-grab select-none items-center gap-1.5 bg-surface px-2"
                 :class="headerDrag?.active && headerDrag.fromIndex === index ? 'opacity-60 cursor-grabbing' : ''"
                 @pointerdown="onHeaderPointerDown($event, index)"
                 @pointermove="onHeaderPointerMove"

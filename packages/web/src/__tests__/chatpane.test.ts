@@ -82,7 +82,7 @@ it("split column: swaps the 44px header for the shared 28px strip", async () => 
     props: { instanceId: "i1", sessionAlias: "backend", paneMode: "split", splitCompactHeader: true },
   });
   await w.vm.$nextTick();
-  // No 44px glass header and no duplicate title: the workbench's 34px identity
+  // No 44px glass header and no duplicate title: the workbench's 32px identity
   // row already names the column, and this row is metadata only.
   expect(w.find("[data-conversation-header]").exists()).toBe(false);
   expect(w.find("h1").exists()).toBe(false);

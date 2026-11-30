@@ -590,7 +590,7 @@ const props = defineProps<{
   botId?: string;
   topicId?: string;
   paneMode?: "primary" | "split";
-  /** Split workbench, multi-column: the 34px column header above already names this
+  /** Split workbench, multi-column: the 32px column header above already names this
    *  Bot, so the metadata row becomes the shared 28px chip strip instead of this
    *  two-line 44px header. Single column keeps the original header untouched. */
   splitCompactHeader?: boolean;
@@ -1057,9 +1057,9 @@ const paneScrollKey = computed(() => {
       <slot name="actions" />
     </header>
 
-    <!-- Split workbench, multi-column: the 34px column header above already names this
+    <!-- Split workbench, multi-column: the 32px column header above already names this
          Bot, so this row carries only the metadata — the same shared 28px strip the
-         Session column renders, which is what keeps both column tops at 62px. -->
+         Session column renders, which is what keeps both column tops at 60px. -->
     <OverflowChipStrip v-else data-test="split-bot-strip">
       <template #leading>
         <div class="max-w-[11rem] min-w-0">

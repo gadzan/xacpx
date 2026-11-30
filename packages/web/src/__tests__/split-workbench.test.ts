@@ -290,7 +290,7 @@ describe("SplitWorkbench.vue", () => {
     wrapper.unmount();
   });
 
-  it("multi-column: 34px identity row + the pane's shared 28px strip", async () => {
+  it("multi-column: 32px identity row + the pane's shared 28px strip", async () => {
     seedInstance();
     const wrapper = mount(SplitWorkbench, {
       props: { primary: sessionTarget("a1"), splitCompactHeader: true },
@@ -302,9 +302,12 @@ describe("SplitWorkbench.vue", () => {
     await flushPromises();
     const headers = wrapper.findAll('[data-test="split-column-header"]');
     expect(headers).toHaveLength(2);
-    // One fixed 34px identity row; the pane below owns the 28px strip, so both
-    // column tops total 62px and never drift apart.
-    expect(headers[0]!.classes()).toContain("h-[34px]");
+    // One fixed 32px identity row; the pane below owns the 28px strip, so both
+    // column tops total 60px and never drift apart.
+    expect(headers[0]!.classes()).toContain("h-8");
+    // No seam of its own: the identity row and the chip strip share one surface,
+    // so the column reads as a single header rather than two stacked boxes.
+    expect(headers[0]!.classes()).not.toContain("border-b");
     expect(headers[0]!.classes()).not.toContain("backdrop-blur-md");
     // The pane is told to drop its own 44px header for the shared strip.
     const panes = wrapper.findAllComponents({ name: "ChatPane" });
@@ -682,6 +685,36 @@ describe("SplitWorkbench.vue", () => {
     columns = store.layoutFor(primary).columns;
     expect(columns[0]!.widthFraction).toBeCloseTo(0.5);
     expect(columns[1]!.widthFraction).toBeCloseTo(0.5);
+  });
+
+  it("the divider is a 1px hairline with a wide invisible grab zone", async () => {
+    seedInstance();
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const wrapper = mountWorkbench();
+    await flushPromises();
+    const divider = wrapper.find('[data-test="split-divider"]');
+    // One pixel of paint, so the two panes' `bg-surface` tops meet edge to edge
+    // instead of showing a canvas-coloured gap.
+    expect(divider.classes()).toContain("w-px");
+    expect(divider.classes()).not.toContain("w-1");
+    expect(divider.classes()).toContain("bg-hairline");
+    // The grab area comes from a transparent ::before, not from the paint box.
+    expect(divider.classes()).toContain("before:-left-1");
+    expect(divider.classes()).toContain("before:-right-1");
+    expect(divider.classes()).toContain("before:content-['']");
+    // Resting colour is the hairline; dragging highlights it.
+    expect(divider.classes()).not.toContain("bg-accent");
+    const container = wrapper.find('[data-test="split-workbench"]');
+    Object.defineProperty(container.element, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ width: 1000, height: 600, top: 0, left: 0, right: 1000, bottom: 600, x: 0, y: 0 }),
+    });
+    await divider.trigger("pointerdown", { pointerId: 3, clientX: 500 });
+    await flushPromises();
+    expect(wrapper.find('[data-test="split-divider"]').classes()).toContain("bg-accent");
   });
 
   it("divider drag resizes adjacent columns by pointer delta over width", async () => {

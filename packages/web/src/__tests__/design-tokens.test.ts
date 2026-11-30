@@ -8,6 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const css = readFileSync(join(here, "..", "style.css"), "utf8");
 const tailwindConfig = readFileSync(join(here, "..", "..", "tailwind.config.js"), "utf8");
 const composer = readFileSync(join(here, "..", "components", "ConversationComposer.vue"), "utf8");
+const config = tailwindConfig;
 
 /**
  * Collect the declarations of every top-level block whose selector list
@@ -152,6 +153,25 @@ describe("design tokens", () => {
       const fg = resolve(tokens, fgToken, s[surface]);
       expect(contrastRatio(fg, s[surface])).toBeGreaterThanOrEqual(min);
     });
+  });
+});
+
+describe("composer shadow", () => {
+  it("wears the resting composer shadow, not the overlay one", () => {
+    // The message input is a resting surface: the overlay shadow reads as a
+    // floating layer, and two panes side by side would each throw it onto the page.
+    expect(composer).toContain("shadow-glass-composer");
+    expect(composer).not.toContain("shadow-glass-float");
+    // The token exists in BOTH themes — a light-only declaration leaves the dark
+    // composer with no shadow at all.
+    expect(light["--shadow-composer"]).toBeTruthy();
+    expect(dark["--shadow-composer"]).toBeTruthy();
+  });
+
+  it("keeps the overlay shadow for real overlays", () => {
+    expect(config).toContain('"glass-float"');
+    expect(light["--shadow-pop"]).toBeTruthy();
+    expect(dark["--shadow-pop"]).toBeTruthy();
   });
 });
 

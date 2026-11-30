@@ -336,9 +336,9 @@ onUnmounted(() => clearInterval(timer));
       </div>
       <slot name="actions" />
     </div>
-    <!-- Split workbench, multi-column: the 34px column header above already names this
+    <!-- Split workbench, multi-column: the 32px column header above already names this
          pane, so this row carries only the metadata — the same shared 28px strip the Bot
-         column renders, which is what keeps both column tops at exactly 62px. -->
+         column renders, which is what keeps both column tops at exactly 60px. -->
     <OverflowChipStrip v-else data-test="split-context-strip">
       <button v-if="currentSession?.workspace" data-test="ctx-chip-workspace" type="button"
               class="split-chip" :title='$t("chat.browseFiles")'

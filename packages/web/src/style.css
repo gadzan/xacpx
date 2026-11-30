@@ -76,6 +76,10 @@
   --shadow-press: 0 1px 2px rgba(0, 0, 0, .04);
   --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, .18), 0 2px 6px -1px rgba(0, 0, 0, .08);
   --shadow-dialog: 0 28px 70px -16px rgba(0, 0, 0, .26), 0 4px 12px -2px rgba(0, 0, 0, .10);
+  /* The message input is a resting surface, not an overlay: a card shadow, not a
+     floating one. Two panes side by side would otherwise each throw the wide
+     overlay shadow onto the page and read as stacked layers. */
+  --shadow-composer: 0 1px 2px rgba(0, 0, 0, .03), 0 6px 18px -6px rgba(28, 32, 40, .07);
   /* Buttons own their shadow. A primary control gets one specular top edge and
      one low, hue-tinted shadow — a button wearing the overlay shadow reads as
      detached from the page. */
@@ -169,6 +173,7 @@
   --shadow-press: 0 1px 2px rgba(0, 0, 0, .25);
   --shadow-pop: 0 16px 40px -12px rgba(0, 0, 0, .55), 0 2px 6px -1px rgba(0, 0, 0, .35);
   --shadow-dialog: 0 28px 70px -16px rgba(0, 0, 0, .62), 0 4px 12px -2px rgba(0, 0, 0, .40);
+  --shadow-composer: 0 1px 2px rgba(0, 0, 0, .20), 0 8px 22px -8px rgba(0, 0, 0, .28);
   --shadow-btn: inset 0 1px 0 rgb(255 255 255 / .22), 0 1px 2px rgba(0, 0, 0, .40);
   --shadow-btn-raised: inset 0 1px 0 rgb(255 255 255 / .07), 0 1px 2px rgba(0, 0, 0, .35);
   --shadow-float: var(--shadow-pop);

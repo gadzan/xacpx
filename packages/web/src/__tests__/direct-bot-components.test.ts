@@ -2411,7 +2411,7 @@ describe("Direct Bot Components", () => {
         global: { plugins: [i18n] },
       });
       await flushPromises();
-      // No 44px two-line header and no duplicate name/avatar: the workbench's 34px
+      // No 44px two-line header and no duplicate name/avatar: the workbench's 32px
       // identity row carries those, and this row is metadata only.
       expect(wrapper.find("header[data-conversation-header]").exists()).toBe(false);
       expect(wrapper.find("h2").exists()).toBe(false);
