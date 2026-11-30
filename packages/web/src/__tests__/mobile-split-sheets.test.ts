@@ -103,6 +103,8 @@ describe("MobileSplitSheets.vue", () => {
     expect(store.layoutsByPrimary[movedKey]?.columns.map((c) => c.target.kind === "session" && c.target.sessionAlias))
       .toEqual(["a2", "a1", "a3"]);
     expect(wrapper.emitted("promote")?.[0]?.[0]).toEqual(sessionTarget("a2"));
+    // The sheet followed the migrated layout instead of blanking on the old key.
+    expect(wrapper.findAll('[data-test="split-page-row"]')).toHaveLength(3);
 
     // The sheet keeps working on the migrated layout.
     await wrapper.findAll('[data-test="split-page-down"]')[0]!.trigger("click");
@@ -110,9 +112,10 @@ describe("MobileSplitSheets.vue", () => {
     expect(store.layoutsByPrimary[primary]?.columns.map((c) => c.target.kind === "session" && c.target.sessionAlias))
       .toEqual(["a1", "a2", "a3"]);
     expect(wrapper.emitted("promote")?.[1]?.[0]).toEqual(sessionTarget("a1"));
+    expect(wrapper.findAll('[data-test="split-page-row"]')).toHaveLength(3);
   });
 
-  it("promoting a page makes it the home page and closes nothing", async () => {
+  it("promoting a page keeps the sheet on the migrated layout", async () => {
     seedInstance();
     const store = useSplitLayoutStore();
     const primary = primaryKeyFor(sessionTarget("a1"));
@@ -148,6 +151,24 @@ describe("MobileSplitSheets.vue", () => {
     expect(store.layoutsByPrimary[primaryKeyFor(sessionTarget("a2"))]?.columns
       .map((c) => c.target.kind === "session" && c.target.sessionAlias)).toEqual(["a2", "a3"]);
     expect(wrapper.emitted("promote")?.[0]?.[0]).toEqual(sessionTarget("a2"));
+    // The sheet lists the remaining pages, not an empty layout.
+    expect(wrapper.findAll('[data-test="split-page-row"]')).toHaveLength(2);
+  });
+
+  it("closing down to one page closes the sheet: the pager is gone", async () => {
+    seedInstance();
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.openSplitSheet("pages", primary);
+    const wrapper = mountSheets();
+    await flushPromises();
+
+    await wrapper.findAll('[data-test="split-page-close"]')[0]!.trigger("click");
+    await flushPromises();
+    expect(store.splitSheet).toBeNull();
+    expect(wrapper.find('[data-test="mobile-split-pages-sheet"]').exists()).toBe(false);
   });
 
   it("offers no close on the last page", async () => {
@@ -222,5 +243,34 @@ describe("MobileSplitSheets.vue", () => {
     await flushPromises();
     expect(store.splitSheet).toEqual({ kind: "add", primary });
     expect(wrapper.find('[data-test="mobile-split-add-sheet"]').exists()).toBe(true);
+  });
+
+  it("opening the add picker lazily fetches Bots and clears the last search", async () => {
+    seedInstance();
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    const directBots = useDirectBotsStore();
+    // No Bot list yet: the sheet opens straight from the store, as the session ⋯
+    // sheet and a Bot's ⋯ sheet do, with no component of its own in between.
+    directBots.botsLoaded["i1"] = false;
+    const loadBots = vi.spyOn(directBots, "loadBots").mockResolvedValue(undefined as never);
+
+    store.openSplitSheet("add", primary);
+    const wrapper = mountSheets();
+    await flushPromises();
+    expect(loadBots).toHaveBeenCalledWith("i1");
+
+    // A previous search never survives into the next open.
+    await wrapper.find('[data-test="mobile-split-add-search"]').setValue("a3");
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="mobile-split-add-pick"]')).toHaveLength(1);
+    store.openSplitSheet("pages", primary);
+    await flushPromises();
+    store.openSplitSheet("add", primary);
+    await flushPromises();
+    expect((wrapper.find('[data-test="mobile-split-add-search"]').element as HTMLInputElement).value).toBe("");
+    expect(wrapper.findAll('[data-test="mobile-split-add-pick"]').length).toBe(2);
   });
 });

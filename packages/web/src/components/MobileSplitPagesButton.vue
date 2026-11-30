@@ -2,10 +2,8 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Columns2 } from "lucide-vue-next";
-import { useChatStore } from "../stores/chat";
-import { botPaneKeyFor, useDirectBotsStore } from "../stores/direct-bots";
 import { useSplitLayoutStore } from "../stores/split-layout";
-import { botColumnBusy } from "../lib/split-pager";
+import { splitColumnBusy } from "../lib/split-busy";
 
 /** The mobile page counter next to `⋯`: `1/N` with a dot when another page is
  *  streaming. Tapping opens the "split pages" sheet. Purely a read-out of the
@@ -15,8 +13,6 @@ const props = defineProps<{ primary: string }>();
 
 const { t } = useI18n();
 const splitLayout = useSplitLayoutStore();
-const chat = useChatStore();
-const directBots = useDirectBotsStore();
 
 const columns = computed(() => splitLayout.layoutsByPrimary[props.primary]?.columns ?? []);
 const total = computed(() => columns.value.length);
@@ -26,21 +22,11 @@ const index = computed(() => {
   return i < 0 ? 0 : i;
 });
 
-/** Another page is working: a Session with a live turn, or a Bot pane whose
- *  resolved conversation carries a non-terminal run. The current page is not
- *  "other", so its own streaming never lights the dot. */
-const hasOtherBusy = computed(() => columns.value.some((column, i) => {
-  if (i === index.value) return false;
-  if (column.target.kind === "session") {
-    return chat.busyFor(column.target.instanceId, column.target.sessionAlias);
-  }
-  const pane = directBots.botPanesByKey[botPaneKeyFor(column.target.instanceId, column.target.botId)];
-  if (!pane?.conversationId) return false;
-  const run = pane.topicId
-    ? directBots.activeRunForTopic(column.target.instanceId, pane.conversationId, pane.topicId)
-    : null;
-  return botColumnBusy(pane.conversationId, run?.state ?? null);
-}));
+/** Another page is working. The current page is not "other", so its own streaming
+ *  never lights the dot. */
+const hasOtherBusy = computed(() => columns.value.some((column, i) =>
+  i !== index.value && splitColumnBusy(column.target),
+));
 
 const label = computed(() => `${index.value + 1}/${total.value}`);
 </script>

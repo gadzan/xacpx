@@ -79,10 +79,12 @@ const { t } = useI18n();
  *  the standalone primary pane). Scoped columns open dispatched sessions here. */
 const injectedPrimaryKey = inject(splitPrimaryKey, null);
 
-/** The layout + position of the pane this component renders: the injected
- *  workbench layout when hosted in one (always, below and above lg), otherwise
- *  the selection-derived layout. Drives the mobile page pill and the ⋯ sheet's
- *  split entries; null when no layout hosts this Bot yet. */
+/** The layout + position of the pane this component renders. A pane hosted in a
+ *  workbench column trusts that layout's injected key: the same Bot can also own
+ *  its own standalone single-column layout, and scanning for it first would
+ *  report the wrong page count and open the wrong sheet. Only an independently
+ *  mounted pane (the primary Bot view, no workbench) derives its key from the
+ *  selection. */
 const pagerContext = computed(() => {
   const target = scopedTarget.value ?? (
     directBotsStore.instanceId && directBotsStore.selectedBotId
@@ -90,6 +92,12 @@ const pagerContext = computed(() => {
       : null
   );
   if (!target) return null;
+  const injected = injectedPrimaryKey?.value;
+  if (injected) {
+    const layout = splitLayout.layoutsByPrimary[injected];
+    const index = layout?.columns.findIndex((column) => paneKeyFor(column.target) === paneKeyFor(target)) ?? -1;
+    if (layout && index >= 0) return { target, primary: injected, index, total: layout.columns.length };
+  }
   const found = locateTarget(splitLayout.layoutsByPrimary, target);
   // A Bot with no layout yet is a lone page that has not been split.
   return {

@@ -16,11 +16,13 @@ import SplitWorkbench from "../components/SplitWorkbench.vue";
 import DispatchedSessionCard from "../components/DispatchedSessionCard.vue";
 import ChatPane from "../components/ChatPane.vue";
 import DirectBotPane from "../components/DirectBotPane.vue";
+import MobileConnStrip from "../components/MobileConnStrip.vue";
 import MessageList from "../components/MessageList.vue";
 import PromptInput from "../components/PromptInput.vue";
 import DashboardView from "../views/DashboardView.vue";
 import { api } from "../api/client";
 import { MSG } from "@ganglion/xacpx-relay-protocol";
+import { goHomeReclaiming } from "../lib/mobile-back";
 
 // DashboardView drives on real browser APIs; copy the behavioral-suite harness:
 // stub the WS client (capturing its callbacks), the router and the brand icons.
@@ -400,6 +402,31 @@ describe("SplitWorkbench.vue", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a running page lights the counter's dot from any other page", async () => {
+    seedInstance(["a1", "a2"]);
+    const store = useSplitLayoutStore();
+    const primary = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(primary);
+    store.addColumn(primary, sessionTarget("a2"), "manual");
+    store.focusColumn(primary, store.layoutFor(primary).columns[0]!.id);
+    const wrapper = mountMobile();
+    await flushPromises();
+    // Idle: no dot anywhere.
+    expect(wrapper.findAll('[data-test="mobile-split-pages-busy"]')).toHaveLength(0);
+
+    // Page 2 starts streaming while the user reads page 1.
+    const chat = useChatStore();
+    chat.seedActiveTurns([{ instanceId: "i1", sessionAlias: "a2", parts: [], status: "running", startedAt: 1 } as never]);
+    await flushPromises();
+    // Every page's counter reports it, because there is one shared focus.
+    expect(wrapper.findAll('[data-test="mobile-split-pages-busy"]')).toHaveLength(2);
+
+    // Reading the busy page makes it "this page", not "another page".
+    store.focusColumn(primary, store.layoutFor(primary).columns[1]!.id);
+    await flushPromises();
+    expect(wrapper.findAll('[data-test="mobile-split-pages-busy"]')).toHaveLength(0);
   });
 
   it("mobile page bars route back, quick switch and the primary page's sheet", async () => {
@@ -1252,5 +1279,51 @@ describe("DashboardView split workbench wiring", () => {
     // The page the user is reading/typing on keeps the focus on mobile.
     expect(layout.focusedColumnId).toBe(botColumnId);
     expect(wrapper.find('[data-test="mobile-split-pager"]').exists()).toBe(true);
+  });
+
+  it("mobile multi-page shows one connection strip per page, not an extra outer one", async () => {
+    seedInstance(["a1", "a2"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const store = useSplitLayoutStore();
+    const key = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(key);
+    store.addColumn(key, sessionTarget("a2"), "manual");
+    store.focusColumn(key, store.layoutFor(key).columns[0]!.id);
+    const wrapper = mountMobileDashboard();
+    await flushPromises();
+    // The outer bar stepped aside, so only the per-page strips remain: one each,
+    // never the outer one on top of them.
+    expect(wrapper.findAll('[data-test="mobile-session-bar"]')).toHaveLength(2);
+    expect(wrapper.findAllComponents(MobileConnStrip)).toHaveLength(2);
+
+    // Control: a single page has exactly the outer bar's strip.
+    store.removeColumn(key, store.layoutFor(key).columns[1]!.id);
+    await flushPromises();
+    expect(wrapper.findAllComponents(MobileConnStrip)).toHaveLength(1);
+  });
+
+  it("leaving the pane closes an open split sheet", async () => {
+    seedInstance(["a1", "a2"]);
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "a1";
+    const store = useSplitLayoutStore();
+    const key = primaryKeyFor(sessionTarget("a1"));
+    store.ensureLayout(key);
+    store.addColumn(key, sessionTarget("a2"), "manual");
+    store.openSplitSheet("pages", key);
+    mountMobileDashboard();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-split-pages-sheet"]')).not.toBeNull();
+
+    // Leaving the pane (the pane back layer's close) must take the page manager with
+    // it: the next session must never open on a stale sheet.
+    goHomeReclaiming();
+    await flushPromises();
+    expect(store.splitSheet).toBeNull();
+    expect(document.querySelector('[data-test="mobile-split-pages-sheet"]')).toBeNull();
+    expect(chat.instanceId).toBeNull();
   });
 });

@@ -7,25 +7,23 @@
  * the session bar, a Bot's floating bar and every page bar all open the same two
  * sheets through `splitLayout.splitSheet`, in all four states.
  */
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowLeftToLine, Bot, ChevronDown, ChevronUp, Plus, Search, X } from "lucide-vue-next";
 import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
 import MobileSheet from "./MobileSheet.vue";
 import { SPLIT_MAX_COLUMNS, primaryKeyFor, useSplitLayoutStore, type SplitColumn, type SplitPaneTarget } from "../stores/split-layout";
-import { useChatStore } from "../stores/chat";
-import { botPaneKeyFor, useDirectBotsStore } from "../stores/direct-bots";
+import { useDirectBotsStore } from "../stores/direct-bots";
 import { useInstancesStore } from "../stores/instances";
 import { buildSplitPickItems, takenPaneKeys, type SplitPickItem } from "../lib/split-pick-items";
-import { botColumnBusy } from "../lib/split-pager";
+import { splitColumnBusy } from "../lib/split-busy";
 import { splitBotDriver, splitTargetDriver, splitTargetName, splitTargetSub } from "../lib/split-targets";import { pushToast } from "../lib/use-toasts";
 
 const emit = defineEmits<{ (e: "promote", target: SplitPaneTarget): void }>();
 
 const { t } = useI18n();
 const splitLayout = useSplitLayoutStore();
-const chat = useChatStore();
 const instances = useInstancesStore();
 const directBots = useDirectBotsStore();
 const MAX_COLUMNS = SPLIT_MAX_COLUMNS;
@@ -67,26 +65,28 @@ function pageBotDriver(column: SplitColumn): string | null | undefined {
   return bot ? splitBotDriver(column.target, bot.agent) : undefined;
 }
 function pageBusy(column: SplitColumn): boolean {
-  if (column.target.kind === "session") return chat.busyFor(column.target.instanceId, column.target.sessionAlias);
-  const pane = directBots.botPanesByKey[botPaneKeyFor(column.target.instanceId, column.target.botId)];
-  if (!pane?.conversationId || !pane.topicId) return false;
-  const run = directBots.activeRunForTopic(column.target.instanceId, pane.conversationId, pane.topicId);
-  return botColumnBusy(pane.conversationId, run?.state ?? null);
+  return splitColumnBusy(column.target);
 }
 
 function close(): void {
   splitLayout.closeSplitSheet();
 }
-/** Open the add picker for the same layout, resetting any previous search. */
-function openAdd(): void {
-  const primary = sheet.value?.primary;
-  if (!primary) return;
+// Any entry point opens the picker straight through the store (the pages sheet's
+// row, the session ⋯ sheet, a Bot's ⋯ sheet), so the lazy Bot fetch and the
+// search reset live here instead of in one caller.
+watch(() => sheet.value?.kind, (kind) => {
+  if (kind !== "add") return;
   query.value = "";
-  splitLayout.openSplitSheet("add", primary);
   for (const instance of instances.instances) {
     if (!instance.online || directBots.botsLoaded[instance.id]) continue;
     void directBots.loadBots(instance.id).catch(() => {});
   }
+}, { immediate: true });
+/** Open the add picker for the same layout. */
+function openAdd(): void {
+  const primary = sheet.value?.primary;
+  if (!primary) return;
+  splitLayout.openSplitSheet("add", primary);
 }
 /** Landing a page in slot 0 changes the layout's primary key; the selection follows. */
 function followPrimary(primary: string): void {
@@ -122,6 +122,8 @@ function closePage(index: number): void {
     const first = splitLayout.layoutsByPrimary[nextPrimary]?.columns[0];
     if (first) emit("promote", first.target);
   }
+  // Down to a single page the pager is gone: managing pages no longer applies.
+  if (splitLayout.layoutsByPrimary[nextPrimary]!.columns.length <= 1) close();
 }
 function pick(item: SplitPickItem): void {
   const primary = sheet.value?.primary;

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config, mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { ref, type App } from "vue";
 import {
   RELAY_CAPABILITIES,
   errorCapability,
@@ -24,6 +25,7 @@ import { useInstancesStore } from "../stores/instances";
 import { useDirectBotsStore } from "../stores/direct-bots";
 import { useGroupsStore } from "../stores/groups";
 import { useChatStore } from "../stores/chat";
+import { primaryKeyFor, splitPrimaryKey, useSplitLayoutStore } from "../stores/split-layout";
 import { useComposerStore } from "../stores/composer";
 import BotDialog from "../components/BotDialog.vue";
 import ConversationPromptInput from "../components/ConversationPromptInput.vue";
@@ -2425,6 +2427,54 @@ describe("Direct Bot Components", () => {
       // Trailing controls stay reachable, compacted to icon buttons.
       expect(strip.find('[data-test="edit-bot-button"]').classes()).toContain("h-6");
       expect(strip.find('[data-test="delete-bot-button"]').classes()).toContain("h-6");
+    });
+
+    it("a Bot that is also a background page reads its HOST layout, not its own", async () => {
+      seedBot();
+      // The selected Bot b1 owns a standalone one-column layout (it was split and
+      // promoted on desktop at some point)...
+      const store = useSplitLayoutStore();
+      store.ensureLayout(primaryKeyFor({ kind: "bot", instanceId: "i1", botId: "b1" }));
+      // ...and now lives as page 2 of session a1's layout, which is what renders it.
+      const hostKey = primaryKeyFor({ kind: "session", instanceId: "i1", sessionAlias: "a1" });
+      store.ensureLayout(hostKey);
+      store.addColumn(hostKey, { kind: "bot", instanceId: "i1", botId: "b1" }, "manual");
+      store.focusColumn(hostKey, store.layoutFor(hostKey).columns[1]!.id);
+
+      const wrapper = mount(DirectBotPane, {
+        props: { instanceId: "i1", botId: "b1", paneMode: "split" },
+        global: {
+          plugins: [i18n, {
+            install: (app: App) => { app.provide(splitPrimaryKey, ref(hostKey)); },
+          }],
+        },
+      });
+      await flushPromises();
+      // The counter comes from the host layout (2 pages), not from the Bot's own
+      // single-column layout — otherwise the pill would vanish.
+      const pill = wrapper.find('[data-test="mobile-split-pages-btn"]');
+      expect(pill.exists()).toBe(true);
+      expect(pill.text()).toContain("2/2");
+      // ...and tapping it opens that same layout's pages sheet.
+      await pill.trigger("click");
+      expect(store.splitSheet).toEqual({ kind: "pages", primary: hostKey });
+    });
+
+    it("a standalone Bot pane with no layout keeps its sheet's add-page entry", async () => {
+      seedBot();
+      const wrapper = mount(DirectBotPane, { global: { plugins: [i18n] } });
+      await flushPromises();
+      // No layout at all: no pill, but the sheet still offers starting a split.
+      expect(wrapper.find('[data-test="mobile-split-pages-btn"]').exists()).toBe(false);
+      await wrapper.find('[data-test="mobile-bot-more"]').trigger("click");
+      const add = wrapper.find('[data-test="mobile-bot-more-sheet"] [data-test="sheet-split-add"]');
+      expect(add.exists()).toBe(true);
+      await add.trigger("click");
+      await flushPromises();
+      expect(useSplitLayoutStore().splitSheet).toEqual({
+        kind: "add",
+        primary: primaryKeyFor({ kind: "bot", instanceId: "i1", botId: "b1" }),
+      });
     });
 
     it("mobile ⋯ sheet's topic row closes itself and opens the shared topic sheet", async () => {

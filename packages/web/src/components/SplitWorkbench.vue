@@ -13,10 +13,10 @@ import {
   type SplitPaneTarget,
 } from "../stores/split-layout";
 import { useDirectBotsStore } from "../stores/direct-bots";
-import { useChatStore } from "../stores/chat";
 import { useInstancesStore } from "../stores/instances";
 import { pushToast } from "../lib/use-toasts";
-import { pageIndexForScroll, botColumnBusy } from "../lib/split-pager";
+import { pageIndexForScroll } from "../lib/split-pager";
+import { splitColumnBusy } from "../lib/split-busy";
 import ChatPane from "./ChatPane.vue";
 import DirectBotPane from "./DirectBotPane.vue";
 import MobileConnStrip from "./MobileConnStrip.vue";
@@ -26,7 +26,6 @@ import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
 import { buildSplitPickItems, takenPaneKeys, type SplitPickItem } from "../lib/split-pick-items";
 import { splitBotDriver, splitTargetBranch, splitTargetDriver, splitTargetName, splitTargetSub } from "../lib/split-targets";
-import { botPaneKeyFor } from "../stores/direct-bots";
 
 const props = withDefaults(defineProps<{
   primary: SplitPaneTarget;
@@ -56,7 +55,6 @@ const { t } = useI18n();
 const splitLayout = useSplitLayoutStore();
 const instances = useInstancesStore();
 const directBots = useDirectBotsStore();
-const chat = useChatStore();
 
 // Roots are a fragment (the container, the teleported drag pill), so a caller's
 // `class` cannot be inherited automatically; bind attrs on the container.
@@ -356,7 +354,6 @@ function onPagerScroll(): void {
 function onPagerScrollEnd(): void {
   if (!mobilePager.value || pagerScrolling.value) return;
   clearTimeout(pageScrollTimer);
-  onPagerScroll();
   const el = containerRef.value;
   if (!el) return;
   const index = pageIndexForScroll(el.scrollLeft, el.clientWidth, columns.value.length);
@@ -389,13 +386,7 @@ onBeforeUnmount(() => {
 
 /** Is this column working right now? Drives the page rows' run dot. */
 function columnBusy(column: SplitColumn): boolean {
-  if (column.target.kind === "session") {
-    return chat.busyFor(column.target.instanceId, column.target.sessionAlias);
-  }
-  const pane = directBots.botPanesByKey[botPaneKeyFor(column.target.instanceId, column.target.botId)];
-  if (!pane?.conversationId || !pane.topicId) return false;
-  const run = directBots.activeRunForTopic(column.target.instanceId, pane.conversationId, pane.topicId);
-  return botColumnBusy(pane.conversationId, run?.state ?? null);
+  return splitColumnBusy(column.target);
 }
 function followPrimaryChange(result: { newPrimary: string; primaryChanged: boolean }): void {
   if (!result.primaryChanged) return;

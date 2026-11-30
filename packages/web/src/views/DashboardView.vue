@@ -525,6 +525,9 @@ function goHome(): void {
   closeSheet();
   rightOpen.value = false;
   closeDesktop();
+  // A split sheet is a back layer of its own: leaving the pane closes it, so the
+  // next entry into a session never lands on a stale page manager.
+  splitLayout.closeSplitSheet();
   chat.clearSelection();
   directBotsStore.clearSelection();
   groupsStore.clearSelection();
@@ -996,9 +999,9 @@ onUnmounted(() => {
                         @quick-switch="openQuickSwitch"
                         @more="openSheet('more')" />
     <!-- Connection strip sits directly under the mobile bar (only after the connection
-         has been open at least once — see MobileConnStrip). Multi-page shows one
-         under its own per-page bars inside the pager. -->
-    <MobileConnStrip v-if="mobileSessionBar || mobileSplitMulti" />
+         has been open at least once — see MobileConnStrip). A multi-page workbench
+         shows one under each of its own page bars instead, never both. -->
+    <MobileConnStrip v-if="mobileSessionBar" />
 
     <div class="flex flex-1 overflow-hidden">
       <!-- Backdrop closes any open drawer (mobile only). -->
