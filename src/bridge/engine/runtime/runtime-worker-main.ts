@@ -12,6 +12,8 @@ import { createDispatchGate } from "./runtime-worker-gate";
 
 import {
   createXacpxRuntimeAdapter,
+  type XacpxPermissionDecision,
+  type XacpxPermissionRequest,
   type XacpxRuntimeAdapter,
 } from "./runtime-adapter";
 import type {
@@ -49,6 +51,11 @@ import {
 } from "./runtime-permission-decision";
 import { ELICITATION_RPC_TIMEOUT_MS } from "../../../interactions/elicitation-interaction-broker.js";
 import { bindElicitationAbort } from "./elicitation-abort-binding";
+import {
+  buildInteractionElicitationRequest,
+  isAgentInteractionQuestion,
+  readInteractionAnswerOptionId,
+} from "./agent-interaction-question";
 
 class RuntimeError extends Error {
   constructor(readonly code: string, message: string) {
@@ -68,6 +75,14 @@ interface WorkerState {
   pendingElicitations: Map<string, { resolve: (d: RuntimeElicitationDecision) => void; reject: (e: Error) => void; promptRequestId: string; workerGeneration: string; abort: AbortController }>;
   workerGeneration: string;
   activeInteractionId?: string;
+  /**
+   * Worker dispatch id of the prompt currently in flight. An interaction
+   * question arrives on the permission channel but belongs to a TURN, so it
+   * must carry the same `promptRequestId` an `elicitation/create` would.
+   * Absent outside a prompt, which is the only state in which a question can
+   * be answered with nothing to attach it to.
+   */
+  activePromptRequestId?: string;
   /**
    * User-facing Agent alias for the turn currently in flight, taken from the
    * prompt params. Distinct from `ensureParams.agent`, which is the transport
@@ -239,6 +254,89 @@ async function ensure(params: RuntimeWorkerEnsureParams): Promise<{ sessionKey: 
   };
 }
 
+/**
+ * Answer an agent interaction QUESTION through the form-Elicitation pipeline.
+ *
+ * The question arrives on the permission channel, so the offered options are
+ * read from the ACP payload and synthesized into an `elicitation/create`
+ * request. Everything below that — exact-turn routing, the channel renderer,
+ * answer validation, the broker deadline — is the existing elicitation path,
+ * reused unchanged because a question and a form ask the user the same thing.
+ *
+ * Fail-closed everywhere: no in-flight prompt to attach the question to, no
+ * offered answers, a schema the normalizer refuses, a route-less turn, or an
+ * answer that is not one of the offered ids all cancel.
+ */
+async function answerInteractionQuestion(
+  req: XacpxPermissionRequest,
+  ctx: { signal: AbortSignal },
+): Promise<XacpxPermissionDecision> {
+  const promptRequestId = state.activePromptRequestId;
+  const synthesized = buildInteractionElicitationRequest(req.raw);
+  if (!promptRequestId || ctx.signal.aborted || !synthesized.ok) {
+    return { outcome: "cancel" };
+  }
+  const elicitationRequestId = randomUUID();
+  const payload: RuntimeWorkerElicitationRequestPayload = {
+    logicalSessionId: state.ensureParams?.logicalSessionId ?? state.ensureParams?.sessionKey ?? "unknown",
+    sessionKey: state.ensureParams?.sessionKey ?? "unknown",
+    promptRequestId,
+    elicitationRequestId,
+    // A permission request carries no JSON-RPC id at this boundary; the host
+    // answers by `elicitationRequestId`, never by this field.
+    acpRequestId: null,
+    request: synthesized.request,
+    // Exact-turn identity only when the owning prompt carried one. Never
+    // synthesize a route: the daemon fails closed without it.
+    ...(state.activeInteractionId ? { interactionId: state.activeInteractionId } : {}),
+    ...(state.activeRequestingAgentName ? { agentName: state.activeRequestingAgentName } : {}),
+    workerGeneration: state.workerGeneration,
+  };
+  const { promise: pending, reject: rejectQuestion, resolve: resolveQuestion } =
+    Promise.withResolvers<RuntimeElicitationDecision>();
+  const requestCancel = new AbortController();
+  const handlerSignal = AbortSignal.any([ctx.signal, requestCancel.signal]);
+  state.pendingElicitations.set(elicitationRequestId, {
+    resolve: resolveQuestion,
+    reject: rejectQuestion,
+    promptRequestId,
+    workerGeneration: state.workerGeneration,
+    abort: requestCancel,
+  });
+  const abort = bindElicitationAbort(handlerSignal, () => {
+    state.pendingElicitations.delete(elicitationRequestId);
+    rejectQuestion(new Error("interaction question cancelled"));
+    process.stdout.write(encodeWorkerMessage({
+      id: elicitationRequestId,
+      event: "elicitation.cancel",
+      payload: { promptRequestId, elicitationRequestId },
+    } satisfies RuntimeWorkerEvent));
+  });
+  process.stdout.write(encodeWorkerMessage({ id: elicitationRequestId, event: "elicitation.request", payload } satisfies RuntimeWorkerEvent));
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const decision = await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("host interaction question timeout")), ELICITATION_RPC_TIMEOUT_MS);
+        watchdog.unref?.();
+      }),
+    ]);
+    if (decision.action !== "accept") return { outcome: "cancel" };
+    const optionId = readInteractionAnswerOptionId(decision.content);
+    // `undefined` is not a selectable answer: upstream matches a selected
+    // optionId against the agent's own options and cancels anything else, so
+    // returning it here would cancel with a confusing round trip.
+    return optionId === undefined ? { outcome: "cancel" } : { outcome: "selected", optionId };
+  } catch {
+    return { outcome: "cancel" };
+  } finally {
+    clearTimeout(watchdog);
+    abort.release();
+    state.pendingElicitations.delete(elicitationRequestId);
+  }
+}
+
 /** One-shot AcpRuntime + session initialization for the cold ensure path. */
 async function initializeRuntime(params: RuntimeWorkerEnsureParams): Promise<void> {
     const initialGen = typeof params.permissionGeneration === "number" ? params.permissionGeneration : 0;
@@ -290,6 +388,14 @@ async function initializeRuntime(params: RuntimeWorkerEnsureParams): Promise<voi
       ...(params.elicitationModes ? { elicitationModes: params.elicitationModes } : {}),
       ...(mcpServers ? { mcpServers } : {}),
       onPermissionRequest: async (req, ctx) => {
+        // An agent interaction QUESTION is not a tool approval: the offered
+        // options are answers, so the resolver below must never see it (under
+        // `approve-all` it would answer the question with an approval). The
+        // antigravity ACP shim is what makes these reach a host at all, so the
+        // marker below is sufficient to identify one.
+        if (isAgentInteractionQuestion(req.raw)) {
+          return await answerInteractionQuestion(req, ctx);
+        }
         const offered = readOfferedPermissionOptions(req.raw);
         const snap = state.permissionSnapshot;
         if (!snap) return toUpstreamPermissionDecision("reject_once", offered);
@@ -497,6 +603,10 @@ async function runPrompt(requestId: string, params: RuntimeWorkerPromptParams): 
   // Register BEFORE any await: the host's cancel RPC must reach the live
   // turn instead of reporting false-success on an empty activeTurn.
   state.activeTurn = turn;
+  // The owning prompt's dispatch id, so an interaction question arriving on the
+  // permission channel can name the turn it belongs to. Set and cleared on the
+  // same lifecycle as the two fields below.
+  state.activePromptRequestId = requestId;
   const promptInteractionId = params.interactionId;
   if (promptInteractionId) state.activeInteractionId = promptInteractionId;
   // The user-facing Agent alias travels with the exact turn, so it is set and
@@ -530,6 +640,7 @@ async function runPrompt(requestId: string, params: RuntimeWorkerPromptParams): 
     // Identity cleanup: an older turn settling late must never clear a
     // newer turn registered after it.
     if (state.activeTurn === turn) state.activeTurn = undefined;
+    if (state.activePromptRequestId === requestId) state.activePromptRequestId = undefined;
     if (promptInteractionId && state.activeInteractionId === promptInteractionId) {
       state.activeInteractionId = undefined;
     }

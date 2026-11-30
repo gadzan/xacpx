@@ -708,13 +708,17 @@ The following built-in templates are used when you send `/agent add <name>` via 
 | `reasonix` | `"reasonix"` | None (uses `reasonix acp` when the `reasonix` binary is on PATH; acpx doesn't list this driver) |
 | `trae` | `"trae"` | None (uses acpx default) |
 | `zeroclaw` | `"zeroclaw"` | None (uses acpx default) |
-| `antigravity` | `"antigravity"` | None (uses acpx default; fixed-choice questions need an interactive client, so acpx cancels them even under `--approve-all`) |
+| `antigravity` | `"antigravity"` | None (launched through xacpx's bundled ACP shim, see below). Needs the separate Antigravity ACP runtime (`agy_acp_server.par`, `.exe` on Windows) on PATH and a signed-in profile under `GEMINI_HOME`; `xacpx doctor` reports whichever half is missing. |
 | `devin` | `"devin"` | None (uses acpx default) |
 | `fast-agent` | `"fast-agent"` | None (uses acpx default; launched via `uvx`, so needs `uvx` on PATH) |
 | `fx` | `"fx"` | None (uses acpx default) |
 | `junie` | `"junie"` | None (uses acpx default) |
 
 `hermes` is not in acpx's builtin registry, so xacpx supplies its launch command at spawn time: a bundled stdio shim (`dist/adapters/hermes-acp-shim.js`) that runs `hermes acp` and strips the advertised `sessionCapabilities.resume` from the initialize response. This works around hermes-agent replaying the full transcript on every `session/resume` ([NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)) by forcing acpx onto its replay-guarded `session/load` path; the shim command is resolved at runtime and never written into `config.json`. It requires [Hermes Agent](https://hermes-agent.nousresearch.com/) installed locally with its ACP extra (`uv pip install -e '.[acp]'`) and provider credentials configured under `~/.hermes/`. Setting an explicit `agents.<name>.command` (other than the literal `hermes acp`, which is treated as the template default) bypasses the shim. Note that the shim command embeds the node executable and xacpx install paths, so upgrading node or relocating the install changes the command string acpx keys session records by — acpx then starts a fresh backend session record for hermes instead of reusing the old one.
+
+`antigravity` is an acpx builtin, but xacpx still launches it through a bundled stdio shim (`dist/adapters/antigravity-acp-shim.js`) for one reason: Antigravity asks a fixed-choice user question ("which deployment target?") by abusing `session/request_permission` — the tool-approval channel — with an `interaction_` tool-call id whose options are ANSWERS, not approvals. acpx refuses to guess and cancels those requests before any host permission handler runs, so the turn dies. The shim rewrites exactly one field of the initialize response (`agentInfo.name`, `antigravity-acp` → `antigravity`), which is the only thing that refusal is keyed on; the request then reaches xacpx, which renders the agent's own options as a form through the normal elicitation pipeline and maps the chosen answer back onto the exact `optionId`. Everything else is raw passthrough. The shim command is resolved at runtime and never written into `config.json` — and because the launch argv is part of acpx's session identity, adding antigravity through the shim starts a fresh backend session record for it.
+
+Antigravity also needs two things xacpx cannot create, both reported by `xacpx doctor`: the ACP runtime executable on `PATH` (a separate download from the Antigravity IDE/CLI), and a signed-in profile under `GEMINI_HOME` (default `~/.gemini`) selecting an auth type that can start unattended (`oauth-personal`, an API key, or a cached token). The first sign-in must be completed once through an interactive ACP client.
 
 ### Example
 

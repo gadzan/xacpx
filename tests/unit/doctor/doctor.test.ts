@@ -514,6 +514,7 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
       checkOrphans: createCheck("orphans") as never,
       checkWechat: createCheck("wechat"),
       checkAcpx: createCheck("acpx"),
+      checkAntigravity: createCheck("antigravity") as never,
       checkBridge: createCheck("bridge"),
       checkPlugins: createCheck("plugins") as never,
       checkOrchestrationHealth: createCheck("orchestration"),
@@ -529,6 +530,7 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
     "orphans",
     "wechat",
     "acpx",
+    "antigravity",
     "bridge",
     "plugins",
     "orchestration",
@@ -542,6 +544,7 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
     "orphans",
     "wechat",
     "acpx",
+    "antigravity",
     "bridge",
     "plugins",
     "orchestration",
@@ -706,7 +709,7 @@ test("doctor orchestrator returns exit code 1 when any check fails", async () =>
   );
 
   expect(result.exitCode).toBe(1);
-  expect(result.output).toContain("Summary: PASS 4, WARN 1, FAIL 1, SKIP 7");
+  expect(result.output).toContain("Summary: PASS 4, WARN 1, FAIL 1, SKIP 8");
 });
 
 test("doctor orchestrator returns exit code 0 when report only contains pass warn and skip", async () => {
@@ -731,7 +734,7 @@ test("doctor orchestrator returns exit code 0 when report only contains pass war
   );
 
   expect(result.exitCode).toBe(0);
-  expect(result.output).toContain("Summary: PASS 5, WARN 1, FAIL 0, SKIP 7");
+  expect(result.output).toContain("Summary: PASS 5, WARN 1, FAIL 0, SKIP 8");
 });
 
 test("runDoctor includes the orchestration-health check result", async () => {
