@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
  * name acpx special-cases, and deliberately still recognisable to a human
  * reading acpx logs.
  */
-const SHIMMED_AGENT_NAME = "antigravity";
+export const SHIMMED_AGENT_NAME = "antigravity";
 
 /** The self-reported name acpx's antigravity refusal is keyed on. */
 const ANTIGRAVITY_ACP_NAME = "antigravity-acp";

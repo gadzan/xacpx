@@ -83,15 +83,22 @@ function shimEntry(posixModulePath: string): string {
 
 test("resolveHermesAcpShimEntry anchors on the last /dist/ segment for bundled builds", () => {
   expect(shimEntry("/opt/xacpx/dist/cli.js"))
-    .toBe(`${DRIVE}/opt/xacpx/dist/adapters/hermes-acp-shim.js`);
+    .toBe(`${DRIVE}/opt/xacpx/dist/src/adapters/hermes-acp-shim.js`);
   expect(shimEntry("/opt/xacpx/dist/bridge/bridge-main.js"))
-    .toBe(`${DRIVE}/opt/xacpx/dist/adapters/hermes-acp-shim.js`);
+    .toBe(`${DRIVE}/opt/xacpx/dist/src/adapters/hermes-acp-shim.js`);
   // Unbundled dev run: the sibling .ts source next to the module.
   expect(shimEntry("/repo/src/adapters/hermes-shim.ts"))
     .toBe(`${DRIVE}/repo/src/adapters/hermes-acp-shim.ts`);
   // Dev checkout whose PATH contains /dist/ must still resolve the .ts sibling.
   expect(shimEntry("/home/u/dist/xacpx/src/adapters/hermes-shim.ts"))
     .toBe(`${DRIVE}/home/u/dist/xacpx/src/adapters/hermes-acp-shim.ts`);
+});
+
+test("resolveHermesAcpShimEntry keeps the shim beside a dist that was already nested", () => {
+  // A module already under `<dist>/src/` resolves within that same tree rather
+  // than inventing a second `src/` segment.
+  expect(shimEntry("/opt/xacpx/dist/src/adapters/hermes-shim.js"))
+    .toBe(`${DRIVE}/opt/xacpx/dist/src/adapters/hermes-acp-shim.js`);
 });
 
 test("isInitializeResponse matches any frame with agentCapabilities, resume or not", () => {

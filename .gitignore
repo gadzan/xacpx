@@ -37,3 +37,6 @@ packages/docs/.vitepress/dist
 
 # Agent session decision logs (never product artifacts)
 /.audit/
+
+# bun transpiler cache redirected here by the eval sandbox
+Library/
