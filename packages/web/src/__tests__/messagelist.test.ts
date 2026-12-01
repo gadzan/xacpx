@@ -987,6 +987,38 @@ describe("MessageList", () => {
     expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(2);
   });
 
+  it("keeps sent cards isolated across two sending turns and an ordinary third turn", async () => {
+    const wrapper = mount(MessageList, {
+      props: {
+        messages: [
+          turnWithSend("m1"),
+          sentCard("m1"),
+          turnWithSend("m2"),
+          sentCard("m2"),
+          msg({
+            direction: "out",
+            text: "Turn 3 ordinary",
+            status: "done",
+            structured: { parts: [{ type: "text", text: "Turn 3 ordinary" }] },
+          }),
+        ],
+        liveTurn: null,
+      },
+    });
+
+    for (const toggle of wrapper.findAll('[data-test="trace-toggle"]')) await toggle.trigger("click");
+    const rows = wrapper.findAll('[data-test="msg-out"]');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.findAll('[data-test="turn-agent-message"]')).toHaveLength(1);
+    expect(rows[0]!.find('[data-test="turn-agent-message"]').text()).toContain("hello m1");
+    expect(rows[0]!.text()).not.toContain("hello m2");
+    expect(rows[1]!.findAll('[data-test="turn-agent-message"]')).toHaveLength(1);
+    expect(rows[1]!.find('[data-test="turn-agent-message"]').text()).toContain("hello m2");
+    expect(rows[1]!.text()).not.toContain("hello m1");
+    expect(rows[2]!.findAll('[data-test="turn-agent-message"]')).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(2);
+  });
+
   it("anchors a sent card that arrives after its tool event without manual refresh (live append)", async () => {
     const assistant = turnWithSend("m1");
     const wrapper = mount(MessageList, { props: { messages: [assistant], liveTurn: null } });

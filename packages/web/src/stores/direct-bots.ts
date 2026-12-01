@@ -94,6 +94,14 @@ export interface DirectBotLiveTurn {
   parts: TurnPartDto[];
   status: "working" | "streaming";
   startedAt: number;
+  /** Durable Run that owns this projection. Peer events can arrive before
+   *  authoritative Run discovery, so the live buffer must not be confused with
+   *  the previously completed Run still occupying `activeRun`. */
+  runId?: string;
+  /** Member attribution for the buffered projection. A new member/attempt
+   *  supersedes the previous buffer for the same Run instead of appending. */
+  memberTurnId?: string;
+  attempt?: number;
   /** Monotonic counter bumped on every in-place stream mutation (text /
    *  reasoning append, tool upsert). parts.length misses those (appendText
    *  does last.text += chunk; upsertTool replaces one row), so the transcript
@@ -621,12 +629,64 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   function promptErrorForTopic(instanceId: string, conversationId: string, topicId: string): { code: string; detail: string | null } | null {
     return promptErrorByTopic.value[botTopicKeyFor(instanceId, conversationId, topicId)] ?? null;
   }
-  function ensureScopedLive(topicKey: string): DirectBotLiveTurn {
+  function ensureScopedLive(topicKey: string, runId?: string): DirectBotLiveTurn {
     const existing = liveTurnsByTopic.value[topicKey];
-    if (existing) return existing;
-    const fresh: DirectBotLiveTurn = { parts: [], status: "working", startedAt: Date.now(), revision: 0 };
+    if (existing && (runId === undefined || existing.runId === undefined || existing.runId === runId)) {
+      if (runId !== undefined) existing.runId = runId;
+      return existing;
+    }
+    const fresh: DirectBotLiveTurn = {
+      parts: [],
+      status: "working",
+      startedAt: Date.now(),
+      revision: (existing?.revision ?? 0) + 1,
+      ...(runId !== undefined ? { runId } : {}),
+    };
     liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [topicKey]: fresh };
-    return fresh;
+    // Return the reactive projection, not the raw buffer: mutating the raw
+    // object would bypass Vue and the scoped timeline would not refresh.
+    return liveTurnsByTopic.value[topicKey]!;
+  }
+
+  /** Scoped columns use the same live projection rules as the primary pane:
+   *  a new Run never inherits the previous Run's parts, while frames received
+   *  before member-turn-started survive that later start frame. Pending
+   *  buffers keyed by Run restore early frames after authoritative adoption. */
+  function adoptScopedRun(topicKey: string, run: ConversationRunDto, memberTurn?: MemberTurnSummaryDto): void {
+    const stored = activeRunsByTopic.value[topicKey] ?? null;
+    const ownerChanged = stored?.id !== run.id;
+    activeRunsByTopic.value = {
+      ...activeRunsByTopic.value,
+      [topicKey]: mergeRun(stored, run),
+    };
+    const pendingKey = scopedPendingKey(topicKey, run.id);
+    if (memberTurn) pendingScopedMemberByKey[pendingKey] = memberTurn;
+    const pendingMember = pendingScopedMemberByKey[pendingKey];
+    const member = activeMemberTurnsByTopic.value[topicKey] ?? null;
+    if (pendingMember) {
+      activeMemberTurnsByTopic.value = {
+        ...activeMemberTurnsByTopic.value,
+        [topicKey]: mergeMemberTurn(member?.runId === run.id ? member : null, pendingMember),
+      };
+    } else if (memberTurn) {
+      activeMemberTurnsByTopic.value = {
+        ...activeMemberTurnsByTopic.value,
+        [topicKey]: mergeMemberTurn(member?.runId === run.id ? member : null, memberTurn),
+      };
+    } else if (member && member.runId !== run.id) {
+      activeMemberTurnsByTopic.value = { ...activeMemberTurnsByTopic.value, [topicKey]: null };
+    }
+    if (isTerminalRunState(run.state)) {
+      if (liveTurnsByTopic.value[topicKey]?.runId === run.id) {
+        liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [topicKey]: null };
+      }
+      dropPendingScopedRun(topicKey, run.id);
+    } else if (isExecutingRunState(run.state)) {
+      const pending = pendingScopedLiveByKey[pendingKey] ?? pendingScopedLiveFor(topicKey, run.id);
+      liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [topicKey]: pending };
+    } else if (ownerChanged && liveTurnsByTopic.value[topicKey]?.runId !== run.id) {
+      liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [topicKey]: null };
+    }
   }
   /** The last streamed parts and the Run they belong to. A reconnect can
    *  retire `liveTurn` between a stream and its accept response; the accept
@@ -1097,6 +1157,172 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     return currentTopics.value.find((t) => t.id === activeTopicId.value);
   });
   const isRunActive = computed(() => isActiveRunState(activeRun.value?.state));
+
+  function isExecutingRunState(state: ConversationRunStateDto | undefined): boolean {
+    return state === "running" || state === "waiting-human" || state === "paused";
+  }
+
+  /** Pending live projections keyed by durable Run id. Correlation frames for
+   *  a Run that is not the current owner are buffered here instead of dropped,
+   *  so authoritative discovery adopting that Run can restore them. Only the
+   *  adopted owner's buffer is ever projected into `liveTurn`; the queue
+   *  ownership fence still decides adoption, never the buffer. */
+  const pendingLiveByRun: Record<string, DirectBotLiveTurn> = {};
+  const pendingMemberByRun: Record<string, MemberTurnSummaryDto> = {};
+  function pendingLiveFor(runId: string, memberTurnId?: string, attempt?: number): DirectBotLiveTurn {
+    const existing = pendingLiveByRun[runId];
+    if (existing) {
+      if (
+        memberTurnId !== undefined &&
+        existing.memberTurnId !== undefined &&
+        (existing.memberTurnId !== memberTurnId || existing.attempt !== attempt)
+      ) {
+        const fresh: DirectBotLiveTurn = {
+          parts: [],
+          status: "working",
+          startedAt: Date.now(),
+          revision: existing.revision + 1,
+          runId,
+          memberTurnId,
+          ...(attempt !== undefined ? { attempt } : {}),
+        };
+        pendingLiveByRun[runId] = fresh;
+        return fresh;
+      }
+      if (memberTurnId !== undefined) existing.memberTurnId = memberTurnId;
+      if (attempt !== undefined) existing.attempt = attempt;
+      else if (memberTurnId !== undefined && existing.memberTurnId === memberTurnId) delete existing.attempt;
+      return existing;
+    }
+    const fresh: DirectBotLiveTurn = {
+      parts: [],
+      status: "working",
+      startedAt: Date.now(),
+      revision: 0,
+      runId,
+      ...(memberTurnId !== undefined ? { memberTurnId } : {}),
+      ...(attempt !== undefined ? { attempt } : {}),
+    };
+    pendingLiveByRun[runId] = fresh;
+    return fresh;
+  }
+  function dropPendingRun(runId: string): void {
+    delete pendingLiveByRun[runId];
+    delete pendingMemberByRun[runId];
+  }
+  function clearPendingRuns(): void {
+    for (const key of Object.keys(pendingLiveByRun)) delete pendingLiveByRun[key];
+    for (const key of Object.keys(pendingMemberByRun)) delete pendingMemberByRun[key];
+  }
+  /** Pending projections for background split columns, keyed by topic + Run.
+   *  Display-only like the scoped live maps: never part of the selection's
+   *  ownership fence, but per-Run so interleaved Runs do not clobber each other. */
+  const pendingScopedLiveByKey: Record<string, DirectBotLiveTurn> = {};
+  const pendingScopedMemberByKey: Record<string, MemberTurnSummaryDto> = {};
+  function scopedPendingKey(topicKey: string, runId: string): string {
+    return `${topicKey}ⓤ${runId}`;
+  }
+  function pendingScopedLiveFor(
+    topicKey: string,
+    runId: string,
+    memberTurnId?: string,
+    attempt?: number,
+  ): DirectBotLiveTurn {
+    const key = scopedPendingKey(topicKey, runId);
+    const existing = pendingScopedLiveByKey[key];
+    if (existing) {
+      if (
+        memberTurnId !== undefined &&
+        existing.memberTurnId !== undefined &&
+        (existing.memberTurnId !== memberTurnId || existing.attempt !== attempt)
+      ) {
+        const fresh: DirectBotLiveTurn = {
+          parts: [],
+          status: "working",
+          startedAt: Date.now(),
+          revision: existing.revision + 1,
+          runId,
+          memberTurnId,
+          ...(attempt !== undefined ? { attempt } : {}),
+        };
+        pendingScopedLiveByKey[key] = fresh;
+        return fresh;
+      }
+      if (memberTurnId !== undefined) existing.memberTurnId = memberTurnId;
+      if (attempt !== undefined) existing.attempt = attempt;
+      return existing;
+    }
+    const fresh: DirectBotLiveTurn = {
+      parts: [],
+      status: "working",
+      startedAt: Date.now(),
+      revision: 0,
+      runId,
+      ...(memberTurnId !== undefined ? { memberTurnId } : {}),
+      ...(attempt !== undefined ? { attempt } : {}),
+    };
+    pendingScopedLiveByKey[key] = fresh;
+    return fresh;
+  }
+  function dropPendingScopedRun(topicKey: string, runId: string): void {
+    delete pendingScopedLiveByKey[scopedPendingKey(topicKey, runId)];
+    delete pendingScopedMemberByKey[scopedPendingKey(topicKey, runId)];
+  }
+
+  /** Keep one live projection per visible Run. A peer Run's frames may arrive
+   *  while the previous Run is still the locally tracked (terminal) owner; the
+   *  projection is display-only until discovery adopts the durable owner.
+   *  Returns the projected (reactive) live turn so stream mutations go through
+   *  the ref proxy; mutating the raw pending buffer would bypass reactivity. */
+  function ensureLiveTurn(runId: string | undefined): DirectBotLiveTurn {
+    if (runId !== undefined) {
+      const pending = pendingLiveFor(runId);
+      liveTurn.value = pending;
+      return liveTurn.value!;
+    }
+    const current = liveTurn.value;
+    if (current) return current;
+    const fresh: DirectBotLiveTurn = { parts: [], status: "working", startedAt: Date.now(), revision: 0 };
+    liveTurn.value = fresh;
+    return liveTurn.value!;
+  }
+
+  /** Authoritative discovery owns Run adoption. Restore any same-Run peer
+   *  frames buffered while the lookup was in flight, and seed a working
+   *  projection when an already-running Run is discovered without a start frame. */
+  function adoptDiscoveredRun(candidate: ConversationRunDto): void {
+    const ownerChanged = activeRun.value?.id !== candidate.id;
+    activeRun.value = mergeRun(ownerChanged ? null : activeRun.value, candidate);
+    if (ownerChanged) latestPlanRunId.value = candidate.id;
+    const pendingMember = pendingMemberByRun[candidate.id];
+    if (pendingMember) {
+      activeMemberTurn.value = mergeMemberTurn(
+        activeMemberTurn.value?.runId === candidate.id ? activeMemberTurn.value : null,
+        pendingMember,
+      );
+    } else if (activeMemberTurn.value && activeMemberTurn.value.runId !== candidate.id) {
+      activeMemberTurn.value = null;
+    }
+    if (isTerminalRunState(activeRun.value.state)) {
+      if (liveTurn.value?.runId === candidate.id) liveTurn.value = null;
+      dropPendingRun(candidate.id);
+    } else if (isExecutingRunState(activeRun.value.state)) {
+      const pending = pendingLiveByRun[candidate.id];
+      if (pending) liveTurn.value = pending;
+      else liveTurn.value = pendingLiveFor(candidate.id);
+    } else if (ownerChanged && liveTurn.value?.runId !== candidate.id) {
+      liveTurn.value = null;
+    }
+  }
+
+  /** A terminal frame for a Run that lost the ownership fence must not steal
+   *  `activeRun`, but it must retire any early projection buffered for that Run. */
+  function discardForeignLiveRun(runId: string): void {
+    dropPendingRun(runId);
+    if (activeRun.value?.id === runId) return;
+    if (liveTurn.value?.runId === runId) liveTurn.value = null;
+    if (activeMemberTurn.value?.runId === runId) activeMemberTurn.value = null;
+  }
 
   // RPC: Bot CRUD
   function dropBotDetail(targetInstanceId: string, botId: string): void {
@@ -2240,16 +2466,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         // Authoritative no-candidate IS proven discovery: admission may open.
         return true;
       }
-      // When an authoritative candidate differs from local non-terminal activeRun,
-      // adopt the authoritative candidate (durable owner replaces optimistic local owner).
-      if (activeRun.value && activeRun.value.id !== candidate.id && !isTerminalRunState(activeRun.value.state)) {
-        activeRun.value = mergeRun(null, candidate);
-        activeMemberTurn.value = null;
-        liveTurn.value = null;
-        latestPlanRunId.value = candidate.id;
-      } else {
-        activeRun.value = mergeRun(activeRun.value?.id === candidate.id ? activeRun.value : null, candidate);
-      }
+      // Discovery is the authority that may replace a terminal/optimistic owner.
+      // adoptDiscoveredRun preserves any same-Run peer frames that arrived while
+      // this lookup was in flight, and seeds live state for an already-running Run.
+      adoptDiscoveredRun(candidate);
       const mergedCandidate = activeRun.value ?? candidate;
       // A terminal handoff that already applied the WS terminal row must not
       // be regressed: if the handoff named this exact Run and it is terminal
@@ -2288,24 +2508,29 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         }
         // Same handoff guard after the detail fetch: the WS terminal row is
         // newer than any in-flight detail response for the same Run.
+        const handoffRun = activeRun.value;
         if (
           harvestTerminalHandoff &&
-          activeRun.value.id === harvestTerminalHandoff.runId &&
-          isTerminalRunState(activeRun.value.state)
+          handoffRun &&
+          handoffRun.id === harvestTerminalHandoff.runId &&
+          isTerminalRunState(handoffRun.state)
         ) {
           liveTurn.value = null;
           return true;
         }
         if (detail?.run) {
-          activeRun.value = mergeRun(activeRun.value, detail.run);
+          adoptDiscoveredRun(detail.run);
           const latestMember = detail.run.memberTurns?.length
             ? detail.run.memberTurns[detail.run.memberTurns.length - 1]
             : undefined;
-          if (latestMember && (!activeMemberTurn.value || activeMemberTurn.value.runId === candidate.id)) {
-            activeMemberTurn.value = mergeMemberTurn(activeMemberTurn.value, latestMember);
+          if (latestMember) {
+            activeMemberTurn.value = mergeMemberTurn(
+              activeMemberTurn.value?.runId === candidate.id ? activeMemberTurn.value : null,
+              latestMember,
+            );
           }
         }
-        if (isTerminalRunState(activeRun.value.state)) {
+        if (activeRun.value && isTerminalRunState(activeRun.value.state)) {
           liveTurn.value = null;
         }
         return true;
@@ -2582,6 +2807,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     if (directTraceFollow) clearDirectTraceFollow();
     activeMemberTurn.value = null;
     liveTurn.value = null;
+    clearPendingRuns();
     latestPlanRunId.value = null;
     cancellingRunId.value = null;
     cancelUncertaintyRunId.value = null;
@@ -2693,6 +2919,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     if (directTraceFollow) clearDirectTraceFollow();
     activeMemberTurn.value = null;
     liveTurn.value = null;
+    clearPendingRuns();
     latestPlanRunId.value = null;
     cancellingRunId.value = null;
     cancelUncertaintyRunId.value = null;
@@ -2737,6 +2964,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     clearDirectTracePages();
     if (directTraceFollow) clearDirectTraceFollow();
     liveTurn.value = null;
+    clearPendingRuns();
     latestPlanRunId.value = null;
     planByRunId.value = {};
     cancellingRunId.value = null;
@@ -2782,14 +3010,15 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   /** Display-only per-topic mirror for background split columns: every
    *  control event carrying topic identity updates the per-topic maps (and
    *  bumps the topic revision so scoped timeline feeds refetch) WITHOUT
-   *  touching the selection. Same-owner merges keep a standing run; stream
-   *  frames always append to the topic's live turn. */
+   *  touching the selection. Correlation frames buffer per Run and project
+   *  only onto the tracked owner, mirroring the primary pane's fence. */
   function mirrorScopedControlEvent(eventInstanceId: string, e: ControlEventDto): void {
     switch (e.type) {
       case "conversation-message": {
         const msg = e.message;
         const k = scopedTopicKeyOf(eventInstanceId, msg.conversationId, msg.topicId);
         if (!k) return;
+        if (msg.runId) dropPendingScopedRun(k, msg.runId);
         // The bot's reply for the tracked run landed durably: retire the bubble.
         const tracked = activeRunsByTopic.value[k];
         if (msg.role === "bot" && tracked && msg.runId === tracked.id) {
@@ -2801,40 +3030,26 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       case "conversation-run-changed": {
         const k = scopedTopicKeyOf(eventInstanceId, e.run.conversationId, e.run.topicId);
         if (!k) return;
-        activeRunsByTopic.value = {
-          ...activeRunsByTopic.value,
-          [k]: mergeRun(activeRunsByTopic.value[k] ?? null, e.run),
-        };
-        if (isTerminalRunState(e.run.state)) {
-          liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: null };
-        }
+        if (isTerminalRunState(e.run.state)) dropPendingScopedRun(k, e.run.id);
+        adoptScopedRun(k, e.run);
         bumpTopicRevisionByKey(k);
         return;
       }
       case "member-turn-started":
       case "member-turn-finished": {
-        const terminal = e.type === "member-turn-finished" && isTerminalRunState(e.run.state);
         const k = scopedTopicKeyOf(eventInstanceId, e.run.conversationId, e.run.topicId);
         if (!k) return;
-        activeRunsByTopic.value = {
-          ...activeRunsByTopic.value,
-          [k]: mergeRun(activeRunsByTopic.value[k] ?? null, e.run),
-        };
-        activeMemberTurnsByTopic.value = {
-          ...activeMemberTurnsByTopic.value,
-          [k]: mergeMemberTurn(activeMemberTurnsByTopic.value[k] ?? null, e.memberTurn),
-        };
-        liveTurnsByTopic.value = {
-          ...liveTurnsByTopic.value,
-          [k]: terminal
-            ? null
-            : {
-              parts: [],
-              status: "working",
-              startedAt: e.memberTurn.startedAt ? new Date(e.memberTurn.startedAt).getTime() : Date.now(),
-              revision: (liveTurnsByTopic.value[k]?.revision ?? 0) + 1,
-            },
-        };
+        if (e.type === "member-turn-finished" && isTerminalRunState(e.run.state)) {
+          dropPendingScopedRun(k, e.run.id);
+        }
+        adoptScopedRun(k, e.run, e.memberTurn);
+        if (e.type === "member-turn-started" && !isTerminalRunState(e.run.state)) {
+          const live = pendingScopedLiveFor(k, e.run.id, e.memberTurn.id, e.memberTurn.attempt);
+          live.startedAt = e.memberTurn.startedAt ? new Date(e.memberTurn.startedAt).getTime() : Date.now();
+          live.status = "working";
+          live.revision += 1;
+          liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: live };
+        }
         bumpTopicRevisionByKey(k);
         return;
       }
@@ -2855,20 +3070,34 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           bumpTopicRevisionByKey(k);
           return;
         }
-        const live = ensureScopedLive(k);
-        if (e.type === "turn-started") {
-          live.startedAt = e.startedAt ?? Date.now();
-        } else if (e.type === "turn-output") {
-          appendText(live.parts, e.chunk);
-          live.status = "streaming";
-        } else if (e.type === "turn-thought") {
-          appendReasoning(live.parts, e.chunk);
-        } else if (e.type === "tool-event") {
-          upsertTool(live.parts, e.step);
-        } else {
-          live.status = "working";
+        if (!corr.runId) {
+          const live = ensureScopedLive(k);
+          if (e.type === "turn-started") {
+            live.startedAt = e.startedAt ?? Date.now();
+          } else if (e.type === "turn-finished") {
+            live.status = "working";
+          }
+          live.revision += 1;
+          bumpTopicRevisionByKey(k);
+          return;
         }
-        live.revision += 1;
+        const pending = pendingScopedLiveFor(k, corr.runId, corr.memberTurnId, corr.attempt);
+        if (e.type === "turn-started") {
+          pending.startedAt = e.startedAt ?? Date.now();
+        } else if (e.type === "turn-output") {
+          appendText(pending.parts, e.chunk);
+          pending.status = "streaming";
+        } else if (e.type === "turn-thought") {
+          appendReasoning(pending.parts, e.chunk);
+        } else if (e.type === "tool-event") {
+          upsertTool(pending.parts, e.step);
+        } else {
+          pending.status = "working";
+        }
+        pending.revision += 1;
+        if (activeRunsByTopic.value[k]?.id === corr.runId) {
+          liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: pending };
+        }
         bumpTopicRevisionByKey(k);
         return;
       }
@@ -3060,13 +3289,17 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         ?? listed.runs.find((r) => !isTerminalRunState(r.state))
         ?? null;
       if (candidate) {
-        activeRunsByTopic.value = {
-          ...activeRunsByTopic.value,
-          [k]: mergeRun(activeRunsByTopic.value[k] ?? null, candidate),
-        };
+        adoptScopedRun(k, candidate);
       } else {
         activeRunsByTopic.value = { ...activeRunsByTopic.value, [k]: null };
+        activeMemberTurnsByTopic.value = { ...activeMemberTurnsByTopic.value, [k]: null };
         liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: null };
+        for (const key of Object.keys(pendingScopedLiveByKey)) {
+          if (key.startsWith(`${k}ⓤ`)) delete pendingScopedLiveByKey[key];
+        }
+        for (const key of Object.keys(pendingScopedMemberByKey)) {
+          if (key.startsWith(`${k}ⓤ`)) delete pendingScopedMemberByKey[key];
+        }
       }
       bumpTopicRevisionByKey(k);
       return candidate;
@@ -3141,11 +3374,24 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         const stored = activeRunsByTopic.value[k] ?? null;
         if (promptOwner && promptOwner.id !== res.run.id) {
           activeRunsByTopic.value = { ...activeRunsByTopic.value, [k]: mergeRun(stored, promptOwner) };
-          activeMemberTurnsByTopic.value = { ...activeMemberTurnsByTopic.value, [k]: null };
-          liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: null };
+          const ownerPendingMember = pendingScopedMemberByKey[scopedPendingKey(k, promptOwner.id)];
+          activeMemberTurnsByTopic.value = {
+            ...activeMemberTurnsByTopic.value,
+            [k]: ownerPendingMember
+              ? mergeMemberTurn(
+                activeMemberTurnsByTopic.value[k]?.runId === promptOwner.id
+                  ? activeMemberTurnsByTopic.value[k]
+                  : null,
+                ownerPendingMember,
+              )
+              : null,
+          };
+          const ownerPending = pendingScopedLiveByKey[scopedPendingKey(k, promptOwner.id)];
+          liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: ownerPending ?? null };
         } else if (!stored || stored.id === res.run.id || isTerminalRunState(stored.state)) {
           activeRunsByTopic.value = { ...activeRunsByTopic.value, [k]: mergeRun(stored, res.run) };
           if (res.memberTurn) {
+            pendingScopedMemberByKey[scopedPendingKey(k, res.run.id)] = res.memberTurn;
             activeMemberTurnsByTopic.value = {
               ...activeMemberTurnsByTopic.value,
               [k]: mergeMemberTurn(activeMemberTurnsByTopic.value[k] ?? null, res.memberTurn),
@@ -3153,16 +3399,18 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           }
           if (isTerminalRunState(res.run.state)) {
             liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: null };
+            dropPendingScopedRun(k, res.run.id);
           } else {
-            liveTurnsByTopic.value = {
-              ...liveTurnsByTopic.value,
-              [k]: {
-                parts: [],
-                status: "working",
-                startedAt: res.memberTurn?.startedAt ? new Date(res.memberTurn.startedAt).getTime() : Date.now(),
-                revision: (liveTurnsByTopic.value[k]?.revision ?? 0) + 1,
-              },
+            const bufferedScoped = pendingScopedLiveByKey[scopedPendingKey(k, res.run.id)];
+            const live: DirectBotLiveTurn = bufferedScoped ?? {
+              parts: [],
+              status: "working",
+              startedAt: res.memberTurn?.startedAt ? new Date(res.memberTurn.startedAt).getTime() : Date.now(),
+              revision: (liveTurnsByTopic.value[k]?.revision ?? 0) + 1,
+              runId: res.run.id,
             };
+            liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: live };
+            pendingScopedLiveByKey[scopedPendingKey(k, res.run.id)] = live;
           }
         }
         bumpTopicRevisionByKey(k);
@@ -3191,7 +3439,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       const merged = mergeRun(active, res.run);
       activeRunsByTopic.value = { ...activeRunsByTopic.value, [k]: merged };
       if (isTerminalRunState(merged.state)) {
-        liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: null };
+        if (liveTurnsByTopic.value[k]?.runId === merged.id) {
+          liveTurnsByTopic.value = { ...liveTurnsByTopic.value, [k]: null };
+        }
+        dropPendingScopedRun(k, merged.id);
       }
       bumpTopicRevisionByKey(k);
       return true;
@@ -3341,8 +3592,12 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         const ownerChanged = activeRun.value?.id !== promptOwner.id;
         activeRun.value = mergeRun(activeRun.value, promptOwner);
         if (ownerChanged) {
-          activeMemberTurn.value = null;
-          liveTurn.value = null;
+          const pendingMember = pendingMemberByRun[promptOwner.id];
+          activeMemberTurn.value = pendingMember
+            ? mergeMemberTurn(null, pendingMember)
+            : null;
+          const pending = pendingLiveByRun[promptOwner.id];
+          liveTurn.value = pending ?? null;
         }
         latestPlanRunId.value = promptOwner.id;
       } else if (acceptOverwritesOwner) {
@@ -3390,19 +3645,29 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         }
       } else if (acceptOverwritesOwner && !ownerAdoptedFromPrompt) {
         const isFreshRun = adoptedRun.id === res.run.id && adoptedRun.id !== priorRunId;
-        const existingParts = isFreshRun || (adoptedRun.id === priorRunId && liveTurn.value?.parts.length)
-          ? (liveTurn.value?.parts.length ? liveTurn.value.parts : [])
-          : lastLiveParts?.runId === res.run.id
-            ? [...lastLiveParts.parts]
-            : [];
+        const buffered = pendingLiveByRun[res.run.id];
+        const existingParts = buffered?.parts.length
+          ? buffered.parts
+          : isFreshRun || (adoptedRun.id === priorRunId && liveTurn.value?.parts.length)
+            ? (liveTurn.value?.parts.length ? liveTurn.value.parts : [])
+            : lastLiveParts?.runId === res.run.id
+              ? [...lastLiveParts.parts]
+              : [];
         liveTurn.value = {
           parts: existingParts,
-          status: liveTurn.value?.status ?? "working",
+          status: liveTurn.value?.status ?? buffered?.status ?? "working",
           startedAt: res.memberTurn?.startedAt
             ? new Date(res.memberTurn.startedAt).getTime()
-            : (liveTurn.value?.startedAt ?? Date.now()),
-          revision: (liveTurn.value?.revision ?? 0) + 1,
+            : (liveTurn.value?.startedAt ?? buffered?.startedAt ?? Date.now()),
+          revision: (liveTurn.value?.revision ?? buffered?.revision ?? 0) + 1,
+          runId: res.run.id,
+          ...(res.memberTurn ? { memberTurnId: res.memberTurn.id } : buffered?.memberTurnId ? { memberTurnId: buffered.memberTurnId } : {}),
+          ...(res.memberTurn?.attempt !== undefined
+            ? { attempt: res.memberTurn.attempt }
+            : buffered?.attempt !== undefined ? { attempt: buffered.attempt } : {}),
         };
+        pendingLiveByRun[res.run.id] = liveTurn.value;
+        if (res.memberTurn) pendingMemberByRun[res.run.id] = res.memberTurn;
         if (existingParts.length) {
           lastLiveParts = { runId: res.run.id, parts: [...existingParts] };
         }
@@ -3526,14 +3791,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         const authoritativeRow = listed.activeRun
           ?? listed.runs.find((r) => r.id === authoritativeId);
         if (authoritativeRow && !isTerminalRunState(authoritativeRow.state)) {
-          if (!activeRun.value || activeRun.value.id !== authoritativeId || isTerminalRunState(activeRun.value.state)) {
-            activeRun.value = mergeRun(null, authoritativeRow);
-            activeMemberTurn.value = null;
-            liveTurn.value = null;
-            latestPlanRunId.value = authoritativeId;
-          } else {
-            activeRun.value = mergeRun(activeRun.value, authoritativeRow);
-          }
+          adoptDiscoveredRun(authoritativeRow);
           // Only an execution-started row proves the hidden direct runtime
           // materialized: queued accept echoes prove durability only, and a
           // queued Run cancelled before execution never creates a binding.
@@ -3550,7 +3808,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           const matchInList = listed.runs.find((r) => r.id === activeRun.value?.id);
           if (matchInList && isTerminalRunState(matchInList.state)) {
             activeRun.value = mergeRun(activeRun.value, matchInList);
-            liveTurn.value = null;
+            if (liveTurn.value?.runId === matchInList.id || activeRun.value.id === matchInList.id) {
+              liveTurn.value = null;
+            }
+            dropPendingRun(matchInList.id);
           }
         }
       }
@@ -4277,13 +4538,14 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         );
 
         if (matchingTurn) {
+          const corr = matchingTurn.conversation;
           liveTurn.value = {
             parts: [...matchingTurn.parts],
             status: matchingTurn.status,
             startedAt: matchingTurn.startedAt,
             revision: (liveTurn.value?.revision ?? 0) + 1,
+            ...(corr?.runId ? { runId: corr.runId } : {}),
           };
-          const corr = matchingTurn.conversation;
           if (corr?.runId) {
             const matchingRunId = corr.runId;
             if (!activeRun.value || activeRun.value.id !== matchingRunId) {
@@ -4621,8 +4883,14 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           // Same chained rule as the HTTP accept path (see helper).
           advanceContiguousForSeq(msg.seq);
         }
+        // Durable bot reply retires the projection for that Run, owner or not.
+        // The transcript now carries the speech, so a buffered foreign Run no
+        // longer needs its early frames either.
+        if (msg.role === "bot" && msg.runId) dropPendingRun(msg.runId);
         // If this message belongs to the active run and is from the bot, converge liveTurn
         if (msg.role === "bot" && activeRun.value && msg.runId === activeRun.value.id) {
+          liveTurn.value = null;
+        } else if (msg.role === "bot" && msg.runId && liveTurn.value?.runId === msg.runId) {
           liveTurn.value = null;
         }
       }
@@ -4652,6 +4920,9 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           delete nextQueued[run.id];
           queuedOwnRuns.value = nextQueued;
         }
+        // A durable terminal row retires any buffered projection for that Run,
+        // owner or not: the transcript now carries the outcome.
+        if (isTerminalRunState(run.state)) dropPendingRun(run.id);
         // Same-owner merge, plus null-owner terminal rows (they carry no
         // ownership claim). A null owner with a *nonterminal* row must NOT
         // blind-adopt here: an older queued Run may sort ahead, and the later
@@ -4756,6 +5027,16 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     if (e.type === "member-turn-started") {
       const { run, memberTurn } = e;
       if (run.conversationId === activeConversationId.value && run.topicId === activeTopicId.value) {
+        if (isTerminalRunState(run.state)) dropPendingRun(run.id);
+        // Buffer the member before the ownership fence: peer frames for this
+        // Run may already sit in the buffer, and the start frame must preserve
+        // them instead of wiping to empty. StartedAt/status mutate the
+        // projected live only on adoption (via the ref proxy); foreign Runs
+        // touch the raw buffer so no follower fires before discovery.
+        if (!isTerminalRunState(run.state)) {
+          pendingMemberByRun[run.id] = memberTurn;
+          pendingLiveFor(run.id, memberTurn.id, memberTurn.attempt);
+        }
         // Same split as run-changed: same-owner merge, plus null-owner
         // terminal rows (no ownership claim). A null owner with a nonterminal
         // row falls through: own drafts adopt immediately, foreign rows
@@ -4773,6 +5054,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           if (instanceId.value && selectedBotId.value) {
             markBotHasRuntime(instanceId.value, selectedBotId.value);
           }
+          const live = ensureLiveTurn(run.id);
+          live.startedAt = memberTurn.startedAt ? new Date(memberTurn.startedAt).getTime() : Date.now();
+          live.status = "working";
+          live.revision += 1;
         } else if (!isTerminalRunState(run.state)) {
           const isOwnDraft =
             run.requestId !== "" &&
@@ -4800,17 +5085,15 @@ export const useDirectBotsStore = defineStore("directBots", () => {
             promptErrorDetail.value = null;
             currentDraftRequestId.value = null;
             lastPromptText.value = "";
+            const live = ensureLiveTurn(run.id);
+            live.startedAt = memberTurn.startedAt ? new Date(memberTurn.startedAt).getTime() : Date.now();
+            live.status = "working";
+            live.revision += 1;
           } else {
             return;
           }
-        }
-        if (!liveTurn.value || activeRun.value?.id === run.id) {
-          liveTurn.value = {
-            parts: [],
-            status: "working",
-            startedAt: memberTurn.startedAt ? new Date(memberTurn.startedAt).getTime() : Date.now(),
-            revision: (liveTurn.value?.revision ?? 0) + 1,
-          };
+        } else {
+          discardForeignLiveRun(run.id);
         }
       }
       return;
@@ -4821,8 +5104,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       if (run.conversationId === activeConversationId.value && run.topicId === activeTopicId.value) {
         // Same ownership fence as member-turn-started: a stale finished event
         // for another Run must not steal the active Run (mergeRun would return
-        // the incoming Run verbatim on id mismatch).
+        // the incoming Run verbatim on id mismatch). It still retires that
+        // Run's buffered projection.
         if (activeRun.value && activeRun.value.id !== run.id) {
+          if (isTerminalRunState(run.state)) discardForeignLiveRun(run.id);
           return;
         }
         // Same retirement rule as run-changed: only a locally-tracked
@@ -4832,7 +5117,8 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         activeRun.value = mergeRun(activeRun.value, run);
         activeMemberTurn.value = mergeMemberTurn(activeMemberTurn.value, memberTurn);
         if (isTerminalRunState(activeRun.value.state)) {
-          liveTurn.value = null;
+          if (liveTurn.value?.runId === run.id || activeRun.value.id === run.id) liveTurn.value = null;
+          dropPendingRun(run.id);
           resolveCancelUncertainty(run.id);
           if (
             retiringActiveRun &&
@@ -4845,68 +5131,130 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       return;
     }
 
-    // Correlation-driven turn events
+    // Correlation-driven turn events: buffer per Run first, project only onto
+    // the tracked owner. A peer Run's frames arriving while activeRun still
+    // holds the previous terminal Run must not be dropped: discovery adopting
+    // that Run restores the buffer. The queue fence still decides adoption;
+    // the buffer never adopts by itself.
     if ("conversation" in e && e.conversation) {
       const corr = e.conversation;
       if (
         corr.conversationId !== activeConversationId.value ||
-        corr.topicId !== activeTopicId.value ||
-        (activeRun.value && corr.runId !== activeRun.value.id)
+        corr.topicId !== activeTopicId.value
       ) {
         return;
       }
 
       // An open drawer follows the committed trace: live frames schedule one
       // throttled fetch; the durable tail is the drawer's source of truth.
+      // Follow by correlation identity, not by ownership, so a drawer opened
+      // on a buffered peer Run still streams.
       const follow = directTraceFollow;
       if (follow && corr.runId === follow.runId && corr.memberTurnId === follow.memberTurnId
         && (corr.attempt === undefined || corr.attempt === follow.attempt)) {
         flushDirectTraceFollow(e.type === "turn-finished");
       }
 
-      if (!liveTurn.value) {
-        liveTurn.value = {
-          parts: [],
-          status: "working",
-          startedAt: Date.now(),
-          revision: 0,
-        };
-      }
-      const parts = liveTurn.value.parts;
-      const bumpStream = (): void => {
-        if (liveTurn.value) liveTurn.value.revision += 1;
-      };
-      if (e.type === "turn-started") {
-        liveTurn.value.startedAt = e.startedAt ?? Date.now();
-      } else if (e.type === "turn-output") {
-        appendText(parts, e.chunk);
-        liveTurn.value.status = "streaming";
-        bumpStream();
-      } else if (e.type === "turn-thought") {
-        appendReasoning(parts, e.chunk);
-        bumpStream();
-      } else if (e.type === "tool-event") {
-        upsertTool(parts, e.step);
-        bumpStream();
-      } else if (e.type === "plan") {
+      if (e.type === "plan") {
         if (corr.runId) {
-          latestPlanRunId.value = corr.runId;
-          planByRunId.value = {
-            ...planByRunId.value,
-            [corr.runId]: e.entries,
-          };
-          // PlanPanel lives in the same scroll container: a first or growing
-          // plan extends page height, so bump the presentation revision even
-          // when no text/tool token arrives on the same frame.
-          bumpStream();
+          planByRunId.value = { ...planByRunId.value, [corr.runId]: e.entries };
+          // Own pre-accept plans (no standing owner, no foreign race in
+          // progress) keep the legacy immediate projection so the panel and
+          // the stream follower update before the accept lands. A buffered
+          // foreign race only converges on discovery adoption.
+          const discoveryPending = ownershipUncertain.value || !topicReady.value;
+          if (activeRun.value?.id === corr.runId || (!activeRun.value && !discoveryPending)) {
+            latestPlanRunId.value = corr.runId;
+            const live = ensureLiveTurn(corr.runId);
+            live.revision += 1;
+          } else {
+            const buf = pendingLiveFor(corr.runId, corr.memberTurnId, corr.attempt);
+            buf.revision += 1;
+          }
         }
+        return;
+      }
+      if (!corr.runId) {
+        if (!liveTurn.value) {
+          liveTurn.value = { parts: [], status: "working", startedAt: Date.now(), revision: 0 };
+        }
+        if (e.type === "turn-started") {
+          liveTurn.value.startedAt = e.startedAt ?? Date.now();
+        } else if (e.type === "turn-finished") {
+          liveTurn.value.status = "working";
+        }
+        liveTurn.value.revision += 1;
+        return;
+      }
+      if (activeRun.value?.id === corr.runId) {
+        // Owned: project first, then mutate through the ref proxy so the
+        // timeline follower observes every append.
+        const live = ensureLiveTurn(corr.runId);
+        if (corr.memberTurnId !== undefined) live.memberTurnId = corr.memberTurnId;
+        if (corr.attempt !== undefined) live.attempt = corr.attempt;
+        if (e.type === "turn-started") {
+          live.startedAt = e.startedAt ?? Date.now();
+        } else if (e.type === "turn-output") {
+          appendText(live.parts, e.chunk);
+          live.status = "streaming";
+        } else if (e.type === "turn-thought") {
+          appendReasoning(live.parts, e.chunk);
+        } else if (e.type === "tool-event") {
+          upsertTool(live.parts, e.step);
+        } else if (e.type === "turn-finished") {
+          live.status = "working";
+          if (live.parts.length) {
+            lastLiveParts = { runId: corr.runId, parts: [...live.parts] };
+          }
+        }
+        live.revision += 1;
+        return;
+      }
+      if (!activeRun.value && !ownershipUncertain.value && topicReady.value) {
+        // No standing owner and no foreign race in progress: legacy immediate
+        // projection (own pre-accept streams, reconnect snapshots). The
+        // projection doubles as the buffer via ensureLiveTurn, so a later
+        // adoption keeps every frame.
+        const live = ensureLiveTurn(corr.runId);
+        if (corr.memberTurnId !== undefined) live.memberTurnId = corr.memberTurnId;
+        if (corr.attempt !== undefined) live.attempt = corr.attempt;
+        if (e.type === "turn-started") {
+          live.startedAt = e.startedAt ?? Date.now();
+        } else if (e.type === "turn-output") {
+          appendText(live.parts, e.chunk);
+          live.status = "streaming";
+        } else if (e.type === "turn-thought") {
+          appendReasoning(live.parts, e.chunk);
+        } else if (e.type === "tool-event") {
+          upsertTool(live.parts, e.step);
+        } else if (e.type === "turn-finished") {
+          live.status = "working";
+          if (live.parts.length) {
+            lastLiveParts = { runId: corr.runId, parts: [...live.parts] };
+          }
+        }
+        live.revision += 1;
+        return;
+      }
+      // Foreign or owner-unknown: buffer only. Discovery adopting this Run
+      // restores the buffer into liveTurn.
+      const pending = pendingLiveFor(corr.runId, corr.memberTurnId, corr.attempt);
+      if (e.type === "turn-started") {
+        pending.startedAt = e.startedAt ?? Date.now();
+      } else if (e.type === "turn-output") {
+        appendText(pending.parts, e.chunk);
+        pending.status = "streaming";
+      } else if (e.type === "turn-thought") {
+        appendReasoning(pending.parts, e.chunk);
+      } else if (e.type === "tool-event") {
+        upsertTool(pending.parts, e.step);
       } else if (e.type === "turn-finished") {
-        liveTurn.value.status = "working";
-        if (corr.runId && parts.length) {
-          lastLiveParts = { runId: corr.runId, parts: [...parts] };
+        pending.status = "working";
+        if (pending.parts.length) {
+          lastLiveParts = { runId: corr.runId, parts: [...pending.parts] };
         }
       }
-
+      pending.revision += 1;
     }
   }
 

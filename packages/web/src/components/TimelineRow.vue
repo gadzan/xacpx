@@ -162,6 +162,12 @@ function activityDetail(entry: TimelineActivityEntry): { runId?: string; memberT
   };
 }
 
+const activityTerminal = computed(() => {
+  const state = activity.value?.turn.state;
+  return state === "failed" || state === "cancelled";
+});
+const activityActive = computed(() => !!live.value || !activityTerminal.value);
+
 const activityStateLabel = computed(() => {
   const state = activity.value?.turn.state;
   if (state === "failed") return "conversation.activity.failed";
@@ -353,12 +359,12 @@ const noticeToneClass = computed(() => {
 
   <!-- Direct peer notice: sent/received card, like sessions. -->
   <div
-    v-else-if="row.kind === 'message' && message?.peerReceipt && peerMessageEntry && !peerMessageFolded"
+    v-else-if="row.kind === 'message' && message?.peerReceipt && peerMessageEntry"
     data-test="timeline-peer-message"
     :data-direction="peerMessageEntry.direction"
     class="w-full"
   >
-    <AgentMessageCard :message="peerMessageEntry" />
+    <AgentMessageCard v-if="!peerMessageFolded" :message="peerMessageEntry" />
   </div>
 
   <!-- Other system message: one light line. -->
@@ -394,7 +400,7 @@ const noticeToneClass = computed(() => {
           :driver="speakerOf(activity.turn.botId)?.driver"
           :name="activity.author"
           :size="32"
-          :static="!live"
+          :static="activityTerminal"
           :retired="speakerOf(activity.turn.botId)?.retired"
         />
       </button>
@@ -405,7 +411,7 @@ const noticeToneClass = computed(() => {
         :messages="peerMessages"
         @click="emit('openDetail', messageDetail)"
       />
-      <span data-test="timeline-activity-state" class="text-xs text-fg-muted">
+      <span v-if="activityTerminal" data-test="timeline-activity-state" class="text-xs text-fg-muted">
         {{ $t(activityStateLabel) }}
       </span>
       <!-- The single latest activity, above the bubble rather than inside it. Inside,
@@ -422,18 +428,17 @@ const noticeToneClass = computed(() => {
         @reveal="emit('openDetail', messageDetail)"
       />
       <div
-        v-if="live"
+        v-if="activityActive"
         data-test="timeline-live-bubble"
         class="conversation-bubble agent-bubble min-w-0 max-w-full text-sm leading-relaxed text-fg"
       >
         <StreamMarkdown
-          v-if="live.text"
+          v-if="live && live.text"
           :text="live.text"
           :streaming="live.status === 'streaming'"
         />
         <ThinkingDots v-else />
       </div>
-      <ThinkingDots v-else-if="activity.turn.state !== 'failed'" />
     </div>
   </TranscriptRow>
 

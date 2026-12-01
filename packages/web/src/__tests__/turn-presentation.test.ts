@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { PeerMessageHistoryEntry, ToolStepDto, TurnPartDto } from "@ganglion/xacpx-relay-protocol";
+import type { ConversationTimelineEntryDto, PeerMessageHistoryEntry, ToolStepDto, TurnPartDto } from "@ganglion/xacpx-relay-protocol";
 import { deriveTurnPresentation, extractCollapsedTraceSummary, textBubblesOf, type TurnPresentationOptions } from "../lib/turn-presentation";
 import { createTurnLayoutGeometryCache } from "../lib/turn-layout";
+import { peerMessagesByTurn } from "../lib/timeline-peer";
 
 const tool = (id: string): ToolStepDto => ({
   toolCallId: id,
@@ -429,10 +430,20 @@ describe("deriveTurnPresentation", () => {
     ]);
   });
 
-  it("appends an unclaimed sent receipt when no step carries its message id", () => {
+  it("does not append unclaimed sent receipts by default", () => {
     expect(visibleShape(
       [{ type: "tool", step: sendStep("send-1", "m1") }],
       { sentAgentMessageById: new Map([["other", sentEntry("other")]]) },
+    )).toEqual([{ type: "tool", id: "send-1" }]);
+  });
+
+  it("appends an unclaimed sent receipt only when explicitly enabled", () => {
+    expect(visibleShape(
+      [{ type: "tool", step: sendStep("send-1", "m1") }],
+      {
+        sentAgentMessageById: new Map([["other", sentEntry("other")]]),
+        includeUnclaimedSent: true,
+      },
     )).toEqual([
       { type: "tool", id: "send-1" },
       { type: "agent-message", id: "other", anchor: "" },
@@ -494,6 +505,7 @@ describe("deriveTurnPresentation", () => {
           ["m2", sentEntry("m2")],
           ["m3", sentEntry("m3")],
         ]),
+        includeUnclaimedSent: true,
       },
     )).toEqual([
       { type: "tool", id: "send-1" },
@@ -515,7 +527,49 @@ describe("deriveTurnPresentation", () => {
     )).toEqual([
       { type: "agent-message", id: "received", anchor: "" },
       { type: "text", text: "reply" },
+    ]);
+  });
+
+  it("includes unclaimed sent receipts in an activity-free turn only when explicitly enabled", () => {
+    expect(visibleShape(
+      [{ type: "text", text: "reply" }],
+      {
+        sentAgentMessageById: new Map([["m1", sentEntry("m1")]]),
+        includeUnclaimedSent: true,
+      },
+    )).toEqual([
+      { type: "text", text: "reply" },
       { type: "agent-message", id: "m1", anchor: "" },
+    ]);
+  });
+
+  it("keeps three turns isolated to their own anchored sent cards", () => {
+    const sent = new Map([
+      ["m1", sentEntry("m1")],
+      ["m2", sentEntry("m2")],
+    ]);
+    const turn1: TurnPartDto[] = [
+      { type: "tool", step: sendStep("send-1", "m1") },
+      { type: "text", text: "Turn 1 done" },
+    ];
+    const turn2: TurnPartDto[] = [
+      { type: "tool", step: sendStep("send-2", "m2") },
+      { type: "text", text: "Turn 2 done" },
+    ];
+    const turn3: TurnPartDto[] = [{ type: "text", text: "Turn 3 ordinary" }];
+
+    expect(visibleShape(turn1, { sentAgentMessageById: sent })).toEqual([
+      { type: "tool", id: "send-1" },
+      { type: "agent-message", id: "m1", anchor: "send-1" },
+      { type: "text", text: "Turn 1 done" },
+    ]);
+    expect(visibleShape(turn2, { sentAgentMessageById: sent })).toEqual([
+      { type: "tool", id: "send-2" },
+      { type: "agent-message", id: "m2", anchor: "send-2" },
+      { type: "text", text: "Turn 2 done" },
+    ]);
+    expect(visibleShape(turn3, { sentAgentMessageById: sent })).toEqual([
+      { type: "text", text: "Turn 3 ordinary" },
     ]);
   });
 
@@ -531,6 +585,55 @@ describe("deriveTurnPresentation", () => {
       { type: "agent-message", id: "m1", anchor: "send-1" },
       { type: "tool", id: "send-2" },
     ]);
+  });
+});
+
+describe("session trace peer scope", () => {
+  it("keeps legacy member matching for capsules but strictly scopes drawer sent receipts", () => {
+    const entry = (
+      messageId: string,
+      runId: string,
+      memberTurnId?: string,
+      direction: "sent" | "received" = "sent",
+    ): ConversationTimelineEntryDto => ({
+      kind: "message",
+      key: messageId,
+      anchorSeq: 1,
+      runId,
+      memberTurnId,
+      message: {
+        id: messageId,
+        conversationId: "conv_1",
+        topicId: "topic_1",
+        seq: 1,
+        role: "system",
+        content: messageId,
+        createdAt: "2026-06-13T00:00:00.000Z",
+        peerReceipt: {
+          direction,
+          messageId,
+          peer: { handle: "agent:peer", displayName: "Peer", agent: "codex" },
+          content: messageId,
+          createdAt: "2026-06-13T00:00:00.000Z",
+        },
+      },
+    });
+    const entries = [
+      entry("m1", "run_1"),
+      entry("m2", "run_1", "turn_1"),
+      entry("m3", "run_1", "turn_2"),
+      entry("m4", "run_2", "turn_1"),
+      entry("r1", "run_1", undefined, "received"),
+      entry("r2", "run_1", "turn_1", "received"),
+    ];
+
+    const compatible = peerMessagesByTurn(entries, "run_1", "turn_1");
+    expect(compatible.sent.map((message) => message.messageId)).toEqual(["m1", "m2"]);
+    expect(compatible.received.map((message) => message.messageId)).toEqual(["r1", "r2"]);
+
+    const drawer = peerMessagesByTurn(entries, "run_1", "turn_1", { strictSentMember: true });
+    expect(drawer.sent.map((message) => message.messageId)).toEqual(["m2"]);
+    expect(drawer.received.map((message) => message.messageId)).toEqual(["r1", "r2"]);
   });
 });
 

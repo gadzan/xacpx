@@ -8,16 +8,22 @@ import { isSuppressedEvidence } from "./room-view";
 function sameTurn(
   left: { runId?: string; memberTurnId?: string },
   right: { runId?: string; memberTurnId?: string },
+  strictMember: boolean,
 ): boolean {
   if (!left.runId || left.runId !== right.runId) return false;
-  return !left.memberTurnId || !right.memberTurnId || left.memberTurnId === right.memberTurnId;
+  if (!right.memberTurnId) return true;
+  if (strictMember) return left.memberTurnId === right.memberTurnId;
+  return !left.memberTurnId || left.memberTurnId === right.memberTurnId;
 }
 
-/** Public peer receipts indexed by the turn that produced or consumed them. */
+/** Public peer receipts indexed by the turn that produced or consumed them.
+ *  `strictSentMember` is for member-scoped drawers: sent receipts must prove the
+ *  selected member id, while received triggers keep legacy run-level matching. */
 export function peerMessagesByTurn(
   entries: readonly ConversationTimelineEntryDto[],
   runId: string | undefined,
   memberTurnId?: string,
+  options: { strictSentMember?: boolean } = {},
 ): { sent: PeerMessageHistoryEntry[]; received: PeerMessageHistoryEntry[] } {
   const sent: PeerMessageHistoryEntry[] = [];
   const received: PeerMessageHistoryEntry[] = [];
@@ -27,6 +33,7 @@ export function peerMessagesByTurn(
     if (!sameTurn(
       { runId: entry.runId ?? entry.message.runId ?? receipt.runId, memberTurnId: entry.memberTurnId ?? entry.message.memberTurnId ?? receipt.memberTurnId },
       { runId, memberTurnId },
+      options.strictSentMember === true && receipt.direction === "sent",
     )) continue;
     const message = peerReceiptToHistoryEntry({ conversationId: entry.message.conversationId, peerReceipt: receipt });
     if (receipt.direction === "sent") sent.push(message);

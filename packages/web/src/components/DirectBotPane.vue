@@ -343,6 +343,7 @@ const detailPeerMessages = computed(() => {
     timelineFeed.timeline.value?.entries ?? [],
     run.id,
     detailSelectedMember.value?.id,
+    { strictSentMember: true },
   );
 });
 
