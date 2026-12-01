@@ -351,6 +351,35 @@ export interface ConversationMessage {
     workspace: string;
     taskPreview?: string;
   };
+  /** Direct peer message projection: one sent/received peer message rendered
+   *  on a public Direct timeline. Present only on the role:"system" notice
+   *  written when a Bot sends to (or receives from) a peer; the private peer
+   *  Topic that executed the delivery stays hidden and is never injected into
+   *  human history. Never carries hidden runtime aliases. */
+  peerReceipt?: DirectPeerReceipt;
+}
+
+/** One Direct peer message projected onto a public Direct timeline. */
+export interface DirectPeerReceipt {
+  messageId: string;
+  direction: "sent" | "received";
+  peer: {
+    handle: string;
+    displayName: string;
+    agent: string;
+    workspace?: string;
+  };
+  content: string;
+  /** ISO timestamp of the projection; the card renders from this. */
+  createdAt: string;
+  replyTo?: string;
+  /** Target Bot for a bot→bot send, or the source Bot for a received notice. */
+  peerBotId?: string;
+  /** Target session alias (display form) for a bot→session send. */
+  peerSessionAlias?: string;
+  /** Durable physical execution that sent this message, when sent from a Run. */
+  runId?: string;
+  memberTurnId?: string;
 }
 
 export interface PublicHandoffEnvelope {

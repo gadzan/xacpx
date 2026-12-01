@@ -293,7 +293,7 @@ export async function createConversationRuntime(
   // retains public memory to current membership). Reinstall the wider
   // bridge so both forget and retain stay wired if those surfaces diverge.
   bots.setConversationWork(botsWorkBridge);
-  const directMessaging = new DirectMessagingService({ state: input.state, bots, store, runs, ...(input.now ? {now:input.now} : {}), nodeId: input.messagingNodeId ?? "test-node", ...(input.deliverToSession ? { deliverToSession: input.deliverToSession } : {}) });
+  const directMessaging = new DirectMessagingService({ state: input.state, bots, store, runs, ...(input.now ? {now:input.now} : {}), nodeId: input.messagingNodeId ?? "test-node", ...(input.deliverToSession ? { deliverToSession: input.deliverToSession } : {}), ...(productSinkRef ? { onProductEvent: productSinkRef } : {}) });
   runs.setMentionResolver((botId, mentions) => directMessaging.registry.mentions(botId, mentions));
   dispatcher.setDirectMessaging(directMessaging);
   const removals = new BotRemovalService(

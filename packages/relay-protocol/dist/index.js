@@ -753,11 +753,52 @@ function validDispatchedSession(value) {
     return false;
   return true;
 }
+function validDirectPeerReceipt(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const r = value;
+  if (!Object.keys(r).every((key) => ["messageId", "direction", "peer", "content", "createdAt", "replyTo", "peerBotId", "peerSessionAlias", "runId", "memberTurnId"].includes(key)))
+    return false;
+  if (typeof r.messageId !== "string" || r.messageId.length === 0 || r.messageId.length > 256)
+    return false;
+  if (r.direction !== "sent" && r.direction !== "received")
+    return false;
+  const peer = r.peer;
+  if (!peer || typeof peer !== "object" || Array.isArray(peer))
+    return false;
+  if (!Object.keys(peer).every((key) => ["handle", "displayName", "agent", "workspace"].includes(key)))
+    return false;
+  if (typeof peer.handle !== "string" || peer.handle.length === 0 || peer.handle.length > 2048)
+    return false;
+  if (typeof peer.displayName !== "string" || peer.displayName.length > 256)
+    return false;
+  if (typeof peer.agent !== "string" || peer.agent.length > 256)
+    return false;
+  if (peer.workspace !== undefined && (typeof peer.workspace !== "string" || peer.workspace.length > 256))
+    return false;
+  if (typeof r.content !== "string" || r.content.length > 16 * 1024)
+    return false;
+  if (typeof r.createdAt !== "string" || Number.isNaN(Date.parse(r.createdAt)))
+    return false;
+  if (r.replyTo !== undefined && (typeof r.replyTo !== "string" || r.replyTo.length === 0 || r.replyTo.length > 256))
+    return false;
+  if (r.peerBotId !== undefined && (typeof r.peerBotId !== "string" || r.peerBotId.length === 0 || r.peerBotId.length > 256))
+    return false;
+  if (r.peerSessionAlias !== undefined && (typeof r.peerSessionAlias !== "string" || r.peerSessionAlias.length === 0 || r.peerSessionAlias.length > 256))
+    return false;
+  if (r.peerSessionAlias !== undefined && r.peerSessionAlias.startsWith("brt_"))
+    return false;
+  if (r.runId !== undefined && (typeof r.runId !== "string" || r.runId.length === 0 || r.runId.length > 256))
+    return false;
+  if (r.memberTurnId !== undefined && (typeof r.memberTurnId !== "string" || r.memberTurnId.length === 0 || r.memberTurnId.length > 256))
+    return false;
+  return true;
+}
 function validConversationMessage(value) {
   if (typeof value !== "object" || value === null)
     return false;
   const c = value;
-  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.topicId === "string" && typeof c.seq === "number" && (c.role === "human" || c.role === "bot" || c.role === "system") && typeof c.content === "string" && typeof c.createdAt === "string" && optStr(c.senderBotId) && optStr(c.replyTo) && optStr(c.runId) && optStr(c.promptRequestId) && optStr(c.forkedFromMessageId) && (c.handoff === undefined || c.role === "system" && typeof c.runId === "string" && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff)) && (c.dispatchedSession === undefined || c.role === "system" && validDispatchedSession(c.dispatchedSession));
+  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.topicId === "string" && typeof c.seq === "number" && (c.role === "human" || c.role === "bot" || c.role === "system") && typeof c.content === "string" && typeof c.createdAt === "string" && optStr(c.senderBotId) && optStr(c.replyTo) && optStr(c.runId) && optStr(c.promptRequestId) && optStr(c.forkedFromMessageId) && (c.handoff === undefined || c.role === "system" && typeof c.runId === "string" && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff)) && (c.dispatchedSession === undefined || c.role === "system" && validDispatchedSession(c.dispatchedSession)) && (c.peerReceipt === undefined || c.role === "system" && validDirectPeerReceipt(c.peerReceipt));
 }
 function validPublicHandoff(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))

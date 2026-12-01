@@ -595,6 +595,19 @@ export interface ConversationStore {
   acceptPublicHandoff(input: AcceptPublicHandoffInput): PublicHandoffReceipt;
   getPublicHandoff(sourceTurnId: string, invocationId: string, args: GroupSendInput): PublicHandoffReceipt | undefined;
   appendGroupSay(input: AppendGroupSayInput): GroupSayReceipt;
+  /** Direct peer projection onto a public timeline. Idempotent per
+   *  (messageId, direction); returns undefined when the projection exists. */
+  appendSystemPeerMessage(input: {
+    conversationId: string;
+    topicId: string;
+    content: string;
+    peerReceipt: NonNullable<ConversationMessage["peerReceipt"]>;
+    senderBotId?: string;
+    runId?: string;
+    memberTurnId?: string;
+    replyTo?: string;
+    now?: string;
+  }): ConversationMessage | undefined;
   acceptRequest(input: AcceptRequestInput): AcceptRequestResult;
   getRun(runId: string): ConversationRun | undefined;
   /**
