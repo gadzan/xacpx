@@ -224,9 +224,15 @@ export function projectConversationTimeline(
     } else if (ownership === undefined) {
       ownership = "unresolved";
     }
+    // System receipts describe delivery, not speech. Keep their memberTurnId
+    // for correlation, but never let them claim the turn or hide its live
+    // activity while the Bot is still composing the public reply.
+    if (message.peerReceipt !== undefined || message.dispatchedSession !== undefined) {
+      ownership = undefined;
+    }
     // An exact/inferred owner makes this turn's speech public; an unresolved
     // row proves nothing and must not silence the activity row.
-    if (memberTurnId !== undefined && ownership !== "unresolved") {
+    if (memberTurnId !== undefined && (ownership === "exact" || ownership === "inferred")) {
       claimed.add(memberTurnId);
       const prior = publicSeqByTurn.get(memberTurnId);
       if (prior === undefined || message.seq > prior) publicSeqByTurn.set(memberTurnId, message.seq);

@@ -400,6 +400,11 @@ const noticeToneClass = computed(() => {
       </button>
     </template>
     <div class="flex w-full min-w-0 flex-col items-start space-y-1.5">
+      <PeerChipGroup
+        v-if="peerMessages?.length"
+        :messages="peerMessages"
+        @click="emit('openDetail', messageDetail)"
+      />
       <span data-test="timeline-activity-state" class="text-xs text-fg-muted">
         {{ $t(activityStateLabel) }}
       </span>

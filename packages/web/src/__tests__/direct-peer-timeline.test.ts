@@ -12,6 +12,7 @@ import ConversationTimeline from "../components/ConversationTimeline.vue";
 import TimelineRow from "../components/TimelineRow.vue";
 import { peerReceiptToHistoryEntry } from "../lib/peer-receipt";
 import type { RoomView, TimelineRow as TimelineRowType } from "../lib/room-view";
+import { buildTimelineRows } from "../lib/room-view";
 
 const NOW = "2026-11-07T00:00:00.000Z";
 const CONVERSATION = "conversation_1";
@@ -50,7 +51,11 @@ function message(seq: number, patch: Partial<ConversationMessageDto> = {}): Conv
 
 function peerEntry(seq: number, patch: Partial<DirectPeerReceiptDto> = {}): ConversationTimelineEntryDto {
   const row = message(seq, { peerReceipt: receipt(patch) });
-  return { kind: "message", key: `message:${row.id}`, anchorSeq: seq, message: row };
+  return {
+    kind: "message", key: `message:${row.id}`, anchorSeq: seq, message: row,
+    ...(row.peerReceipt?.runId ? { runId: row.peerReceipt.runId } : {}),
+    ...(row.peerReceipt?.memberTurnId ? { memberTurnId: row.peerReceipt.memberTurnId, ownership: "exact" as const } : {}),
+  };
 }
 
 function botEntry(seq: number, patch: Partial<ConversationMessageDto> = {}): ConversationTimelineEntryDto {
@@ -179,13 +184,13 @@ describe("TimelineRow peer notice", () => {
     expect(wrapper.findAll('[data-test="turn-peer-chip"]')[1]!.text()).toContain("×2");
   });
 
-  it.each(["queued", "running"] as const)("keeps a received card visible while its turn is %s", (state) => {
+  it("keeps a received card visible while its turn is queued without a live overlay", () => {
     const wrapper = mount(ConversationTimeline, {
       props: {
         room: DIRECT_ROOM,
         timeline: timeline([
           peerEntry(1, { messageId: "received1", direction: "received", runId: "run1" }),
-          activityEntry(2, state),
+          activityEntry(2, "queued"),
         ]),
       },
       global: { plugins: [i18n] },
@@ -193,6 +198,21 @@ describe("TimelineRow peer notice", () => {
     expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="agent-message-card"]').attributes("data-direction")).toBe("received");
     expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
+  });
+
+  it("folds a received trigger into the capsule while its turn is running", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { messageId: "received1", direction: "received", runId: "run1", memberTurnId: "turn1" }),
+          activityEntry(2, "running"),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="timeline-activity"]').find('[data-test="turn-peer-summary"]').exists()).toBe(true);
   });
 
   it("keeps a received card visible when its turn failed without public speech", () => {
@@ -210,6 +230,75 @@ describe("TimelineRow peer notice", () => {
     expect(wrapper.find('[data-test="agent-message-card"]').attributes("data-direction")).toBe("received");
     expect(wrapper.text()).toContain("Run failed");
     expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
+  });
+
+  it("keeps the live activity bubble after a sent receipt lands and moves the capsule onto it", () => {
+    const entries = [
+      peerEntry(1, { messageId: "sent1", runId: "run1", memberTurnId: "turn1" }),
+      activityEntry(2, "running"),
+    ];
+    const rendered = buildTimelineRows({
+      entries,
+      liveOverlay: [{ memberTurnId: "turn1", botId: "bot_a", text: "composing final reply", status: "streaming" }],
+    });
+    expect(rendered.map((row) => row.kind)).toEqual(["message", "activity"]);
+    expect(rendered[1]).toMatchObject({ kind: "activity", live: expect.objectContaining({ text: "composing final reply" }) });
+
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline(entries),
+        liveOverlay: [{ memberTurnId: "turn1", botId: "bot_a", text: "composing final reply", status: "streaming" }],
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-message-card"]').exists()).toBe(false);
+    const activity = wrapper.get('[data-test="timeline-activity"]');
+    expect(activity.find('[data-test="turn-peer-summary"]').exists()).toBe(true);
+    expect(activity.get('[data-test="timeline-live-bubble"]').text()).toContain("composing final reply");
+    expect(activity.get('[data-test="turn-peer-summary"]').text()).toContain("Bob");
+  });
+
+  it("keeps a received card standalone on terminal failed activity", () => {
+    const failed: ConversationTimelineEntryDto = {
+      kind: "activity", key: "activity:turn1:failed", anchorSeq: 2, runId: "run1",
+      memberTurn: {
+        id: "turn1", runId: "run1", conversationId: CONVERSATION, topicId: TOPIC, botId: "bot_a",
+        batch: 1, memberIndex: 0, attempt: 1, origin: "handoff", state: "failed", createdAt: NOW,
+      },
+    };
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { messageId: "received1", direction: "received", runId: "run1", memberTurnId: "turn1" }),
+          failed,
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-message-card"]').attributes("data-direction")).toBe("received");
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
+  });
+
+  it("lets an attachment-only Bot reply own the peer capsule", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { runId: "run1", memberTurnId: "turn1" }),
+          botEntry(2, {
+            runId: "run1", memberTurnId: "turn1", content: "",
+            attachments: [{ id: "a1", filename: "proof.png", mimeType: "image/png", size: 10, kind: "image" }],
+          }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(true);
   });
 
   it("keeps a sent-only card when the public evidence bubble is suppressed", () => {

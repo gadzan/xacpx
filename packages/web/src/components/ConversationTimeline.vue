@@ -86,9 +86,19 @@ const rows = computed(() => buildTimelineRows({
   topicId: props.room.topicId,
 }));
 
-/** Peer notices share their public reply's capsule when that reply is visible.
- *  Sent-only turns have no owner and retain the standalone card fallback. */
-const peerOwners = computed(() => peerCapsuleOwner(props.timeline?.entries ?? []));
+/** Peer notices share the capsule of the visible public reply, or of the
+ *  active activity row while that reply is still being composed. Sent-only and
+ *  terminal failed turns have no owner and retain the standalone card. */
+const peerOwners = computed(() => peerCapsuleOwner(
+  props.timeline?.entries ?? [],
+  rows.value.flatMap((row) => row.kind === "activity" ? [{
+    key: row.key,
+    runId: row.entry.runId,
+    memberTurnId: row.entry.memberTurn.id,
+    state: row.entry.memberTurn.state,
+    live: row.live !== undefined,
+  }] : []),
+));
 const foldedPeerMessageIds = computed(() => new Set(peerOwners.value.keys()));
 const peerCapsules = computed(() => {
   const capsules = new Map<string, PeerMessageHistoryEntry[]>();
@@ -345,7 +355,7 @@ defineExpose({ scrollToBottom });
             :is-run-queued="isRunQueued"
             :keep-mobile-identity="keepMobileIdentity"
             :fork-message="forkMessage"
-            :peer-messages="peerCapsules.get(row.kind === 'message' ? row.entry.message.id : '')"
+            :peer-messages="peerCapsules.get(row.key)"
             :peer-message-folded="row.kind === 'message' && peerFolded(row.entry)"
             @open-detail="(payload) => emit('openDetail', payload)"
           />

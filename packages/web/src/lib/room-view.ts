@@ -95,8 +95,10 @@ function claimedTurnIds(entries: readonly ConversationTimelineEntryDto[]): Set<s
   const claimed = new Set<string>();
   for (const entry of entries) {
     if (entry.kind !== "message") continue;
-    // A suppressed evidence row is not speech: it must not silence the turn's
-    // own activity row.
+    // Delivery receipts are observability, not Bot speech. They may carry a
+    // memberTurnId for correlation, but must never claim the turn and hide its
+    // live bubble while the final reply is still being composed.
+    if (entry.message.peerReceipt !== undefined || entry.message.dispatchedSession !== undefined) continue;
     if (isSuppressedEvidence(entry.message)) continue;
     if (entry.memberTurnId !== undefined && entry.ownership !== "unresolved") {
       claimed.add(entry.memberTurnId);
