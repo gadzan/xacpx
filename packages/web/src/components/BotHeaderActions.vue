@@ -12,7 +12,7 @@ export interface DispatchedRow {
 
 defineProps<{
   rows: DispatchedRow[];
-  /** Split workbench column: the 28px trailing slot, so the controls shrink to
+  /** Split workbench column: the 32px trailing slot, so the controls shrink to
    *  h-6 icon buttons and the dispatched menu shows a bare count. */
   compact?: boolean;
   /** Secondary column: edit/delete belong to the primary Bot pane only. */
@@ -35,7 +35,7 @@ const dd = useDropdown();
 <template>
   <!-- Dispatched sessions. The panel stays an absolute child of its trigger's
        wrapper: this strip is deliberately opaque (no backdrop-filter), so the
-       panel escapes the 28px row instead of being trapped inside it. -->
+       panel escapes the 32px row instead of being trapped inside it. -->
   <div v-if="rows.length > 0" class="relative shrink-0">
     <button
       type="button"

@@ -42,15 +42,23 @@ import { initialRecoveryState } from "../lib/terminal-recovery";
 import { RELAY_CAPABILITIES } from "@ganglion/xacpx-relay-protocol";
 
 const stubs = {
-  ChatPane: { template: '<div data-test="stub-chat"/>' },
+  ChatPane: { template: '<div data-test="stub-chat"><slot name="actions" /></div>' },
   FileViewer: { template: '<div data-test="stub-file"/>' },
   TerminalTab: { template: '<div data-test="stub-term"/>' },
-  CenterTabStrip: { template: '<div data-test="stub-strip"/>' },
   InstanceTree: true,
   TaskPanel: true,
   FilesPanel: true,
   "router-link": true,
 };
+
+function stubDesktopMatchMedia(): void {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("min-width"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+}
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -59,6 +67,7 @@ beforeEach(() => {
   sessionStorage.clear();
   confirmSpy.mockReset();
   confirmSpy.mockResolvedValue(true);
+  stubDesktopMatchMedia();
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ instances: [] }), { status: 200 })));
 });
 
@@ -82,8 +91,9 @@ test("with a selected session, chat shows and no file/terminal panes are mounted
   expect(wrapper.find('[data-test="stub-chat"]').exists()).toBe(true);
   expect(wrapper.find('[data-test="stub-file"]').exists()).toBe(false);
   expect(wrapper.find('[data-test="stub-term"]').exists()).toBe(false);
-  // The tab strip only renders once a session is selected.
-  expect(wrapper.find('[data-test="stub-strip"]').exists()).toBe(true);
+  // A normal conversation has no global bar; the strip arrives with its first tab.
+  expect(wrapper.find('[data-test="global-bar"]').exists()).toBe(false);
+  expect(wrapper.find('[data-test="tab-chat"]').exists()).toBe(false);
 });
 
 test("opening a file via center-tabs mounts a FileViewer pane", async () => {
@@ -340,8 +350,7 @@ test("closing a FILE tab does not terminate any terminal", async () => {
 
 // Regression: CenterTabStrip X must route through requestCloseTerminal (confirm + terminate).
 test("clicking the tab strip's own X button terminates after confirm", async () => {
-  const { CenterTabStrip: _stubbedStrip, ...stubsWithoutStrip } = stubs;
-  const wrapper = mount(DashboardView, { global: { stubs: stubsWithoutStrip } });
+  const wrapper = mount(DashboardView, { global: { stubs } });
   await flushPromises();
   const key = selectSession();
   await flushPromises();

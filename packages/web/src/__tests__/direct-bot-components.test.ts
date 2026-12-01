@@ -2404,7 +2404,7 @@ describe("Direct Bot Components", () => {
       ];
     }
 
-    it("split column: swaps the two-line header for the shared 28px strip", async () => {
+    it("split column: swaps the two-line header for the shared 32px strip", async () => {
       seedBot();
       const wrapper = mount(DirectBotPane, {
         props: { instanceId: "i1", botId: "b1", paneMode: "primary", splitCompactHeader: true },

@@ -26,6 +26,7 @@ import { useInstancesStore } from "../stores/instances";
 import { useChatStore } from "../stores/chat";
 import { useDirectBotsStore } from "../stores/direct-bots";
 import { useGroupsStore } from "../stores/groups";
+import { sessionKey, useCenterTabsStore } from "../stores/center-tabs";
 
 const BOT: BotSummaryDto = {
   id: "bot_a", name: "Reviewer", agent: "codex", workspace: "repo",
@@ -261,6 +262,7 @@ describe("sidebar mode segmented control", () => {
 describe("sidebar brand and footer", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    localStorage.clear();
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ instances: [] }), { status: 200 })));
   });
   afterEach(() => { vi.unstubAllGlobals(); });
@@ -323,6 +325,72 @@ describe("sidebar brand and footer", () => {
     expect(w.findAll('[data-test="global-brand"]')).toHaveLength(1);
     expect(w.find('[data-test="global-bar"] [data-test="global-brand"]').exists()).toBe(true);
     expect(sidebar().find('[data-test="global-brand"]').exists()).toBe(false);
+  });
+
+  it("moves search and the inbox into the expanded desktop sidebar and drops the empty global bar", async () => {
+    stubDesktopViewport();
+    seedInstance();
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "backend";
+    const w = mount(DashboardView, { global: { stubs: { ChatPane: true, "router-link": true } } });
+    await flushPromises();
+
+    // A normal session starts at the top of the card: no second, empty header row.
+    expect(w.find('[data-test="global-bar"]').exists()).toBe(false);
+    const sidebar = w.get('[data-test="column"][data-drawer="left"]');
+    expect(sidebar.find('[data-test="global-search"]').exists()).toBe(true);
+    expect(sidebar.find('[data-test="needs-you-button"]').exists()).toBe(true);
+    expect(w.findAll('[data-test="global-search"]')).toHaveLength(1);
+    expect(w.findAll('[data-test="needs-you-button"]')).toHaveLength(1);
+
+    // The moved bell still owns the inbox: one click opens the desktop popover.
+    await sidebar.get('[data-test="needs-you-button"]').trigger("click");
+    await flushPromises();
+    expect(w.find('[data-test="needs-you-popover"]').exists()).toBe(true);
+    await w.get('[data-test="needs-you-close"]').trigger("click");
+
+    // Collapsing the sidebar hands both controls back to the bar, still one each.
+    await sidebar.get('[data-test="toggle-left"]').trigger("click");
+    await flushPromises();
+    const bar = w.get('[data-test="global-bar"]');
+    expect(bar.find('[data-test="global-search"]').exists()).toBe(true);
+    expect(bar.find('[data-test="needs-you-button"]').exists()).toBe(true);
+    expect(w.findAll('[data-test="global-search"]')).toHaveLength(1);
+    expect(w.findAll('[data-test="needs-you-button"]')).toHaveLength(1);
+  });
+
+  it("shows the global bar only while a center tab strip needs it", async () => {
+    stubDesktopViewport();
+    seedInstance();
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "backend";
+    useCenterTabsStore().openFile(sessionKey("i1", "backend"), "src/a.ts");
+    const w = mount(DashboardView, { global: { stubs: { ChatPane: true, "router-link": true } } });
+    await flushPromises();
+
+    const bar = w.get('[data-test="global-bar"]');
+    expect(bar.find('[data-test="tab-chat"]').exists()).toBe(true);
+    expect(bar.find('[data-test="tab"]').exists()).toBe(true);
+    // The sidebar still owns the only search / inbox controls.
+    expect(bar.find('[data-test="global-search"]').exists()).toBe(false);
+    expect(w.get('[data-test="column"][data-drawer="left"] [data-test="global-search"]')).toBeTruthy();
+  });
+
+  it("keeps the collapsed-right entry in the pane actions when the bar is gone", async () => {
+    stubDesktopViewport();
+    seedInstance();
+    const chat = useChatStore();
+    chat.instanceId = "i1";
+    chat.sessionAlias = "backend";
+    localStorage.setItem("xacpx.rightCollapsed", "1");
+    const splitStub = { name: "SplitWorkbench", template: '<div data-stub="split"><slot name="actions" /></div>' };
+    const w = mount(DashboardView, { global: { stubs: { SplitWorkbench: splitStub, ChatPane: true, "router-link": true } } });
+    await flushPromises();
+
+    expect(w.find('[data-test="global-bar"]').exists()).toBe(false);
+    expect(w.get('[data-stub="split"] [data-test="expand-right"]')).toBeTruthy();
   });
 
   it("keeps the global search trigger at 48px on mobile", async () => {

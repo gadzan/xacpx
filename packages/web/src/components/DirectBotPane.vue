@@ -595,7 +595,7 @@ const props = defineProps<{
   topicId?: string;
   paneMode?: "primary" | "split";
   /** Split workbench, multi-column: the 32px column header above already names this
-   *  Bot, so the metadata row becomes the shared 28px chip strip instead of this
+   *  Bot, so the metadata row becomes the shared 32px chip strip instead of this
    *  two-line 44px header. Single column keeps the original header untouched. */
   splitCompactHeader?: boolean;
 }>();
@@ -1013,7 +1013,7 @@ const paneScrollKey = computed(() => {
     <!-- One horizontal flow, like ChatPane: avatar, name, then the metadata chips on the
          same 44px baseline. The old two-row stack (name row + chip row) needed ~42px of a
          44px bar, so it sat flush against both hairlines. A split column hides this bar;
-         its metadata moves to the shared 28px strip below. -->
+         its metadata moves to the shared 32px strip below. -->
     <header v-if="!props.splitCompactHeader" data-conversation-header class="hidden lg:flex shrink-0 h-11 items-center gap-2.5 border-b border-hairline bg-transparent px-4">
       <BotAvatar :key="avatarActivityKey" :avatar="bot?.avatar" :driver="botDriver" :name="bot?.name" :size="26" class="shrink-0"
                  :blink-key="blinkKey"
@@ -1084,8 +1084,8 @@ const paneScrollKey = computed(() => {
     </header>
 
     <!-- Split workbench, multi-column: the 32px column header above already names this
-         Bot, so this row carries only the metadata — the same shared 28px strip the
-         Session column renders, which is what keeps both column tops at 60px. -->
+         Bot, so this row carries only the metadata — the same shared 32px strip the
+         Session column renders, which is what keeps both column tops at 64px. -->
     <OverflowChipStrip v-else data-test="split-bot-strip">
       <template #leading>
         <div class="max-w-[11rem] min-w-0">

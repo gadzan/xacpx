@@ -29,6 +29,7 @@ const CHIPS = ["alpha", "beta", "gamma", "delta", "epsilon"];
 
 function mountStrip() {
   return mount(OverflowChipStrip, {
+    attrs: { "data-test": "strip" },
     slots: {
       default: CHIPS.map((c) => `<span data-chip="${c}">${c}</span>`).join(""),
       popover: '<div data-test="popover-body">full details</div>',
@@ -49,9 +50,12 @@ describe("OverflowChipStrip", () => {
     const wrapper = mountStrip();
     const track = wrapper.find('[data-test="overflow-track"]');
     expect(track.exists()).toBe(true);
-    // `flex-nowrap` on the track is what keeps the row at 28px: a wrapping chip
-    // strip would push every column to its own height.
+    // `flex-nowrap` on the track is what keeps the row at 32px: a wrapping chip
+    // strip would push every column to its own height. The extra row height and
+    // padding give the chips breathing room without moving the message surface.
     expect(track.classes()).toContain("flex-nowrap");
+    const row = wrapper.get('[data-test="strip"]');
+    expect(row.classes()).toEqual(expect.arrayContaining(["h-8", "px-3", "gap-2"]));
     for (const chip of CHIPS) expect(wrapper.text()).toContain(chip);
     // No backdrop-filter anywhere in the row: it would become the containing
     // block for the TopicSwitcher / dispatched menu panels inside it.

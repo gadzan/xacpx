@@ -290,7 +290,7 @@ describe("SplitWorkbench.vue", () => {
     wrapper.unmount();
   });
 
-  it("multi-column: 32px identity row + the pane's shared 28px strip", async () => {
+  it("multi-column: 32px identity row + the pane's shared 32px strip", async () => {
     seedInstance();
     const wrapper = mount(SplitWorkbench, {
       props: { primary: sessionTarget("a1"), splitCompactHeader: true },
@@ -302,8 +302,8 @@ describe("SplitWorkbench.vue", () => {
     await flushPromises();
     const headers = wrapper.findAll('[data-test="split-column-header"]');
     expect(headers).toHaveLength(2);
-    // One fixed 32px identity row; the pane below owns the 28px strip, so both
-    // column tops total 60px and never drift apart.
+    // One fixed 32px identity row; the pane below owns the 32px strip, so both
+    // column tops total 64px and never drift apart.
     expect(headers[0]!.classes()).toContain("h-8");
     // No seam of its own: the identity row and the chip strip share one surface,
     // so the column reads as a single header rather than two stacked boxes.
