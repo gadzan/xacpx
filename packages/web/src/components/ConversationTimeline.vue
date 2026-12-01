@@ -100,6 +100,8 @@ const peerOwners = computed(() => peerCapsuleOwner(
   }] : []),
 ));
 const foldedPeerMessageIds = computed(() => new Set(peerOwners.value.keys()));
+const displayedRows = computed(() => rows.value.filter((row) =>
+  row.kind !== "message" || !peerFolded(row.entry)));
 const peerCapsules = computed(() => {
   const capsules = new Map<string, PeerMessageHistoryEntry[]>();
   for (const entry of props.timeline?.entries ?? []) {
@@ -326,7 +328,7 @@ defineExpose({ scrollToBottom });
       </div>
 
       <div
-        v-else-if="!loading && rows.length === 0"
+        v-else-if="!loading && displayedRows.length === 0"
         data-test="timeline-empty"
         class="flex min-h-full flex-col items-center justify-center gap-2 py-12 text-center"
       >
@@ -339,7 +341,7 @@ defineExpose({ scrollToBottom });
       </div>
 
       <div v-else class="mx-auto max-w-3xl space-y-5">
-        <template v-for="(row, index) in rows" :key="row.key">
+        <template v-for="(row, index) in displayedRows" :key="row.key">
           <DispatchedSessionCard
             v-if="dispatchedMessageOf(row)"
             :data-row-key="row.key"

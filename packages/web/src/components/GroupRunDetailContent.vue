@@ -24,6 +24,7 @@ const props = defineProps<{
   attempt?: number;
   /** Ordered replayed/combined member trace parts (empty = none recorded). */
   parts?: TurnPartDto[];
+  /** Sent receipts already scoped to this run and selected member turn. */
   sentPeerMessages?: PeerMessageHistoryEntry[];
   receivedPeerMessages?: PeerMessageHistoryEntry[];
   recordingState?: TraceReplayStatus;
@@ -70,6 +71,7 @@ const duration = useLiveDuration(() => props.memberTurn
 const nodes = computed(() => deriveTurnPresentation(recordedParts.value, {
   streaming: props.traceStreaming === true,
   sentAgentMessageById: new Map(props.sentPeerMessages?.map((message) => [message.messageId, message])),
+  includeUnclaimedSent: true,
   receivedPeerMessages: props.receivedPeerMessages,
 }).nodes);
 

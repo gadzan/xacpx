@@ -40,6 +40,9 @@ export interface TurnPresentationPlan {
 
 export interface TurnPresentationOptions {
   sentAgentMessageById?: Map<string, PeerMessageHistoryEntry>;
+  /** Append sent receipts without an exact tool-step anchor. Only safe when the
+   *  map is scoped to this run and member turn (for example Session Trace). */
+  includeUnclaimedSent?: boolean;
   /** Received peer requests that caused this member turn, rendered first. */
   receivedPeerMessages?: PeerMessageHistoryEntry[];
   streaming?: boolean;
@@ -204,17 +207,19 @@ export function deriveTurnPresentation(
       activityPlacements: new Map(),
     };
     const unclaimedSent: TurnPresentationItem[] = [];
-    const seen = new Set<string>();
-    for (const message of options.sentAgentMessageById?.values() ?? []) {
-      if (message.direction !== "sent" || seen.has(message.messageId)) continue;
-      seen.add(message.messageId);
-      unclaimedSent.push({
-        key: `agent-message:${message.messageId}`,
-        type: "agent-message",
-        message,
-        anchorToolCallId: "",
-        isLatest: false,
-      });
+    if (options.includeUnclaimedSent === true) {
+      const seen = new Set<string>();
+      for (const message of options.sentAgentMessageById?.values() ?? []) {
+        if (message.direction !== "sent" || seen.has(message.messageId)) continue;
+        seen.add(message.messageId);
+        unclaimedSent.push({
+          key: `agent-message:${message.messageId}`,
+          type: "agent-message",
+          message,
+          anchorToolCallId: "",
+          isLatest: false,
+        });
+      }
     }
     return {
       nodes: [...receivedNodes, ...(markdownNode && html.trim() ? [markdownNode] : []), ...unclaimedSent],
@@ -299,19 +304,21 @@ export function deriveTurnPresentation(
   }
 
   // A receipt may arrive after its tool step (or the trace window may omit that
-  //  step). Exact agentMessageId anchors above win; every other sent receipt is
-  //  appended once rather than disappearing from the process drawer.
+  // step). Exact agentMessageId anchors above win; a turn-scoped caller may opt
+  // into appending every other sent receipt once instead of losing it.
   const unclaimedSent: TurnPresentationItem[] = [];
-  for (const message of options.sentAgentMessageById?.values() ?? []) {
-    if (message.direction !== "sent" || anchoredMessageIds.has(message.messageId)) continue;
-    anchoredMessageIds.add(message.messageId);
-    unclaimedSent.push({
-      key: `agent-message:${message.messageId}`,
-      type: "agent-message",
-      message,
-      anchorToolCallId: "",
-      isLatest: false,
-    });
+  if (options.includeUnclaimedSent === true) {
+    for (const message of options.sentAgentMessageById?.values() ?? []) {
+      if (message.direction !== "sent" || anchoredMessageIds.has(message.messageId)) continue;
+      anchoredMessageIds.add(message.messageId);
+      unclaimedSent.push({
+        key: `agent-message:${message.messageId}`,
+        type: "agent-message",
+        message,
+        anchorToolCallId: "",
+        isLatest: false,
+      });
+    }
   }
 
   const lastLayoutActivityIndex = layout.nodes.findLastIndex((node) => node.type === "activity");

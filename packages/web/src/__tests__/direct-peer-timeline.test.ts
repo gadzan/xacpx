@@ -121,9 +121,9 @@ describe("TimelineRow peer notice", () => {
     setActivePinia(createPinia());
   });
 
-  function mountRow(entry: ConversationTimelineEntryDto) {
+  function mountRow(entry: ConversationTimelineEntryDto, peerMessageFolded = false) {
     return mount(TimelineRow, {
-      props: { row: rowOf(entry), room: DIRECT_ROOM },
+      props: { row: rowOf(entry), room: DIRECT_ROOM, peerMessageFolded },
       global: { plugins: [i18n] },
     });
   }
@@ -143,6 +143,32 @@ describe("TimelineRow peer notice", () => {
     const card = wrapper.find('[data-test="agent-message-card"]');
     expect(card.exists()).toBe(true);
     expect(card.attributes("data-direction")).toBe("received");
+  });
+
+  it.each(["received", "sent"] as const)("consumes a folded %s receipt without fallback content", (direction) => {
+    const wrapper = mountRow(peerEntry(1, { direction }), true);
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-message-card"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("sync the schema");
+    expect(wrapper.text()).not.toContain("Sent peer message");
+  });
+
+  it.each(["received", "sent"] as const)("omits folded %s rows from timeline spacing", (direction) => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { direction, runId: "run1", memberTurnId: "turn1" }),
+          botEntry(2, { runId: "run1", memberTurnId: "turn1" }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-row-key="message:m1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-row-key="message:m2"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(true);
+    expect(wrapper.text()).not.toContain("sync the schema");
+    expect(wrapper.text()).not.toContain("Sent peer message");
   });
 
   it("folds a same-turn sent receipt into a clickable capsule on the public reply", async () => {
