@@ -15,6 +15,8 @@ export interface ConversationExecutionPromptInput {
   groupExecutionToken?: string;
   directExecutionToken?: string;
   directMentionContext?: import("./direct-input-metadata").ResolvedDirectMention[];
+  /** Trusted server peer wrapper, composed after text is disarmed. */
+  trustedPeerEnvelope?: import("../control/turn-support").TrustedPeerEnvelope;
   text: string;
   accountId?: string;
   senderId: string;

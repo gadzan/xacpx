@@ -108,7 +108,7 @@ function fakeSession(alias: string, extra?: Partial<LogicalSession>): LogicalSes
   } as unknown as LogicalSession;
 }
 
-test("peerScope session shape: deterministic topic per session, hidden from listTopics", async () => {
+test("peer delivery uses the public default Topic while legacy peer Topics stay hidden", async () => {
   const current = await compose(new MemoryStateStore());
   try {
     const a = await current.control.createBot({ name: "A", agent: "codex", workspace: "backend" });
@@ -124,29 +124,27 @@ test("peerScope session shape: deterministic topic per session, hidden from list
       sourceChatKey: "chat-1",
     });
     expect(replay.id).toBe(first.id);
-    expect(first.id.startsWith("topic_peer_")).toBe(true);
-    expect(first.peerScope).toEqual({
-      sourceKind: "session",
-      sourceSessionAlias: "backend",
-      sourceChatKey: "chat-1",
-    });
+    expect(first.id).toBe(createDirectTopicId(a.id));
+    expect(first.peerScope).toBeUndefined();
     const otherChat = await current.runtime.runs.ensurePeerTopic(a.id, {
       sourceKind: "session",
       sourceSessionAlias: "backend",
       sourceChatKey: "chat-2",
     });
-    expect(otherChat.id).not.toBe(first.id);
+    expect(otherChat.id).toBe(first.id);
     const botScope = await current.runtime.runs.ensurePeerTopic(a.id, {
       sourceConversationId: conv,
       sourceTopicId: createDirectTopicId(a.id),
       sourceBotId: a.id,
     });
-    expect(botScope.id).not.toBe(first.id);
-    expect(botScope.peerScope?.sourceKind ?? "bot").toBe("bot");
+    expect(botScope.id).toBe(first.id);
+    const legacyId = "topic_peer_legacy";
+    current.state.conversation_topics[legacyId] = { ...first, id: legacyId, peerScope: { sourceConversationId: conv, sourceTopicId: first.id, sourceBotId: a.id } };
     const listed = current.control.listTopics(conv).map((t) => t.id);
-    expect(listed).not.toContain(first.id);
-    expect(listed).not.toContain(botScope.id);
-    expect(current.runtime.runs.isPeerTopic(first.id)).toBe(true);
+    expect(listed).toContain(first.id);
+    expect(listed).not.toContain(legacyId);
+    expect(current.runtime.runs.isPeerTopic(first.id)).toBe(false);
+    expect(current.runtime.runs.isPeerTopic(legacyId)).toBe(true);
   } finally {
     await current.runtime.shutdown();
   }
@@ -283,7 +281,7 @@ test("bot->session send calls deliverToSession with replyTo; brt_ and archived e
   }
 });
 
-test("session->bot deliverFromSession lands in private peer topic with replyTo", async () => {
+test("session->bot deliverFromSession lands in the public Topic with orchestration authority and replyTo", async () => {
   const current = await compose(new MemoryStateStore());
   try {
     const b = await current.control.createBot({ name: "B", agent: "codex", workspace: "backend" });
@@ -298,15 +296,8 @@ test("session->bot deliverFromSession lands in private peer topic with replyTo",
     });
     expect(out.messageId).toBe("sess-1");
     const conv = createDirectConversationId(b.id);
-    const peer = Object.values(current.state.conversation_topics).find((t) => !!t.peerScope)!;
-    expect(peer.conversationId).toBe(conv);
-    expect(peer.peerScope).toEqual({
-      sourceKind: "session",
-      sourceSessionAlias: "backend",
-      sourceChatKey: "backend",
-    });
-    expect(current.control.listTopics(conv).some((t) => t.id === peer.id)).toBe(false);
-    const runs = current.runtime.store.listRuns(conv, peer.id);
+    const topicId = createDirectTopicId(b.id);
+    const runs = current.runtime.store.listRuns(conv, topicId);
     expect(runs).toHaveLength(1);
     const request = current.runtime.store.getMessage(runs[0]!.requestMessageId)!;
     expect(request.inputMetadata?.peer).toMatchObject({
@@ -314,9 +305,16 @@ test("session->bot deliverFromSession lands in private peer topic with replyTo",
       fromHandle: "backend",
       fromName: "Backend",
       fromKind: "session",
+      fromAgent: "codex",
+      fromWorkspace: "/tmp/backend",
       replyTo: "r1",
       depth: 1,
     });
+    const member = current.runtime.store.listMemberTurns(runs[0]!.id)[0]!;
+    expect(member.origin).toBe("handoff");
+    const dispatch = current.runtime.store.getDispatchForMemberTurn(member.id)!;
+    expect(dispatch.authorityEpoch).toBeUndefined();
+    expect(dispatch.humanIngress).toBeUndefined();
     // Idempotent on messageId: a retry replays the same durable admission.
     const replay = await current.runtime.directMessaging.deliverFromSession({
       fromSessionAlias: "backend",
@@ -326,7 +324,7 @@ test("session->bot deliverFromSession lands in private peer topic with replyTo",
       toBotId: b.id,
     });
     expect(replay.messageId).toBe("sess-1");
-    expect(current.runtime.store.listRuns(conv, peer.id)).toHaveLength(1);
+    expect(current.runtime.store.listRuns(conv, topicId)).toHaveLength(1);
   } finally {
     await current.runtime.shutdown();
   }
@@ -385,7 +383,7 @@ test("Bot→Bot task lands with from-kind bot; child replies via from to parent"
         const dms = current.runtime.directMessaging;
         const store = current.runtime.store;
         if (phase === 1) {
-          // Parent turn: deliver the task into the child's private peer topic
+          // Parent turn: deliver the task into the child's public default Topic
           // through the parent's own execution binding.
           const member = store.listMemberTurns(parentRunId).find((m) => m.state === "running")!;
           const dispatch = store.getDispatchForMemberTurn(member.id)!;
@@ -413,12 +411,7 @@ test("Bot→Bot task lands with from-kind bot; child replies via from to parent"
         }
         if (phase === 2) {
           // Child turn: answer the parent through the received `from` handle.
-          const peerTopic = await current.runtime.runs.ensurePeerTopic(childId, {
-            sourceConversationId: parentConv(),
-            sourceTopicId: parentTopic(),
-            sourceBotId: parentId,
-          });
-          const run = store.listRuns(childConv(), peerTopic.id).find((r) => r.state === "running")!;
+          const run = store.listRuns(childConv(), createDirectTopicId(childId)).find((r) => r.state === "running")!;
           const member = store.listMemberTurns(run.id).find((m) => m.state === "running")!;
           const peer = store.getMessage(run.requestMessageId)?.inputMetadata?.peer;
           expect(peer?.fromKind).toBe("bot");
@@ -464,29 +457,20 @@ test("Bot→Bot task lands with from-kind bot; child replies via from to parent"
     await current.runtime.dispatcher.kick();
     expect((await current.control.getRun(parentRunId)).state).toBe("completed");
     await current.runtime.dispatcher.kick();
-    const childPeer = await current.runtime.runs.ensurePeerTopic(childId, {
-      sourceConversationId: parentConv(),
-      sourceTopicId: parentTopic(),
-      sourceBotId: parentId,
-    });
-    // The task ran in the child's private peer topic, never the default one.
-    expect(childPeer.id.startsWith("topic_peer_")).toBe(true);
-    const childRuns = current.runtime.store.listRuns(childConv(), childPeer.id);
+    const childTopicId = createDirectTopicId(childId);
+    const childRuns = current.runtime.store.listRuns(childConv(), childTopicId);
     expect(childRuns).toHaveLength(1);
     expect(childRuns[0]!.state).toBe("completed");
     await current.runtime.dispatcher.kick();
-    // The child's reply landed back in the parent's private peer topic.
-    const parentReply = await current.runtime.runs.ensurePeerTopic(parentId, {
-      sourceConversationId: childConv(),
-      sourceTopicId: childPeer.id,
-      sourceBotId: childId,
-    });
-    const replyRuns = current.runtime.store.listRuns(parentConv(), parentReply.id);
-    expect(replyRuns).toHaveLength(1);
-    expect(replyRuns[0]!.state).toBe("completed");
+    // The child's reply landed back in the parent's public default Topic.
+    const parentReplyId = createDirectTopicId(parentId);
+    const replyRuns = current.runtime.store.listRuns(parentConv(), parentReplyId);
+    expect(replyRuns).toHaveLength(2);
+    const replyRun = replyRuns.find((run) => current.runtime.store.getMessage(run.requestMessageId)?.inputMetadata?.peer?.sourceBotId === childId)!;
+    expect(replyRun.state).toBe("completed");
     const messages = current.runtime.store.listMessages({
       conversationId: parentConv(),
-      topicId: parentReply.id,
+      topicId: parentReplyId,
       limit: 50,
     });
     expect(messages.some((m) => m.content.includes("child reply"))).toBe(true);

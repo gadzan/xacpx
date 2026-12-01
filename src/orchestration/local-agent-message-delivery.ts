@@ -1,4 +1,4 @@
-import type { PeerTurnOrigin } from "../control/turn-support";
+import type { PeerTurnOrigin, TrustedPeerEnvelope } from "../control/turn-support";
 import type { ResolvedSession, SessionTransport } from "../transport/types";
 import {
   MessageInjectionError,
@@ -30,6 +30,7 @@ export class LocalAgentMessageDeliveryAdapter {
         /** v0.4: "interrupt" selects the TurnQueue control-plane preempt path;
          *  every other mode keeps the non-cancelling peer turn path. */
         requestedMode?: AgentMessageMode,
+        trustedPeerEnvelope?: TrustedPeerEnvelope,
       ) => Promise<{
         status: "injected" | "queued";
         modeUsed?: "prompt" | "queue" | "interrupt";
@@ -61,19 +62,32 @@ export class LocalAgentMessageDeliveryAdapter {
       );
     }
     if (target.runtime.kind === "logical" && this.deps.deliverLogicalTurn) {
+      const envelope = /^(<xacpx-message\b[^>]*>\n)[\s\S]*\n(<\/xacpx-message>)$/.exec(renderedText);
       const peerOrigin: PeerTurnOrigin = {
         requestMessageId: message.id,
         completion: message.completion ?? "none",
         source: message.from,
         target: message.to,
       };
-      const res = await this.deps.deliverLogicalTurn(
-        target.runtime.alias,
-        renderedText,
-        message.id,
-        peerOrigin,
-        message.requestedMode,
-      );
+      const trustedPeerEnvelope = envelope
+        ? { prefix: envelope[1]!, suffix: `\n${envelope[2]}` }
+        : undefined;
+      const res = trustedPeerEnvelope
+        ? await this.deps.deliverLogicalTurn(
+          target.runtime.alias,
+          message.content,
+          message.id,
+          peerOrigin,
+          message.requestedMode,
+          trustedPeerEnvelope,
+        )
+        : await this.deps.deliverLogicalTurn(
+          target.runtime.alias,
+          renderedText,
+          message.id,
+          peerOrigin,
+          message.requestedMode,
+        );
       return {
         status: res.status,
         modeUsed: res.modeUsed ?? "queue",

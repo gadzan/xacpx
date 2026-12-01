@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { AlertCircle, Clock, GitFork, ListTree, MessageSquare } from "lucide-vue-next";
-import type { ConversationMessageDto } from "@ganglion/xacpx-relay-protocol";
+import type { ConversationMessageDto, PeerMessageHistoryEntry } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "./TranscriptRow.vue";
 import AgentMessageCard from "./AgentMessageCard.vue";
+import PeerChipGroup from "./PeerChipGroup.vue";
 import ConversationBubble from "./ConversationBubble.vue";
 import ConversationMeta from "./ConversationMeta.vue";
 import BotAvatar from "./BotAvatar.vue";
@@ -46,6 +47,10 @@ const props = defineProps<{
    *  many Bots speak there, so the reader cannot infer the speaker from the
    *  pane. Direct rooms can drop them below lg. */
   keepMobileIdentity?: boolean;
+  /** Peer notices folded into this reply's compact Trace capsule. */
+  peerMessages?: PeerMessageHistoryEntry[];
+  /** True for a peer notice whose public reply owns the capsule. */
+  peerMessageFolded?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -83,8 +88,12 @@ const peerMessageEntry = computed(() =>
 const messageDetail = computed(() => ({
   ...(props.row.kind === "message"
     ? {
-        ...(props.row.entry.runId ? { runId: props.row.entry.runId } : {}),
-        ...(props.row.entry.memberTurnId ? { memberTurnId: props.row.entry.memberTurnId } : {}),
+        ...(props.row.entry.runId || props.row.entry.message.runId || props.row.entry.message.peerReceipt?.runId
+          ? { runId: (props.row.entry.runId || props.row.entry.message.runId || props.row.entry.message.peerReceipt?.runId)! }
+          : {}),
+        ...(props.row.entry.memberTurnId || props.row.entry.message.memberTurnId || props.row.entry.message.peerReceipt?.memberTurnId
+          ? { memberTurnId: (props.row.entry.memberTurnId || props.row.entry.message.memberTurnId || props.row.entry.message.peerReceipt?.memberTurnId)! }
+          : {}),
       }
     : {}),
   ...(props.row.kind === "activity"
@@ -284,6 +293,11 @@ const noticeToneClass = computed(() => {
       </button>
     </template>
     <div class="flex w-full min-w-0 flex-col items-start space-y-2">
+      <PeerChipGroup
+        v-if="peerMessages?.length"
+        :messages="peerMessages"
+        @click="emit('openDetail', messageDetail)"
+      />
       <div
         data-test="timeline-bot-message"
         class="conversation-bubble agent-bubble min-w-0 max-w-full text-sm leading-relaxed text-fg"
@@ -339,7 +353,7 @@ const noticeToneClass = computed(() => {
 
   <!-- Direct peer notice: sent/received card, like sessions. -->
   <div
-    v-else-if="row.kind === 'message' && message?.peerReceipt && peerMessageEntry"
+    v-else-if="row.kind === 'message' && message?.peerReceipt && peerMessageEntry && !peerMessageFolded"
     data-test="timeline-peer-message"
     :data-direction="peerMessageEntry.direction"
     class="w-full"

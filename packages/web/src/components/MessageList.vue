@@ -11,11 +11,12 @@ import TraceLiveStack from "./TraceLiveStack.vue";
 import ConversationBubble from "./ConversationBubble.vue";
 import ConversationMeta from "./ConversationMeta.vue";
 import ConversationSkeleton from "./ConversationSkeleton.vue";
-import { AlertCircle, ArrowLeft, ArrowRight, CircleStop, Clock, GitFork, Loader2, RotateCcw, TriangleAlert } from "lucide-vue-next";
+import { AlertCircle, CircleStop, Clock, GitFork, Loader2, RotateCcw, TriangleAlert } from "lucide-vue-next";
 import AgentMessageCard from "./AgentMessageCard.vue";
 import TranscriptRow from "./TranscriptRow.vue";
 import LiveTurnAvatar from "./LiveTurnAvatar.vue";
 import ThinkingDots from "./ThinkingDots.vue";
+import PeerChipGroup from "./PeerChipGroup.vue";
 import TranscriptJumpLatest from "./TranscriptJumpLatest.vue";
 import { fmtDateTime } from "../lib/format";
 import {
@@ -218,36 +219,18 @@ function receivedTriggerOf(m: ChatMessage): PeerMessageHistoryEntry | undefined 
   return entry?.direction === "received" ? entry : undefined;
 }
 
-interface PeerChip {
-  key: string;
-  direction: "sent" | "received";
-  name: string;
-  count: number;
-}
-
-function peerChipsOf(m: ChatMessage): PeerChip[] {
-  const chips: PeerChip[] = [];
-  const add = (entry: PeerMessageHistoryEntry): void => {
-    const key = `${entry.direction}:${entry.peer.handle}`;
-    const found = chips.find((c) => c.key === key);
-    if (found) found.count += 1;
-    else chips.push({
-      key,
-      direction: entry.direction,
-      name: entry.peer.displayName || entry.peer.handle,
-      count: 1,
-    });
-  };
+function peerMessagesOf(m: ChatMessage): PeerMessageHistoryEntry[] {
+  const messages: PeerMessageHistoryEntry[] = [];
   const trigger = receivedTriggerOf(m);
-  if (trigger) add(trigger);
+  if (trigger) messages.push(trigger);
   const parts = m.structured?.parts;
   if (parts?.length) {
     for (const id of anchoredAgentMessageIds(parts)) {
       const entry = sentAgentMessageById.value.get(id);
-      if (entry?.direction === "sent") add(entry);
+      if (entry?.direction === "sent") messages.push(entry);
     }
   }
-  return chips;
+  return messages;
 }
 
 function messageKey(m: ChatMessage, index: number): string {
@@ -753,29 +736,11 @@ watch(
           </div>
           <!-- ASSISTANT row -->
           <TranscriptRow v-else-if="!m.structured?.agentMessage" :driver="driver" hide-identity-on-mobile :class="enterRowClass" :style="enterStyle(i)">
-            <button
-              v-if="traceCollapsedOf(m) && peerChipsOf(m).length > 0"
-              type="button"
-              data-test="turn-peer-summary"
-              class="flex flex-wrap items-center gap-1.5 bg-transparent p-0 text-left"
-              :aria-expanded="false"
-              :title="$t('turnTrace.toggleTrace')"
+            <PeerChipGroup
+              v-if="traceCollapsedOf(m) && peerMessagesOf(m).length > 0"
+              :messages="peerMessagesOf(m)"
               @click="toggleTraceOf(m)"
-            >
-              <span
-                v-for="chip in peerChipsOf(m)"
-                :key="chip.key"
-                data-test="turn-peer-chip"
-                :data-direction="chip.direction"
-                :data-arrow="chip.direction === 'sent' ? 'right' : 'left'"
-                class="inline-flex max-w-full items-center gap-1 rounded-lg border border-hairline bg-bg/60 px-2 py-1 text-xs text-fg-muted shadow-press transition-colors hover:bg-fill-hover hover:text-fg dark:bg-white/[0.04]"
-              >
-                <ArrowRight v-if="chip.direction === 'sent'" :size="12" class="shrink-0 text-accent" />
-                <ArrowLeft v-else :size="12" class="shrink-0 text-accent" />
-                <span class="truncate font-medium text-fg">{{ chip.name }}</span>
-                <span v-if="chip.count > 1" class="shrink-0">×{{ chip.count }}</span>
-              </span>
-            </button>
+            />
             <div
               v-else-if="receivedTriggerOf(m)"
               data-test="turn-peer-trigger"

@@ -20,6 +20,8 @@ export interface ConversationTurnRunInput {
   groupExecutionToken?: string;
   directExecutionToken?: string;
   directMentionContext?: import("./direct-input-metadata").ResolvedDirectMention[];
+  /** Trusted server peer wrapper, composed after text is disarmed. */
+  trustedPeerEnvelope?: import("../control/turn-support").TrustedPeerEnvelope;
   text: string;
   media?: PromptAttachmentRef[];
   agentMentions?: import("@ganglion/xacpx-relay-protocol").AgentMention[];
@@ -156,6 +158,7 @@ export class ControlConversationTurnRunner implements ConversationTurnRunner {
     const provider = this.control.promptImmediate({
       ...(input.directExecutionToken ? { directExecutionToken: input.directExecutionToken } : {}),
       ...(input.directMentionContext ? { directMentionContext: input.directMentionContext } : {}),
+      ...(input.trustedPeerEnvelope ? { trustedPeerEnvelope: input.trustedPeerEnvelope } : {}),
       ...(input.agentMentions ? { agentMentions: input.agentMentions } : {}),
       ...(input.groupExecutionToken ? { groupExecutionToken: input.groupExecutionToken } : {}),
       chatKey,

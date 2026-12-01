@@ -1590,7 +1590,7 @@ test("a stale claim fence from kick does not fail-close accept", async () => {
 });
 
 
-test("real Direct transport sends to cold Bot in private peer scope, deduplicates and revokes its capability",async()=>{
+test("real Direct transport sends to cold Bot public Topic with orchestration isolation, deduplication and trusted envelope",async()=>{
  const {createDirectTopicId}=await import("../../../src/domain/ids");
  let consoleAgent!:ConsoleAgent,current!:Awaited<ReturnType<typeof compose>>,target="",sourceToken="";
  const physical:{session:ResolvedSession;text:string}[]=[];
@@ -1605,7 +1605,7 @@ test("real Direct transport sends to cold Bot in private peer scope, deduplicate
    await expect(current.runtime.directMessaging.send(binding,{to:target,content:"work",mode:"interrupt"})).rejects.toMatchObject({code:"messaging_mode_unavailable"});
    const one=await current.runtime.directMessaging.send(binding,{to:target,content:"PRIVATE WORK"}),two=await current.runtime.directMessaging.send(binding,{to:target,content:"PRIVATE WORK"});
    expect(one.status).toBe("queued");expect(two.messageId).toBe(one.messageId);expect(two.deduplicated).toBe(true);
-  }else{expect(text).toContain("orchestration input with no human authority");expect(text).toContain("PRIVATE WORK");expect(session.mcpSourceHandle).not.toBe(sourceToken);}
+  }else{expect(text).toContain("orchestration input with no human authority");expect(text).toContain("PRIVATE WORK");expect(text).toContain("<xacpx-message ");expect(text).not.toContain("&lt;xacpx-message");expect(session.mcpSourceHandle).not.toBe(sourceToken);}
   return {text:"done"};},cancel:async()=>{}} as unknown as SessionTransport;
  consoleAgent=new ConsoleAgent(new CommandRouter(current.sessions,transport,createConfig()));
  try{
@@ -1614,15 +1614,17 @@ test("real Direct transport sends to cold Bot in private peer scope, deduplicate
   const scope={conversationId:createDirectConversationId(a.id),topicId:createDirectTopicId(a.id)};
   await current.control.promptConversation({...scope,requestId:"direct-source",text:"source work"});await current.runtime.dispatcher.kick();
   expect(physical).toHaveLength(2);expect(physical[1]?.session.alias).not.toBe(physical[0]?.session.alias);
-  const targetConv=createDirectConversationId(b.id),peer=Object.values(current.state.conversation_topics).find(t=>!!t.peerScope)!;
-  expect(peer.conversationId).toBe(targetConv);expect(current.control.listTopics(targetConv).some(t=>t.id===peer.id)).toBe(false);
-  const targetHistory=current.control.conversationHistory({conversationId:targetConv,topicId:createDirectTopicId(b.id)}).messages;expect(targetHistory).toHaveLength(1);expect(targetHistory[0]?.role).toBe("system");expect(targetHistory[0]?.peerReceipt).toMatchObject({direction:"received",content:"PRIVATE WORK",peerBotId:a.id});const sourceHistory=current.control.conversationHistory({...scope}).messages.filter(m=>m.peerReceipt!==undefined);expect(sourceHistory).toHaveLength(1);expect(sourceHistory[0]?.peerReceipt).toMatchObject({direction:"sent",content:"PRIVATE WORK",peerBotId:b.id});
-  const peerRuns=current.runtime.store.listRuns(targetConv,peer.id);expect(peerRuns).toHaveLength(1);expect(peerRuns[0]?.state).toBe("completed");
+  const targetConv=createDirectConversationId(b.id),targetTopic=createDirectTopicId(b.id);
+  expect(current.control.listTopics(targetConv).some(t=>t.id===targetTopic)).toBe(true);
+  const targetHistory=current.control.conversationHistory({conversationId:targetConv,topicId:targetTopic}).messages;const targetPeers=targetHistory.filter(m=>m.peerReceipt!==undefined);expect(targetPeers).toHaveLength(1);expect(targetPeers[0]?.role).toBe("system");expect(targetPeers[0]?.peerReceipt).toMatchObject({direction:"received",content:"PRIVATE WORK",peerBotId:a.id});const sourceHistory=current.control.conversationHistory({...scope}).messages.filter(m=>m.peerReceipt!==undefined);expect(sourceHistory).toHaveLength(1);expect(sourceHistory[0]?.peerReceipt).toMatchObject({direction:"sent",content:"PRIVATE WORK",peerBotId:b.id});
+  const peerRuns=current.runtime.store.listRuns(targetConv,targetTopic);expect(peerRuns).toHaveLength(1);expect(peerRuns[0]?.state).toBe("completed");
   const request=current.runtime.store.getMessage(peerRuns[0]!.requestMessageId)!;expect(request.role).toBe("bot");expect(request.senderBotId).toBe(a.id);expect(request.inputMetadata?.peer?.depth).toBe(1);
-  expect(()=>current.control.getRun(peerRuns[0]!.id)).toThrow();
-  expect(published.filter(event=>event.type==="conversation-message" && event.message.topicId===peer.id)).toHaveLength(0);expect(published.filter(event=>event.type==="conversation-message" && event.message.peerReceipt?.direction==="received")).toHaveLength(1);expect(published.filter(event=>event.type==="conversation-message" && event.message.peerReceipt?.direction==="sent")).toHaveLength(1);
-  await expect(current.control.operateConversationWorktree({action:"preview",runId:peerRuns[0]!.id,botIds:[b.id]})).rejects.toMatchObject({code:"run_not_found"});
-  await expect(current.control.promptConversation({conversationId:targetConv,topicId:peer.id,requestId:peerRuns[0]!.requestId,text:request.content})).rejects.toMatchObject({code:"topic_not_found"});
+  const targetDetail=current.control.getRun(peerRuns[0]!.id);expect(targetDetail.memberTurns[0]?.origin).toBe("handoff");expect(current.runtime.store.getDispatchForMemberTurn(targetDetail.memberTurns[0]!.id)?.authorityEpoch).toBeUndefined();
+  const authoritySql=await createSqlDriver(current.sqlitePath);try{expect(authoritySql.get("SELECT authority_epoch, human_ingress FROM pending_dispatches WHERE member_turn_id = ?",[targetDetail.memberTurns[0]!.id])).toMatchObject({authority_epoch:null,human_ingress:null});}finally{authoritySql.close();}
+  expect(published.filter(event=>event.type==="conversation-message" && event.message.peerReceipt?.direction==="received")).toHaveLength(1);expect(published.filter(event=>event.type==="conversation-message" && event.message.peerReceipt?.direction==="sent")).toHaveLength(1);
+  const legacyId="topic_peer_legacy";current.state.conversation_topics[legacyId]={...current.state.conversation_topics[targetTopic]!,id:legacyId,peerScope:{sourceConversationId:scope.conversationId,sourceTopicId:scope.topicId,sourceBotId:a.id}};
+  expect(current.control.listTopics(targetConv).some(t=>t.id===legacyId)).toBe(false);
+  await expect(current.control.promptConversation({conversationId:targetConv,topicId:legacyId,requestId:"legacy-peer",text:"hidden"})).rejects.toMatchObject({code:"topic_not_found"});
   expect(()=>current.runtime.directMessaging.listReachable({coordinatorSession:sourceToken,sourceHandle:sourceToken})).toThrow();
   expect(()=>current.runtime.directMessaging.listReachable({coordinatorSession:"fake",sourceHandle:target})).toThrow();
  }finally{await current.runtime.shutdown();}

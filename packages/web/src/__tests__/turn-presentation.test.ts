@@ -429,11 +429,14 @@ describe("deriveTurnPresentation", () => {
     ]);
   });
 
-  it("emits no agent-message item when the map has no entry for the step's message id", () => {
+  it("appends an unclaimed sent receipt when no step carries its message id", () => {
     expect(visibleShape(
       [{ type: "tool", step: sendStep("send-1", "m1") }],
       { sentAgentMessageById: new Map([["other", sentEntry("other")]]) },
-    )).toEqual([{ type: "tool", id: "send-1" }]);
+    )).toEqual([
+      { type: "tool", id: "send-1" },
+      { type: "agent-message", id: "other", anchor: "" },
+    ]);
   });
 
   it("anchors two sends in tool order (no swap)", () => {
@@ -476,6 +479,43 @@ describe("deriveTurnPresentation", () => {
     )).toEqual([
       { type: "subagent", id: "agent-1" },
       { type: "agent-message", id: "m1", anchor: "send-child" },
+    ]);
+  });
+
+  it("keeps exact anchors and injects only unclaimed sent receipts", () => {
+    expect(visibleShape(
+      [
+        { type: "tool", step: sendStep("send-1", "m1") },
+        { type: "tool", step: sendStep("send-2", "m2") },
+      ],
+      {
+        sentAgentMessageById: new Map([
+          ["m1", sentEntry("m1")],
+          ["m2", sentEntry("m2")],
+          ["m3", sentEntry("m3")],
+        ]),
+      },
+    )).toEqual([
+      { type: "tool", id: "send-1" },
+      { type: "agent-message", id: "m1", anchor: "send-1" },
+      { type: "tool", id: "send-2" },
+      { type: "agent-message", id: "m2", anchor: "send-2" },
+      { type: "agent-message", id: "m3", anchor: "" },
+    ]);
+  });
+
+  it("puts received triggers first even when the turn has no activities", () => {
+    const received: PeerMessageHistoryEntry = { ...sentEntry("received"), direction: "received", status: "delivered" };
+    expect(visibleShape(
+      [{ type: "text", text: "reply" }],
+      {
+        sentAgentMessageById: new Map([["m1", sentEntry("m1")]]),
+        receivedPeerMessages: [received],
+      },
+    )).toEqual([
+      { type: "agent-message", id: "received", anchor: "" },
+      { type: "text", text: "reply" },
+      { type: "agent-message", id: "m1", anchor: "" },
     ]);
   });
 

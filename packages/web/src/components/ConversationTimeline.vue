@@ -6,15 +6,18 @@ import { useChatStore } from "../stores/chat";
 import { useDirectBotsStore } from "../stores/direct-bots";
 import { useGroupsStore } from "../stores/groups";
 import { GitFork, Loader2, MessagesSquare } from "lucide-vue-next";
-import type { ConversationMessageDto, ConversationTimelineDto, TopicForkDto } from "@ganglion/xacpx-relay-protocol";
+import type { ConversationMessageDto, ConversationTimelineDto, PeerMessageHistoryEntry, TopicForkDto } from "@ganglion/xacpx-relay-protocol";
 import TimelineRow from "./TimelineRow.vue";
 import TranscriptJumpLatest from "./TranscriptJumpLatest.vue";
+import { peerCapsuleOwner } from "../lib/timeline-peer";
+import { peerReceiptToHistoryEntry } from "../lib/peer-receipt";
 import ConversationSkeleton from "./ConversationSkeleton.vue";
 import {
   buildTimelineRows,
   timelineHasMoreBefore,
   type RoomView,
   type TimelineLiveTurn,
+  type TimelineMessageEntry,
   type TimelineRow as TimelineRowType,
 } from "../lib/room-view";
 function dispatchedMessageOf(row: TimelineRowType): ConversationMessageDto | null {
@@ -82,6 +85,30 @@ const rows = computed(() => buildTimelineRows({
   conversationId: props.room.conversationId,
   topicId: props.room.topicId,
 }));
+
+/** Peer notices share their public reply's capsule when that reply is visible.
+ *  Sent-only turns have no owner and retain the standalone card fallback. */
+const peerOwners = computed(() => peerCapsuleOwner(props.timeline?.entries ?? []));
+const foldedPeerMessageIds = computed(() => new Set(peerOwners.value.keys()));
+const peerCapsules = computed(() => {
+  const capsules = new Map<string, PeerMessageHistoryEntry[]>();
+  for (const entry of props.timeline?.entries ?? []) {
+    if (entry.kind !== "message" || !entry.message.peerReceipt) continue;
+    const owner = peerOwners.value.get(entry.message.peerReceipt.messageId);
+    if (!owner) continue;
+    const peers = capsules.get(owner) ?? [];
+    peers.push(peerReceiptToHistoryEntry({
+      conversationId: entry.message.conversationId,
+      peerReceipt: entry.message.peerReceipt,
+    }));
+    capsules.set(owner, peers);
+  }
+  return capsules;
+});
+function peerFolded(entry: TimelineMessageEntry): boolean {
+  const id = entry.message.peerReceipt?.messageId;
+  return id !== undefined && foldedPeerMessageIds.value.has(id);
+}
 
 const hasMoreBefore = computed(() => timelineHasMoreBefore(props.timeline));
 /**
@@ -318,6 +345,8 @@ defineExpose({ scrollToBottom });
             :is-run-queued="isRunQueued"
             :keep-mobile-identity="keepMobileIdentity"
             :fork-message="forkMessage"
+            :peer-messages="peerCapsules.get(row.kind === 'message' ? row.entry.message.id : '')"
+            :peer-message-folded="row.kind === 'message' && peerFolded(row.entry)"
             @open-detail="(payload) => emit('openDetail', payload)"
           />
         </template>

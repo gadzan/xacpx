@@ -4,6 +4,7 @@ import type {
   ConversationRunDto,
   InteractionValueDto,
   MemberTurnSummaryDto,
+  PeerMessageHistoryEntry,
   PlanEntryDto,
   TurnPartDto,
 } from "@ganglion/xacpx-relay-protocol";
@@ -30,6 +31,8 @@ const props = defineProps<{
   attempt?: number;
   attempts?: number[];
   parts?: TurnPartDto[];
+  sentPeerMessages?: PeerMessageHistoryEntry[];
+  receivedPeerMessages?: PeerMessageHistoryEntry[];
   recordingState?: "complete" | "recording" | "interrupted" | "unavailable";
   plan?: PlanEntryDto[];
   traceLoading?: boolean;
@@ -119,6 +122,7 @@ function closeSheet(): void {
         :participants="participants" :budget="budget" :interactions="interactions"
         :capability="capability" :cancel-pending="cancelPending"
         :attempt="attempt" :attempts="attempts" :parts="parts"
+        :sent-peer-messages="sentPeerMessages" :received-peer-messages="receivedPeerMessages"
         :recording-state="recordingState" :plan="plan"
         :trace-loading="traceLoading" :trace-error="traceError"
         :trace-has-earlier="traceHasEarlier" :trace-streaming="traceStreaming"
@@ -139,6 +143,7 @@ function closeSheet(): void {
       :id="id" :anchor-el="anchorEl"
       :run="run" :topic-title="topicTitle"
       :attempt="attempt" :attempts="attempts" :parts="parts"
+      :sent-peer-messages="sentPeerMessages" :received-peer-messages="receivedPeerMessages"
       :recording-state="recordingState"
       :plan="plan" :trace-loading="traceLoading" :trace-error="traceError"
       :trace-has-earlier="traceHasEarlier" :trace-streaming="traceStreaming"

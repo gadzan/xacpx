@@ -33,7 +33,7 @@ interface Binding {
   generation: number;
 }
 
-/** Orchestration-worker contract: deliver a peer message into a Bot's private Topic. */
+/** Orchestration-worker contract: deliver a peer message into a Bot's public Direct Topic. */
 export interface BotPeerDeliveryInput {
   toBotId: string;
   fromHandle: string;
@@ -338,11 +338,10 @@ export class DirectMessagingService {
 
   /**
    * Best-effort observability: project one sent/received peer message onto
-   * a public Direct timeline as a role:"system" notice. Never throws:
-   * delivery already succeeded and a receipt write must not fail the tool
-   * call. The private peer Topic that executed the delivery stays hidden;
-   * the notice is read-only and never triggers execution or public-memory
-   * indexing.
+   * a public Direct timeline as a role:"system" sent notice. Received peer
+   * requests project directly from their durable admission row, so no second
+   * receipt is written. Never throws: delivery already succeeded and a receipt
+   * write must not fail the tool call.
    */
   private projectPeerReceipt(input: {
     conversationId: string;
@@ -602,6 +601,8 @@ export class DirectMessagingService {
           fromHandle,
           fromName: senderBot.name,
           fromKind: "bot",
+          fromAgent: senderBot.agent,
+          fromWorkspace: senderBot.workspace,
           ...(args.replyTo ? { replyTo: args.replyTo } : {}),
           depth,
         },
@@ -632,26 +633,6 @@ export class DirectMessagingService {
         memberTurnId: source.id,
       });
     }
-    const receivedTarget = this.defaultPublicTopic(targetBotId);
-    if (receivedTarget) {
-      this.projectPeerReceipt({
-        ...receivedTarget,
-        messageId,
-        direction: "received",
-        peer: {
-          handle: fromHandle,
-          displayName: senderBot.name,
-          agent: senderBot.agent,
-          workspace: senderBot.workspace,
-        },
-        peerBotId: source.botId,
-        content: args.content,
-        createdAt: this.input.now?.().toISOString() ?? new Date().toISOString(),
-        ...(args.replyTo ? { replyTo: args.replyTo } : {}),
-        senderBotId: source.botId,
-        runId: accepted.run.id,
-      });
-    }
     return {
       messageId,
       status: "queued",
@@ -662,8 +643,8 @@ export class DirectMessagingService {
   }
 
   /**
-   * Session → Bot ingress. Lands in the target Bot's private peer Topic for
-   * the originating session and admits one Direct prompt. Idempotent on
+   * Session → Bot ingress. Lands in the target Bot's public Direct Topic and
+   * admits one orchestration Direct prompt. Idempotent on
    * messageId: a retry replays the same durable admission.
    */
   async deliverFromSession(input: {
@@ -696,7 +677,8 @@ export class DirectMessagingService {
       sourceChatKey: input.sourceChatKey ?? input.fromSessionAlias,
     };
     const topic = await this.input.runs.ensurePeerTopic(input.toBotId, scope);
-    const accepted = await this.input.runs.acceptDirectPrompt({
+    const session = this.input.state.sessions[input.fromSessionAlias];
+    await this.input.runs.acceptDirectPrompt({
       botId: input.toBotId,
       conversationId: topic.conversationId,
       topicId: topic.id,
@@ -711,30 +693,13 @@ export class DirectMessagingService {
           fromHandle: input.fromSessionAlias,
           fromName: input.fromName,
           fromKind: "session",
+          fromAgent: typeof session?.agent === "string" ? session.agent : "session",
+          ...(typeof session?.workspace === "string" ? { fromWorkspace: session.workspace } : {}),
           ...(input.replyTo ? { replyTo: input.replyTo } : {}),
           depth: 1,
         },
       },
     });
-    const receivedTarget = this.defaultPublicTopic(input.toBotId);
-    if (receivedTarget) {
-      const session = this.input.state.sessions[input.fromSessionAlias];
-      this.projectPeerReceipt({
-        ...receivedTarget,
-        messageId: input.messageId,
-        direction: "received",
-        peer: {
-          handle: input.fromSessionAlias,
-          displayName: input.fromName,
-          agent: typeof session?.agent === "string" ? session.agent : "session",
-          ...(typeof session?.workspace === "string" ? { workspace: session.workspace } : {}),
-        },
-        content: input.content,
-        createdAt: this.input.now?.().toISOString() ?? new Date().toISOString(),
-        ...(input.replyTo ? { replyTo: input.replyTo } : {}),
-        runId: accepted.run.id,
-      });
-    }
     return { messageId: input.messageId };
   }
 }
