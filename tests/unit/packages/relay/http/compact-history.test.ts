@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { MessageRecordDto, ToolStepDto } from "../../../../../packages/relay-protocol/src/index";
-import { compactHistoryMessage } from "../../../../../packages/relay/src/http/compact-history";
+import { compactHistoryMessage } from "../../../../../packages/control-bridge/src/compact-history";
 
 const base: MessageRecordDto = {
   id: 1,
@@ -149,7 +149,52 @@ test("does not mark compact when parts exist but there is no heavy detail", () =
   expect(compact.structured?.parts).toEqual([{ type: "tool", step: light }]);
 });
 
-test("compact history retains the structured output metadata", () => {
+test("compact history retains agent_send receipt correlation and the peer card row", () => {
+  const sendStep: ToolStepDto = {
+    toolCallId: "send-1",
+    toolName: "Send peer message to Worker B",
+    kind: "other",
+    status: "success",
+    title: "Send peer message to Worker B",
+    agentMessageId: "msg_sent",
+    detail: { type: "text", text: "ping", output: "x".repeat(300) },
+  };
+  const row: MessageRecordDto = {
+    ...base,
+    structured: {
+      toolSteps: [sendStep],
+      parts: [{ type: "text", text: "done" }, { type: "tool", step: sendStep }],
+    },
+  };
+  const compact = compactHistoryMessage(row);
+  expect(compact.structured?.compact).toBe(true);
+  expect(compact.structured?.toolSteps).toBeUndefined();
+  const part = compact.structured?.parts?.find((p) => p.type === "tool");
+  expect(part?.type === "tool" ? part.step.agentMessageId : undefined).toBe("msg_sent");
+  expect(part?.type === "tool" ? part.step.detail : undefined).toEqual({
+    type: "text", text: "ping",
+  });
+
+  const card: MessageRecordDto = {
+    ...base,
+    id: 2,
+    direction: "out",
+    text: "ping",
+    structured: {
+      agentMessage: {
+        kind: "agent_message", direction: "sent", messageId: "msg_sent", conversationId: "conv_1",
+        peer: { handle: "agent:node_2:endpoint_b", displayName: "Worker B", agent: "omp" },
+        content: "ping", createdAt: 1_000, status: "sent",
+      },
+    },
+  };
+  expect(compactHistoryMessage(card)).toEqual(card);
+
+  const legacy = compactHistoryMessage({ ...base, structured: { toolSteps: [sendStep] } });
+  expect(legacy.structured?.toolSteps?.[0]?.agentMessageId).toBe("msg_sent");
+});
+
+test("compact history retains structured output metadata", () => {
   const row = {
     id: 7, instanceId: "i1", sessionAlias: "s", direction: "out" as const, text: "done", createdAt: "2026-09-20T00:00:00Z",
     structured: {

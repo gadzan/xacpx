@@ -3172,27 +3172,15 @@ function extractAgentMessageId(event) {
   const enveloped = agentReceiptMessageId(result.structuredContent) ?? agentReceiptMessageId(result);
   if (enveloped)
     return enveloped;
-  const blockReceipt = textBlockOf(blocksOf(event.content)[0] ?? {});
-  if (blockReceipt) {
-    const found = receiptFromText(blockReceipt.text);
-    if (found)
-      return found;
-  }
-  for (const block of blocksOf(result.content)) {
-    const tb = textBlockOf(block);
-    if (!tb)
-      continue;
-    const found = receiptFromText(tb.text);
-    if (found)
-      return found;
-  }
-  for (const block of blocksOf(output.content)) {
-    const tb = textBlockOf(block);
-    if (!tb)
-      continue;
-    const found = receiptFromText(tb.text);
-    if (found)
-      return found;
+  for (const content of [event.content, output.content, result.content]) {
+    for (const block of blocksOf(content)) {
+      const tb = textBlockOf(block);
+      if (!tb)
+        continue;
+      const found = receiptFromText(tb.text);
+      if (found)
+        return found;
+    }
   }
   const rawText = typeof event.rawOutput === "string" ? event.rawOutput : asString(output.output) ?? asString(output.text);
   if (rawText !== undefined) {
@@ -3203,7 +3191,8 @@ function extractAgentMessageId(event) {
   return;
 }
 function textBlockOf(block) {
-  return block && block.type === "text" && typeof block.text === "string" ? { text: block.text } : undefined;
+  const content = block.type === "content" ? rec(block.content) : block;
+  return content.type === "text" && typeof content.text === "string" ? { text: content.text } : undefined;
 }
 function receiptFromText(text) {
   try {
@@ -3233,7 +3222,7 @@ function toolUseEventToStepDto(event) {
   const metaCount = typeof meta.count === "number" ? meta.count : typeof meta.matches === "number" ? meta.matches : typeof meta.totalMatches === "number" ? meta.totalMatches : undefined;
   const errMsg = event.status === "error" ? asString(output.error) ?? asString(output.message) ?? textFromBlocks(blocks) ?? asString(output.output) ?? asString(output.text) ?? terminalOut ?? rawOutputText : undefined;
   const toolIdentity = event.machineToolName ?? event.toolName;
-  const agentMessageId = toolIdentity === "agent_send" || /__?agent_send$/.test(toolIdentity) ? extractAgentMessageId(event) : undefined;
+  const agentMessageId = /(?:^|[_.:/-])agent_send$/.test(toolIdentity) ? extractAgentMessageId(event) : undefined;
   const base = {
     toolCallId: event.toolCallId,
     ...event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {},

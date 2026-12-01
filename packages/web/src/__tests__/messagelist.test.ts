@@ -934,8 +934,9 @@ describe("MessageList", () => {
     expect(wrapper.find('[data-test="turn-agent-message"]').exists()).toBe(false);
   });
 
-  it("keeps a sent card standalone when the assistant row is compact without parts (fallback)", () => {
+  it("folds a compact toolSteps-only OMP history row into the sent capsule", async () => {
     const compactRow = msg({
+      id: 10,
       direction: "out",
       text: "done",
       status: "done",
@@ -948,8 +949,14 @@ describe("MessageList", () => {
       props: { messages: [compactRow, sentCard("m1")], liveTurn: null },
     });
 
+    expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(0);
+    const capsule = wrapper.get('[data-test="turn-peer-summary"]');
+    expect(capsule.find('[data-test="turn-peer-chip"]').attributes("data-arrow")).toBe("right");
+    await capsule.trigger("click");
+    expect(wrapper.get('[data-test="msg-out"] [data-test="turn-agent-message"]').text()).toContain("hello m1");
     expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(1);
-    expect(wrapper.find('[data-test="turn-agent-message"]').exists()).toBe(false);
+    wrapper.unmount();
+    expandedTraces.delete("i1:s1:id:10");
   });
 
   it("anchors two sends in one turn in tool order (no swap)", async () => {
@@ -1100,16 +1107,19 @@ describe("live turn slot", () => {
   });
 });
 
-it("renders legacy persisted tool steps (no parts) in a collapsed panel", () => {
+it("folds legacy persisted tool steps (no parts) through the shared trace", async () => {
   const wrapper = mount(MessageList, {
     props: {
       messages: [msg({ direction: "out", text: "done", status: "done", structured: { toolSteps: [{ toolCallId: "t1", toolName: "Bash", kind: "execute", status: "success", title: "ls" }] } })],
       liveTurn: null,
     },
   });
-  // Legacy rows (no `parts`) fall back to the aggregated panel.
-  expect(wrapper.findComponent(ToolCallPanel).exists()).toBe(true);
-  expect(wrapper.find('[data-test="tool-row"]').exists()).toBe(false);
+  expect(wrapper.findComponent(ToolCallPanel).exists()).toBe(false);
+  expect(wrapper.find('[data-test="trace-toggle"]').exists()).toBe(true);
+  expect(wrapper.findComponent(ToolStepCard).exists()).toBe(false);
+  expect(wrapper.text()).toContain("done");
+  await expandTrace(wrapper);
+  expect(wrapper.findComponent(ToolStepCard).exists()).toBe(true);
 });
 
 it("replays persisted activity inside marker-aware continuous prose", async () => {

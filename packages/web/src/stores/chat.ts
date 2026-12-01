@@ -140,16 +140,55 @@ function mergeCompactMetadata(
   richer: MessageRecordDto["structured"],
 ): MessageRecordDto["structured"] {
   if (!incoming || !richer) return richer ?? incoming;
-  const merged = { ...incoming, ...richer };
+  // The compact row is the newer authoritative snapshot: keep its receipt
+  // correlation (`parts[].step.agentMessageId`), agentMessage status and terminal
+  // metadata. The richer local row only contributes bulky tool details that
+  // compaction removed; spreading it wholesale used to erase a newly-arrived
+  // agentMessageId and break Session sent folding after refresh.
+  const merged = { ...richer, ...incoming };
+  const richerSteps = new Map<string, ToolStepDto>();
+  for (const part of richer.parts ?? []) {
+    if (part.type === "tool") richerSteps.set(part.step.toolCallId, part.step);
+  }
+  for (const step of richer.toolSteps ?? []) {
+    if (!richerSteps.has(step.toolCallId)) richerSteps.set(step.toolCallId, step);
+  }
+  const incomingSteps = incoming.parts?.length
+    ? incoming.parts.filter((part) => part.type === "tool").map((part) => part.step)
+    : incoming.toolSteps;
+  if (incomingSteps?.length) {
+    const mergeStep = (step: ToolStepDto): ToolStepDto => {
+      const richerStep = richerSteps.get(step.toolCallId);
+      return richerStep?.detail
+        ? { ...richerStep, ...step, detail: richerStep.detail }
+        : step;
+    };
+    if (incoming.parts?.length) {
+      merged.parts = incoming.parts.map((part) => part.type === "tool"
+        ? { type: "tool", step: mergeStep(part.step) }
+        : part);
+    } else if (richer.parts?.length) {
+      const incomingById = new Map(incomingSteps.map((step) => [step.toolCallId, step]));
+      const parts = richer.parts.map((part) => part.type === "tool" && incomingById.has(part.step.toolCallId)
+        ? { type: "tool" as const, step: mergeStep(incomingById.get(part.step.toolCallId)!) }
+        : part);
+      const represented = new Set(parts.filter((part) => part.type === "tool").map((part) => part.step.toolCallId));
+      for (const step of incomingSteps) {
+        if (!represented.has(step.toolCallId)) parts.push({ type: "tool", step: mergeStep(step) });
+      }
+      merged.parts = parts;
+    } else {
+      merged.toolSteps = incomingSteps.map(mergeStep);
+    }
+  }
   delete merged.compact;
   return merged;
 }
 
-/** Prefer already-hydrated / live-flushed structured over a compact list row so
+/** Prefer already-hydrated / live-flushed tool details over a compact list row so
  *  turn-finished convergence and a cache seed with full details don't regress.
- *  The merge keeps hub-authoritative metadata (turnStatus/truncated) that the
- *  local payload cannot have — replacing wholesale used to drop a failed turn's
- *  terminal status at the exact moment of convergence. */
+ *  The incoming row keeps authoritative correlation and metadata; the merge only
+ *  restores bulky details from the local payload. */
 function keepRicherStructured(incoming: MessageRecordDto[], previous: ChatMessage[]): MessageRecordDto[] {
   if (previous.length === 0) return incoming;
   const byId = new Map<number, ChatMessage>();

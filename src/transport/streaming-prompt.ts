@@ -1,9 +1,11 @@
 import type { PlanEntry, ToolUseEvent, ToolUseKind, ToolUseStatus } from "../channels/types.js";
+import { getAgentTemplate } from "../config/agent-templates.js";
 import type { AgentCommand, PromptUsage, UsageBreakdown, UsageCost } from "./types.js";
 import { isAsyncAgentLaunchOutput } from "./background-followup.js";
 import { resolveToolEventMode } from "./tool-event-mode.js";
 import type { ToolEventMode } from "./tool-event-mode.js";
 import { TOOL_KIND_EMOJI, DEFAULT_TOOL_EMOJI } from "./tool-kind-emoji.js";
+import { CURSOR_TOOL_NAME_KEY, machineToolNameOf } from "./machine-tool-name.js";
 import {
   isRecord,
   isEmptyToolField,
@@ -509,18 +511,13 @@ function buildToolUseEvent(
   const locations = update.locations;
   // Stable machine tool identity for protocol decisions (agent_send correlation):
   // the ACP `title` is a DISPLAY phrase ("Send peer message…"), not the tool name.
-  // Providers stamp the real machine name in their own metadata namespaces:
-  // Claude Code `_meta.claudeCode.toolName` (e.g. "mcp__xacpx__agent_send"),
-  // Qoder `_meta.qoder.toolName`, Cursor a `_toolName` marker in rawInput.
-  const machineToolName =
-    (isClaudeDriver ? update._meta?.claudeCode?.toolName?.trim() : "") ||
-    (driver === "qoder" ? update._meta?.qoder?.toolName?.trim() : "") ||
-    (driver === "codex" ? codexMcpMachineToolName(update.rawInput) : "") ||
-    (driver === "cursor" ? machineToolNameFromCursorInput(update.rawInput) : "") ||
-    (driver === "omp"
-      ? ompXdevMachineToolName(update.rawInput, update.rawOutput)
-      : "") ||
-    undefined;
+  // Known drivers keep their provider-specific gates. Legacy missing-driver calls
+  // retain Claude metadata support and, like custom agent aliases, may infer omp
+  // only from its strong xdev/xd:// namespace evidence.
+  const knownDriver = driver !== undefined && getAgentTemplate(driver) !== null;
+  const machineToolName = driver === undefined
+    ? machineToolNameOf(update, "claude") ?? machineToolNameOf(update, "omp")
+    : machineToolNameOf(update, knownDriver ? driver : "omp");
   const parentToolCallId = claudeMeta?.parentToolUseId?.trim() || update.parentToolCallId?.trim();
   const isSubagent = (claudeMeta?.toolName === "Agent")
     || (driver === "qoder" && update._meta?.qoder?.toolName === "Agent")
@@ -549,59 +546,7 @@ function buildToolUseEvent(
   };
 }
 
-/** Internal marker cursor-agent injects into `rawInput` to name the tool. */
-export const CURSOR_TOOL_NAME_KEY = "_toolName";
-
-/** Codex-acp reports MCP calls as `title: mcp.<server>.<tool>` with
- *  `rawInput: {server, tool, arguments}` — the stable machine identity is the
- *  tool field, NOT the dotted display title (see @agentclientprotocol/codex-acp
- *  createMcpToolCallUpdate). Returns "" for non-MCP codex calls (their title is
- *  already the machine name and needs no separate identity). */
-function codexMcpMachineToolName(rawInput: unknown): string {
-  if (!isRecord(rawInput)) return "";
-  const server = rawInput.server;
-  const tool = rawInput.tool;
-  if (typeof server !== "string" || server.trim().length === 0) return "";
-  if (typeof tool !== "string" || tool.trim().length === 0) return "";
-  return tool.trim();
-}
-
-/** omp (Oh My Pi) executes MCP tools through xd:// device writes, and its ACP
- *  display title is the MODEL'S INTENT (e.g. "Request beta release from …") —
- *  never the tool name. The stable machine identity rides elsewhere (both
- *  verified against captured production frames):
- *  - start frame:     rawInput.path === "xd://<machineToolName>"
- *  - terminal frame:  rawOutput.details.xdev.tool === "<machineToolName>"
- */
-function ompXdevMachineToolName(rawInput: unknown, rawOutput: unknown): string {
-  const details = isRecord(rawOutput) ? rec2(rawOutput.details) : undefined;
-  const xdev = details ? rec2(details.xdev) : undefined;
-  if (typeof xdev?.tool === "string" && xdev.tool.trim().length > 0) {
-    return xdev.tool.trim();
-  }
-  const path =
-    isRecord(rawInput) && typeof rawInput.path === "string"
-      ? rawInput.path.trim()
-      : "";
-  if (path.toLowerCase().startsWith("xd://")) {
-    const name = path.slice(5).split(/[/?#]/)[0] ?? "";
-    if (name.length > 0) return name;
-  }
-  return "";
-}
-
-function rec2(v: unknown): Record<string, unknown> | undefined {
-  return isRecord(v) ? v : undefined;
-}
-
-/** Cursor's stable machine tool name, when the rawInput marker carries one. */
-function machineToolNameFromCursorInput(rawInput: unknown): string | undefined {
-  if (!isRecord(rawInput)) return undefined;
-  const declared = rawInput[CURSOR_TOOL_NAME_KEY];
-  if (typeof declared !== "string") return undefined;
-  const trimmed = declared.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
+export { CURSOR_TOOL_NAME_KEY };
 
 const CURSOR_PLAN_TOOL_NAMES = new Set([
   "todowrite", "createplan", "updateplan", "plan", "updatetodos", "todoread",

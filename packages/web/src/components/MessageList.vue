@@ -4,7 +4,6 @@ import { useSplitLayoutStore } from "../stores/split-layout";
 import type { PeerMessageHistoryEntry, ScheduledOriginDto, TurnPartDto } from "@ganglion/xacpx-relay-protocol";
 import type { ChatMessage, LiveTurn } from "../stores/chat";
 import StreamMarkdown from "./StreamMarkdown.vue";
-import ToolCallPanel from "./ToolCallPanel.vue";
 import ReasoningPanel from "./ReasoningPanel.vue";
 import TurnParts from "./TurnParts.vue";
 import TraceLiveStack from "./TraceLiveStack.vue";
@@ -31,6 +30,38 @@ import { expandedTraces } from "../lib/trace-expansion";
 const props = defineProps<{ messages: ChatMessage[]; liveTurn: LiveTurn | null; driver?: string | null; hasMoreOlder?: boolean; loadingOlder?: boolean; loadingHistory?: boolean; sessionKey?: string; scrollToScheduled?: { taskId: string; nonce: number } | null; ensureFull?: (messageId: number) => Promise<void>; forkNode?: (message: ChatMessage) => void; historyCapped?: { kept: number; dropped: number } | null; scrollPaneKey?: string }>();
 const emit = defineEmits<{ resend: [message: ChatMessage]; loadOlder: []; openDetail: [payload: { runId?: string; memberTurnId?: string }] }>();
 
+// Older connectors (including recovered OMP history) may persist only the flat
+// toolSteps list. Present it through the same ordered parts pipeline so receipt
+// anchoring and trace folding do not depend on which historical shape was stored.
+// Cache the adapted array: trace summaries intentionally key off parts identity.
+const legacyTurnParts = new WeakMap<ChatMessage, TurnPartDto[]>();
+function partsOf(m: ChatMessage): TurnPartDto[] | undefined {
+  const structured = m.structured;
+  if (structured?.parts?.length) return structured.parts;
+  const steps = structured?.toolSteps;
+  if (!steps?.length) return undefined;
+  const reasoning = structured && structured.reasoning?.trim() ? structured.reasoning : undefined;
+  const text = m.text.length > 0 ? m.text : undefined;
+  const cached = legacyTurnParts.get(m);
+  const first = cached?.[0];
+  const last = cached?.at(-1);
+  if (
+    cached
+    && cached.length === steps.length + (reasoning ? 1 : 0) + (text ? 1 : 0)
+    && (!reasoning || (first?.type === "reasoning" && first.text === reasoning))
+    && (!text || (last?.type === "text" && last.text === text))
+    && cached.slice(reasoning ? 1 : 0, text ? -1 : undefined).every((part, i) =>
+      part.type === "tool" && part.step === steps[i])
+  ) return cached;
+  const parts: TurnPartDto[] = [
+    ...(reasoning ? [{ type: "reasoning" as const, text: reasoning }] : []),
+    ...steps.map((step): TurnPartDto => ({ type: "tool", step })),
+    ...(text ? [{ type: "text" as const, text }] : []),
+  ];
+  legacyTurnParts.set(m, parts);
+  return parts;
+}
+
 // While a turn is in progress the live row body renders the ThinkingDots bubble
 // (the only liveness signal) until streamed content replaces it.
 
@@ -54,7 +85,7 @@ function schedOf(m: ChatMessage): ScheduledOriginDto | undefined {
 function hasTraceParts(m: ChatMessage): boolean {
   // Wire parts are text | reasoning | tool — agent-message/subagent lanes are
   // presentation-derived, so everything non-text here is collapsible trace.
-  return m.structured?.parts?.some((p) => p.type !== "text") ?? false;
+  return partsOf(m)?.some((p) => p.type !== "text") ?? false;
 }
 // Failure must be judged on the PERSISTED terminal status, not the web-local flag:
 // `failed` lives only on optimistic flush rows and vanishes when hub history
@@ -102,7 +133,7 @@ const traceSummaryCache = new WeakMap<ChatMessage, {
 }>();
 
 function traceSummaryOf(m: ChatMessage): CollapsedTraceSummary {
-  const parts = m.structured?.parts;
+  const parts = partsOf(m);
   if (!parts?.length) throw new Error("Trace summary requires structured turn parts");
   const byId = sentAgentMessageById.value;
   const anchoredMessages = [...anchoredAgentMessageIds(parts)].map(
@@ -148,9 +179,9 @@ const liveStackNodes = computed(() => {
 // Presentation-only join (v0.3 spec §8): a SENT peer-message card anchors right after
 // the agent_send tool step whose structured receipt carries its messageId. The map
 // indexes the transcript's sent card rows; assistant rows and the live turn contribute
-// anchorable ids from their parts. An anchored card is suppressed as a standalone row
-// (no duplicate); anything unjoinable — receiver cards, legacy/compact rows without
-// parts, older connectors — keeps its standalone row (no data loss).
+// anchorable ids from their parts (or legacy toolSteps). An anchored card is suppressed
+// as a standalone row (no duplicate); anything truly unjoinable — receiver cards,
+// rows without a matching step, older connectors — keeps its standalone row.
 const sentAgentMessageById = computed(() => {
   const map = new Map<string, PeerMessageHistoryEntry>();
   for (const m of props.messages) {
@@ -169,7 +200,7 @@ const anchoredSentMessageIds = computed(() => {
       if (byId.has(id)) anchored.add(id);
     }
   };
-  for (const m of props.messages) collect(m.structured?.parts);
+  for (const m of props.messages) collect(partsOf(m));
   collect(props.liveTurn?.parts);
   return anchored;
 });
@@ -201,7 +232,7 @@ function isSuppressedPeerRow(m: ChatMessage): boolean {
 }
 
 function traceCollapsedOf(m: ChatMessage): boolean {
-  if (!traceSummaryEligible(m) || !hasCollapsibleTrace(m.structured?.parts)) return false;
+  if (!traceSummaryEligible(m) || !hasCollapsibleTrace(partsOf(m))) return false;
   const key = traceKeyOf(m);
   return key !== undefined && !expandedTraces.has(key);
 }
@@ -223,7 +254,7 @@ function peerMessagesOf(m: ChatMessage): PeerMessageHistoryEntry[] {
   const messages: PeerMessageHistoryEntry[] = [];
   const trigger = receivedTriggerOf(m);
   if (trigger) messages.push(trigger);
-  const parts = m.structured?.parts;
+  const parts = partsOf(m);
   if (parts?.length) {
     for (const id of anchoredAgentMessageIds(parts)) {
       const entry = sentAgentMessageById.value.get(id);
@@ -756,22 +787,21 @@ watch(
                 data-test="msg-content"
                 :message="m"
                 :attachments="m.attachments"
-                :parts="m.structured?.parts"
+                :parts="partsOf(m)"
                 :ensure-full="ensureFullOf(m)"
                 :sent-agent-messages="sentAgentMessageById"
                 :collapse-trace="traceSummaryEligible(m)"
                 :trace-key="traceKeyOf(m)"
                 :trace-elapsed-ms="traceElapsedOf(m)"
                 :tally="traceSummaryEligible(m) ? traceSummaryOf(m).tally : undefined"
-                :presentation="m.structured?.parts?.length ? traceSummaryOf(m).presentation : undefined"
+                :presentation="partsOf(m)?.length ? traceSummaryOf(m).presentation : undefined"
               >
-                <template v-if="!m.structured?.parts?.length" #default>
-                  <ToolCallPanel v-if="m.structured?.toolSteps?.length" :steps="m.structured.toolSteps" :ensure-full="ensureFullOf(m)" />
+                <template v-if="!partsOf(m)?.length" #default>
                   <ReasoningPanel v-if="m.structured?.reasoning?.trim()" :reasoning="m.structured.reasoning" :default-open="false" />
                   <StreamMarkdown v-if="m.text" :text="m.text" />
                 </template>
               </ConversationBubble>
-              <ConversationMeta :message="m" :parts="m.structured?.parts" :presentation="m.structured?.parts?.length ? traceSummaryOf(m).presentation : undefined">
+              <ConversationMeta :message="m" :parts="partsOf(m)" :presentation="partsOf(m)?.length ? traceSummaryOf(m).presentation : undefined">
                 <span v-if="m.structured?.truncated" data-test="msg-truncated" class="inline-flex items-center gap-1 text-xs text-warn"><TriangleAlert :size="12" /> {{ $t("chat.truncated") }}</span>
                 <span v-if="m.status === 'cancelled'" data-test="msg-cancelled" class="inline-flex items-center gap-1 text-xs text-warn"><CircleStop :size="12" /> {{ $t("chat.stopped") }}</span>
                 <span v-if="m.failed" data-test="msg-failed" class="inline-flex items-center gap-1 text-xs text-danger-text"><AlertCircle :size="11" />{{ $t("chat.failed") }}</span>

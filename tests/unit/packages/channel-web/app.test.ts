@@ -434,7 +434,7 @@ describe("local web app", () => {
     expect(rows[0]?.structured?.reasoning).toBe("why");
   });
 
-  test("a history read off the daemon carries the agent's process, not just its text", async () => {
+  test("a compact history read off the daemon keeps OMP process and receipt correlation", async () => {
     const local = createLocalWebApp({
       config: { host: "127.0.0.1", port: 7138, terminal: { enabled: false } },
       port: 7138,
@@ -448,21 +448,51 @@ describe("local web app", () => {
             parts: [
               { kind: "reasoning", text: "weighing options" },
               { kind: "tool", tool: { toolCallId: "t1", toolName: "Read", kind: "read", status: "success", title: "a.ts" } },
+              {
+                kind: "tool",
+                tool: {
+                  toolCallId: "send-1",
+                  toolName: "Send peer message to Worker B",
+                  machineToolName: "agent_send",
+                  kind: "other",
+                  status: "success",
+                  rawInput: { to: "agent:node_2:endpoint_b", message: "ping" },
+                  rawOutput: {
+                    content: [{ type: "text", text: 'xacpx-agent-send-receipt:v1 {"messageId":"msg_sent","status":"queued"}' }],
+                  },
+                },
+              },
               { kind: "text", text: "done" },
             ],
           }],
         }),
       } as never,
     });
-    const history = await local.app.request("/api/instances/local/sessions/demo/messages", { headers: headers() });
+    const history = await local.app.request("/api/instances/local/sessions/demo/messages?view=compact", { headers: headers() });
     const rows = (await history.json()).messages as Array<{
       text: string;
-      structured?: { parts?: Array<{ type: string }>; toolSteps?: Array<{ toolName: string }>; reasoning?: string };
+      structured?: { parts?: Array<{ type: string; step?: { agentMessageId?: string } }>; toolSteps?: Array<{ toolName: string; agentMessageId?: string }>; reasoning?: string };
     }>;
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.structured?.parts?.map((p) => p.type)).toEqual(["reasoning", "tool", "text"]);
-    expect(rows[0]?.structured?.toolSteps?.[0]?.toolName).toBe("Read");
+    expect(rows[0]?.structured?.parts?.map((p) => p.type)).toEqual(["reasoning", "tool", "tool", "text"]);
+    expect(rows[0]?.structured?.toolSteps).toBeUndefined();
+    expect(rows[0]?.structured?.parts?.[2]?.step?.agentMessageId).toBe("msg_sent");
     expect(rows[0]?.structured?.reasoning).toBe("weighing options");
+
+    local.project({
+      type: "agent-message",
+      chatKey: "web:local",
+      sessionAlias: "demo",
+      message: {
+        kind: "agent_message", direction: "sent", messageId: "msg_sent", conversationId: "conv_1",
+        peer: { handle: "agent:node_2:endpoint_b", displayName: "Worker B", agent: "omp" },
+        content: "ping", createdAt: 1_000, status: "sent",
+      },
+    } as never);
+    const withCard = await local.app.request("/api/instances/local/sessions/demo/messages?view=compact", { headers: headers() });
+    const cardRows = (await withCard.json()).messages as Array<{ structured?: { agentMessage?: { messageId?: string } } }>;
+    expect(cardRows).toHaveLength(2);
+    expect(cardRows[1]?.structured?.agentMessage?.messageId).toBe("msg_sent");
   });
 
   test("two history reads racing on an empty store append the backlog once", async () => {
