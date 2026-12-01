@@ -574,6 +574,20 @@ const mobileSessionBar = computed(() => !!currentKey.value && !isBotSelected.val
 const mobileSplitMulti = computed(() => !isDesktop.value && showSplit.value && splitColumnCount.value > 1);
 /** Session, bot, or group view: the global header steps aside for the single mobile bar. */
 const mobileSingleBar = computed(() => !!currentKey.value || isBotSelected.value || isGroupSelected.value);
+/**
+ * Desktop global bar: only when it still carries something the sidebar cannot.
+ * An expanded sidebar already owns the brand, search and inbox, so the bar is
+ * reserved for a collapsed sidebar (its expand/brand controls) or an open center
+ * tab strip. Normal Bot / Group / split pages start at the top of the card.
+ */
+const showGlobalBar = computed(() => isDesktop.value
+  ? leftCollapsed.value
+    // The viewer needs the bar only when a session tab strip can occupy it; an
+    // instance-level Desktop with no selected session would otherwise leave a
+    // blank 44px row at the top of the card.
+    || (desktopTabOpen.value && !!currentKey.value)
+    || (!!currentKey.value && centerTabs.tabsFor(currentKey.value).length > 0)
+  : !mobileSingleBar.value);
 
 /** Non-chat center tabs of the current session — the count the ⋯ sheet leads with. */
 const openTabCount = computed(() => (currentKey.value ? centerTabs.tabsFor(currentKey.value).length : 0));
@@ -938,14 +952,16 @@ onUnmounted(() => {
     <div data-test="workbench"
          class="flex min-w-0 flex-1 flex-col overflow-hidden lg:my-2 lg:mr-2 lg:rounded-[14px] lg:border lg:border-hairline lg:bg-raised lg:shadow-card"
          :class="[leftCollapsed ? 'lg:ml-2' : '', nothingSelected ? 'max-lg:flex-none' : '']">
-    <!-- Global bar: with the pane content bar below it, the shell's two rows. The
-         conversation actions live in that content bar on desktop. -->
+    <!-- Global bar: only exists when it carries controls the sidebar cannot show.
+         On desktop that means a collapsed sidebar or an open center-tab strip; a
+         normal Bot / Group / split page begins at the top of the card. Below lg it
+         still appears on the home list and yields to the one mobile session bar. -->
     <!-- pt-[env(safe-area-inset-top)]: in an installed iOS PWA (viewport-fit=cover)
          the content runs under the notch / status bar; extend the bar's surface up
          so its controls sit below the inset instead of behind the notch. env() is 0
          on desktop, so this is a no-op there. -->
-    <header data-test="global-bar" class="sticky top-0 z-30 h-[calc(2.75rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-2 bg-surface px-3 pt-[env(safe-area-inset-top)] backdrop-blur-xl lg:h-11 lg:border-b lg:border-hairline lg:bg-transparent lg:px-2.5 lg:pt-0 lg:backdrop-blur-none"
-           :class="mobileSingleBar ? 'hidden lg:flex' : 'flex'">
+    <header v-if="!isDesktop || showGlobalBar" data-test="global-bar" class="sticky top-0 z-30 h-[calc(2.75rem+env(safe-area-inset-top))] shrink-0 items-center justify-between gap-2 bg-surface px-3 pt-[env(safe-area-inset-top)] backdrop-blur-xl lg:h-11 lg:border-b lg:border-hairline lg:bg-transparent lg:px-2.5 lg:pt-0 lg:backdrop-blur-none"
+           :class="!isDesktop && mobileSingleBar ? 'hidden lg:flex' : 'flex'">
       <!-- Collapsed sidebar: the same top-left corner that hid it brings it back —
            pressing here and pressing there are the same gesture (原位切换). The old
            full-height 20px grey strip inside the card pushed the whole workbench 20px
@@ -964,8 +980,11 @@ onUnmounted(() => {
         <CenterTabStrip :session-key="currentKey" @close="(id) => currentKey && requestCloseTab(currentKey, id)" />
       </div>
       <div class="ml-auto flex items-center gap-1.5">
-        <!-- Collapses to the icon + shortcut at the 1024 boundary so the strip keeps room. -->
+        <!-- Collapses to the icon + shortcut at the 1024 boundary so the strip keeps room.
+             Desktop renders this only while the sidebar is collapsed: the expanded
+             sidebar owns the one search control below its brand row. -->
         <button
+          v-if="!isDesktop || leftCollapsed"
           data-test="global-search"
           :aria-label='$t("nav.search")'
           class="group flex h-12 lg:h-8 items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-fill-hover active:bg-surface-2 lg:border lg:border-hairline lg:bg-bg/50 lg:hover:border-hairline-strong lg:hover:bg-fill-hover dark:lg:bg-white/[0.04] lg:active:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:w-64 lg:w-32 xl:w-64"
@@ -988,6 +1007,7 @@ onUnmounted(() => {
           <PanelRightOpen :size="15" />
         </button>
         <button
+          v-if="!isDesktop || leftCollapsed"
           data-test="needs-you-button"
           :aria-label="$t('needsYou.title')"
           class="relative grid h-12 w-12 lg:h-8 lg:w-8 shrink-0 place-items-center rounded-lg text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg active:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -1077,6 +1097,14 @@ onUnmounted(() => {
             @page-more="openSheet('more')"
           >
             <template #actions>
+              <button v-if="isDesktop && currentKey && rightCollapsed && !showGlobalBar && !isBotSelected && !isGroupSelected"
+                      data-test="expand-right"
+                      :aria-label='$t("nav.showPanel")'
+                      :title='$t("nav.showPanel")'
+                      class="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      @click="rightCollapsed = false">
+                <PanelRightOpen :size="15" />
+              </button>
               <ConversationActions v-if="isDesktop"
                                    v-bind="conversationActions"
                                    @terminal="openTerminalTab"
@@ -1124,6 +1152,14 @@ onUnmounted(() => {
             <!-- ChatPane stays mounted behind the Bot / Group pane, so this slot must not
                  render a second copy of the actions while those panes own the content bar. -->
             <template #actions>
+              <button v-if="isDesktop && currentKey && rightCollapsed && !showGlobalBar && !isBotSelected && !isGroupSelected"
+                      data-test="expand-right"
+                      :aria-label='$t("nav.showPanel")'
+                      :title='$t("nav.showPanel")'
+                      class="grid h-7 w-7 shrink-0 place-items-center rounded-lg text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      @click="rightCollapsed = false">
+                <PanelRightOpen :size="15" />
+              </button>
               <ConversationActions v-if="isDesktop && !isBotSelected && !isGroupSelected"
                                    v-bind="conversationActions"
                                    @terminal="openTerminalTab"
@@ -1223,9 +1259,38 @@ onUnmounted(() => {
           <BrandLogo />
           <ConnectionBadge />
         </div>
+        <!-- Desktop inbox: the badge belongs beside the brand, where it is always
+             visible without stealing width from the session tree. -->
+        <button
+          v-if="isDesktop"
+          data-test="needs-you-button"
+          :aria-label="$t('needsYou.title')"
+          class="relative grid h-7 w-7 shrink-0 place-items-center rounded-sm text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          @click="inboxOpen = !inboxOpen"
+        >
+          <Bell :size="15" class="shrink-0" />
+          <span v-if="openInteractionCount > 0" data-test="needs-you-count"
+                class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold leading-none text-white">
+            {{ openInteractionCount }}
+          </span>
+        </button>
         <button data-test="toggle-left" :aria-label='$t("nav.hideSidebar")' :title='$t("nav.hideSidebar")'
                 class="grid h-7 w-7 shrink-0 place-items-center rounded-sm text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 @click="leftCollapsed = true"><PanelLeftClose :size="15" /></button>
+      </div>
+      <!-- Search sits directly under the brand, full width: at 232px it reads as the
+           sidebar's own command entry instead of a cramped top-bar field. -->
+      <div v-if="isDesktop && !leftCollapsed" class="hidden shrink-0 px-2 pb-2 lg:block">
+        <button
+          data-test="global-search"
+          :aria-label='$t("nav.search")'
+          class="group flex h-8 w-full items-center gap-2 rounded-lg border border-hairline bg-bg/50 px-2.5 text-left transition-colors hover:border-hairline-strong hover:bg-fill-hover active:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent dark:bg-white/[0.04]"
+          @click="paletteOpen = true"
+        >
+          <Search :size="14" class="shrink-0 text-fg-muted" />
+          <span class="min-w-0 flex-1 truncate text-ui text-fg-muted">{{ $t("nav.searchPlaceholder") }}</span>
+          <kbd class="shrink-0 rounded-sm border border-hairline bg-raised/60 px-1 py-0.5 font-mono text-xs text-fg-muted">⌘K</kbd>
+        </button>
       </div>
       <InstanceTree ref="instanceTree" @select="onSelect" @select-bot="onSelectBot" @select-group="onSelectGroup" @open-desktop="openDesktop" />
       <!-- Sidebar footer (desktop): the theme toggle and the settings link, which

@@ -2,9 +2,10 @@ import { test, expect, loginAndShowInstances } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 /**
- * The desktop shell is two rows: the global bar (brand, connection, center tabs, search)
- * and the open pane's content bar. This spec pins that shape on the real app, because the
- * failure it guards is a third band quietly reappearing above the transcript.
+ * The desktop shell has no empty global row on a normal conversation: the sidebar
+ * owns the brand, search and inbox, and the transcript starts at the top of the
+ * workbench card. This spec pins that shape on the real app, because the failure
+ * it guards is a third band quietly reappearing above the transcript.
  */
 test.describe("desktop header layout", () => {
   test.skip(({ isMobile }) => isMobile === true, "desktop shell only");
@@ -15,31 +16,33 @@ test.describe("desktop header layout", () => {
     await expect(page.getByTestId("chat-body")).toBeVisible({ timeout: 30_000 });
   }
 
-  test("stacks exactly two rows above the transcript and keeps one brand in the sidebar head", async ({ page }) => {
+  test("starts the transcript at the card top and keeps the one brand/search/inbox in the sidebar", async ({ page }) => {
     await openSession(page);
 
-    const bar = page.getByTestId("global-bar");
-    await expect(bar.getByTestId("tab-chat")).toBeVisible();
-    await expect(bar.getByTestId("global-search")).toBeVisible();
-    // The wordmark moved into the sidebar head; the bar keeps the tab strip and the
-    // search field. Exactly one copy exists in the document.
+    // No global bar on an ordinary conversation: the sidebar head is the top row.
+    await expect(page.getByTestId("global-bar")).toHaveCount(0);
+    const sidebar = page.locator('[data-drawer="left"]');
+    await expect(sidebar.getByTestId("global-search")).toBeVisible();
+    await expect(sidebar.getByTestId("needs-you-button")).toBeVisible();
+    await expect(page.getByTestId("global-search")).toHaveCount(1);
+    await expect(page.getByTestId("needs-you-button")).toHaveCount(1);
     await expect(page.getByTestId("global-brand")).toHaveCount(1);
-    await expect(page.locator('[data-drawer="left"] [data-test="global-brand"]')).toBeVisible();
-    await expect(bar.getByTestId("global-brand")).toHaveCount(0);
+    await expect(sidebar.getByTestId("global-brand")).toBeVisible();
     await expect(page.locator('[data-test="sidebar-brand"]')).toHaveCount(0);
 
     const rows = await page.evaluate(() => {
-      const header = document.querySelector<HTMLElement>('[data-test="global-bar"]')!;
+      const workbench = document.querySelector<HTMLElement>('[data-test="workbench"]')!;
       const content = document.querySelector<HTMLElement>("[data-conversation-header]")!;
       const body = document.querySelector<HTMLElement>('[data-test="chat-body"]')!;
       return {
-        headerBottom: Math.round(header.getBoundingClientRect().bottom),
+        workbenchTop: Math.round(workbench.getBoundingClientRect().top),
         contentTop: Math.round(content.getBoundingClientRect().top),
         contentBottom: Math.round(content.getBoundingClientRect().bottom),
         bodyTop: Math.round(body.getBoundingClientRect().top),
       };
     });
-    expect(rows.contentTop).toBe(rows.headerBottom);
+    expect(rows.contentTop).toBeLessThanOrEqual(rows.workbenchTop + 1);
+    expect(rows.contentTop).toBeGreaterThanOrEqual(rows.workbenchTop);
     expect(rows.bodyTop).toBe(rows.contentBottom);
   });
 

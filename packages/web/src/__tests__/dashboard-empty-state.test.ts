@@ -28,7 +28,8 @@ import { useInstancesStore } from "../stores/instances";
 import { useChatStore } from "../stores/chat";
 import { i18n } from "../i18n";
 
-const stubs = { ChatPane: true, FileViewer: true, TaskPanel: true, TerminalTab: true, "router-link": true };
+const ChatPaneStub = { name: "ChatPane", template: '<div data-stub="chat-pane"><slot name="actions" /></div>' };
+const stubs = { ChatPane: ChatPaneStub, FileViewer: true, TaskPanel: true, TerminalTab: true, "router-link": true };
 
 function stubDesktopMatchMedia(): void {
   vi.stubGlobal("matchMedia", (query: string) => ({

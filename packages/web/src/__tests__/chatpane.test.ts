@@ -71,7 +71,7 @@ it("renders a git summary chip and clicking it opens the Changes tab", async () 
   expect(w.emitted("show-files")).toBeTruthy();
 });
 
-it("split column: swaps the 44px header for the shared 28px strip", async () => {
+it("split column: swaps the 44px header for the shared 32px strip", async () => {
   seedInstance();
   const chat = useChatStore();
   chat.select("i1", "backend");

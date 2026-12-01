@@ -5,7 +5,7 @@ import { MoreHorizontal } from "lucide-vue-next";
 
 /** One metadata micro-chip strip, shared by the split workbench's Session and Bot
  *  columns so both rows are pixel-identical (height, chip style, overflow
- *  behaviour). Fixed 28px row, forced to a single line: a chip strip that wraps
+ *  behaviour). Fixed 32px row, forced to a single line: a chip strip that wraps
  *  would push every column to a different height.
  *
  *  Overflow is never a hard cut:
@@ -17,7 +17,7 @@ import { MoreHorizontal } from "lucide-vue-next";
  *
  *  NO `backdrop-filter` here on purpose: it would make this row the containing
  *  block and a stacking context for absolute descendants, trapping the Bot's
- *  TopicSwitcher and the dispatched-session menu inside 28px of header. */
+ *  TopicSwitcher and the dispatched-session menu inside 32px of header. */
 const { t } = useI18n();
 
 // The row is one of two root nodes (the other is the teleported popover), so a
@@ -160,7 +160,7 @@ onBeforeUnmount(() => {
 
 <template>
   <!-- `hidden lg:flex`: below lg the pane's own mobile top bar owns this metadata. -->
-  <div v-bind="$attrs" class="hidden h-7 shrink-0 items-center gap-1.5 border-b border-hairline bg-surface px-2.5 lg:flex">
+  <div v-bind="$attrs" class="hidden h-8 shrink-0 items-center gap-2 border-b border-hairline bg-surface px-3 lg:flex">
     <div v-if="$slots.leading" class="flex shrink-0 items-center">
       <slot name="leading" />
     </div>

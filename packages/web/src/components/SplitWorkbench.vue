@@ -30,7 +30,7 @@ import { splitBotDriver, splitTargetBranch, splitTargetDriver, splitTargetName, 
 const props = withDefaults(defineProps<{
   primary: SplitPaneTarget;
   /** Desktop multi-column: the panes swap their own 44px header for the shared
-   *  28px metadata strip, because this row already names the column. Single
+   *  32px metadata strip, because this row already names the column. Single
    *  column (or a narrow viewport) keeps each pane's original header. */
   splitCompactHeader?: boolean;
   /** Viewport width class. Below lg the same columns render as full-width pages
@@ -76,7 +76,7 @@ const layout = computed<SplitLayoutState>(() => splitLayout.layoutsByPrimary[pri
   dismissedSessionKeys: [],
 });
 const columns = computed<SplitColumn[]>(() => layout.value.columns);
-/** The panes render their compact 28px metadata row only once this row exists to
+/** The panes render their compact 32px metadata row only once this row exists to
  *  carry the identity, i.e. on a real desktop multi-column workbench. */
 const compactPanes = computed(() => props.splitCompactHeader === true && columns.value.length > 1);
 /** Below lg the columns become full-width pages: only multi-page gets the pager. */

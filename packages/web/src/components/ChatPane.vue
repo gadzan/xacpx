@@ -23,7 +23,7 @@ import OverflowChipStrip from "./OverflowChipStrip.vue";
 const emit = defineEmits<{ (e: "show-files"): void }>();
 
 const props = defineProps<{ instanceId?: string; sessionAlias?: string; paneMode?: "primary" | "split"; /** Split workbench, multi-column: the column header above already names this
-  *  pane, so this row renders the shared 28px metadata strip instead of the
+  *  pane, so this row renders the shared 32px metadata strip instead of the
   *  single-pane 44px title + chip row. Single column (or no workbench) keeps the
   *  original header untouched. */
   splitCompactHeader?: boolean }>();
@@ -337,8 +337,8 @@ onUnmounted(() => clearInterval(timer));
       <slot name="actions" />
     </div>
     <!-- Split workbench, multi-column: the 32px column header above already names this
-         pane, so this row carries only the metadata — the same shared 28px strip the Bot
-         column renders, which is what keeps both column tops at exactly 60px. -->
+         pane, so this row carries only the metadata — the same shared 32px strip the Bot
+         column renders, which is what keeps both column tops at exactly 64px. -->
     <OverflowChipStrip v-else data-test="split-context-strip">
       <button v-if="currentSession?.workspace" data-test="ctx-chip-workspace" type="button"
               class="split-chip" :title='$t("chat.browseFiles")'
