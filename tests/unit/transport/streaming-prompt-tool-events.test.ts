@@ -4,6 +4,7 @@ import {
   parseStreamingChunks,
 } from "../../../src/transport/streaming-prompt";
 import type { ToolUseEvent } from "../../../src/channels/types";
+import { machineToolNameOf } from "../../../src/transport/machine-tool-name";
 
 test("when onToolEvent is provided, tool_call events do NOT enter state.segments", () => {
   const events: ToolUseEvent[] = [];
@@ -532,34 +533,64 @@ test("omp xdev machine identity: rawInput xd:// path (start) and rawOutput.detai
   const state = createStreamingPromptState(false, { driver: "omp", onToolEvent: (e) => { events.push(e); } });
   const send = (update: Record<string, unknown>) =>
     parseStreamingChunks(state, JSON.stringify({ method: "session/update", params: { update } }));
+  const rawInput = {
+    path: "xd://mcp__xacpx_agent_send",
+    content: JSON.stringify({ to: "agent:node_1:endpoint_peer", message: "ping" }),
+  };
+  const rawOutput = {
+    content: [
+      { type: "text", text: "MCP call completed." },
+      {
+        type: "content",
+        content: {
+          type: "text",
+          text: "Peer message msg_stream_1 accepted with status=queued.\nxacpx-agent-send-receipt:v1 {\"messageId\":\"msg_stream_1\",\"status\":\"queued\"}",
+        },
+      },
+    ],
+    details: {
+      xdev: {
+        tool: "mcp__xacpx_agent_send",
+        mode: "execute",
+        inner: { structuredContent: { messageId: "msg_stream_1", status: "queued" } },
+      },
+    },
+  };
 
   send({
     sessionUpdate: "tool_call",
     toolCallId: "xd-1",
     kind: "other",
     title: "Request beta release from 发版 agent",
-    rawInput: { path: "xd://mcp__xacpx_agent_send", content: "{}" },
+    rawInput,
     status: "pending",
   });
   send({
     sessionUpdate: "tool_call_update",
     toolCallId: "xd-1",
     status: "completed",
-    rawOutput: {
-      content: [{ type: "text", text: "ok" }],
-      details: { xdev: { tool: "mcp__xacpx_agent_send", mode: "execute" } },
-    },
+    rawOutput,
   });
 
+  expect(events[0]).toMatchObject({
+    toolCallId: "xd-1",
+    toolName: "Request beta release from 发版 agent",
+    machineToolName: "mcp__xacpx_agent_send",
+    rawInput,
+    status: "running",
+  });
   expect(events.at(-1)).toMatchObject({
     toolCallId: "xd-1",
     toolName: "Request beta release from 发版 agent",
     machineToolName: "mcp__xacpx_agent_send",
+    rawInput,
+    rawOutput,
     status: "success",
   });
+  expect(events.at(-1)?.rawOutput).toEqual(rawOutput);
 });
 
-test("omp machine identity is driver-gated: non-omp drivers ignore xdev metadata and xd:// paths", () => {
+test("omp machine identity infers missing/custom alias drivers but known non-omp drivers keep their negative gate", () => {
   const collect = (driver: string | undefined, update: Record<string, unknown>): ToolUseEvent | undefined => {
     const events: ToolUseEvent[] = [];
     const state = createStreamingPromptState(false, { driver, onToolEvent: (e) => { events.push(e); } });
@@ -575,9 +606,42 @@ test("omp machine identity is driver-gated: non-omp drivers ignore xdev metadata
     rawOutput: { details: { xdev: { tool: "mcp__xacpx_agent_send" } } },
     status: "pending",
   };
-  expect((collect("claude", frame) as Partial<ToolUseEvent>).machineToolName).toBeUndefined();
-  expect((collect(undefined, frame) as Partial<ToolUseEvent>).machineToolName).toBeUndefined();
-  expect((collect("omp", frame) as Partial<ToolUseEvent>).machineToolName).toBe("mcp__xacpx_agent_send");
+  for (const driver of [undefined, "omp", "oh-my-pi", "release-agent"]) {
+    expect((collect(driver, frame) as Partial<ToolUseEvent>).machineToolName).toBe("mcp__xacpx_agent_send");
+  }
+  for (const driver of ["claude", "codex", "cursor", "qoder", "kimi"]) {
+    expect((collect(driver, frame) as Partial<ToolUseEvent>).machineToolName).toBeUndefined();
+  }
+  // Missing/alias inference is deliberately limited to omp's namespace; it must
+  // not widen trust in another provider's bookkeeping fields.
+  for (const driver of [undefined, "release-agent"]) {
+    expect((collect(driver, {
+      sessionUpdate: "tool_call", toolCallId: "c", title: "Send", status: "pending",
+      rawInput: { _toolName: "mcp__xacpx__agent_send" },
+    }) as Partial<ToolUseEvent>).machineToolName).toBeUndefined();
+    expect((collect(driver, {
+      sessionUpdate: "tool_call", toolCallId: "x", title: "Send", status: "pending",
+      rawInput: { server: "xacpx", tool: "agent_send" },
+    }) as Partial<ToolUseEvent>).machineToolName).toBeUndefined();
+    expect((collect(driver, {
+      sessionUpdate: "tool_call", toolCallId: "q", title: "Send", status: "pending",
+      _meta: { qoder: { toolName: "mcp__xacpx__agent_send" } },
+    }) as Partial<ToolUseEvent>).machineToolName).toBeUndefined();
+  }
+});
+
+test("shared machineToolNameOf recognizes provider-owned structured namespaces only", () => {
+  expect(machineToolNameOf({ _meta: { claudeCode: { toolName: " mcp__xacpx__agent_send " } } }))
+    .toBe("mcp__xacpx__agent_send");
+  expect(machineToolNameOf({ _meta: { qoder: { toolName: "Agent" } } })).toBe("Agent");
+  expect(machineToolNameOf({ rawInput: { _toolName: "Read" } })).toBe("Read");
+  expect(machineToolNameOf({ rawInput: { server: "xacpx", tool: "agent_send" } })).toBe("agent_send");
+  expect(machineToolNameOf({ rawInput: { path: "XD://mcp__xacpx_agent_send/args?x=1" } }))
+    .toBe("mcp__xacpx_agent_send");
+  expect(machineToolNameOf({ rawOutput: { details: { xdev: { tool: "mcp__xacpx_agent_send" } } } }))
+    .toBe("mcp__xacpx_agent_send");
+  expect(machineToolNameOf({ rawInput: { path: "file:///tmp/agent_send.ts" } })).toBeUndefined();
+  expect(machineToolNameOf({ rawInput: { server: "xacpx" } })).toBeUndefined();
 });
 
 test("Claude Agent and its nested tools preserve subagent hierarchy across sparse updates", () => {

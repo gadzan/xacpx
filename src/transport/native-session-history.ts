@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ToolUseEvent, ToolUseKind } from "../channels/types";
 import { scanAcpxSessionRecords } from "./acpx-record-discovery";
 import { resolveAcpxHomeDir } from "./acpx-session-files";
+import { machineToolNameOf } from "./machine-tool-name";
 
 // Neutral (channel-agnostic) representation of a recovered native-session turn. The
 // relay connector maps this to wire DTOs; WeChat etc. could render it differently.
@@ -52,14 +53,26 @@ function textOfUserContent(content: unknown): string {
   return out.join("\n");
 }
 
-function toolResultText(result: unknown): { text?: string; isError: boolean } {
-  if (!result || typeof result !== "object") return { isError: false };
-  const r = result as Record<string, unknown>;
-  const isError = r.is_error === true;
-  if (typeof r.output === "string") return { text: r.output, isError };
-  const content = r.content as Record<string, unknown> | undefined;
-  if (content && typeof content.Text === "string") return { text: content.Text, isError };
-  return { isError };
+interface ToolResultText {
+  text?: string;
+  rawOutput?: unknown;
+  content?: unknown;
+  isError: boolean;
+}
+
+function toolResultText(result: unknown): ToolResultText {
+  if (!isRecord(result)) return { isError: false };
+  const isError = result.is_error === true;
+  const output = result.output ?? result.raw_output;
+  const rawOutput = output !== undefined ? output : isStructuredResult(result) ? result : undefined;
+  const text = toolOutputText(rawOutput) ?? toolResultContentText(result.content);
+  const content = toolResultContent(result.content) ?? toolOutputContent(rawOutput);
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(rawOutput !== undefined ? { rawOutput } : {}),
+    ...(content !== undefined ? { content } : {}),
+    isError,
+  };
 }
 
 function toolUseEventOf(toolUse: Record<string, unknown>, result: unknown): ToolUseEvent {
@@ -67,14 +80,85 @@ function toolUseEventOf(toolUse: Record<string, unknown>, result: unknown): Tool
   const name = typeof toolUse.name === "string" ? toolUse.name : "tool";
   const rawInput = toolUse.input ?? (typeof toolUse.raw_input === "string" ? safeParse(toolUse.raw_input) : undefined);
   const res = toolResultText(result);
+  const rawOutput = res.rawOutput ?? res.text;
+  const machineToolName = machineToolNameOf({ rawInput, rawOutput, _meta: toolUse._meta });
   return {
     toolCallId: id,
     toolName: name,
+    ...(machineToolName ? { machineToolName } : {}),
     kind: classifyToolKind(name),
     ...(rawInput !== undefined ? { rawInput } : {}),
-    ...(res.text !== undefined ? { rawOutput: res.text } : {}),
+    ...(res.content !== undefined ? { content: res.content } : {}),
+    ...(rawOutput !== undefined ? { rawOutput } : {}),
     status: result ? (res.isError ? "error" : "success") : "success",
   };
+}
+
+function isStructuredResult(result: Record<string, unknown>): boolean {
+  return result.details !== undefined || result.structuredContent !== undefined;
+}
+
+function toolOutputText(output: unknown): string | undefined {
+  if (typeof output === "string" || typeof output === "number" || typeof output === "boolean") {
+    return String(output);
+  }
+  const record = isRecord(output) ? output : undefined;
+  if (!record) return undefined;
+  const resultValue = record.result;
+  return toolResultContentText(record.content)
+    ?? toolResultContentText(isRecord(resultValue) ? resultValue.content : undefined)
+    ?? toolResultContentText(toolOutputContent(record))
+    ?? (typeof record.text === "string" ? record.text : undefined)
+    ?? (typeof record.output === "string" ? record.output : undefined)
+    ?? (typeof record.structuredContent === "string" ? record.structuredContent : undefined);
+}
+
+function toolOutputContent(output: unknown): unknown | undefined {
+  const record = isRecord(output) ? output : undefined;
+  if (!record) return undefined;
+  const direct = toolResultContent(record.content);
+  if (direct !== undefined) return direct;
+  const resultValue = record.result;
+  const result = isRecord(resultValue) ? resultValue : undefined;
+  const enveloped = toolResultContent(result?.content);
+  if (enveloped !== undefined) return enveloped;
+  const detailsValue = record.details;
+  const details = isRecord(detailsValue) ? detailsValue : undefined;
+  const xdevValue = details?.xdev;
+  const xdev = isRecord(xdevValue) ? xdevValue : undefined;
+  const innerValue = xdev?.inner;
+  const inner = isRecord(innerValue) ? innerValue : undefined;
+  return toolResultContent(inner?.rawContent);
+}
+
+function toolResultContent(content: unknown): unknown | undefined {
+  if (Array.isArray(content)) return content;
+  if (!isRecord(content)) return undefined;
+  return content.type === "content"
+    || content.type === "text"
+    || content.type === "resource"
+    || content.type === "resource_link"
+    ? content
+    : undefined;
+}
+
+function toolResultContentText(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const parts = content
+      .map(toolResultContentText)
+      .filter((part): part is string => part !== undefined);
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (!isRecord(content)) return undefined;
+  if (typeof content.Text === "string") return content.Text;
+  if (content.type === "content") return toolResultContentText(content.content);
+  if (content.type === "text" && typeof content.text === "string") return content.text;
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function safeParse(s: string): unknown {

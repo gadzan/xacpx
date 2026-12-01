@@ -198,8 +198,8 @@ const AGENT_SEND_RECEIPT_MARKER_RE = /xacpx-agent-send-receipt:v1 (\{[^\n]*\})/;
 
 /** Extract the Agent Messaging receipt messageId from an agent_send tool event.
  * Structured shapes only: MCP structuredContent, a receipt-shaped rawOutput, a
- * JSON-RPC result envelope, a single content text block that JSON-parses to a
- * receipt, or the versioned xacpx receipt marker inside a text block. The human
+ * JSON-RPC result envelope, content text blocks that JSON-parse to a receipt,
+ * or the versioned xacpx receipt marker inside a text block. The human
  * display line ("Peer message msg_… accepted…") is never parsed. Pure and
  * total: malformed input yields undefined, never an exception. */
 function extractAgentMessageId(event: PublicToolUseEvent): string | undefined {
@@ -211,31 +211,18 @@ function extractAgentMessageId(event: PublicToolUseEvent): string | undefined {
   const result = rec(output.result);
   const enveloped = agentReceiptMessageId(result.structuredContent) ?? agentReceiptMessageId(result);
   if (enveloped) return enveloped;
-  // Host stringified the MCP result into text blocks: whole-block JSON first,
-  // then the versioned marker line (adapters that keep the human line + marker
-  // in one block, or drop structuredContent entirely).
-  const blockReceipt = textBlockOf(blocksOf(event.content)[0] ?? {});
-  if (blockReceipt) {
-    const found = receiptFromText(blockReceipt.text);
-    if (found) return found;
-  }
-  // codex-acp wraps the MCP CallToolResult as rawOutput.result and keeps the
-  // text blocks (with the versioned marker) inside result.content — scanned
-  // with the same structured-shape rules, never display-text scraping.
-  for (const block of blocksOf(result.content)) {
-    const tb = textBlockOf(block);
-    if (!tb) continue;
-    const found = receiptFromText(tb.text);
-    if (found) return found;
-  }
-  // omp (Oh My Pi) wraps the xd-device MCP result as rawOutput.content blocks
-  // next to its details.xdev execution metadata (verified against captured
-  // production frames) — same structured rules.
-  for (const block of blocksOf(output.content)) {
-    const tb = textBlockOf(block);
-    if (!tb) continue;
-    const found = receiptFromText(tb.text);
-    if (found) return found;
+  // Host stringified the MCP result into ACP ToolCallContent blocks. Codex
+  // keeps them under result.content; omp keeps them under output.content next
+  // to details.xdev metadata; other adapters expose event.content directly.
+  // Scan every block in every supported surface, accepting both bare text
+  // blocks and {type:"content", content: ContentBlock} wrappers.
+  for (const content of [event.content, output.content, result.content]) {
+    for (const block of blocksOf(content)) {
+      const tb = textBlockOf(block);
+      if (!tb) continue;
+      const found = receiptFromText(tb.text);
+      if (found) return found;
+    }
   }
   // Adapter kept no content blocks but passed the MCP text through as a bare
   // rawOutput string (or an output/text field) — same versioned marker scan.
@@ -254,8 +241,9 @@ function extractAgentMessageId(event: PublicToolUseEvent): string | undefined {
 function textBlockOf(
   block: Record<string, unknown>,
 ): { text: string } | undefined {
-  return block && block.type === "text" && typeof block.text === "string"
-    ? { text: block.text }
+  const content = block.type === "content" ? rec(block.content) : block;
+  return content.type === "text" && typeof content.text === "string"
+    ? { text: content.text }
     : undefined;
 }
 
@@ -315,18 +303,17 @@ export function toolUseEventToStepDto(event: PublicToolUseEvent): ToolStepDto {
     event.status === "error"
       ? asString(output.error) ?? asString(output.message) ?? textFromBlocks(blocks) ?? asString(output.output) ?? asString(output.text) ?? terminalOut ?? rawOutputText
       : undefined;
-  // Agent Messaging correlation: only the agent_send tool (bare or MCP-qualified
-  // as mcp__xacpx__agent_send — tight suffix match, no fuzzy contains) and only
+  // Agent Messaging correlation: only the agent_send tool (bare or name-suffixed
+  // with a separator such as mcp__xacpx__agent_send — no fuzzy contains) and only
   // a valid structured receipt may anchor a messageId to the step.
   // Protocol identity is the MACHINE tool name when the driver exposed one
   // (Claude `_meta.claudeCode.toolName`, Qoder, Cursor `_toolName`); the ACP
   // display title in `toolName` is a human phrase ("Send peer message…") and is
   // only consulted as a fallback for drivers without machine names (Codex).
   const toolIdentity = event.machineToolName ?? event.toolName;
-  const agentMessageId =
-    toolIdentity === "agent_send" || /__?agent_send$/.test(toolIdentity)
-      ? extractAgentMessageId(event)
-      : undefined;
+  const agentMessageId = /(?:^|[_.:/-])agent_send$/.test(toolIdentity)
+    ? extractAgentMessageId(event)
+    : undefined;
   const base: Omit<ToolStepDto, "title" | "detail"> = {
     toolCallId: event.toolCallId,
     ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {}),
