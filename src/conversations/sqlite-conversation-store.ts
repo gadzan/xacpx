@@ -5738,12 +5738,11 @@ export class SqliteConversationStore implements ConversationStore {
     if (metadata) this.sqlite.run(
       "UPDATE messages SET input_metadata_json = ?, role = ?, sender_bot_id = ? WHERE id = ?",
       [JSON.stringify(metadata), metadata.peer ? "bot" : "human", metadata.peer?.sourceBotId ?? null, messageId]);
-    this.indexPublicMemory({
+    if (!metadata?.peer) this.indexPublicMemory({
       messageId,
       conversationId: input.conversationId,
       topicId: input.topicId,
-      role: metadata?.peer ? "bot" : "human",
-      ...(metadata?.peer ? { senderBotId: metadata.peer.sourceBotId } : {}),
+      role: "human",
       content: input.content,
       createdAt: input.now,
     });

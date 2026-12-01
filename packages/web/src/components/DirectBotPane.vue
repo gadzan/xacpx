@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, ref, watch } from "vue";
+import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   ChevronDown,
@@ -51,6 +51,7 @@ import { sortTopicsNewestFirst } from "../lib/topic-order";
 import { useConversationTimelineFeed } from "../lib/use-timeline-feed";
 import { activeSpeakerTurnId, type RoomView, type TimelineLiveTurn } from "../lib/room-view";
 import { textBubblesOf } from "../lib/turn-presentation";
+import { peerMessagesByTurn } from "../lib/timeline-peer";
 import BotDialog from "./BotDialog.vue";
 import BotRemovalDialog from "./BotRemovalDialog.vue";
 import NewTopicDialog from "./NewTopicDialog.vue";
@@ -196,6 +197,9 @@ interface DirectDetailTarget {
 /** The one open key for the drawer: bot meta, avatar, speaker label and the
  *  status bar all land here. */
 const detailTarget = ref<DirectDetailTarget | null>(null);
+const detailTraceScope = computed(() => directBotsStore.directTraceScopeKey(
+  viewInstanceId.value, viewConversationId.value, viewActiveTopicId.value,
+));
 const detailAttempt = ref<number | undefined>(undefined);
 /** `runs.get` proved this Run absent for the current Topic. Retry re-runs the
  *  same read on the member that was clicked; nothing else refetches it. */
@@ -218,8 +222,8 @@ function setDirectDetail(
   };
   detailAttempt.value = selected?.attempt;
   if (selected) {
-    directBotsStore.ensureDirectTracePage(run.id, selected.id, selected.attempt);
-    directBotsStore.setDirectTraceFollow(run.id, selected.id, selected.attempt);
+    directBotsStore.ensureDirectTracePage(run.id, selected.id, selected.attempt, undefined, detailTraceScope.value ?? undefined);
+    directBotsStore.setDirectTraceFollow(run.id, selected.id, selected.attempt, detailTraceScope.value ?? undefined);
   }
 }
 
@@ -227,22 +231,21 @@ function setDirectDetail(
  *  Run's full member list, then show the Run-wide drawer. The live Run is
  *  rendered immediately while the read model catches up. */
 async function openTimelineDetail(payload: { runId?: string; memberTurnId?: string }): Promise<void> {
-  // The run drawer is a primary-pane surface (it reads the selection-scoped
-  // trace cache); scoped columns open dispatched sessions instead.
-  if (scopedTarget.value) return;
-  const iId = directBotsStore.instanceId;
+  const iId = viewInstanceId.value;
   if (!iId) return;
-  const runId = payload.runId ?? directBotsStore.activeRun?.id;
+  const runId = payload.runId ?? viewActiveRun.value?.id;
   if (!runId) return;
+  const openedScope = detailTraceScope.value;
   // Any successful open retires the previous Run's banner.
   unavailable.value = null;
-  const active = directBotsStore.activeRun;
+  const active = viewActiveRun.value;
   if (active?.id === runId) {
-    const member = directBotsStore.activeMemberTurn;
+    const member = viewActiveMemberTurn.value;
     setDirectDetail(active, member ? [member] : [], payload.memberTurnId ?? member?.id);
   }
   try {
     const raw = await api.rpc<{ run: ConversationRunDetailDto }>(iId, MSG.runsGet, { runId });
+    if (detailTraceScope.value !== openedScope) return;
     if (isErrorPayload(raw)) {
       if (detailTarget.value?.run.id !== runId) {
         unavailable.value = { runId, ...(payload.memberTurnId ? { memberTurnId: payload.memberTurnId } : {}) };
@@ -256,6 +259,7 @@ async function openTimelineDetail(payload: { runId?: string; memberTurnId?: stri
       payload.memberTurnId ?? detailTarget.value?.memberTurnId,
     );
   } catch {
+    if (detailTraceScope.value !== openedScope) return;
     // The optimistic live target is enough while it exists; otherwise the
     // inline Retry is the only path back to a drawer.
     if (detailTarget.value?.run.id !== runId) {
@@ -278,20 +282,9 @@ function handleDirectAttempt(attempt: number): void {
   const target = detailTarget.value;
   const member = detailSelectedMember.value;
   if (!target || !member) return;
-  directBotsStore.ensureDirectTracePage(target.run.id, member.id, attempt);
-  directBotsStore.setDirectTraceFollow(target.run.id, member.id, attempt);
+  directBotsStore.ensureDirectTracePage(target.run.id, member.id, attempt, undefined, detailTraceScope.value ?? undefined);
+  directBotsStore.setDirectTraceFollow(target.run.id, member.id, attempt, detailTraceScope.value ?? undefined);
 }
-
-// A Topic or instance switch leaves the previous scope entirely: neither the
-// banner nor the follow of an old drawer may survive it.
-watch(
-  () => [directBotsStore.instanceId, directBotsStore.activeConversationId, directBotsStore.activeTopicId].join(":"),
-  () => {
-    unavailable.value = null;
-    directBotsStore.clearDirectTraceFollow();
-  },
-);
-
 
 function selectDirectMember(memberTurnId: string): void {
   const target = detailTarget.value;
@@ -299,8 +292,8 @@ function selectDirectMember(memberTurnId: string): void {
   if (!target || !member) return;
   detailTarget.value = { ...target, memberTurnId };
   detailAttempt.value = member.attempt;
-  directBotsStore.ensureDirectTracePage(target.run.id, member.id, member.attempt);
-  directBotsStore.setDirectTraceFollow(target.run.id, member.id, member.attempt);
+  directBotsStore.ensureDirectTracePage(target.run.id, member.id, member.attempt, undefined, detailTraceScope.value ?? undefined);
+  directBotsStore.setDirectTraceFollow(target.run.id, member.id, member.attempt, detailTraceScope.value ?? undefined);
 }
 
 function closeTraceOverlay(): void {
@@ -324,7 +317,7 @@ const detailTracePage = computed(() => {
   const member = detailSelectedMember.value;
   const attempt = detailEffectiveAttempt.value;
   if (!run || !member || attempt === undefined) return null;
-  const scope = directBotsStore.directTraceScopeKey();
+  const scope = detailTraceScope.value;
   if (!scope) return null;
   return directBotsStore.directTracePages[directBotsStore.directTracePageKey(scope, run.id, member.id, attempt)] ?? null;
 });
@@ -336,15 +329,25 @@ const detailTraceParts = computed(() => {
   if (decoded.parts.length || (page?.events.length ?? 0) > 0) return decoded.parts;
   // While the drawer opens mid-stream the durable pages may still be empty:
   // fall back to the live parts of the selected member only.
-  const live = directBotsStore.liveTurn;
-  const activeMember = directBotsStore.activeMemberTurn;
+  const live = viewLiveTurn.value;
+  const activeMember = viewActiveMemberTurn.value;
   return selected && activeMember?.id === selected.id && detailEffectiveAttempt.value === selected.attempt
     ? live?.parts
     : undefined;
 });
 
+const detailPeerMessages = computed(() => {
+  const run = detailTarget.value?.run;
+  if (!run) return { sent: [], received: [] };
+  return peerMessagesByTurn(
+    timelineFeed.timeline.value?.entries ?? [],
+    run.id,
+    detailSelectedMember.value?.id,
+  );
+});
+
 const detailInteractions = computed(() => {
-  const instId = directBotsStore.instanceId;
+  const instId = viewInstanceId.value;
   if (!instId) return [];
   return detailMembers.value
     .map((member) => directBotsStore.interactionForMember(instId, member))
@@ -382,7 +385,7 @@ function handleDetailDismiss(requestId: string): void {
 
 async function handleDetailStopMember(memberTurnId: string): Promise<void> {
   const run = detailTarget.value?.run;
-  const instId = directBotsStore.instanceId;
+  const instId = viewInstanceId.value;
   if (!run || !instId) return;
   stopPendingMember.value = memberTurnId;
   try {
@@ -709,6 +712,28 @@ const viewActiveMemberTurn = computed(() => {
     ? directBotsStore.activeMemberTurnForTopic(s.iId, s.cId, s.tId)
     : directBotsStore.activeMemberTurn;
 });
+
+// A scoped pane starts its own detail scope resolution above, and the drawer may
+// already be open when that scope settles. Drop a drawer that belongs to the
+// previous (instance, conversation, topic) instead of letting it keep reading a
+// foreign trace page. The watch getter runs immediately, so these computeds are
+// all initialised by now.
+watch(
+  () => [viewInstanceId.value, viewConversationId.value, viewActiveTopicId.value].join(":"),
+  () => {
+    unavailable.value = null;
+    directBotsStore.clearDirectTraceFollow();
+    detailTarget.value = null;
+  },
+);
+let releaseScopedTraceScope: (() => void) | undefined;
+watch(detailTraceScope, (scope) => {
+  releaseScopedTraceScope?.();
+  releaseScopedTraceScope = scopedTarget.value && scope
+    ? directBotsStore.protectDirectTraceScope(scope)
+    : undefined;
+}, { immediate: true });
+onUnmounted(() => releaseScopedTraceScope?.());
 const viewTopics = computed(() => {
   const target = scopedTarget.value;
   if (!target || !paneScopeConvId.value) return directBotsStore.currentTopics;
@@ -1209,11 +1234,13 @@ const paneScrollKey = computed(() => {
     >
       <p class="max-w-sm text-xs text-fg-muted">{{ $t("conversation.timeline.upgradeRequired") }}</p>
     </div>
-    <!-- One Run-wide detail drawer (design §8.4). Primary pane only: the drawer
-         reads the selection-scoped trace cache. -->
+    <!-- One Run-wide detail drawer (design §8.4). Primary and scoped panes both
+         open it; every scope-dependent read below uses the view-* ids instead of
+         the global selection, so a split column never borrows its neighbour's
+         trace page. -->
     <TraceOverlay
-      v-if="detailTarget && !scopedTarget"
-      id="direct-trace-overlay"
+      v-if="detailTarget"
+      :id="scopedTarget ? 'direct-scoped-trace-overlay' : 'direct-trace-overlay'"
       :run="detailTarget.run"
       :member-turns="detailMembers"
       :selected-member-turn-id="detailSelectedMember?.id"
@@ -1227,11 +1254,13 @@ const paneScrollKey = computed(() => {
       :attempt="detailEffectiveAttempt"
       :attempts="detailTracePage?.attempts"
       :parts="detailTraceParts"
+      :sent-peer-messages="detailPeerMessages.sent"
+      :received-peer-messages="detailPeerMessages.received"
       :recording-state="detailTracePage?.recordingState"
       :trace-loading="detailTracePage?.loading"
       :trace-error="detailTracePage?.error"
       :trace-has-earlier="detailTracePage?.hasEarlier"
-      :trace-streaming="!detailTracePage?.events.length && !!detailSelectedMember && directBotsStore.activeMemberTurn?.id === detailSelectedMember.id && !!directBotsStore.liveTurn"
+      :trace-streaming="!detailTracePage?.events.length && !!detailSelectedMember && viewActiveMemberTurn?.id === detailSelectedMember.id && !!viewLiveTurn"
       @close="closeTraceOverlay"
       @fork="detailTarget && openForkFromRun(detailTarget.run)"
       @attempt="handleDirectAttempt"
@@ -1242,7 +1271,7 @@ const paneScrollKey = computed(() => {
       @interaction-decline="handleDetailDecline"
       @interaction-cancel="handleDetailCancel"
       @interaction-dismiss="handleDetailDismiss"
-      @retry-trace="detailSelectedMember && detailEffectiveAttempt !== undefined && detailTarget && directBotsStore.ensureDirectTracePage(detailTarget.run.id, detailSelectedMember.id, detailEffectiveAttempt)"
+      @retry-trace="detailSelectedMember && detailEffectiveAttempt !== undefined && detailTarget && directBotsStore.ensureDirectTracePage(detailTarget.run.id, detailSelectedMember.id, detailEffectiveAttempt, undefined, detailTraceScope ?? undefined)"
     />
 
     <!-- The plan is part of the run's visible surface. The timeline path keeps

@@ -127,6 +127,8 @@ export interface SubmitParams {
   conversation?: ConversationTurnCorrelation;
   /** v0.3 structured system completion — see QueuedPrompt.trustedPeerCompletion. */
   trustedPeerCompletion?: AgentMessageCompletion;
+  /** Trusted peer wrapper carried separately from untrusted text. */
+  trustedPeerEnvelope?: import("./turn-support").TrustedPeerEnvelope;
   // Only interactive prompt() sets this. When true and a turn is already running, the
   // submission is appended to the per-session queue instead of being rejected. Scheduled
   // turns omit it, so they keep the immediate-or-reject behavior.
@@ -313,6 +315,7 @@ export class TurnQueue {
         ...(params.promptRequestId !== undefined ? { promptRequestId: params.promptRequestId } : {}),
         ...(params.peerOrigin !== undefined ? { peerOrigin: params.peerOrigin } : {}),
         ...(params.trustedPeerCompletion !== undefined ? { trustedPeerCompletion: params.trustedPeerCompletion } : {}),
+        ...(params.trustedPeerEnvelope !== undefined ? { trustedPeerEnvelope: params.trustedPeerEnvelope } : {}),
       };
       q.push(item);
       this.queues.set(key, q);
@@ -436,6 +439,7 @@ export class TurnQueue {
       ...(params.promptRequestId !== undefined ? { promptRequestId: params.promptRequestId } : {}),
       ...(params.peerOrigin !== undefined ? { peerOrigin: params.peerOrigin } : {}),
       ...(params.trustedPeerCompletion !== undefined ? { trustedPeerCompletion: params.trustedPeerCompletion } : {}),
+      ...(params.trustedPeerEnvelope !== undefined ? { trustedPeerEnvelope: params.trustedPeerEnvelope } : {}),
     };
     // Reservation FIRST (synchronous acceptance invariant, spec §9.1): the ACK
     // may return before the predecessor unwinds because the lane already owns
@@ -616,6 +620,7 @@ export class TurnQueue {
             ...(params.promptRequestId !== undefined ? { promptRequestId: params.promptRequestId } : {}),
             ...(params.peerOrigin !== undefined ? { peerOrigin: params.peerOrigin } : {}),
             ...(params.trustedPeerCompletion !== undefined ? { trustedPeerCompletion: params.trustedPeerCompletion } : {}),
+            ...(params.trustedPeerEnvelope !== undefined ? { trustedPeerEnvelope: params.trustedPeerEnvelope } : {}),
           };
           q.push(item);
           this.queues.set(key, q);
@@ -729,6 +734,7 @@ export class TurnQueue {
           preserveCoordinatorRoute: params.preserveCoordinatorRoute,
           peerOrigin: params.peerOrigin,
           trustedPeerCompletion: params.trustedPeerCompletion,
+          ...(params.trustedPeerEnvelope !== undefined ? { trustedPeerEnvelope: params.trustedPeerEnvelope } : {}),
           ...(params.conversation !== undefined ? { conversation: params.conversation } : {}),
         },
         controller.signal,
@@ -863,6 +869,7 @@ export class TurnQueue {
       promptRequestId: next.promptRequestId,
       peerOrigin: next.peerOrigin,
       trustedPeerCompletion: next.trustedPeerCompletion,
+      trustedPeerEnvelope: next.trustedPeerEnvelope,
       ...(next.isOwner !== undefined ? { isOwner: next.isOwner } : {}),
       ...(next.accountId !== undefined ? { accountId: next.accountId } : {}),
       ...(next.media !== undefined ? { media: next.media } : {}),

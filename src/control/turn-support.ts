@@ -9,6 +9,11 @@ import type { ChatRequestMetadata } from "../weixin/agent/interface";
 import type { PermissionInteractionOrigin } from "../permissions/permission-types.js";
 import type { PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
 
+export interface TrustedPeerEnvelope {
+  prefix: string;
+  suffix: string;
+}
+
 export interface PeerTurnOrigin {
   requestMessageId: string;
   completion: AgentMessageCompletionMode;
@@ -51,6 +56,8 @@ export interface QueuedPrompt {
    *  disarming user text — a pre-rendered XML wrapper passed as `text` would be
    *  disarmed into inert markup and lose its provenance. */
   trustedPeerCompletion?: AgentMessageCompletion;
+  /** Server-rendered peer wrapper composed only after the body is disarmed. */
+  trustedPeerEnvelope?: TrustedPeerEnvelope;
 }
 
 // Upper bound on how long a follow-up prompt waits for a just-cancelled turn to

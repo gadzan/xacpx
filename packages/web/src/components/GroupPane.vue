@@ -44,6 +44,7 @@ import {
   type TimelineLiveTurn,
 } from "../lib/room-view";
 import { textBubblesOf } from "../lib/turn-presentation";
+import { peerMessagesByTurn } from "../lib/timeline-peer";
 import { mergeLiveTraceParts, traceEventsToParts } from "../lib/group-run-presentation";
 import { compareMemberTurns, runBudgetOf } from "../lib/run-detail";
 import { pushToast } from "../lib/use-toasts";
@@ -557,6 +558,16 @@ const detailTracePage = computed(() => {
   return groupsStore.tracePages[`${scope}:${selected.id}:${attempt}`] ?? null;
 });
 
+const detailPeerMessages = computed(() => {
+  const run = detailRun.value;
+  if (!run) return { sent: [], received: [] };
+  return peerMessagesByTurn(
+    timelineFeed.timeline.value?.entries ?? [],
+    run.id,
+    detailSelectedMember.value?.id,
+  );
+});
+
 const detailTraceParts = computed(() => {
   const selected = detailSelectedMember.value;
   if (!selected) return undefined;
@@ -921,6 +932,8 @@ const worktreeRunId = computed(() => {
       :attempt="detailEffectiveAttempt"
       :attempts="detailTracePage?.attempts"
       :parts="detailTraceParts"
+      :sent-peer-messages="detailPeerMessages.sent"
+      :received-peer-messages="detailPeerMessages.received"
       :recording-state="detailTracePage?.recordingState"
       :plan="detailTracePage?.plan"
       :trace-loading="detailTracePage?.loading"

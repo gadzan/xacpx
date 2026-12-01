@@ -1769,7 +1769,8 @@ export class ConversationDispatcher {
       const runPromise = this.runner.run({
         ...(request?.media?.length ? { media: request.media } : {}),
         ...(directExecution ? { directExecutionToken: directExecution.token } : {}),
-        ...(mentions?.length ? { agentMentions: mentions.map(({range,handle}) => ({range:[range[0]+peerPrefix.length+text.length-userText.length,range[1]+peerPrefix.length+text.length-userText.length] as [number,number],handle})), directMentionContext: mentions } : {}),
+        ...(peerPrefix ? { trustedPeerEnvelope: { prefix: peerPrefix, suffix: "" } } : {}),
+        ...(mentions?.length ? { agentMentions: mentions.map(({range,handle}) => ({range:[range[0]+text.length-userText.length,range[1]+text.length-userText.length] as [number,number],handle})), directMentionContext: mentions } : {}),
         ...(groupExecution ? { groupExecutionToken: groupExecution.token } : {}),
         conversationId: work.run.conversationId,
         topicId: work.run.topicId,
@@ -1780,7 +1781,7 @@ export class ConversationDispatcher {
         sourceTurnId: started.sourceTurnId,
         sessionAlias: binding.sessionAlias,
         logicalSessionId: binding.logicalSessionId,
-        text: `${peerPrefix}${text}`,
+        text,
         executionOrigin: conversationExecutionOrigin(
           this.store.getDispatchForMemberTurn(started.id)?.authorityEpoch,
           this.authorityEpoch,

@@ -20,6 +20,7 @@ import {
   buildControlMetadata,
   TURN_IDLE_TIMEOUT_REASON,
   type PeerTurnOrigin,
+  type TrustedPeerEnvelope,
 } from "./turn-support";
 import { isKnownXacpxCommandText } from "../commands/command-list";
 import { sessionForkPromptDigest } from "../sessions/session-fork-node";
@@ -52,6 +53,8 @@ export interface TurnRequest {
   /** v0.3 structured system completion — the runner builds the trusted
    *  envelope server-side after disarming user text (see chatText composition). */
   trustedPeerCompletion?: AgentMessageCompletion;
+  /** Trusted peer wrapper; text is disarmed before this is composed. */
+  trustedPeerEnvelope?: TrustedPeerEnvelope;
 }
 
 export interface TurnResult {
@@ -463,6 +466,9 @@ export class SessionTurnRunner {
     if (req.trustedPeerCompletion) {
       const envelope = buildPeerCompletionPrompt(req.trustedPeerCompletion);
       chatText = chatText ? `${chatText}\n\n${envelope}` : envelope;
+    }
+    if (req.trustedPeerEnvelope) {
+      chatText = `${req.trustedPeerEnvelope.prefix}${chatText}${req.trustedPeerEnvelope.suffix}`;
     }
     // P2-1: coalesce high-frequency tool frames at the turn boundary. The batcher
     // preserves arrival order and flushes before turn-finished on every exit path,

@@ -207,9 +207,10 @@ export interface AcceptRequestInput {
  * Unified request-snapshot referential contract (one check, three consumers:
  * claim execution, idempotent accept replay, and transcript composition).
  * The request message must exist and belong to the Run's Conversation AND
- * Topic with the human role — a corrupted `runs.request_message_id` pointing
- * at another message must fail closed, never feed another message's content
- * into a prompt. `runId` IS checked: the human-request writer persists the
+ * Topic with the human role, or the Bot role plus peer metadata for an
+ * orchestration request — a corrupted `runs.request_message_id` pointing at
+ * another message must fail closed, never feed another message's content into
+ * a prompt. `runId` IS checked: the request writer persists the
  * message with its own Run's id (same statement that inserts it), so a same-
  * Topic foreign run's request — which otherwise satisfies conversation, topic,
  * and role — is rejected. A human request row without `run_id` has no writer
@@ -223,7 +224,9 @@ export function requestSnapshotMatches(
   return message !== undefined
     && message.conversationId === run.conversationId
     && message.topicId === run.topicId
-    && ((message.role === "human" && !message.inputMetadata?.peer) || (message.role === "bot" && message.inputMetadata?.peer !== undefined && message.senderBotId === message.inputMetadata.peer.sourceBotId))
+    && ((message.role === "human" && !message.inputMetadata?.peer) || (message.role === "bot" && message.inputMetadata?.peer !== undefined && (message.inputMetadata.peer.sourceSessionAlias !== undefined
+      ? message.senderBotId === undefined
+      : message.senderBotId === message.inputMetadata.peer.sourceBotId)))
     && message.runId === run.id;
 }
 

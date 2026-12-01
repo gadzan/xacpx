@@ -2619,6 +2619,7 @@ export class ControlService {
       groupExecutionToken?: string;
       directExecutionToken?: string;
       directMentionContext?: import("../conversations/direct-input-metadata").ResolvedDirectMention[];
+      trustedPeerEnvelope?: import("./turn-support").TrustedPeerEnvelope;
       permissionChatKey?: string;
       senderName?: string;
     },
@@ -2676,6 +2677,7 @@ export class ControlService {
           groupExecutionToken: input.groupExecutionToken, boundSessionAlias: internalAlias, preserveCoordinatorRoute: true,
         } : {}),
         ...(input.permissionChatKey !== undefined ? { permissionChatKey: input.permissionChatKey } : {}),
+        ...(input.trustedPeerEnvelope !== undefined ? { trustedPeerEnvelope: input.trustedPeerEnvelope } : {}),
         ...(input.senderName !== undefined ? { senderName: input.senderName } : {}),
       });
     };
@@ -2769,6 +2771,7 @@ export class ControlService {
      *  non-cancelling peer path. */
     requestedMode?: AgentMessageMode;
     peerOrigin?: PeerTurnOrigin;
+    trustedPeerEnvelope?: import("./turn-support").TrustedPeerEnvelope;
   }): Promise<{
     status: "injected" | "queued";
     modeUsed: "prompt" | "queue" | "interrupt";
@@ -2802,6 +2805,7 @@ export class ControlService {
       allowRestoreArchived: false,
       preserveCoordinatorRoute: true,
       peerOrigin: input.peerOrigin,
+      ...(input.trustedPeerEnvelope !== undefined ? { trustedPeerEnvelope: input.trustedPeerEnvelope } : {}),
     };
     if (input.requestedMode === "interrupt") {
       const admission = this.turnQueue.submitPeerInterrupt(peerParams);

@@ -1807,7 +1807,7 @@ export async function buildApp(
         return null;
       }
     },
-    deliverLogicalTurn: async (alias, renderedText, messageId, peerOrigin, requestedMode) => {
+    deliverLogicalTurn: async (alias, renderedText, messageId, peerOrigin, requestedMode, trustedPeerEnvelope) => {
       if (controlRef) {
         const chatKey = `relay:agent-message:${alias}`;
         return await controlRef.submitPeerTurn({
@@ -1819,6 +1819,7 @@ export async function buildApp(
           messageId,
           requestedMode,
           peerOrigin,
+          trustedPeerEnvelope,
         });
       }
       return { status: "queued", modeUsed: "queue" };

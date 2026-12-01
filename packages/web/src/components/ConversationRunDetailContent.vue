@@ -6,6 +6,7 @@ import type {
   ConversationRunDto,
   InteractionValueDto,
   MemberTurnSummaryDto,
+  PeerMessageHistoryEntry,
   PlanEntryDto,
   TurnPartDto,
 } from "@ganglion/xacpx-relay-protocol";
@@ -43,6 +44,8 @@ const props = defineProps<{
   attempt?: number;
   attempts?: number[];
   parts?: TurnPartDto[];
+  sentPeerMessages?: PeerMessageHistoryEntry[];
+  receivedPeerMessages?: PeerMessageHistoryEntry[];
   recordingState?: TraceReplayStatus;
   plan?: PlanEntryDto[];
   traceLoading?: boolean;
@@ -316,6 +319,8 @@ function answer(requestId: string, key: string, value: InteractionValueDto): voi
         :member-name="participantName(selected.botId)"
         :attempt="selectedAttempt"
         :parts="parts"
+        :sent-peer-messages="sentPeerMessages"
+        :received-peer-messages="receivedPeerMessages"
         :recording-state="recordingState"
         :plan="plan"
         :trace-loading="traceLoading"

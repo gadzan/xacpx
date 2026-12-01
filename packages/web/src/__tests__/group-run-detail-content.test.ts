@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
-import type { ConversationRunDto, MemberTurnSummaryDto } from "@ganglion/xacpx-relay-protocol";
+import { createPinia, setActivePinia } from "pinia";
+import type { ConversationRunDto, MemberTurnSummaryDto, PeerMessageHistoryEntry, ToolStepDto } from "@ganglion/xacpx-relay-protocol";
 import GroupRunDetailContent from "../components/GroupRunDetailContent.vue";
 
 function turnOf(overrides: Partial<MemberTurnSummaryDto> = {}): MemberTurnSummaryDto {
@@ -22,6 +23,8 @@ function runOf(overrides: Partial<ConversationRunDto> = {}): ConversationRunDto 
     ...overrides,
   };
 }
+
+beforeEach(() => setActivePinia(createPinia()));
 
 describe("GroupRunDetailContent", () => {
   it("renders the identity explanation and hides trace/stop", () => {
@@ -51,6 +54,39 @@ describe("GroupRunDetailContent", () => {
     const el = wrapper.find('[data-test="group-run-detail"]').element as HTMLElement;
     expect(el.querySelectorAll('[data-test="group-detail-explanation"]')).toHaveLength(1);
     expect(el.querySelectorAll('[data-test="group-detail-duration"]')).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("renders received triggers and sent receipts in the Trace timeline", () => {
+    const step: ToolStepDto = {
+      toolCallId: "call_send", toolName: "agent_send", kind: "other", status: "success",
+      title: "Send peer message", agentMessageId: "msg_sent",
+    };
+    const received: PeerMessageHistoryEntry = {
+      kind: "agent_message", direction: "received", messageId: "msg_received", conversationId: "conversation_g",
+      peer: { handle: "peer-a", displayName: "Peer A", agent: "codex" },
+      content: "please investigate", createdAt: Date.now(),
+    };
+    const sent: PeerMessageHistoryEntry = {
+      kind: "agent_message", direction: "sent", messageId: "msg_sent", conversationId: "conversation_g",
+      peer: { handle: "peer-b", displayName: "Peer B", agent: "codex" },
+      content: "investigation result", createdAt: Date.now(), status: "sent",
+    };
+    const wrapper = mount(GroupRunDetailContent, {
+      props: {
+        run: runOf({ state: "completed", finishedAt: "2026-09-01T00:01:01.000Z" }),
+        memberTurn: turnOf({ state: "completed" }),
+        memberName: "Reviewer",
+        attempt: 1,
+        attempts: [1],
+        parts: [{ type: "tool", step }, { type: "text", text: "done" }],
+        sentPeerMessages: [sent],
+        receivedPeerMessages: [received],
+      },
+    });
+    expect(wrapper.text()).toContain("please investigate");
+    expect(wrapper.text()).toContain("investigation result");
+    expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(2);
     wrapper.unmount();
   });
 

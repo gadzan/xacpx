@@ -616,12 +616,29 @@ export function toConversationSummary(
 }
 
 export function toConversationMessage(message: ConversationMessage): ConversationMessageDto {
+  const peer = message.inputMetadata?.peer;
+  const peerReceipt = peer ? {
+    messageId: peer.messageId,
+    direction: "received" as const,
+    peer: {
+      handle: peer.fromHandle ?? peer.sourceBotId ?? peer.sourceSessionAlias ?? "unknown",
+      displayName: peer.fromName ?? peer.sourceBotId ?? peer.sourceSessionAlias ?? "unknown peer",
+      agent: peer.fromAgent ?? (peer.fromKind === "session" ? "session" : "bot"),
+      ...(peer.fromWorkspace ? { workspace: peer.fromWorkspace } : {}),
+    },
+    content: message.content,
+    createdAt: message.createdAt,
+    ...(peer.replyTo ? { replyTo: peer.replyTo } : {}),
+    ...(peer.sourceBotId ? { peerBotId: peer.sourceBotId } : {}),
+    ...(peer.sourceSessionAlias ? { peerSessionAlias: peer.sourceSessionAlias } : {}),
+    ...(message.runId ? { runId: message.runId } : {}),
+  } : message.peerReceipt;
   return {
     id: message.id,
     conversationId: message.conversationId,
     topicId: message.topicId,
     seq: message.seq,
-    role: message.role,
+    role: peer ? "system" : message.role,
     content: message.content,
     ...(message.handoff ? { handoff: { ...message.handoff } } : {}),
     createdAt: message.createdAt,
@@ -633,7 +650,7 @@ export function toConversationMessage(message: ConversationMessage): Conversatio
     ...(message.sourceTurn?.turnId ? { promptRequestId: message.sourceTurn.turnId } : {}),
     ...(message.media && message.media.length > 0 ? { attachments: message.media.map(toAttachmentMetadata) } : {}),
     ...(message.dispatchedSession ? { dispatchedSession: { ...message.dispatchedSession } } : {}),
-    ...(message.peerReceipt ? { peerReceipt: { ...message.peerReceipt, peer: { ...message.peerReceipt.peer } } } : {}),
+    ...(peerReceipt ? { peerReceipt: { ...peerReceipt, peer: { ...peerReceipt.peer } } } : {}),
   };
 }
 

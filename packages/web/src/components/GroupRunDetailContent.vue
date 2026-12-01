@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type {
   ConversationRunDto,
   MemberTurnSummaryDto,
+  PeerMessageHistoryEntry,
   PlanEntryDto,
   TurnPartDto,
 } from "@ganglion/xacpx-relay-protocol";
@@ -23,6 +24,8 @@ const props = defineProps<{
   attempt?: number;
   /** Ordered replayed/combined member trace parts (empty = none recorded). */
   parts?: TurnPartDto[];
+  sentPeerMessages?: PeerMessageHistoryEntry[];
+  receivedPeerMessages?: PeerMessageHistoryEntry[];
   recordingState?: TraceReplayStatus;
   explanation?: string;
   plan?: PlanEntryDto[];
@@ -66,6 +69,8 @@ const duration = useLiveDuration(() => props.memberTurn
 
 const nodes = computed(() => deriveTurnPresentation(recordedParts.value, {
   streaming: props.traceStreaming === true,
+  sentAgentMessageById: new Map(props.sentPeerMessages?.map((message) => [message.messageId, message])),
+  receivedPeerMessages: props.receivedPeerMessages,
 }).nodes);
 
 const contentEl = ref<HTMLElement | null>(null);

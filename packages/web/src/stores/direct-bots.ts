@@ -836,7 +836,8 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   /** Durable window matching the Group path: the drawer loads the whole trace
    *  on open, so a huge history converges here instead of paging forever. */
   const MAX_DIRECT_TRACE_EVENTS = 1000;
-  let directTraceGeneration = 0;
+  const directTraceGenerations = new Map<string, number>();
+  const protectedDirectTraceScopes = new Map<string, number>();
   function directTraceScopeKey(
     iId: string | null = instanceId.value,
     cId: string | null = activeConversationId.value,
@@ -850,18 +851,58 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     return `${scope}:${runId}:${memberTurnId}:${attempt}`;
   }
 
-  /** Drop the trace drawer cache when the scope moves. */
+  /** Drop trace cache for the current primary scope. Split columns protect
+   *  their own scope while mounted, so changing the primary Bot/Topic cannot
+   *  invalidate a drawer the user is reading in another column. */
+  function purgeDirectTraceScope(scope: string): void {
+    directTraceGenerations.set(scope, (directTraceGenerations.get(scope) ?? 0) + 1);
+    const prefix = `${scope}:`;
+    for (const key of Object.keys(directTracePages.value)) {
+      if (key.startsWith(prefix)) delete directTracePages.value[key];
+    }
+    for (const key of Object.keys(directTraceRequests)) {
+      if (key.startsWith(prefix)) delete directTraceRequests[key];
+    }
+  }
+
   function clearDirectTracePages(): void {
-    directTraceGeneration += 1;
-    directTracePages.value = {};
+    const scope = directTraceScopeKey();
+    if (scope) {
+      purgeDirectTraceScope(scope);
+      return;
+    }
+    const scopes = new Set([
+      ...directTraceGenerations.keys(),
+      ...Object.keys(directTracePages.value).map((key) => key.split(":").slice(0, 3).join(":")),
+      ...Object.keys(directTraceRequests).map((key) => key.split(":").slice(0, 3).join(":")),
+    ]);
+    for (const candidate of scopes) {
+      if (!protectedDirectTraceScopes.has(candidate)) purgeDirectTraceScope(candidate);
+    }
     lastLiveParts = null;
-    for (const key of Object.keys(directTraceRequests)) delete directTraceRequests[key];
+  }
+
+  /** Pin a split column's trace scope for the lifetime of that column. */
+  function protectDirectTraceScope(scope: string): () => void {
+    protectedDirectTraceScopes.set(scope, (protectedDirectTraceScopes.get(scope) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (protectedDirectTraceScopes.get(scope) ?? 1) - 1;
+      if (left > 0) protectedDirectTraceScopes.set(scope, left);
+      else {
+        protectedDirectTraceScopes.delete(scope);
+        purgeDirectTraceScope(scope);
+      }
+    };
   }
 
   interface DirectTraceFollow {
     runId: string;
     memberTurnId: string;
     attempt: number;
+    scope: string;
     timer: ReturnType<typeof setTimeout> | undefined;
   }
 
@@ -870,9 +911,11 @@ export const useDirectBotsStore = defineStore("directBots", () => {
    *  "过程会随着输出继续更新"). */
   let directTraceFollow: DirectTraceFollow | null = null;
 
-  function setDirectTraceFollow(runId: string, memberTurnId: string, attempt: number): void {
+  function setDirectTraceFollow(runId: string, memberTurnId: string, attempt: number, scope?: string): void {
     if (directTraceFollow?.timer) clearTimeout(directTraceFollow.timer);
-    directTraceFollow = { runId, memberTurnId, attempt, timer: undefined };
+    const targetScope = scope ?? directTraceScopeKey();
+    if (!targetScope) return;
+    directTraceFollow = { runId, memberTurnId, attempt, scope: targetScope, timer: undefined };
   }
 
   function clearDirectTraceFollow(): void {
@@ -887,7 +930,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     if (!follow) return;
     const fetchNow = (): void => {
       follow.timer = undefined;
-      ensureDirectTracePage(follow.runId, follow.memberTurnId, follow.attempt);
+      ensureDirectTracePage(follow.runId, follow.memberTurnId, follow.attempt, undefined, follow.scope);
     };
     if (immediate) fetchNow();
     else if (follow.timer === undefined) follow.timer = setTimeout(fetchNow, 500);
@@ -898,11 +941,9 @@ export const useDirectBotsStore = defineStore("directBots", () => {
    * strict decode as the Group path; identity comes from the live
    * activeRun/activeMemberTurn instead of the run-history read model.
    */
-  function ensureDirectTracePage(runId: string, memberTurnId: string, attempt: number, afterSeq?: number): void {
-    const scope = directTraceScopeKey();
-    const iId = instanceId.value;
-    const cId = activeConversationId.value;
-    const tId = activeTopicId.value;
+  function ensureDirectTracePage(runId: string, memberTurnId: string, attempt: number, afterSeq?: number, targetScope?: string): void {
+    const scope = targetScope ?? directTraceScopeKey();
+    const [iId, cId, tId] = scope?.split(":") ?? [];
     if (!scope || !iId || !cId || !tId || !runId || !memberTurnId
       || !Number.isSafeInteger(attempt) || attempt < 1
       || (afterSeq !== undefined && (!Number.isSafeInteger(afterSeq) || afterSeq < 0))) return;
@@ -921,7 +962,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         [key]: { ...directTracePages.value[key]!, loading: true, error: null },
       };
     }
-    const generation = directTraceGeneration;
+    const generation = directTraceGenerations.get(scope) ?? 0;
     const pending = api
       .rpc<ConversationRunTraceDto>(iId, MSG.runsTraceGet, {
         conversationId: cId, topicId: tId, runId, memberTurnId, attempt,
@@ -929,9 +970,9 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         limit: 100,
       })
       .then((raw) => {
-        if (generation !== directTraceGeneration) return;
+        if (generation !== (directTraceGenerations.get(scope) ?? 0)) return;
         if (directTraceRequests[requestKey] !== pending || !directTracePages.value[key]) return;
-        if (directTraceScopeKey() !== scope) return;
+        if (!targetScope && directTraceScopeKey() !== scope) return;
         let decoded: ConversationRunTraceDto;
         try {
           decoded = unwrapRpc(raw);
@@ -971,7 +1012,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           // no-op, so a non-advancing nextSeq converges instead of looping. A
           // huge trace keeps paging so the window retains the newest rows.
           if (decoded.hasMore && decoded.nextSeq !== undefined && decoded.nextSeq > cursor) {
-            ensureDirectTracePage(runId, memberTurnId, attempt, decoded.nextSeq);
+            ensureDirectTracePage(runId, memberTurnId, attempt, decoded.nextSeq, targetScope);
           }
         } catch (err) {
           const current = directTracePages.value[key];
@@ -988,7 +1029,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         }
       })
       .catch((err: unknown) => {
-        if (generation !== directTraceGeneration || directTraceScopeKey() !== scope || directTraceRequests[requestKey] !== pending) return;
+        if (generation !== (directTraceGenerations.get(scope) ?? 0) || (!targetScope && directTraceScopeKey() !== scope) || directTraceRequests[requestKey] !== pending) return;
         const current = directTracePages.value[key];
         if (!current) return;
         directTracePages.value = {
@@ -4918,6 +4959,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     clearDirectTracePages,
     directTraceScopeKey,
     directTracePageKey,
+    protectDirectTraceScope,
     ensureDirectTracePage,
     setDirectTraceFollow,
     clearDirectTraceFollow,

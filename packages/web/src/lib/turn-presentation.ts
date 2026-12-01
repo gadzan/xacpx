@@ -40,6 +40,8 @@ export interface TurnPresentationPlan {
 
 export interface TurnPresentationOptions {
   sentAgentMessageById?: Map<string, PeerMessageHistoryEntry>;
+  /** Received peer requests that caused this member turn, rendered first. */
+  receivedPeerMessages?: PeerMessageHistoryEntry[];
   streaming?: boolean;
   layoutCache?: TurnLayoutGeometryCache;
 }
@@ -169,6 +171,13 @@ export function deriveTurnPresentation(
   );
   const latestVisibleIsText = latestVisibleWireIndex >= 0
     && parts[latestVisibleWireIndex]?.type === "text";
+  const receivedNodes: TurnPresentationItem[] = (options.receivedPeerMessages ?? []).map((message) => ({
+    key: `agent-message:received:${message.messageId}`,
+    type: "agent-message",
+    message,
+    anchorToolCallId: "",
+    isLatest: false,
+  }));
   if (activities.length === 0) {
     const html = timeline.narrative.trim()
       ? renderMarkdown(timeline.narrative, {
@@ -194,8 +203,21 @@ export function deriveTurnPresentation(
       nodes: markdownNode ? [markdownNode] : [],
       activityPlacements: new Map(),
     };
+    const unclaimedSent: TurnPresentationItem[] = [];
+    const seen = new Set<string>();
+    for (const message of options.sentAgentMessageById?.values() ?? []) {
+      if (message.direction !== "sent" || seen.has(message.messageId)) continue;
+      seen.add(message.messageId);
+      unclaimedSent.push({
+        key: `agent-message:${message.messageId}`,
+        type: "agent-message",
+        message,
+        anchorToolCallId: "",
+        isLatest: false,
+      });
+    }
     return {
-      nodes: markdownNode && html.trim() ? [markdownNode] : [],
+      nodes: [...receivedNodes, ...(markdownNode && html.trim() ? [markdownNode] : []), ...unclaimedSent],
       finalReplyNodes: markdownNode && html.trim() ? [markdownNode] : [],
       layout,
       toolCount: 0,
@@ -276,6 +298,22 @@ export function deriveTurnPresentation(
     }
   }
 
+  // A receipt may arrive after its tool step (or the trace window may omit that
+  //  step). Exact agentMessageId anchors above win; every other sent receipt is
+  //  appended once rather than disappearing from the process drawer.
+  const unclaimedSent: TurnPresentationItem[] = [];
+  for (const message of options.sentAgentMessageById?.values() ?? []) {
+    if (message.direction !== "sent" || anchoredMessageIds.has(message.messageId)) continue;
+    anchoredMessageIds.add(message.messageId);
+    unclaimedSent.push({
+      key: `agent-message:${message.messageId}`,
+      type: "agent-message",
+      message,
+      anchorToolCallId: "",
+      isLatest: false,
+    });
+  }
+
   const lastLayoutActivityIndex = layout.nodes.findLastIndex((node) => node.type === "activity");
   const finalReplyNodes = layout.nodes
     .slice(lastLayoutActivityIndex + 1)
@@ -283,7 +321,7 @@ export function deriveTurnPresentation(
     .map((node) => markdownByKey.get(node.key) ?? node);
 
   return {
-    nodes,
+    nodes: [...receivedNodes, ...nodes, ...unclaimedSent],
     finalReplyNodes,
     layout,
     toolCount: nodes.filter((node) => node.type === "tool" || node.type === "subagent").length,

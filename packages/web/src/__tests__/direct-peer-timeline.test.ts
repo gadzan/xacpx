@@ -53,9 +53,19 @@ function peerEntry(seq: number, patch: Partial<DirectPeerReceiptDto> = {}): Conv
   return { kind: "message", key: `message:${row.id}`, anchorSeq: seq, message: row };
 }
 
-function botEntry(seq: number): ConversationTimelineEntryDto {
-  const row = message(seq, { id: `m${seq}`, role: "bot", senderBotId: "bot_a", content: "on it" });
+function botEntry(seq: number, patch: Partial<ConversationMessageDto> = {}): ConversationTimelineEntryDto {
+  const row = message(seq, { id: `m${seq}`, role: "bot", senderBotId: "bot_a", content: "on it", ...patch });
   return { kind: "message", key: `message:${row.id}`, anchorSeq: seq, message: row, ownership: "exact" };
+}
+
+function activityEntry(seq: number, state: "queued" | "running"): ConversationTimelineEntryDto {
+  return {
+    kind: "activity", key: `activity:turn1:${state}`, anchorSeq: seq, runId: "run1", live: state === "running",
+    memberTurn: {
+      id: "turn1", runId: "run1", conversationId: CONVERSATION, topicId: TOPIC, botId: "bot_a",
+      batch: 1, memberIndex: 0, attempt: 1, origin: "handoff", state, createdAt: NOW,
+    },
+  };
 }
 
 function timeline(entries: ConversationTimelineEntryDto[]): ConversationTimelineDto {
@@ -128,6 +138,125 @@ describe("TimelineRow peer notice", () => {
     const card = wrapper.find('[data-test="agent-message-card"]');
     expect(card.exists()).toBe(true);
     expect(card.attributes("data-direction")).toBe("received");
+  });
+
+  it("folds a same-turn sent receipt into a clickable capsule on the public reply", async () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { runId: "run1", memberTurnId: "turn1" }),
+          botEntry(2, { runId: "run1", memberTurnId: "turn1" }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="agent-message-card"]').exists()).toBe(false);
+    const chip = wrapper.get('[data-test="turn-peer-summary"]');
+    expect(chip.find('[data-test="turn-peer-chip"]').attributes("data-arrow")).toBe("right");
+    expect(chip.text()).toContain("Bob");
+    expect(chip.find('[data-test="timeline-bot-message"]').exists()).toBe(false);
+    await chip.trigger("click");
+    expect(wrapper.emitted("openDetail")).toEqual([[{ runId: "run1", memberTurnId: "turn1" }]]);
+  });
+
+  it("folds the received trigger and groups repeated peer sends with a count", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { messageId: "received1", direction: "received", runId: "run1" }),
+          peerEntry(2, { messageId: "sent1", runId: "run1", memberTurnId: "turn1" }),
+          peerEntry(3, { messageId: "sent2", runId: "run1", memberTurnId: "turn1" }),
+          botEntry(4, { runId: "run1", memberTurnId: "turn1" }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(0);
+    expect(wrapper.findAll('[data-test="turn-peer-chip"]').map((chip) => chip.attributes("data-direction"))).toEqual(["received", "sent"]);
+    expect(wrapper.findAll('[data-test="turn-peer-chip"]')[1]!.text()).toContain("×2");
+  });
+
+  it.each(["queued", "running"] as const)("keeps a received card visible while its turn is %s", (state) => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { messageId: "received1", direction: "received", runId: "run1" }),
+          activityEntry(2, state),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-message-card"]').attributes("data-direction")).toBe("received");
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
+  });
+
+  it("keeps a received card visible when its turn failed without public speech", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { messageId: "received1", direction: "received", runId: "run1" }),
+          { kind: "notice", key: "notice:failed", anchorSeq: 2, runId: "run1", tone: "failed", text: "Run failed" },
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="agent-message-card"]').attributes("data-direction")).toBe("received");
+    expect(wrapper.text()).toContain("Run failed");
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
+  });
+
+  it("keeps a sent-only card when the public evidence bubble is suppressed", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { runId: "run1", memberTurnId: "turn1" }),
+          botEntry(2, { runId: "run1", memberTurnId: "turn1", content: "" }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
+  });
+
+  it("shows one capsule when a turn has several public bubbles", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { runId: "run1", memberTurnId: "turn1" }),
+          botEntry(2, { runId: "run1", memberTurnId: "turn1", content: "first half" }),
+          botEntry(3, { runId: "run1", memberTurnId: "turn1", content: "second half" }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.findAll('[data-test="timeline-bot-message"]')).toHaveLength(2);
+    expect(wrapper.findAll('[data-test="turn-peer-summary"]')).toHaveLength(1);
+    expect(wrapper.findAll('[data-test="agent-message-card"]')).toHaveLength(0);
+  });
+
+  it("does not fold a receipt from another member turn of the same run", () => {
+    const wrapper = mount(ConversationTimeline, {
+      props: {
+        room: DIRECT_ROOM,
+        timeline: timeline([
+          peerEntry(1, { runId: "run1", memberTurnId: "turn1" }),
+          botEntry(2, { runId: "run1", memberTurnId: "turn2" }),
+        ]),
+      },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.find('[data-test="timeline-peer-message"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="turn-peer-summary"]').exists()).toBe(false);
   });
 
   it("keeps the one-line fallback for system rows without a receipt", () => {

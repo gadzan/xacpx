@@ -1,5 +1,4 @@
 import { assertDirectReplay, assertPromptReplay, type ResolvedDirectMention, type DirectInputMetadata } from "./direct-input-metadata";
-import { createHash } from "node:crypto";
 import { validAgentMentions, validPromptAttachments } from "@ganglion/xacpx-relay-protocol";
 import type { AgentMention, PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
 import { snapshotBotProfile, snapshotGroupMemberProfile, type BotProfile } from "../bots/bot-types";
@@ -373,7 +372,7 @@ export class ConversationRunService {
       }
       const topicId = input.topicId ?? planned.topic.id;
       const privateTopic = this.state.conversation_topics[topicId]?.peerScope;
-      if (!!privateTopic !== !!input.peerInput?.peer) throw new ConversationError("topic_not_found", "private peer Topic is not a public prompt target");
+      if (privateTopic || (input.peerInput && !input.peerInput.peer)) throw new ConversationError("topic_not_found", "private peer Topic is not a public prompt target");
       const existing = this.store.getAcceptedRequest(conversationId, topicId, input.requestId);
       if (existing) {
         if (input.externalRequest) throw new ConversationError("external_request_conflict", "external request id exists without its platform receipt");
@@ -397,7 +396,7 @@ export class ConversationRunService {
       if (!topic) {
         throw new BotError("topic_not_found", `topic "${topicId}" does not belong to this Bot conversation`);
       }
-      if (!!topic.peerScope !== !!input.peerInput?.peer) throw new ConversationError("topic_not_found", "private peer Topic is not a public prompt target");
+      if (topic.peerScope || (input.peerInput && !input.peerInput.peer)) throw new ConversationError("topic_not_found", "private peer Topic is not a public prompt target");
       if (topic.status !== "active") {
         throw new ConversationError("topic_not_active", `topic "${topicId}" is not active`);
       }
@@ -433,7 +432,7 @@ export class ConversationRunService {
         content: input.content,
         ...(input.media?.length ? { media: input.media } : {}),
         profileSnapshot: snapshot,
-        primaryMember: {...effect,...(input.peerInput?.peer ? {origin:"handoff" as const} : {})},
+        primaryMember: {...effect,...(input.peerInput?.peer ? {provenance:"handoff" as const} : {})},
         now: timestamp,
         ...(humanIngress
           ? { authorityEpoch: this.dispatcher.authorityEpoch, humanIngress }
@@ -1078,31 +1077,21 @@ export class ConversationRunService {
     return topic;
   }
 
-  /** Private peer Topic mapping is deterministic and persisted before admission. */
+  /** Legacy private peer Topics remain hidden from every public read path. */
   isPeerTopic(topicId:string): boolean {return topicId.startsWith("topic_peer_") || !!this.state.conversation_topics[topicId]?.peerScope;}
 
-  async ensurePeerTopic(targetBotId: string, source: ConversationPeerScope): Promise<ConversationTopic> {
-    const bot = this.bots.getBot(targetBotId);
-    const plan = this.planDirect(bot);
-    const fingerprint = source.sourceKind === "session"
-      ? ["session", source.sourceSessionAlias, source.sourceChatKey, targetBotId]
-      : [source.sourceConversationId, source.sourceTopicId, targetBotId];
-    const id = 'topic_peer_' + createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0,32);
+  /** Peer orchestration now executes in the Bot's public default Direct Topic. */
+  async ensurePeerTopic(targetBotId: string, _source: ConversationPeerScope): Promise<ConversationTopic> {
+    const plan = this.planDirect(this.bots.getBot(targetBotId));
     return this.stateMutex.run(async () => {
-      const old = this.state.conversation_topics[id];
-      if (old) {
-        if (old.conversationId !== plan.conversation.id || JSON.stringify(old.peerScope) !== JSON.stringify(source)) throw new ConversationError('runtime_ownership_conflict', 'peer scope mapping conflict');
-        return old;
-      }
       this.assertAccepting();
-      const now = this.now().toISOString();
-      const topic: ConversationTopic = { id, conversationId: plan.conversation.id, title: 'Agent peer messages', status: 'active', peerScope: {...source}, createdAt: now, updatedAt: now };
+      const existing = this.state.conversation_topics[plan.topic.id];
+      if (existing) return existing;
       const next = structuredClone(this.state);
       next.conversations[plan.conversation.id] ??= plan.conversation;
       next.conversation_topics[plan.topic.id] ??= plan.topic;
-      next.conversation_topics[id] = topic;
       await this.persist(next);
-      return topic;
+      return next.conversation_topics[plan.topic.id]!;
     });
   }
 
