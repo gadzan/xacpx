@@ -132,6 +132,55 @@ test("a handoff is one normal message owned exactly by its sender, with no extra
     .toBeUndefined();
 });
 
+test("system peer receipts do not claim a running turn or hide its live activity", () => {
+  const live = run("run_peer");
+  const speaking = turn(live.id, "turn_peer");
+  const receipt = message(2, {
+    role: "system",
+    runId: live.id,
+    memberTurnId: speaking.id,
+    peerReceipt: {
+      messageId: "msg_sent",
+      direction: "sent",
+      peer: { handle: "peer", displayName: "Peer", agent: "codex" },
+      content: "status update",
+      createdAt: NOW,
+    },
+  });
+  const timeline = project({
+    messages: [message(1, { role: "human", content: "go", runId: live.id }), receipt],
+    runs: [live],
+    memberTurns: [speaking],
+    liveTurnsByMember: { [speaking.id]: { text: "composing final reply", streaming: true } },
+  });
+  const receiptEntry = timeline.entries.find((entry) => entry.kind === "message" && entry.message.id === receipt.id);
+  expect(receiptEntry).toMatchObject({ memberTurnId: speaking.id });
+  expect(receiptEntry?.kind === "message" && receiptEntry.ownership).toBeUndefined();
+  expect(timeline.entries.filter((entry) => entry.kind === "activity")).toEqual([
+    expect.objectContaining({ key: "activity:turn_peer", live: true }),
+  ]);
+});
+
+test("system dispatched-session receipts do not claim a running turn", () => {
+  const live = run("run_dispatch");
+  const speaking = turn(live.id, "turn_dispatch");
+  const receipt = message(2, {
+    role: "system",
+    runId: live.id,
+    memberTurnId: speaking.id,
+    dispatchedSession: {
+      sessionAlias: "backend",
+      displayName: "Backend",
+      agent: "codex",
+      workspace: "backend",
+      taskPreview: "continue",
+    },
+  });
+  const timeline = project({ messages: [receipt], runs: [live], memberTurns: [speaking] });
+  expect(timeline.entries.filter((entry) => entry.kind === "activity").map((entry) => entry.key))
+    .toEqual(["activity:turn_dispatch"]);
+});
+
 test("activity exists only for a MemberTurn that wrote no public message", () => {
   const live = run("run_activity");
   const spoke = turn(live.id, "turn_spoke", { botId: "bot_a" });
