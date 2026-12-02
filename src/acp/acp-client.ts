@@ -5,22 +5,28 @@ import { Readable, Writable } from "node:stream";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 
 import {
-  ClientSideConnection,
+  AGENT_METHODS,
+  CLIENT_METHODS,
+  client as createClientApp,
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
   type AuthenticateRequest,
   type AuthenticateResponse,
   type CancelNotification,
-  type Client,
+  type ClientConnection,
+  type ClientRequestContext,
   type CloseSessionRequest,
   type CloseSessionResponse,
   type ContentBlock,
+  type CreateElicitationRequest,
+  type CreateElicitationResponse,
   type CreateTerminalRequest,
   type CreateTerminalResponse,
   type Implementation,
   type InitializeRequest,
   type InitializeResponse,
+  type JsonRpcId,
   type KillTerminalRequest,
   type KillTerminalResponse,
   type ListSessionsRequest,
@@ -73,33 +79,61 @@ export type AcpRuntimeEvent =
     });
 
 export type AcpFsHandler = {
-  readTextFile?: NonNullable<Client["readTextFile"]>;
-  writeTextFile?: NonNullable<Client["writeTextFile"]>;
+  readTextFile?: (params: ReadTextFileRequest) => MaybePromise<ReadTextFileResponse>;
+  writeTextFile?: (params: WriteTextFileRequest) => MaybePromise<WriteTextFileResponse>;
 };
 
 export type AcpTerminalHandler = {
-  createTerminal?: NonNullable<Client["createTerminal"]>;
-  terminalOutput?: NonNullable<Client["terminalOutput"]>;
-  releaseTerminal?: NonNullable<Client["releaseTerminal"]>;
-  waitForTerminalExit?: NonNullable<Client["waitForTerminalExit"]>;
-  killTerminal?: NonNullable<Client["killTerminal"]>;
+  createTerminal?: (params: CreateTerminalRequest) => MaybePromise<CreateTerminalResponse>;
+  terminalOutput?: (params: TerminalOutputRequest) => MaybePromise<TerminalOutputResponse>;
+  releaseTerminal?: (params: ReleaseTerminalRequest) => MaybePromise<ReleaseTerminalResponse | void>;
+  waitForTerminalExit?: (params: WaitForTerminalExitRequest) => MaybePromise<WaitForTerminalExitResponse>;
+  killTerminal?: (params: KillTerminalRequest) => MaybePromise<KillTerminalResponse | void>;
 };
 
 export interface AcpClientOptions extends Omit<AcpProcessOptions, "args" | "processLaunchScope"> {
   args?: string[];
   clientInfo?: Implementation;
+  /**
+   * What this connection owns, for the agent-root lifecycle observers: a
+   * Runtime session, a cold probe, or a plain client. Defaults to `client`.
+   */
+  processLaunchScope?: AcpProcessOptions["processLaunchScope"];
   /** Only modes with a real handler should normally be advertised. */
   elicitationModes?: readonly ("form" | "url")[];
-  onPermissionRequest?: NonNullable<Client["requestPermission"]>;
-  onElicitation?: NonNullable<Client["createElicitation"]>;
+  onPermissionRequest?: (
+    params: RequestPermissionRequest,
+    context: AcpHandlerContext,
+  ) => MaybePromise<RequestPermissionResponse>;
+  onElicitation?: (
+    params: CreateElicitationRequest,
+    context: AcpHandlerContext,
+  ) => MaybePromise<CreateElicitationResponse>;
   onSessionUpdate?: (event: AcpRuntimeEvent, notification: SessionNotification) => MaybePromise<void>;
   fsHandler?: AcpFsHandler;
   terminalHandler?: AcpTerminalHandler;
 }
 
+/**
+ * Per-request identity handed to an inbound client handler: the exact JSON-RPC
+ * id the agent used (never regenerated, never stringified) and the abort signal
+ * that fires when that request or its turn goes away.
+ */
+export interface AcpHandlerContext {
+  requestId: JsonRpcId | undefined;
+  signal: AbortSignal;
+}
+
 export interface AcpPromptTurn {
   readonly result: Promise<PromptResponse>;
   readonly events: AsyncIterable<AcpRuntimeEvent>;
+  /**
+   * Resolves once every session update for this turn has been dispatched —
+   * i.e. the event stream is closed. The prompt RESPONSE can be dispatched
+   * ahead of the turn's last notifications, so anything that must observe the
+   * complete turn (transcript persistence, history) waits for this.
+   */
+  readonly done: Promise<void>;
 }
 
 export interface SetSessionModelParams {
@@ -160,54 +194,78 @@ class AcpEventQueue {
 export class AcpClient {
   private readonly options: AcpClientOptions;
   private readonly process: AcpProcess;
-  private readonly connection: ClientSideConnection;
-  private readonly clientHandler: Client;
+  private readonly connection: ClientConnection;
   private readonly sessionRoots = new Map<string, string>();
   private readonly sessionConfigOptions = new Map<string, SessionConfigOption[]>();
   private readonly prompts = new Map<string, AcpEventQueue>();
+  /** Sessions with a prompt RESPONSE still outstanding — the exclusivity guard. */
+  private readonly inFlightPrompts = new Set<string>();
   private readonly terminals = new Map<string, LocalTerminal>();
   private closePromise?: Promise<void>;
 
   private constructor(options: AcpClientOptions, agentProcess: AcpProcess) {
     this.options = options;
     this.process = agentProcess;
-    this.clientHandler = {
-      requestPermission: (params) => this.options.onPermissionRequest
-        ? this.options.onPermissionRequest(params)
-        : defaultPermissionResponse(params),
-      sessionUpdate: (params) => this.handleSessionUpdate(params),
-      readTextFile: (params) => this.options.fsHandler?.readTextFile
-        ? this.options.fsHandler.readTextFile(params)
-        : this.readTextFile(params),
-      writeTextFile: (params) => this.options.fsHandler?.writeTextFile
-        ? this.options.fsHandler.writeTextFile(params)
-        : this.writeTextFile(params),
-      createTerminal: (params) => this.options.terminalHandler?.createTerminal
-        ? this.options.terminalHandler.createTerminal(params)
-        : this.createTerminal(params),
-      terminalOutput: (params) => this.options.terminalHandler?.terminalOutput
-        ? this.options.terminalHandler.terminalOutput(params)
-        : this.terminalOutput(params),
-      releaseTerminal: (params) => this.options.terminalHandler?.releaseTerminal
-        ? this.options.terminalHandler.releaseTerminal(params)
-        : this.releaseTerminal(params),
-      waitForTerminalExit: (params) => this.options.terminalHandler?.waitForTerminalExit
-        ? this.options.terminalHandler.waitForTerminalExit(params)
-        : this.waitForTerminalExit(params),
-      killTerminal: (params) => this.options.terminalHandler?.killTerminal
-        ? this.options.terminalHandler.killTerminal(params)
-        : this.killTerminal(params),
-      createElicitation: (params) => this.options.onElicitation
-        ? this.options.onElicitation(params)
-        : { action: "cancel" },
-      completeElicitation: () => {},
-    };
+    // Handlers are registered on the app builder so the SDK hands each one the
+    // real request identity: `requestId` is the agent's own JSON-RPC id and
+    // `signal` aborts with that request (or the connection). The flat `Client`
+    // interface used before dropped both, which made elicitation correlation
+    // and per-request cancellation unrepresentable.
+    const app = createClientApp({ name: "xacpx" });
+    app.onRequest(CLIENT_METHODS.session_request_permission, (context) =>
+      this.options.onPermissionRequest
+        ? this.options.onPermissionRequest(context.params, handlerContext(context))
+        : defaultPermissionResponse(context.params));
+    app.onRequest(CLIENT_METHODS.fs_read_text_file, (context) =>
+      this.options.fsHandler?.readTextFile
+        ? this.options.fsHandler.readTextFile(context.params)
+        : this.readTextFile(context.params));
+    app.onRequest(CLIENT_METHODS.fs_write_text_file, (context) =>
+      this.options.fsHandler?.writeTextFile
+        ? this.options.fsHandler.writeTextFile(context.params)
+        : this.writeTextFile(context.params));
+    app.onRequest(CLIENT_METHODS.terminal_create, (context) =>
+      this.options.terminalHandler?.createTerminal
+        ? this.options.terminalHandler.createTerminal(context.params)
+        : this.createTerminal(context.params));
+    app.onRequest(CLIENT_METHODS.terminal_output, (context) =>
+      this.options.terminalHandler?.terminalOutput
+        ? this.options.terminalHandler.terminalOutput(context.params)
+        : this.terminalOutput(context.params));
+    app.onRequest(CLIENT_METHODS.terminal_release, (context) =>
+      this.options.terminalHandler?.releaseTerminal
+        ? this.options.terminalHandler.releaseTerminal(context.params)
+        : this.releaseTerminal(context.params));
+    app.onRequest(CLIENT_METHODS.terminal_wait_for_exit, (context) =>
+      this.options.terminalHandler?.waitForTerminalExit
+        ? this.options.terminalHandler.waitForTerminalExit(context.params)
+        : this.waitForTerminalExit(context.params));
+    app.onRequest(CLIENT_METHODS.terminal_kill, (context) =>
+      this.options.terminalHandler?.killTerminal
+        ? this.options.terminalHandler.killTerminal(context.params)
+        : this.killTerminal(context.params));
+    app.onRequest(CLIENT_METHODS.elicitation_create, (context) => {
+      // Only answer modes we actually advertised: a mode the daemon never told
+      // the agent about must fail closed (cancel), never be answered as if the
+      // surface existed.
+      const mode = (context.params as { mode?: unknown }).mode;
+      if (
+        !this.options.onElicitation
+        || typeof mode !== "string"
+        || !this.advertisedElicitationModes().includes(mode as "form" | "url")
+      ) {
+        return { action: "cancel" };
+      }
+      return this.options.onElicitation(context.params, handlerContext(context));
+    });
+    app.onNotification(CLIENT_METHODS.session_update, (context) => this.handleSessionUpdate(context.params));
+    app.onNotification(CLIENT_METHODS.elicitation_complete, () => {});
 
     const input = Readable.toWeb(agentProcess.child.stdout) as ReadableStream<Uint8Array>;
     const output = Writable.toWeb(agentProcess.child.stdin) as WritableStream<Uint8Array>;
-    this.connection = new ClientSideConnection(
-      () => this.clientHandler,
-      ndJsonStream(output, input),
+    const limit = inboundMessageLimit();
+    this.connection = app.connect(
+      ndJsonStream(output, input, { maxMessageBytes: limit }),
     );
     void this.connection.closed.then(() => {
       for (const queue of this.prompts.values()) queue.close();
@@ -219,7 +277,7 @@ export class AcpClient {
     const agentProcess = await spawnAcpProcess({
       ...options,
       args: options.args ?? [],
-      processLaunchScope: { kind: "client" },
+      processLaunchScope: options.processLaunchScope ?? { kind: "client" },
     });
     try {
       return new AcpClient(options, agentProcess);
@@ -240,8 +298,7 @@ export class AcpClient {
 
   async initialize(params: Partial<InitializeRequest> = {}): Promise<InitializeResponse> {
     const suppliedCapabilities = params.clientCapabilities;
-    const modes = this.options.elicitationModes
-      ?? (this.options.onElicitation ? ["form", "url"] as const : []);
+    const modes = this.advertisedElicitationModes();
     const elicitation = modes.length > 0 && suppliedCapabilities?.elicitation !== null
       ? {
           ...suppliedCapabilities?.elicitation,
@@ -250,7 +307,7 @@ export class AcpClient {
         }
       : suppliedCapabilities?.elicitation;
 
-    return await this.connection.initialize({
+    return await this.connection.agent.request(AGENT_METHODS.initialize, {
       protocolVersion: params.protocolVersion ?? PROTOCOL_VERSION,
       clientInfo: params.clientInfo ?? { name: "xacpx", version: "0.0.0" },
       clientCapabilities: {
@@ -268,63 +325,75 @@ export class AcpClient {
   }
 
   async authenticate(params: AuthenticateRequest): Promise<AuthenticateResponse> {
-    return await this.connection.authenticate(params);
+    return await this.connection.agent.request(AGENT_METHODS.authenticate, params);
   }
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
-    const response = await this.connection.newSession(params);
+    const response = await this.connection.agent.request(AGENT_METHODS.session_new, params);
     this.rememberSession(response.sessionId, params.cwd, response.configOptions);
     return response;
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
-    const response = await this.connection.loadSession(params);
+    const response = await this.connection.agent.request(AGENT_METHODS.session_load, params);
     this.rememberSession(params.sessionId, params.cwd, response?.configOptions);
     return response;
   }
 
   async resumeSession(params: ResumeSessionRequest): Promise<ResumeSessionResponse> {
-    const response = await this.connection.resumeSession(params);
+    const response = await this.connection.agent.request(AGENT_METHODS.session_resume, params);
     this.rememberSession(params.sessionId, params.cwd, response.configOptions);
     return response;
   }
 
   async listSessions(params: ListSessionsRequest = {}): Promise<ListSessionsResponse> {
-    return await this.connection.listSessions(params);
+    return await this.connection.agent.request(AGENT_METHODS.session_list, params);
   }
 
   async closeSession(params: CloseSessionRequest): Promise<CloseSessionResponse> {
-    const response = await this.connection.closeSession(params);
+    const response = await this.connection.agent.request(AGENT_METHODS.session_close, params);
     this.sessionRoots.delete(params.sessionId);
     this.sessionConfigOptions.delete(params.sessionId);
     return response;
   }
 
   prompt(params: PromptRequest): AcpPromptTurn {
-    if (this.prompts.has(params.sessionId)) {
+    if (this.inFlightPrompts.has(params.sessionId)) {
       throw new Error(`ACP session already has an in-flight prompt: ${params.sessionId}`);
     }
     const queue = new AcpEventQueue();
+    this.inFlightPrompts.add(params.sessionId);
     this.prompts.set(params.sessionId, queue);
-    const result = this.connection.prompt(params);
+    const result = this.connection.agent.request(AGENT_METHODS.session_prompt, params);
+    const done = Promise.withResolvers<void>();
     const finish = (): void => {
-      queue.close();
-      if (this.prompts.get(params.sessionId) === queue) this.prompts.delete(params.sessionId);
+      this.inFlightPrompts.delete(params.sessionId);
+      // The transport resolves the prompt RESPONSE independently of inbound
+      // handler dispatch, so the turn's final `session/update` notifications can
+      // still be mid-dispatch when the response settles. Closing the stream on
+      // the next macrotask lets those already-received updates reach the
+      // consumer first; closing immediately drops a turn's last plan/usage/tool
+      // frame and truncates the bubble.
+      setImmediate(() => {
+        queue.close();
+        if (this.prompts.get(params.sessionId) === queue) this.prompts.delete(params.sessionId);
+        done.resolve();
+      });
     };
     void result.then(finish, finish);
-    return { result, events: queue.drain() };
+    return { result, events: queue.drain(), done: done.promise };
   }
 
   async cancel(params: CancelNotification): Promise<void> {
-    await this.connection.cancel(params);
+    await this.connection.agent.notify(AGENT_METHODS.session_cancel, params);
   }
 
   async setMode(params: SetSessionModeRequest): Promise<SetSessionModeResponse> {
-    return await this.connection.setSessionMode(params);
+    return await this.connection.agent.request(AGENT_METHODS.session_set_mode, params);
   }
 
   async setConfigOption(params: SetSessionConfigOptionRequest): Promise<SetSessionConfigOptionResponse> {
-    const response = await this.connection.setSessionConfigOption(params);
+    const response = await this.connection.agent.request(AGENT_METHODS.session_set_config_option, params);
     this.sessionConfigOptions.set(params.sessionId, response.configOptions);
     return response;
   }
@@ -337,14 +406,7 @@ export class AcpClient {
    */
   async setModel(params: SetSessionModelParams): Promise<SetSessionConfigOptionResponse | undefined> {
     try {
-      const legacyConnection = this.connection as ClientSideConnection & {
-        unstable_setSessionModel?: (request: SetSessionModelParams) => Promise<unknown>;
-      };
-      if (legacyConnection.unstable_setSessionModel) {
-        await legacyConnection.unstable_setSessionModel(params);
-      } else {
-        await this.connection.request("session/set_model", params);
-      }
+      await this.connection.agent.request("session/set_model", params);
       return undefined;
     } catch (error) {
       if (!isUnsupportedSetModelError(error)) throw error;
@@ -369,6 +431,12 @@ export class AcpClient {
       await this.connection.closed;
     })();
     return this.closePromise;
+  }
+
+  /** Modes this connection is allowed to answer; empty advertises nothing. */
+  private advertisedElicitationModes(): readonly ("form" | "url")[] {
+    return this.options.elicitationModes
+      ?? (this.options.onElicitation ? (["form", "url"] as const) : []);
   }
 
   private rememberSession(sessionId: string, cwd: string, configOptions?: SessionConfigOption[] | null): void {
@@ -697,7 +765,7 @@ function planStatus(entries: readonly XacpxPlanEntry[]): AcpRuntimeEvent {
   };
 }
 
-function normalizeTextMeta(meta: Record<string, unknown> | null | undefined): {
+export function normalizeTextMeta(meta: Record<string, unknown> | null | undefined): {
   origin?: string;
   kind?: string;
   source?: string;
@@ -708,6 +776,27 @@ function normalizeTextMeta(meta: Record<string, unknown> | null | undefined): {
   if (typeof meta.kind === "string" && meta.kind) normalized.kind = meta.kind;
   if (typeof meta.source === "string" && meta.source) normalized.source = meta.source;
   return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+/** Default ceiling on one inbound ACP message: 64 MiB. */
+const DEFAULT_MAX_INCOMING_MESSAGE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Inbound message ceiling for this process. It is read ONCE at client
+ * construction (like the daemon's other host ceilings), so a raised value needs
+ * a fresh worker — the error text says exactly that. `0` disables the ceiling.
+ */
+function inboundMessageLimit(): number {
+  const raw = process.env.ACPX_MAX_ACP_MESSAGE_BYTES;
+  if (raw === undefined) return DEFAULT_MAX_INCOMING_MESSAGE_BYTES;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_MAX_INCOMING_MESSAGE_BYTES;
+  return parsed === 0 ? Number.MAX_SAFE_INTEGER : Math.floor(parsed);
+}
+
+/** Narrow an SDK handler context down to the identity xacpx handlers act on. */
+function handlerContext(context: ClientRequestContext<unknown>): AcpHandlerContext {
+  return { requestId: context.requestId, signal: context.signal };
 }
 
 function defaultPermissionResponse(params: RequestPermissionRequest): RequestPermissionResponse {

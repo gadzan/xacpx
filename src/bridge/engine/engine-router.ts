@@ -100,9 +100,14 @@ export class EngineRouter implements BridgeEngine {
   }
 
   listAgentSessions(input: EngineListInput): Promise<AgentSessionListResult | undefined> {
-    // Agent-level discovery, not a mutation of one bound logical session —
-    // always served by the CLI utility regardless of engine affinity (plan §38).
-    return this.cli.listAgentSessions(input);
+    // Agent-level discovery, not a mutation of one bound logical session. The
+    // Runtime engine answers it from a live native session (or from sessions it
+    // already owns for that workspace); the CLI utility serves everything else
+    // until it is removed (plan §38).
+    if (!this.runtime) return this.cli.listAgentSessions(input);
+    return this.runtime
+      .listAgentSessions(input)
+      .then((native) => native ?? this.cli.listAgentSessions(input));
   }
 
   ensureSession(input: EngineSessionInput, onProgress?: (progress: EnsureSessionProgress) => void) {

@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
+
+import { coreHomeDir } from "../runtime/core-home";
 
 export interface AcpSessionMessagePart {
   type: string;
@@ -38,6 +41,17 @@ export type AcpSessionInput = Pick<
   AcpSessionRecord,
   "model" | "effort" | "modeId" | "closed" | "createdAt" | "updatedAt" | "messages"
 >>;
+
+/**
+ * Canonical xacpx-owned ACP session store root. Every native Runtime and every
+ * native-history reader resolves here, so a record written by one process is
+ * discoverable by another without a shared index file. Deliberately NOT
+ * `~/.acpx/sessions`: that directory belongs to the legacy acpx CLI.
+ */
+export function defaultAcpStateDir(): string {
+  const home = process.env.HOME ?? process.env.USERPROFILE ?? homedir();
+  return path.join(coreHomeDir(home), "acp-sessions");
+}
 
 /** Small JSON-per-session store. Every mutation lands through tmp + rename. */
 export class AcpSessionStore {
@@ -77,7 +91,9 @@ export class AcpSessionStore {
     const entries = await readdir(this.stateDir, { withFileTypes: true });
     const records: AcpSessionRecord[] = [];
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      // Record files are `<sha256>.json`; dotfiles are the store's own atomic
+      // temp files and the runtime's delete tombstones, never records.
+      if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.startsWith(".")) continue;
       records.push(JSON.parse(await readFile(path.join(this.stateDir, entry.name), "utf8")) as AcpSessionRecord);
     }
     return records.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));

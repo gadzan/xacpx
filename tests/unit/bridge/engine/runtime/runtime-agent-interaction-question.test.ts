@@ -143,11 +143,13 @@ test("E2E: an Antigravity interaction question is answered as a form elicitation
 }, 120_000);
 
 /**
- * Without the shim the same agent is refused by acpx, which is the regression
- * this whole workaround exists for: it proves the E2E above is not passing for
- * some unrelated reason.
+ * The native ACP base has no agent-name gate: an interaction question from an
+ * agent launched WITHOUT the shim reaches the host exactly the same way. The
+ * shim only existed to defeat acpx's antigravity refusal, so it must stay a
+ * no-op for capability purposes — and no future rewrite may reintroduce a
+ * name-based gate.
  */
-test("E2E: the same question WITHOUT the shim is refused by acpx", async () => {
+test("E2E: the same question WITHOUT the shim is still a form elicitation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rt-interaction-noshim-"));
   const stateDir = join(dir, "state", "sessions");
   const queueDir = join(dir, "queue");
@@ -190,12 +192,14 @@ test("E2E: the same question WITHOUT the shim is refused by acpx", async () => {
   } as unknown as ConstructorParameters<typeof RuntimeEngine>[0]);
 
   try {
-    await engine.prompt({ ...base, text: "ask me", interactionId: "interaction-noshim-turn" }, async () => {});
-    throw new Error("expected the turn to fail");
-  } catch (error) {
-    // acpx cancels the request and the turn dies before any handler runs.
-    expect(elicitationSeen).toEqual([]);
-    expect((error as Error).message).toContain("requested a user answer");
+    const res = await engine.prompt(
+      { ...base, text: "ask me", interactionId: "interaction-noshim-turn" },
+      async () => {},
+    );
+    // Forwarded as a form elicitation, never as a permission approval.
+    expect(elicitationSeen).toHaveLength(1);
+    expect((elicitationSeen[0]!.request as { mode: string }).mode).toBe("form");
+    expect(res.text).toContain("answer=target_production");
   } finally {
     await engine.shutdown().catch(() => {});
     await rm(dir, { recursive: true, force: true });

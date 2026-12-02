@@ -956,10 +956,10 @@ export async function buildApp(
     );
   }
   // PR10 capability gate: ask the Bridge host for its real Runtime capability
-  // (public acpx/runtime import + contract probe on the host that will own
-  // workers). Cached into SessionService so auto/strict resolution gates on
-  // the probe BEFORE persisting affinity — a worker file existing locally
-  // must never bind runtime when the Bridge host cannot pass the probe.
+  // (native ACP base + contract probe on the host that will own workers, not a
+  // local file check). Cached into SessionService so auto/strict resolution
+  // gates on the probe BEFORE persisting affinity — a worker file existing
+  // locally must never bind runtime when the Bridge host cannot pass the probe.
   // Probe failure pins a known-bad capability (fail-safe to cli), never the
   // local file check.
   try {

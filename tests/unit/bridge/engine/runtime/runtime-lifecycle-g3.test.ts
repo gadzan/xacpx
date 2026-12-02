@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { RuntimeEngine } from "../../../../../src/bridge/engine/runtime-engine";
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
 import { buildTestRuntimeWorker } from "../../../../helpers/build-test-runtime-worker";
 
 const MOCK_AGENT = join(import.meta.dir, "../../../../fixtures/mock-acp-agent.mjs");
@@ -19,17 +20,9 @@ function getWorkerPid(engine: RuntimeEngine, key: string): number | undefined {
 }
 
 async function findRecordId(stateDir: string, name: string): Promise<string | undefined> {
-  const files = await readdir(stateDir).catch(() => [] as string[]);
-  for (const f of files) {
-    if (!f.endsWith(".json")) continue;
-    try {
-      const raw = JSON.parse(await readFile(join(stateDir, f), "utf8")) as Record<string, unknown>;
-      if (raw["name"] === name && typeof raw["acpx_record_id"] === "string") {
-        return raw["acpx_record_id"] as string;
-      }
-    } catch {}
-  }
-  return undefined;
+  const store = new AcpSessionStore(stateDir);
+  const record = await store.load(name).catch(() => undefined);
+  return record?.sessionKey;
 }
 
 test("G3: real Runtime freeWarm → respawn same record/history (prompt #1 → freeWarm → prompt #2)", async () => {

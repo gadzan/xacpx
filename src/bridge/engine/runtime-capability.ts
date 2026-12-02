@@ -1,6 +1,5 @@
-import { createRequire } from "node:module";
-import { statSync, readFileSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { statSync } from "node:fs";
+import { XACPX_CORE_VERSION } from "../../version";
 import { RuntimeEngine, defaultWorkerEntryCandidates } from "./runtime-engine";
 import type { BridgeEngineCapabilities } from "../../transport/acpx-bridge/acpx-bridge-protocol";
 
@@ -30,33 +29,7 @@ export async function probeEngineCapabilities(
       acpxVersion = undefined;
     }
   } else {
-    try {
-      const require = createRequire(import.meta.url);
-      const pkgPath = require.resolve("acpx/package.json");
-      const content = readFileSync(pkgPath, "utf8");
-      const parsed = JSON.parse(content) as { version?: unknown };
-      if (typeof parsed.version === "string") {
-        acpxVersion = parsed.version;
-      }
-    } catch {
-      try {
-        const candidates = [
-          resolvePath(process.cwd(), "node_modules/acpx/package.json"),
-        ];
-        for (const p of candidates) {
-          if (fileExists(p)) {
-            const content = readFileSync(p, "utf8");
-            const parsed = JSON.parse(content) as { version?: unknown };
-            if (typeof parsed.version === "string") {
-              acpxVersion = parsed.version;
-              break;
-            }
-          }
-        }
-      } catch {
-        acpxVersion = undefined;
-      }
-    }
+    acpxVersion = XACPX_CORE_VERSION;
   }
 
   let runtimeMod: Record<string, unknown> | null = null;
@@ -64,8 +37,18 @@ export async function probeEngineCapabilities(
     if (options.loadRuntime) {
       runtimeMod = (await options.loadRuntime()) as Record<string, unknown>;
     } else {
-      const require = createRequire(import.meta.url);
-      runtimeMod = require("acpx/runtime") as Record<string, unknown>;
+      const [runtime, sessionStore, agentRegistry, modelInspector] = await Promise.all([
+        import("../../acp/native-acp-runtime"),
+        import("../../acp/acp-session-store"),
+        import("../../acp/agent-registry"),
+        import("../../acp/acp-model-inspector"),
+      ]);
+      runtimeMod = {
+        createNativeAcpRuntime: runtime.createNativeAcpRuntime,
+        AcpSessionStore: sessionStore.AcpSessionStore,
+        createAgentRegistry: agentRegistry.createAgentRegistry,
+        inspectNativeAcpModels: modelInspector.inspectNativeAcpModels,
+      };
     }
   } catch (error) {
     return {
@@ -73,7 +56,7 @@ export async function probeEngineCapabilities(
       runtimeImportOk: false,
       contractProbeOk: false,
       acpxVersion,
-      reason: `acpx/runtime import failed: ${error instanceof Error ? error.message : String(error)}`,
+      reason: `native ACP base import failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 
@@ -83,14 +66,15 @@ export async function probeEngineCapabilities(
       runtimeImportOk: false,
       contractProbeOk: false,
       acpxVersion,
-      reason: "acpx/runtime export is not an object",
+      reason: "native ACP base export is not an object",
     };
   }
 
   const missingExports: string[] = [];
-  if (typeof runtimeMod.createAcpRuntime !== "function") missingExports.push("createAcpRuntime");
-  if (typeof runtimeMod.createRuntimeStore !== "function") missingExports.push("createRuntimeStore");
+  if (typeof runtimeMod.createNativeAcpRuntime !== "function") missingExports.push("createNativeAcpRuntime");
+  if (typeof runtimeMod.AcpSessionStore !== "function") missingExports.push("AcpSessionStore");
   if (typeof runtimeMod.createAgentRegistry !== "function") missingExports.push("createAgentRegistry");
+  if (typeof runtimeMod.inspectNativeAcpModels !== "function") missingExports.push("inspectNativeAcpModels");
 
   if (missingExports.length > 0) {
     return {
@@ -98,7 +82,7 @@ export async function probeEngineCapabilities(
       runtimeImportOk: true,
       contractProbeOk: false,
       acpxVersion,
-      reason: `acpx/runtime contract check failed: missing required exports [${missingExports.join(", ")}]`,
+      reason: `native ACP base contract check failed: missing required exports [${missingExports.join(", ")}]`,
     };
   }
 

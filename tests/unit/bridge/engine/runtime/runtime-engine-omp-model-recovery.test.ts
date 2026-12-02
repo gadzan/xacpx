@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { RuntimeEngine } from "../../../../../src/bridge/engine/runtime-engine";
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
 import { physicalFenceKeyForSession } from "../../../../../src/bridge/engine/runtime/physical-session-identity";
 import * as launcher from "../../../../../src/transport/acpx-queue-owner-launcher";
 import type { RuntimeWorkerClientDeps } from "../../../../../src/bridge/engine/runtime/runtime-worker-client";
@@ -27,9 +28,9 @@ const ompInput = {
 
 const RESTORE_ERROR_MESSAGE = "agent error: Could not restore model anthropic/claude-opus-4-8: not allowed";
 
-/** Fake worker whose ensure/setConfigOption can be made to fail with the exact
+/** Fake worker whose ensure/setModel can be made to fail with the exact
  * omp restore error, exercising the narrow recovery gate end to end. */
-async function withOmpWorker(entry: string, options: { failSetConfigOption?: boolean } = {}): Promise<void> {
+async function withOmpWorker(entry: string, options: { failSetModel?: boolean } = {}): Promise<void> {
   await writeFile(
     entry,
     [
@@ -42,11 +43,11 @@ async function withOmpWorker(entry: string, options: { failSetConfigOption?: boo
       "    if (!line) continue;",
       "    try { const msg = JSON.parse(line);",
       "      if (msg.method === 'ensure') {",
-      "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { ready: true, sessionKey: msg.params.sessionKey, acpxRecordId: 'rec-omp-1', agentSessionId: 'native-full-id-1' } }) + '\\n');",
-      "      } else if (msg.method === 'setConfigOption') {",
-      `        ${options.failSetConfigOption ? `process.stdout.write(JSON.stringify({ id: msg.id, ok: false, error: { code: 'RUNTIME_TURN_FAILED', message: ${JSON.stringify(RESTORE_ERROR_MESSAGE)} } }) + '\\n');` : "process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + '\\n');"}`,
+      "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { ready: true, sessionKey: msg.params.sessionKey, acpxRecordId: 'omp-demo', agentSessionId: 'native-full-id-1' } }) + '\\n');",
+      "      } else if (msg.method === 'setModel') {",
+      `        ${options.failSetModel ? `process.stdout.write(JSON.stringify({ id: msg.id, ok: false, error: { code: 'RUNTIME_TURN_FAILED', message: ${JSON.stringify(RESTORE_ERROR_MESSAGE)} } }) + '\\n');` : "process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + '\\n');"}`,
       "      } else if (msg.method === 'status') {",
-      "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { acpxRecordId: 'rec-omp-1', agentSessionId: 'native-full-id-1' } }) + '\\n');",
+      "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { acpxRecordId: 'omp-demo', agentSessionId: 'native-full-id-1' } }) + '\\n');",
       "      } else {",
       "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: {} }) + '\\n');",
       "      }",
@@ -59,28 +60,16 @@ async function withOmpWorker(entry: string, options: { failSetConfigOption?: boo
 }
 
 async function seedOmpRecord(sessionsDir: string): Promise<void> {
-  const recordId = "rec-omp-1";
-  await writeFile(
-    join(sessionsDir, `${encodeURIComponent(recordId)}.json`),
-    JSON.stringify({
-      schema: "acpx.session.v1",
-      acpx_record_id: recordId,
-      acp_session_id: "native-full-id-1",
-      agent_session_id: "native-full-id-1",
-      agent_command: "omp acp",
-      cwd: ompInput.cwd,
-      name: ompInput.name,
-      created_at: new Date().toISOString(),
-      last_used_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      last_seq: 0,
-      messages: [],
-    }),
-    "utf8",
-  );
+  await new AcpSessionStore(sessionsDir).save({
+    sessionKey: ompInput.name,
+    acpSessionId: "native-full-id-1",
+    agent: ompInput.agent,
+    agentCommand: ["omp", "acp"],
+    cwd: ompInput.cwd,
+  });
 }
 
-async function makeEngine(dir: string, entry: string, options: { failSetConfigOption?: boolean } = {}): Promise<RuntimeEngine> {
+async function makeEngine(dir: string, entry: string, options: { failSetModel?: boolean } = {}): Promise<RuntimeEngine> {
   const sessionsDir = join(dir, "state", "sessions");
   await mkdir(sessionsDir, { recursive: true });
   await seedOmpRecord(sessionsDir);
@@ -100,7 +89,7 @@ test("setModel without omp recovery gate surfaces the original worker error unch
   let engine: RuntimeEngine | undefined;
   try {
     const entry = join(dir, "fake-worker.mjs");
-    engine = await makeEngine(dir, entry, { failSetConfigOption: true });
+    engine = await makeEngine(dir, entry, { failSetModel: true });
     // agent "omp" resolves the launch gate, but the failure marker inside the
     // worker is the exact restore error -> recovery path runs and reports the
     // native relaunch failure (no real omp binary in the test environment).
@@ -120,27 +109,21 @@ test("setModel without omp recovery gate surfaces the original worker error unch
 test("omp restore recovery stops worker, retains fence, suspends queue, and leaves no auto drain", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omp-rec-"));
   let engine: RuntimeEngine | undefined;
-  const absentCalls: string[] = [];
-  const absentSpy = spyOn(launcher, "assertAcpxQueueOwnerAbsent").mockImplementation(async (sessionId: string) => {
-    absentCalls.push(sessionId);
-  });
   try {
     const entry = join(dir, "fake-worker.mjs");
-    engine = await makeEngine(dir, entry, { failSetConfigOption: true });
+    engine = await makeEngine(dir, entry, { failSetModel: true });
     const physicalKey = physicalFenceKeyForSession(ompInput);
     // No omp binary on PATH: the native helper fails, which still exercises the
-    // full pre-helper lifecycle (suspend -> stop -> fence retained -> absence).
+    // full pre-helper lifecycle (suspend -> stop -> fence retained).
     await expect(engine.setModel({ ...ompInput, modelId: "anthropic/claude-opus-4-9" })).rejects.toMatchObject({
       code: "RUNTIME_INIT_FAILED",
     });
-    expect(absentCalls).toEqual(["rec-omp-1"]);
     const fencePath = join(dir, "fences", `${encodeURIComponent(physicalKey)}.json`);
     const fenceRecord = JSON.parse(await readFile(fencePath, "utf8")) as { phase: string };
     expect(fenceRecord.phase).toBe("admitted");
     const engineAny = engine as unknown as { queueSuspended: Set<string> };
     expect(engineAny.queueSuspended.has(ompInput.logicalSessionId)).toBe(true);
   } finally {
-    absentSpy.mockRestore();
     await engine?.shutdown().catch(() => {});
     await rm(dir, { recursive: true, force: true });
   }

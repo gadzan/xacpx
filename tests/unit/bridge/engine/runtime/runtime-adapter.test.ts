@@ -1,49 +1,46 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, stat } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
-import { createXacpxRuntimeAdapter, mapEvents } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
+import { createXacpxRuntimeAdapter, mapEvents, type XacpxRuntimeAdapter, type XacpxRuntimeSessionHandle } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
 import { rmTemp } from "../../../../helpers/rm-temp";
 import { mapRuntimeToolEvent } from "../../../../../src/bridge/engine/runtime-engine";
-// Plan Task 1 / PR0 gate: prove the packaged acpx 0.16.0 Runtime public contract
-// works end-to-end from xacpx — import → createRuntime → ensureSession →
-// startTurn → completed result — against tests/fixtures/mock-acp-agent.mjs,
-// with zero upstream modification. The session record must be visible through
-// the same stateDir store the CLI uses (record compatibility, plan §12).
+// Prove the xacpx-owned native ACP Runtime public contract works end-to-end —
+// import → createRuntime → ensure → startTurn → completed result — against
+// tests/fixtures/mock-acp-agent.mjs. The session record must be visible through
+// the same stateDir AcpSessionStore the native history readers use.
 const MOCK_AGENT = resolve(import.meta.dir, "../../../../fixtures/mock-acp-agent.mjs");
 
-test("runtime adapter drives a full turn through real acpx runtime + mock ACP agent", async () => {
+test("runtime adapter drives a full turn through native ACP runtime + mock ACP agent", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-runtime-poc-"));
-  // Created outside the try so the finally can release the ACP-agent child: on
-  // Windows a live child keeps the state directory locked (rm → EBUSY).
-  const adapter = createXacpxRuntimeAdapter({
-    stateDir,
-    permissionMode: "approve-all",
-    nonInteractivePermissions: "deny",
-    // Narrow per-worker registry (plan §35): exact argv override with spaced args.
-    agentOverrides: { mock: [process.execPath, MOCK_AGENT, "--custom-arg with spaces", "quoted=value"] },
-  });
-  const runtime = adapter.raw();
-  const handles: Array<Awaited<ReturnType<typeof runtime.ensureSession>>> = [];
+  // Keep the adapter/handles outside the try so finally can release the ACP
+  // agent child: on Windows a live child keeps the state directory locked.
+  let adapter: XacpxRuntimeAdapter | undefined;
+  const handles: Array<XacpxRuntimeSessionHandle> = [];
   try {
-    // Public contract only: ensureSession → startTurn → result (plan §51 fingerprint).
-    const handle = await runtime.ensureSession({
+    adapter = createXacpxRuntimeAdapter({
+      stateDir,
+      permissionMode: "approve-all",
+      nonInteractivePermissions: "deny",
+      // Narrow per-worker registry: exact argv override with spaced args.
+      agentOverrides: { mock: [process.execPath, MOCK_AGENT, "--custom-arg with spaces", "quoted=value"] },
+    });
+    // Public contract only: ensure → startTurn → result.
+    const handle = await adapter.ensure({
       sessionKey: "poc-session",
       agent: "mock",
-      mode: "persistent",
       cwd: stateDir,
     });
     handles.push(handle);
     expect(handle.sessionKey).toBe("poc-session");
-    expect(handle.acpxRecordId).toBeTypeOf("string");
-    expect(handle.acpxRecordId!.length).toBeGreaterThan(0);
+    expect(handle.agentSessionId).toBeTypeOf("string");
+    expect(handle.agentSessionId!.length).toBeGreaterThan(0);
 
-    const turn = runtime.startTurn({
+    const turn = adapter.startTurn({
       handle,
       text: "hello from xacpx",
-      mode: "prompt",
-      requestId: "poc-turn-1",
     });
     await turn.promptStarted;
     const events: Array<{ type: string; text?: string }> = [];
@@ -57,22 +54,25 @@ test("runtime adapter drives a full turn through real acpx runtime + mock ACP ag
     expect(textDelta).toContain("--custom-arg with spaces");
     expect(textDelta).toContain("quoted=value");
 
-    // Record compatibility (plan §12): the persisted acpx session record exists
-    // on disk at <stateDir>/sessions/<recordId>.json — the SAME layout the CLI
-    // reads. Also assert the nested sessions/sessions path does NOT exist
-    // (regression: stateDir must be the state ROOT, not the sessions dir).
-    const safeId = encodeURIComponent(handle.acpxRecordId!);
-    const recordFile = join(stateDir, "sessions", `${safeId}.json`);
-    const recordStat = await stat(recordFile);
-    expect(recordStat.isFile()).toBe(true);
-    const nestedSessions = join(stateDir, "sessions", "sessions");
-    await expect(stat(nestedSessions)).rejects.toThrow();
+    // The persisted native ACP record is discoverable by logical session key
+    // through the canonical stateDir store (one hashed JSON file per session).
+    const record = await new AcpSessionStore(stateDir).load(handle.sessionKey);
+    expect(record).toMatchObject({
+      sessionKey: "poc-session",
+      acpSessionId: handle.agentSessionId,
+      agent: "mock",
+      cwd: stateDir,
+      closed: false,
+    });
 
-    const status = await runtime.getStatus({ handle });
-    expect(status.acpxRecordId).toBe(handle.acpxRecordId);
+    const status = await adapter.getStatus(handle);
+    expect(status).toMatchObject({
+      acpxRecordId: handle.acpxRecordId,
+      backendSessionId: handle.agentSessionId,
+    });
   } finally {
     for (const handle of handles) {
-      await runtime.close({ handle, reason: "test-done" }).catch(() => {});
+      await adapter?.close(handle).catch(() => {});
     }
     await rmTemp(stateDir);
   }
@@ -92,29 +92,34 @@ test("adapter-scoped ensure/startTurn/cancel surface through the narrow interfac
 
 test("adapter setConfigOption returns the agent-accepted snapshot (B3)", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-adapter-cfg-"));
+  let adapter: XacpxRuntimeAdapter | undefined;
+  let handle: XacpxRuntimeSessionHandle | undefined;
   try {
-    const adapter = createXacpxRuntimeAdapter({
+    adapter = createXacpxRuntimeAdapter({
       stateDir,
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
       agentOverrides: { mock: [process.execPath, MOCK_AGENT] },
     });
-    const handle = await adapter.ensure({ sessionKey: "cfg-session", agent: "mock", cwd: stateDir });
+    handle = await adapter.ensure({ sessionKey: "cfg-session", agent: "mock", cwd: stateDir });
     // The mock agent accepts with an empty option list — the narrow snapshot
     // still comes back instead of void.
     const snapshot = await adapter.setConfigOption(handle, "model", "mock-model");
     expect(snapshot).toEqual({ options: [] });
     await adapter.close(handle, { discardPersistentState: true });
   } finally {
+    if (handle) await adapter?.close(handle, { discardPersistentState: true }).catch(() => {});
     await rmTemp(stateDir);
   }
 }, 30_000);
 
 test("adapter processLifecycle observes the direct-agent launch (B2)", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-adapter-lease-"));
+  let adapter: XacpxRuntimeAdapter | undefined;
+  let handle: XacpxRuntimeSessionHandle | undefined;
   try {
     const seen: Array<{ hook: string; launchId: string; scope: string; pid?: number }> = [];
-    const adapter = createXacpxRuntimeAdapter({
+    adapter = createXacpxRuntimeAdapter({
       stateDir,
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
@@ -128,7 +133,7 @@ test("adapter processLifecycle observes the direct-agent launch (B2)", async () 
         },
       },
     });
-    const handle = await adapter.ensure({ sessionKey: "lease-session", agent: "mock", cwd: stateDir });
+    handle = await adapter.ensure({ sessionKey: "lease-session", agent: "mock", cwd: stateDir });
     const turn = adapter.startTurn({ handle, text: "hello lease" });
     await turn.promptStarted;
     for await (const _event of turn.events) {
@@ -144,6 +149,7 @@ test("adapter processLifecycle observes the direct-agent launch (B2)", async () 
     expect(spawned?.pid).toBeGreaterThan(0);
     await adapter.close(handle, { discardPersistentState: true });
   } finally {
+    if (handle) await adapter?.close(handle, { discardPersistentState: true }).catch(() => {});
     await rmTemp(stateDir);
   }
 }, 30_000);
