@@ -93,6 +93,17 @@ var ROUTER_AUTH_ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 function maxBase64EncodedLength(maxDecodedBytes) {
   return 4 * Math.ceil(Math.max(0, maxDecodedBytes) / 3);
 }
+var MAX_REMOTE_ID_LENGTH = 256;
+var MAX_REMOTE_SESSION_ID_LENGTH = 512;
+var MAX_REMOTE_AGENT_LENGTH = 256;
+var MAX_REMOTE_MODEL_LENGTH = 512;
+var MAX_REMOTE_HANDOFF_CHARS = 1e5;
+var MAX_REMOTE_PROMPT_CHARS = 256 * 1024;
+var MAX_REMOTE_EVENT_TEXT_CHARS = 256 * 1024;
+var MAX_REMOTE_PARAMS_BYTES = 256 * 1024;
+var MAX_REMOTE_SEQ = Number.MAX_SAFE_INTEGER;
+var REMOTE_SESSION_LEASE_TTL_MS = 24 * 60 * 60000;
+var REMOTE_SESSION_MAX_LEASES = 1e4;
 // packages/relay-protocol/src/messages.ts
 var MSG = {
   instanceRegister: "instance.register",
@@ -237,7 +248,17 @@ var MSG = {
   runsAbandon: "control.runs.abandon",
   interactionRequest: "control.interaction.request",
   interactionRespond: "control.interaction.respond",
-  interactionWithdraw: "control.interaction.withdraw"
+  interactionWithdraw: "control.interaction.withdraw",
+  remoteSessionOpen: "instance.remote-session.open",
+  remoteSessionPrompt: "instance.remote-session.prompt",
+  remoteSessionCancel: "instance.remote-session.cancel",
+  remoteSessionClose: "instance.remote-session.close",
+  remoteSessionSetModel: "instance.remote-session.set-model",
+  remoteSessionSetEffort: "instance.remote-session.set-effort",
+  remoteModelCatalogRead: "instance.remote-model-catalog.read",
+  remoteSessionNativeHistory: "instance.remote-session.native-history",
+  remoteExecCall: "instance.remote-exec.call",
+  remoteSessionEvent: "instance.remote-session.event"
 };
 function errorPayload(code, message) {
   return { error: { code, message } };
@@ -2628,6 +2649,146 @@ function parseDesktopEventPayload(type, payload) {
   const validate = DESKTOP_EVENT_PAYLOAD_VALIDATORS[type];
   return validate(payload);
 }
+// packages/relay-protocol/src/remote-validators.ts
+var LEASE_KEYS = { leaseId: true, targetInstanceId: true, sourceInstanceId: true };
+var OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true };
+var PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true };
+var CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true };
+var CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true };
+var SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true };
+var SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true };
+var CATALOG_KEYS = { ...LEASE_KEYS, agent: true };
+var HISTORY_KEYS = { ...LEASE_KEYS, sessionId: true, limit: true };
+var EVENT_KEYS = {
+  type: true,
+  text: true,
+  toolCallId: true,
+  toolName: true,
+  machineToolName: true,
+  status: true,
+  stopReason: true,
+  reason: true,
+  error: true
+};
+var EVENT_TYPES = new Set(["text", "tool_call", "status", "done", "error", "closed"]);
+var FORBIDDEN_CREDENTIAL_KEYS = new Set([
+  "apikey",
+  "api_key",
+  "token",
+  "accesstoken",
+  "refreshtoken",
+  "credential",
+  "credentials",
+  "password",
+  "secret",
+  "authorization",
+  "authheader",
+  "env",
+  "environment"
+]);
+function optionalBounded(value, max) {
+  return value === undefined || isBoundedStr(value, max);
+}
+function optionalText(value, max) {
+  return value === undefined || typeof value === "string" && value.length <= max;
+}
+function leaseFields(value) {
+  return isBoundedStr(value.leaseId, MAX_REMOTE_ID_LENGTH) && isBoundedStr(value.targetInstanceId, MAX_REMOTE_ID_LENGTH) && optionalBounded(value.sourceInstanceId, MAX_REMOTE_ID_LENGTH);
+}
+function containsCredentialField(value, depth = 0, budget = { nodes: 0 }) {
+  if (depth > 12 || ++budget.nodes > 2000 || value === null || typeof value !== "object")
+    return false;
+  if (Array.isArray(value))
+    return value.some((entry) => containsCredentialField(entry, depth + 1, budget));
+  for (const [key, child] of Object.entries(value)) {
+    if (FORBIDDEN_CREDENTIAL_KEYS.has(key.toLowerCase().replace(/[-_]/gu, "")))
+      return true;
+    if (containsCredentialField(child, depth + 1, budget))
+      return true;
+  }
+  return false;
+}
+function boundedParams(value) {
+  return isObj(value) && !Array.isArray(value) && JSON.stringify(value).length <= MAX_REMOTE_PARAMS_BYTES && !containsCredentialField(value);
+}
+function validAttachments(value) {
+  return value === undefined || Array.isArray(value) && value.length <= 16 && value.every((entry) => {
+    if (!isObj(entry) || !hasOnlyKeys(entry, { name: true, mediaType: true, size: true }))
+      return false;
+    return isBoundedStr(entry.name, 1024) && optionalBounded(entry.mediaType, 256) && (entry.size === undefined || isNonNegInt(entry.size) && entry.size <= 100 * 1024 * 1024);
+  });
+}
+var validateOpen = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, OPEN_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH) && optionalBounded(o.model, MAX_REMOTE_MODEL_LENGTH) && optionalBounded(o.effort, 128) && optionalText(o.workspace, 4096) && optionalText(o.agentSessionId, MAX_REMOTE_SESSION_ID_LENGTH) && optionalText(o.handoff, MAX_REMOTE_HANDOFF_CHARS) ? o : null;
+};
+var validatePrompt2 = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, PROMPT_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && typeof o.text === "string" && o.text.length <= MAX_REMOTE_PROMPT_CHARS && validAttachments(o.attachments) ? o : null;
+};
+var validateCancel = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, CANCEL_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && optionalBounded(o.runId, MAX_REMOTE_ID_LENGTH) ? o : null;
+};
+var validateClose = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, CLOSE_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) ? o : null;
+};
+var validateSetModel = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, SET_MODEL_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && isBoundedStr(o.model, MAX_REMOTE_MODEL_LENGTH) ? o : null;
+};
+var validateSetEffort = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, SET_EFFORT_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && isBoundedStr(o.effort, 128) ? o : null;
+};
+var validateCatalog = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, CATALOG_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH) ? o : null;
+};
+var validateHistory = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, HISTORY_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && (o.limit === undefined || isIntInRange(o.limit, 1, 1000)) ? o : null;
+};
+var REMOTE_SESSION_VALIDATORS = {
+  [MSG.remoteSessionOpen]: validateOpen,
+  [MSG.remoteSessionPrompt]: validatePrompt2,
+  [MSG.remoteSessionCancel]: validateCancel,
+  [MSG.remoteSessionClose]: validateClose,
+  [MSG.remoteSessionSetModel]: validateSetModel,
+  [MSG.remoteSessionSetEffort]: validateSetEffort,
+  [MSG.remoteModelCatalogRead]: validateCatalog,
+  [MSG.remoteSessionNativeHistory]: validateHistory
+};
+function parseRemoteSessionPayload(type, payload) {
+  return REMOTE_SESSION_VALIDATORS[type](payload);
+}
+function isRemoteSessionRequestType(type) {
+  return Object.hasOwn(REMOTE_SESSION_VALIDATORS, type);
+}
+function parseRemoteExecCallPayload(payload) {
+  if (!isObj(payload) || !hasOnlyKeys(payload, { leaseId: true, callId: true, runId: true, method: true, params: true }))
+    return null;
+  if (!isBoundedStr(payload.leaseId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.callId, MAX_REMOTE_ID_LENGTH) || !optionalBounded(payload.runId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.method, 256) || !boundedParams(payload.params))
+    return null;
+  return payload;
+}
+function parseRemoteSessionEventPayload(payload) {
+  if (!isObj(payload) || !hasOnlyKeys(payload, { leaseId: true, runId: true, seq: true, event: true }))
+    return null;
+  if (!isBoundedStr(payload.leaseId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.runId, MAX_REMOTE_ID_LENGTH) || !isNonNegInt(payload.seq) || payload.seq > MAX_REMOTE_SEQ || !isObj(payload.event))
+    return null;
+  const event = payload.event;
+  if (!hasOnlyKeys(event, EVENT_KEYS) || typeof event.type !== "string" || !EVENT_TYPES.has(event.type))
+    return null;
+  if (!optionalText(event.text, MAX_REMOTE_EVENT_TEXT_CHARS) || !optionalBounded(event.toolCallId, MAX_REMOTE_ID_LENGTH) || !optionalBounded(event.toolName, 256) || !optionalBounded(event.machineToolName, 256) || !optionalBounded(event.status, 128) || !optionalBounded(event.stopReason, 128) || !optionalBounded(event.reason, 512))
+    return null;
+  if (event.error !== undefined) {
+    if (!isObj(event.error) || !hasOnlyKeys(event.error, { code: true, message: true }) || !isBoundedStr(event.error.code, 128) || !isBoundedStr(event.error.message, 2048))
+      return null;
+  }
+  return payload;
+}
 // packages/relay-protocol/src/agent-capability.ts
 var REASON_CODES = new Set([
   "adapter-cannot-enumerate",
@@ -3413,6 +3574,15 @@ export {
   MAX_DESKTOP_WS_PATH_LENGTH,
   MAX_GROUP_TARGET_MEMBERS,
   MAX_PROMPT_ATTACHMENT_BYTES,
+  MAX_REMOTE_AGENT_LENGTH,
+  MAX_REMOTE_EVENT_TEXT_CHARS,
+  MAX_REMOTE_HANDOFF_CHARS,
+  MAX_REMOTE_ID_LENGTH,
+  MAX_REMOTE_MODEL_LENGTH,
+  MAX_REMOTE_PARAMS_BYTES,
+  MAX_REMOTE_PROMPT_CHARS,
+  MAX_REMOTE_SEQ,
+  MAX_REMOTE_SESSION_ID_LENGTH,
   MAX_ROUNDTABLE_MEMBER_TURNS,
   MAX_ROUNDTABLE_ROUNDS,
   MAX_TERMINAL_ATTACHMENT_ID_LENGTH,
@@ -3437,6 +3607,8 @@ export {
   RELAY_CAPABILITIES,
   RELAY_INTERACTION_RESPONSE_RESERVE_MS,
   RELAY_PROTOCOL_VERSION,
+  REMOTE_SESSION_LEASE_TTL_MS,
+  REMOTE_SESSION_MAX_LEASES,
   ROUTER_AUTH_ENV_PATTERN,
   ROUTER_COMMAND_MAX_LENGTH,
   ROUTER_CONFIG_PATH,
@@ -3475,6 +3647,7 @@ export {
   isPublicPlanEntryDto,
   isPublicToolStepDto,
   isRecord,
+  isRemoteSessionRequestType,
   isRunsDetailsBatchResult,
   isRunsTraceGetResult,
   isStr,
@@ -3496,6 +3669,9 @@ export {
   parseDesktopPrepareResult,
   parseJevSettings,
   parseJevTestResult,
+  parseRemoteExecCallPayload,
+  parseRemoteSessionEventPayload,
+  parseRemoteSessionPayload,
   parseRouterAvailability,
   parseStoredBotAvatar,
   parseTerminalEventPayload,

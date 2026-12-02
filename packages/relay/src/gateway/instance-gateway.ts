@@ -7,6 +7,16 @@ import {
   encodeEnvelope,
   errorPayload,
   normalizeCapabilities,
+  isErrorPayload,
+  parseRemoteExecCallPayload,
+  parseRemoteSessionEventPayload,
+  parseRemoteSessionPayload,
+  isRemoteSessionRequestType,
+  REMOTE_SESSION_LEASE_TTL_MS,
+  REMOTE_SESSION_MAX_LEASES,
+  type RemoteSessionEventPayload,
+  type RemoteSessionRequestPayload,
+  type RemoteSessionRequestType,
   validateInteractionRequest,
   validateInteractionWithdraw,
   type AgentMessageCompletionPayload,
@@ -129,6 +139,15 @@ export class InstanceGateway {
     { socket: GatewaySocket; accountId: string }
   >();
   private readonly pending = new Map<string, PendingRequest>();
+  private readonly remoteSessionLeases = new Map<
+    string,
+    {
+      sourceInstanceId: string;
+      targetInstanceId: string;
+      accountId: string;
+      createdAt: number;
+    }
+  >();
   private readonly logger: RelayLogger;
   private readonly endpointsByInstance = new Map<
     string,
@@ -348,6 +367,7 @@ export class InstanceGateway {
   private dropConnection(instanceId: string, accountId: string): void {
     this.endpointsByInstance.delete(instanceId);
     this.connections.delete(instanceId);
+    this.dropRemoteLeasesForInstance(instanceId);
     for (const [id, p] of this.pending) {
       if (p.instanceId === instanceId) {
         clearTimeout(p.timer);
@@ -519,6 +539,7 @@ export class InstanceGateway {
     }
     if (envelope.kind === "event") {
       this.deps.instances.touch(authed.instanceId);
+      if (this.handleRemoteReverseEvent(authed, envelope.type, envelope.payload)) return;
       this.deps.onEvent?.(authed.instanceId, authed.accountId, envelope);
       if (envelope.type === MSG.instanceAgentEndpointsSync) {
         const syncPayload =
@@ -569,6 +590,8 @@ export class InstanceGateway {
           }),
         );
       };
+
+      if (this.handleRemoteRequest(socket, authed, envelope.type, envelope.payload, respond)) return;
 
       if (envelope.type === MSG.agentDirectoryQuery) {
         respond({ endpoints: this.getPublishedEndpoints(authed.accountId) });
@@ -1033,6 +1056,193 @@ export class InstanceGateway {
         ),
       );
       return;
+    }
+  }
+
+  /** Route one authenticated A -> B remote-session request. Returns false for
+   *  unrelated gateway request types. Source identity is ALWAYS socket-derived. */
+  private handleRemoteRequest(
+    socket: GatewaySocket,
+    authed: { instanceId: string; accountId: string },
+    type: string,
+    payload: unknown,
+    respond: (payload: unknown) => void,
+  ): boolean {
+    if (type === MSG.remoteExecCall) {
+      const parsed = parseRemoteExecCallPayload(payload);
+      if (!parsed) {
+        respond(errorPayload("invalid-payload", `${MSG.remoteExecCall}: malformed payload`));
+        return true;
+      }
+      const lease = this.authorizedRemoteLease(authed, parsed.leaseId, "target");
+      if (!lease) {
+        respond(errorPayload("DELIVERY_DENIED", "Reverse execution lease is not owned by this instance"));
+        return true;
+      }
+      if (!this.remotePeerOnline(lease.sourceInstanceId, lease.accountId)) {
+        respond(errorPayload("TARGET_OFFLINE", `Remote control instance ${lease.sourceInstanceId} is offline`));
+        return true;
+      }
+      this.sendRequest(lease.sourceInstanceId, MSG.remoteExecCall, parsed)
+        .then(respond)
+        .catch((error) => respond(errorPayload(
+          (error as Error & { code?: string }).code ?? "DELIVERY_FAILED",
+          error instanceof Error ? error.message : String(error),
+        )));
+      return true;
+    }
+    if (!isRemoteSessionRequestType(type)) return false;
+
+    const parsed = parseRemoteSessionPayload(type, payload);
+    if (!parsed) {
+      respond(errorPayload("invalid-payload", `${type}: malformed payload`));
+      return true;
+    }
+    const target = this.connections.get(parsed.targetInstanceId);
+    if (!target) {
+      respond(errorPayload("TARGET_OFFLINE", `Remote execution instance ${parsed.targetInstanceId} is offline`));
+      return true;
+    }
+    if (target.accountId !== authed.accountId) {
+      respond(errorPayload("DELIVERY_DENIED", "Remote execution target belongs to another account"));
+      return true;
+    }
+
+    // Never trust a sourceInstanceId supplied in the frame.
+    const forwarded = { ...parsed, sourceInstanceId: authed.instanceId } as RemoteSessionRequestPayload;
+    if (type === MSG.remoteSessionOpen) {
+      this.pruneRemoteLeases();
+      const existing = this.remoteSessionLeases.get(parsed.leaseId);
+      if (existing && (existing.sourceInstanceId !== authed.instanceId
+        || existing.targetInstanceId !== parsed.targetInstanceId
+        || existing.accountId !== authed.accountId)) {
+        respond(errorPayload("DELIVERY_DENIED", "Remote leaseId is already bound to different identities"));
+        return true;
+      }
+      if (!existing && this.remoteSessionLeases.size >= REMOTE_SESSION_MAX_LEASES) {
+        respond(errorPayload("DELIVERY_DENIED", "Remote session lease capacity reached"));
+        return true;
+      }
+      // Pre-reserve the binding BEFORE forwarding. B may emit its first event
+      // (or reverse exec call) before the open response reaches A; the lease
+      // must already exist so that first frame is routed rather than dropped.
+      this.remoteSessionLeases.set(parsed.leaseId, {
+        sourceInstanceId: authed.instanceId,
+        targetInstanceId: parsed.targetInstanceId,
+        accountId: authed.accountId,
+        createdAt: Date.now(),
+      });
+      const createdHere = !existing;
+      this.sendRequest(parsed.targetInstanceId, type, forwarded)
+        .then((result) => {
+          if (createdHere && isErrorPayload(result)) this.remoteSessionLeases.delete(parsed.leaseId);
+          respond(result);
+        })
+        .catch((error) => {
+          // A timeout is ambiguous (B may have opened the session). Keep the
+          // lease so retrying the same leaseId is idempotent and first-event
+          // routing remains intact. Explicit application errors roll back above.
+          void createdHere;
+          respond(errorPayload(
+            (error as Error & { code?: string }).code ?? "DELIVERY_FAILED",
+            error instanceof Error ? error.message : String(error),
+          ));
+        });
+      return true;
+    }
+
+    const lease = this.authorizedRemoteLease(authed, parsed.leaseId, "source");
+    if (!lease || lease.targetInstanceId !== parsed.targetInstanceId) {
+      respond(errorPayload("DELIVERY_DENIED", "No remote session lease matches this source and target"));
+      return true;
+    }
+    if (!this.remotePeerOnline(parsed.targetInstanceId, authed.accountId)) {
+      respond(errorPayload("TARGET_OFFLINE", `Remote execution instance ${parsed.targetInstanceId} is offline`));
+      return true;
+    }
+    this.sendRequest(parsed.targetInstanceId, type, forwarded)
+      .then((result) => {
+        if (type === MSG.remoteSessionClose && !isErrorPayload(result)
+          && (result as { ok?: unknown } | null)?.ok === true) {
+          this.remoteSessionLeases.delete(parsed.leaseId);
+        }
+        respond(result);
+      })
+      .catch((error) => respond(errorPayload(
+        (error as Error & { code?: string }).code ?? "DELIVERY_FAILED",
+        error instanceof Error ? error.message : String(error),
+      )));
+    return true;
+  }
+
+  /** Route one authenticated B -> A event/call. Reverse frames are accepted
+   *  ONLY from the exact target instance and account bound to the lease. */
+  private handleRemoteReverseEvent(
+    authed: { instanceId: string; accountId: string },
+    type: string,
+    payload: unknown,
+  ): boolean {
+    if (type !== MSG.remoteExecCall && type !== MSG.remoteSessionEvent) return false;
+    if (type === MSG.remoteExecCall) {
+      const parsed = parseRemoteExecCallPayload(payload);
+      if (!parsed) return true;
+      const lease = this.authorizedRemoteLease(authed, parsed.leaseId, "target");
+      if (!lease || !this.remotePeerOnline(lease.sourceInstanceId, lease.accountId)) return true;
+      this.sendEvent(lease.sourceInstanceId, MSG.remoteExecCall, parsed);
+      return true;
+    }
+    const parsed = parseRemoteSessionEventPayload(payload);
+    if (!parsed) return true;
+    const lease = this.authorizedRemoteLease(authed, parsed.leaseId, "target");
+    if (!lease || !this.remotePeerOnline(lease.sourceInstanceId, lease.accountId)) {
+      this.logger.warn("relay.remote.event_denied", "dropped unauthorized remote session event", {
+        instanceId: authed.instanceId,
+        leaseId: parsed.leaseId,
+      });
+      return true;
+    }
+    this.sendEvent(lease.sourceInstanceId, MSG.remoteSessionEvent, parsed);
+    return true;
+  }
+
+  private authorizedRemoteLease(
+    authed: { instanceId: string; accountId: string },
+    leaseId: string,
+    side: "source" | "target",
+  ): { sourceInstanceId: string; targetInstanceId: string; accountId: string; createdAt: number } | undefined {
+    const lease = this.remoteSessionLeases.get(leaseId);
+    if (!lease || lease.accountId !== authed.accountId) return undefined;
+    if (side === "source" && lease.sourceInstanceId !== authed.instanceId) return undefined;
+    if (side === "target" && lease.targetInstanceId !== authed.instanceId) return undefined;
+    if (lease.createdAt + REMOTE_SESSION_LEASE_TTL_MS <= Date.now()) {
+      this.remoteSessionLeases.delete(leaseId);
+      return undefined;
+    }
+    return lease;
+  }
+
+  private remotePeerOnline(instanceId: string, accountId: string): boolean {
+    return this.connections.get(instanceId)?.accountId === accountId;
+  }
+
+  private pruneRemoteLeases(): void {
+    const cutoff = Date.now() - REMOTE_SESSION_LEASE_TTL_MS;
+    for (const [leaseId, lease] of this.remoteSessionLeases) {
+      if (lease.createdAt <= cutoff) this.remoteSessionLeases.delete(leaseId);
+    }
+  }
+
+  private dropRemoteLeasesForInstance(instanceId: string): void {
+    for (const [leaseId, lease] of this.remoteSessionLeases) {
+      if (lease.sourceInstanceId !== instanceId && lease.targetInstanceId !== instanceId) continue;
+      this.remoteSessionLeases.delete(leaseId);
+      const peer = lease.sourceInstanceId === instanceId ? lease.targetInstanceId : lease.sourceInstanceId;
+      this.sendEvent(peer, MSG.remoteSessionEvent, {
+        leaseId,
+        runId: "hub",
+        seq: 0,
+        event: { type: "closed", reason: "peer-offline" },
+      } satisfies RemoteSessionEventPayload);
     }
   }
 

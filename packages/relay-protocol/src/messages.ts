@@ -268,6 +268,19 @@ export const MSG = {
    * connector would have to interpret.
    */
   interactionWithdraw: "control.interaction.withdraw",
+  // Same-account cross-instance remote ACP sessions (additive v1). Forward
+  // requests are authenticated A -> Hub -> B; reverse execution/event frames
+  // are authenticated B -> Hub -> A and always bound by a Hub-owned lease.
+  remoteSessionOpen: "instance.remote-session.open",
+  remoteSessionPrompt: "instance.remote-session.prompt",
+  remoteSessionCancel: "instance.remote-session.cancel",
+  remoteSessionClose: "instance.remote-session.close",
+  remoteSessionSetModel: "instance.remote-session.set-model",
+  remoteSessionSetEffort: "instance.remote-session.set-effort",
+  remoteModelCatalogRead: "instance.remote-model-catalog.read",
+  remoteSessionNativeHistory: "instance.remote-session.native-history",
+  remoteExecCall: "instance.remote-exec.call",
+  remoteSessionEvent: "instance.remote-session.event",
 } as const;
 
 export type MessageType = (typeof MSG)[keyof typeof MSG];
@@ -312,6 +325,129 @@ export interface InstanceAuthResult {
 }
 
 export { MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH } from "./limits.js";
+
+// --- same-account remote execution sessions (pure additive protocol) ---------
+
+/** Common lease binding. `sourceInstanceId` is optional on input and ALWAYS
+ *  overwritten by the Hub from the authenticated control socket. */
+export interface RemoteLeaseIdentity {
+  leaseId: string;
+  targetInstanceId: string;
+  sourceInstanceId?: string;
+}
+
+export interface RemoteSessionOpenPayload extends RemoteLeaseIdentity {
+  agent: string;
+  model?: string;
+  effort?: string;
+  workspace?: string;
+  agentSessionId?: string;
+  handoff?: string;
+}
+
+export interface RemoteSessionPromptPayload extends RemoteLeaseIdentity {
+  sessionId: string;
+  text: string;
+  attachments?: Array<{ name: string; mediaType?: string; size?: number }>;
+}
+
+export interface RemoteSessionCancelPayload extends RemoteLeaseIdentity {
+  sessionId: string;
+  runId?: string;
+}
+
+export interface RemoteSessionClosePayload extends RemoteLeaseIdentity {
+  sessionId: string;
+}
+
+export interface RemoteSessionSetModelPayload extends RemoteLeaseIdentity {
+  sessionId: string;
+  model: string;
+}
+
+export interface RemoteSessionSetEffortPayload extends RemoteLeaseIdentity {
+  sessionId: string;
+  effort: string;
+}
+
+export interface RemoteModelCatalogReadPayload extends RemoteLeaseIdentity {
+  agent: string;
+}
+
+export interface RemoteSessionNativeHistoryPayload extends RemoteLeaseIdentity {
+  sessionId: string;
+  limit?: number;
+}
+
+export interface RemoteSessionOpenResult {
+  sessionId: string;
+  agent: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface RemoteSessionPromptResult {
+  accepted: true;
+  runId: string;
+}
+
+export interface RemoteModelCatalogResult {
+  models: Array<{ id: string; name?: string }>;
+}
+
+export interface RemoteSessionNativeHistoryResult {
+  messages: Array<{
+    role: "user" | "agent";
+    text: string;
+    parts?: Array<{ kind: string; text?: string }>;
+  }>;
+}
+
+export type RemoteSessionEventKind =
+  | "text"
+  | "tool_call"
+  | "status"
+  | "done"
+  | "error"
+  | "closed";
+
+/** Incremental B -> A output. `seq` is monotonic within (leaseId, runId). */
+export interface RemoteSessionEventPayload {
+  leaseId: string;
+  runId: string;
+  seq: number;
+  event: {
+    type: RemoteSessionEventKind;
+    text?: string;
+    toolCallId?: string;
+    toolName?: string;
+    machineToolName?: string;
+    status?: string;
+    stopReason?: string;
+    reason?: string;
+    error?: { code: string; message: string };
+  };
+}
+
+/** Reverse ACP filesystem/terminal/permission request from B to A. */
+export interface RemoteExecCallPayload {
+  leaseId: string;
+  callId: string;
+  runId?: string;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+export type RemoteSessionRequestPayload =
+  | RemoteSessionOpenPayload
+  | RemoteSessionPromptPayload
+  | RemoteSessionCancelPayload
+  | RemoteSessionClosePayload
+  | RemoteSessionSetModelPayload
+  | RemoteSessionSetEffortPayload
+  | RemoteModelCatalogReadPayload
+  | RemoteSessionNativeHistoryPayload;
+
 import { MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH } from "./limits.js";
 
 /**
