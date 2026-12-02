@@ -479,7 +479,7 @@ async start(input: ChannelStartInput): Promise<void> {
 
 > Call `t()` inside function bodies (never capture a catalog value at module load), so language switching takes effect.
 
-**Do not localize strings you match against.** Tokens you compare against user input or external tool output — e.g. Chinese abort words like `停止` / `取消`, or markers matched against acpx output — must be locale-independent constants, **not** gated on `locale`: a Chinese user types `停止` regardless of the UI language.
+**Do not localize strings you match against.** Tokens you compare against user input or external tool output — e.g. Chinese abort words like `停止` / `取消`, or markers matched against agent output — must be locale-independent constants, **not** gated on `locale`: a Chinese user types `停止` regardless of the UI language.
 
 ---
 

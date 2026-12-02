@@ -41,7 +41,7 @@ commands (sent inside WeChat / Feishu / Yuanbao), see [commands.md](./commands.m
 | `xacpx later list` / `xacpx lt list` | List this machine's pending scheduled tasks in the terminal |
 | `xacpx later cancel <id>` / `xacpx lt cancel <id>` | Cancel a pending scheduled task in the terminal |
 
-The first time you run `xacpx start` or `xacpx run`, if there are no sessions, workspaces, or plugins, the CLI asks whether to register the current directory as a workspace and lets you choose a built-in agent template; after the service starts, it creates the initial acpx session through the normal session-creation flow.
+The first time you run `xacpx start` or `xacpx run`, if there are no sessions, workspaces, or plugins, the CLI asks whether to register the current directory as a workspace and lets you choose a built-in agent template; after the service starts, it creates the initial session through the normal session-creation flow.
 
 `workspace` can also be abbreviated as `ws`:
 
@@ -127,7 +127,7 @@ xacpx agents list
 xacpx agent rm kimi
 ```
 
-The current built-in templates align with acpx's built-in agents (plus `hermes`, launched via an xacpx-bundled ACP shim):
+The current built-in templates cover every driver xacpx knows how to launch (plus `hermes` and `antigravity`, launched via xacpx-bundled ACP shims):
 
 ```text
 codex, claude, ante, pi, openclaw, gemini, cursor, copilot, droid,
@@ -136,11 +136,11 @@ hermes, iflow, kilocode, kimi, kiro, mcode, mux, octomind, omp,
 opencode, pool, qoder, qwen, reasonix, trae, zeroclaw
 ```
 
-Most templates only write `driver`. xacpx supplies exact npx pins for the managed `codex` and `claude` adapters; other launch commands follow the normal runtime/acpx resolution path. For example, `/agent add kimi` saves `{ "driver": "kimi" }`. `hermes` is not in acpx's registry, so xacpx injects a bundled ACP shim command at spawn time (nothing extra is written to config; see [config-reference.md](./config-reference.md) for details). `omp` and `reasonix` are also not in acpx's registry, but their native CLIs speak ACP via `<bin> acp`; when one is on PATH xacpx uses it directly instead of falling back to acpx's npx resolution. For config fields see [config-reference.md](./config-reference.md).
+Most templates only write `driver`. xacpx supplies exact npx pins for the managed `codex` and `claude` adapters; other launch commands come from the launch table in `src/acp/agent-registry.ts`. For example, `/agent add kimi` saves `{ "driver": "kimi" }`. `hermes` is not in that table, so xacpx injects a bundled ACP shim command at spawn time (nothing extra is written to config; see [config-reference.md](./config-reference.md) for details). `omp` and `reasonix` are also absent from the upstream table, but their native CLIs speak ACP via `<bin> acp`, so xacpx launches them directly. For config fields see [config-reference.md](./config-reference.md).
 
 ## `adapter` CLI
 
-Codex and Claude adapters are downloaded through npm's exec cache at runtime, so they do not increase xacpx's installed dependency size. xacpx nevertheless owns an exact tested default for each package instead of accepting acpx's moving range.
+Codex and Claude adapters are downloaded through npm's exec cache at runtime, so they do not increase xacpx's installed dependency size. xacpx nevertheless owns an exact tested default for each package instead of accepting a moving upstream range.
 
 ```bash
 xacpx adapter list                 # local-only; no registry request

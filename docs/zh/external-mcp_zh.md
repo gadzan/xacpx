@@ -36,7 +36,7 @@ MCP server 提供两套互相独立的协作模型：
 }
 ```
 
-`auto` 和 `queue` 都走目标 acpx session 的下一轮队列；`auto` 从不打断。自 Peer Interrupt Delivery v0.4 起，对托管逻辑 session 显式使用 `mode: "interrupt"` 是一个由 xacpx 托管的 **取消请求 + 真实落定 + 优先下一轮** 原语：目标 `TurnQueue` 预留一个 interrupt slot，通过自己的控制平面（AbortController signal + transport cancel，恰好一次）请求取消当前轮次，等待该轮次真正落定，然后让这条打断消息先于普通 FIFO 队列执行。xacpx 保证 lane 顺序且不重叠；底层 runtime 是否真的提前终止活跃的模型轮次由传输层决定——前驱可能以 `cancelled` 或 `completed` 收尾，xacpx 从不会把自然完成改写为取消。不需要 provider 原生 steering 支持。只有声明 `interrupt: true` 的端点（托管逻辑 session）会接受它；worker、external coordinator 和能力已过期的目标会在任何取消之前 fail closed，报 `TARGET_NOT_INTERRUPTIBLE`。已有一个 interrupt 待处理时，再发一个不同的 interrupt 会被拒绝，报 `MESSAGE_QUEUE_FULL`；同一条消息的重复重试会去重。`steer` 仍要求 provider 原生 live-input 支持，且从不会静默降级。离线 store-and-forward 不属于 `agent_send` 的范畴。
+`auto` 和 `queue` 都走目标 session 的下一轮队列；`auto` 从不打断。自 Peer Interrupt Delivery v0.4 起，对托管逻辑 session 显式使用 `mode: "interrupt"` 是一个由 xacpx 托管的 **取消请求 + 真实落定 + 优先下一轮** 原语：目标 `TurnQueue` 预留一个 interrupt slot，通过自己的控制平面（AbortController signal + transport cancel，恰好一次）请求取消当前轮次，等待该轮次真正落定，然后让这条打断消息先于普通 FIFO 队列执行。xacpx 保证 lane 顺序且不重叠；底层 runtime 是否真的提前终止活跃的模型轮次由传输层决定——前驱可能以 `cancelled` 或 `completed` 收尾，xacpx 从不会把自然完成改写为取消。不需要 provider 原生 steering 支持。只有声明 `interrupt: true` 的端点（托管逻辑 session）会接受它；worker、external coordinator 和能力已过期的目标会在任何取消之前 fail closed，报 `TARGET_NOT_INTERRUPTIBLE`。已有一个 interrupt 待处理时，再发一个不同的 interrupt 会被拒绝，报 `MESSAGE_QUEUE_FULL`；同一条消息的重复重试会去重。`steer` 仍要求 provider 原生 live-input 支持，且从不会静默降级。离线 store-and-forward 不属于 `agent_send` 的范畴。
 
 目标端会看到一条转义后的 `<xacpx-message>` 信封，其中带服务端派生的 sender handle 和 message id。如果 `replyable="true"`，它可以用一次新的 `agent_send` 调用回复，并把 `replyTo` 设为收到的 id。回复是可选的；Agent 不应制造确认回环。外部 MCP host 可以发送，但标准 MCP 不允许 xacpx 把输入注入回该 host，因此 external coordinator 端点不是接收目标，来自它们的消息使用 `replyable="false"`。
 
@@ -376,9 +376,9 @@ Authorized peer agents:
 `delegate_request` 和 `delegate_batch` 的每个任务条目都支持可选的 `parallel: boolean` 字段（默认 `false`）。
 
 - **`parallel: false`（默认）：** 任务复用目标 agent 的现有 session，行为与以往完全一致，多个任务串行执行。
-- **`parallel: true`：** 任务在独立的临时 acpx session 中运行，可与同一 agent 的其他 `parallel: true` 任务并发执行。任务到达终态且无待审核项后，该临时 session 会自动关闭（`transport.removeSession` → `acpx <agent> sessions close <name>`）。
+- **`parallel: true`：** 任务在独立的临时原生 session 中运行，可与同一 agent 的其他 `parallel: true` 任务并发执行。任务到达终态且无待审核项后，该临时 session 会自动关闭（`transport.removeSession`，它会释放 worker 并删除原生 session 记录）。
 
-并行任务受 `orchestration.maxParallelTasksPerAgent`（默认 `3`）约束：当目标 agent 的并行 slot 已满时，新的 `parallel: true` 任务以 `status: "queued"` 创建，不占用 acpx session；有 slot 释放时自动按创建时间顺序升为 `running` 并开始执行。`queued` 状态的任务可通过 `task_watch` / `task_get` 正常跟踪，到达终态的路径与普通任务相同。注意：`queued` 任务仍计入 `maxPendingAgentRequestsPerCoordinator` 配额。
+并行任务受 `orchestration.maxParallelTasksPerAgent`（默认 `3`）约束：当目标 agent 的并行 slot 已满时，新的 `parallel: true` 任务以 `status: "queued"` 创建，不占用原生 session；有 slot 释放时自动按创建时间顺序升为 `running` 并开始执行。`queued` 状态的任务可通过 `task_watch` / `task_get` 正常跟踪，到达终态的路径与普通任务相同。注意：`queued` 任务仍计入 `maxPendingAgentRequestsPerCoordinator` 配额。
 
 `delegate_request` 在顶层同样接受 `parallel` 字段，语义与 `delegate_batch` 中的单条任务一致。
 
@@ -505,7 +505,7 @@ xacpx doctor --verbose
 Get-Content ~/.xacpx/runtime/app.log -Tail 200
 ```
 
-常见原因：目标 agent 不可用、底层 acpx 启动失败、worker 会话被占用、权限策略阻止执行。
+常见原因：目标 agent 不可用、agent 进程启动失败、worker 会话被占用、权限策略阻止执行。
 
 ### Windows 上 mcp-stdio 残留进程
 

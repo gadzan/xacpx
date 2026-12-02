@@ -58,56 +58,43 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
 
 ## Transport configuration
 
-Controls how xacpx communicates with the `acpx` backend.
+Controls how xacpx runs agent sessions. A turn always goes: one bridge subprocess → the native ACP engine → your agent. There is no external CLI in that path.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `type` | `"acpx-cli"` \| `"acpx-bridge"` | No | Communication mode (default: `"acpx-bridge"`) |
-| `command` | `string` | No | Explicit path to the `acpx` binary; overrides automatic resolution |
+| `type` | `"acpx-bridge"` | No | The only supported topology (default: `"acpx-bridge"`). A config still holding the removed `"acpx-cli"` value is migrated on load |
 | `sessionInitTimeoutMs` | `number` | No | Session initialization timeout in milliseconds (default: `120000`) |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | No | Permission mode; **defaults to `"approve-all"` when omitted**, so non-interactive prompt turns do not stop on permission requests unless a stricter policy is explicitly configured |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Policy for non-interactive scenarios (default: `"deny"`) |
-| `permissionPolicy` | `string` | No | Path to an `acpx` permission policy file; passed as `acpx --permission-policy <value>` |
-| `queueOwnerTtlSeconds` | `number` | No | Idle lifetime of the `acpx` queue owner process in seconds; passed as `--ttl` (default: `1800`; `0` = keep alive indefinitely) |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Policy for non-interactive scenarios (default: `"deny"`). `"fail"` refuses startup and session creation when the agent cannot ask a human |
+| `permissionPolicy` | `string` | No | Inline JSON permission policy, parsed by xacpx itself (not a file path) |
 | `turnIdleTimeoutSeconds` | `number` | No | Inactivity watchdog for in-flight agent turns. If a turn produces no streamed agent activity (output/tool/thought/usage/plan/command event) for this many seconds, it is aborted and reported as `Turn timed out due to inactivity`, reclaiming its slot. The timer resets on every streamed event, so long but actively-working turns are unaffected — **but a single tool call that stays silent for the whole window (e.g. `sleep`, a long compile/clone with no interleaved output) will still trip it**; raise this value or set `0` for workloads with long silent operations. Defaults to `600` (10 minutes); `0` disables the watchdog. Each reclaim is logged as `control.turn.idle_timeout` (with the session and the concrete threshold) for diagnosis |
-| `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over acpx's `npx -y <pkg>` fallback when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp` that aren't in acpx's registry but speak ACP via `<bin> acp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use acpx's default resolution. A per-agent `command` override still takes precedence |
+| `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over the managed `npx -y <pkg>` adapter pin when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use the pinned adapter. A per-agent `command` override still takes precedence |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | No | Local exact-version overrides for xacpx-managed ACP adapters. Values must be exact semver versions, not ranges or tags. Omitted entries use xacpx's tested defaults (`codex` `2.2.2`, `claude` `0.107.2` in this release). Prefer the `xacpx adapter` CLI below over editing this object by hand |
 | `adapterRegistry` | `string` | No | npm registry used only for xacpx-managed Codex/Claude adapters. Defaults to `https://registry.npmjs.org/` and does **not** inherit the machine/company npm default. Change it with `xacpx adapter registry set <url>`; only credential-free HTTP(S) URLs are accepted |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | No | Advanced: overrides acpx 0.15.1+'s default 64 MiB ceiling on agent → acpx inbound ACP messages. Applies to the CLI queue-owner lane and the Runtime worker lane (host process env, never agent env). `null`/absent follows upstream; `0` disables the limit (not recommended). Changing it requires recycling warm queue owners / Runtime workers |
-| `acpxTerminalMaxOutputBytes` | `number` \| `null` | No | Advanced: host ceiling on retained terminal stdout+stderr bytes. `null`/absent follows upstream behavior. Same lane coverage and recycle requirement as above |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | No | Advanced: overrides the 64 MiB ceiling on agent → host inbound ACP messages. Applies to the runtime worker lane (host process env, never agent env). `null`/absent follows the default; `0` disables the limit (not recommended). Changing it requires recycling warm workers. |
+| `acpxTerminalMaxOutputBytes` | `number` \| `null` | No | Advanced: host ceiling on retained terminal stdout+stderr bytes. `null`/absent follows the default behavior. Same recycle requirement as above. |
+| `agentEnvAllow` | `string[]` | No | Names an agent child process may inherit from the daemon. When set — including an empty array — children inherit only process essentials, these names and `ACPX_AUTH_*` grants; absent inherits everything. |
+| `agentEnvBlock` | `string[]` | No | Names withheld from agent children, applied after `agentEnvAllow`; absent withholds nothing. |
 
-### Transport types
+The `acpx*` field names are historical: they came from an earlier engine and are kept so existing config files keep loading unchanged. They control the ACP layer, not an external binary.
 
-**`"acpx-cli"`** — spawns a new `acpx` child process for each operation (prompt/cancel/ensureSession). Uses `node-pty` for PTY allocation. Suitable for local development and debugging.
+### How a turn runs
 
-**`"acpx-bridge"`** — starts a persistent bridge subprocess (`bridge-main.ts`). All operations are sent via stdin/stdout JSON RPC; the `acpx` process does not restart between commands. Suitable for production and long-running deployments.
+A persistent bridge subprocess (`bridge-main.ts`) hosts the native ACP engine. Each session gets a runtime worker child process that speaks ACP to the agent and streams events back over the bridge's stdin/stdout NDJSON protocol. A crashing worker cannot take the daemon down with it.
 
-### `acpx` binary resolution order
+Warm workers reuse the already-initialized ACP session, so the next message skips adapter boot and `session/load`. A worker that sees no traffic for roughly a minute is recycled, and the next message pays a cold start again. `sessionInitTimeoutMs` bounds startup; `preferLocalAgents` avoids an npm fetch on the first cold start when a local agent binary is installed.
 
-Resolution order (highest first):
+After the daemon stops, no worker lingers: shutdown releases the worker processes it owns, and orphan sweeps are handle-bound so they never guess at a PID.
 
-1. `transport.command` — the explicit override wins outright.
-2. The **bundled `acpx` dependency** — xacpx's own `node_modules/acpx`, pinned to an exact version (currently `0.22.0`; no caret).
-3. `acpx` on the shell `PATH` — the fallback when no bundled dependency exists.
+### Retired `transport` fields
 
-Setting `transport.command` explicitly skips tiers 2 and 3 entirely.
-
-### Reducing cold starts (`queueOwnerTtlSeconds`)
-
-When `acpx` receives a prompt it starts a **queue owner** background process that holds the ACP agent and model context. Each subsequent message from xacpx connects to the same owner via Unix socket — skipping the adapter boot + `session/new`/`load` cold start (typically a few seconds to tens of seconds).
-
-The owner's idle lifetime is set by `--ttl`. xacpx defaults to `1800` seconds (30 minutes), which covers most conversational pauses. After genuine idleness the agent reclaims automatically within 30 minutes.
-
-- Larger values (e.g. `3600`) keep agents warmer but extend the residual window after the daemon stops.
-- `0` = keep alive indefinitely; every session maintains a persistent agent process; highest resource use.
-- On `xacpx stop`, xacpx terminates the queue owner processes for its known sessions (best-effort; failures do not block shutdown). Sessions with `ttl=0` that survive an unclean shutdown require manual cleanup.
-- Changing this value requires restarting the daemon.
+`command`, `engine` and `queueOwnerTtlSeconds` no longer exist. A config file containing them still loads; they are ignored. The engine launches agents itself, so there is no external binary path to override — use `agents.<name>.command` or `agents.<name>.argv` to override a specific agent.
 
 ### Orchestration MCP auto-injection
 
-Before sending a prompt to an `acpx` session, xacpx starts the `acpx` queue owner and injects an MCP stdio server named `xacpx` via `ACPX_QUEUE_OWNER_PAYLOAD`. The MCP tool prefix is therefore `mcp__xacpx__*` (for example `mcp__xacpx__delegate_request`). This gives the managed agent access to orchestration tools (`delegate_request`, etc.) and scheduled-task tools.
+When xacpx starts a session that carries orchestration identity (`mcpCoordinatorSession`, optionally `mcpSourceHandle`), the runtime adds an MCP stdio server named `xacpx` to the ACP session's `mcpServers` before the session is created. The MCP tool prefix is therefore `mcp__xacpx__*` (for example `mcp__xacpx__delegate_request`). This gives the managed agent access to orchestration tools (`delegate_request`, etc.) and scheduled-task tools. Sessions without orchestration identity get no injected server.
 
-This injection does not modify `.acpxrc.json`, `~/.acpx/config.json`, or replace the `acpx` home directory, so existing sessions, stream logs, and index mappings are unaffected.
+Because the server is passed through the ACP session parameters, nothing is written into the working directory or into any agent-owned config.
 
 Injection command resolution order:
 1. `XACPX_CLI_COMMAND` environment variable (legacy `WEACPX_CLI_COMMAND` still honored)
@@ -127,10 +114,10 @@ Registered agent map. Keys are agent names used by `/agent add`, `/session new -
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `driver` | `string` | Yes | Agent driver type; passed as the first positional argument to `acpx` |
+| `driver` | `string` | Yes | Agent driver name; xacpx maps it to a launch through its own agent launch table |
 | `command` | `string` | No | Raw command for a custom agent; not recommended for built-in drivers |
 
-Built-in templates (use `driver` only; let `acpx` resolve the alias):
+Built-in templates (use `driver` only; xacpx supplies the launch):
 
 | Template | Driver |
 |----------|--------|
@@ -191,7 +178,7 @@ A `home` workspace (`cwd: "~"`) is seeded automatically on first run; remove it 
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `cwd` | `string` | Yes | Workspace path; passed as `acpx --cwd`; supports `~` expansion |
+| `cwd` | `string` | Yes | Workspace path passed to the agent as its working directory; supports `~` expansion |
 | `description` | `string` | No | Description shown in `/workspaces` output |
 
 ```json
@@ -358,11 +345,9 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
   "language": "en",
   "transport": {
     "type": "acpx-bridge",
-    "command": "acpx",
     "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
-    "nonInteractivePermissions": "deny",
-    "queueOwnerTtlSeconds": 1800
+    "nonInteractivePermissions": "deny"
   },
   "logging": {
     "level": "info",

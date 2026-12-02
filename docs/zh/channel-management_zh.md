@@ -441,6 +441,15 @@ CLI 会写入 `channels[]`，类似：
 
 `channel.replyMode` 仍然是全局默认回复模式；频道 CLI 不会通过修改 `channel.type` 来切换频道。
 
+按频道设置默认回复模式：
+
+```bash
+xacpx channel set-reply-mode feishu final
+xacpx restart
+```
+
+`channels[].replyMode` 覆盖全局 `channel.replyMode`，但仍低于会话级 `/replymode`。优先级：会话覆盖 → 频道默认 → 全局默认 → `verbose`。`/config set channels.<id>.replyMode` 是运行时热改路径；`xacpx channel set-reply-mode` 改盘后需 `xacpx restart` 生效。
+
 完整字段说明见：[docs/config-reference.md](./config-reference_zh.md)。
 
 ### 飞书多 bot（同一频道多个账号）
@@ -639,7 +648,7 @@ xacpx restart
 ### 插件存放在哪
 
 - 默认目录：`~/.xacpx/plugins/`，里面有一个独立的 `package.json` + `node_modules/`，**不污染**全局或当前项目。
-- 自定义：导出环境变量 `WEACPX_PLUGIN_HOME=/some/path`，所有 `xacpx plugin *` 命令都会切到这个目录。
+- 自定义：导出环境变量 `XACPX_PLUGIN_HOME=/some/path`（遗留名 `WEACPX_PLUGIN_HOME` 仍可用），所有 `xacpx plugin *` 命令都会切到这个目录。
 - 包管理器自动选择：检测到 `bun` 就用 `bun add/remove`，否则回退到 `npm install/uninstall`。
 - 安装和更新默认走 `https://registry.npmjs.org`（含 `@ganglion` scope），避免公司镜像 404 掉 `@ganglion/xacpx-rmux-bridge-*` 这类 optional 平台包。官方源不可达时用 `XACPX_PLUGIN_REGISTRY` 覆盖。
 

@@ -9,10 +9,10 @@ bun run build          # Build CLI to ./dist (outputs cli.js and bridge/bridge-m
 npx tsc --noEmit       # Run TypeScript typecheck
 npm test               # Run typecheck, then all unit tests (tests/unit/**/*.test.ts)
 npm run test:unit      # Alias for above
-npm run test:smoke     # Run smoke tests (tests/smoke/**/*.test.ts) — needs real acpx + WeChat
+npm run test:smoke     # Run smoke tests (tests/smoke/**/*.test.ts) — needs real agent credentials + WeChat
 ```
 
-`transport.permissionMode` defaults to `approve-all` when omitted, so non-interactive prompt turns do not stop on acpx permission requests unless the user explicitly configures a stricter policy.
+`transport.permissionMode` defaults to `approve-all` when omitted, so non-interactive prompt turns do not stop on agent permission requests unless the user explicitly configures a stricter policy.
 
 **Local daemon CLI (before publish):**
 
@@ -65,23 +65,25 @@ bun run build:channel-relay  # Build relay channel plugin
 
 ### Core Purpose
 
-xacpx is a WeChat console that lets you remotely control `acpx` sessions. It bridges WeChat messages to agent sessions via `weixin-agent-sdk`.
+xacpx is a WeChat console that lets you remotely control ACP agent sessions (Codex, Claude Code, and other ACP drivers). It bridges WeChat messages to agent sessions via `weixin-agent-sdk`, and runs every session itself on its own native ACP runtime.
 
-### Transport Layer (src/transport/)
+### Execution Model (one engine, one transport)
 
-Two transport implementations share the `SessionTransport` interface:
+There is exactly one way a turn runs:
 
-- **`acpx-cli`** - Spawns `acpx` directly as a child process. Uses `node-pty` for PTY allocation.
-- **`acpx-bridge`** - Runs `acpx` in a separate bridge subprocess (`src/bridge/bridge-main.ts`). Uses stdin/stdout JSON protocol.
+- **`BridgeTransport`** (`src/transport/bridge/`) is the only `SessionTransport`. It speaks a strict NDJSON request/response protocol to a bridge subprocess.
+- **`src/bridge/bridge-main.ts`** hosts **`RuntimeEngine`** (`src/bridge/engine/runtime-engine.ts`) and serves it through `BridgeServer`.
+- **`RuntimeEngine`** spawns a per-session **runtime worker** child process, which drives one ACP agent over **`src/acp/`** — xacpx's own ACP base built directly on `@agentclientprotocol/sdk`. Nothing shells out to a third-party CLI.
+- Sessions, bots, orchestration workers and chat commands all take this path; there is no second lane and no fallback.
 
-Both transports expose: `ensureSession`, `prompt`, `setMode`, `cancel`, `hasSession`.
+`SessionTransport` exposes: `ensureSession`, `prompt`, `setMode`, `cancel`, `hasSession`, plus the lifecycle operations `releaseLogicalSession` / `deleteSession` / `removeSession`.
 
 ### Session Model
 
 There are two session concepts:
 
 1. **Logical session** (managed by `SessionService`) - tracks alias, agent, workspace, and chat context per user.
-2. **Transport session** - the actual `acpx` named session on the backend.
+2. **Transport session** - the named session the runtime worker drives; its ACP conversation (messages, tool parts, model/effort) is persisted in the native session store.
 
 `/session new` creates both. `/session attach` only creates the logical session and binds to an existing transport session. **Most bugs are mismatches between these two.**
 
@@ -89,19 +91,16 @@ There are two session concepts:
 
 - Config (`~/.xacpx/config.json`) - transport, agents, workspaces. Written via `ConfigStore`.
 - State (`~/.xacpx/state.json`) - sessions, chat contexts. Written via `StateStore`.
+- Native session history - `<core home>/acp-sessions/` (`src/acp/acp-session-store.ts`, `<core home>` defaults to `~/.xacpx`), one JSON record per session key. `~/.acpx/sessions` belongs to the retired `acpx` CLI and is never read.
 
-### Acpx Resolution (priority order)
+`transport.type` is `"acpx-bridge"` only; a config file still holding the removed `"acpx-cli"` value is migrated on load rather than rejected. `transport.command`, `transport.engine` and `transport.queueOwnerTtlSeconds` no longer exist.
 
-1. `transport.command` in config (explicit override)
-2. Bundled `acpx` in `node_modules`
-3. `acpx` in shell `PATH`
+### Runtime Lifecycle
 
-The bundled `acpx` dependency is pinned to an exact version (no caret). Session
-records on disk are discovered by the canonical scan in
-`src/transport/acpx-record-discovery.ts` — acpx 0.19+ ignores the legacy
-`~/.acpx/sessions/index.json`, so never treat that file as authoritative.
-Queue-owner termination requires birth-identity proof of the lease
-(`src/transport/queue-owner-identity.ts`); never kill or unlink on a bare pid.
+- Warm workers are kept per logical session; idle expiry is the runtime's own policy, not a third-party TTL setting.
+- Durable queue journals live under `~/.xacpx/runtime/runtime-queue/<logicalSessionId>.json` (see [`docs/runtime-queue.md`](docs/runtime-queue.md)).
+- A rejected or unsupported permission tuple fails closed: startup and session creation refuse rather than degrading into another execution lane.
+- Orphan sweeps stay handle-bound (`src/transport/orphan-registry.ts`, `src/transport/windows-orphan-reaper.ts`) and only the daemon that owns the runtime may sweep.
 
 ### Managed ACP Adapters
 
@@ -112,7 +111,7 @@ Queue-owner termination requires birth-identity proof of the lease
 
 - Core channel work stays inside `src/channels/` — limited to Weixin plus generic channel/plugin infrastructure. New non-Weixin channels must be plugin packages under `packages/channel-*` or external npm plugins.
 - Command semantics live in `src/commands/` (parse + handlers + router).
-- Anything that touches `acpx` must go through transport implementations in `src/transport/`.
+- Anything that touches the runtime engine goes through `src/transport/bridge/` and `src/bridge/engine/`; new ACP behaviour belongs in `src/acp/`.
 - Daemon lifecycle lives in `src/daemon/` and should remain compatible with `xacpx start/status/stop`.
 - Windows process ownership and fail-closed orphan cleanup live in `src/transport/orphan-registry.ts` and `src/transport/windows-orphan-reaper.ts`; automatic kill paths must stay handle-bound.
 
@@ -152,9 +151,8 @@ Queue-owner termination requires birth-identity proof of the lease
 - **Version numbers and their derived metadata are generated, never hand-edited.** One release writes the same version into ~14 files (manifests, each compatible plugin's `peerDependencies.xacpx` and `minXacpxVersion`, the `@ganglion/xacpx-relay-protocol` ranges, the rmux-bridge platform versions, version literals baked into `tests/unit/packages/**`, and both lockfiles). A miss is green locally and fails only at tag-push time, when tags already exist and some packages may already be published. Use `node ./scripts/release.mjs apply` then `publish`; confirm with `check`. See [`docs/release-automation.md`](docs/release-automation.md).
 - **`node-pty` is a native module** — requires C++ build tools. If `bun install` fails on node-pty, the environment lacks a compiler toolchain.
 - **`CLAUDE.md` is a symlink to `AGENTS.md`** — only edit `AGENTS.md`, never `CLAUDE.md` directly.
-- **Smoke tests need real infrastructure** — `tests/smoke/` requires a real acpx binary and real WeChat login. Never run them in CI or automated checks without setup.
+- **Smoke tests need real infrastructure** — `tests/smoke/` requires real agent credentials and real WeChat login. Never run them in CI or automated checks without setup.
 - **Runtime logs**: `~/.xacpx/runtime/app.log` (unified app logger); perf logs: `~/.xacpx/runtime/perf.log`. No separate `/tmp/openclaw` logger.
-- **acpx source** lives at `../acpx` (sibling directory) for local development reference.
 
 ## Package Manager
 

@@ -363,7 +363,7 @@ Web 侧另有一层短命缓存，只用于消除重复 RPC：键为 instance + 
   传达同一信息。微信端术语统一是独立 follow-up。**睡眠不再清本地 tail 缓存**（睡眠会话切回
   仍可秒开首屏；仅删除会话与 logout 清缓存，见下文「IndexedDB 会话尾部缓存」）。
 - **冷会话指示器**：`SessionDto` 可选字段 `warm?: boolean`（实例侧 `SessionWarmthTracker` 60s 轮询
-  queue-owner lock pid，温度翻转时推 `sessions-changed`，见 [docs/control-module.md](control-module.md)）。
+`transport.isSessionWarm`——即该会话的 warm runtime worker 是否还持有进程——，温度翻转时推 `sessions-changed`，见 [docs/control-module.md](control-module.md)）。
   仅「醒着且 `warm === false`」的会话行在名称后显示 12px `Unplug` 图标（`data-test="cold-indicator"`），
   理由放在新增的 `Tooltip.vue`（`bg-fg text-bg text-xs rounded-sm px-2 py-1`，hover 300ms / 键盘聚焦显示，
   触屏点按显示 2s 后消失）里，文案 `instance.sessionColdTooltip`；`warm` 缺失（老实例）或已睡眠的行不显示。

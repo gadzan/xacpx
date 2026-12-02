@@ -54,60 +54,47 @@
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
-| `language` | `"en"` \| `"zh"` | 否 | 选择 xacpx 运行时输出（聊天回复、CLI 输出、编排提示词等）的语言；缺省时首次启动按系统 locale（`$LANG` 等，`zh*` → 中文，否则英文）推断并写入配置；可用 `/config set language en` 修改；改后需 `xacpx restart` 生效 |
+| `language` | `"en"` \| `"zh"` | 否 | 选择 xacpx 所有运行时输出（聊天回复、CLI 输出、编排提示词、消息等）的语言；缺省时首次启动按系统 locale（`$LC_ALL`/`$LC_MESSAGES`/`$LANG`，以 `zh` 开头 → 中文，否则英文）推断并写入配置；可用 `/config set language en` 修改；改后需 `xacpx restart` 生效 |
 
 ## 传输层配置
 
-控制 xacpx 与 `acpx` 后端的通信方式。
+控制 xacpx 如何运行 Agent 会话。每个回合始终经过：一个桥接子进程 → 原生 ACP 引擎 → 你的 Agent。该路径中没有外部 CLI。
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
-| `type` | `"acpx-cli"` \| `"acpx-bridge"` | 否 | 通信模式；省略时默认为 `"acpx-bridge"` |
-| `command` | `string` | 否 | `acpx` 二进制文件的显式路径；覆盖自动解析逻辑 |
+| `type` | `"acpx-bridge"` | 否 | 唯一支持的拓扑（默认：`"acpx-bridge"`）。若配置仍保留已移除的 `"acpx-cli"` 值，加载时会自动迁移 |
 | `sessionInitTimeoutMs` | `number` | 否 | 会话初始化超时时间（毫秒，默认：`120000`） |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | 否 | 权限模式；**省略时默认为 `"approve-all"`**，即非交互式提示词回合不会因权限请求停止，除非显式配置更严格的策略 |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互式场景的权限策略（默认：`"deny"`） |
-| `permissionPolicy` | `string` | 否 | `acpx` 权限策略文件路径；以 `acpx --permission-policy <value>` 形式传入 |
-| `queueOwnerTtlSeconds` | `number` | 否 | `acpx` 队列所有者进程的空闲存活时间（秒）；以 `--ttl` 形式传入（默认：`1800`；`0` = 永久保活） |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互式场景的权限策略（默认：`"deny"`）。`"fail"` 会在 Agent 无法询问人工时拒绝启动和创建会话 |
+| `permissionPolicy` | `string` | 否 | 内联 JSON 权限策略，由 xacpx 自身解析（不是文件路径） |
 | `turnIdleTimeoutSeconds` | `number` | 否 | 针对进行中代理回合的不活跃看门狗。若某回合在指定秒数内未产生任何流式代理活动（output/tool/thought/usage/plan/command 事件），该回合将被中止并报告为 `Turn timed out due to inactivity`，同时释放其占用的槽位。计时器会在每个流式事件到来时重置，因此耗时较长但持续有活动的回合不受影响——**但若单个工具调用在整个窗口内保持静默（例如 `sleep`、无交错输出的长时间编译/克隆）仍会触发**；对于存在长时间静默操作的工作负载，请调大该值或设为 `0`。默认 `600`（10 分钟）；`0` 禁用看门狗。每次回收都会记录 `control.turn.idle_timeout`（含会话及具体阈值）以便诊断 |
-| `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生代理 CLI 时，优先使用它而非 acpx 的 `npx -y <pkg>` 回退（目前为 `opencode`、`kilocode`，以及本地回退驱动 `reasonix` 和 `omp`——它们不在 acpx 注册表中，但通过 `<bin> acp` 讲 ACP）。可避免每次冷启动时的 npm registry 拉取——更快，且不受网络波动影响（例如代理初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用 acpx 的默认解析。代理级的 `command` 覆盖仍然优先 |
+| `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生代理 CLI 时，优先使用它而非托管的 `npx -y <pkg>` 适配器固定版本（目前为 `opencode`、`kilocode`，以及本地回退驱动 `reasonix` 和 `omp`）。可避免每次冷启动时的 npm registry 拉取——更快，且不受网络波动影响（例如代理初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用固定版本适配器。代理级的 `command` 覆盖仍然优先 |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | 否 | xacpx 管理的 ACP 适配器的本地精确版本覆盖。取值必须是精确的 semver 版本，不能是范围或标签。省略的条目使用 xacpx 经过测试的默认值（本版本为 `codex` `2.2.2`、`claude` `0.107.2`）。建议使用下方的 `xacpx adapter` CLI，而非手工编辑该对象 |
 | `adapterRegistry` | `string` | 否 | 仅用于 xacpx 管理的 Codex/Claude 适配器的 npm registry。默认 `https://registry.npmjs.org/`，且**不会**继承机器/公司的 npm 默认设置。可通过 `xacpx adapter registry set <url>` 修改；仅接受无凭据的 HTTP(S) URL |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 acpx 0.15.1+ 对 agent → acpx 入站 ACP 消息的默认 64 MiB 上限。适用于 CLI 队列所有者通道和 Runtime 工作线程通道（宿主进程环境，绝非代理环境）。`null`/缺省遵循上游；`0` 禁用该限制（不推荐）。修改后需要回收预热的队列所有者 / Runtime 工作线程 |
-| `acpxTerminalMaxOutputBytes` | `number` \| `null` | 否 | 高级：对保留的终端 stdout+stderr 字节数的宿主级上限。`null`/缺省遵循上游行为。通道覆盖范围与回收要求同上 |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 Agent → 宿主入站 ACP 消息的默认 64 MiB 上限。适用于运行时工作线程通道（宿主进程环境，绝不传给 Agent 环境）。`null`/缺省遵循默认值；`0` 禁用该限制（不推荐）。修改后需要回收预热的工作线程。 |
+| `acpxTerminalMaxOutputBytes` | `number` \| `null` | 否 | 高级：对保留的终端 stdout+stderr 字节数的宿主级上限。`null`/缺省遵循默认行为。回收要求同上。 |
+| `agentEnvAllow` | `string[]` | 否 | 指定 Agent 子进程可从守护进程继承的环境变量名称。设置后（包括空数组），子进程只继承进程必需项、这些名称以及 `ACPX_AUTH_*` 授权；缺省时继承全部环境变量。 |
+| `agentEnvBlock` | `string[]` | 否 | 在 `agentEnvAllow` 之后应用的屏蔽名单；不设置则不屏蔽任何名称。 |
 
-### 传输类型
+`acpx*` 字段名属于历史遗留：它们来自早期引擎，保留是为了让现有配置文件继续正常加载。它们控制的是 ACP 层，而非外部二进制文件。
 
-**`"acpx-cli"`** — 每次操作（prompt/cancel/ensureSession）都启动一个新的 `acpx` 子进程，使用 `node-pty` 分配 PTY。适合本地开发和调试。
+### 回合的运行方式
 
-**`"acpx-bridge"`** — 启动一个持久的桥接子进程（`bridge-main.ts`）。所有操作通过 stdin/stdout JSON RPC 发送；`acpx` 进程在命令之间不重启。适合生产环境和长期运行的部署。
+持久的桥接子进程（`bridge-main.ts`）托管原生 ACP 引擎。每个会话都有一个运行时工作线程子进程，它通过 ACP 与 Agent 通信，并通过桥接的 stdin/stdout NDJSON 协议回流事件。工作线程崩溃不会拖垮守护进程。
 
-### `acpx` 二进制文件解析顺序
+预热的工作线程会复用已初始化的 ACP 会话，因此下一条消息可跳过适配器启动和 `session/load`。工作线程约一分钟没有流量就会被回收，下一条消息将重新经历冷启动。`sessionInitTimeoutMs` 限制启动时间；安装本地 Agent 二进制文件时，`preferLocalAgents` 可避免首次冷启动时的 npm 拉取。
 
-解析顺序（优先级从高到低）：
+守护进程停止后不会残留工作线程：关闭流程会释放自己拥有的工作线程进程；孤儿清理绑定进程句柄，绝不会猜测 PID。
 
-1. `transport.command`——显式覆盖，直接获胜。
-2. **内置 `acpx` 依赖**——xacpx 自身 `node_modules/acpx`，精确锁版（当前 `0.22.0`，无 caret）。
-3. shell `PATH` 中的 `acpx`——没有内置依赖时的回退。
+### 已退役的 `transport` 字段
 
-显式设置 `transport.command` 会完全跳过第 2、3 级。
-
-### 减少冷启动（`queueOwnerTtlSeconds`）
-
-`acpx` 收到提示词时会启动一个**队列所有者**后台进程，用于持有 ACP 代理和模型上下文。xacpx 后续的每条消息都通过 Unix socket 连接到同一个所有者——跳过适配器启动 + `session/new`/`load` 冷启动阶段（通常需要数秒至数十秒）。
-
-所有者的空闲存活时间由 `--ttl` 设置。xacpx 默认为 `1800` 秒（30 分钟），可覆盖大多数对话间歇。真正空闲后，代理会在 30 分钟内自动回收。
-
-- 较大的值（如 `3600`）可使代理保持更长时间的预热状态，但会延长守护进程停止后的残留窗口。
-- `0` = 永久保活；每个会话维持一个持久的代理进程；资源占用最高。
-- 执行 `xacpx stop` 时，xacpx 会尽力终止已知会话的队列所有者进程（失败不阻塞关闭）。`ttl=0` 且在非正常关闭后存活的会话需要手动清理。
-- 修改此值需要重启守护进程。
+`command`、`engine` 和 `queueOwnerTtlSeconds` 已不存在。包含这些字段的配置文件仍可加载，但字段会被忽略。引擎自行启动 Agent，因此没有可覆盖的外部二进制路径——请使用 `agents.<name>.command` 或 `agents.<name>.argv` 覆盖特定 Agent。
 
 ### 编排 MCP 自动注入
 
-向 `acpx` 会话发送提示词之前，xacpx 会启动 `acpx` 队列所有者，并通过 `ACPX_QUEUE_OWNER_PAYLOAD` 注入一个名为 `xacpx` 的 MCP stdio 服务器。因此 MCP 工具前缀为 `mcp__xacpx__*`（例如 `mcp__xacpx__delegate_request`），使托管代理能够访问编排工具（`delegate_request` 等）和定时任务工具。
+当 xacpx 启动带有编排身份（`mcpCoordinatorSession`，可选 `mcpSourceHandle`）的会话时，运行时会在创建会话之前，向 ACP 会话的 `mcpServers` 添加一个名为 `xacpx` 的 MCP stdio 服务器。因此 MCP 工具前缀为 `mcp__xacpx__*`（例如 `mcp__xacpx__delegate_request`），使托管 Agent 能够访问编排工具（`delegate_request` 等）和定时任务工具。没有编排身份的会话不会注入该服务器。
 
-此注入不会修改 `.acpxrc.json`、`~/.acpx/config.json` 或替换 `acpx` 主目录，因此已有的会话、流式日志和索引映射均不受影响。
+由于服务器通过 ACP 会话参数传递，不会向工作目录或 Agent 自有配置写入任何内容。
 
 注入命令解析顺序：
 1. 环境变量 `XACPX_CLI_COMMAND`（仍兼容旧名 `WEACPX_CLI_COMMAND`）
@@ -127,10 +114,10 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
-| `driver` | `string` | 是 | 代理驱动类型；作为第一个位置参数传给 `acpx` |
+| `driver` | `string` | 是 | Agent 驱动名称；xacpx 通过自身的 Agent 启动表映射为启动方式 |
 | `command` | `string` | 否 | 自定义代理的原始命令；内置驱动不推荐使用 |
 
-内置模板（仅需设置 `driver`，由 `acpx` 解析别名）：
+内置模板（仅需设置 `driver`，启动方式由 xacpx 提供）：
 
 | 模板 | Driver |
 |------|--------|
@@ -191,7 +178,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
-| `cwd` | `string` | 是 | 工作区路径；以 `acpx --cwd` 形式传入；支持 `~` 展开 |
+| `cwd` | `string` | 是 | 作为工作目录传给 Agent 的工作区路径；支持 `~` 展开 |
 | `description` | `string` | 否 | 在 `/workspaces` 输出中显示的描述 |
 
 ```json
@@ -358,11 +345,9 @@ xacpx restart
   "language": "zh",
   "transport": {
     "type": "acpx-bridge",
-    "command": "acpx",
     "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
-    "nonInteractivePermissions": "deny",
-    "queueOwnerTtlSeconds": 1800
+    "nonInteractivePermissions": "deny"
   },
   "logging": {
     "level": "info",

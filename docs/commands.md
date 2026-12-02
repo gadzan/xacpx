@@ -20,7 +20,7 @@ This document lists the commands you can send to `xacpx` from WeChat. The README
 | Manage sessions | `/sessions`, `/session ...`, `/ss ...`, `/use ...` |
 | Attach a local Agent native session | `/ssn ...`, `/ss attach native ...` |
 | Adjust the reply mode | `/replymode ...` |
-| Adjust the acpx mode | `/mode ...` |
+| Adjust the agent mode | `/mode ...` |
 | View or switch the model | `/model ...` |
 | Cancel the current task | `/cancel`, `/stop` |
 | Modify configuration | `/config ...` |
@@ -146,7 +146,7 @@ Examples:
 
 ### Bind an Existing Underlying Session
 
-If the underlying `acpx` session already exists, you can mount it back onto a logical session in WeChat. The alias must be free: attaching onto an existing alias is refused (remove it first, or reset it) so the old logical identity is never silently orphaned.
+If the underlying session already exists, you can mount it back onto a logical session in WeChat. The alias must be free: attaching onto an existing alias is refused (remove it first, or reset it) so the old logical identity is never silently orphaned.
 
 | Command | Description |
 |------|------|
@@ -223,7 +223,7 @@ Recommendations:
 - Use `verbose` when you want to see what the agent is doing.
 - Use `final` when you just want to receive fewer messages.
 
-## acpx mode
+## Agent mode
 
 `/mode` is passed directly to the underlying agent. The available values depend on the agent you use.
 
@@ -246,7 +246,7 @@ Known common values:
 
 ## Model
 
-`/model` views or switches the LLM model of the current session. acpx validates the id against the models the agent advertises and applies it to the running session (immediately during an active turn, otherwise from the next turn). There are three ways to set a model, in increasing precedence: the agent default (`/agent add <template> --model <id>`), the per-session pin (`/session new ... --model <id>`), and a live switch (`/model <id>`).
+`/model` views or switches the LLM model of the current session. xacpx validates the id against the models the agent advertises and applies it to the running session (immediately during an active turn, otherwise from the next turn). There are three ways to set a model, in increasing precedence: the agent default (`/agent add <template> --model <id>`), the per-session pin (`/session new ... --model <id>`), and a live switch (`/model <id>`).
 
 | Command | Description |
 |------|------|
@@ -260,7 +260,7 @@ Examples:
 /model gpt-5.2[high]
 ```
 
-OMP model restore: if the native session reports the exact `Could not restore model <id>` failure, bare `/model` re-reads the current choices with a cold probe of the session's exact launch (saved selection stays `current` until applied; a probe failure shows a diagnostic, not a model list). Then `/model <exact id>` retries the normal set first and only that exact failure runs the bounded native repair (`--resume <native id> --model <id>` plus `switch_session`, same native session id/file, no JSONL edit, no prompt sent). The repaired native model is then synced through the normal acpx setter before the logical model is committed; a partial sync reports the truth and is safe to retry with the same command. Repair refuses while an acpx queue owner holds the session — free it (or let it idle out) and retry. History is preserved and the original message is never resent. Dashboard flow: see [relay-web-module](./relay-web-module.md); wire details: see [control-module](./control-module.md).
+OMP model restore: if the native session reports the exact `Could not restore model <id>` failure, bare `/model` re-reads the current choices with a cold probe of the session's exact launch (saved selection stays `current` until applied; a probe failure shows a diagnostic, not a model list). Then `/model <exact id>` retries the normal set first and only that exact failure runs the bounded native repair (`--resume <native id> --model <id>` plus `switch_session`, same native session id/file, no JSONL edit, no prompt sent). The repaired native model is then synced through the normal ACP setter before the logical model is committed; a partial sync reports the truth and is safe to retry with the same command. Repair refuses while the session's turn or recovery is active — let it settle and retry. History is preserved and the original message is never resent. Dashboard flow: see [relay-web-module](./relay-web-module.md); wire details: see [control-module](./control-module.md).
 
 ## Configuration
 
@@ -275,7 +275,7 @@ Currently supported paths:
 
 - `language`
 - `transport.type`
-- `transport.command`
+- `transport.command` (retired; written for compatibility, no longer read)
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`

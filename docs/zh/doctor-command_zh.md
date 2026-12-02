@@ -1,8 +1,8 @@
 # `xacpx doctor` 命令说明
 
 `xacpx doctor` 会对本机的 xacpx 安装运行一系列**只读诊断**（config、运行时路径、
-daemon、频道、transport、插件、orchestration IPC 等）并输出报告。加上 `--fix`
-后，还会额外执行一小组安全的本地修复。
+日志、daemon、频道、ACP runtime bridge、插件与 orchestration IPC 等）并输出报告。
+加上 `--fix` 后，还会额外执行一小组安全的本地修复。
 
 ## 运行方式
 
@@ -35,8 +35,8 @@ xacpx doctor --fix                 # 执行安全的本地修复，然后重新�
 | 4    | `daemon`                | Daemon            | 通过 daemon controller 检查存活状态（running / stopped / indeterminate）。stopped 时还会扫描残留的 consumer-lock 文件。 |
 | 5    | `orphans`               | Windows orphans   | Windows 下只读检查持久的 orphan intent/owner/residual 证据；不确定的判定会保留并报告，而不是删除。其他平台为 `skip`。 |
 | 6    | `wechat`                | WeChat            | 微信（Weixin）频道处于登录状态。 |
-| 7    | `acpx`                  | acpx              | 解析到的 `acpx` 可执行文件能报告可用版本。 |
-| 8    | `bridge`                | Bridge            | acpx bridge 子进程能启动并响应。 |
+| 7    | `antigravity`            | Antigravity       | 仅在配置的 agent 使用 `antigravity` 驱动时运行（否则 `skip`）。验证 Antigravity ACP runtime 可执行文件（`agy_acp_server.par`，Windows 上为 `.exe`）在 `PATH` 中，且 `GEMINI_HOME`（默认 `~/.gemini`）下的 profile 选择了可无人值守启动的认证类型（`oauth-personal`、API key 或缓存 token）。两者都是 xacpx 无法自行创建的前置条件；报告会指出缺失的是哪一项。 |
+| 8    | `bridge`                | Bridge            | bridge 子进程能启动并响应，且它承载的原生 ACP 引擎会报告能力快照（`--verbose` 下仅记录日志）。 |
 | 9    | `plugins`               | Plugins           | 已配置的插件均已安装、可加载且已启用。可选的各频道 `diagnose` 钩子（例如 relay RMUX 终端注册表/租约健康度）会以结构化 findings 的形式呈现——核心不解释后端特定的编码。 |
 | 10   | `orchestration`         | Orchestration     | `state.json` 中的 orchestration 状态健康（只读 inspect，绝不会作为副作用执行隔离）。心跳新鲜度按 `orchestration.progressHeartbeatSeconds` 校验。 |
 | 11   | `orchestration-socket`  | Orchestration IPC | daemon 停止时 `skip`；只有 daemon 存活（running 或 indeterminate）时才探测 orchestration IPC 端点是否真正接受连接（只有确定性的无监听才 `fail`，可达或结果不确定时为 `pass`/`skip`）。 |
@@ -62,7 +62,7 @@ Windows orphan 警告不会触发自动的大范围进程终止。请先审阅�
 
 ## Flags
 
-- `--verbose` —— 在支持的检查中输出更多诊断细节（WeChat、acpx、Bridge）。
+- `--verbose` —— 在支持的检查中输出更多诊断细节（WeChat、Bridge）。
 - `--smoke` —— 运行可选的 Smoke 检查（真实的端到端会话探测）。
 - `--agent <name>` —— 指定 Smoke 探测使用的 agent。
 - `--workspace <name>` —— 指定 Smoke 探测使用的 workspace。

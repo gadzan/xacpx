@@ -30,8 +30,8 @@
 
 放真实环境烟测脚本或需要外部依赖的验证：
 
-- 真实 `acpx`
-- 真实 bridge
+- 真实 agent 凭据
+- 真实 bridge 子进程与运行时 worker
 - 真实微信运行链路
 
 这些测试不应进入默认 `npm test`，避免本地或 CI 因环境差异变得不稳定。
@@ -106,7 +106,7 @@ macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含
 | 文件系统身份 | 真实符号链接、inode 别名、规范化路径、workspace 归属边界和 Git worktree |
 | SQLite | native Bun SQLite 事务、独立连接和重开后的持久性 |
 
-依赖这些宿主边界的新测试，请放进 macOS 列表。只注入 `platform` 参数或 mock 操作系统 API 的测试，仍由完整的 Linux 套件覆盖。macOS job 还保留生产构建、acpx 兼容性 smoke、Node SQLite 契约和 CLI/runtime 基准。
+依赖这些宿主边界的新测试，请放进 macOS 列表。只注入 `platform` 参数或 mock 操作系统 API 的测试，仍由完整的 Linux 套件覆盖。macOS job 还保留生产构建、原生 ACP 兼容性 smoke、Node SQLite 契约和 CLI/runtime 基准。
 
 `tests/unit/packages/channel-relay/terminal-registry-lock-recovery.test.ts` 会在 `node_modules/.registry-lock-test-*` 下构建一个 Node registry writer，对一个竞争的 Bun loader 施加真实持有的锁：过期的 mtime 不得抢走归属，被 SIGKILL 的持有者必须释放它。CI 另外在专用的 Windows job 中运行该文件，那里归属用的是命名管道 guard 而不是 flock。
 
@@ -128,8 +128,8 @@ macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含
 
 下列情况优先考虑 `tests/smoke/` 而不是 `tests/unit/`：
 
-- 需要真实 `acpx` 会话
-- 需要真实 `~/.acpx` 状态写入
+- 需要真实 agent 会话
+- 需要真实 `~/.xacpx` 状态写入
 - 需要真实微信登录
 - 需要外部网络、GUI、二维码扫描或本地 agent 运行环境
 
@@ -161,7 +161,7 @@ macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含
 两类失败：
 
 - **npm 安装失败**（断网、权限等）：自动尝试精确（每个候选父包路径各一次，覆盖 Bun/npm/pnpm/yarn 全局与本地 node_modules）与全局共 N 次安装都非零退出。最终消息标题为 `❌ 自动安装失败`，列出每次 stderr 摘要（精确步骤会标注具体路径）、手动命令 `npm install -g <pkg>`、日志路径。
-- **安装成功但验证仍失败**（精确安装落在错误的依赖树上、资源已被 acpx 缓存）：安装 exit=0 但重新 ensureSession 仍抛缺失依赖。最终消息标题为 `⚠️ 自动安装已执行但未能修复会话启动问题`，每个步骤显示「安装已执行但验证失败（精确 / <path>｜全局）」，同样附手动命令与日志路径。
+- **安装成功但验证仍失败**（精确安装落在错误的依赖树上、资源已被 agent 适配器缓存）：安装 exit=0 但重新 ensureSession 仍抛缺失依赖。最终消息标题为 `⚠️ 自动安装已执行但未能修复会话启动问题`，每个步骤显示「安装已执行但验证失败（精确 / <path>｜全局）」，同样附手动命令与日志路径。
 - **跨包管理器发现**：xacpx 在自动安装前会枚举候选父包目录——Bridge 报告的 seed、`require.resolve` 能看到的本地 node_modules、`$BUN_INSTALL`/`~/.bun/install/global/node_modules`，以及 `npm root -g` / `pnpm root -g` / `yarn global dir`。含有 `package.json` 的目录会依次作为「精确」安装步骤使用。
 
 ### 仅进度反馈

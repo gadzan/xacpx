@@ -17,14 +17,12 @@
 
 ## 1. 系统概览
 
-`xacpx` 的本质是一个“消息渠道 ↔ 命令路由 ↔ acpx 会话驱动”的桥接系统：
+`xacpx` 的本质是一个“消息渠道 ↔ 命令路由 ↔ ACP agent 驱动”的桥接系统：
 
 - Inbound：从微信/飞书/CLI 等渠道接入消息（chatKey 标识对话）。
 - Router：解析 slash command（`/ss`、`/use`、`/cancel`…）与普通文本；命令会落到 handler；普通文本会变成 prompt。
-- Sessions：维护“逻辑会话”（alias/agent/workspace/上下文/回复模式）到“transport session”（acpx 命名会话）的映射。
-- Transport：把 `ensureSession/prompt/cancel/setMode` 统一抽象，具体通过：
-  - `acpx-cli`（直接 spawn `acpx` + 可选 `node-pty`）
-  - `acpx-bridge`（子进程 bridge + JSONL 协议，隔离与更强的并发/事件处理）
+- Sessions：维护“逻辑会话”（alias/agent/workspace/上下文/回复模式）到“transport session”（runtime 驱动的命名会话）的映射。
+- Transport：`ensureSession/prompt/cancel/setMode` 只有一种实现——`BridgeTransport` 通过 NDJSON 与 bridge 子进程通信，由子进程承载原生 ACP `RuntimeEngine`。不存在第二条执行 lane。
 - Orchestration（可选）：在一个 coordinator 会话下，管理多个 worker session 的任务委派、进度汇报、人类确认、分组汇总等。
 - Agent Messaging（可选）：在已授权的托管会话之间，一条独立的单向 `agent_list` / `agent_send` 通路，用于对等更新。本地投递队列优先；它不创建任务，也不等待对端模型输出。
 - Daemon：后台守护运行（start/status/stop），维护 pid/status/log 等元数据，并承载 orchestration IPC server。
@@ -55,7 +53,7 @@
   - 典型 API：
     - `createSession()/attachSession()`：[session-service.ts](../../src/sessions/session-service.ts)
     - `useSession()/getCurrentSession()/listSessions()`：[session-service.ts](../../src/sessions/session-service.ts)
-- Transport session（acpx 层命名会话）：`transportSession` 字符串；`xacpx` 使用它作为底层会话名，真正的执行发生在 transport。
+- Transport session（runtime 驱动的命名会话）：`transportSession` 字符串；`xacpx` 使用它作为底层会话名，真正的执行发生在 transport 背后。
   - `ResolvedSession` 是“路由到 transport”的完整上下文（含 cwd/agentCommand/transportSession…）：[transport/types.ts](../../src/transport/types.ts)
 
 ### 2.3 ReplyMode / ModeId
@@ -66,7 +64,7 @@
 ### 2.4 Orchestration：Coordinator / Worker / Task / Group
 
 - coordinatorSession：主控会话（通常等于当前 transportSession，或来自外部 MCP identity）
-- workerSession：被委派的执行会话（acpx 会话名）
+- workerSession：被委派的执行会话（transport session 名）
 - task：一次委派单元（状态：pending/needs_confirmation/running/completed/failed/cancelled…）
 - group：任务组，聚合多个 task，支持 fan-out/fan-in
 
@@ -86,10 +84,10 @@
   - 依赖：`SessionService`、`SessionTransport`、`ConfigStore`、`AppConfig`、`OrchestrationService`（可选）、`QuotaManager`（可选）
 - SessionService（逻辑会话 + state 持久化）
   - 依赖：`AppConfig`、`StateStore`
-- Transport（acpx-cli / acpx-bridge）
-  - 依赖：`acpx` CLI；（可选）`node-pty`；（bridge 模式）依赖 bridge 子进程
-- Bridge（子进程）
-  - 依赖：bridge JSONL 协议、`acpx` CLI；通过 stdout 发 event（progress/segment）
+- Transport（`BridgeTransport`）
+  - 只依赖 bridge 子进程协议——不依赖外部 CLI
+- Bridge（子进程，`src/bridge/bridge-main.ts`）
+  - 依赖：`RuntimeEngine` 与 `src/acp/` 中的原生 ACP 基座；通过 stdout 发 event（progress/segment）
 - Daemon（后台进程控制）
   - 依赖：runtime 文件（pid/status/log）与进程管理（spawn/terminate）
 - Orchestration（可选）
@@ -99,7 +97,7 @@
 - MCP（可选）
   - 依赖：`@modelcontextprotocol/sdk`；通过 orchestration IPC 调用 daemon 内服务
 
-### 3.2 主链路数据流（从微信到 acpx）
+### 3.2 主链路数据流（从微信到 agent）
 
 1. Channel 收到消息（chatKey + text + 可选 media）
 2. `ConsoleAgent.chat()` 调用 `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`
@@ -107,8 +105,7 @@
    - `/` 开头：`parseCommand()` 分发到 handlers
    - 否则：当作 `prompt`，解析当前 session 并走 `transport.prompt()`
 4. Transport 执行：
-   - `acpx-cli`：spawn `acpx ... prompt` 并聚合输出
-   - `acpx-bridge`：向 bridge 发送 JSONL request；bridge 负责调度/回写 event
+   - `BridgeTransport` 向 bridge 发送 NDJSON request；bridge 把它交给 `RuntimeEngine`，由后者驱动 runtime worker → `src/acp/` → ACP agent，并流式回传 event
 5. reply 回到 channel（stream/verbose/final 按策略输出）
 
 ---
@@ -159,10 +156,9 @@
   - `loadConfig()` + `createAppLogger()`：[main.ts](../../src/main.ts)
 - 状态与会话：
   - `StateStore.load()` + `new SessionService(...)`：[main.ts](../../src/main.ts)
-  - 启动时 `computeAgentOverlayEntries(config)` 通过 `ensureAgentOverlays` 把 config 派生出的 `xacpx-managed-*` alias 预置进 `~/.acpx/config.json`，让新的结构化 launch 在 Windows 上也能解析。模块：[acpx-agent-overlay.ts](../../src/transport/acpx-agent-overlay.ts)
-- transport 选择：
-  - `acpx-bridge`：`spawnAcpxBridgeClient()` + `new AcpxBridgeTransport(...)`：[main.ts](../../src/main.ts)
-  - `acpx-cli`：`new AcpxCliTransport(...)`：[main.ts](../../src/main.ts)
+- transport：
+  - `spawnBridgeClient()` + `new BridgeTransport(...)`：[main.ts](../../src/main.ts)、[bridge-transport.ts](../../src/transport/bridge/bridge-transport.ts)
+  - bridge host 构建唯一的 `RuntimeEngine` 并对外服务：[bridge-main.ts](../../src/bridge/bridge-main.ts)
 - orchestration：
   - `new OrchestrationService({... injected callbacks ...})`：[main.ts](../../src/main.ts)
   - daemon 内承载 IPC server：`new OrchestrationServer(...)`：[main.ts](../../src/main.ts)
@@ -252,53 +248,55 @@ ConsoleAgent 是“渠道消息协议 → router 协议”的适配层：
 
 统一边界：`SessionTransport`：[transport/types.ts](../../src/transport/types.ts)
 
-在进入该边界之前，[resolve-agent-command.ts](../../src/config/resolve-agent-command.ts) 先解析按 agent 显式配置的命令，再解析 xacpx 精确托管的 Codex/Claude npx pin，最后才是其它驱动的 local/native 回退。会话状态里记录的 generated managed command 属于派生状态：[SessionService](../../src/sessions/session-service.ts) 会在重启后按当前配置/默认 pin 刷新它们，同时保留真正自定义的记录命令。
+只有一种实现：[bridge-transport.ts](../../src/transport/bridge/bridge-transport.ts) 通过 NDJSON 与 bridge 子进程通信，并暴露 `ensureSession/prompt/setMode/cancel/hasSession`，以及生命周期操作（`releaseLogicalSession`、`deleteSession`、`removeSession`）。与它并列的支撑模块都与 transport 无关：prompt 流式处理/聚合、媒体尺寸计算、tool event 整形、native 会话历史、模型恢复、受配额控制的 reply sink，以及持久的 orphan registry。
 
-结构化 launch（托管 pin、hermes shim、本地回退、用户 `argv`）被建模为 `AgentLaunchSpec`（[agent-launch.ts](../../src/config/agent-launch.ts)）：`acpxAgent`（位置参数：内容寻址的 alias 或裸驱动）、`agentCommand`（规范化的 acpx 会话身份）、`agentArgv`，以及 `rawCommand`（遗留/历史 `acpx --agent` 选择器；Windows 内置历史由 acpx 0.13 record backfill 恢复）。alias 预置在 proper-lockfile 下把 `{argv}` 条目合并进 `~/.acpx/config.json`（[acpx-agent-overlay.ts](../../src/transport/acpx-agent-overlay.ts)）；遗留会话记录仅在身份精确匹配时才用 `agent_argv` 回填（[acpx-session-argv-migration.ts](../../src/transport/acpx-session-argv-migration.ts)）。持久化的预装命令只有在匹配受信任的 runtime adapter 根与完整不可变的发布/包布局时，才算派生托管身份；更宽泛的路径形态分类器只用于 fencing。agent 选择规则只存在于一处——[acpx-command-builder.ts](../../src/transport/acpx-command-builder.ts) 里的 `appendAgentAndTail`——所有 transport 与管理旁路（status/list/reap/doctor）都走它。
+在进入该边界之前，[resolve-agent-command.ts](../../src/config/resolve-agent-command.ts) 先解析按 agent 显式配置的命令，再解析 xacpx 精确托管的 Codex/Claude npx pin，最后才是 [agent-registry.ts](../../src/acp/agent-registry.ts) 中的驱动回退。会话状态里记录的 generated managed command 属于派生状态：[SessionService](../../src/sessions/session-service.ts) 会在重启后按当前配置/默认 pin 刷新它们，同时保留真正自定义的记录命令。
 
-在 Windows 上，如果某个 `LogicalSession` 记录的 `transport_agent_command` 是多 token 的 raw command，或是无法以 `[command]` 形式无损往返的单 token 命令，则无法启动，因为 acpx 在那里拒绝 raw `--agent` 字符串。请在 config 里把该 agent 转成结构化 `argv`（见 [config-reference.md](./config-reference_zh.md#windows-raw-command-迁移)），或在身份精确匹配时依赖 acpx record backfill。当身份无法证明、或默认值本就是派生而来时，`resolveLaunchSpec`（[session-service.ts](../../src/sessions/session-service.ts)）的 fail-closed 保证不变。
+结构化 launch（托管 pin、hermes shim、本地回退、用户 `argv`）被建模为 `AgentLaunchSpec`（[agent-launch.ts](../../src/config/agent-launch.ts)）：`acpxAgent`（内容寻址的 alias 或裸驱动）、`agentCommand`（规范化 launch 身份）、`agentArgv`，以及 `rawCommand`（遗留的单字符串选择器）。保留这些字段名是为了让持久化状态、远程客户端与控制 DTO 仍能同类比较；没有任何代码读取已退役的 `~/.acpx/config.json`。持久化的预装命令只有在匹配受信任的 runtime adapter 根与完整不可变的发布/包布局时，才算派生托管身份；更宽泛的路径形态分类器只用于 fencing。
+
+在 Windows 上，如果某个 `LogicalSession` 记录的 `transport_agent_command` 是多 token 的 raw command，或是无法以 `[command]` 形式无损往返的单 token 命令，则不能按 raw 字符串启动；请在 config 里把该 agent 转成结构化 `argv`（见 [config-reference.md](./config-reference_zh.md#windows-raw-command-迁移)）。当身份无法证明、或默认值本就是派生而来时，`resolveLaunchSpec`（[session-service.ts](../../src/sessions/session-service.ts)）的 fail-closed 保证不变。
+
+`SessionTransport` 操作自带进度/流式回调，不暴露 argv 管线：
 
 - `ensureSession()`：为指定 `ResolvedSession` 创建/确保底层会话存在，并可回传 `EnsureSessionProgress`（spawn/initializing/ready 或 note）
 - `prompt()`：发送 prompt，支持 reply 回调（流式）与 `PromptOptions`（media、onSegment）
 - `cancel()/setMode()/hasSession()`：控制类操作
 
-两条 lane，一个契约：
+transport 背后的引擎见 [§5.7.1](#571-native-acp-runtime-srcacp) 与 [§5.8](#58-bridge-srcbridge)。
 
-- `acpx-cli`：[src/transport/acpx-cli](../../src/transport/acpx-cli)——直接 spawn `acpx`（裸 agent 走 PTY）
-- `acpx-bridge`：[src/transport/acpx-bridge](../../src/transport/acpx-bridge)——由 bridge 子进程驱动 `acpx`
+### 5.7.1 Native ACP Runtime (src/acp/)
 
-两套实现的 argv 构造都集中在这个纯共享模块 [acpx-command-builder.ts](../../src/transport/acpx-command-builder.ts)（无 `this`、无 I/O；除 `config/types` 外只 import 共用的 `permission-mode-flag` helper）：permission/ttl/model/session/prompt/query 参数，外加 `isMissingAcpxSessionError` 与 `parseAcpxSessionRecordId`，并包含权限默认值（`DEFAULT_PERMISSION_MODE`、`DEFAULT_NON_INTERACTIVE`）。它是共享/全局 argv 前缀（format、cwd、permission、model、ttl、verbose 与 agent 选择）的唯一事实来源。普通操作仍各自构造自己的尾部，而 Agent Messaging 使用共用的 `buildQueueMessagePromptArgs` helper，使两套 transport 产出完全一致的 `prompt -s <name> --no-wait <envelope>` 队列提交。
+`src/acp/` 是 xacpx 自己的 ACP 基座，直接构建在 `@agentclientprotocol/sdk` 上——执行路径中没有第三方 CLI：
 
-按操作的编排本身也是共享的（Phase 1–4 统一）：两条 lane 只保留各自的 argv 构造器、runner、env/timeout/stage 装配、record 缓存、亲和守卫与错误映射——外壳住在共享模块里，跨 lane argv 对等由 [cli-bridge-argv-parity.test.ts](../../tests/unit/transport/golden/cli-bridge-argv-parity.test.ts) 钉住：
+- 进程 + JSON-RPC transport（带 framing 限制）：[acp-process.ts](../../src/acp/acp-process.ts)、[acp-client.ts](../../src/acp/acp-client.ts)
+- 类型化 runtime 契约（`ensureSession`/`prompt`/`cancel`/`setMode`/`setModel`/`listSessions`/`closeSession`）：[native-acp-runtime.ts](../../src/acp/native-acp-runtime.ts)
+- native 会话存储（`<core home>/acp-sessions`，每个 session key 一份 JSON 记录，使用原子 tmp+rename）：[acp-session-store.ts](../../src/acp/acp-session-store.ts)
+- 所有受支持驱动的 launch 表（argv、alias、本地回退）：[agent-registry.ts](../../src/acp/agent-registry.ts)
+- 模型目录探测：[acp-model-inspector.ts](../../src/acp/acp-model-inspector.ts)
 
-- spawn 底座（capture、超时/abort 竞速、PTY 环境）：[acpx-spawn.ts](../../src/transport/acpx-spawn.ts)
-- queue-owner / 持久化 effort / 溢出清理编排：[acpx-session-ops.ts](../../src/transport/acpx-session-ops.ts)
-- ensure / 流式 prompt 外壳 / 带原生恢复的 setModel：[acpx-ensure-session.ts](../../src/transport/acpx-ensure-session.ts)、[acpx-streaming-prompt.ts](../../src/transport/acpx-streaming-prompt.ts)、[native-model-restore.ts](../../src/transport/native-model-restore.ts)
-- 十二个薄会话命令（tail/history、get-model、list、remove、has、delete、free-warm、is-warm、cancel、agent-session-id、set-mode、resume）：[acpx-session-commands.ts](../../src/transport/acpx-session-commands.ts)
-
-能力探测保留在各 lane（如 bridge 的 `--verbose` 探测、CLI 的 PTY 路径）。
+按能力挂载会话：agent 声明支持 `resume` 就用 `resume`，否则在 `loadSession` 为 true 时用 `session/load`，再否则新建会话；从不发送 agent 未声明支持的 `session/list` —— 引擎会用 native 会话存储回答该查询。
 
 ### 5.8 Bridge（src/bridge/*）
 
-Bridge 的目标是把 acpx 驱动隔离到子进程，并提供更可控的并发/事件通道。
+Bridge 把引擎隔离到子进程中，并提供可控的并发/事件通道。
 
 协议：
 
-- method：`ensureSession/hasSession/prompt/setMode/cancel/removeSession/...`：[acpx-bridge-protocol.ts](../../src/transport/acpx-bridge/acpx-bridge-protocol.ts)
+- method：`ensureSession/hasSession/prompt/setMode/setModel/cancel/removeSession/releaseLogicalSession/...`：[bridge-protocol.ts](../../src/transport/bridge/bridge-protocol.ts)
 - message：request/response + event（`prompt.segment`、`session.progress`、`session.note`）
 
 服务端：
 
 - `BridgeServer.handleLine()`：一行 JSON in → 一行 JSON out；错误时统一封装为 `BridgeErrorResponse`：[bridge-server.ts](../../src/bridge/bridge-server.ts)
 - session scoped 调度：
-  - `SESSION_SCOPED_METHODS` 的请求，会基于 `[agentIdentity,cwd,name]` 形成 scheduleKey；同一 key 串行化
+  - `SESSION_SCOPED_METHODS` 的请求会基于 `[agentIdentity,cwd,name]` 形成 scheduleKey；同一 key 串行化
   - `cancel`/`isSessionWarm` 与只读的 `getSessionModel`/`getSessionEffort` 走 `control` lane（可抢占正在运行的 turn，而 `prompt` 会无限期占用它）；其余一切——包括会变更状态的 `setModel`/`setSessionEffort`——都排在 `normal` lane 上：[bridge-server.ts](../../src/bridge/bridge-server.ts)
 
 引擎（`src/bridge/engine/`）：
 
-- `BridgeRuntime` **就是** `cli` 引擎（`readonly kind = "cli"`）：[bridge-runtime.ts](../../src/bridge/bridge-runtime.ts)。旧的纯委派外壳 `CliEngine` 已删除。
-- `EngineRouter` 在前，按会话亲和把每个调用路由到对应引擎（[session-engine-binding.ts](../../src/bridge/engine/session-engine-binding.ts)）：首个会话级调用完成绑定，之后声明不同引擎的请求 fail closed：[engine-router.ts](../../src/bridge/engine/engine-router.ts)
-- `RuntimeEngine`（`kind = "runtime"`）服务 runtime lane：worker 进程、fence 与 journal：[runtime-engine.ts](../../src/bridge/engine/runtime-engine.ts)
+- `RuntimeEngine` 是唯一的引擎：[runtime-engine.ts](../../src/bridge/engine/runtime-engine.ts)。它拥有每个逻辑会话的 worker 子进程、持久化 ownership fence、queue journal 与 transcript 写入。不存在第二种引擎，也没有 router；`bridge-main.ts` 直接构造它。
+- `runtime/runtime-adapter.ts` 是引擎 worker RPC 与原生 ACP 基座（[§5.7.1](#571-native-acp-runtime-srcacp)）之间的边界：它启动 agent，双向映射 permission/elicitation 流量，并把 agent event 规范化为 `XacpxRuntimeEvent`。
+- 存活检测、model/effort、能力探测与历史映射都在相邻模块中（`runtime-capability.ts`、`native-session-history.ts`）；`npm run lint:acpx-imports` 保证该基座不引入外部 CLI。
 
 ### 5.9 Daemon（src/daemon/*）
 
@@ -388,7 +386,7 @@ Bridge 的目标是把 acpx 驱动隔离到子进程，并提供更可控的并�
 
 ### 8.1 依赖与构建产物
 
-- `bun run build`：构建到 `dist/`，输出 `dist/cli.js` 与 `dist/bridge/bridge-main.js`（`node-pty` 标记 external）：[package.json](../../package.json)
+- `bun run build`：构建到 `dist/`，输出 `dist/cli.js`、`dist/bridge/bridge-main.js` 与 `dist/bridge/engine/runtime/runtime-worker-main.js`（`node-pty` 标记 external）：[package.json](../../package.json)
 
 ### 8.2 测试
 

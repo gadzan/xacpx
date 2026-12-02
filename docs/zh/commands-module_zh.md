@@ -20,7 +20,7 @@
 这里的职责边界是：
 - `src/commands` 负责“**用户说了什么，该调谁**”。
 - `src/sessions` 负责“**逻辑会话怎么存、怎么切换**”。
-- `src/transport` 负责“**怎么和 acpx 会话通信**”。
+- `src/transport` 负责“**怎么和 agent 会话通信**”。
 - `src/config` 负责“**Agent / workspace / transport 配置怎么读写**”。
 
 ## 目录结构
@@ -52,7 +52,7 @@
 `SessionControlService` —— 带传输的 session-CRUD 生命周期，协调 `SessionService` + `SessionTransport` + `OrchestrationService`。
 
 职责：
-- `createSessionWithTransport` / `attachNativeSessionWithTransport`（解析 → 预留 → ensure/resume → 校验 → 绑定 → 刷新，尽力刷新）。native attach 在 resume 前调用 `assertNativeSessionAddressable`：ACP 输出防护展开后，同一 native 目录（cwd + 物理选择器；不是 `driver` / overlay 别名 / workspace 标签）内的产品自有 native ID 会 `hidden_session` 失败；未获证明的产品自有候选一律 fail-closed，包括 argv 缺失的托管 overlay `acpxAgent`（历史 `agentCommand` 不足以证明原始 `--agent` 选择器）。未获证明的选择器会保留已知 cwd，因此一条损坏的隐藏记录只会让该 cwd fail-closed。
+- `createSessionWithTransport` / `attachNativeSessionWithTransport`（解析 → 预留 → ensure/resume → 校验 → 绑定 → 刷新，尽力刷新）。native attach 在 resume 前调用 `assertNativeSessionAddressable`：ACP 输出防护展开后，同一 native 目录（cwd + 物理选择器；不是 `driver` / overlay 别名 / workspace 标签）内的产品自有 native ID 会 `hidden_session` 失败；未获证明的产品自有候选一律 fail-closed，包括 argv 缺失的托管 launch 别名 `acpxAgent`（历史 `agentCommand` 不足以证明原始选择器）。未获证明的选择器会保留已知 cwd，因此一条损坏的隐藏记录只会让该 cwd fail-closed。
 - `removeSessionWithTransport`（编排阻塞任务守卫 → 逻辑删除 → 尽力清理引用 → 仅在没有其他别名共享时才删除传输会话）。
 - `archiveSessionWithTransport`（活跃回合守卫 → 取消 + 在未共享时释放暖进程 → 标记 archived）/ `unarchiveSession`。
 - `listNativeSessionsForControl`（cwd + 启动目录查询，外加产品自有 native ID 的展示过滤；attach 会重新校验归属）。
@@ -136,7 +136,7 @@
 3. `command-router.ts` 按 `kind` 选择对应 handler。
 4. handler 调用底层服务：
    - 会话状态走 `SessionService`
-   - acpx 交互走 `SessionTransport`
+   - agent 交互走 `SessionTransport`
    - 配置修改走 `ConfigStore`
 5. handler 返回统一的 `{ text }`。
 6. 外层再把文本发回微信。
@@ -161,7 +161,7 @@
 
 不适合放进这里的代码：
 - 会话状态持久化细节。
-- acpx 进程或桥接协议细节。
+- Bridge 协议或 runtime worker 细节。
 - 配置文件读写细节。
 - 与命令无关的通用业务逻辑。
 

@@ -5,7 +5,7 @@
 ## 环境要求
 
 - **Node.js 22.13+**（或使用 Bun 作为本地开发的替代运行时）
-- **Agent CLI** — Codex、Claude Code、Gemini、OpenCode，或任何 `acpx` 所支持的 Agent。无需全局安装 `acpx`，xacpx 自带捆绑版本。
+- **Agent CLI** — Codex、Claude Code、Gemini、OpenCode，或 ACP 启动表支持的任何 Agent。xacpx 会自行运行 Agent；无需安装其他工具。
 - **支持的聊天客户端** — 在手机上安装微信、飞书、元宝或 Discord（或配置为机器人应用）
 
 ## 安装 xacpx
@@ -77,7 +77,7 @@ xacpx login
 /help
 ```
 
-`/ss` 命令一步完成：创建一个逻辑会话（xacpx 管理的别名、Agent 绑定、工作区绑定和聊天上下文）以及对应的传输会话（后端实际的 `acpx` 命名会话）。会话创建后立即设为当前聊天的活跃会话。
+`/ss` 命令一步完成：创建一个逻辑会话（xacpx 管理的别名、Agent 绑定、工作区绑定和聊天上下文）以及对应的传输会话（由运行时驱动的 ACP 会话）。会话创建后立即设为当前聊天的活跃会话。
 
 会话激活后，任何不以 `/` 开头的消息都会作为提示词转发给 Agent：
 
@@ -111,25 +111,19 @@ Agent 的回复会实时流回聊天。
 /stop
 ```
 
-## 附加到已有的 acpx 会话
+## 附加到已有的会话
 
-如果你已在后端独立运行了一个 `acpx` 会话（例如手动创建的），可以将 xacpx 挂载到该会话上，且不会干扰现有会话状态。
+如果传输层会话已存在（例如你从另一个 xacpx 实例创建的会话），可以让 xacpx 挂载到该会话上，且不会干扰现有会话状态。
 
-`/session attach` 命令只创建逻辑会话——即 xacpx 别名、Agent 和工作区绑定——并将其链接到指定的传输会话名称，不会创建新的 `acpx` 会话。
+`/session attach` 命令只创建逻辑会话——即 xacpx 别名、Agent 和工作区绑定——并链接到指定的传输会话，不会创建新会话。
 
 ```text
-/ss attach <alias> -a <agent> --ws <workspace> --name <acpx-session-name>
+/ss attach <alias> -a <agent> --ws <workspace> --name <session-name>
 ```
 
-其中 `-a <agent>`（`--agent` 的简写）用于选择绑定的 Agent，`--name <acpx-session-name>` 是已有 `acpx` 传输会话的名称。
+其中 `-a <agent>`（`--agent` 的简写）用于选择绑定的 Agent，`--name <session-name>` 是已有传输会话的名称。若要附加到 Agent 自身 CLI 中已存在的会话，请改用 [`/ssn`](/zh/guide/native-sessions)。
 
-例如，如果你手动创建了一个会话：
-
-```bash
-./node_modules/.bin/acpx --verbose --cwd /absolute/path/to/project codex sessions new --name my-session
-```
-
-可在聊天中附加它：
+例如，如果你从另一台机器或另一个实例知道了会话名称：
 
 ```text
 /ss attach demo -a codex --ws backend --name my-session
@@ -217,13 +211,13 @@ bun run dry-run --chat-key wx:test -- "/session new demo --agent codex --ws back
 
 **守护进程未运行。** 执行 `xacpx status` 确认状态。若守护进程意外退出，查看日志 `~/.xacpx/runtime/app.log`。
 
-**会话创建失败（`/ss new` 报错）。** 最常见的原因是底层 `acpx` 会话未能正常启动。先在终端中验证 Agent 二进制文件能否正常工作。如有必要，手动创建 `acpx` 会话，再使用 `/session attach` 将 xacpx 绑定到它。
+**会话创建失败（`/ss new` 报错）。** 最常见的原因是 Agent 未能在该目录中正常启动。先在终端中验证 Agent 二进制文件能否正常工作，然后运行 `xacpx doctor --smoke --agent <agent> --workspace <ws> --verbose` 查看具体原因。若要复用 Agent 已有的会话，请使用 [`/ssn`](/zh/guide/native-sessions)，而不是按名称附加。
 
 **微信二维码未出现。** 直接运行 `xacpx login` 重新认证。扫码后，使用 `xacpx restart` 重启守护进程。
 
 **插件频道未激活。** 执行 `xacpx channel add` 后，务必运行 `xacpx restart` 以重新加载频道配置。使用 `xacpx channel list` 确认频道已启用。
 
-**`acpx` 未找到或版本错误。** xacpx 按以下优先级解析 `acpx`：配置键 `transport.command`（显式覆盖）、`node_modules` 中的捆绑副本、Shell `PATH` 中的 `acpx`。如果你的 `transport.command` 中有一个指向缺失二进制文件的旧条目，请从 `~/.xacpx/config.json` 中删除它，以回退到捆绑版本。
+**`acpx` 未找到或版本错误。** xacpx 按以下优先级解析 Agent：`agents.<name>.command`/`argv`（显式覆盖）、托管的 Codex/Claude 适配器固定版本、内置 Agent 启动表。`~/.xacpx/config.json` 中遗留的 `transport.command` 条目会被忽略——请删除以免混淆。
 
 **运行环境诊断。** 进行全面的预检：
 

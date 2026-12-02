@@ -27,7 +27,7 @@ For everyday use, just remember these two kinds of commands:
 
 ## Prerequisites
 
-- The `acpx` version on your machine needs to support agent-side session querying and resumption.
+- The ACP agent you attach to must support agent-side session querying and resumption; when it does not, xacpx says so and asks you to keep using `/ss`.
 - The corresponding Agent must also support native session listing/resumption; if the Agent does not support it, xacpx will prompt you to keep using `/ss`.
 - If you use `--ws <name>`, that workspace must already exist in the xacpx configuration; you can also use `-d /absolute/path` directly.
 
@@ -134,7 +134,7 @@ When you write only the agent, the scope is not specific enough, so xacpx will s
 
 ### Why Does It Say "The current transport does not support listing local sessions"?
 
-It means the current transport, `acpx`, or Agent cannot currently query native sessions. You can still use `/ss codex -d /path/to/repo` to manage ordinary xacpx sessions.
+It means the current transport or Agent cannot currently query native sessions. You can still use `/ss codex -d /path/to/repo` to manage ordinary xacpx sessions.
 
 ### Will a Failed Attach Affect the Original xacpx Session?
 

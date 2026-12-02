@@ -319,20 +319,21 @@ Requested read-only != enforced read-only. Model text saying read-only and a
 Bot named Reviewer do not grant a capability. Ordinary prompts, Router work
 and public handoffs retain `unknown` / absent proof by default.
 
-The first supported enforcement contract requires the bundled acpx 0.22.0
-executor and managed Claude ACP 0.78.0 adapter (Claude Agent SDK 0.3.270),
-launched through a core-owned ACP policy
-guard. It restricts the SDK's **tool set**, rather than its auto-approval list,
+The first supported enforcement contract requires this xacpx build's own ACP
+executor, the managed Claude ACP 0.78.0 adapter (Claude Agent SDK 0.3.270) from
+the default registry, launched through a core-owned ACP policy guard. It
+restricts the SDK's **tool set**, rather than its auto-approval list,
 to Read/Glob/Grep, enables bare mode, disables commands, settings discovery,
 plugins, agents and MCP, and rejects ACP terminal/write/permission-escalation
-requests. Explicit `transport.command`, a missing bundled executor with PATH
-fallback, and bundled executors with an absent or different package version
-cannot receive this proof. The daemon captures the same resolved executor
-metadata used to construct its transport; later configuration checks cannot
-replace that startup identity with a newly discovered bundled executable.
-Custom agent launches, other adapter versions and other drivers also cannot
-receive this proof. Codex ACP 1.12.0's mode named `read-only` uses
-`workspaceWrite`; its name is not an enforcement contract.
+requests. Because the daemon spawns the agent itself from its own pinned adapter,
+the proof follows the running build: `ENFORCED_READ_ONLY_EXECUTOR_VERSION` is the
+core version, attested by the vendored compat run
+(`tests/compat/conversation-read-only.test.ts`), which CI gates on Linux and macOS.
+A custom `agents.<name>.command`/`argv`, a non-default adapter registry, or a
+different managed Claude version cannot receive this proof. Custom agent
+launches and other drivers also cannot receive this proof. Codex ACP 1.12.0's
+mode named `read-only` uses `workspaceWrite`; its name is not an enforcement
+contract.
 
 **Executor version status.** The bundled executor is pinned at 0.22.0 and the
 contract above is attested against exactly that version by the vendored
@@ -441,10 +442,10 @@ it. Enforced Group read-only recovery retains the existing at-most-one started
 retry, budget, retired-source, cancellation and authority fences. Direct recovery
 keeps its existing conservative started-unknown rule.
 
-Residuals: only bundled acpx 0.22.0 with the exact managed Claude ACP 0.78.0 /
+Residuals: only this xacpx build with the exact managed Claude ACP 0.78.0 /
 SDK 0.3.270 implementation from the default registry qualifies. Custom
-transport commands, PATH acpx, custom agent commands/argv/registry/version,
-Codex, Hermes and other adapters remain unsupported for requested read-only;
+agent commands/argv/registry/version, Codex, Hermes and other adapters remain
+unsupported for requested read-only;
 ordinary requests on them remain unknown. Bare Claude needs explicit supported
 API/provider authentication; absent credentials fail rather than relaunching in
 writable mode. Terminal, MCP (including `group_send`), skills, plugins, subagents,
@@ -577,12 +578,9 @@ full diff. Other Git output limits and subprocess timeouts still fail explicitly
 Private snapshot indexes and their exact temporary directories are removed after
 capture using non-recursive cleanup; unexpected contents are never forcibly removed.
 No live-model or real-WeChat smoke is claimed by loopback Git/ACP tests.
-The pinned acpx CLI's shared catalog can report Windows `EPERM` when separate
-queue owners rename `sessions/index.json` concurrently. This is an execution
-failure, never a shared-directory fallback or a reason to retry unknown writable
-work. Windows native CLI coverage validates both member cwd/write paths sequentially;
+Windows native ACP coverage validates both member cwd/write paths sequentially;
 the Runtime native test and dispatcher tests exercise concurrent writers there.
-CLI native prompts overlap on Linux/macOS. No upstream catalog rewrite is included.
+CLI native prompts overlap on Linux/macOS. No shared catalog rewrite is involved.
 
 See [Phase 10C design](superpowers/specs/2026-10-08-conversation-worktree-isolation-design.md).
 

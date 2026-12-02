@@ -77,7 +77,7 @@ class HelloChannel implements MessageChannelRuntime {
 const plugin: WeacpxPlugin = {
   apiVersion: 1,
   name: "xacpx-channel-hello",
-  minWeacpxVersion: "0.3.3",
+  minWeacpxVersion: "0.5.0",
   channels: [
     {
       type: "hello",
@@ -118,7 +118,7 @@ xacpx restart
 
 ```
 my-channel/
-├── package.json           # name, peerDependencies: { xacpx: ">=0.3.x" }
+├── package.json           # name, peerDependencies: { xacpx: ">=0.24.10-beta.18" }
 ├── tsconfig.json          # extends xacpx 顶层 tsconfig（一方包）或独立配置
 ├── README.md
 ├── src/
@@ -144,7 +144,7 @@ my-channel/
     ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
   },
   "files": ["dist", "README.md"],
-  "peerDependencies": { "xacpx": ">=0.3.3" },
+  "peerDependencies": { "xacpx": ">=0.24.10-beta.18" },
   "peerDependenciesMeta": { "xacpx": { "optional": true } }
 }
 ```
@@ -172,7 +172,7 @@ export interface WeacpxPlugin {
 
 const plugin: WeacpxPlugin = {
   apiVersion: WEACPX_PLUGIN_API_VERSION,        // 当前固定为 1
-  minWeacpxVersion: WEACPX_PLUGIN_MIN_CORE_VERSION, // 例如 "0.3.3"
+  minXacpxVersion: XACPX_PLUGIN_MIN_CORE_VERSION, // 例如 "0.5.0"
   channels: [/* ... */],
 };
 
@@ -183,7 +183,7 @@ export default plugin;
 | --- | --- | --- |
 | `apiVersion` | 是 | 当前必须是字面量 `1`。xacpx 后续 breaking change 会升 API 版本。从 `WEACPX_PLUGIN_API_SUPPORTED_VERSIONS` 可读到当前 xacpx 接受的版本集合。 |
 | `name` | 否 | 显式声明插件名。如果填了，必须等于安装时的 npm 包名（含 scope），否则启动校验会拒绝。 |
-| `minWeacpxVersion` | 推荐 | 该插件能正常工作的 **xacpx 核心最小版本**（如 `"0.3.3"`）。当前 xacpx 低于这个版本时，插件加载会失败并提示 `upgrade xacpx`。第一方插件必须声明；第三方插件强烈建议声明。 |
+| `minWeacpxVersion` | 推荐 | 该插件能正常工作的 **xacpx 核心最小版本**（如 `"0.5.0"`）。当前 xacpx 低于这个版本时，插件加载会失败并提示 `upgrade xacpx`。第一方插件必须声明；第三方插件强烈建议声明。 |
 | `compatibleWeacpxVersions` | 否 | 显式 xacpx 兼容范围；支持 `x.y.z` / `>=x.y.z` / `^x.y.z`。和 `minWeacpxVersion` 同时声明则两者都需满足。 |
 | `channels` | 否 | 频道定义列表。允许为空（保留给未来非频道扩展点）。 |
 
@@ -448,7 +448,7 @@ async start(input: ChannelStartInput): Promise<void> {
 
 > 在函数体内调用 `t()`（不要在模块顶层把目录值固定下来），这样语言切换才生效。
 
-**不要本地化“用来匹配”的字符串**：凡是拿来匹配用户输入或外部工具输出的词（例如中文中断词「停止」「取消」、或匹配 acpx 输出的标记），必须是与界面语言无关的固定常量，**不**随 `locale` 切换——中文用户不论界面是什么语言都会打「停止」。
+**不要本地化“用来匹配”的字符串**：凡是拿来匹配用户输入或外部工具输出的词（例如中文中断词「停止」「取消」、或匹配 agent 输出的标记），必须是与界面语言无关的固定常量，**不**随 `locale` 切换——中文用户不论界面是什么语言都会打「停止」。
 
 ---
 

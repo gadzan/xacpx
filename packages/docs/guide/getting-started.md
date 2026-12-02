@@ -5,7 +5,7 @@ This guide walks you through installing xacpx, connecting a chat channel, and ru
 ## Requirements
 
 - **Node.js 22.13+** (or Bun as an alternative runtime for local development)
-- **An agent CLI** — Codex, Claude Code, Gemini, OpenCode, or any other agent supported by `acpx`. You do not need to install `acpx` globally; xacpx ships with a bundled copy.
+- **An agent CLI** — Codex, Claude Code, Gemini, OpenCode, or any other agent the ACP launch table supports. xacpx runs the agent itself; there is nothing else to install.
 - **A supported chat client** — WeChat, Feishu, Yuanbao, or Discord installed on your phone (or configured as a bot application)
 
 ## Install xacpx
@@ -77,7 +77,7 @@ After `xacpx start`, send the following messages in your WeChat conversation:
 /help
 ```
 
-The `/ss` command creates a new logical session (an xacpx-managed alias, agent binding, workspace binding, and chat context) and a corresponding transport session (the actual `acpx` named session on the backend) in one step. The session is immediately set as the active session in the current chat.
+The `/ss` command creates a new logical session (an xacpx-managed alias, agent binding, workspace binding, and chat context) and a corresponding transport session (the ACP conversation the runtime drives) in one step. The session is immediately set as the active session in the current chat.
 
 Once the session is active, any message that does not start with `/` is forwarded as a prompt to the agent:
 
@@ -111,25 +111,19 @@ Use `--ws <name>` to reference a workspace you registered earlier with `xacpx wo
 /stop
 ```
 
-## Attach to an existing acpx session
+## Attach to an existing session
 
-If you already have an `acpx` session running independently (for example, one you created manually on the backend), you can hook xacpx onto it without disrupting the existing session state.
+If a transport session already exists (for example one you created from another xacpx instance), you can hook xacpx onto it without disrupting the existing session state.
 
-The `/session attach` command creates only the logical session — the xacpx alias, agent, and workspace binding — and links it to the named transport session. It does not create a new `acpx` session.
+The `/session attach` command creates only the logical session — the xacpx alias, agent, and workspace binding — and links it to the named transport session. It does not create a new one.
 
 ```text
-/ss attach <alias> -a <agent> --ws <workspace> --name <acpx-session-name>
+/ss attach <alias> -a <agent> --ws <workspace> --name <session-name>
 ```
 
-Here `-a <agent>` (short for `--agent`) selects the agent to bind, and `--name <acpx-session-name>` is the name of the existing `acpx` transport session.
+Here `-a <agent>` (short for `--agent`) selects the agent to bind, and `--name <session-name>` is the name of the existing transport session. To attach a conversation that already exists in the agent's own CLI instead, use [`/ssn`](/guide/native-sessions).
 
-For example, if you created a session manually:
-
-```bash
-./node_modules/.bin/acpx --verbose --cwd /absolute/path/to/project codex sessions new --name my-session
-```
-
-You can attach it in the chat:
+For example, if you know the session name from another machine or instance:
 
 ```text
 /ss attach demo -a codex --ws backend --name my-session
@@ -217,13 +211,13 @@ This is useful for verifying command routing and session state logic during deve
 
 **Daemon is not running.** Run `xacpx status` to confirm. If the daemon exited unexpectedly, check the log at `~/.xacpx/runtime/app.log`.
 
-**Session creation fails (`/ss new` errors).** The most common cause is the underlying `acpx` session not starting cleanly. Verify that the agent binary works from the terminal first. If needed, create the `acpx` session manually and then use `/session attach` to bind xacpx to it.
+**Session creation fails (`/ss new` errors).** The most common cause is the agent not starting cleanly in that directory. Verify that the agent binary works from the terminal first, then run `xacpx doctor --smoke --agent <agent> --workspace <ws> --verbose` to see the exact cause. To reuse a conversation the agent already has, use [`/ssn`](/guide/native-sessions) instead of attaching by name.
 
 **WeChat QR code is not appearing.** Run `xacpx login` directly to re-authenticate. After scanning, restart the daemon with `xacpx restart`.
 
 **Plugin channel not activating.** After `xacpx channel add`, always run `xacpx restart` to reload the channel configuration. Use `xacpx channel list` to confirm the channel is enabled.
 
-**`acpx` not found or wrong version.** xacpx resolves `acpx` in this order: the `transport.command` config key (explicit override), the bundled copy in `node_modules`, then `acpx` in your shell `PATH`. If you have a stale `transport.command` entry pointing to a missing binary, remove it from `~/.xacpx/config.json` to fall back to the bundled copy.
+**`acpx` not found or wrong version.** xacpx resolves an agent in this order: `agents.<name>.command`/`argv` (explicit override), the managed Codex/Claude adapter pin, then the built-in agent launch table. A stale `transport.command` entry in `~/.xacpx/config.json` is ignored — remove it to avoid confusion.
 
 **Run the environment doctor.** For a comprehensive pre-flight check:
 

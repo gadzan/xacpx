@@ -2,24 +2,29 @@
 
 ## What if `/ss new` fails?
 
-If session creation fails in WeChat, the most common cause is not a wrong `xacpx` command format, but that the underlying session was not created successfully.
+If session creation fails in WeChat, the most common cause is not a wrong `xacpx` command format, but that the agent itself could not start in that directory.
 
-You can try these two steps first:
-
-1. Confirm in the terminal that the current project directory and the agent itself work
-2. If you're familiar with `acpx`, manually create a session first, then attach to it from WeChat
-
-For example, you can create a session locally first:
+Run the doctor probe, which reports the real cause (missing binary, missing credentials, wrong cwd, permission policy):
 
 ```bash
-./node_modules/.bin/acpx --verbose --cwd /absolute/workspace/path codex sessions new --name existing-demo
+xacpx doctor --smoke --agent codex --workspace backend --verbose
 ```
 
-Then attach to it from WeChat:
+It also helps to confirm that the agent works on its own in that directory — start it once from a terminal (for example `codex`) and sign in.
+
+If the conversation you want already exists in the agent's own CLI, attach it instead of creating a new one:
 
 ```text
-/ss attach demo -a codex --ws backend --name existing-demo
+/ssn codex --ws backend
 ```
+
+Or attach a specific one by id:
+
+```text
+/ssn attach <sessionId> -a demo --ws backend
+```
+
+See [native-sessions.md](./native-sessions.md).
 
 ## What is the `<id>` in `/mode <id>`?
 

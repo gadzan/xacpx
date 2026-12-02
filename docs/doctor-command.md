@@ -1,9 +1,10 @@
 # `xacpx doctor`
 
 `xacpx doctor` runs a series of read-only diagnostics against your local
-xacpx installation (config, runtime paths, daemon, channels, transport,
-plugins, and the orchestration IPC surface) and prints a report. With
-`--fix` it can additionally apply a small set of safe, local repairs.
+xacpx installation (config, runtime paths, logs, daemon, channels, the ACP
+runtime bridge, plugins, and the orchestration IPC surface) and prints a
+report. With `--fix` it can additionally apply a small set of safe, local
+repairs.
 
 ## Running it
 
@@ -38,14 +39,13 @@ label shown in the report:
 | 4     | `daemon`                | Daemon            | Daemon liveness via the daemon controller (running / stopped / indeterminate). Also scans for stale consumer-lock files when stopped. |
 | 5     | `orphans`               | Windows orphans   | On Windows, inspects durable orphan intent/owner/residual evidence read-only; uncertainty is retained and reported rather than deleted. `skip`s on other platforms. |
 | 6     | `wechat`                | WeChat            | The WeChat (Weixin) channel is logged in. |
-| 7     | `acpx`                  | acpx              | The resolved `acpx` binary reports a usable version. |
-| 8     | `antigravity`            | Antigravity       | Only runs when a configured agent uses the `antigravity` driver (otherwise `skip`). Verifies the Antigravity ACP runtime executable (`agy_acp_server.par`, `.exe` on Windows) is on `PATH` and that the profile under `GEMINI_HOME` (default `~/.gemini`) selects an auth type that can start unattended (`oauth-personal`, API key, or cached token). Both are prerequisites xacpx cannot create; the report names the missing half. |
-| 9     | `bridge`                | Bridge            | The acpx bridge subprocess starts and responds. |
-| 10    | `plugins`               | Plugins           | Configured plugins are installed, loadable, and enabled. Optional per-channel `diagnose` hooks (e.g. relay RMUX terminal registry/lease health) are rendered as structured findings — core does not interpret backend-specific codes. |
-| 11    | `orchestration`         | Orchestration     | Orchestration state in `state.json` is healthy (inspected read-only; never quarantined as a side effect). Heartbeat freshness is checked against `orchestration.progressHeartbeatSeconds`. |
-| 12    | `orchestration-socket`  | Orchestration IPC | `skip`s when the daemon is stopped; only when the daemon is live (running or indeterminate) does it probe whether the orchestration IPC endpoint actually accepts connections (`fail` only on a definitive no-listener, `pass`/`skip` on reachable or ambiguous). |
-| 13    | `conversation-router`   | Conversation router | Reads `conversations.router` and, when enabled, runs the capability probe. `disabled-by-config` and `ready` pass. `unsupported` warns. `failed` fails. A missing config file skips the check. |
-| 14    | `smoke`                 | Smoke             | End-to-end probe of a real session. **Opt-in:** skipped unless `--smoke` is passed. |
+| 7     | `antigravity`            | Antigravity       | Only runs when a configured agent uses the `antigravity` driver (otherwise `skip`). Verifies the Antigravity ACP runtime executable (`agy_acp_server.par`, `.exe` on Windows) is on `PATH` and that the profile under `GEMINI_HOME` (default `~/.gemini`) selects an auth type that can start unattended (`oauth-personal`, API key, or cached token). Both are prerequisites xacpx cannot create; the report names the missing half. |
+| 8     | `bridge`                | Bridge            | The bridge subprocess starts and answers, and the native ACP engine it hosts reports its capability snapshot (log-only detail under `--verbose`). |
+| 9     | `plugins`               | Plugins           | Configured plugins are installed, loadable, and enabled. Optional per-channel `diagnose` hooks (e.g. relay RMUX terminal registry/lease health) are rendered as structured findings — core does not interpret backend-specific codes. |
+| 10    | `orchestration`         | Orchestration     | Orchestration state in `state.json` is healthy (inspected read-only; never quarantined as a side effect). Heartbeat freshness is checked against `orchestration.progressHeartbeatSeconds`. |
+| 11    | `orchestration-socket`  | Orchestration IPC | `skip`s when the daemon is stopped; only when the daemon is live (running or indeterminate) does it probe whether the orchestration IPC endpoint actually accepts connections (`fail` only on a definitive no-listener, `pass`/`skip` on reachable or ambiguous). |
+| 12    | `conversation-router`   | Conversation router | Reads `conversations.router` and, when enabled, runs the capability probe. `disabled-by-config` and `ready` pass. `unsupported` warns. `failed` fails. A missing config file skips the check. |
+| 13    | `smoke`                 | Smoke             | End-to-end probe of a real session. **Opt-in:** skipped unless `--smoke` is passed. |
 
 ## Severities
 
@@ -67,7 +67,7 @@ Windows orphan warnings do not trigger automatic broad process termination. Revi
 ## Flags
 
 - `--verbose` — include extra diagnostic detail in checks that support it
-  (WeChat, acpx, Bridge).
+  (WeChat, Bridge).
 - `--smoke` — run the opt-in Smoke check (a real end-to-end session probe).
 - `--agent <name>` — pin the agent the Smoke probe uses.
 - `--workspace <name>` — pin the workspace the Smoke probe uses.

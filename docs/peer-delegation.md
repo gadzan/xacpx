@@ -42,7 +42,7 @@ A 验证后才算交付；B 也能反向委派给 A。
   既非发起方也非目标方的委派，状态过滤照常生效，无过滤就是范围内全部；
   其他调用方（worker 等）只看到相关视图：自己是发起方或目标方的记录。
   没有 coordinator 的旧记录只出现在相关视图里，不进 coordinator 视图。
-- **不打断对端**。执行走 transport `prompt`，由 acpx 队列排在对端当前 turn 之后；
+- **不打断对端**。执行走 transport `prompt`，由目标会话的回合队列排在对端当前 turn 之后；
   本服务从不调用 cancel / interrupt。
 - **取消只停记录，不停对端 turn**。`peer_cancel` 仅限发起方，两种状态可取消：
   运行中（`running`），或待批撤回（`needs_confirmation`——它本来就没执行过，

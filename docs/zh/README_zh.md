@@ -2,7 +2,7 @@
 
 ![xacpx_banner.png](/xacpx_banner.png)
 
-> 用微信、飞书、元宝或 Discord 远程驱动 Codex、Claude Code 等 acpx 会话。
+> 用微信、飞书、元宝或 Discord 远程驱动 Codex、Claude Code 等 ACP Agent 会话。
 
 [![npm](https://img.shields.io/npm/v/@ganglion/xacpx?style=flat-square)](https://www.npmjs.com/package/@ganglion/xacpx)
 [![Node.js Version](https://img.shields.io/node/v/@ganglion/xacpx?style=flat-square)](https://nodejs.org)
@@ -13,7 +13,7 @@
 
 ## 这是什么
 
-`xacpx` 是一个可以通过微信、飞书、元宝或 Discord 直接控制 Codex / Claude Code / Gemini / OpenCode 等 ACP Agent 的工具。它把聊天消息通过 `acpx` 连接到 Agent CLI 会话上，让你直接在手机里：
+`xacpx` 是一个可以通过微信、飞书、元宝或 Discord 直接控制 Codex / Claude Code / Gemini / OpenCode 等 ACP Agent 的工具。它把聊天消息通过自带的 ACP runtime 连接到 Agent 会话上，让你直接在手机里：
 
 - 新建和切换会话
 - 让 Agent 继续在指定项目目录里工作
@@ -35,7 +35,7 @@
 - 已可用的 Codex / Claude Code / Gemini / OpenCode 等你要使用的 Agent CLI
 - 一台装了微信、飞书、元宝或 Discord 的手机
 
-> 微信频道基于 `weixin-agent-sdk` 工作，飞书频道使用飞书自建应用凭据，元宝频道使用 `appKey` / `appSecret`，Discord 频道使用 Discord Bot Token 走 Gateway（把机器人安装进服务器，而不是扫码配对）；底层 Agent 会话由 `acpx` 驱动。正常情况下，你不需要额外全局安装 `acpx`。
+> 微信频道基于 `weixin-agent-sdk` 工作，飞书频道使用飞书自建应用凭据，元宝频道使用 `appKey` / `appSecret`，Discord 频道使用 Discord Bot Token 走 Gateway（把机器人安装进服务器，而不是扫码配对）；底层 Agent 会话由 xacpx 自己的 ACP runtime 驱动，无需额外安装任何执行器。
 
 ### 安装
 
@@ -146,7 +146,7 @@ xacpx restart
 | `/ssn <agent> -d <path>` | 接入本地 Agent 的[原生会话](./native-sessions_zh.md) |
 | `/use <alias>` | 切换当前会话 |
 | `/status` · `/cancel` | 查看状态 · 停止当前任务 |
-| `/model` · `/mode` | 切换 LLM 模型 · 设置 acpx mode |
+| `/model` · `/mode` | 切换 LLM 模型 · 设置 agent mode |
 | `/replymode stream\|verbose\|final` | 改变回复流式方式 |
 | `/lt <时间> <消息>` | 安排一次性未来消息（[/later](./later-command_zh.md)） |
 | `/dg <agent> <task>` | 委派子任务给另一个 agent |

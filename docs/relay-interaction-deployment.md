@@ -167,8 +167,8 @@ hub reachable from connector
 
 - [ ] Configure channel-relay with the Hub URL, pairwise: `xacpx channel add relay --url wss://<hub> --token <pairing-token>`.
       The connector's config is `url` + `pairingToken` (plus an optional `--name`) —
-      nothing under `transport.command`/`acpx-bridge`, which is the **xacpx ↔ acpx runtime
-      transport** and has no bearing on where the connector points.
+      nothing under the `transport` block, which configures the **xacpx ↔ ACP runtime**
+      transport and has no bearing on where the connector points.
 - [ ] The instance has a stored instance credential **or** an initial pairing token.
       With neither, `RelayClient.start()` fails fast **before any connection is
       attempted** — an unreachable hub neither delays nor masks the report — so

@@ -4,14 +4,12 @@
 
 ## 心智模型
 
-xacpx 是一座"消息频道 ↔ 命令路由 ↔ acpx 会话驱动"的桥梁：
+xacpx 是一座"消息频道 ↔ 命令路由 ↔ ACP Agent 会话驱动"的桥梁：
 
 - **入站：** 消息来自微信、飞书、CLI 等频道，每个会话由 `chatKey` 标识。
 - **路由器：** 解析斜杠命令（`/ss`、`/use`、`/cancel` 等）和普通文本。命令分发给对应处理器；普通文本则作为 prompt 发往当前会话。
-- **会话：** 维护逻辑会话（别名 / 智能体 / 工作区 / 上下文 / 回复模式）到传输会话（acpx 命名会话）的映射关系。
-- **传输层：** 以统一接口抽象 `ensureSession / prompt / cancel / setMode`。两种具体实现：
-  - `acpx-cli` — 直接以子进程方式启动 `acpx`（可选 `node-pty` PTY 分配）。
-  - `acpx-bridge` — 独立桥接子进程 + JSONL 协议；并发控制和事件处理更强。
+- **会话：** 维护逻辑会话（别名 / 智能体 / 工作区 / 上下文 / 回复模式）到传输会话（由运行时驱动的 ACP 会话）的映射关系。
+- **传输层：** 以统一接口抽象 `ensureSession / prompt / cancel / setMode`。只有一种实现：基于 NDJSON 协议的桥接子进程，其中托管 xacpx 自有的原生 ACP 引擎。
 - **编排**（可选）：在协调器会话下管理向多个工作器会话的任务委派——进度上报、人工确认、群组扇出/汇聚。
 - **守护进程：** 后台进程生命周期（start / status / stop）。维护 PID、状态、日志元数据并托管编排 IPC 服务器。
 - **MCP**（可选）：将编排能力以 MCP stdio 服务器的形式暴露给外部宿主（Codex、Claude Code 等）。
@@ -41,7 +39,7 @@ xacpx 是一座"消息频道 ↔ 命令路由 ↔ acpx 会话驱动"的桥梁：
 
 ## 命令路由
 
-### 数据流（从微信到 acpx）
+### 数据流（从微信到 Agent）
 
 1. 频道收到消息（`chatKey` + 文本 + 可选媒体）。
 2. `ConsoleAgent.chat()` 调用 `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`。
@@ -49,8 +47,7 @@ xacpx 是一座"消息频道 ↔ 命令路由 ↔ acpx 会话驱动"的桥梁：
    - 以 `/` 开头的输入：`parseCommand()` 分发到对应处理器。
    - 普通文本：视为 prompt，解析到当前会话，转发给 `transport.prompt()`。
 4. 传输层执行：
-   - `acpx-cli`：启动 `acpx ... prompt` 子进程并聚合输出。
-   - `acpx-bridge`：向桥接子进程发送 JSONL 请求；桥接子进程负责调度并回写事件。
+   - 桥接子进程将请求交给原生 ACP 引擎，由引擎驱动每个会话的运行时工作线程 → Agent，并流式回传事件。
 5. 回复流回频道（流式 / 详细 / 最终，取决于配置的回复模式）。
 
 ### 关键组件
@@ -71,7 +68,7 @@ xacpx 是一座"消息频道 ↔ 命令路由 ↔ acpx 会话驱动"的桥梁：
 - `createSession()` / `attachSession()`：[`src/sessions/session-service.ts`](https://github.com/gadzan/xacpx/blob/main/src/sessions/session-service.ts)
 - `useSession()` / `getCurrentSession()` / `listSessions()`：同一文件。
 
-**传输会话**（acpx 管理）— `transportSession` 字符串，用作底层 acpx 命名会话的名称。`ResolvedSession` 是传递给传输层的完整路由上下文（包含 `cwd`、`agentCommand`、`transportSession` 等）：[`src/transport/types.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/types.ts)
+**传输会话** — `transportSession` 字符串，用作底层会话名称。`ResolvedSession` 是传递给传输层的完整路由上下文（包含 `cwd`、`agentCommand`、`transportSession` 等）：[`src/transport/types.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/types.ts)
 
 ### 核心数据概念
 
@@ -95,18 +92,17 @@ interface SessionTransport {
 }
 ```
 
-两种 lane，一个契约：
+一种实现，一个契约：
 
-- **`acpx-cli`**（[`src/transport/acpx-cli/`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-cli)）— 以子进程方式启动 `acpx`；可选通过 `node-pty` 分配 PTY。
-- **`acpx-bridge`**（[`src/transport/acpx-bridge/`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-bridge)）— 通过 JSONL 协议与独立桥接子进程通信。并发和事件隔离性更好。子进程和协议细节请参阅[桥接子系统](#桥接子系统)章节。
+- **`BridgeTransport`**（[`src/transport/bridge/`](https://github.com/gadzan/xacpx/blob/main/src/transport/bridge)）— 通过 NDJSON 协议与独立桥接子进程通信。桥接子进程托管原生 ACP 引擎（`src/bridge/engine/runtime-engine.ts`），由引擎持有每个会话的运行时工作线程进程；该工作线程通过 xacpx 自有的 `src/acp/` 基础层使用 ACP。详情请参阅[桥接子系统](#桥接子系统)章节。
 
-两条 lane 跑同一套按操作编排；只有 argv 构造、runner、env/timeout 装配、record 缓存与亲和守卫留在各 lane。共享外壳：[`acpx-spawn.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-spawn.ts)、[`acpx-session-ops.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-session-ops.ts)、[`acpx-session-commands.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-session-commands.ts)、[`acpx-ensure-session.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-ensure-session.ts)、[`acpx-streaming-prompt.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-streaming-prompt.ts)、[`native-model-restore.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/native-model-restore.ts)。跨 lane argv 对等由 [`cli-bridge-argv-parity.test.ts`](https://github.com/gadzan/xacpx/blob/main/tests/unit/transport/golden/cli-bridge-argv-parity.test.ts) 钉住。
+共享基础逻辑位于 `src/transport/`：[`streaming-prompt.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/streaming-prompt.ts)、[`native-model-restore.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/native-model-restore.ts)、[`native-session-history.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/native-session-history.ts)。接口是双向的：`releaseLogicalSession` / `deleteSession` / `removeSession` 负责清理。
 
-### acpx 解析顺序
+### Agent 启动解析顺序
 
-1. 配置中的 `transport.command`（显式覆盖）。
-2. 主包 `node_modules` 中内置的 `acpx`。
-3. Shell `PATH` 中的 `acpx`。
+1. 配置中的 `agents.<name>.command` 或 `agents.<name>.argv`（显式覆盖）。
+2. 托管的 Codex/Claude 适配器固定版本（`npx -y --registry=<adapterRegistry> <pkg>@<version>`，或 `~/.xacpx/adapters/` 下预装的发布版本）。
+3. 内置启动表：[`src/acp/agent-registry.ts`](https://github.com/gadzan/xacpx/blob/main/src/acp/agent-registry.ts)。
 
 ## 频道
 
@@ -147,23 +143,22 @@ interface SessionTransport {
 
 ## 桥接子系统
 
-桥接子系统将 `acpx` 的驱动逻辑隔离到独立的子进程中，使主进程获得更可控的并发性和事件通道。它是 `acpx-bridge` 传输实现的后端支撑。
+桥接子系统将引擎隔离在独立子进程中，使主进程获得更可控的并发性和事件通道。它是唯一传输实现的后端支撑。
 
 ### 入口与运行时
 
-- [`src/bridge/bridge-main.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-main.ts) — 桥接子进程的入口点（处理 `acpx` stdio）。
-- [`src/bridge/bridge-server.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-server.ts) — 解析桥接协议 JSON 行并委派给运行时。
-- [`src/bridge/bridge-runtime.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-runtime.ts) — 封装原始 `acpx` 命令（`sessions new`、`prompt`、`cancel`）；它**就是** `cli` 引擎（`readonly kind = "cli"`）。
+- [`src/bridge/bridge-main.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-main.ts) — 桥接子进程的入口点；构建引擎并提供服务。
+- [`src/bridge/bridge-server.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-server.ts) — 解析桥接协议行，按会话调度，并委派给引擎。
 
-### 引擎与路由
+### 引擎
 
-- [`src/bridge/engine/engine-router.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/engine-router.ts) — `EngineRouter` 在前，按会话亲和把每个调用路由到对应引擎；声明引擎与已绑定引擎不一致时 fail closed。
-- [`src/bridge/engine/runtime-engine.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/runtime-engine.ts) — `RuntimeEngine`（`kind = "runtime"`），runtime lane。
-- 原先纯委派的 `CliEngine` 外壳已删除：`BridgeRuntime` 直接接入 router。
+- [`src/bridge/engine/runtime-engine.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/runtime-engine.ts) — `RuntimeEngine`，唯一引擎：负责每个会话的运行时工作线程进程、持久所有权防护、队列日志和 transcript 写入。
+- [`src/bridge/engine/runtime/runtime-adapter.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/runtime/runtime-adapter.ts) — 引擎工作线程 RPC 与原生 ACP 基础层之间的边界：启动 Agent、双向映射权限/询问流量、规范化 Agent 事件。
+- [`src/acp/native-acp-runtime.ts`](https://github.com/gadzan/xacpx/blob/main/src/acp/native-acp-runtime.ts) — xacpx 基于 `@agentclientprotocol/sdk` 自有的 ACP 运行时；[`src/acp/acp-session-store.ts`](https://github.com/gadzan/xacpx/blob/main/src/acp/acp-session-store.ts) 将每个会话的对话持久化到 `~/.xacpx/acp-sessions/`。
 
 ### JSONL 协议
 
-- 方法：`ensureSession / hasSession / prompt / setMode / cancel / removeSession / ...`：[`src/transport/acpx-bridge/acpx-bridge-protocol.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-bridge/acpx-bridge-protocol.ts)
+- 方法：`ensureSession / hasSession / prompt / setMode / cancel / removeSession / ...`：[`src/transport/bridge/bridge-protocol.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/bridge/bridge-protocol.ts)
 - 消息类型：`request` / `response` 以及 `event`（`prompt.segment`、`session.progress`、`session.note`）。
 - 严格的单行 JSON 协议：主进程可接收 `session.progress` 和 `prompt.segment` 作为事件。仅当有媒体内容时 `prompt.text` 才可为空字符串。
 
@@ -184,6 +179,7 @@ interface SessionTransport {
 | `~/.xacpx/runtime/app.log` | 有界应用日志（滚动） | `AppLogger` |
 | `~/.xacpx/runtime/orchestration.sock` | Unix socket（Windows 上为 `\\.\pipe\xacpx-orchestration-<hash>`） | `OrchestrationServer` |
 | `~/.xacpx/plugins/` | 插件 npm 主目录（独立的 `package.json` + `node_modules`） | `xacpx plugin add/update` |
+| `~/.xacpx/acp-sessions/` | 每个会话一条 JSON 记录：消息、工具部件、模型/努力程度 | `AcpSessionStore` |
 
 `XACPX_CONFIG` 和 `XACPX_STATE` 环境变量分别覆盖配置和状态文件路径；旧名 `WEACPX_CONFIG` / `WEACPX_STATE` 仍作为回退生效。
 

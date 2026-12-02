@@ -15,7 +15,7 @@
 - [测试](#测试)
 - [架构地图](#架构地图)
 - [子系统速查表](#子系统速查表)
-- [acpx / SDK / 插件解析顺序](#acpx--sdk--插件解析顺序)
+- [SDK / Agent / 插件解析顺序](#sdk--agent--插件解析顺序)
 - [配置与运行时文件](#配置与运行时文件)
 - [代码风格与约定](#代码风格与约定)
 - [按场景找入口](#按场景找入口)
@@ -27,11 +27,11 @@
 
 ## 项目快照
 
-`xacpx` 是 **"消息频道 ↔ 命令路由 ↔ acpx 会话驱动"** 的桥接系统：
+`xacpx` 是 **"消息频道 ↔ 命令路由 ↔ ACP agent 会话驱动"** 的桥接系统：
 
 - **频道**：内置 `weixin`；`feishu` / `yuanbao` / `discord` / `relay` 通过一方插件包分发；任何符合 `WeacpxPlugin` 契约的 npm 包都可以加进来。
 - **命令路由**：解析微信/飞书/元宝/Discord/CLI 收到的 `/ss`、`/agent`、`/group` 等 slash 命令，普通文本作为 prompt 喂给当前会话。
-- **Transport**：把会话操作（`ensure`/`prompt`/`cancel`/`setMode`/…）统一为 `SessionTransport` 接口，具体两条 lane——`acpx-cli`（直接 spawn `acpx`，可选 `node-pty` 分配 PTY）和 `acpx-bridge`（独立 bridge 子进程 + JSONL 协议）。按操作的编排已共享（`src/transport/acpx-session-*.ts`、`acpx-ensure-session.ts`、`acpx-streaming-prompt.ts`、`native-model-restore.ts`）并有跨 lane argv 对等测试；只有 argv 构造、runner、缓存与亲和守卫留在各 lane。
+- **Transport**：把会话操作（`ensure`/`prompt`/`cancel`/`setMode`/…）统一为 `SessionTransport` 接口。只有一种实现——`BridgeTransport`（`src/transport/bridge/`）通过 NDJSON 与 bridge 子进程通信，由子进程承载原生 ACP `RuntimeEngine`（`src/bridge/engine/`），再通过 xacpx 自己的 ACP 基座（`src/acp/`，构建于 `@agentclientprotocol/sdk`）驱动 agent。共享管线（流式 prompt、segment 聚合、tool event 整形、native 会话历史、模型恢复）位于 `src/transport/`。
 - **Orchestration**（可选）：coordinator 会话下委派多个 worker，跟踪进度、问题、人类确认、分组汇总。可通过 `xacpx mcp-stdio` 暴露给外部 MCP host。
 - **Daemon**：`xacpx start` / `status` / `stop`，PID + status + log 落在 `~/.xacpx/runtime/`。
 - **Monorepo**：`packages/` 下的 channel 插件、relay 栈与文档站作为 Bun workspaces 与主包同仓发布；`platform-packages/` 与 `weacpx-compat/` 在 workspaces 之外。
@@ -44,7 +44,7 @@
 
 - **Node.js ≥ 22.13** 或 **Bun**（Bun 用于开发脚本与 build；运行时也可用 Node）
 - 一个可用的微信 / 飞书 / 元宝账号（看你测哪个频道；只读取代码可以省）
-- 本机能跑 `acpx` 和你想接的 agent CLI（codex / claude / gemini …）
+- 本机能运行你想接的 agent CLI（codex / claude / gemini …），或能通过固定的 npx adapter 访问它
 
 ### 克隆与依赖
 
@@ -103,8 +103,8 @@ xacpx/
 ├── weacpx-compat/      # 已废弃的兼容 shim 包（转发 weacpx/plugin-api）
 ├── tests/
 │   ├── unit/           # 默认单测
-│   ├── smoke/          # 需要真实 acpx / 真实账号
-│   ├── compat/         # acpx 兼容性 smoke（真实二进制）
+│   ├── smoke/          # 需要真实 agent 凭据 / 真实账号
+│   ├── compat/         # 需要真实基础设施的行为兼容性 smoke
 │   ├── integration/    # 跨模块测试
 │   ├── helpers/        # 共享 fixture / mock
 │   └── fixtures/       # 静态数据
@@ -136,8 +136,9 @@ xacpx/
 | `src/channels/` | 频道注册中心；内置 weixin；暴露 `MessageChannelRuntime` 给插件 | `channels/types.ts`、`channels/plugin.ts` |
 | `src/commands/` | 命令解析 + handler + router | `command-router.ts`、`parse-command.ts` |
 | `src/sessions/` | 逻辑会话（state.json 持久化）+ AsyncMutex 串行化 | `session-service.ts` |
-| `src/transport/` | acpx 桥接抽象 + 基于共享编排的 cli/bridge 双 lane | `transport/types.ts`、`acpx-cli/`、`acpx-bridge/`、`acpx-session-*.ts` |
-| `src/bridge/` | acpx-bridge 子进程入口、JSONL 协议、cli/runtime 引擎与路由 | `bridge-main.ts`、`bridge-server.ts`、`bridge-runtime.ts` |
+| `src/transport/` | 单一 transport（`BridgeTransport`）+ 共享的 agent 面向管线（prompt、media、tool event、native 历史） | `transport/types.ts`、`bridge/`、`streaming-prompt.ts`、`native-session-history.ts` |
+| `src/acp/` | 原生 ACP 基座：进程/JSON-RPC 客户端、runtime 契约、会话存储、agent launch 表 | `native-acp-runtime.ts`、`acp-client.ts`、`acp-session-store.ts`、`agent-registry.ts` |
+| `src/bridge/` | bridge 子进程入口、JSONL 协议，以及唯一的原生 ACP 引擎 | `bridge-main.ts`、`bridge-server.ts`、`engine/runtime-engine.ts` |
 | `src/orchestration/` | 多 agent 编排服务 + IPC server/client + 状态机 | `orchestration-service.ts`、`orchestration-server.ts` |
 | `src/mcp/` | `xacpx mcp-stdio` 实现，把 orchestration 暴露成 MCP server | `xacpx-mcp-server.ts`、`xacpx-mcp-tools.ts` |
 | `src/daemon/` | daemon 控制器、status/PID 文件、运行时元数据 | `daemon-controller.ts`、`daemon-runtime.ts` |
@@ -183,7 +184,7 @@ packages/channel-<name>/
 
 | Script | 作用 |
 | --- | --- |
-| `bun run build` | 主包：`bun build` 出 `dist/cli.js`、`dist/bridge/bridge-main.js`、`dist/bridge/engine/runtime/runtime-worker-main.js`、adapter 守卫（`dist/adapters/hermes-acp-shim.js`、`acp-output-guard-main.js`、`acp-read-only-guard-main.js`）、`dist/conversations/default-router-main.js` 与 `dist/plugin-api.js` + `tsc -p tsconfig.plugin-api.json` 出 `dist/plugin-api.d.ts` |
+| `bun run build` | 主包：`bun build` 出 `dist/cli.js`、`dist/bridge/bridge-main.js`、`dist/bridge/engine/runtime/runtime-worker-main.js`、adapter 守卫（`dist/adapters/hermes-acp-shim.js`、`antigravity-acp-shim.js`、`acp-output-guard-main.js`、`acp-read-only-guard-main.js`）、`dist/conversations/default-router-main.js` 与 `dist/plugin-api.js` + `tsc -p tsconfig.plugin-api.json` 出 `dist/plugin-api.d.ts` |
 | `bun run build:plugin-api` | 单独刷新 `dist/plugin-api.d.ts`（写新公共类型时用） |
 | `bun run build:channel-feishu` | 主包 + feishu 插件 |
 | `bun run build:channel-yuanbao` | 主包 + yuanbao 插件 |
@@ -258,7 +259,7 @@ bun run dry-run --chat-key wx:test -- \
 | 目录 | 跑法 | 何时用 |
 | --- | --- | --- |
 | `tests/unit/` | `npm test` / `npm run test:unit` | 默认；镜像 `src/` 结构；CI 跑这套 |
-| `tests/smoke/` | `npm run test:smoke` | 真实 acpx / 真实 IM 协议；本地手动跑，不进 CI |
+| `tests/smoke/` | `npm run test:smoke` | 真实 agent 凭据 / 真实 IM 协议；本地手动跑，不进 CI |
 | `tests/integration/` | (尚未启用) | 跨模块跨进程的协作测试，未来扩 |
 | `tests/helpers/`、`tests/fixtures/` | — | 测试公用 |
 
@@ -306,12 +307,12 @@ bun run dry-run --chat-key wx:test -- \
               +------------+    +-------------+
                                        |
                                        v
-              +-------------------------------------------+
-              | SessionTransport (acpx-cli | acpx-bridge) |
-              +-------------------------------------------+
+              +-----------------------------------+
+              | SessionTransport (BridgeTransport) |
+              +-----------------------------------+
                                        |
                                        v
-                                 acpx 子进程
+                     bridge subprocess → RuntimeEngine → src/acp/
 ```
 
 旁路：
@@ -328,7 +329,7 @@ bun run dry-run --chat-key wx:test -- \
 | --- | --- | --- |
 | 命令解析与路由 | `src/commands/` | [commands-module.md](./commands-module_zh.md), [commands.md](./commands_zh.md) |
 | Daemon CLI | `src/daemon/`、`src/cli.ts` | [daemon-module.md](./daemon-module_zh.md) |
-| Acpx-Bridge 协议 | `src/bridge/`、`src/transport/acpx-bridge/` | [code-wiki.md](./code-wiki_zh.md)（传输层与集中化 argv） |
+| Bridge 协议 + 引擎 | `src/bridge/`、`src/transport/bridge/`、`src/acp/` | [code-wiki.md](./code-wiki_zh.md)（传输层与原生 ACP runtime） |
 | Orchestration | `src/orchestration/`、`src/mcp/` | [external-mcp.md](./external-mcp_zh.md)、[peer-delegation.md](../peer-delegation.md) |
 | 外部 MCP 集成 | `src/mcp/` | [external-mcp.md](./external-mcp_zh.md) |
 | 频道管理 | `src/channels/` | [channel-management.md](./channel-management_zh.md) |
@@ -339,15 +340,17 @@ bun run dry-run --chat-key wx:test -- \
 
 ---
 
-## acpx / SDK / 插件解析顺序
+## SDK / Agent / 插件解析顺序
 
-### acpx
+### Agent launch
 
-`src/config/resolve-acpx-command.ts:resolveAcpxCommand`：
+没有外部 executor 需要解析。`src/config/resolve-agent-command.ts` 决定为某个 agent 启动什么：
 
-1. `transport.command`（config 显式覆盖）
-2. **bundled** acpx：从主包 `node_modules/acpx/...` 解析。`dependencies` 精确锁版（当前 `0.22.0`，无 caret）；对版本敏感的契约（例如只读执行证明）在版本不同或未知时 fail-closed。
-3. Shell `PATH`
+1. `agents.<name>.command` 或 `agents.<name>.argv`（显式覆盖，完全由用户管理）
+2. xacpx 托管的 Codex/Claude adapter pin（`npx -y --registry=<transport.adapterRegistry> <pkg>@<version>`，或 `~/.xacpx/adapters/` 下预装的本地 release）
+3. `src/acp/agent-registry.ts` 中的 agent launch 表（每个驱动一套结构化 argv，外加 xacpx 本地回退 `hermes`、`omp`、`reasonix`）
+
+当托管 release 不是本构建随附的版本时，对版本敏感的契约（例如只读执行证明）会 fail-closed。
 
 ### weixin SDK
 
@@ -406,7 +409,7 @@ bun run dry-run --chat-key wx:test -- \
 | 加一个新的 slash 命令 | `src/commands/parse-command.ts` 加 token；`src/commands/handlers/` 加 handler；`src/commands/command-router.ts` 注册；测试镜像到 `tests/unit/commands/` |
 | 改某个命令的回复格式 | `src/formatting/` 的 render 函数；命令在 router 里调对应 render |
 | 加一个新的频道（飞书/Slack/Discord …） | **不要**改 `src/channels/`，看 [docs/plugin-development.md](./plugin-development_zh.md)，在 `packages/channel-<type>/` 起新包 |
-| 改 acpx 调用方式（命令行参数、PTY、超时） | lane 装配改 `src/transport/acpx-cli/` 或 `src/transport/acpx-bridge/`，共享编排改 `src/transport/acpx-session-*.ts`（以及 `acpx-ensure-session.ts` / `acpx-streaming-prompt.ts` / `native-model-restore.ts`），保持 `SessionTransport` 接口稳定 |
+| 改 agent 的启动方式（argv、shim、超时） | `src/acp/agent-registry.ts`、`src/config/resolve-agent-command.ts`、shim 改 `src/adapters/`，共享管线改 `src/transport/streaming-prompt.ts` / `native-model-restore.ts`；另见 [config-reference.md](./config-reference_zh.md) |
 | 加 / 改一项 orchestration 能力 | `src/orchestration/orchestration-service.ts` + `orchestration-ipc.ts` + `orchestration-server.ts`；测试在 `tests/unit/orchestration/` |
 | 改 daemon 启停行为 | `src/daemon/`；status 字段改了同步更 `daemon-status.ts` 与文档 |
 | 改 `xacpx doctor` | `src/doctor/index.ts` 与各 probe |

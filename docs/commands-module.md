@@ -20,7 +20,7 @@ The call chain is roughly:
 The responsibility boundaries here are:
 - `src/commands` is responsible for "**what the user said, and who to call**".
 - `src/sessions` is responsible for "**how logical sessions are stored and switched**".
-- `src/transport` is responsible for "**how to communicate with the acpx session**".
+- `src/transport` is responsible for "**how to communicate with the agent session**".
 - `src/config` is responsible for "**how Agent / workspace / transport config is read and written**".
 
 ## Directory Structure
@@ -67,7 +67,7 @@ Responsibilities:
   → ensure/resume → verify → bind → refresh, best-effort refresh). Native attach
   calls `assertNativeSessionAddressable` before resume: product-owned native IDs
   in the same native catalog (cwd + physical selector after ACP output-guard unwrap; not `driver` / overlay alias / workspace labels)
-  fail `hidden_session`; unproven product-owned candidates fail closed, including a managed overlay `acpxAgent` whose argv is missing (historical `agentCommand` is not enough to prove a raw `--agent` selector). An unproven selector keeps a known cwd, so a broken hidden record only fail-closes that cwd.
+  fail `hidden_session`; unproven product-owned candidates fail closed, including a managed launch alias `acpxAgent` whose argv is missing (a historical `agentCommand` is not enough to prove a raw selector). An unproven selector keeps a known cwd, so a broken hidden record only fail-closes that cwd.
 - `removeSessionWithTransport` (orchestration blocking-task guard → logical remove →
   best-effort reference purge → transport delete only when no other alias shares it).
 - `archiveSessionWithTransport` (active-turn guard → cancel + free warm process when
@@ -149,7 +149,7 @@ Take a single command as an example:
 3. `command-router.ts` selects the corresponding handler by `kind`.
 4. The handler calls the underlying services:
    - Session state goes through `SessionService`
-   - acpx interaction goes through `SessionTransport`
+   - Agent interaction goes through `SessionTransport`
    - Config changes go through `ConfigStore`
 5. The handler returns a unified `{ text }`.
 6. The outer layer sends the text back to WeChat.
@@ -174,7 +174,7 @@ Code suitable for `src/commands`:
 
 Code not suitable here:
 - Session-state persistence details.
-- acpx process or bridge protocol details.
+- Bridge protocol or runtime worker details.
 - Config-file read/write details.
 - General business logic unrelated to commands.
 
