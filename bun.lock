@@ -5,6 +5,7 @@
     "": {
       "name": "@ganglion/xacpx",
       "dependencies": {
+        "@agentclientprotocol/sdk": "1.9.0",
         "@modelcontextprotocol/sdk": "^1.29.0",
         "ajv": "^8.17.1",
         "ajv-formats": "^3.0.1",
@@ -211,6 +212,8 @@
     "fs-ext",
   ],
   "packages": {
+    "@agentclientprotocol/sdk": ["@agentclientprotocol/sdk@1.9.0", "", { "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" } }, "sha512-saCOTPYBK1iqWqJFAYHXbg3+zCoFXyZZFoqQAwdTWkbrZZPpAETr80QOnYr2l+dzPwL0jpNhn3eDY8MoEIDbUA=="],
+
     "@algolia/abtesting": ["@algolia/abtesting@1.19.0", "https://registry.npmmirror.com/@algolia/abtesting/-/abtesting-1.19.0.tgz", { "dependencies": { "@algolia/client-common": "5.53.0", "@algolia/requester-browser-xhr": "5.53.0", "@algolia/requester-fetch": "5.53.0", "@algolia/requester-node-http": "5.53.0" } }, ""],
 
     "@algolia/autocomplete-core": ["@algolia/autocomplete-core@1.17.7", "https://registry.npmmirror.com/@algolia/autocomplete-core/-/autocomplete-core-1.17.7.tgz", { "dependencies": { "@algolia/autocomplete-plugin-algolia-insights": "1.17.7", "@algolia/autocomplete-shared": "1.17.7" } }, ""],
