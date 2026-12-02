@@ -68,7 +68,7 @@ PR9 公开 handoff 走 execution-bound `group_send({to, task, expectedOutput?})`
   原 turn 事件；Conversation 只附加精确 join identity。监听器异常彼此隔离
   （经注入的 `logger.error` 记录，不外抛）。
 - **`src/control/session-warmth-tracker.ts`** — `SessionWarmthTracker`：常驻轮询器
-  （默认 60s），经 `transport.isSessionWarm`（queue-owner lock 文件 pid 存活检查）
+  （默认 60s），经 `transport.isSessionWarm`（该会话的 warm runtime worker 是否存活）
   观测每个 transport 会话的热/冷状态；任一会话温度翻转时发出 payload-free
   `sessions-changed`。`isWarm(session)` 同步返回最近观测值（未观测为 undefined），
   供 `listSessions` 填充 `warm` 字段；`markWarm`/`markCold` 供归档（睡眠）与 turn
@@ -145,7 +145,7 @@ Phase 10C：Group Topic 可选 `target.isolation: "worktree-per-member"`；
 | `getRun(runId)` / `cancelRun(runId)` | Exact Run 查询/取消。`indeterminate` 原样公开，不映射成 `failed`。 |
 | `abandonRun(input)` | `{ runId }`。人工放弃一个已封存的 `indeterminate` Run 的未知结果：只写 `runs.abandoned_at`，Run 与 MemberTurn 仍是 `indeterminate`（绝不改写成 `cancelled`、不重开调度、不改写证据）。没有这个入口时 `indeterminate` 会把 `deleting` 屏障永久化：teardown 一直返回 `conversation_indeterminate`。Topic 仍有未结束 Run 时拒绝（`conversation_not_settled`），非 `indeterminate` 的 Run 拒绝（`run_not_indeterminate`），重复调用幂等。`previewTopic` 的 `abandonableRunIds` 列出可放弃的 Run。旧 daemon 返回 `unsupported-rpc`。 |
 | `cancelMemberTurn(runId, memberTurnId)` | 只取消指定 Run 内的一个 MemberTurn，返回更新后的 Run detail。未开始的成员直接结算为 cancelled；已开始的成员按精确 attempt 请求 runner 取消，并保留真实完成 / 失败 / 未知的结算证据。不会设置 Run 级取消意图或取消其他成员。取消 leader 会抑制其汇总 follow-up：已排队的唤醒回合直接取消，已终态 leader 的取消意图也会记录，因此其未结束的子任务结束后不会再唤醒它；已派发的子任务继续执行。`cancelRun` 仍为 stop-all。私有 peer Topic 与不属于该 Run 的 MemberTurn 不可寻址。插件 / 频道通过 `PublicControlService` 使用同一方法。 |
-| `createSession(alias, agent, workspace, agentSessionId?)` | 创建逻辑会话，发出 `sessions-changed` 事件。带 `agentSessionId` 时走 native attach（resume 已有 agent-native rollout）。`listNativeSessions` 会隐藏已被 product-owned LogicalSession 占用的 native ID（展示过滤）；attach 在 `resumeAgentSession` 前再次检查，直接提交 hidden native ID 失败 `hidden_session`。Ownership 按 native catalog（cwd + 去掉 ACP output-guard 后的物理 selector：argv identity / raw command / bare agent），不是 workspace/agent 配置名、`driver` 标签或 ACP spawn wrapper。同一 catalog 存在 product-owned candidate 但 transport 无法证明其 native identity 时 fail-closed。Managed overlay `acpxAgent` 丢失 argv 时 selector 为 unproven，但已知 cwd 会保留：只拒绝该 cwd 的 attach，不锁死其它目录。 |
+| `createSession(alias, agent, workspace, agentSessionId?)` | 创建逻辑会话，发出 `sessions-changed` 事件。带 `agentSessionId` 时走 native attach（resume 已有 agent-native rollout）。`listNativeSessions` 会隐藏已被 product-owned LogicalSession 占用的 native ID（展示过滤）；attach 在 `resumeAgentSession` 前再次检查，直接提交 hidden native ID 失败 `hidden_session`。Ownership 按 native catalog（cwd + 去掉 ACP output-guard 后的物理 selector：argv identity / raw command / bare agent），不是 workspace/agent 配置名、`driver` 标签或 ACP spawn wrapper。同一 catalog 存在 product-owned candidate 但 transport 无法证明其 native identity 时 fail-closed。Managed launch alias `acpxAgent` 丢失 argv 时 selector 为 unproven，但已知 cwd 会保留：只拒绝该 cwd 的 attach，不锁死其它目录。 |
   **就绪标记**：transport 生命周期（创建或 native attach）真正完成后才发出的那条 `sessions-changed`
   额外携带 `readySessionAlias`（返回体的真实 display alias，含 `-2` 冲突后缀）与
   `readyTransportSession`（该 incarnation 的 transport session）。rename / archive /
@@ -270,8 +270,8 @@ await 必须留在 draining 守护窗口内，否则一个被中止且带排队�
 
 ### 模型切换与 timeout 对账
 
-`control.session.model.set` 返回 `{ ok, current }`。正常切换时 `ok=true`；若 acpx 管理命令
-timeout，ControlService 会通过 `getSessionModel` 读取 transport 权威值、将该值（包括空值）写回
+`control.session.model.set` 返回 `{ ok, current }`。正常切换时 `ok=true`；若 transport 的
+setModel 超时，ControlService 会通过 `getSessionModel` 读取 transport 权威值、将该值（包括空值）写回
 逻辑会话，再返回 `current`。请求模型未实际生效时 `ok=false`，relay-web 必须采用返回的
 `current`，不能盲目回滚到请求前的本地值。成功完成对账的 timeout 会把原始诊断
 （stage、命令及有界 stdout/stderr tail）记录到 app log 的
@@ -281,9 +281,9 @@ RPC 错误返回，由 relay-web 浏览器诊断保留。同一逻辑会话的�
 会话仍可并行。relay-web 同时用会话上下文与请求序号丢弃迟到响应，并把最后确认的权威模型
 与当前乐观展示值分开保存；连续选择全部失败时回到权威值，而不是回到上一个乐观值。
 
-`control.session.model.get` 接受可选 `refresh?: boolean`。`true` 跳过 native 会话读取，直接冷探测该会话的精确启动（不继承目标模型：目录是 agent 级别的），`current` 取保存的选择直到真正应用；探测失败抛自身诊断，不会把缓存或无关列表包装成刚验证过的结果。不带 `refresh` 时，只有精确的 OMP `Could not restore model <id>` 读取失败才会回退到精确启动冷探测，其它 native 失败原样抛出；回退探测失败则报告原始 native 错误。native 读取成功但可用列表为空时（acpx 无法解析会话记录），冷探测可作为补充目录；仍为空则保留原空结果，因为空列表不是失败。
+`control.session.model.get` 接受可选 `refresh?: boolean`。`true` 跳过 native 会话读取，直接冷探测该会话的精确启动（不继承目标模型：目录是 agent 级别的），`current` 取保存的选择直到真正应用；探测失败抛自身诊断，不会把缓存或无关列表包装成刚验证过的结果。不带 `refresh` 时，只有精确的 OMP `Could not restore model <id>` 读取失败才会回退到精确启动冷探测，其它 native 失败原样抛出；回退探测失败则报告原始 native 错误。native 读取成功但可用列表为空时（agent 未广告任何模型），冷探测可作为补充目录；仍为空则保留原空结果，因为空列表不是失败。
 
-`control.session.model.set` 的 OMP 恢复：先走普通 acpx setter，只有精确的 `Could not restore model <id>` 且启动是可识别的 OMP 原生启动（裸 `omp acp` 或 output-guard 包装，保留 profile/config；未知包装不支持）才会运行有界原生 helper。helper 用 `--resume <native id> --model <id>` 重启同一 native 会话，经 `switch_session` 持久化（同一 native session id/file，不直接改 JSONL，不发 prompt），再用同一条普通 setter 做 acpx 侧同步后才提交逻辑模型。原生成功但同步失败按部分成功报告，带 retry-forward 语义，重跑同一命令安全。CLI 在任何 acpx queue-owner 租约存在时拒绝（只验证缺席，不 kill、不解链）；同一物理会话的并发恢复互斥。Runtime 路径在 worker 校验通过后停 worker 但保留 fence，不断言前先拒绝活跃 turn/恢复重叠与跨会话物理占用，持久队列挂起直到下一次显式 prompt，不自动排空。
+`control.session.model.set` 的 OMP 恢复：先走普通 ACP setter（worker 侧 `session/set_config_option`），只有精确的 `Could not restore model <id>` 且启动是可识别的 OMP 原生启动（裸 `omp acp` 或 output-guard 包装，保留 profile/config；未知包装不支持）才会运行有界原生 helper。helper 用 `--resume <native id> --model <id>` 重启同一 native 会话，经 `switch_session` 持久化（同一 native session id/file，不直接改 JSONL，不发 prompt），再用同一条普通 setter 做同步后才提交逻辑模型。原生成功但同步失败按部分成功报告，带 retry-forward 语义，重跑同一命令安全。任何活跃 turn/恢复重叠与跨会话物理占用都会在动手前被拒绝，持久队列挂起直到下一次显式 prompt，不自动排空。
 
 该 RPC 的 connector 侧 60 秒 response timeout 被显式豁免：一次 30 秒 set timeout 后还可能
 跟随一次 30 秒权威查询（bridge backstop 最坏为 45 秒 + 45 秒）。Hub 在下行 request envelope
@@ -294,24 +294,23 @@ transport 前失败，而不是恢复到无期限排队。
 
 ### 推理强度（effort）
 
-`control.session.effort.get` 从当前 transport session 的 acpx 记录读取 adapter 广告的
+`control.session.effort.get` 从当前 transport session 的 native 记录读取 adapter 广告的
 `thought_level` 配置项，返回 `{ current, available }`；未广告该能力时 `available=[]`。
 xacpx 不假定固定的配置 id：Codex adapter 常见的 `reasoning_effort`、`effort`、
 `thought_level` 等名称均由记录中的 `category/id` 识别。
 
 `control.session.effort.set { sessionAlias, effort }` 先读取同一记录确定真实 config id，再通过
-acpx 的既有 `set <key> <value>` 命令设置，返回 `{ ok, current }`。设置值由 adapter 广告的
-`available` 驱动且在 transport 边界再次校验；具体可选值不在 xacpx 内硬编码。该路径同时支持
-`acpx-cli` 与 `acpx-bridge` transport，保留会话的 driver/settings policy/provider 环境，
-不修改或绕过上游 acpx。若 set 管理命令 timeout，ControlService 会通过 `getSessionEffort` 读取
+ACP `session/set_config_option` 设置，返回 `{ ok, current }`。设置值由 adapter 广告的
+`available` 驱动且在 transport 边界再次校验；具体可选值不在 xacpx 内硬编码。会话的
+driver/settings policy/provider 环境保持不变，xacpx 不绕过 adapter 直接改其配置。若 set 超时，ControlService 会通过 `getSessionEffort` 读取
 transport 权威值并返回实际的 `{ current, applied }`；查询失败时仍保留原始 timeout。成功对账会记录
 `control.session.effort.timeout_reconciled` 诊断事件。同一逻辑会话的 model/effort 配置写入共用串行队列，
 避免旧操作最后落盘。
 成功设置或 timeout 对账得到的权威 effort 会写入逻辑 session state。后续
 `control.session.effort.get` 仍从 adapter 读取 `available`，但当持久化值仍在广告列表中时将其作为
-`current` 返回；每次 prompt 会先把仍受支持的持久化值写入 acpx 的 desired config，再启动
-queue owner，使新 ACP session 通过 acpx 的 reconnect replay 恢复该值。这样 adapter/queue owner
-随任务结束而重建时，Web 重载和实际 Agent 运行都不会回到 adapter 默认值；若 adapter 不再广告
+`current` 返回；每次 prompt 会先把仍受支持的持久化值作为会话启动参数带上（新 worker 在创建/加载
+ACP session 时应用），因此 warm worker 被回收、Web 重载或 daemon 重启后，Agent 都不会回到
+adapter 默认值；若 adapter 不再广告
 该值则采用当前受支持值，不阻断 prompt。adapter 报告的 `current` 在 `available` 非空时也必须位于
 其中，否则 GET 与 timeout 对账都将其规范化为未设置，避免向 Web 返回或持久化不受支持的值。
 串行队列出闸时，ControlService 会为最坏 90 秒的 set + readback 预留完整预算；剩余时间不足的
@@ -429,7 +428,7 @@ ConversationPromptRequestDto and the public sanitizer whitelist optional agentMe
 
 `forkSession({ chatKey, sourceAlias, targetAlias, requestId })` forks a stable
 ordinary session into a new logical + transport session. It refuses while the
-source is running, when the target alias exists, when the source's acpx record
+source is running, when the target alias exists, when the source's session record
 holds no history, and when the target alias is product-owned. An identical
 replay (same chat scope, requested source alias, requested target alias, and
 request id) returns the existing target, including after the source was
@@ -469,7 +468,7 @@ node is located by prompt digest, never by position: a rewritten, cleared, or
 reset record fails closed with `session-fork-source-changed`, duplicate
 identical prompts without a usable ordinal fail with
 `session-fork-node-ambiguous`, and an id this core never recorded fails with
-`session-fork-node-unavailable`. Media prompts skip the ledger entry (the acpx
+`session-fork-node-unavailable`. Media prompts skip the ledger entry (the session
 record interleaves image markers into the user text, so a digest could not
 match), so those rows offer no fork control.
 

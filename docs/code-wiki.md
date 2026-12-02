@@ -17,14 +17,12 @@ This Wiki is aimed at reading/maintaining the code: it lays out the system bound
 
 ## 1. System Overview
 
-At its core, `xacpx` is a bridging system of "message channel ↔ command routing ↔ acpx session driving":
+At its core, `xacpx` is a bridging system of "message channel ↔ command routing ↔ ACP agent driving":
 
 - Inbound: receives messages from channels such as WeChat/Feishu/CLI (chatKey identifies the conversation).
 - Router: parses slash commands (`/ss`, `/use`, `/cancel`…) and plain text; commands land on a handler; plain text becomes a prompt.
-- Sessions: maintains the mapping from "logical session" (alias/agent/workspace/context/reply mode) to "transport session" (acpx named session).
-- Transport: provides a unified abstraction over `ensureSession/prompt/cancel/setMode`, implemented concretely via:
-  - `acpx-cli` (directly spawn `acpx` + optional `node-pty`)
-  - `acpx-bridge` (subprocess bridge + JSONL protocol, isolation and stronger concurrency/event handling)
+- Sessions: maintains the mapping from "logical session" (alias/agent/workspace/context/reply mode) to "transport session" (the named session the runtime drives).
+- Transport: one implementation of `ensureSession/prompt/cancel/setMode` — `BridgeTransport` talking NDJSON to the bridge subprocess, which hosts the native ACP `RuntimeEngine`. There is no second execution lane.
 - Orchestration (optional): under a coordinator session, manages task delegation, progress reporting, human confirmation, group aggregation, etc., across multiple worker sessions.
 - Agent Messaging (optional): a separate one-way `agent_list` / `agent_send` path for peer updates between authorized managed sessions. Local delivery is queue-first; it does not create tasks or wait for peer model output.
 - Daemon: runs in the background (start/status/stop), maintains metadata such as pid/status/log, and hosts the orchestration IPC server.
@@ -55,7 +53,7 @@ Key repository entrypoints:
   - Typical APIs:
     - `createSession()/attachSession()`: [session-service.ts](../src/sessions/session-service.ts)
     - `useSession()/getCurrentSession()/listSessions()`: [session-service.ts](../src/sessions/session-service.ts)
-- Transport session (acpx-layer named session): the `transportSession` string; `xacpx` uses it as the underlying session name, and the actual execution happens in the transport.
+- Transport session (the named session the runtime drives): the `transportSession` string; `xacpx` uses it as the underlying session name, and the actual execution happens behind the transport.
   - `ResolvedSession` is the full context "routed to the transport" (including cwd/agentCommand/transportSession…): [transport/types.ts](../src/transport/types.ts)
 
 ### 2.3 ReplyMode / ModeId
@@ -66,7 +64,7 @@ Key repository entrypoints:
 ### 2.4 Orchestration: Coordinator / Worker / Task / Group
 
 - coordinatorSession: the coordinator session (usually equal to the current transportSession, or coming from an external MCP identity)
-- workerSession: the delegated execution session (acpx session name)
+- workerSession: the delegated execution session (the worker's transport session name)
 - task: a single delegation unit (states: pending/needs_confirmation/running/completed/failed/cancelled…)
 - group: a task group that aggregates multiple tasks and supports fan-out/fan-in
 
@@ -86,10 +84,10 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
   - Depends on: `SessionService`, `SessionTransport`, `ConfigStore`, `AppConfig`, `OrchestrationService` (optional), `QuotaManager` (optional)
 - SessionService (logical session + state persistence)
   - Depends on: `AppConfig`, `StateStore`
-- Transport (acpx-cli / acpx-bridge)
-  - Depends on: the `acpx` CLI; (optional) `node-pty`; (in bridge mode) the bridge subprocess
-- Bridge (subprocess)
-  - Depends on: the bridge JSONL protocol, the `acpx` CLI; emits events (progress/segment) via stdout
+- Transport (`BridgeTransport`)
+  - Depends on: the bridge subprocess protocol only — no external CLI
+- Bridge (subprocess, `src/bridge/bridge-main.ts`)
+  - Depends on: `RuntimeEngine` + the native ACP base in `src/acp/`; emits events (progress/segment) via stdout
 - Daemon (background process control)
   - Depends on: runtime files (pid/status/log) and process management (spawn/terminate)
 - Orchestration (optional)
@@ -99,7 +97,7 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
 - MCP (optional)
   - Depends on: `@modelcontextprotocol/sdk`; calls in-daemon services through orchestration IPC
 
-### 3.2 Main-path Data Flow (from WeChat to acpx)
+### 3.2 Main-path Data Flow (from WeChat to the agent)
 
 1. A channel receives a message (chatKey + text + optional media)
 2. `ConsoleAgent.chat()` calls `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`
@@ -107,8 +105,7 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
    - starting with `/`: `parseCommand()` dispatches to handlers
    - otherwise: treats it as a `prompt`, resolves the current session, and goes through `transport.prompt()`
 4. Transport execution:
-   - `acpx-cli`: spawns `acpx ... prompt` and aggregates the output
-   - `acpx-bridge`: sends a JSONL request to the bridge; the bridge handles scheduling/writing back events
+   - `BridgeTransport` sends a NDJSON request to the bridge; the bridge hands it to `RuntimeEngine`, which drives a runtime worker → `src/acp/` → the ACP agent, and streams events back
 5. reply goes back to the channel (output as stream/verbose/final per the strategy)
 
 ---
@@ -159,10 +156,9 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
   - `loadConfig()` + `createAppLogger()`: [main.ts](../src/main.ts)
 - State and sessions:
   - `StateStore.load()` + `new SessionService(...)`: [main.ts](../src/main.ts)
-  - At startup, `computeAgentOverlayEntries(config)` provisions config-derived `xacpx-managed-*` aliases into `~/.acpx/config.json` via `ensureAgentOverlays` so new structured launches resolve on Windows. Module: [acpx-agent-overlay.ts](../src/transport/acpx-agent-overlay.ts)
-- transport selection:
-  - `acpx-bridge`: `spawnAcpxBridgeClient()` + `new AcpxBridgeTransport(...)`: [main.ts](../src/main.ts)
-  - `acpx-cli`: `new AcpxCliTransport(...)`: [main.ts](../src/main.ts)
+- transport:
+  - `spawnBridgeClient()` + `new BridgeTransport(...)`: [main.ts](../src/main.ts), [bridge-transport.ts](../src/transport/bridge/bridge-transport.ts)
+  - the bridge host builds the single `RuntimeEngine` and serves it: [bridge-main.ts](../src/bridge/bridge-main.ts)
 - orchestration:
   - `new OrchestrationService({... injected callbacks ...})`: [main.ts](../src/main.ts)
   - hosts the IPC server within the daemon: `new OrchestrationServer(...)`: [main.ts](../src/main.ts)
@@ -252,39 +248,41 @@ ConsoleAgent is the adaptation layer from "channel message protocol → router p
 
 Unified boundary: `SessionTransport`: [transport/types.ts](../src/transport/types.ts)
 
-Before entering that boundary, [resolve-agent-command.ts](../src/config/resolve-agent-command.ts) resolves an explicit per-agent command first, then xacpx's exact managed Codex/Claude npx pin, then the local/native fallback for other drivers. Generated managed commands recorded in session state are derived state: [SessionService](../src/sessions/session-service.ts) refreshes them from the current configured/default pin after restart, while preserving genuinely custom recorded commands.
+There is one implementation: [bridge-transport.ts](../src/transport/bridge/bridge-transport.ts) speaks NDJSON to the bridge subprocess and exposes `ensureSession/prompt/setMode/cancel/hasSession` plus the lifecycle operations (`releaseLogicalSession`, `deleteSession`, `removeSession`). Support modules alongside it are transport-agnostic: prompt streaming/aggregation, media sizing, tool-event shaping, native session history, model restore, quota-gated reply sinks, and the durable orphan registry.
 
-Structured launches (managed pins, hermes shim, local fallbacks, user `argv`) are modeled as an `AgentLaunchSpec` ([agent-launch.ts](../src/config/agent-launch.ts)): `acpxAgent` (positional: content-addressed alias or bare driver), `agentCommand` (canonical acpx session identity), `agentArgv`, and `rawCommand` (legacy / historical `acpx --agent` selector; Windows built-in history is recovered by acpx 0.13 record backfill). Alias provisioning merges `{argv}` entries into `~/.acpx/config.json` under a proper-lockfile ([acpx-agent-overlay.ts](../src/transport/acpx-agent-overlay.ts)); legacy session records are backfilled with `agent_argv` only on exact identity match ([acpx-session-argv-migration.ts](../src/transport/acpx-session-argv-migration.ts)). Persisted preinstalled commands count as derived managed identity only when they match the trusted runtime adapter root and the complete immutable release/package layout; the broader path-shape classifier is fencing-only. The agent selection rule lives in exactly one place — `appendAgentAndTail` in [acpx-command-builder.ts](../src/transport/acpx-command-builder.ts) — and every transport and management by-pass (status/list/reap/doctor) routes through it.
+Before entering that boundary, [resolve-agent-command.ts](../src/config/resolve-agent-command.ts) resolves an explicit per-agent command first, then xacpx's exact managed Codex/Claude npx pin, then the driver fallback in [agent-registry.ts](../src/acp/agent-registry.ts). Generated managed commands recorded in session state are derived state: [SessionService](../src/sessions/session-service.ts) refreshes them from the current configured/default pin after restart, while preserving genuinely custom recorded commands.
 
-On Windows, a `LogicalSession` whose recorded `transport_agent_command` is a multi-token raw command, or a single-token command that does NOT round-trip losslessly as `[command]`, cannot be launched because acpx rejects raw `--agent` strings there. Convert the agent to structured `argv` in config (see [config-reference.md](./config-reference.md#windows-raw-command-migration)) or rely on acpx record backfill when identity matches exactly. The fail-closed guarantee in `resolveLaunchSpec` ([session-service.ts](../src/sessions/session-service.ts)) stays unchanged when identity cannot be proven or the default is derived.
+Structured launches (managed pins, hermes shim, local fallbacks, user `argv`) are modeled as an `AgentLaunchSpec` ([agent-launch.ts](../src/config/agent-launch.ts)): `acpxAgent` (content-addressed alias or bare driver), `agentCommand` (canonical launch identity), `agentArgv`, and `rawCommand` (legacy single-string selector). The field names are retained from the previous engine so persisted state, remote clients and the control DTOs keep comparing like with like; nothing reads the retired `~/.acpx/config.json`. Persisted preinstalled commands count as derived managed identity only when they match the trusted runtime adapter root and the complete immutable release/package layout; the broader path-shape classifier is fencing-only.
+
+On Windows, a `LogicalSession` whose recorded `transport_agent_command` is a multi-token raw command, or a single-token command that does NOT round-trip losslessly as `[command]`, cannot be launched as a raw string; convert the agent to structured `argv` in config (see [config-reference.md](./config-reference.md#windows-raw-command-migration)). The fail-closed guarantee in `resolveLaunchSpec` ([session-service.ts](../src/sessions/session-service.ts)) stays unchanged when identity cannot be proven or the default is derived.
+
+`SessionTransport` operations carry their own progress/streaming callbacks rather than exposing argv plumbing:
 
 - `ensureSession()`: creates/ensures the underlying session exists for a given `ResolvedSession`, and can report back `EnsureSessionProgress` (spawn/initializing/ready or note)
 - `prompt()`: sends a prompt, supporting a reply callback (streaming) and `PromptOptions` (media, onSegment)
 - `cancel()/setMode()/hasSession()`: control-type operations
 
-Two lanes, one contract:
+The engine behind the transport is described in [§5.7.1](#571-native-acp-runtime-srcacp) and [§5.8](#58-bridge-srcbridge).
 
-- `acpx-cli`: [src/transport/acpx-cli](../src/transport/acpx-cli) — spawns `acpx` directly (PTY for bare agents)
-- `acpx-bridge`: [src/transport/acpx-bridge](../src/transport/acpx-bridge) — drives `acpx` from the bridge subprocess
+### 5.7.1 Native ACP Runtime (src/acp/)
 
-argv construction for both implementations is centralized in the pure shared module [acpx-command-builder.ts](../src/transport/acpx-command-builder.ts) (no `this`, no I/O; its only import beyond `config/types` is the shared `permission-mode-flag` helper): permission/ttl/model/session/prompt/query args plus `isMissingAcpxSessionError` and `parseAcpxSessionRecordId`, including the permission defaults (`DEFAULT_PERMISSION_MODE`, `DEFAULT_NON_INTERACTIVE`). It is the single source of truth for the shared/global argv prefix (format, cwd, permission, model, ttl, verbose, and agent selection). Ordinary operations still build their own tails, while Agent Messaging uses the shared `buildQueueMessagePromptArgs` helper so both transports produce the exact same `prompt -s <name> --no-wait <envelope>` queue submission.
+`src/acp/` is xacpx's own ACP base, built directly on `@agentclientprotocol/sdk` — no third-party CLI in the path:
 
-Per-operation orchestration is shared too (Phase 1–4 unification): the two lanes keep only their argv builders, runners, env/timeout/stage wiring, record caches, affinity guards, and error mapping — the shells live in shared modules and cross-lane argv parity is pinned by [cli-bridge-argv-parity.test.ts](../tests/unit/transport/golden/cli-bridge-argv-parity.test.ts):
+- process + JSON-RPC transport with framing limits: [acp-process.ts](../src/acp/acp-process.ts), [acp-client.ts](../src/acp/acp-client.ts)
+- typed runtime contract (`ensureSession`/`prompt`/`cancel`/`setMode`/`setModel`/`listSessions`/`closeSession`): [native-acp-runtime.ts](../src/acp/native-acp-runtime.ts)
+- native session store (`<core home>/acp-sessions`, one JSON record per session key, atomic tmp+rename): [acp-session-store.ts](../src/acp/acp-session-store.ts)
+- launch table for every supported driver (argv, aliases, local fallbacks): [agent-registry.ts](../src/acp/agent-registry.ts)
+- model catalog probe: [acp-model-inspector.ts](../src/acp/acp-model-inspector.ts)
 
-- spawn substrate (capture, timeout/abort racing, PTY env): [acpx-spawn.ts](../src/transport/acpx-spawn.ts)
-- queue-owner / persisted-effort / overflow-cleanup orchestration: [acpx-session-ops.ts](../src/transport/acpx-session-ops.ts)
-- ensure / streaming-prompt shell / setModel-with-native-recovery: [acpx-ensure-session.ts](../src/transport/acpx-ensure-session.ts), [acpx-streaming-prompt.ts](../src/transport/acpx-streaming-prompt.ts), [native-model-restore.ts](../src/transport/native-model-restore.ts)
-- the twelve thin session commands (tail/history, get-model, list, remove, has, delete, free-warm, is-warm, cancel, agent-session-id, set-mode, resume): [acpx-session-commands.ts](../src/transport/acpx-session-commands.ts)
-
-Capability probing stays per-lane (e.g. the bridge `--verbose` probe, the CLI PTY path).
+Capability-gated session attach: `resume` when the agent advertises it, else `session/load` when `loadSession` is true, else a new session; `session/list` is never sent unadvertised — the engine answers that query from the native session store instead.
 
 ### 5.8 Bridge (src/bridge/*)
 
-The Bridge's goal is to isolate the acpx driving into a subprocess and provide a more controllable concurrency/event channel.
+The Bridge isolates the engine into a subprocess and provides a controllable concurrency/event channel.
 
 Protocol:
 
-- method: `ensureSession/hasSession/prompt/setMode/cancel/removeSession/...`: [acpx-bridge-protocol.ts](../src/transport/acpx-bridge/acpx-bridge-protocol.ts)
+- method: `ensureSession/hasSession/prompt/setMode/setModel/cancel/removeSession/releaseLogicalSession/...`: [bridge-protocol.ts](../src/transport/bridge/bridge-protocol.ts)
 - message: request/response + event (`prompt.segment`, `session.progress`, `session.note`)
 
 Server side:
@@ -294,11 +292,11 @@ Server side:
   - Requests for `SESSION_SCOPED_METHODS` form a scheduleKey based on `[agentIdentity,cwd,name]`; the same key is serialized
   - `cancel`/`isSessionWarm` and the read-only `getSessionModel`/`getSessionEffort` go through the `control` lane (preempts a running turn, which `prompt` occupies unboundedly); everything else — including mutating `setModel`/`setSessionEffort` — queues on the `normal` lane: [bridge-server.ts](../src/bridge/bridge-server.ts)
 
-Engines (`src/bridge/engine/`):
+Engine (`src/bridge/engine/`):
 
-- `BridgeRuntime` **is** the `cli` engine (`readonly kind = "cli"`): [bridge-runtime.ts](../src/bridge/bridge-runtime.ts). The old `CliEngine` pure-delegation shell is gone.
-- `EngineRouter` fronts both engines and routes every call by session affinity ([session-engine-binding.ts](../src/bridge/engine/session-engine-binding.ts)): the first session-scoped call binds the session, a later request declaring a different engine fails closed: [engine-router.ts](../src/bridge/engine/engine-router.ts)
-- `RuntimeEngine` (`kind = "runtime"`) serves the runtime lane with worker processes, fences, and journals: [runtime-engine.ts](../src/bridge/engine/runtime-engine.ts)
+- `RuntimeEngine` is the only engine: [runtime-engine.ts](../src/bridge/engine/runtime-engine.ts). It owns a per-logical-session worker child process, the durable ownership fence, the queue journal, and the transcript write. There is no second engine and no router; `bridge-main.ts` constructs it directly.
+- `runtime/runtime-adapter.ts` is the boundary between the engine's worker RPC and the native ACP base ([§5.7.1](#571-native-acp-runtime-srcacp)): it spawns the agent, maps permission/elicitation traffic both ways, and normalizes agent events into `XacpxRuntimeEvent`.
+- Liveness, model/effort, capability probing and history mapping live beside it (`runtime-capability.ts`, `native-session-history.ts`, `npm run lint:acpx-imports` keeps the base free of external CLI imports).
 
 ### 5.9 Daemon (src/daemon/*)
 

@@ -8,7 +8,7 @@
 
 - **Node.js ≥ 22.13** 或 **Bun**（Bun 用于开发脚本和构建；Node 可运行构建产物）
 - 微信、飞书或元宝账号（取决于你要测试的频道；仅阅读代码无需任何账号）
-- `acpx` 及目标智能体 CLI（codex / claude / gemini 等）可在机器上正常运行
+- 目标智能体 CLI（codex / claude / gemini 等）可在机器上正常运行
 
 ### 克隆与安装
 
@@ -100,7 +100,7 @@ bun run dry-run --chat-key wx:test -- \
 | 目录 | 命令 | 适用场景 |
 | --- | --- | --- |
 | `tests/unit/` | `npm test` 或 `npm run test:unit` | 默认；镜像 `src/` 结构；在 CI 中运行 |
-| `tests/smoke/` | `npm run test:smoke` | 真实 `acpx` / 真实 IM 协议；手动运行，不在 CI 中运行 |
+| `tests/smoke/` | `npm run test:smoke` | 真实 Agent 凭据 / 真实 IM 协议；手动运行，不在 CI 中运行 |
 | `tests/helpers/`、`tests/fixtures/` | — | 共享工具和静态数据 |
 
 测试运行器为 `scripts/run-tests.mjs` → `scripts/run-tests-lib.mjs::buildTestPlan`。在执行测试计划之前，它先运行三个构建步骤（`build:relay-protocol`、`dist/plugin-api` 打包、runtime-worker + 桥接打包）；测试计划本身以 `tsc --noEmit` 开头，随后为每个 `*.test.ts` 文件单独启动一个 `bun test` 进程；当测试根目录为 `tests/unit` 时，最后追加运行一次 `test:web`。如需修改运行器行为，只修改这两个脚本。
@@ -132,8 +132,8 @@ xacpx/
 ├── weacpx-compat/      # 已废弃的兼容 shim 包（转发 weacpx/plugin-api）
 ├── tests/
 │   ├── unit/           # 默认单元测试
-│   ├── smoke/          # 真实 acpx / 真实账号测试
-│   ├── compat/         # acpx 兼容性 smoke（真实二进制）
+│   ├── smoke/          # 真实 Agent / 真实账号测试
+│   ├── compat/         # 行为兼容性 smoke（需要真实基础设施）
 │   ├── integration/    # 跨模块测试
 │   ├── helpers/        # 共享 fixture 和 mock
 │   └── fixtures/       # 静态测试数据
@@ -163,8 +163,9 @@ xacpx/
 | `src/channels/` | 频道注册表；内置 `weixin`；向插件暴露 `MessageChannelRuntime` |
 | `src/commands/` | 命令解析 + 处理器 + 路由器 |
 | `src/sessions/` | 逻辑会话（`state.json` 持久化）+ `AsyncMutex` 串行化 |
-| `src/transport/` | `acpx` 桥接抽象 + `acpx-cli` 和 `acpx-bridge` 实现 |
-| `src/bridge/` | `acpx-bridge` 子进程入口和 JSONL 协议 |
+| `src/transport/` | `BridgeTransport` + 共享的 Agent 对接逻辑（提示词、媒体、工具事件、原生历史） |
+| `src/bridge/` | 桥接子进程入口、NDJSON 协议和唯一的原生 ACP 引擎 |
+| `src/acp/` | 原生 ACP 基础层：进程/JSON-RPC 客户端、运行时契约、会话存储、Agent 启动表 |
 | `src/orchestration/` | 多智能体编排服务 + IPC 服务器/客户端 + 状态机 |
 | `src/mcp/` | `xacpx mcp-stdio` — 将编排能力暴露为 MCP 服务器 |
 | `src/daemon/` | 守护进程控制器、状态/PID 文件、运行时元数据 |
@@ -260,7 +261,7 @@ Tag 命名约定：
 | 添加新的斜杠命令 | `src/commands/parse-command.ts` → `src/commands/handlers/` → `src/commands/command-router.ts` → `tests/unit/commands/` |
 | 修改命令的回复格式 | `src/formatting/` 渲染函数 |
 | 添加新频道（飞书、Slack、Discord 等） | **不要**修改 `src/channels/` — 请参阅[频道插件开发](/zh/plugins/development)并创建 `packages/channel-<type>/` |
-| 修改 acpx 调用方式（参数、PTY、超时） | `src/transport/acpx-cli/` 或 `src/transport/acpx-bridge/`；保持 `SessionTransport` 接口稳定 |
+| 修改 Agent 调用方式（参数、shim、超时） | `src/acp/agent-registry.ts`、`src/config/resolve-agent-command.ts`、`src/adapters/`；保持 `SessionTransport` 接口稳定 |
 | 添加或修改编排能力 | `src/orchestration/orchestration-service.ts` + IPC 相关文件；测试在 `tests/unit/orchestration/` |
 | 修改守护进程的 start/stop 行为 | `src/daemon/`；若状态字段有变更，同步更新 `daemon-status.ts` 和本文档站 |
 | 修改 `xacpx doctor` | `src/doctor/index.ts` 及其探针 |

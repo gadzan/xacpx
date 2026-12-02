@@ -2,7 +2,7 @@
 
 ![xacpx.png](xacpx_banner.png)
 
-> Remotely drive Codex, Claude Code, and other acpx sessions from WeChat, Feishu, Yuanbao, or Discord.
+> Remotely drive Codex, Claude Code, and other ACP agent sessions from WeChat, Feishu, Yuanbao, or Discord.
 
 [![npm](https://img.shields.io/npm/v/@ganglion/xacpx?style=flat-square)](https://www.npmjs.com/package/@ganglion/xacpx)
 [![Node.js Version](https://img.shields.io/node/v/@ganglion/xacpx?style=flat-square)](https://nodejs.org)
@@ -13,7 +13,7 @@ English · **[中文](./docs/zh/README_zh.md)**
 
 ## What is this
 
-`xacpx` is a tool that lets you control ACP agents such as Codex / Claude Code / Gemini / OpenCode directly from WeChat, Feishu, Yuanbao, or Discord. It connects chat messages to your agent CLI sessions through `acpx`, so you can, right from your phone:
+`xacpx` is a tool that lets you control ACP agents such as Codex / Claude Code / Gemini / OpenCode directly from WeChat, Feishu, Yuanbao, or Discord. It connects chat messages to your agent sessions through its own ACP runtime, so you can, right from your phone:
 
 - Create and switch between sessions
 - Have the agent keep working in a specific project directory
@@ -147,7 +147,7 @@ The essentials to get going. Full references: **CLI → [cli-reference.md](./doc
 | `/ssn <agent> -d <path>` | Attach to a local agent's [native session](./docs/native-sessions.md) |
 | `/use <alias>` | Switch the current session |
 | `/status` · `/cancel` | Show status · stop the current task |
-| `/model` · `/mode` | Switch the LLM model · set the acpx mode |
+| `/model` · `/mode` | Switch the LLM model · set the agent mode |
 | `/replymode stream\|verbose\|final` | Change how replies stream |
 | `/lt <time> <message>` | Schedule a one-time future message ([/later](./docs/later-command.md)) |
 | `/dg <agent> <task>` | Delegate a subtask to another agent |

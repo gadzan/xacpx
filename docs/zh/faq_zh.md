@@ -2,24 +2,29 @@
 
 ## `/ss new` 失败怎么办？
 
-如果你在微信里创建会话失败，最常见的情况不是 `xacpx` 命令格式错了，而是底层会话没有成功创建。
+如果你在微信里创建会话失败，最常见的原因不是 `xacpx` 命令格式错了，而是 agent 本身无法在该目录启动。
 
-你可以先试这两步：
-
-1. 在终端里确认当前项目目录和 agent 本身可用
-2. 如果你熟悉 `acpx`，先手动创建一个会话，再在微信里挂回去
-
-例如，你可以先在本地创建一个会话：
+运行 doctor 探测，它会报告真实原因（二进制缺失、凭据缺失、cwd 错误、权限策略问题）：
 
 ```bash
-./node_modules/.bin/acpx --verbose --cwd /absolute/workspace/path codex sessions new --name existing-demo
+xacpx doctor --smoke --agent codex --workspace backend --verbose
 ```
 
-然后在微信里把它挂回来：
+也可以确认 agent 本身能在该目录独立工作——在终端里启动一次（例如 `codex`）并登录。
+
+如果你想要的会话已经存在于 agent 自己的 CLI 中，挂载它，而不是新建：
 
 ```text
-/ss attach demo -a codex --ws backend --name existing-demo
+/ssn codex --ws backend
 ```
+
+也可以按 id 挂载指定会话：
+
+```text
+/ssn attach <sessionId> -a demo --ws backend
+```
+
+参见 [native-sessions.md](./native-sessions_zh.md)。
 
 ## `/mode <id>` 里的 `<id>` 是什么？
 

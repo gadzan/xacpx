@@ -20,7 +20,7 @@
 | 管理会话 | `/sessions`、`/session ...`、`/ss ...`、`/use ...` |
 | 接入本地 Agent 原生会话 | `/ssn ...`、`/ss attach native ...` |
 | 调整回复方式 | `/replymode ...` |
-| 调整 acpx mode | `/mode ...` |
+| 调整 agent 模式 | `/mode ...` |
 | 查看或切换模型 | `/model ...` |
 | 取消当前任务 | `/cancel`、`/stop` |
 | 修改配置 | `/config ...` |
@@ -56,7 +56,7 @@ Agent 是你要驱动的底层工具配置，例如 `codex`、`claude`、`kimi`�
 | 命令 | 说明 |
 |------|------|
 | `/agents` | 查看已注册的 agent |
-| `/agent add <codex|claude|ante|pi|openclaw|gemini|cursor|copilot|droid|deepseek-harness|factory-droid|factorydroid|goose|grok-build|hermes|iflow|kilocode|kimi|kiro|mcode|mux|octomind|omp|opencode|pool|qoder|qwen|reasonix|trae|zeroclaw>` | 添加一个内置 agent 模板；已存在且配置不同的同名 agent 不会被覆盖 |
+| `/agent add <codex|claude|ante|pi|openclaw|gemini|cursor|copilot|droid|deepseek-harness|factory-droid|factorydroid|goose|grok-build|hermes|iflow|kilocode|kimi|kiro|mcode|mux|octomind|omp|opencode|pool|qoder|qwen|reasonix|trae|zeroclaw|antigravity|devin|fast-agent|fx|junie>` | 添加一个内置 agent 模板；已存在且配置不同的同名 agent 不会被覆盖 |
 | `/agent add <template> --model <id>` | 添加（或更新）agent 并设置其默认模型（例如 `gpt-5.2[high]`），该 agent 的每个会话默认使用，除非被覆盖 |
 | `/agent rm <name>` | 删除一个 agent |
 
@@ -146,7 +146,7 @@ Session 是你在微信里操作的逻辑会话。每个会话绑定一个 agent
 
 ### 绑定已有底层会话
 
-如果底层 `acpx` 会话已经存在，可以把它挂回微信里的逻辑会话。别名必须是空闲的：挂到已有别名上会被拒绝（先删除或重置它），以免旧逻辑身份被无声弃置。
+如果底层会话已经存在，可以把它挂回微信里的逻辑会话。别名必须是空闲的：挂到已有别名上会被拒绝（先删除或重置它），以免旧逻辑身份被无声弃置。
 
 | 命令 | 说明 |
 |------|------|
@@ -223,7 +223,7 @@ Session 是你在微信里操作的逻辑会话。每个会话绑定一个 agent
 - 想看 agent 在做什么，用 `verbose`。
 - 只想少收消息，用 `final`。
 
-## acpx mode
+## Agent 模式
 
 `/mode` 直接传给底层 agent。可用值取决于你使用的 agent。
 
@@ -246,7 +246,7 @@ Session 是你在微信里操作的逻辑会话。每个会话绑定一个 agent
 
 ## 模型
 
-`/model` 查看或切换当前会话的 LLM 模型。acpx 会用 agent 公布的模型校验 id，并把它应用到运行中的会话（活跃回合中立即生效，否则从下一回合开始）。设置模型有三种方式，优先级从低到高：agent 默认值（`/agent add <template> --model <id>`）、会话级固定（`/session new ... --model <id>`）和实时切换（`/model <id>`）。
+`/model` 查看或切换当前会话的 LLM 模型。xacpx 会用 agent 公布的模型校验 id，并把它应用到运行中的会话（活跃回合中立即生效，否则从下一回合开始）。设置模型有三种方式，优先级从低到高：agent 默认值（`/agent add <template> --model <id>`）、会话级固定（`/session new ... --model <id>`）和实时切换（`/model <id>`）。
 
 | 命令 | 说明 |
 |------|------|
@@ -260,7 +260,7 @@ Session 是你在微信里操作的逻辑会话。每个会话绑定一个 agent
 /model gpt-5.2[high]
 ```
 
-OMP 模型恢复：如果 native 会话报告确切的 `Could not restore model <id>` 失败，裸 `/model` 会以对该会话确切启动方式的冷探针重新读取当前选项（在应用前，已保存的选择保持 `current`；探针失败显示的是诊断信息，而不是模型列表）。然后 `/model <exact id>` 会先重试正常设置，只有那个确切失败才会运行有界的 native 修复（`--resume <native id> --model <id>` 加上 `switch_session`，同一个 native 会话 id/文件，不编辑 JSONL，不发送 prompt）。修复后的 native 模型会先通过正常 acpx setter 同步，然后才提交逻辑模型；部分同步会如实上报，用同一条命令重试是安全的。当 acpx 队列所有者持有该会话时，修复会拒绝——先释放它（或等它空闲超时）再重试。历史记录会保留，原始消息永远不会被重发。Dashboard 流程见 [relay-web-module](../relay-web-module.md)；wire 细节见 [control-module](../control-module.md)。
+OMP 模型恢复：如果 native 会话报告确切的 `Could not restore model <id>` 失败，裸 `/model` 会以对该会话确切启动方式的冷探针重新读取当前选项（在应用前，已保存的选择保持 `current`；探针失败显示的是诊断信息，而不是模型列表）。然后 `/model <exact id>` 会先重试正常设置，只有那个确切失败才会运行有界的 native 修复（`--resume <native id> --model <id>` 加上 `switch_session`，同一个 native 会话 id/文件，不编辑 JSONL，不发送 prompt）。修复后的 native 模型会先通过正常 ACP setter 同步，然后才提交逻辑模型；部分同步会如实上报，用同一条命令重试是安全的。当该会话的回合或恢复仍在进行时，修复会拒绝——先等它结束再重试。历史记录会保留，原始消息永远不会被重发。Dashboard 流程见 [relay-web-module](../relay-web-module.md)；wire 细节见 [control-module](../control-module.md)。
 
 ## 配置
 
@@ -275,7 +275,7 @@ OMP 模型恢复：如果 native 会话报告确切的 `Could not restore model 
 
 - `language`
 - `transport.type`
-- `transport.command`
+- `transport.command`（已退役；为兼容仍会写入，但不再读取）
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`

@@ -43,7 +43,7 @@ Examples:
 **Fixed fields:**
 
 - `transport.type`
-- `transport.command`
+- `transport.command` (retired; written for compatibility, no longer read)
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`
@@ -71,7 +71,9 @@ Examples:
 
 > **Performance logging** (`logging.perf.*`) is not on the `/config set` whitelist. To enable it, edit `~/.xacpx/config.json` directly and restart the daemon — the perf tracer is bound at startup.
 
-> **Transport topology** (`transport.type`, `transport.command`) is written to disk but does not hot-apply: the live transport keeps its current values until the daemon restarts (`config.topology_pending_restart` is logged). Every other path above hot-applies. Restart with `xacpx restart`.
+> **Transport topology** (`transport.type`) is written to disk but does not hot-apply: the live transport keeps its current value until the daemon restarts (`config.topology_pending_restart` is logged). Every other path above hot-applies. Restart with `xacpx restart`.
+
+> **`transport.command` is retired.** The command is still accepted and written to the file for compatibility, but nothing reads it any more — the engine launches agents itself. Use `agents.<name>.command` or `argv` instead.
 
 > **Feishu credentials and multi-channel config** are best managed from the terminal: `xacpx channel add feishu`.
 

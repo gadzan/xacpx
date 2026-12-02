@@ -4,14 +4,12 @@ An architecture reference for code readers and maintainers. This page covers sys
 
 ## Mental model
 
-xacpx is a "message channel ↔ command router ↔ acpx session driver" bridge:
+xacpx is a "message channel ↔ command router ↔ ACP agent session driver" bridge:
 
 - **Inbound:** Messages arrive from WeChat, Feishu, CLI, etc. Each conversation is identified by a `chatKey`.
 - **Router:** Parses slash commands (`/ss`, `/use`, `/cancel`, …) and plain text. Commands dispatch to handlers; plain text becomes a prompt to the current session.
-- **Sessions:** Maintains a mapping from logical sessions (alias / agent / workspace / context / reply mode) to transport sessions (acpx named sessions).
-- **Transport:** Abstracts `ensureSession / prompt / cancel / setMode` uniformly. Two concrete implementations:
-  - `acpx-cli` — spawns `acpx` directly (with optional `node-pty` PTY allocation).
-  - `acpx-bridge` — isolated bridge subprocess + JSONL protocol; stronger concurrency and event handling.
+- **Sessions:** Maintains a mapping from logical sessions (alias / agent / workspace / context / reply mode) to transport sessions (the ACP conversation the runtime drives).
+- **Transport:** Abstracts `ensureSession / prompt / cancel / setMode` uniformly. There is one implementation: a bridge subprocess over a NDJSON protocol, hosting the native ACP engine that xacpx owns.
 - **Orchestration** (optional): Under a coordinator session, manages task delegation to multiple worker sessions — progress reporting, human confirmation, group fan-out/fan-in.
 - **Daemon:** Background process lifecycle (start / status / stop). Maintains PID, status, log metadata and hosts the orchestration IPC server.
 - **MCP** (optional): Exposes orchestration capabilities as an MCP stdio server to external hosts (Codex, Claude Code, etc.).
@@ -41,7 +39,7 @@ xacpx is a "message channel ↔ command router ↔ acpx session driver" bridge:
 
 ## Command routing
 
-### Data flow (WeChat to acpx)
+### Data flow (WeChat to the agent)
 
 1. Channel receives a message (`chatKey` + text + optional media).
 2. `ConsoleAgent.chat()` calls `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`.
@@ -49,8 +47,7 @@ xacpx is a "message channel ↔ command router ↔ acpx session driver" bridge:
    - `/`-prefixed input: `parseCommand()` dispatches to the appropriate handler.
    - Plain text: treated as a prompt, resolved to the current session, forwarded to `transport.prompt()`.
 4. Transport executes:
-   - `acpx-cli`: spawns `acpx ... prompt` and aggregates output.
-   - `acpx-bridge`: sends a JSONL request to the bridge; the bridge handles scheduling and writes back events.
+   - The bridge subprocess hands the request to the native ACP engine, which drives a per-session runtime worker → the agent, and streams events back.
 5. Reply flows back to the channel (stream / verbose / final, depending on the configured reply mode).
 
 ### Key components
@@ -71,7 +68,7 @@ See [Commands Module](/development/commands-module) for the full module descript
 - `createSession()` / `attachSession()`: [`src/sessions/session-service.ts`](https://github.com/gadzan/xacpx/blob/main/src/sessions/session-service.ts)
 - `useSession()` / `getCurrentSession()` / `listSessions()`: same file.
 
-**Transport session** (acpx-managed) — the `transportSession` string used as the underlying acpx named session name. `ResolvedSession` is the complete routing context passed to transport (includes `cwd`, `agentCommand`, `transportSession`, …): [`src/transport/types.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/types.ts)
+**Transport session** — the `transportSession` string used as the underlying session name. `ResolvedSession` is the complete routing context passed to transport (includes `cwd`, `agentCommand`, `transportSession`, …): [`src/transport/types.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/types.ts)
 
 ### Core data concepts
 
@@ -95,18 +92,17 @@ interface SessionTransport {
 }
 ```
 
-Two lanes, one contract:
+One implementation, one contract:
 
-- **`acpx-cli`** ([`src/transport/acpx-cli/`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-cli)) — spawns `acpx` as a child process; optionally allocates a PTY via `node-pty`.
-- **`acpx-bridge`** ([`src/transport/acpx-bridge/`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-bridge)) — talks to a separate bridge subprocess over a JSONL protocol. Better for concurrency and event isolation. See the [Bridge subsystem](#bridge-subsystem) section for the subprocess and protocol details.
+- **`BridgeTransport`** ([`src/transport/bridge/`](https://github.com/gadzan/xacpx/blob/main/src/transport/bridge)) — talks to a separate bridge subprocess over a NDJSON protocol. The bridge hosts the native ACP engine (`src/bridge/engine/runtime-engine.ts`), which owns a per-session runtime worker process that speaks ACP through xacpx's own base in `src/acp/`. See the [Bridge subsystem](#bridge-subsystem) section.
 
-Both lanes run the same per-operation orchestration; only argv builders, runners, env/timeout wiring, record caches, and affinity guards stay per-lane. Shared shells: [`acpx-spawn.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-spawn.ts), [`acpx-session-ops.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-session-ops.ts), [`acpx-session-commands.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-session-commands.ts), [`acpx-ensure-session.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-ensure-session.ts), [`acpx-streaming-prompt.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-streaming-prompt.ts), [`native-model-restore.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/native-model-restore.ts). Cross-lane argv parity is pinned by [`cli-bridge-argv-parity.test.ts`](https://github.com/gadzan/xacpx/blob/main/tests/unit/transport/golden/cli-bridge-argv-parity.test.ts).
+Shared plumbing lives in `src/transport/`: [`streaming-prompt.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/streaming-prompt.ts), [`native-model-restore.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/native-model-restore.ts), [`native-session-history.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/native-session-history.ts). The interface goes both ways: `releaseLogicalSession` / `deleteSession` / `removeSession` handle teardown.
 
-### acpx resolution order
+### Agent launch resolution order
 
-1. `transport.command` in config (explicit override).
-2. Bundled `acpx` from the main package's `node_modules`.
-3. `acpx` in shell `PATH`.
+1. `agents.<name>.command` or `agents.<name>.argv` in config (explicit override).
+2. The managed Codex/Claude adapter pin (`npx -y --registry=<adapterRegistry> <pkg>@<version>`, or a preinstalled release under `~/.xacpx/adapters/`).
+3. The built-in launch table: [`src/acp/agent-registry.ts`](https://github.com/gadzan/xacpx/blob/main/src/acp/agent-registry.ts).
 
 ## Channels
 
@@ -147,23 +143,22 @@ The daemon combines three signals to determine liveness: the PID file, whether t
 
 ## Bridge subsystem
 
-The bridge isolates `acpx` driving into a separate subprocess, giving the main process a more controllable concurrency and event channel. It backs the `acpx-bridge` transport implementation.
+The bridge isolates the engine in a separate subprocess, giving the main process a more controllable concurrency and event channel. It backs the only transport implementation.
 
 ### Entry and runtime
 
-- [`src/bridge/bridge-main.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-main.ts) — entry point for the bridge subprocess (handles `acpx` stdio).
-- [`src/bridge/bridge-server.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-server.ts) — parses bridge protocol JSON lines and delegates to the runtime.
-- [`src/bridge/bridge-runtime.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-runtime.ts) — wraps raw `acpx` commands (`sessions new`, `prompt`, `cancel`); it **is** the `cli` engine (`readonly kind = "cli"`).
+- [`src/bridge/bridge-main.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-main.ts) — entry point for the bridge subprocess; builds the engine and serves it.
+- [`src/bridge/bridge-server.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/bridge-server.ts) — parses bridge protocol lines, schedules them per session, and delegates to the engine.
 
-### Engines and routing
+### Engine
 
-- [`src/bridge/engine/engine-router.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/engine-router.ts) — `EngineRouter` fronts both engines and routes every call by session affinity; a request declaring a different engine than the bound one fails closed.
-- [`src/bridge/engine/runtime-engine.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/runtime-engine.ts) — `RuntimeEngine` (`kind = "runtime"`), the runtime lane.
-- The former `CliEngine` delegation shell is gone: `BridgeRuntime` is wired straight into the router.
+- [`src/bridge/engine/runtime-engine.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/runtime-engine.ts) — `RuntimeEngine`, the only engine: per-session runtime worker processes, the durable ownership fence, the queue journal, and the transcript write.
+- [`src/bridge/engine/runtime/runtime-adapter.ts`](https://github.com/gadzan/xacpx/blob/main/src/bridge/engine/runtime/runtime-adapter.ts) — boundary between the engine's worker RPC and the native ACP base: spawns the agent, maps permission/elicitation traffic both ways, normalizes agent events.
+- [`src/acp/native-acp-runtime.ts`](https://github.com/gadzan/xacpx/blob/main/src/acp/native-acp-runtime.ts) — xacpx's own ACP runtime on `@agentclientprotocol/sdk`; [`src/acp/acp-session-store.ts`](https://github.com/gadzan/xacpx/blob/main/src/acp/acp-session-store.ts) persists each session's conversation under `~/.xacpx/acp-sessions/`.
 
 ### JSONL protocol
 
-- Methods: `ensureSession / hasSession / prompt / setMode / cancel / removeSession / ...`: [`src/transport/acpx-bridge/acpx-bridge-protocol.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/acpx-bridge/acpx-bridge-protocol.ts)
+- Methods: `ensureSession / hasSession / prompt / setMode / cancel / removeSession / ...`: [`src/transport/bridge/bridge-protocol.ts`](https://github.com/gadzan/xacpx/blob/main/src/transport/bridge/bridge-protocol.ts)
 - Message kinds: `request` / `response` plus `event` (`prompt.segment`, `session.progress`, `session.note`).
 - Strict one-JSON-line-per-message protocol: the main process can receive `session.progress` and `prompt.segment` as events. `prompt.text` may be an empty string only when media is present.
 
@@ -184,6 +179,7 @@ The bridge isolates `acpx` driving into a separate subprocess, giving the main p
 | `~/.xacpx/runtime/app.log` | Bounded application log (rolling) | `AppLogger` |
 | `~/.xacpx/runtime/orchestration.sock` | Unix socket (or `\\.\pipe\xacpx-orchestration-<hash>` on Windows) | `OrchestrationServer` |
 | `~/.xacpx/plugins/` | Plugin npm home (isolated `package.json` + `node_modules`) | `xacpx plugin add/update` |
+| `~/.xacpx/acp-sessions/` | One JSON record per session: messages, tool parts, model/effort | `AcpSessionStore` |
 
 `XACPX_CONFIG` and `XACPX_STATE` environment variables override the config and state paths respectively; the legacy `WEACPX_CONFIG` / `WEACPX_STATE` names are honored as a fallback.
 

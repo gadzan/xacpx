@@ -30,8 +30,8 @@ This repository does not yet enforce its use.
 
 Holds real-environment smoke test scripts or validations that need external dependencies:
 
-- Real `acpx`
-- Real bridge
+- Real agent credentials
+- Real bridge subprocess and runtime workers
 - Real WeChat runtime path
 
 These tests should not enter the default `npm test`, to avoid local or CI instability caused by environment differences.
@@ -115,7 +115,7 @@ The selected files exercise host behavior:
 
 Keep new tests that depend on these host boundaries in the macOS list. Tests that
 only inject a `platform` argument or mock the OS API remain covered by the full
-Linux suite. The macOS job also retains the production build, acpx compatibility
+Linux suite. The macOS job also retains the production build, native ACP compatibility
 smoke, Node SQLite contract, and CLI/runtime benchmark.
 
 `tests/unit/packages/channel-relay/terminal-registry-lock-recovery.test.ts` builds a
@@ -154,8 +154,8 @@ test-only runs.
 
 Prefer `tests/smoke/` over `tests/unit/` in the following cases:
 
-- Needs a real `acpx` session
-- Needs real `~/.acpx` state writes
+- Needs a real agent session
+- Needs real `~/.xacpx` state writes
 - Needs a real WeChat login
 - Needs external network, GUI, QR code scanning, or a local agent runtime environment
 
@@ -187,7 +187,7 @@ Reproduction:
 Two kinds of failure:
 
 - **npm installation failure** (no network, permissions, etc.): all N installations — automatically attempting the precise ones (once per candidate parent-package path, covering Bun/npm/pnpm/yarn global and local node_modules) and the global one — exit non-zero. The final message title is `❌ Auto-install failed`, listing the stderr summary of each attempt (precise steps annotate the specific path), the manual command `npm install -g <pkg>`, and the log path.
-- **Installation succeeds but verification still fails** (the precise install landed in the wrong dependency tree, the resource has already been cached by acpx): the install exits 0 but re-running ensureSession still throws a missing dependency. The final message title is `⚠️ Auto-install was performed but failed to fix the session startup problem`, where each step shows "install performed but verification failed (precise / <path> | global)", and likewise attaches the manual command and the log path.
+- **Installation succeeds but verification still fails** (the precise install landed in the wrong dependency tree, the resource has already been cached by the agent adapter): the install exits 0 but re-running ensureSession still throws a missing dependency. The final message title is `⚠️ Auto-install was performed but failed to fix the session startup problem`, where each step shows "install performed but verification failed (precise / <path> | global)", and likewise attaches the manual command and the log path.
 - **Cross-package-manager discovery**: before auto-installing, xacpx enumerates the candidate parent-package directories — the seed reported by the Bridge, the local node_modules visible to `require.resolve`, `$BUN_INSTALL`/`~/.bun/install/global/node_modules`, and `npm root -g` / `pnpm root -g` / `yarn global dir`. Directories that contain a `package.json` are used in turn as "precise" install steps.
 
 ### Progress Feedback Only

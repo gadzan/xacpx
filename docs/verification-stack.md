@@ -41,7 +41,7 @@ Each of these exists because skipping it broke a real run.
 | --- | --- |
 | `HOME` | The relay connector keeps its credential in `<home>/.xacpx/relay/credential.json`. Without redirection the daemon pairs against the operator's real hub and the handshake fails with `auth-failed`. |
 | `XACPX_PLUGIN_HOME` | Keeps the operator's installed plugins from being read or rewritten. |
-| `WEACPX_CONFIG` / `WEACPX_STATE` | Keeps every daemon write inside the state dir. |
+| `XACPX_CONFIG` / `XACPX_STATE` (legacy `WEACPX_*`) | Keeps every daemon write inside the state dir. |
 | `--port 18787` | A port nobody else uses. `up` refuses to start when a foreign process holds it. |
 
 ## Teardown guarantees

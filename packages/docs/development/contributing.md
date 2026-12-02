@@ -8,7 +8,7 @@ A guide for bug fixers, feature developers, channel plugin authors, and code rea
 
 - **Node.js ≥ 22.13** or **Bun** (Bun is used for development scripts and builds; Node can run the output)
 - A WeChat, Feishu, or Yuanbao account (depending on which channel you are testing; code reading requires neither)
-- `acpx` and your target agent CLI (codex / claude / gemini, etc.) runnable on the machine
+- Your target agent CLI (codex / claude / gemini, etc.) runnable on the machine
 
 ### Clone and install
 
@@ -100,7 +100,7 @@ Reuses the same `buildApp` + router + transport stack, replacing IM inbound with
 | Directory | Command | When to use |
 | --- | --- | --- |
 | `tests/unit/` | `npm test` or `npm run test:unit` | Default; mirrors `src/` structure; runs in CI |
-| `tests/smoke/` | `npm run test:smoke` | Real `acpx` / real IM protocols; run manually, not in CI |
+| `tests/smoke/` | `npm run test:smoke` | Real agent credentials / real IM protocols; run manually, not in CI |
 | `tests/helpers/`, `tests/fixtures/` | — | Shared utilities and static data |
 
 The test runner is `scripts/run-tests.mjs` → `scripts/run-tests-lib.mjs::buildTestPlan`. Before the test plan it runs three build steps (`build:relay-protocol`, the `dist/plugin-api` bundle, and the runtime-worker + bridge bundle); the plan itself starts with `tsc --noEmit`, then spawns a separate `bun test` process for each `*.test.ts` file; when the root is `tests/unit` it finishes with a trailing `test:web` run. To change runner behavior, only modify those two scripts.
@@ -132,8 +132,8 @@ xacpx/
 ├── weacpx-compat/      # deprecated shim package (forwards weacpx/plugin-api)
 ├── tests/
 │   ├── unit/           # Default unit tests
-│   ├── smoke/          # Real acpx / real account tests
-│   ├── compat/         # acpx compatibility smoke (real binary)
+│   ├── smoke/          # Real agent / real account tests
+│   ├── compat/         # Behaviour-compat smokes that need live infrastructure
 │   ├── integration/    # cross-module tests
 │   ├── helpers/        # Shared fixtures and mocks
 │   └── fixtures/       # Static test data
@@ -163,8 +163,9 @@ xacpx/
 | `src/channels/` | Channel registry; built-in `weixin`; exposes `MessageChannelRuntime` to plugins |
 | `src/commands/` | Command parsing + handlers + router |
 | `src/sessions/` | Logical sessions (`state.json` persistence) + `AsyncMutex` serialization |
-| `src/transport/` | `acpx` bridge abstraction + `acpx-cli` and `acpx-bridge` implementations |
-| `src/bridge/` | `acpx-bridge` subprocess entry and JSONL protocol |
+| `src/transport/` | `BridgeTransport` + shared agent-facing plumbing (prompting, media, tool events, native history) |
+| `src/bridge/` | Bridge subprocess entry, NDJSON protocol, and the single native ACP engine |
+| `src/acp/` | Native ACP base: process/JSON-RPC client, runtime contract, session store, agent launch table |
 | `src/orchestration/` | Multi-agent orchestration service + IPC server/client + state machine |
 | `src/mcp/` | `xacpx mcp-stdio` — exposes orchestration as an MCP server |
 | `src/daemon/` | Daemon controller, status/PID files, runtime metadata |
@@ -260,7 +261,7 @@ Both are typically included in the same merge as the implementation.
 | Add a new slash command | `src/commands/parse-command.ts` → `src/commands/handlers/` → `src/commands/command-router.ts` → `tests/unit/commands/` |
 | Change a command's reply format | `src/formatting/` render functions |
 | Add a new channel (Feishu, Slack, Discord, …) | **Do not** change `src/channels/` — see [Channel Plugin Development](/plugins/development) and create `packages/channel-<type>/` |
-| Change acpx invocation (args, PTY, timeout) | `src/transport/acpx-cli/` or `src/transport/acpx-bridge/`; keep the `SessionTransport` interface stable |
+| Change agent invocation (args, shim, timeout) | `src/acp/agent-registry.ts`, `src/config/resolve-agent-command.ts`, `src/adapters/`; keep the `SessionTransport` interface stable |
 | Add or change an orchestration capability | `src/orchestration/orchestration-service.ts` + IPC files; tests in `tests/unit/orchestration/` |
 | Change daemon start/stop behavior | `src/daemon/`; if status fields change, update `daemon-status.ts` and this docs site |
 | Change `xacpx doctor` | `src/doctor/index.ts` and its probes |

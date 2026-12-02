@@ -56,7 +56,7 @@
 
 ### 附接到已有的传输层会话
 
-若传输层已存在 `acpx` 会话，可将其附接到逻辑会话：
+若传输层已存在会话，可将其附接到逻辑会话：
 
 | 命令 | 说明 |
 |------|------|
@@ -162,7 +162,7 @@
 - `verbose` — 需要观察代理行为时使用。
 - `final` — 希望减少消息数量时使用。
 
-`acpx` 模式直接透传给底层代理，可用值取决于所使用的代理。
+`/mode` 直接透传给底层代理，可用值取决于所使用的代理。
 
 | 命令 | 说明 |
 |------|------|
@@ -173,7 +173,7 @@
 
 ## 模型命令
 
-`/model` 用于查看或切换当前会话的 LLM 模型。acpx 会根据代理声明的可用模型校验该 id，并将其应用到运行中的会话（活跃回合期间立即生效，否则自下一回合起生效）。设置模型有三种方式，优先级由低到高：代理默认值（`/agent add <template> --model <id>`）、每会话固定值（`/session new ... --model <id>`）以及实时切换（`/model <id>`）。
+`/model` 用于查看或切换当前会话的 LLM 模型。xacpx 会根据代理声明的可用模型校验该 id，并将其应用到运行中的会话（活跃回合期间立即生效，否则自下一回合起生效）。设置模型有三种方式，优先级由低到高：代理默认值（`/agent add <template> --model <id>`）、每会话固定值（`/session new ... --model <id>`）以及实时切换（`/model <id>`）。
 
 | 命令 | 说明 |
 |------|------|
@@ -198,7 +198,7 @@
 
 **固定字段：**
 - `transport.type`
-- `transport.command`
+- `transport.command`（已退役；为兼容仍会写入，但不再读取）
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`

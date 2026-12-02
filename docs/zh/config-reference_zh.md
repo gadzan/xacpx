@@ -15,11 +15,9 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
   "language": "zh",
   "transport": {
     "type": "acpx-bridge",
-    "command": "acpx",
     "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
     "nonInteractivePermissions": "deny",
-    "queueOwnerTtlSeconds": 1800,
     "adapterRegistry": "https://registry.npmjs.org/",
     "adapterVersions": {
       "codex": "2.2.2",
@@ -86,29 +84,31 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
 
 ## `transport`
 
-与 acpx 后端的通信方式。
+xacpx 如何运行 agent 会话。一个回合始终经过：`BridgeTransport` → bridge 子进程 → 原生 ACP `RuntimeEngine` → 你的 agent。这条路径中没有外部 CLI。
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `type` | `"acpx-cli"` \| `"acpx-bridge"` | 否 | 通信方式，缺省 `"acpx-bridge"`。详见下方说明 |
-| `command` | `string` | 否 | 显式指定 acpx 二进制路径。不填则按优先级自动查找。自定义命令对普通请求仍然可用，但无法提供 Conversation 强制只读证明 |
+| `type` | `"acpx-bridge"` | 否 | 唯一支持的拓扑，默认 `"acpx-bridge"`。配置中若仍保留已移除的 `"acpx-cli"` 值，会在加载时迁移，而不是被拒绝 |
 | `sessionInitTimeoutMs` | `number` | 否 | session 初始化超时时间（毫秒），默认 `120000`（2分钟） |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | 否 | 权限模式，默认 `"approve-all"` |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互场景权限策略，默认 `"deny"` |
-| `permissionPolicy` | `string` | 否 | acpx permission policy 文件路径（透传为 `acpx --permission-policy <value>`）；不填则不启用 |
-| `queueOwnerTtlSeconds` | `number` | 否 | acpx queue owner 空闲存活时长（秒），透传为 prompt 命令的 `acpx --ttl <value>`。默认 `1800`（30 分钟）；`0` = 永久存活。详见下方“减少 agent 冷启动”说明 |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互场景权限策略，默认 `"deny"`。`"fail"` 会在 agent 无法询问真人时拒绝启动与创建会话 |
+| `permissionPolicy` | `string` | 否 | 内联 JSON 权限策略，由 xacpx 自身解析（不是文件路径）；不填则不启用 |
 | `turnIdleTimeoutSeconds` | `number` | 否 | 正在执行的 agent 回合的空闲看门狗。若一个回合在这么多秒内没有产生任何流式 agent 活动（output/tool/thought/usage/plan/command 事件），就会被中止并报告为 `Turn timed out due to inactivity`，回收其占用的执行槽位。计时器会在每次流式事件时重置，因此耗时较长但持续活跃工作的回合不受影响——**但如果某次工具调用在整个窗口期内都保持静默（例如 `sleep`、没有中间输出的长时间编译/clone），仍会触发超时**；存在长时间静默操作的场景，请调大该值或设为 `0`。默认 `600`（10 分钟）；`0` 禁用该看门狗。每次回收都会记录一条 `control.turn.idle_timeout` 日志（含会话与具体阈值）便于排查 |
-| `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生 agent CLI 时，优先用它而不是 acpx 的 `npx -y <pkg>` 回退（当前为 `opencode`、`kilocode`，以及本地回退 driver `reasonix` 和 `omp`——它们不在 acpx 注册表里，但通过 `<bin> acp` 说 ACP）。避免每次冷启动时去 npm registry 拉取——更快，也不受网络抖动影响（例如 agent 初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用 acpx 的默认解析。单个 agent 的 `command` 覆盖仍然优先 |
+| `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生 agent CLI 时，优先用它而不是受管的 `npx -y <pkg>` adapter pin（当前为 `opencode`、`kilocode`，以及本地回退 driver `reasonix` 和 `omp`）。避免每次冷启动时去 npm registry 拉取——更快，也不受网络抖动影响（例如 agent 初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用 pin 住的 adapter。单个 agent 的 `command` 覆盖仍然优先 |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | 否 | xacpx 托管的 ACP adapter 的本地精确版本覆盖。取值必须是精确 semver 版本，不能是范围或 tag。未填的条目使用 xacpx 测试过的默认值（本版本为 `codex` `2.2.2`、`claude` `0.107.2`）。建议用下方的 `xacpx adapter` CLI，而不是手改这个对象 |
 | `adapterRegistry` | `string` | 否 | 仅用于 xacpx 托管的 Codex/Claude adapter 的 npm registry。默认 `https://registry.npmjs.org/`，且**不**继承机器/公司的 npm 默认值。用 `xacpx adapter registry set <url>` 修改；只接受不带凭据的 HTTP(S) URL |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 acpx 0.15.1+ 对 agent → acpx 入站 ACP 消息的默认 64 MiB 上限。适用于 CLI queue-owner 通道和 Runtime worker 通道（宿主进程 env，绝不是 agent env）。`null`/不填遵循上游；`0` 禁用该限制（不推荐）。修改后需要回收热的 queue owner / Runtime worker |
-| `acpxTerminalMaxOutputBytes` | `number` \| `null` | 否 | 高级：对保留的终端 stdout+stderr 字节数的宿主上限。`null`/不填遵循上游行为。通道覆盖范围与回收要求同上 |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 agent → 宿主的入站 ACP 消息的默认 64 MiB 上限。适用于 Runtime worker 通道（宿主进程 env，绝不是 agent env）。`null`/不填遵循默认值；`0` 禁用该限制（不推荐）。修改后需要回收热的 worker |
+| `acpxTerminalMaxOutputBytes` | `number` \| `null` | 否 | 高级：对保留的终端 stdout+stderr 字节数的宿主上限。`null`/不填遵循默认行为。通道覆盖范围与回收要求同上 |
+| `agentEnvAllow` | `string[]` | 否 | 指定 agent 子进程可以从 daemon 继承的环境变量名。设置后（包括空数组），子进程只继承进程必需项、这些名称和 `ACPX_AUTH_*` 授权；不设置则继承全部 |
+| `agentEnvBlock` | `string[]` | 否 | 在 `agentEnvAllow` 之后应用的屏蔽名单；不设置则不屏蔽任何名称 |
+
+`acpx*` 字段名是历史名称：它们由早期引擎引入，为让既有配置文件继续无需修改地加载而保留。它们控制 ACP 层，而不是外部二进制。
 
 ### 托管 ACP adapter 版本
 
-Conversation 强制只读还额外要求内置的 acpx 0.22.0 执行器、托管的 Claude ACP 0.78.0 和默认 registry。显式的 `transport.command`、PATH 回退，以及未知或不同的内置执行器版本，都会在 Run 被接受前拒绝只读策略。0.22.0 执行器由 vendored 的 native-SDK 兼容运行（`tests/compat/conversation-read-only.test.ts`）背书，CI 在 Linux 和 macOS 上把关。普通请求保留现有的命令解析与执行行为。
+Conversation 强制只读要求 xacpx 构建并随附的执行器、默认 registry 的托管 Claude ACP，以及默认 registry。不同的内置执行器版本、PATH 回退或未知的托管 release 都会在 Run 被接受前拒绝只读策略。执行器由 native-SDK 兼容运行（`tests/compat/conversation-read-only.test.ts`）背书，CI 在 Linux 和 macOS 上把关。普通请求保留现有的解析与执行行为。
 
-xacpx 默认不把 Codex 或 Claude adapter 作为包依赖安装。对这两个 driver，它通常会把一条精确的 `npx -y --registry=<registry> <package>@<version>` 命令传给 acpx。用户可以用 `xacpx adapter preinstall <codex|claude> [version]` 选择启用一个不可变的本地 release；验证通过的 active 本地 release 会取代生成的 npx 命令。解析优先级为：
+xacpx 默认不把 Codex 或 Claude adapter 作为包依赖安装。对这两个 driver，它通常会启动一条精确的 `npx -y --registry=<registry> <package>@<version>` 命令。用户可以用 `xacpx adapter preinstall <codex|claude> [version]` 选择启用一个不可变的本地 release；验证通过的 active 本地 release 会取代生成的 npx 命令。解析优先级为：
 
 1. 显式的 `agents.<name>.command`（完全由用户管理）
 2. `transport.adapterVersions.<driver>`
@@ -128,49 +128,36 @@ xacpx adapter registry reset   # return to https://registry.npmjs.org/
 
 registry URL 不得包含凭据；registry 范围的认证请在 npm 常规的 `.npmrc` 里配置。修改 registry 后重启 daemon。
 
-### `type` 可选值
+### `type`（`"acpx-bridge"`）
 
-#### `"acpx-cli"`
+启动一个 bridge 子进程（`src/bridge/bridge-main.ts`），由它承载原生 ACP `RuntimeEngine`。每个会话都会得到一个 Runtime worker 子进程，它与 agent 使用 ACP 通信，并通过 bridge 的 stdin/stdout NDJSON 协议把事件流式传回。daemon 自己从不直接驱动 agent，一个 worker 崩溃也不会带垮 daemon。
 
-直接在当前进程里 spawn acpx 子进程，每次操作（prompt/cancel/ensureSession）都启动一个新进程，执行完退出。内部使用 `node-pty` 分配 PTY。
+早期版本曾提供第二种 `"acpx-cli"` 拓扑，每次操作都会 spawn 一个外部 CLI。它已经移除：配置中若仍带有 `"acpx-cli"`，会在加载时迁移为 `"acpx-bridge"`。
 
-适合：本地开发、调试场景。
+### 已退役的 `transport` 字段
 
-#### `"acpx-bridge"`（默认）
+| 字段 | 状态 |
+|------|------|
+| `command` | 已移除。引擎自行启动 agent，因此没有可覆盖的外部二进制路径。单个 agent 仍可用 `agents.<name>.command` 覆盖 |
+| `engine` | 已移除。只有一个引擎 |
+| `queueOwnerTtlSeconds` | 已移除。热的 Runtime worker 按自身的空闲策略回收，不再使用外部 owner TTL |
 
-启动一个独立的 bridge 子进程（`bridge-main.ts`），acpx 在里面常驻运行。所有操作通过 stdin/stdout JSON 协议以 RPC 方式发送，acpx 进程不会每次命令都重启。
+包含这些键的配置文件仍然可以加载；这些键会被忽略。
 
-适合：生产环境、更稳定的长时间运行。
+### 热 worker 与冷启动
 
-### `command` 解析优先级
+agent 会话状态保存在 Runtime worker 中，而不是 daemon 中。处理过回合的 worker 会保持热度，复用已初始化的 ACP 会话，因此下一条消息会跳过 adapter 启动和 `session/load`（通常数秒到数十秒）。worker 大约一分钟没有流量就会被回收，之后的下一条消息会再次付出冷启动成本。这里有两个关键选项：
 
-解析顺序（从高到低）：
+- `sessionInitTimeoutMs` —— 启动在报告为初始化失败前可以等待多久。
+- `preferLocalAgents` —— 为 `true`（默认）时，即使首次冷启动，只要装有本地 agent 二进制，也会跳过 npm 拉取。
 
-1. `transport.command` —— 显式覆盖，直接胜出。
-2. **内置的 `acpx` 依赖** —— xacpx 自己的 `node_modules/acpx`（pin 到精确版本，当前 `0.22.0`；无 caret），通过 `require.resolve("acpx/package.json")` 解析。
-3. shell `PATH` 中的 `acpx` —— 不存在内置依赖时的回退。
-
-显式指定 `command` 会完全跳过第 2、3 层。注意第 2 层是*内置依赖*，而不是任意的“当前项目”安装：不同或未知的内置版本在版本敏感的契约场景（例如只读强制）下仍然 fail closed。
-
-### 减少 agent 冷启动（`queueOwnerTtlSeconds`）
-
-acpx 在收到 prompt 时会拉起一个 **queue owner** 后台进程，它持有真正的 ACP agent（codex/claude 等 adapter）和模型上下文。xacpx 每条消息 spawn 的 `acpx prompt` 只是轻量前端，会通过 Unix socket 连到这个 queue owner——只要 owner 还活着，后续消息就**跳过 agent 冷启动**（adapter boot + `session/new`/`load`，通常数秒到数十秒）。
-
-queue owner 的空闲存活时长由 acpx 的 `--ttl` 决定（acpx 自身默认 300 秒）。WeChat 对话天然有几分钟停顿，300 秒一过下一条消息就要冷启动。xacpx 默认把它设为 **1800 秒（30 分钟）**，覆盖绝大多数对话停顿；真正空闲后 agent 在 30 分钟内自动回收，daemon 停止后最多残留 30 分钟，自愈、不泄漏。
-
-- 取值更大（如 `3600`）→ 更暖，但运行期残留窗口更长。
-- `0` → 永久存活，后续消息全程零冷启动；运行期每个 session 常驻一个 agent 进程，资源占用最高。
-- **daemon stop 时的清理**：xacpx 停止时会枚举自己的会话（普通用户会话 + orchestration worker 会话）并终止对应的 queue owner 进程（只杀进程、不 close acpx session，下次启动正常冷恢复）。因此即便 `ttl=0`，停止后也不会残留 owner。这是 best-effort：若清理失败或超时，owner 会按各自 TTL 自然过期（`ttl=0` 的则需手动清理），不影响停止流程。
-- 普通会话：透传为 `acpx prompt --ttl <value>`，由该 prompt 拉起的 queue owner 继承此 TTL。
-- orchestration coordinator 会话（设置了 `mcpCoordinatorSession`）：xacpx 会在 prompt 前预启 queue owner，该 owner 也按此 TTL 启动（内部转为毫秒），因此同样享受 warm 窗口。
-- `sessions new/ensure`、`cancel` 等命令本身不带 `--ttl`，不受影响。
-- 修改该值需重启 daemon 生效。
+daemon 停止后不会残留 worker：关闭时会释放自己拥有的 worker 进程；孤儿清理与进程句柄绑定，绝不会猜测 PID。
 
 ### orchestration MCP 自动注入
 
-xacpx 会在向 acpx session 发送普通 prompt 前，临时启动 acpx 的 queue owner，并通过 `ACPX_QUEUE_OWNER_PAYLOAD` 注入名为 `xacpx` 的 stdio MCP server（工具前缀因此为 `mcp__xacpx__*`，例如 `mcp__xacpx__delegate_request`、`mcp__xacpx__scheduled_create`）。这样被 acpx 管理的 agent 可以看到 `delegate_request`、`scheduled_create` 等编排与定时任务工具。
+当 xacpx 启动一个带有编排身份（`mcpCoordinatorSession`，可选附带 `mcpSourceHandle`）的会话时，runtime 会在创建会话前，把一个名为 `xacpx` 的 stdio MCP server 加入 ACP 会话的 `mcpServers`。工具前缀因此为 `mcp__xacpx__*`（例如 `mcp__xacpx__delegate_request`、`mcp__xacpx__scheduled_create`），agent 因而能看到编排与定时任务工具。没有编排身份的会话不会注入该 server。
 
-这个兼容路径不会写入工作目录的 `.acpxrc.json`，也不会修改 `~/.acpx/config.json` 或替换 acpx home，因此不会影响 acpx 既有 sessions、流日志和 `index.json` 映射关系。
+由于 server 通过 ACP 会话参数传入，xacpx 不会向工作目录或 agent 自有的配置写入任何内容：不写 `.acpxrc.json`，不写 `~/.acpx/config.json`，也不替换 agent home。
 
 默认注入命令按以下顺序解析：
 
@@ -248,7 +235,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 - 这个配置是**全局默认值**；频道可以通过 `channels[].replyMode` 覆盖它，会话可以通过 `/replymode` 覆盖两者。优先级：会话覆盖 → `channels[].replyMode` → `channel.replyMode` → `verbose`
 - 可以通过 `/replymode` 为**当前逻辑会话**设置覆盖值
 - `/replymode reset` 会清除当前会话覆盖，若设置了频道默认值（`channels[].replyMode`）则回退到它，否则回退到 `channel.replyMode`
-- `final` 只影响文本是否实时发送，不改变 acpx transport 的输出生成方式
+- `final` 只影响文本是否实时发送，不改变 transport 的输出生成方式
 
 ### `channel.ownerIds`
 
@@ -525,14 +512,14 @@ xacpx channel add <channel-type>
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `driver` | `string` | 是 | agent 驱动类型，传递给 acpx 的第一位置参数 |
-| `command` | `string` | 否 | 显式指定自定义 agent 的原始命令。优先级最高，包括高于 xacpx 托管的 Codex/Claude adapter pin。与 `argv` 互斥；Windows 上新建多 token `command` 无法无损启动，请改用 `argv`（见下）。历史 session 的 `transport_agent_command` 会原样作为 acpx `--agent` selector 传递；acpx 0.13 从旧 record 回填 built-in argv，不支持的 custom raw 仍由 acpx fail closed |
-| `argv` | `string[]` | 否 | 精确的可执行文件 + 参数边界（如 `["C:\\Program Files\\agent.exe", "--acp", ...]`）。首元素必须是非空可执行文件；每个元素原样传给 acpx（空格、反斜杠、空字符串均保留）。与 `command` 互斥；这是 Windows 上唯一无损的启动形式。修改 `argv` 会产生新的 acpx session identity（内容寻址 alias）；旧 session 保留其记录的 identity |
-| `model` | `string` | 否 | 该 agent 会话的默认 LLM 模型 id（如 `gpt-5.2[high]`），作为 `--model` 传给 acpx。会话级模型（`/session new --model` 或 `/model`）会覆盖它。不填时使用 agent adapter 的默认值 |
+| `driver` | `string` | 是 | agent 驱动类型。xacpx 通过 [src/acp/agent-registry.ts](../src/acp/agent-registry.ts) 中的表将其映射为启动方式 |
+| `command` | `string` | 否 | 显式指定 agent 的原始命令。优先级最高，包括高于 xacpx 托管的 Codex/Claude adapter pin。**与 `argv` 互斥**。Windows 上新建的多 token `command` 无法无损启动 —— 请改用 `argv`（见下）。历史 session 的 `transport_agent_command` 在能无损往返时仍按记录启动；否则会话 fail closed，直到被重写 |
+| `argv` | `string[]` | 否 | 精确的可执行文件 + 参数边界（如 `["C:\\Program Files\\agent.exe", "--acp", ...]`）。首元素必须是非空可执行文件；每个元素原样传给 agent（空格、反斜杠、空字符串均保留）。**与 `command` 互斥**。这是 Windows 上唯一无损的启动形式。修改 `argv` 会产生新的会话 identity（内容寻址 alias）；旧 session 保留其记录的 identity |
+| `model` | `string` | 否 | 该 agent 会话的默认 LLM 模型 id（如 `gpt-5.2[high]`），作为会话的初始模型应用。会话级模型（`/session new --model` 或 `/model`）会覆盖它。不填时使用 agent adapter 的默认值 |
 | `modelCandidates` | `string[]` | 否 | 在 Relay Web 中作为建议展示的可选模型 id。它们未经 adapter 验证。修改 `command`、`argv` 或托管 adapter pin 会使能力缓存失效，因为启动 identity 变了。不要在这个列表里放 secret 或 adapter 命令 |
 | `settingsPolicy` | `"provider-only"` \| `"isolated"` \| `"full-user"` | 否 | Claude 用户设置策略。隐式默认值为 `"provider-only"`；其它 driver 忽略该字段。详见下方 |
 
-冷模型枚举走单一的 inspector 接缝：`src/transport/acpx-model-inspector.ts` 是 `acpx/runtime` 的 `inspectAgentModels`（75 秒超时）的唯一封装，它**不创建 session、也不需要用户 prompt** 就能读取 adapter 的模型目录 —— xacpx 在上游解析 agent argv，只把快照映射到 `AgentCapabilityProbeResult`。`control.agents.capabilities.get` 会读取一个 owned runtime、已保存的模型列表或普通会话，并可以运行该探测（显式刷新总是重新探测）。无法认证或无法枚举模型的探测会返回该状态。它不会凭空编造 Claude 或 Codex 的目录。
+冷模型枚举走单一的 inspector 接缝：`src/transport/acpx-model-inspector.ts` 是原生 ACP 模型 inspector（`inspectNativeAcpModels`，75 秒超时；启动为 npx 冷启动时 120 秒）的唯一封装，它**不创建 session、也不需要用户 prompt** 就能读取 adapter 的模型目录 —— xacpx 在上游解析 agent argv，只把快照映射到 `AgentCapabilityProbeResult`。`control.agents.capabilities.get` 会读取一个 owned runtime、已保存的模型列表或普通会话，并可以运行该探测（显式刷新总是重新探测）。无法认证或无法枚举模型的探测会返回该状态。它不会凭空编造 Claude 或 Codex 的目录。
 
 已验证的模型列表持久化在 `state.json` 可再生的 `capability_lists` 段中，键为 agent + 启动 identity（driver、settings policy、adapter pin/command/argv、registry）+ 认证材料，因此 daemon 重启后仍然显示该列表。工作区 cwd 不在键中：该 agent 在此 daemon 上的每个工作区共用同一份列表。daemon 进程本身就是实例边界，另一个实例有自己的 `state.json`。改动其余任何一个键都会得到不同的键：旧列表绝不会被新的 adapter pin 复用，按旧的工作区作用域键保存的列表在保留期清理前不再被读取。刷新仍在请求它的那个工作区里探测，因此项目级配置公布了不同目录时，该工作区的一次刷新会覆盖其他工作区共享的列表，直到下次刷新；会话启动时 adapter 会重新校验 model id。显式的 "Fetch model list"（`probe: true`）总是重新探测，而不是重放已保存的列表；该刷新失败时仍会返回已保存的列表，但 state 会带一个 `reason` 标记它未经新鲜验证。损坏或格式错误的缓存条目在加载时被丢弃，绝不会阻塞启动。
 
@@ -551,21 +538,21 @@ xacpx channel add <channel-type>
 }
 ```
 
-单 token 的配置 `command`（无空格，如 `"myagent.exe"`）只有**无损**时才会自动转换为 `["myagent.exe"]` —— 单个元素必须能用 canonical identity renderer 精确还原为原始命令。identity-safe charset 之外的 token（带反斜杠的 Windows 路径、引号等）会渲染成 JSON-quoted，写下去会 re-key acpx record，所以这类配置会被拒绝，直到改成 `argv`。
+单 token 的配置 `command`（无空格，如 `"myagent.exe"`）只有**无损**时才会自动转换为 `["myagent.exe"]` —— 单个元素必须能用 canonical identity renderer 精确还原为原始命令。identity-safe charset 之外的 token（带反斜杠的 Windows 路径、引号等）会渲染成 JSON-quoted，写下去会给会话 identity 重新生成 key，所以这类配置会被拒绝，直到改成 `argv`。
 
-已记录原始 `transport_agent_command` 的历史 session 不同：xacpx 会原样把该字符串作为 acpx `--agent` **selector** 传递（不拆分、不猜测 argv）。acpx 0.13 会找到旧 session record，当命令在其迁移表中时回填 built-in `agent_argv`，并对无法 spawn 的 custom raw 历史 fail closed。这条路径不需要任何 `xacpx-managed-*` overlay 或启动状态迁移。
+已记录原始 `transport_agent_command` 的历史 session 会保留该启动记录：xacpx 按原样使用它（不拆分、不猜测 argv），无法 spawn 的值会 fail closed，而不是被静默替换。这条路径不涉及任何 `xacpx-managed-*` overlay 或启动状态迁移。
 
-#### xacpx 托管的 acpx agent alias
+#### xacpx 托管启动 alias
 
-结构化启动（托管 Codex/Claude pin、hermes shim、本地 fallback、用户 `argv`）通过内容寻址位置参数 alias（`xacpx-managed-<driver>-<sha256-prefix>`）暴露给 acpx。启动时 xacpx 在 proper-lockfile 保护下把 `{ "argv": [...] }` 安全合并进 `~/.acpx/config.json` 的 `agents` 节点，保留其它所有 key 与用户 agent 条目。绝不写 `.acpxrc.json`；已存在但 argv 不同的 alias 拒绝覆盖（fail closed）；不自动清理旧 alias（旧 session/旧 pin 可能仍引用）。升级不会删除或 close 任何已有 session；旧 session record 缺少 `agent_argv` 时，仅当 record 的 `agent_command` 与目标 argv 的 canonical identity 完全一致才回填，并复用同一 record id 恢复。
+结构化启动（托管 Codex/Claude pin、hermes 与 antigravity shim、本地 fallback、用户 `argv`）使用内容寻址 identity（`xacpx-managed-<driver>-<sha256-prefix>`）标记。这个标签属于 xacpx 自己：它用作会话记录的 key，因此修改 argv 会开始一个新会话，而旧记录仍可继续使用。xacpx 不会为它们写 agent 配置 —— 不会向 agent home 合并任何内容，不会原地修改 `agents` 节点，也不会自动清理 alias。升级绝不会删除或关闭已有会话。
 
 ### Claude 第三方 provider 设置
 
-acpx 默认把内置 Claude 会话与 Claude **用户**设置隔离。xacpx 为只配置在 `~/.claude/settings.json`（或当前生效的 `CLAUDE_CONFIG_DIR`）中的第三方 provider 增加了一个更窄的兼容层。无需显式配置：`settingsPolicy` 隐式默认为 `"provider-only"`。
+xacpx 默认把内置 Claude 会话与 Claude **用户**设置隔离。xacpx 为只配置在 `~/.claude/settings.json`（或当前生效的 `CLAUDE_CONFIG_DIR`）中的第三方 provider 增加了一个更窄的兼容层。无需显式配置：`settingsPolicy` 隐式默认为 `"provider-only"`。
 
 `"provider-only"` 只在 xacpx 于 daemon 环境或用户设置的 `env` 对象中发现第三方 provider 标记（`ANTHROPIC_BASE_URL` 或 `ANTHROPIC_AUTH_TOKEN`）时才会激活。此时它会：
 
-- 只把用户设置中的 `ANTHROPIC_*` 条目导入该 Claude 会话的本地 acpx 进程环境；
+- 只把用户设置中的 `ANTHROPIC_*` 条目导入该 Claude 会话的本地 agent 进程环境；
 - 把 `model` 映射为 `ANTHROPIC_MODEL`，并只通过托管 adapter 的 `CLAUDE_MODEL_CONFIG` 接缝传递 `modelOverrides` 和 `availableModels`；
 - 保持 project/local Claude 设置启用，从而保留它们正常的优先级；
 - 排除用户 hooks、plugins、skills、MCP servers 和 permissions；
@@ -600,7 +587,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 
 说明：
 
-- 内置模板只写 `driver` 即可；xacpx 会 pin Codex/Claude adapter，其它 driver 走正常的 runtime/acpx 解析路径
+- 内置模板只写 `driver` 即可；xacpx 会 pin Codex/Claude adapter，其它 driver 使用内置启动表
 - `agent.command` 主要用于自定义 agent，不建议给内置 driver 手写原始命令
 - 旧版 `codex` shim 命令在加载时会被自动忽略，回退为 xacpx 当前的托管 Codex adapter pin
 
@@ -612,36 +599,45 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 |--------|--------|---------|
 | `codex` | `"codex"` | 无（使用 xacpx 托管 pin） |
 | `claude` | `"claude"` | 无（使用 xacpx 托管 pin） |
-| `ante` | `"ante"` | 无（使用 acpx 默认；实验性 —— 需要单独的 `ante-acp` adapter，且 acpx 在断开后不会重开其会话） |
-| `pi` | `"pi"` | 无（使用 acpx 默认） |
-| `openclaw` | `"openclaw"` | 无（使用 acpx 默认） |
-| `gemini` | `"gemini"` | 无（使用 acpx 默认） |
-| `cursor` | `"cursor"` | 无（使用 acpx 默认） |
-| `copilot` | `"copilot"` | 无（使用 acpx 默认） |
-| `droid` | `"droid"` | 无（使用 acpx 默认） |
-| `deepseek-harness` | `"deepseek-harness"` | 无（使用 acpx 默认） |
-| `factory-droid` | `"factory-droid"` | 无（使用 acpx 默认） |
-| `factorydroid` | `"factorydroid"` | 无（使用 acpx 默认） |
-| `grok-build` | `"grok-build"` | 无（使用 acpx 默认） |
-| `goose` | `"goose"` | 无（使用 acpx 默认） |
+| `ante` | `"ante"` | 无（使用内置启动表；实验性 —— 需要单独的 `ante-acp` adapter） |
+| `pi` | `"pi"` | 无（使用内置启动表） |
+| `openclaw` | `"openclaw"` | 无（使用内置启动表） |
+| `gemini` | `"gemini"` | 无（使用内置启动表） |
+| `cursor` | `"cursor"` | 无（使用内置启动表） |
+| `copilot` | `"copilot"` | 无（使用内置启动表） |
+| `droid` | `"droid"` | 无（使用内置启动表） |
+| `deepseek-harness` | `"deepseek-harness"` | 无（使用内置启动表） |
+| `factory-droid` | `"factory-droid"` | 无（使用内置启动表） |
+| `factorydroid` | `"factorydroid"` | 无（使用内置启动表） |
+| `grok-build` | `"grok-build"` | 无（使用内置启动表） |
+| `goose` | `"goose"` | 无（使用内置启动表） |
 | `hermes` | `"hermes"` | 无（使用 xacpx 内置 shim） |
-| `iflow` | `"iflow"` | 无（使用 acpx 默认） |
-| `kilocode` | `"kilocode"` | 无（使用 acpx 默认） |
-| `kimi` | `"kimi"` | 无（使用 acpx 默认） |
-| `kiro` | `"kiro"` | 无（使用 acpx 默认） |
-| `mcode` | `"mcode"` | 无（使用 acpx 默认） |
-| `mux` | `"mux"` | 无（使用 acpx 默认） |
-| `octomind` | `"octomind"` | 无（使用 acpx 默认） |
-| `omp` | `"omp"` | 无（PATH 上有 `omp` 时使用 `omp acp`；acpx 不列出此 driver） |
-| `opencode` | `"opencode"` | 无（使用 acpx 默认） |
-| `pool` | `"pool"` | 无（使用 acpx 默认） |
-| `qoder` | `"qoder"` | 无（使用 acpx 默认） |
-| `qwen` | `"qwen"` | 无（使用 acpx 默认） |
-| `reasonix` | `"reasonix"` | 无（PATH 上有 `reasonix` 时使用 `reasonix acp`；acpx 不列出此 driver） |
-| `trae` | `"trae"` | 无（使用 acpx 默认） |
-| `zeroclaw` | `"zeroclaw"` | 无（使用 acpx 默认） |
+| `iflow` | `"iflow"` | 无（使用内置启动表） |
+| `kilocode` | `"kilocode"` | 无（使用内置启动表） |
+| `kimi` | `"kimi"` | 无（使用内置启动表） |
+| `kiro` | `"kiro"` | 无（使用内置启动表） |
+| `mcode` | `"mcode"` | 无（使用内置启动表） |
+| `mux` | `"mux"` | 无（使用内置启动表） |
+| `octomind` | `"octomind"` | 无（使用内置启动表） |
+| `omp` | `"omp"` | 无（使用 `omp acp`；`omp` 是 xacpx 本地 fallback，不在内置表中） |
+| `opencode` | `"opencode"` | 无（使用内置启动表） |
+| `pool` | `"pool"` | 无（使用内置启动表） |
+| `qoder` | `"qoder"` | 无（使用内置启动表） |
+| `qwen` | `"qwen"` | 无（使用内置启动表） |
+| `reasonix` | `"reasonix"` | 无（使用 `reasonix acp`；`reasonix` 是 xacpx 本地 fallback，不在内置表中） |
+| `trae` | `"trae"` | 无（使用内置启动表） |
+| `zeroclaw` | `"zeroclaw"` | 无（使用内置启动表） |
+| `antigravity` | `"antigravity"` | 无（通过 xacpx 内置 ACP shim 启动，见下方）。需要在 PATH 上安装独立的 Antigravity ACP runtime（Windows 上为 `agy_acp_server.par`/`.exe`），并在 `GEMINI_HOME` 下有已登录 profile；`xacpx doctor` 会报告缺少哪一半 |
+| `devin` | `"devin"` | 无（使用内置启动表） |
+| `fast-agent` | `"fast-agent"` | 无（使用内置启动表；通过 `uvx` 启动，因此 PATH 上需要有 `uvx`） |
+| `fx` | `"fx"` | 无（使用内置启动表） |
+| `junie` | `"junie"` | 无（使用内置启动表） |
 
-`hermes` 不在 acpx 的内置注册表中，因此 xacpx 会在 spawn 时提供其启动命令：一个随包分发的 stdio shim（`dist/adapters/hermes-acp-shim.js`），它运行 `hermes acp` 并从 initialize 响应中剥离 advertise 的 `sessionCapabilities.resume`。这绕过了 hermes-agent 每次 `session/resume` 都重放完整 transcript 的缺陷（[NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)），强制 acpx 走带重放保护的 `session/load` 路径；shim 命令在运行时解析，绝不写入 `config.json`。它需要本机安装 [Hermes Agent](https://hermes-agent.nousresearch.com/) 及其 ACP 额外组件（`uv pip install -e '.[acp]'`），并在 `~/.hermes/` 下配置好 provider 凭据。显式设置 `agents.<name>.command`（字面值 `hermes acp` 除外，它被视为模板默认值）会绕过 shim。注意 shim 命令内嵌了 node 可执行文件和 xacpx 安装路径，因此升级 node 或移动安装位置会改变 acpx 用于匹配会话记录的命令字符串 —— 此时 acpx 会为 hermes 新建后端会话记录，而不是复用旧记录。
+`hermes` 不在 xacpx 复制的内置启动表中，因此 xacpx 会在 spawn 时提供其启动命令：一个随包分发的 stdio shim（`dist/adapters/hermes-acp-shim.js`），它运行 `hermes acp`，并从 initialize 响应中剥离 advertise 的 `sessionCapabilities.resume`。这绕过了 hermes-agent 每次 `session/resume` 都重放完整 transcript 的缺陷（[NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)），让受能力门控的 attach 回退到带重放保护的 `session/load`，而不是 `session/resume`；shim 命令在运行时解析，绝不写入 `config.json`。它需要本机安装 [Hermes Agent](https://hermes-agent.nousresearch.com/) 及其 ACP 额外组件（`uv pip install -e '.[acp]'`），并在 `~/.hermes/` 下配置好 provider 凭据。显式设置 `agents.<name>.command`（字面值 `hermes acp` 除外，它被视为模板默认值）会绕过 shim。注意 shim 命令内嵌了 node 可执行文件和 xacpx 安装路径，因此升级 node 或移动安装位置会改变会话记录所用的命令字符串 —— 此时 xacpx 会为 hermes 新建会话，而不是复用旧会话。
+
+`antigravity` 通过一个随包分发的 stdio shim（`dist/adapters/antigravity-acp-shim.js`）启动，它会 spawn Antigravity ACP runtime，并且只改写 initialize 响应中的一个字段（`agentInfo.name`，`antigravity-acp` → `antigravity`）。这项改写沿袭自旧引擎；旧引擎用这个自报名称拒绝 agent 的固定选项问题，而 xacpx 自己的处理不读取它 —— 交互问题按 `interaction_` tool-call id 识别，通过正常 elicitation 流程渲染为表单，所选答案再映射回精确的 `optionId`。其余内容均原样透传。shim 命令在运行时解析，绝不写入 `config.json`；由于启动 argv 是会话 identity 的一部分，通过 shim 添加 antigravity 会为它新建会话记录。显式设置 `agents.<name>.command` 或 `argv` 会绕过 shim。
+
+Antigravity 还需要两项 xacpx 无法创建的东西，`xacpx doctor` 会报告这两项：PATH 上的 ACP runtime 可执行文件（需单独下载，不来自 Antigravity IDE/CLI），以及 `GEMINI_HOME`（默认 `~/.gemini`）下已登录、选择了可无人值守启动的认证类型（`oauth-personal`、API key 或缓存 token）的 profile。首次登录必须通过交互式 ACP 客户端完成一次。
 
 ### 示例
 
@@ -683,7 +679,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `cwd` | `string` | 是 | 工作区路径，acpx 的 `--cwd` 参数；支持以 `~` 开头，加载时展开为用户主目录 |
+| `cwd` | `string` | 是 | 作为工作目录传给 agent 的工作区路径；支持以 `~` 开头，加载时展开为用户主目录 |
 | `description` | `string` | 否 | 描述信息，供 `/workspaces` 命令展示用 |
 | `dedicated` | `boolean` | 否 | 仅由 daemon 写入：`true` 标记 Bot 的私有工作区，对选择器隐藏，并在别处被显式指定为目标时拒绝。不要手写该字段。 |
 
@@ -717,7 +713,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 | `allowWorkerChainedRequests` | `boolean` | 否 | `false` | 是否允许 worker 会话再发起委派请求。默认拒绝，避免多跳扩散 |
 | `allowedAgentRequestTargets` | `string[]` | 否 | `[]` | 允许 agent 发起委派时指定的目标 agent 白名单。空数组表示不额外限制 |
 | `allowedAgentRequestRoles` | `string[]` | 否 | `[]` | 允许 agent 发起委派时使用的 role 白名单。空数组表示不额外限制 |
-| `maxParallelTasksPerAgent` | `number` | 否 | `3` | 每个 agent 可同时运行的并行委派任务上限（整数 ≥ 1），跨所有 coordinator 和工作区全局计数。超出上限的 `parallel: true` 任务创建为 `queued` 状态，不占用 acpx session；有 slot 释放时自动按创建时间顺序升为 `running` 并开始执行。`queued` 任务仍计入 `maxPendingAgentRequestsPerCoordinator` 配额 |
+| `maxParallelTasksPerAgent` | `number` | 否 | `3` | 每个 agent 可同时运行的并行委派任务上限（整数 ≥ 1），跨所有 coordinator 和工作区全局计数。超出上限的 `parallel: true` 任务创建为 `queued` 状态，不占用会话；有 slot 释放时自动按创建时间顺序升为 `running` 并开始执行。`queued` 任务仍计入 `maxPendingAgentRequestsPerCoordinator` 配额 |
 | `progressHeartbeatSeconds` | `number` | 否 | `300` | 长时间运行的委派任务发送进度心跳的间隔（秒）。接受任意有限数；缺省或非有限值时回退为 `300` |
 
 ### 示例
@@ -852,7 +848,7 @@ relay-web 文件浏览器的文件树操作配置。
 | `XACPX_PLUGIN_REGISTRY`（旧名 `WEACPX_PLUGIN_REGISTRY`） | `xacpx plugin add/update` 使用的 npm registry（默认公共 npm，以免 bun/npm 继承会 404 `@ganglion/*` 可选包的公司镜像；必须是合法的 http(s) URL） |
 | `XACPX_CLI_COMMAND` / `XACPX_DAEMON_ARG0`（旧名 `WEACPX_*`） | 用于编排 MCP 注入的显式 xacpx 命令，见 [`transport`](#transport) 的 "orchestration MCP 自动注入" |
 | `XACPX_ORCHESTRATION_SOCKET`（旧名 `WEACPX_ORCHESTRATION_SOCKET`） | 编排 IPC socket 路径覆盖 |
-| `XACPX_BRIDGE_*`（旧名 `WEACPX_BRIDGE_*`） | bridge/runtime 内部：`ACPX_COMMAND`、`AGENT_OVERLAYS`、`STATE_DIR`、`RUNTIME_DURABLE_DIR`、`RUNTIME_QUEUE_DIR`、`RUNTIME_FENCE_DIR`、`SESSION_INIT_TIMEOUT_MS`、`GENERATION_FILE`、`ELICITATION_FORM_CAPABLE`、`PERMISSION_INTERACTION_CAPABLE` |
+| `XACPX_BRIDGE_*`（旧名 `WEACPX_BRIDGE_*`） | daemon 为自己的 bridge 子进程设置：`PERMISSION_MODE`、`NON_INTERACTIVE_PERMISSIONS`、`PERMISSION_POLICY`、`ACPX_MAX_MESSAGE_BYTES`、`ACPX_TERMINAL_MAX_OUTPUT_BYTES`、`AGENT_ENV_ALLOW`、`AGENT_ENV_BLOCK`、`SESSION_INIT_TIMEOUT_MS`、`GENERATION_FILE`、`ELICITATION_FORM_CAPABLE`、`PERMISSION_INTERACTION_CAPABLE` |
 
 核心也会用规范名（`XACPX_DAEMON_RUN` 等）写自己的子进程 env；读取方仍然两种前缀都能解析。
 

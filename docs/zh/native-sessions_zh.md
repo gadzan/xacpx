@@ -27,8 +27,8 @@
 
 ## 前置条件
 
-- 本机使用的 `acpx` 版本需要支持 agent-side session 查询与恢复。
-- 对应 Agent 也要支持原生会话列表/恢复；如果 Agent 不支持，xacpx 会提示继续使用 `/ss`。
+- 要接入的 ACP agent 必须支持 agent 侧会话查询与恢复；不支持时，xacpx 会提示继续使用 `/ss`。
+- 对应 Agent 也必须支持原生会话列表/恢复；如果 Agent 不支持，xacpx 会提示继续使用 `/ss`。
 - 如果使用 `--ws <name>`，该 workspace 需要已经在 xacpx 配置里存在；也可以直接用 `-d /absolute/path`。
 
 ## 常用流程
@@ -134,7 +134,7 @@
 
 ### 为什么提示“当前 transport 不支持列出本地会话”？
 
-说明当前 transport、`acpx` 或 Agent 暂时不能查询原生会话。你仍然可以使用 `/ss codex -d /path/to/repo` 管理普通 xacpx 会话。
+说明当前 transport 或 Agent 暂时不能查询原生会话。你仍然可以使用 `/ss codex -d /path/to/repo` 管理普通 xacpx 会话。
 
 ### 接入失败会影响原来的 xacpx 会话吗？
 

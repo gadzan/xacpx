@@ -45,7 +45,7 @@ For example:
 Fixed fields:
 
 - `transport.type`
-- `transport.command`
+- `transport.command` (retired — see the note below)
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`
@@ -61,7 +61,9 @@ Fixed fields:
 
 Note: the performance debug log `logging.perf.*` does not support dynamic toggling via `/config set` in chat. You need to manually edit `logging.perf` in `~/.xacpx/config.json` and then restart the daemon; this tracer is bound at startup.
 
-Note: `/config set transport.type` and `/config set transport.command` are written to `~/.xacpx/config.json` but do **not** hot-apply — the live transport keeps its current type/command until the daemon restarts (`config.topology_pending_restart` is logged). Every other path above hot-applies. Restart with `xacpx restart`.
+Note: `/config set transport.type` is written to `~/.xacpx/config.json` but does **not** hot-apply — the live transport keeps its current type until the daemon restarts (`config.topology_pending_restart` is logged). Every other path above hot-applies. Restart with `xacpx restart`.
+
+Note: `transport.command` is retired. The command is still accepted and written to the file for compatibility, but nothing reads it any more — the engine launches agents itself. Use `agents.<name>.command` or `argv` to override a specific agent instead (see [`config-reference.md`](./config-reference.md#agent-configuration)).
 
 Backward-compatible fields:
 

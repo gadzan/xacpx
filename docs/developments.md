@@ -15,7 +15,7 @@
 - [Testing](#testing)
 - [Architecture Map](#architecture-map)
 - [Subsystem Cheat Sheet](#subsystem-cheat-sheet)
-- [acpx / SDK / Plugin Resolution Order](#acpx--sdk--plugin-resolution-order)
+- [SDK / Agent / Plugin Resolution Order](#sdk--agent--plugin-resolution-order)
 - [Config and Runtime Files](#config-and-runtime-files)
 - [Code Style and Conventions](#code-style-and-conventions)
 - [Finding the Entry Point by Scenario](#finding-the-entry-point-by-scenario)
@@ -27,11 +27,11 @@
 
 ## Project Snapshot
 
-`xacpx` is a bridging system of **"message channel ↔ command router ↔ acpx session driver"**:
+`xacpx` is a bridging system of **"message channel ↔ command router ↔ ACP agent session driver"**:
 
 - **Channels**: `weixin` is built in; `feishu` / `yuanbao` / `discord` / `relay` are distributed as first-party plugin packages; any npm package conforming to the `WeacpxPlugin` contract can be added.
 - **Command routing**: parses slash commands such as `/ss`, `/agent`, `/group` received from WeChat/Feishu/Yuanbao/Discord/CLI; plain text is fed to the current session as a prompt.
-- **Transport**: unifies session operations (`ensure`/`prompt`/`cancel`/`setMode`/…) into the `SessionTransport` interface, with two lanes — `acpx-cli` (spawns `acpx` directly, optionally allocating a PTY via `node-pty`) and `acpx-bridge` (a standalone bridge subprocess + JSONL protocol). Per-operation orchestration is shared (`src/transport/acpx-session-*.ts`, `acpx-ensure-session.ts`, `acpx-streaming-prompt.ts`, `native-model-restore.ts`) with cross-lane argv parity tests; only argv builders, runners, caches, and affinity guards stay per-lane.
+- **Transport**: unifies session operations (`ensure`/`prompt`/`cancel`/`setMode`/…) into the `SessionTransport` interface. There is one implementation — `BridgeTransport` (`src/transport/bridge/`) talking NDJSON to a bridge subprocess that hosts the native ACP `RuntimeEngine` (`src/bridge/engine/`), which drives the agent through xacpx's own ACP base (`src/acp/`, built on `@agentclientprotocol/sdk`). Shared plumbing (streaming prompt, segment aggregation, tool-event shaping, native session history, model restore) lives in `src/transport/`.
 - **Orchestration** (optional): under a coordinator session, delegates multiple workers, tracking progress, questions, human confirmation, and grouped aggregation. Can be exposed to an external MCP host via `xacpx mcp-stdio`.
 - **Daemon**: `xacpx start` / `status` / `stop`, with PID + status + log landing in `~/.xacpx/runtime/`.
 - **Monorepo**: `packages/` (channel plugins, the relay stack, and the docs site) ships from this repo as Bun workspaces alongside the main package; `platform-packages/` and `weacpx-compat/` live outside the workspaces.
@@ -44,7 +44,7 @@
 
 - **Node.js ≥ 22.13** or **Bun** (Bun is used for dev scripts and builds; the runtime can also use Node)
 - A usable WeChat / Feishu / Yuanbao account (depending on which channel you're testing; can be skipped if you're only reading code)
-- The ability to run `acpx` and the agent CLI you want to connect (codex / claude / gemini …) locally
+- The agent CLI you want to connect (codex / claude / gemini …) available locally, or reachable through the pinned npx adapter
 
 ### Clone and Dependencies
 
@@ -103,8 +103,8 @@ xacpx/
 ├── weacpx-compat/      # deprecated shim package (forwards weacpx/plugin-api)
 ├── tests/
 │   ├── unit/           # Default unit tests
-│   ├── smoke/          # Require real acpx / real accounts
-│   ├── compat/         # acpx compatibility smoke (real binary)
+│   ├── smoke/          # Require real agent credentials / real accounts
+│   ├── compat/         # Behaviour-compat smokes that need live infrastructure
 │   ├── integration/    # cross-module tests
 │   ├── helpers/        # Shared fixtures / mocks
 │   └── fixtures/       # Static data
@@ -136,8 +136,9 @@ One sentence per directory to make its responsibility clear; deeper content is i
 | `src/channels/` | Channel registry; built-in weixin; exposes `MessageChannelRuntime` to plugins | `channels/types.ts`, `channels/plugin.ts` |
 | `src/commands/` | Command parsing + handlers + router | `command-router.ts`, `parse-command.ts` |
 | `src/sessions/` | Logical sessions (state.json persistence) + AsyncMutex serialization | `session-service.ts` |
-| `src/transport/` | acpx bridging abstraction + cli/bridge lanes over shared orchestration | `transport/types.ts`, `acpx-cli/`, `acpx-bridge/`, `acpx-session-*.ts` |
-| `src/bridge/` | acpx-bridge subprocess entry, JSONL protocol, cli/runtime engines + router | `bridge-main.ts`, `bridge-server.ts`, `bridge-runtime.ts` |
+| `src/transport/` | one transport (`BridgeTransport`) + shared agent-facing plumbing (prompting, media, tool events, native history) | `transport/types.ts`, `bridge/`, `streaming-prompt.ts`, `native-session-history.ts` |
+| `src/acp/` | native ACP base: process/JSON-RPC client, runtime contract, session store, agent launch table | `native-acp-runtime.ts`, `acp-client.ts`, `acp-session-store.ts`, `agent-registry.ts` |
+| `src/bridge/` | bridge subprocess entry, JSONL protocol, and the single native ACP engine | `bridge-main.ts`, `bridge-server.ts`, `engine/runtime-engine.ts` |
 | `src/orchestration/` | Multi-agent orchestration service + IPC server/client + state machine | `orchestration-service.ts`, `orchestration-server.ts` |
 | `src/mcp/` | `xacpx mcp-stdio` implementation, exposing orchestration as an MCP server | `xacpx-mcp-server.ts`, `xacpx-mcp-tools.ts` |
 | `src/daemon/` | daemon controller, status/PID files, runtime metadata | `daemon-controller.ts`, `daemon-runtime.ts` |
@@ -258,7 +259,7 @@ Full description: [docs/testing.md](./testing.md). In brief:
 | Directory | How to Run | When to Use |
 | --- | --- | --- |
 | `tests/unit/` | `npm test` / `npm run test:unit` | Default; mirrors the `src/` structure; CI runs this set |
-| `tests/smoke/` | `npm run test:smoke` | Real acpx / real IM protocol; run manually locally, not in CI |
+| `tests/smoke/` | `npm run test:smoke` | Real agent credentials / real IM protocol; run manually locally, not in CI |
 | `tests/integration/` | (not yet enabled) | Cross-module, cross-process collaboration tests, to be expanded in the future |
 | `tests/helpers/`, `tests/fixtures/` | — | Shared by tests |
 
@@ -306,12 +307,12 @@ Full map: [docs/code-wiki.md](./code-wiki.md). Here we only draw a single overal
               +------------+    +-------------+
                                        |
                                        v
-              +-------------------------------------------+
-              | SessionTransport (acpx-cli | acpx-bridge) |
-              +-------------------------------------------+
+              +-----------------------------------+
+              | SessionTransport (BridgeTransport) |
+              +-----------------------------------+
                                        |
                                        v
-                                 acpx subprocess
+                     bridge subprocess → RuntimeEngine → src/acp/
 ```
 
 Side paths:
@@ -328,7 +329,7 @@ Side paths:
 | --- | --- | --- |
 | Command parsing and routing | `src/commands/` | [commands-module.md](./commands-module.md), [commands.md](./commands.md) |
 | Daemon CLI | `src/daemon/`, `src/cli.ts` | [daemon-module.md](./daemon-module.md) |
-| Acpx-Bridge protocol | `src/bridge/`, `src/transport/acpx-bridge/` | [code-wiki.md](./code-wiki.md) (transport layer + centralized argv) |
+| Bridge protocol + engine | `src/bridge/`, `src/transport/bridge/`, `src/acp/` | [code-wiki.md](./code-wiki.md) (transport layer + native ACP runtime) |
 | Orchestration | `src/orchestration/`, `src/mcp/` | [external-mcp.md](./external-mcp.md), [peer-delegation.md](./peer-delegation.md) |
 | External MCP integration | `src/mcp/` | [external-mcp.md](./external-mcp.md) |
 | Channel management | `src/channels/` | [channel-management.md](./channel-management.md) |
@@ -339,15 +340,17 @@ Side paths:
 
 ---
 
-## acpx / SDK / Plugin Resolution Order
+## SDK / Agent / Plugin Resolution Order
 
-### acpx
+### Agent launch
 
-`src/config/resolve-acpx-command.ts:resolveAcpxCommand`:
+There is no external executor to resolve. `src/config/resolve-agent-command.ts` decides what to spawn for an agent:
 
-1. `transport.command` (explicit config override)
-2. **bundled** acpx: resolved from the main package's `node_modules/acpx/...`. `dependencies` pins it to an exact version (currently `0.22.0`, no caret), and version-sensitive contracts — e.g. the read-only enforcement proof — fail closed on a different or unknown bundled version.
-3. Shell `PATH`
+1. `agents.<name>.command` or `agents.<name>.argv` (explicit override, fully user-managed)
+2. The xacpx-managed Codex/Claude adapter pin (`npx -y --registry=<transport.adapterRegistry> <pkg>@<version>`, or a preinstalled local release under `~/.xacpx/adapters/`)
+3. The agent launch table in `src/acp/agent-registry.ts` (structured argv per driver, plus the xacpx-local fallbacks `hermes`, `omp`, `reasonix`)
+
+Version-sensitive contracts (e.g. the read-only enforcement proof) fail closed when the managed release is not the one this build ships.
 
 ### weixin SDK
 
@@ -406,7 +409,7 @@ Newcomers most often get stuck on "I want to add X, where do I start." This tabl
 | Add a new slash command | Add a token in `src/commands/parse-command.ts`; add a handler in `src/commands/handlers/`; register in `src/commands/command-router.ts`; mirror tests to `tests/unit/commands/` |
 | Change a command's reply format | The render functions in `src/formatting/`; the command calls the corresponding render in the router |
 | Add a new channel (Feishu/Slack/Discord …) | **Don't** change `src/channels/`; see [docs/plugin-development.md](./plugin-development.md), start a new package under `packages/channel-<type>/` |
-| Change how acpx is invoked (CLI args, PTY, timeout) | `src/transport/acpx-cli/` or `src/transport/acpx-bridge/` for lane plumbing, `src/transport/acpx-session-*.ts` (plus `acpx-ensure-session.ts` / `acpx-streaming-prompt.ts` / `native-model-restore.ts`) for shared orchestration, keeping the `SessionTransport` interface stable |
+| Change how an agent is launched (argv, shim, timeout) | `src/acp/agent-registry.ts`, `src/config/resolve-agent-command.ts`, `src/adapters/` for shims, `src/transport/streaming-prompt.ts` / `native-model-restore.ts` for shared plumbing | [config-reference.md](./config-reference.md) |
 | Add / change an orchestration capability | `src/orchestration/orchestration-service.ts` + `orchestration-ipc.ts` + `orchestration-server.ts`; tests in `tests/unit/orchestration/` |
 | Change daemon start/stop behavior | `src/daemon/`; if you change status fields, also update `daemon-status.ts` and the docs |
 | Change `xacpx doctor` | `src/doctor/index.ts` and the individual probes |

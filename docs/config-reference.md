@@ -23,11 +23,9 @@ If you want to manage WeChat/Feishu message channels, see [`docs/channel-managem
   "language": "zh",
   "transport": {
     "type": "acpx-bridge",
-    "command": "acpx",
     "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
     "nonInteractivePermissions": "deny",
-    "queueOwnerTtlSeconds": 1800,
     "adapterRegistry": "https://registry.npmjs.org/",
     "adapterVersions": {
       "codex": "2.2.2",
@@ -94,36 +92,31 @@ If you want to manage WeChat/Feishu message channels, see [`docs/channel-managem
 
 ## `transport`
 
-How xacpx communicates with the acpx backend.
+How xacpx runs agent sessions. A turn always goes: `BridgeTransport` → bridge subprocess → the native ACP `RuntimeEngine` → your agent. There is no external CLI in that path.
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `type` | `"acpx-cli"` \| `"acpx-bridge"` | No | Communication method, defaults to `"acpx-bridge"`. See notes below |
-| `command` | `string` | No | Explicitly specify the acpx binary path. When omitted, it is looked up automatically by priority. Custom commands remain supported for ordinary requests but cannot provide Conversation enforced read-only proof |
+| `type` | `"acpx-bridge"` | No | The only supported topology; defaults to `"acpx-bridge"`. A config still holding the removed `"acpx-cli"` value is migrated on load, not rejected |
 | `sessionInitTimeoutMs` | `number` | No | Session initialization timeout (milliseconds), defaults to `120000` (2 minutes) |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | No | Permission mode, defaults to `"approve-all"` |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Permission policy for non-interactive scenarios, defaults to `"deny"` |
-| `permissionPolicy` | `string` | No | Path to the acpx permission policy file (passed through as `acpx --permission-policy <value>`); not enabled when omitted |
-| `queueOwnerTtlSeconds` | `number` | No | acpx queue owner idle time-to-live (seconds), passed through to the prompt command as `acpx --ttl <value>`. Defaults to `1800` (30 minutes); `0` = live forever. See the "Reducing agent cold starts" notes below |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Permission policy for non-interactive scenarios, defaults to `"deny"`. `"fail"` refuses startup and session creation when the agent cannot ask a human |
+| `permissionPolicy` | `string` | No | Inline JSON permission policy, parsed by xacpx itself (not a file path); not enabled when omitted |
 | `turnIdleTimeoutSeconds` | `number` | No | Inactivity watchdog for in-flight agent turns. If a turn produces no streamed agent activity (output/tool/thought/usage/plan/command event) for this many seconds, it is aborted and reported as `Turn timed out due to inactivity`, reclaiming its slot. The timer resets on every streamed event, so long but actively-working turns are unaffected — **but a single tool call that stays silent for the whole window (e.g. `sleep`, a long compile/clone with no interleaved output) will still trip it**; raise this value or set `0` for workloads with long silent operations. Defaults to `600` (10 minutes); `0` disables the watchdog. Each reclaim is logged as `control.turn.idle_timeout` (with the session and the concrete threshold) for diagnosis |
-| `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over acpx's `npx -y <pkg>` fallback when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp` that aren't in acpx's registry but speak ACP via `<bin> acp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use acpx's default resolution. A per-agent `command` override still takes precedence |
+| `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over the managed `npx -y <pkg>` adapter pin when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use the pinned adapter. A per-agent `command` override still takes precedence |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | No | Local exact-version overrides for xacpx-managed ACP adapters. Values must be exact semver versions, not ranges or tags. Omitted entries use xacpx's tested defaults (`codex` `2.2.2`, `claude` `0.107.2` in this release). Prefer the `xacpx adapter` CLI below over editing this object by hand |
 | `adapterRegistry` | `string` | No | npm registry used only for xacpx-managed Codex/Claude adapters. Defaults to `https://registry.npmjs.org/` and does **not** inherit the machine/company npm default. Change it with `xacpx adapter registry set <url>`; only credential-free HTTP(S) URLs are accepted |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | No | Advanced: overrides acpx 0.15.1+'s default 64 MiB ceiling on agent → acpx inbound ACP messages. Applies to the CLI queue-owner lane and the Runtime worker lane (host process env, never agent env). `null`/absent follows upstream; `0` disables the limit (not recommended). Changing it requires recycling warm queue owners / Runtime workers |
-| `acpxTerminalMaxOutputBytes` | `number` \| `null` | No | Advanced: host ceiling on retained terminal stdout+stderr bytes. `null`/absent follows upstream behavior. Same lane coverage and recycle requirement as above |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | No | Advanced: overrides the 64 MiB ceiling on agent → host inbound ACP messages. Applies to the runtime worker lane (host process env, never agent env). `null`/absent follows the default; `0` disables the limit (not recommended). Changing it requires recycling warm workers |
+| `acpxTerminalMaxOutputBytes` | `number` \| `null` | No | Advanced: host ceiling on retained terminal stdout+stderr bytes. `null`/absent follows the default behavior. Same lane coverage and recycle requirement as above |
+| `agentEnvAllow` | `string[]` | No | Names an agent child process may inherit from the daemon. When set — including an empty array — children inherit only process essentials, these names and `ACPX_AUTH_*` grants; absent inherits everything |
+| `agentEnvBlock` | `string[]` | No | Names withheld from agent children, applied after `agentEnvAllow`; absent withholds nothing |
+
+The `acpx*` field names are historical: they were introduced by an earlier engine and are kept so existing config files keep loading unchanged. They control the ACP layer, not an external binary.
 
 ### Managed ACP adapter versions
 
-Conversation enforced read-only additionally requires the bundled acpx 0.22.0
-executor, managed Claude ACP 0.78.0 and the default registry. Explicit
-`transport.command`, PATH fallback, and unknown or different bundled executor
-versions reject read-only policy before Run acceptance. The 0.22.0 executor is
-attested by the vendored native-SDK compat run
-(`tests/compat/conversation-read-only.test.ts`), which CI gates on Linux and
-macOS. Ordinary requests retain the existing command resolution and execution
-behavior.
+Conversation enforced read-only requires the executor xacpx builds and ships itself, managed Claude ACP at the release default, and the default registry. A different bundled executor version, PATH fallback, or unknown managed release rejects read-only policy before Run acceptance. The executor is attested by the native-SDK compat run (`tests/compat/conversation-read-only.test.ts`), which CI gates on Linux and macOS. Ordinary requests retain the existing resolution and execution behavior.
 
-xacpx does not install the Codex or Claude adapter as a package dependency by default. For these two drivers it normally passes an exact `npx -y --registry=<registry> <package>@<version>` command to acpx. Users may opt in to an immutable local release with `xacpx adapter preinstall <codex|claude> [version]`; a validated active local release then replaces the generated npx command. Resolution priority is:
+xacpx does not install the Codex or Claude adapter as a package dependency by default. For these two drivers it normally launches an exact `npx -y --registry=<registry> <package>@<version>` command. Users may opt in to an immutable local release with `xacpx adapter preinstall <codex|claude> [version]`; a validated active local release then replaces the generated npx command. Resolution priority is:
 
 1. Explicit `agents.<name>.command` (fully user-managed)
 2. `transport.adapterVersions.<driver>`
@@ -143,49 +136,36 @@ xacpx adapter registry reset   # return to https://registry.npmjs.org/
 
 Registry URLs must not include credentials; configure registry-scoped authentication in npm's normal `.npmrc` instead. Restart the daemon after changing the registry.
 
-### `type` Options
+### `type` (`"acpx-bridge"`)
 
-#### `"acpx-cli"`
+Starts a bridge child process (`src/bridge/bridge-main.ts`) that hosts the native ACP `RuntimeEngine`. Every session gets a runtime worker child process that speaks ACP to the agent and streams events back over the bridge's stdin/stdout NDJSON protocol. The daemon never drives an agent itself, and a crash in one worker cannot take the daemon down with it.
 
-Spawns the acpx child process directly in the current process. Each operation (prompt/cancel/ensureSession) starts a new process that exits after completion. Internally uses `node-pty` to allocate a PTY.
+Earlier releases offered a second `"acpx-cli"` topology that spawned an external CLI per operation. It is gone: configs that still carry `"acpx-cli"` are migrated to `"acpx-bridge"` on load.
 
-Suitable for: local development and debugging scenarios.
+### Retired `transport` fields
 
-#### `"acpx-bridge"` (default)
+| Field | Status |
+|------|------|
+| `command` | Removed. The engine launches agents itself, so there is no external binary path to override. Per-agent `agents.<name>.command` still overrides a specific agent |
+| `engine` | Removed. There is one engine |
+| `queueOwnerTtlSeconds` | Removed. Warm runtime workers recycle on their own idle policy instead of an external owner TTL |
 
-Starts a separate bridge child process (`bridge-main.ts`), inside which acpx runs persistently. All operations are sent via the stdin/stdout JSON protocol as RPCs, so the acpx process is not restarted for every command.
+A config file containing these keys still loads; they are ignored.
 
-Suitable for: production environments, more stable long-running operation.
+### Warm workers and cold starts
 
-### `command` Resolution Priority
+Agent conversation state lives in the runtime worker, not in the daemon. A worker that has served a turn stays warm and reuses the already-initialized ACP session, so the next message skips adapter boot and `session/load` (usually a few to tens of seconds). A worker that sees no traffic for roughly a minute is recycled, and the next message pays a cold start again. Two levers matter here:
 
-Resolution order (highest first):
+- `sessionInitTimeoutMs` — how long startup may take before it is reported as a failed init.
+- `preferLocalAgents` — with `true` (default), even the first cold start skips the npm fetch when a local agent binary is installed.
 
-1. `transport.command` — the explicit override wins outright.
-2. The **bundled `acpx` dependency** — xacpx's own `node_modules/acpx` (pinned to an exact version, currently `0.22.0`; no caret), resolved through `require.resolve("acpx/package.json")`.
-3. `acpx` in the shell `PATH` — the fallback when no bundled dependency exists.
-
-Explicitly specifying `command` skips tiers 2 and 3 entirely. Note that tier 2 is the *bundled dependency*, not an arbitrary "current project" install: a different or unknown bundled version still fails closed where version-sensitive contracts apply (e.g. read-only enforcement).
-
-### Reducing agent cold starts (`queueOwnerTtlSeconds`)
-
-When acpx receives a prompt, it spins up a **queue owner** background process that holds the actual ACP agent (codex/claude and other adapters) and the model context. The `acpx prompt` that xacpx spawns for each message is just a lightweight frontend that connects to this queue owner over a Unix socket — as long as the owner is still alive, subsequent messages **skip the agent cold start** (adapter boot + `session/new`/`load`, usually a few to tens of seconds).
-
-The queue owner's idle time-to-live is determined by acpx's `--ttl` (acpx's own default is 300 seconds). WeChat conversations naturally have pauses of a few minutes, and once 300 seconds elapse the next message has to cold start. xacpx defaults it to **1800 seconds (30 minutes)**, covering the vast majority of conversation pauses; once truly idle, the agent is automatically reclaimed within 30 minutes, and after the daemon stops it lingers for at most 30 minutes — self-healing and leak-free.
-
-- Larger values (e.g. `3600`) → warmer, but a longer lingering window during runtime.
-- `0` → live forever, zero cold starts for all subsequent messages; during runtime each session keeps a resident agent process, with the highest resource usage.
-- **Cleanup on daemon stop**: when xacpx stops, it enumerates its own sessions (regular user sessions + orchestration worker sessions) and terminates the corresponding queue owner processes (it only kills the processes, it does not close the acpx session, so the next startup recovers normally from cold). Therefore, even with `ttl=0`, no owner lingers after stopping. This is best-effort: if cleanup fails or times out, owners expire naturally according to their respective TTLs (those with `ttl=0` need manual cleanup), without affecting the stop flow.
-- Regular sessions: passed through as `acpx prompt --ttl <value>`; the queue owner spun up by that prompt inherits this TTL.
-- Orchestration coordinator sessions (with `mcpCoordinatorSession` set): xacpx pre-starts the queue owner before the prompt, and that owner is also started with this TTL (converted to milliseconds internally), so it likewise enjoys the warm window.
-- Commands like `sessions new/ensure` and `cancel` themselves do not carry `--ttl` and are not affected.
-- Changing this value requires restarting the daemon to take effect.
+After the daemon stops, no worker lingers: shutdown releases worker processes it owns, and orphan sweeps are handle-bound so they never guess at a PID.
 
 ### Automatic orchestration MCP injection
 
-Before sending a regular prompt to an acpx session, xacpx temporarily starts acpx's queue owner and, via `ACPX_QUEUE_OWNER_PAYLOAD`, injects a stdio MCP server named `xacpx` (the tool prefix is therefore `mcp__xacpx__*`, e.g. `mcp__xacpx__delegate_request`, `mcp__xacpx__scheduled_create`). This way the agent managed by acpx can see orchestration and scheduled-task tools such as `delegate_request` and `scheduled_create`.
+When xacpx starts a session that carries orchestration identity (`mcpCoordinatorSession`, optionally `mcpSourceHandle`), the runtime adds a stdio MCP server named `xacpx` to the ACP session's `mcpServers` before the session is created. The tool prefix is therefore `mcp__xacpx__*` (e.g. `mcp__xacpx__delegate_request`, `mcp__xacpx__scheduled_create`), so the agent sees orchestration and scheduled-task tools. Sessions without orchestration identity get no injected server.
 
-This compatibility path does not write to the working directory's `.acpxrc.json`, nor does it modify `~/.acpx/config.json` or replace the acpx home, so it does not affect acpx's existing sessions, stream logs, or `index.json` mapping relationships.
+Because the server is passed through the ACP session parameters, xacpx writes nothing into the working directory or into any agent-owned config: no `.acpxrc.json`, no `~/.acpx/config.json`, no replaced agent home.
 
 The default injection command is resolved in the following order:
 
@@ -272,7 +252,7 @@ Notes:
 - This configuration is the **global default value**; a channel may override it via `channels[].replyMode`, and a session may override both via `/replymode`. Precedence: session override → `channels[].replyMode` → `channel.replyMode` → `verbose`.
 - You can use `/replymode` to set an override for the **current logical session**
 - `/replymode reset` clears the current session override, falling back to the channel default (`channels[].replyMode`) if set, otherwise `channel.replyMode`
-- `final` only affects whether text is sent in real time; it does not change how the acpx transport generates output
+- `final` only affects whether text is sent in real time; it does not change how the transport generates output
 
 ### `channel.ownerIds`
 
@@ -555,13 +535,13 @@ The registered agent mapping, keyed by agent name (used by `/agent add`, `/sessi
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `driver` | `string` | Yes | Agent driver type, passed as the first positional argument to acpx |
-| `command` | `string` | No | Explicitly specify the raw command for an agent. This has highest priority, including over xacpx-managed Codex/Claude adapter pins. **Mutually exclusive with `argv`**. On Windows, new multi-token `command` values cannot be launched losslessly — use `argv` instead (see below). Historical session `transport_agent_command` values are passed through as an acpx `--agent` selector; acpx 0.13 backfills built-in argv from the session record and fail-closes unsupported custom raw history |
-| `argv` | `string[]` | No | Exact executable + argument boundaries (`["C:\\Program Files\\agent.exe", "--acp", ...]`). First element must be a non-empty executable; every element is passed to acpx verbatim (spaces, backslashes, empty strings preserved). **Mutually exclusive with `command`**. This is the only lossless launch form on Windows. Mutating `argv` creates a NEW acpx session identity (content-addressed alias); old sessions keep their recorded identity |
-| `model` | `string` | No | Default LLM model id for this agent's sessions (e.g. `gpt-5.2[high]`), passed to acpx as `--model`. A session-level model (`/session new --model` or `/model`) overrides it. When omitted, the agent adapter's default is used |
+| `driver` | `string` | Yes | Agent driver name. xacpx maps it to a launch through [src/acp/agent-registry.ts](../src/acp/agent-registry.ts) |
+| `command` | `string` | No | Explicitly specify the raw command for an agent. This has highest priority, including over xacpx-managed Codex/Claude adapter pins. **Mutually exclusive with `argv`**. On Windows, new multi-token `command` values cannot be launched losslessly — use `argv` instead (see below). A historical session `transport_agent_command` is still launched as recorded when it round-trips losslessly; otherwise the session fails closed until it is rewritten |
+| `argv` | `string[]` | No | Exact executable + argument boundaries (`["C:\\Program Files\\agent.exe", "--acp", ...]`). First element must be a non-empty executable; every element reaches the agent verbatim (spaces, backslashes, empty strings preserved). **Mutually exclusive with `command`**. This is the only lossless launch form on Windows. Mutating `argv` creates a NEW session identity (content-addressed alias); old sessions keep their recorded identity |
+| `model` | `string` | No | Default LLM model id for this agent's sessions (e.g. `gpt-5.2[high]`), applied as the session's initial model. A session-level model (`/session new --model` or `/model`) overrides it. When omitted, the agent adapter's default is used |
 | `modelCandidates` | `string[]` | No | Optional model ids shown as suggestions in Relay Web. They are not adapter-verified. Changing `command`, `argv`, or the managed adapter pin invalidates the capability cache because the launch identity changed. Do not put secrets or the adapter command in this list |
 
-Cold model enumeration goes through a single inspector seam: `src/transport/acpx-model-inspector.ts` is the sole wrapper around `acpx/runtime`'s `inspectAgentModels` (75 s timeout), which reads the adapter's model catalog **without creating a session and without a user prompt** — xacpx resolves the agent argv upstream and only maps the snapshot onto `AgentCapabilityProbeResult`. `control.agents.capabilities.get` reads an owned runtime, a saved model list, or an ordinary session, and can run that probe (an explicit refresh always re-probes). A probe that cannot authenticate or cannot enumerate models returns that state. It does not invent a Claude or Codex catalog.
+Cold model enumeration goes through a single inspector seam: `src/transport/acpx-model-inspector.ts` is the sole wrapper around the native ACP model inspector (`inspectNativeAcpModels`, 75 s timeout; 120 s when the launch is an npx cold start), which reads the adapter's model catalog **without creating a session and without a user prompt** — xacpx resolves the agent argv upstream and only maps the snapshot onto `AgentCapabilityProbeResult`. `control.agents.capabilities.get` reads an owned runtime, a saved model list, or an ordinary session, and can run that probe (an explicit refresh always re-probes). A probe that cannot authenticate or cannot enumerate models returns that state. It does not invent a Claude or Codex catalog.
 
 A verified model list is persisted in the regenerable `capability_lists` section of `state.json`, keyed by agent + launch identity (driver, settings policy, adapter pin/command/argv, registry) + auth material, so a daemon restart keeps showing the list. Workspace cwd is not part of the key: every workspace of that agent on this daemon reuses the same list. The daemon process is the instance boundary; another instance has its own `state.json`. Changing any of the remaining keys yields a different key: an old list is never reused for a new adapter pin, and lists saved under the previous workspace-scoped key are left unread until retention pruning. A refresh still probes in the workspace that requested it, so a workspace whose project-level configuration publishes a different catalog replaces the shared list for the other workspaces until the next refresh; the adapter re-validates the model id when a session starts. An explicit "Fetch model list" (`probe: true`) always re-probes instead of replaying the saved list; when that refresh fails, the saved list is still returned but the state carries a `reason` marking it as not freshly verified. A corrupt or malformed cache entry is dropped on load, never blocking startup.
 | `settingsPolicy` | `"provider-only"` \| `"isolated"` \| `"full-user"` | No | Claude user-settings policy. The implicit default is `"provider-only"`; other drivers ignore this field. See below |
@@ -587,33 +567,27 @@ A single-token command (no whitespace, e.g. `"myagent.exe"`) is converted to
 `["myagent.exe"]` automatically **only when the conversion is lossless** — the
 single element must re-render to exactly the original command via the canonical
 identity renderer. Tokens outside the identity-safe charset (Windows paths with
-backslashes, quotes, ...) render JSON-quoted and would re-key the acpx record,
-so those configs are rejected until rewritten as `argv`.
+backslashes, quotes, ...) render JSON-quoted and would re-key the session
+identity, so those configs are rejected until rewritten as `argv`.
 
-Historical sessions that already recorded a raw `transport_agent_command` are
-different: xacpx passes that string through as an acpx `--agent` selector (no
-split, no guessed argv). acpx 0.13 finds the old session record, backfills
-built-in `agent_argv` when the command is in its migration table, and
-fail-closes custom raw history that cannot spawn. No `xacpx-managed-*` overlay
-or startup state migration is required for that path.
+Historical sessions that already recorded a raw `transport_agent_command` keep
+that recorded launch: xacpx uses it as-is (no split, no guessed argv), and a
+value that cannot spawn fails closed instead of being silently replaced. No
+`xacpx-managed-*` overlay or startup state migration is involved.
 
-#### xacpx-managed acpx agent aliases
+#### xacpx-managed launch aliases
 
-Structured launches (managed Codex/Claude pins, the hermes shim, local fallbacks,
-and user `argv`) are exposed to acpx as content-addressed positional aliases
-(`xacpx-managed-<driver>-<sha256-prefix>`). At startup xacpx safely merges
-`{ "argv": [...] }` for those aliases into `~/.acpx/config.json`'s `agents` node
-under a proper-lockfile, preserving every other key and user agent entry. It never
-writes `.acpxrc.json`, never overwrites an existing alias with a different argv
-(conflicts fail closed), and never prunes stale aliases automatically (old sessions
-or pins may still reference them). Existing sessions are never deleted or closed by
-an upgrade; when a legacy session record lacks `agent_argv`, xacpx backfills it only
-when the record's `agent_command` matches the target argv's canonical identity
-exactly, then resumes the same record id.
+Structured launches (managed Codex/Claude pins, the hermes and antigravity shims,
+local fallbacks, and user `argv`) are labelled with content-addressed identities
+(`xacpx-managed-<driver>-<sha256-prefix>`). The label is xacpx's own: it keys the
+session record, so changing the argv starts a new session while old records keep
+working. xacpx writes no agent configuration for them — nothing is merged into an
+agent home, no `agents` node is edited in place, and no alias is pruned
+automatically. Existing sessions are never deleted or closed by an upgrade.
 
 ### Claude third-party provider settings
 
-acpx isolates built-in Claude sessions from Claude **user** settings by default. xacpx
+xacpx isolates built-in Claude sessions from Claude **user** settings by default. xacpx
 adds a narrower compatibility layer for third-party providers configured only in
 `~/.claude/settings.json` (or the active `CLAUDE_CONFIG_DIR`). No explicit configuration
 is required: `settingsPolicy` implicitly defaults to `"provider-only"`.
@@ -623,7 +597,7 @@ is required: `settingsPolicy` implicitly defaults to `"provider-only"`.
 user settings `env` object. It then:
 
 - imports only `ANTHROPIC_*` entries from user settings into that Claude session's
-  local acpx process environment;
+  local agent process environment;
 - maps `model` to `ANTHROPIC_MODEL` and passes only `modelOverrides` and
   `availableModels` through the managed adapter's `CLAUDE_MODEL_CONFIG` seam;
 - keeps project/local Claude settings enabled, so their normal precedence is preserved;
@@ -668,7 +642,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 
 Notes:
 
-- For built-in templates, write only `driver`; xacpx pins Codex/Claude adapters, while other drivers use the normal runtime/acpx resolution path
+- For built-in templates, write only `driver`; xacpx pins Codex/Claude adapters, while other drivers use the built-in launch table
 - `agent.command` is mainly for custom agents; it is not recommended to hand-write a raw command for a built-in driver
 - The legacy `codex` shim command is automatically ignored on load, falling back to xacpx's current managed Codex adapter pin
 
@@ -680,43 +654,43 @@ The following built-in templates are used when you send `/agent add <name>` via 
 |--------|--------|---------|
 | `codex` | `"codex"` | None (uses xacpx managed pin) |
 | `claude` | `"claude"` | None (uses xacpx managed pin) |
-| `ante` | `"ante"` | None (uses acpx default; experimental — needs the separate `ante-acp` adapter, and acpx does not reopen its sessions after a disconnect) |
-| `pi` | `"pi"` | None (uses acpx default) |
-| `openclaw` | `"openclaw"` | None (uses acpx default) |
-| `gemini` | `"gemini"` | None (uses acpx default) |
-| `cursor` | `"cursor"` | None (uses acpx default) |
-| `copilot` | `"copilot"` | None (uses acpx default) |
-| `droid` | `"droid"` | None (uses acpx default) |
-| `deepseek-harness` | `"deepseek-harness"` | None (uses acpx default) |
-| `factory-droid` | `"factory-droid"` | None (uses acpx default) |
-| `factorydroid` | `"factorydroid"` | None (uses acpx default) |
-| `grok-build` | `"grok-build"` | None (uses acpx default) |
-| `goose` | `"goose"` | None (uses acpx default) |
+| `ante` | `"ante"` | None (uses the built-in launch table; experimental — needs the separate `ante-acp` adapter) |
+| `pi` | `"pi"` | None (uses the built-in launch table) |
+| `openclaw` | `"openclaw"` | None (uses the built-in launch table) |
+| `gemini` | `"gemini"` | None (uses the built-in launch table) |
+| `cursor` | `"cursor"` | None (uses the built-in launch table) |
+| `copilot` | `"copilot"` | None (uses the built-in launch table) |
+| `droid` | `"droid"` | None (uses the built-in launch table) |
+| `deepseek-harness` | `"deepseek-harness"` | None (uses the built-in launch table) |
+| `factory-droid` | `"factory-droid"` | None (uses the built-in launch table) |
+| `factorydroid` | `"factorydroid"` | None (uses the built-in launch table) |
+| `grok-build` | `"grok-build"` | None (uses the built-in launch table) |
+| `goose` | `"goose"` | None (uses the built-in launch table) |
 | `hermes` | `"hermes"` | None (uses xacpx bundled shim) |
-| `iflow` | `"iflow"` | None (uses acpx default) |
-| `kilocode` | `"kilocode"` | None (uses acpx default) |
-| `kimi` | `"kimi"` | None (uses acpx default) |
-| `kiro` | `"kiro"` | None (uses acpx default) |
-| `mcode` | `"mcode"` | None (uses acpx default) |
-| `mux` | `"mux"` | None (uses acpx default) |
-| `octomind` | `"octomind"` | None (uses acpx default) |
-| `omp` | `"omp"` | None (uses `omp acp` when the `omp` binary is on PATH; acpx doesn't list this driver) |
-| `opencode` | `"opencode"` | None (uses acpx default) |
-| `pool` | `"pool"` | None (uses acpx default) |
-| `qoder` | `"qoder"` | None (uses acpx default) |
-| `qwen` | `"qwen"` | None (uses acpx default) |
-| `reasonix` | `"reasonix"` | None (uses `reasonix acp` when the `reasonix` binary is on PATH; acpx doesn't list this driver) |
-| `trae` | `"trae"` | None (uses acpx default) |
-| `zeroclaw` | `"zeroclaw"` | None (uses acpx default) |
+| `iflow` | `"iflow"` | None (uses the built-in launch table) |
+| `kilocode` | `"kilocode"` | None (uses the built-in launch table) |
+| `kimi` | `"kimi"` | None (uses the built-in launch table) |
+| `kiro` | `"kiro"` | None (uses the built-in launch table) |
+| `mcode` | `"mcode"` | None (uses the built-in launch table) |
+| `mux` | `"mux"` | None (uses the built-in launch table) |
+| `octomind` | `"octomind"` | None (uses the built-in launch table) |
+| `omp` | `"omp"` | None (uses `omp acp`; `omp` is an xacpx-local fallback, not in the built-in table) |
+| `opencode` | `"opencode"` | None (uses the built-in launch table) |
+| `pool` | `"pool"` | None (uses the built-in launch table) |
+| `qoder` | `"qoder"` | None (uses the built-in launch table) |
+| `qwen` | `"qwen"` | None (uses the built-in launch table) |
+| `reasonix` | `"reasonix"` | None (uses `reasonix acp`; `reasonix` is an xacpx-local fallback, not in the built-in table) |
+| `trae` | `"trae"` | None (uses the built-in launch table) |
+| `zeroclaw` | `"zeroclaw"` | None (uses the built-in launch table) |
 | `antigravity` | `"antigravity"` | None (launched through xacpx's bundled ACP shim, see below). Needs the separate Antigravity ACP runtime (`agy_acp_server.par`, `.exe` on Windows) on PATH and a signed-in profile under `GEMINI_HOME`; `xacpx doctor` reports whichever half is missing. |
-| `devin` | `"devin"` | None (uses acpx default) |
-| `fast-agent` | `"fast-agent"` | None (uses acpx default; launched via `uvx`, so needs `uvx` on PATH) |
-| `fx` | `"fx"` | None (uses acpx default) |
-| `junie` | `"junie"` | None (uses acpx default) |
+| `devin` | `"devin"` | None (uses the built-in launch table) |
+| `fast-agent` | `"fast-agent"` | None (uses the built-in launch table; launched via `uvx`, so needs `uvx` on PATH) |
+| `fx` | `"fx"` | None (uses the built-in launch table) |
+| `junie` | `"junie"` | None (uses the built-in launch table) |
 
-`hermes` is not in acpx's builtin registry, so xacpx supplies its launch command at spawn time: a bundled stdio shim (`dist/adapters/hermes-acp-shim.js`) that runs `hermes acp` and strips the advertised `sessionCapabilities.resume` from the initialize response. This works around hermes-agent replaying the full transcript on every `session/resume` ([NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)) by forcing acpx onto its replay-guarded `session/load` path; the shim command is resolved at runtime and never written into `config.json`. It requires [Hermes Agent](https://hermes-agent.nousresearch.com/) installed locally with its ACP extra (`uv pip install -e '.[acp]'`) and provider credentials configured under `~/.hermes/`. Setting an explicit `agents.<name>.command` (other than the literal `hermes acp`, which is treated as the template default) bypasses the shim. Note that the shim command embeds the node executable and xacpx install paths, so upgrading node or relocating the install changes the command string acpx keys session records by — acpx then starts a fresh backend session record for hermes instead of reusing the old one.
+`hermes` is not in the built-in launch table xacpx copies, so xacpx supplies its launch command at spawn time: a bundled stdio shim (`dist/adapters/hermes-acp-shim.js`) that runs `hermes acp` and strips the advertised `sessionCapabilities.resume` from the initialize response. This works around hermes-agent replaying the full transcript on every `session/resume` ([NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)) by making the capability-gated attach fall back to `session/load` — the replay-guarded path — instead of `session/resume`; the shim command is resolved at runtime and never written into `config.json`. It requires [Hermes Agent](https://hermes-agent.nousresearch.com/) installed locally with its ACP extra (`uv pip install -e '.[acp]'`) and provider credentials configured under `~/.hermes/`. Setting an explicit `agents.<name>.command` (other than the literal `hermes acp`, which is treated as the template default) bypasses the shim. Note that the shim command embeds the node executable and xacpx install paths, so upgrading node or relocating the install changes the command string the session record is keyed by — xacpx then starts a fresh session for hermes instead of reusing the old one.
 
-`antigravity` is an acpx builtin, but xacpx still launches it through a bundled stdio shim (`dist/adapters/antigravity-acp-shim.js`) for one reason: Antigravity asks a fixed-choice user question ("which deployment target?") by abusing `session/request_permission` — the tool-approval channel — with an `interaction_` tool-call id whose options are ANSWERS, not approvals. acpx refuses to guess and cancels those requests before any host permission handler runs, so the turn dies. The shim rewrites exactly one field of the initialize response (`agentInfo.name`, `antigravity-acp` → `antigravity`), which is the only thing that refusal is keyed on; the request then reaches xacpx, which renders the agent's own options as a form through the normal elicitation pipeline and maps the chosen answer back onto the exact `optionId`. Everything else is raw passthrough. The shim command is resolved at runtime and never written into `config.json` — and because the launch argv is part of acpx's session identity, adding antigravity through the shim starts a fresh backend session record for it. Setting an explicit `agents.<name>.command` or `argv` bypasses the shim, which restores the turn-dies behaviour.
+`antigravity` is launched through a bundled stdio shim (`dist/adapters/antigravity-acp-shim.js`) that spawns the Antigravity ACP runtime and rewrites exactly one field of the initialize response (`agentInfo.name`, `antigravity-acp` → `antigravity`). The rewrite is a carry-over from the previous engine, which used that self-reported name to refuse the agent's fixed-choice questions; xacpx's own handling does not consult it — interaction questions are recognised by their `interaction_` tool-call id, rendered as a form through the normal elicitation pipeline, and the chosen answer is mapped back onto the exact `optionId`. Everything else is raw passthrough. The shim command is resolved at runtime and never written into `config.json`, and because the launch argv is part of the session identity, adding antigravity through the shim starts a fresh session record for it. Setting an explicit `agents.<name>.command` or `argv` bypasses the shim.
 
 Antigravity also needs two things xacpx cannot create, both reported by `xacpx doctor`: the ACP runtime executable on `PATH` (a separate download from the Antigravity IDE/CLI), and a signed-in profile under `GEMINI_HOME` (default `~/.gemini`) selecting an auth type that can start unattended (`oauth-personal`, an API key, or a cached token). The first sign-in must be completed once through an interactive ACP client.
 
@@ -760,7 +734,7 @@ Workspace names derived automatically from nonblank input that contains no usabl
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `cwd` | `string` | Yes | Workspace path, acpx's `--cwd` argument; supports paths starting with `~`, which is expanded to the user's home directory on load |
+| `cwd` | `string` | Yes | Workspace path passed to the agent as its working directory; supports paths starting with `~`, which is expanded to the user's home directory on load |
 | `description` | `string` | No | Description information, used for display by the `/workspaces` command |
 | `dedicated` | `boolean` | No | Written by the daemon only: `true` marks a Bot's private workspace, hidden from pickers and rejected as an explicit target elsewhere. Do not set this by hand. |
 
@@ -933,7 +907,7 @@ dependency, not from an env var.
 | `XACPX_PLUGIN_REGISTRY` (legacy `WEACPX_PLUGIN_REGISTRY`) | npm registry used by `xacpx plugin add/update` (defaults to public npm so bun/npm don't inherit a company mirror that 404s `@ganglion/*` optionals; must be a valid http(s) URL) |
 | `XACPX_CLI_COMMAND` / `XACPX_DAEMON_ARG0` (legacy `WEACPX_*`) | Explicit xacpx command used for orchestration MCP injection (see [transport](#automatic-orchestration-mcp-injection)) |
 | `XACPX_ORCHESTRATION_SOCKET` (legacy `WEACPX_ORCHESTRATION_SOCKET`) | Orchestration IPC socket path override |
-| `XACPX_BRIDGE_*` (legacy `WEACPX_BRIDGE_*`) | Bridge/runtime internals: `ACPX_COMMAND`, `AGENT_OVERLAYS`, `STATE_DIR`, `RUNTIME_DURABLE_DIR`, `RUNTIME_QUEUE_DIR`, `RUNTIME_FENCE_DIR`, `SESSION_INIT_TIMEOUT_MS`, `GENERATION_FILE`, `ELICITATION_FORM_CAPABLE`, `PERMISSION_INTERACTION_CAPABLE` |
+| `XACPX_BRIDGE_*` (legacy `WEACPX_BRIDGE_*`) | Set by the daemon for its bridge child process: `PERMISSION_MODE`, `NON_INTERACTIVE_PERMISSIONS`, `PERMISSION_POLICY`, `ACPX_MAX_MESSAGE_BYTES`, `ACPX_TERMINAL_MAX_OUTPUT_BYTES`, `AGENT_ENV_ALLOW`, `AGENT_ENV_BLOCK`, `SESSION_INIT_TIMEOUT_MS`, `GENERATION_FILE`, `ELICITATION_FORM_CAPABLE`, `PERMISSION_INTERACTION_CAPABLE` |
 
 The core also writes its own child env under the canonical name (`XACPX_DAEMON_RUN`, …); readers still
 resolve either prefix.

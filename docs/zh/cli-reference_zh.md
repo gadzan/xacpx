@@ -18,6 +18,7 @@
 | `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | 管理插件：列出/安装/更新/删除、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | 安装并添加元宝频道，会提示输入元宝 appKey/appSecret |
+| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | 在 `127.0.0.1:7138` 安装并添加本地 web 控制台；支持 `--host`、`--port`、`--token`、`--no-terminal` |
 | `xacpx doctor` | 运行环境诊断 |
 | `xacpx version` | 查看当前版本 |
 | `xacpx agent list` | 查看本机已注册的 agent |
@@ -39,7 +40,7 @@
 | `xacpx later list` / `xacpx lt list` | 在终端查看本机待执行定时任务 |
 | `xacpx later cancel <id>` / `xacpx lt cancel <id>` | 在终端取消本机待执行定时任务 |
 
-首次运行 `xacpx start` 或 `xacpx run` 时，如果没有会话、workspace 和插件，CLI 会询问是否把当前目录创建为 workspace，并选择一个内置 agent 模板；服务启动后会通过正常会话创建流程创建初始 acpx 会话。
+首次运行 `xacpx start` 或 `xacpx run` 时，如果没有会话、workspace 和插件，CLI 会询问是否把当前目录创建为 workspace，并选择一个内置 agent 模板；服务启动后会通过正常会话创建流程创建初始会话。
 
 `workspace` 也可以简写为 `ws`：
 
@@ -125,7 +126,7 @@ xacpx agents list
 xacpx agent rm kimi
 ```
 
-当前内置模板与 acpx 的 built-in agents 对齐（另含通过 xacpx 内置 ACP shim 启动的 `hermes`）：
+当前内置模板覆盖 xacpx 知道如何启动的所有 driver（另含通过 xacpx 内置 ACP shim 启动的 `hermes` 和 `antigravity`）：
 
 ```text
 codex, claude, ante, pi, openclaw, gemini, cursor, copilot, droid,
@@ -134,11 +135,11 @@ hermes, iflow, kilocode, kimi, kiro, mcode, mux, octomind, omp,
 opencode, pool, qoder, qwen, reasonix, trae, zeroclaw
 ```
 
-多数模板只写入 `driver`。受管的 `codex` 和 `claude` adapter 由 xacpx 提供精确的 npx pin；其他启动命令走正常的 runtime/acpx 解析路径。例如 `/agent add kimi` 会保存 `{ "driver": "kimi" }`。`hermes` 不在 acpx 注册表中，xacpx 会在启动时注入内置 ACP shim 命令（不会向配置写入额外字段，详见 [config-reference_zh.md](./config-reference_zh.md)）。`omp` 和 `reasonix` 也不在 acpx 注册表中，但它们的本地 CLI 通过 `<bin> acp` 暴露 ACP；当 PATH 上有对应二进制时，xacpx 直接使用它，不走 acpx 的 npx 回退。配置字段见 [config-reference_zh.md](./config-reference_zh.md)。
+多数模板只写入 `driver`。受管的 `codex` 和 `claude` adapter 由 xacpx 提供精确的 npx pin；其他启动命令来自 `src/acp/agent-registry.ts` 中的启动表。例如 `/agent add kimi` 会保存 `{ "driver": "kimi" }`。`hermes` 不在该表中，因此 xacpx 会在启动时注入内置 ACP shim 命令（不会向配置写入额外字段，详见 [config-reference_zh.md](./config-reference_zh.md)）。`omp` 和 `reasonix` 也不在上游表中，但它们的本地 CLI 通过 `<bin> acp` 暴露 ACP，因此 xacpx 直接启动它们。配置字段见 [config-reference_zh.md](./config-reference_zh.md)。
 
 ## `adapter` CLI
 
-Codex 和 Claude adapter 在运行时通过 npm 的 exec cache 下载，因此不会增加 xacpx 安装后的依赖体积。尽管如此，xacpx 仍为每个包持有一个经过测试的确切默认版本，而不是接受 acpx 的浮动范围。
+Codex 和 Claude adapter 在运行时通过 npm 的 exec cache 下载，因此不会增加 xacpx 安装后的依赖体积。尽管如此，xacpx 仍为每个包持有一个经过测试的确切默认版本，而不是接受上游不断变化的版本范围。
 
 ```bash
 xacpx adapter list                 # 仅本地；不请求 registry

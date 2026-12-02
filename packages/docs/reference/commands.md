@@ -56,7 +56,7 @@ A successful switch echoes your new identity, for example:
 
 ### Attach to an existing transport session
 
-If a transport-level `acpx` session already exists, attach it to a logical session:
+If a transport session already exists, attach it to a logical session:
 
 | Command | Description |
 |---------|-------------|
@@ -162,7 +162,7 @@ Recommendations:
 - `verbose` — when you want to see what the agent is doing.
 - `final` — when you want fewer messages.
 
-`acpx` mode is passed through directly to the underlying agent. Available values depend on the agent in use.
+`/mode` is passed through directly to the underlying agent. Available values depend on the agent in use.
 
 | Command | Description |
 |---------|-------------|
@@ -173,7 +173,7 @@ Known values: `codex` supports `plan`; `cursor` supports `agent`, `plan`, `ask`.
 
 ## Model command
 
-`/model` views or switches the LLM model of the current session. acpx validates the id against the models the agent advertises and applies it to the running session (immediately during an active turn, otherwise from the next turn). There are three ways to set a model, in increasing precedence: the agent default (`/agent add <template> --model <id>`), the per-session pin (`/session new ... --model <id>`), and a live switch (`/model <id>`).
+`/model` views or switches the LLM model of the current session. xacpx validates the id against the models the agent advertises and applies it to the running session (immediately during an active turn, otherwise from the next turn). There are three ways to set a model, in increasing precedence: the agent default (`/agent add <template> --model <id>`), the per-session pin (`/session new ... --model <id>`), and a live switch (`/model <id>`).
 
 | Command | Description |
 |---------|-------------|
@@ -198,7 +198,7 @@ Currently supported paths:
 
 **Fixed fields:**
 - `transport.type`
-- `transport.command`
+- `transport.command` (retired; written for compatibility, no longer read)
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`
