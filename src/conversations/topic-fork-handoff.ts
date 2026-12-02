@@ -62,6 +62,15 @@ function prefixOf(message: TopicForkHandoffMessage): string {
   return "System";
 }
 
+function promptSafeMessageContent(content: string): string {
+  // Keep established neutralized fence markers such as `[HISTORY` intact,
+  // while making forged role labels inert everywhere in the row body.
+  return sanitizeSourceName(content, MAX_FORK_HANDOFF_MESSAGE_CHARS)
+    .replace(/\[(Assistant|Human|System)\]/giu, (label) => label
+      .replaceAll("[", "［")
+      .replaceAll("]", "］"));
+}
+
 /** One row, collapsed to a single line, capped with the ellipsis inside the
  *  cap. `limit` is what the caller can still spend, never above the
  *  per-message cap, and it bounds the WHOLE row: the prefix and its two
@@ -73,7 +82,7 @@ function renderRow(message: TopicForkHandoffMessage, limit: number): string {
     MAX_FORK_HANDOFF_MESSAGE_CHARS,
     Math.max(0, limit - prefix.length),
   );
-  const collapsed = promptSafeSourceName(message.content, MAX_FORK_HANDOFF_MESSAGE_CHARS);
+  const collapsed = promptSafeMessageContent(message.content);
   const body = collapsed.length > cap
     ? collapsed.slice(0, Math.max(0, cap - ELLIPSIS.length)) + ELLIPSIS
     : collapsed;
