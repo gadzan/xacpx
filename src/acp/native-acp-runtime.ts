@@ -5,6 +5,7 @@ import type {
   ContentBlock,
   ListSessionsResponse,
   NewSessionRequest,
+  InitializeResponse,
   PromptResponse,
   SessionConfigOption,
   SessionConfigSelectOptions,
@@ -80,6 +81,7 @@ export function isRequestedModelUnsupportedError(value: unknown): value is Reque
 export type NativeAcpClient = Pick<AcpClient,
   | "initialize"
   | "newSession"
+  | "loadSession"
   | "resumeSession"
   | "prompt"
   | "cancel"
@@ -147,6 +149,8 @@ interface NativeSessionState {
   model?: string;
   modeId?: string;
   closed: boolean;
+  /** What the agent advertised at initialize: capabilities are never assumed. */
+  capabilities: AgentSessionCapabilities;
   /** Elicitation handler of the turn currently in flight on this client. */
   onElicitation?: XacpxElicitationHandler;
   /** Transcript of the turn currently in flight, fed by session updates. */
@@ -157,6 +161,31 @@ interface ModelState {
   configId: string;
   currentModelId?: string;
   availableModels: Array<{ modelId: string; name: string }>;
+}
+
+/** The parts of an agent's advertised ACP capabilities this runtime gates on. */
+interface AgentSessionCapabilities {
+  /** `session/resume` (no history replay). Advertised by newer agents only. */
+  resume: boolean;
+  /** `session/load` (replays history to the client). */
+  load: boolean;
+  /** `session/list`. */
+  list: boolean;
+}
+
+function readAgentSessionCapabilities(
+  response: InitializeResponse,
+): AgentSessionCapabilities {
+  const capabilities = response.agentCapabilities;
+  const sessions = capabilities?.sessionCapabilities;
+  return {
+    // An advertised sub-capability is the presence signal: a guard proxy or an
+    // older agent may support load only, and choosing an unadvertised method
+    // fails the whole ensure.
+    resume: sessions?.resume !== undefined,
+    load: capabilities?.loadSession === true,
+    list: sessions?.list !== undefined,
+  };
 }
 
 export class NativeAcpRuntime implements NativeAcpRuntimeContract {
@@ -216,13 +245,23 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       () => state?.transcript,
     );
     try {
-      await client.initialize();
-      const response = resumeSessionId
-        ? await client.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
-        : await client.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
-      const agentSessionId = resumeSessionId
-        ?? (response as { sessionId?: string }).sessionId
-        ?? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })();
+      const initialize = await client.initialize();
+      const capabilities = readAgentSessionCapabilities(initialize);
+      // An explicit resume id is only a request: the agent decides which session
+      // method exists. Prefer resume (no replay), fall back to load (replays
+      // history), and start a new session when neither is advertised.
+      const attach = resumeSessionId === undefined
+        ? undefined
+        : capabilities.resume
+          ? await client.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+          : capabilities.load
+            ? await client.loadSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+            : undefined;
+      const response = attach ?? await client.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
+      const agentSessionId = (response as { sessionId?: string }).sessionId
+        ?? (attach === undefined
+          ? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })()
+          : resumeSessionId!);
       const configOptions = response.configOptions ?? undefined;
       state = {
         client,
@@ -237,6 +276,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         cwd,
         configOptions,
         closed: false,
+        capabilities,
       };
       this.sessions.set(input.sessionKey, state);
       const requestedModel = input.sessionOptions?.model ?? (canReuseStored ? stored?.model : undefined);
@@ -401,6 +441,11 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     params?: { cursor?: string },
   ): Promise<ListSessionsResponse> {
     const state = this.requireSession(handle);
+    // Capability, not hope: an agent that never advertised `session/list` gets
+    // no request, and the caller keeps its own fallback.
+    if (!state.capabilities.list) {
+      throw new Error(`agent "${state.agent}" does not implement ACP session/list`);
+    }
     return await state.client.listSessions({ cwd: state.cwd, ...params });
   }
 

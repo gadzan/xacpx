@@ -1803,16 +1803,21 @@ export class RuntimeEngine implements BridgeEngine {
         && sameCwd(session.cwd),
     )?.[0];
     if (warmKey) {
-      const listing = await this.manager!.get(warmKey)!.request<{
-        sessions?: AgentSessionListResult["sessions"];
-        nextCursor?: string | null;
-      }>("listSessions", { ...(input.cursor ? { cursor: input.cursor } : {}) });
-      return {
-        source: "agent",
-        sessions: listing?.sessions ?? [],
-        ...(input.cursor ? { cursor: input.cursor } : {}),
-        ...(listing?.nextCursor ? { nextCursor: listing.nextCursor } : {}),
-      };
+      try {
+        const listing = await this.manager!.get(warmKey)!.request<{
+          sessions?: AgentSessionListResult["sessions"];
+          nextCursor?: string | null;
+        }>("listSessions", { ...(input.cursor ? { cursor: input.cursor } : {}) });
+        return {
+          source: "agent",
+          sessions: listing?.sessions ?? [],
+          ...(input.cursor ? { cursor: input.cursor } : {}),
+          ...(listing?.nextCursor ? { nextCursor: listing.nextCursor } : {}),
+        };
+      } catch {
+        // The agent may not implement `session/list`; fall through to what this
+        // daemon already knows and let the caller fall back to the CLI lane.
+      }
     }
     const records = (await new AcpSessionStore(this.sessionsDir()).list()).filter(
       (record) =>
