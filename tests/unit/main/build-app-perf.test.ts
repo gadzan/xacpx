@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { buildApp, resolveRuntimePaths } from "../../../src/main";
 
 const BASE_CONFIG = {
-  transport: { type: "acpx-cli", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+  transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
   agents: {},
   workspaces: {},
 };

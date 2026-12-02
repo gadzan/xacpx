@@ -104,7 +104,7 @@ async function setupDaemon(
       },
     },
     transport: {
-      type: "acpx-cli",
+      type: "acpx-bridge",
       command: ACPX,
     },
     logging: { level: "error" },

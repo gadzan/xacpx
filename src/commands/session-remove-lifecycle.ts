@@ -52,19 +52,9 @@ export async function removeAliasWithPhysicalLifecycle(options: {
   transport: Pick<SessionTransport, "releaseLogicalSession" | "deleteSession">;
   session: ResolvedSession;
   internalAlias: string;
-  /**
-   * Default `legacy-cli-best-effort` keeps `/session rm` semantics: a CLI
-   * last-owner `deleteSession` failure records a warning and still removes
-   * the LogicalSession. `strict` is the Bot/Conversation owned-session
-   * path: any Runtime or CLI physical failure throws BEFORE the logical row
-   * disappears so callers keep the retry handle.
-   */
-  physicalFailurePolicy?: PhysicalFailurePolicy;
 }): Promise<PhysicalRemoveOutcome> {
   const { sessions, transport, session, internalAlias } = options;
-  const policy = options.physicalFailurePolicy ?? "legacy-cli-best-effort";
   const groupKey = physicalLifecycleKeyForResolvedSession(session);
-  const isRuntime = session.transportEngine === "runtime";
   return lockForPhysicalKey(groupKey).run(async () => {
     const { siblings, indeterminateAliases } = sessions.findPhysicalSiblings(session, internalAlias);
     if (indeterminateAliases.length > 0) {
@@ -76,45 +66,25 @@ export async function removeAliasWithPhysicalLifecycle(options: {
     }
     const remaining = siblings.length;
     let action: PhysicalRemoveOutcome["action"];
-    let transportTeardownWarning: string | undefined;
-    if (isRuntime) {
-      if (remaining > 0) {
-        if (!transport.releaseLogicalSession) {
-          throw new Error(
-            `cannot release Runtime alias "${internalAlias}": transport has no releaseLogicalSession operation`,
-          );
-        }
-        await transport.releaseLogicalSession(session);
-        action = "released";
-      } else {
-        if (!transport.deleteSession) {
-          throw new Error(
-            `cannot hard-delete last Runtime alias "${internalAlias}": transport has no deleteSession operation`,
-          );
-        }
-        await transport.deleteSession(session);
-        action = "deleted";
+    if (remaining > 0) {
+      if (!transport.releaseLogicalSession) {
+        throw new Error(
+          `cannot release alias "${internalAlias}": transport has no releaseLogicalSession operation`,
+        );
       }
-    } else if (remaining === 0 && transport.deleteSession) {
-      try {
-        await transport.deleteSession(session);
-        action = "deleted";
-      } catch (error) {
-        if (policy === "strict") {
-          throw error;
-        }
-        transportTeardownWarning = error instanceof Error ? error.message : String(error);
-        action = "logical-only";
-      }
-    } else if (remaining === 0 && policy === "strict") {
-      throw new Error(
-        `cannot hard-delete last CLI alias "${internalAlias}": transport has no deleteSession operation`,
-      );
+      await transport.releaseLogicalSession(session);
+      action = "released";
     } else {
-      action = "logical-only";
+      if (!transport.deleteSession) {
+        throw new Error(
+          `cannot hard-delete last alias "${internalAlias}": transport has no deleteSession operation`,
+        );
+      }
+      await transport.deleteSession(session);
+      action = "deleted";
     }
     const { wasActive } = await sessions.removeSession(internalAlias);
-    return { wasActive, action, sharedAliasCount: remaining, ...(transportTeardownWarning ? { transportTeardownWarning } : {}) };
+    return { wasActive, action, sharedAliasCount: remaining };
   });
 }
 

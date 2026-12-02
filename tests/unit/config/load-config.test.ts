@@ -13,7 +13,7 @@ test("loads a valid config file", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -26,7 +26,7 @@ test("loads a valid config file", async () => {
   );
 
   const config = await loadConfig(path);
-  expect(config.transport.type).toBe("acpx-cli");
+  expect(config.transport.type).toBe("acpx-bridge");
   expect(config.workspaces.backend.cwd).toBe("/tmp/backend");
   expect(config.transport.sessionInitTimeoutMs).toBeUndefined();
 
@@ -78,7 +78,7 @@ test("loads a workspace without allowed_agents", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -105,7 +105,7 @@ test("defaults transport.type to acpx-bridge when omitted", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { command: "acpx" },
+      transport: {  },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -129,7 +129,7 @@ test("loads an optional transport session init timeout", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx", sessionInitTimeoutMs: 120000 },
+      transport: { type: "acpx-bridge", sessionInitTimeoutMs: 120000 },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -146,44 +146,6 @@ test("loads an optional transport session init timeout", async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("defaults transport.queueOwnerTtlSeconds to 1800", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
-  const path = join(dir, "config.json");
-
-  await writeFile(
-    path,
-    JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
-      agents: { codex: { driver: "codex" } },
-      workspaces: { backend: { cwd: "/tmp/backend" } },
-    }),
-  );
-
-  const config = await loadConfig(path);
-  expect(config.transport.queueOwnerTtlSeconds).toBe(1800);
-
-  await rm(dir, { recursive: true, force: true });
-});
-
-test("loads an explicit transport.queueOwnerTtlSeconds (including 0 = forever)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
-  const path = join(dir, "config.json");
-
-  await writeFile(
-    path,
-    JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx", queueOwnerTtlSeconds: 0 },
-      agents: { codex: { driver: "codex" } },
-      workspaces: { backend: { cwd: "/tmp/backend" } },
-    }),
-  );
-
-  const config = await loadConfig(path);
-  expect(config.transport.queueOwnerTtlSeconds).toBe(0);
-
-  await rm(dir, { recursive: true, force: true });
-});
-
 test("threads an explicit transport.preferLocalAgents through to the runtime config", async () => {
   // Regression: the loader validated preferLocalAgents but dropped it from the
   // returned transport object, so `preferLocalAgents: false` was a no-op and a
@@ -194,7 +156,7 @@ test("threads an explicit transport.preferLocalAgents through to the runtime con
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx", preferLocalAgents: false },
+      transport: { type: "acpx-bridge", preferLocalAgents: false },
       agents: { codex: { driver: "codex" } },
       workspaces: { backend: { cwd: "/tmp/backend" } },
     }),
@@ -213,7 +175,7 @@ test("leaves transport.preferLocalAgents undefined when omitted (defaults to pre
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: { backend: { cwd: "/tmp/backend" } },
     }),
@@ -264,24 +226,6 @@ test("rejects ranges and unknown managed adapter ids", async () => {
   })).toThrow("transport.adapterVersions contains unsupported adapter other");
 });
 
-test("rejects a negative transport.queueOwnerTtlSeconds", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
-  const path = join(dir, "config.json");
-
-  await writeFile(
-    path,
-    JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx", queueOwnerTtlSeconds: -5 },
-      agents: { codex: { driver: "codex" } },
-      workspaces: { backend: { cwd: "/tmp/backend" } },
-    }),
-  );
-
-  await expect(loadConfig(path)).rejects.toThrow("transport.queueOwnerTtlSeconds");
-
-  await rm(dir, { recursive: true, force: true });
-});
-
 test("threads an explicit transport.turnIdleTimeoutSeconds through (including 0 = disabled)", async () => {
   // Regression: the loader whitelists transport fields into a new object, so an
   // un-copied turnIdleTimeoutSeconds would be dropped and the watchdog knob would be dead.
@@ -292,7 +236,7 @@ test("threads an explicit transport.turnIdleTimeoutSeconds through (including 0 
     await writeFile(
       path,
       JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx", turnIdleTimeoutSeconds: value },
+        transport: { type: "acpx-bridge", turnIdleTimeoutSeconds: value },
         agents: { codex: { driver: "codex" } },
         workspaces: { backend: { cwd: "/tmp/backend" } },
       }),
@@ -312,7 +256,7 @@ test("leaves transport.turnIdleTimeoutSeconds undefined when omitted (resolver o
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: { backend: { cwd: "/tmp/backend" } },
     }),
@@ -331,7 +275,7 @@ test("rejects a negative transport.turnIdleTimeoutSeconds", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx", turnIdleTimeoutSeconds: -5 },
+      transport: { type: "acpx-bridge", turnIdleTimeoutSeconds: -5 },
       agents: { codex: { driver: "codex" } },
       workspaces: { backend: { cwd: "/tmp/backend" } },
     }),
@@ -349,7 +293,7 @@ test("defaults transport permission policy to approve-all and deny", async () =>
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-bridge", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -375,7 +319,6 @@ test("loads explicit transport permission policy", async () => {
     JSON.stringify({
       transport: {
         type: "acpx-bridge",
-        command: "acpx",
         permissionMode: "approve-reads",
         nonInteractivePermissions: "deny",
       },
@@ -404,7 +347,6 @@ test("loads optional transport.permissionPolicy", async () => {
     JSON.stringify({
       transport: {
         type: "acpx-bridge",
-        command: "acpx",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
         permissionPolicy: "C:/policies/weacpx-policy.json",
@@ -433,7 +375,6 @@ test("rejects empty transport.permissionPolicy", async () => {
     JSON.stringify({
       transport: {
         type: "acpx-bridge",
-        command: "acpx",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
         permissionPolicy: "   ",
@@ -461,7 +402,6 @@ test("rejects allow for explicit non-interactive permissions", async () => {
     JSON.stringify({
       transport: {
         type: "acpx-bridge",
-        command: "acpx",
         permissionMode: "approve-all",
         nonInteractivePermissions: "allow",
       },
@@ -486,7 +426,7 @@ test("loads an optional raw agent command for non-codex agents", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         custom: {
           driver: "custom",
@@ -515,7 +455,7 @@ test("defaults logging to bounded info mode when omitted", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -561,7 +501,7 @@ test("loads explicit orchestration guardrail overrides", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-bridge", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -597,7 +537,7 @@ test("defaults orchestration guardrails when omitted", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -627,7 +567,7 @@ test("loads explicit wechat reply mode", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       wechat: { replyMode: "final" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
@@ -652,7 +592,7 @@ test("loads an explicit logging configuration", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: {
         level: "debug",
         maxSizeBytes: 65536,
@@ -692,7 +632,7 @@ test("drops the legacy raw codex command so codex uses the built-in acpx alias",
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: {
           driver: "codex",
@@ -737,7 +677,7 @@ test("throws when transport.sessionInitTimeoutMs is not a positive number", asyn
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", sessionInitTimeoutMs: 0 },
+      transport: { type: "acpx-bridge", sessionInitTimeoutMs: 0 },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -1009,7 +949,7 @@ test("fills logging.perf with defaults when missing", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: {
         level: "info",
         maxSizeBytes: 2 * 1024 * 1024,
@@ -1041,7 +981,7 @@ test("preserves explicitly set logging.perf values", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: {
         level: "info",
         perf: { enabled: true, maxSizeBytes: 1048576, maxFiles: 2, retentionDays: 3 },
@@ -1069,7 +1009,7 @@ test("rejects non-object logging.perf with clear error", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: { perf: "not-an-object" },
       agents: { codex: { driver: "codex" } },
       workspaces: { backend: { cwd: "/tmp/backend" } },
@@ -1090,7 +1030,7 @@ test("rejects non-boolean logging.perf.enabled", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: { perf: { enabled: "yes" } },
       agents: { codex: { driver: "codex" } },
       workspaces: { backend: { cwd: "/tmp/backend" } },
@@ -1111,7 +1051,7 @@ test("accepts logging.perf.maxFiles=0 (no rotation)", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: {
         level: "info",
         perf: { enabled: true, maxSizeBytes: 1048576, maxFiles: 0, retentionDays: 3 },
@@ -1136,7 +1076,7 @@ test("rejects negative logging.perf.maxFiles", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       logging: {
         level: "info",
         perf: { enabled: true, maxSizeBytes: 1048576, maxFiles: -1, retentionDays: 3 },
@@ -1160,7 +1100,7 @@ test("orchestration.maxParallelTasksPerAgent defaults to 3", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {},
     }),
@@ -1181,7 +1121,7 @@ test("orchestration.maxParallelTasksPerAgent accepts a positive override", async
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {},
       orchestration: { maxParallelTasksPerAgent: 5 },
@@ -1202,7 +1142,7 @@ async function loadConfigWithMaxParallelTasksPerAgent(maxParallelTasksPerAgent: 
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {},
       orchestration: { maxParallelTasksPerAgent },
@@ -1228,7 +1168,7 @@ test("orchestration.maxParallelTasksPerAgent floors a positive float to an integ
 
 test("parses a valid language field", () => {
   const cfg = parseConfig({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
     language: "zh",
@@ -1238,7 +1178,7 @@ test("parses a valid language field", () => {
 
 test("drops an invalid language field", () => {
   const cfg = parseConfig({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
     language: "fr",

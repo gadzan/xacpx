@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -9,38 +9,24 @@ import type { StateStore } from "../../../src/state/state-store";
 import { SessionService } from "../../../src/sessions/session-service";
 import { readTransportSessionHistory } from "../../../src/transport/native-session-history";
 import { resolveSessionForkNode, sessionForkPromptDigest } from "../../../src/sessions/session-fork-node";
+import { AcpSessionStore } from "../../../src/acp/acp-session-store";
 
 class MemoryStateStore implements Pick<StateStore, "save"> {
   async save(): Promise<void> {}
   async saveNow(): Promise<void> {}
 }
 
+const PROMPT = "build the thing";
+
 function config(): AppConfig {
   return {
-    transport: { type: "acpx-cli", command: "acpx", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
-    logging: { level: "info", maxSizeBytes: 1024, maxFiles: 2, retentionDays: 1 },
-    channel: { type: "weixin", replyMode: "stream" },
-    channels: [{ id: "weixin", type: "weixin", enabled: true }],
-    // Pinned argv: a bare `omp` driver resolves through PATH, so the launch
-    // identity (and therefore the record's `agent_command`) would differ between
-    // a machine that has omp installed and CI.
-    agents: { omp: { driver: "omp", argv: [process.execPath, "--acp"] } },
-    // The operator writes the home workspace as `~`; a fork reads the acpx record
-    // back and matches its absolute `cwd`, so the resolved value must be physical
-    // or every fork fails with `session-fork-empty-history`.
+    agents: { omp: { driver: "omp" } },
     workspaces: { home: { cwd: "~" } },
-    orchestration: {
-      maxPendingAgentRequestsPerCoordinator: 3,
-      allowWorkerChainedRequests: false,
-      allowedAgentRequestTargets: [],
-      allowedAgentRequestRoles: [],
-    },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
   } as AppConfig;
 }
 
-const PROMPT = "fork me";
-
-test("a `~` workspace reads the acpx record a fork needs", async () => {
+test("a `~` workspace reads the record a fork needs from the native ACP store", async () => {
   const sessionsDir = await mkdtemp(join(homedir(), ".xacpx-fork-cwd-test-"));
   try {
     const sessions = new SessionService(config(), new MemoryStateStore(), createEmptyState());
@@ -48,33 +34,24 @@ test("a `~` workspace reads the acpx record a fork needs", async () => {
     const resolved = (await sessions.getSession("at-home"))!;
     expect(resolved.cwd).toBe(homedir());
 
-    // An acpx record shaped exactly like acpx persists one, named for the session
-    // the daemon actually launched.
-    const recordName = resolved.transportSession;
-    await writeFile(
-      join(sessionsDir, `${encodeURIComponent(recordName)}.json`),
-      JSON.stringify({
-        schema: "acpx.session.v1",
-        acpx_record_id: recordName,
-        acp_session_id: "acp-1",
-        agent_command: resolved.agentCommand,
-        cwd: homedir(),
-        closed: false,
-        created_at: "2026-11-17T00:00:00.000Z",
-        last_used_at: "2026-11-17T00:00:01.000Z",
-        updated_at: "2026-11-17T00:00:01.000Z",
-        last_seq: 1,
-        name: recordName,
-        messages: [
-          { User: { id: "u-1", content: [{ Text: PROMPT }] } },
-          { Agent: { content: [{ Text: "forked reply" }], tool_results: {} } },
-        ],
-      }),
-      "utf8",
-    );
+    // A record shaped exactly like the Runtime persists one: the store keys on
+    // the transport session the daemon actually launched, and the `~` workspace
+    // resolved to the physical home path above.
+    await new AcpSessionStore(sessionsDir).save({
+      sessionKey: resolved.transportSession,
+      acpSessionId: "acp-1",
+      agent: "omp",
+      agentCommand: resolved.agentCommand ?? "omp",
+      cwd: resolved.cwd,
+      closed: false,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: PROMPT }] },
+        { role: "agent", parts: [{ type: "text", text: "forked reply" }] },
+      ],
+    });
 
     const history = await readTransportSessionHistory({
-      transportSession: recordName,
+      transportSession: resolved.transportSession,
       cwd: resolved.cwd,
       agentCommand: resolved.agentCommand,
       sessionsDir,

@@ -48,7 +48,7 @@ jobs:
         run: node ./node_modules/typescript/bin/tsc --noEmit
       - name: Reply streaming and persistence regressions
         run: |
-          bun test tests/unit/conversations/conversation-streaming.test.ts tests/unit/control/session-turn-runner.test.ts tests/unit/commands/handlers/session-handler.test.ts tests/unit/transport/acpx-bridge/acpx-bridge-transport.test.ts tests/unit/transport/quota-gated-reply-sink.test.ts tests/unit/packages/package-metadata.test.ts
+          bun test tests/unit/conversations/conversation-streaming.test.ts tests/unit/control/session-turn-runner.test.ts tests/unit/commands/handlers/session-handler.test.ts tests/unit/transport/bridge/bridge-transport.test.ts tests/unit/transport/quota-gated-reply-sink.test.ts tests/unit/packages/package-metadata.test.ts
           bun test tests/unit/sessions/session-service.test.ts --test-name-pattern 'relay-channel|weixin/default session|relay ignores|Conversation ownership'
       - name: Build CLI
         run: bun run build

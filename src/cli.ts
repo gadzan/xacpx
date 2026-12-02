@@ -1152,6 +1152,8 @@ export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRun
       buildApp(paths, {
         defaultLoggingLevel: resolveCliEntryPath().includes(`${sep}src${sep}`) ? "debug" : "info",
         channel: channelRegistry,
+        // Only the console that won the consumer lock may sweep the durable
+        // orphan registry; every other process (a one-shot CLI run) must not.
         canReapQueueOwners: () => ownsRuntime,
         ...windowsDaemonRuntimeDeps,
       }),

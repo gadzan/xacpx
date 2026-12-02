@@ -23,7 +23,7 @@ class MemoryStateStore implements Pick<StateStore, "save" | "saveNow"> {
 
 function createConfig(): AppConfig {
   return {
-    transport: { type: "acpx-cli", command: "acpx", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
     logging: { level: "info", maxSizeBytes: 1024, maxFiles: 2, retentionDays: 1, perf: { enabled: false } },
     channel: { type: "weixin", replyMode: "stream" },
     channels: [{ id: "weixin", type: "weixin", enabled: true }],
@@ -71,22 +71,6 @@ function succeedingTransport(): Pick<SessionTransport, "deleteSession" | "releas
     releaseLogicalSession: async () => {},
   };
 }
-
-test("legacy CLI last-owner delete failure still removes the LogicalSession", async () => {
-  const { state, sessions } = createSessions();
-  await sessions.createSession("cli-legacy", "codex", "backend");
-  const session = await sessions.getSession("cli-legacy");
-  expect(session).toBeTruthy();
-  const outcome = await removeAliasWithPhysicalLifecycle({
-    sessions,
-    transport: throwingTransport("delete"),
-    session: session as ResolvedSession,
-    internalAlias: "cli-legacy",
-  });
-  expect(outcome.action).toBe("logical-only");
-  expect(outcome.transportTeardownWarning).toContain("injected CLI/Runtime delete failure");
-  expect(state.sessions["cli-legacy"]).toBeUndefined();
-});
 
 test("strict CLI last-owner delete failure keeps the LogicalSession", async () => {
   const { state, sessions } = createSessions();

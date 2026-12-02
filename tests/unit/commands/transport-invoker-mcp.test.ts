@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 
 import { TransportInvoker } from "../../../src/commands/transport-invoker";
 import { createNoopAppLogger } from "../../../src/logging/app-logger";
-import { AcpxBridgeTransport } from "../../../src/transport/acpx-bridge/acpx-bridge-transport";
+import { BridgeTransport } from "../../../src/transport/bridge/bridge-transport";
 import type { ResolvedSession, SessionTransport } from "../../../src/transport/types";
 
 function makeInvoker(transport: SessionTransport): TransportInvoker {
@@ -85,7 +85,7 @@ test("bridge model and effort reads keep the fresh session's MCP identity stable
     if (method === "prompt") return { text: "ok" };
     return {};
   });
-  const transport = new AcpxBridgeTransport({ request });
+  const transport = new BridgeTransport({ request });
   const invoker = makeInvoker(transport);
   const session: ResolvedSession = {
     alias: "relay:demo",
@@ -128,7 +128,7 @@ test("native resume keeps the same stable MCP identity across control reads to i
     if (method === "prompt") return { text: "ok" };
     return {};
   });
-  const transport = new AcpxBridgeTransport({ request });
+  const transport = new BridgeTransport({ request });
   const invoker = makeInvoker(transport);
   // Web/chat native attach: bind an existing agent session, then the UI reads
   // model/effort before the first prompt on the resumed worker.
@@ -166,7 +166,7 @@ test("bridge boundary preserves an explicitly bound worker MCP pair on every ope
     if (method === "prompt") return { text: "ok" };
     return {};
   });
-  const transport = new AcpxBridgeTransport({ request });
+  const transport = new BridgeTransport({ request });
   const invoker = makeInvoker(transport);
   const session: ResolvedSession = {
     alias: "worker",
@@ -207,7 +207,7 @@ test("cli sessions keep the invoker coordinator binding while direct bridge read
     if (method === "prompt") return { text: "ok" };
     return {};
   });
-  const transport = new AcpxBridgeTransport({ request });
+  const transport = new BridgeTransport({ request });
   const invoker = makeInvoker(transport);
   const session: ResolvedSession = {
     alias: "cli-demo",

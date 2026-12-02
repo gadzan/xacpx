@@ -1,6 +1,4 @@
 import { beforeEach, expect, test } from "bun:test";
-import { EngineRouter } from "../../../src/bridge/engine/engine-router";
-import { SessionEngineBinding } from "../../../src/bridge/engine/session-engine-binding";
 import type { BridgeEngine, EnginePromptResult, EngineSessionInput } from "../../../src/bridge/engine/bridge-engine";
 import { CommandRouter } from "../../../src/commands/command-router";
 import { SessionService } from "../../../src/sessions/session-service";
@@ -17,8 +15,6 @@ function createConfig(): AppConfig {
   return {
     transport: {
       type: "acpx-bridge",
-      command: "acpx",
-      engine: "runtime",
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
     },
@@ -52,26 +48,31 @@ class MemoryStateStore {
   }
 }
 
-function createMockEngine(kind: "cli" | "runtime", calls: string[]): BridgeEngine {
+/** The single Runtime engine, recording every call it receives. */
+function createMockEngine(calls: string[]): BridgeEngine {
   return {
-    kind,
+    kind: "runtime",
     async hasSession(input: EngineSessionInput) {
-      calls.push(`${kind}:hasSession:${input.name}:${input.logicalSessionId}`);
+      calls.push(`hasSession:${input.name}:${input.logicalSessionId}`);
       return { exists: true };
     },
     async ensureSession(input: EngineSessionInput) {
-      calls.push(`${kind}:ensureSession:${input.name}:${input.logicalSessionId}`);
+      calls.push(`ensureSession:${input.name}:${input.logicalSessionId}`);
     },
     async prompt(input: EngineSessionInput & { text: string }): Promise<EnginePromptResult> {
-      calls.push(`${kind}:prompt:${input.name}:${input.logicalSessionId}:${input.text}`);
+      calls.push(`prompt:${input.name}:${input.logicalSessionId}:${input.text}`);
       return { text: `reply:${input.text}` };
     },
     async isSessionWarm(input: EngineSessionInput) {
-      calls.push(`${kind}:isSessionWarm:${input.name}:${input.logicalSessionId}`);
+      calls.push(`isSessionWarm:${input.name}:${input.logicalSessionId}`);
       return { warm: true };
     },
     async removeSession(input: EngineSessionInput) {
-      calls.push(`${kind}:removeSession:${input.name}:${input.logicalSessionId}`);
+      calls.push(`removeSession:${input.name}:${input.logicalSessionId}`);
+    },
+    async releaseLogicalSession(input: EngineSessionInput) {
+      calls.push(`releaseLogicalSession:${input.name}:${input.logicalSessionId}`);
+      return {};
     },
     async tailSessionHistory() {
       return { lines: [] };
@@ -106,64 +107,33 @@ function createMockEngine(kind: "cli" | "runtime", calls: string[]): BridgeEngin
   };
 }
 
-function createEngineRouterTransport(router: EngineRouter): SessionTransport {
+function createEngineTransport(engine: BridgeEngine): SessionTransport {
+  const toInput = (session: ResolvedSession) => ({
+    name: session.transportSession,
+    agent: session.agent,
+    cwd: session.cwd,
+    logicalSessionId: session.logicalSessionId,
+  });
   return {
     async ensureSession(session: ResolvedSession) {
-      await router.ensureSession({
-        name: session.transportSession,
-        agent: session.agent,
-        cwd: session.cwd,
-        logicalSessionId: session.logicalSessionId,
-        transportEngine: session.transportEngine,
-      });
+      await engine.ensureSession(toInput(session));
     },
     async prompt(session: ResolvedSession, text: string) {
-      const res = await router.prompt({
-        name: session.transportSession,
-        agent: session.agent,
-        cwd: session.cwd,
-        logicalSessionId: session.logicalSessionId,
-        transportEngine: session.transportEngine,
-        text,
-      });
+      const res = await engine.prompt({ ...toInput(session), text });
       return { text: res.text };
     },
     async hasSession(session: ResolvedSession) {
-      const res = await router.hasSession({
-        name: session.transportSession,
-        agent: session.agent,
-        cwd: session.cwd,
-        logicalSessionId: session.logicalSessionId,
-        transportEngine: session.transportEngine,
-      });
+      const res = await engine.hasSession(toInput(session));
       return res.exists;
     },
     async removeSession(session: ResolvedSession) {
-      await router.removeSession({
-        name: session.transportSession,
-        agent: session.agent,
-        cwd: session.cwd,
-        logicalSessionId: session.logicalSessionId,
-        transportEngine: session.transportEngine,
-      });
+      await engine.removeSession(toInput(session));
     },
     async releaseLogicalSession(session: ResolvedSession) {
-      await router.releaseLogicalSession({
-        name: session.transportSession,
-        agent: session.agent,
-        cwd: session.cwd,
-        logicalSessionId: session.logicalSessionId,
-        transportEngine: session.transportEngine,
-      });
+      await engine.releaseLogicalSession?.(toInput(session));
     },
     async isSessionWarm(session: ResolvedSession) {
-      const res = await router.isSessionWarm({
-        name: session.transportSession,
-        agent: session.agent,
-        cwd: session.cwd,
-        logicalSessionId: session.logicalSessionId,
-        transportEngine: session.transportEngine,
-      });
+      const res = await engine.isSessionWarm(toInput(session));
       return res.warm;
     },
     async tailSessionHistory() {
@@ -176,47 +146,41 @@ function createEngineRouterTransport(router: EngineRouter): SessionTransport {
   };
 }
 
-test("warm Runtime session -> /clear -> no mismatch, new LID, still runtime, prompt works", async () => {
+function seedRuntimeSession(state: AppState, lid: string): void {
+  state.sessions["main"] = {
+    alias: "main",
+    agent: "codex",
+    workspace: "backend",
+    transport_session: "backend:main",
+    logical_session_id: lid,
+    transport_engine: "runtime",
+    created_at: new Date().toISOString(),
+    last_used_at: new Date().toISOString(),
+  };
+  state.chat_contexts["wx:user"] = {
+    current_session: "main",
+  };
+}
+
+test("warm Runtime session -> /clear -> new LID, old LID released, prompt works on the new one", async () => {
   const state = createEmptyState();
   const initialLid = "lid-warm-1";
-  state.sessions["main"] = {
-    alias: "main",
-    agent: "codex",
-    workspace: "backend",
-    transport_session: "backend:main",
-    logical_session_id: initialLid,
-    transport_engine: "runtime",
-    created_at: new Date().toISOString(),
-    last_used_at: new Date().toISOString(),
-  };
-  state.chat_contexts["wx:user"] = {
-    current_session: "main",
-  };
+  seedRuntimeSession(state, initialLid);
 
-  const store = new MemoryStateStore();
+  const sessions = new SessionService(createConfig(), new MemoryStateStore(), state);
+  const calls: string[] = [];
   const config = createConfig();
-  const sessions = new SessionService(config, store, state);
+  const commandRouter = new CommandRouter(sessions, createEngineTransport(createMockEngine(calls)), config);
 
-  const binding = new SessionEngineBinding();
-  const engineCalls: string[] = [];
-  const cliEngine = createMockEngine("cli", engineCalls);
-  const runtimeEngine = createMockEngine("runtime", engineCalls);
-  const router = new EngineRouter(binding, cliEngine, runtimeEngine);
-  const transport = createEngineRouterTransport(router);
-
-  const commandRouter = new CommandRouter(sessions, transport, config);
-
-  // 1. Initial warm prompt routes to runtime under initialLid
+  // 1. Initial warm prompt runs under the initial LID
   const prompt1 = await commandRouter.handle("wx:user", "initial prompt");
   expect(prompt1.text).toBe("reply:initial prompt");
-  expect(engineCalls).toContain(`runtime:prompt:backend:main:${initialLid}:initial prompt`);
-  expect(binding.engineFor(initialLid)).toBe("runtime");
+  expect(calls).toContain(`prompt:backend:main:${initialLid}:initial prompt`);
 
-  // 2. /clear reset session
+  // 2. /clear
   const clearReply = await commandRouter.handle("wx:user", "/clear");
   expect(clearReply.text).toBe(t().misc.sessionResetSuccess("main"));
 
-  // Verify session state after reset
   const afterReset = await sessions.getCurrentSession("wx:user");
   expect(afterReset).not.toBeNull();
   expect(afterReset!.alias).toBe("main");
@@ -224,69 +188,41 @@ test("warm Runtime session -> /clear -> no mismatch, new LID, still runtime, pro
   expect(afterReset!.logicalSessionId).not.toBe(initialLid);
   expect(afterReset!.transportEngine).toBe("runtime");
   expect(afterReset!.transportSession).toMatch(/^backend:main:reset-/);
+  // The retired incarnation is released, not left running under a "reset" alias.
+  expect(calls).toContain(`releaseLogicalSession:backend:main:${initialLid}`);
 
-  const newLid = afterReset!.logicalSessionId!;
-  expect(binding.engineFor(newLid)).toBe("runtime");
-
-  // 3. Prompt after /clear routes to runtime under newLid
+  // 3. The next prompt runs under the fresh LID
   const prompt2 = await commandRouter.handle("wx:user", "second prompt");
   expect(prompt2.text).toBe("reply:second prompt");
-  expect(engineCalls).toContain(`runtime:prompt:${afterReset!.transportSession}:${newLid}:second prompt`);
-  // CLI engine should never have been invoked
-  expect(engineCalls.some((call) => call.startsWith("cli:"))).toBe(false);
+  expect(calls).toContain(
+    `prompt:${afterReset!.transportSession}:${afterReset!.logicalSessionId}:second prompt`,
+  );
 });
 
-test("Bridge-restart cold variant: cold restarted EngineRouter with persisted runtime session -> /clear -> no mismatch, new LID, still runtime, prompt works", async () => {
+test("cold restart -> /clear -> new LID, still the Runtime engine, prompt works", async () => {
   const state = createEmptyState();
   const initialLid = "lid-cold-1";
-  state.sessions["main"] = {
-    alias: "main",
-    agent: "codex",
-    workspace: "backend",
-    transport_session: "backend:main",
-    logical_session_id: initialLid,
-    transport_engine: "runtime",
-    created_at: new Date().toISOString(),
-    last_used_at: new Date().toISOString(),
-  };
-  state.chat_contexts["wx:user"] = {
-    current_session: "main",
-  };
+  seedRuntimeSession(state, initialLid);
 
-  const store = new MemoryStateStore();
   const config = createConfig();
-  const sessions = new SessionService(config, store, state);
+  // Cold restart: a brand-new service with no in-memory engine state.
+  const sessions = new SessionService(config, new MemoryStateStore(), state);
+  const calls: string[] = [];
+  const commandRouter = new CommandRouter(sessions, createEngineTransport(createMockEngine(calls)), config);
 
-  // Cold Bridge restart: brand new SessionEngineBinding with no in-memory cache
-  const freshBinding = new SessionEngineBinding();
-  const engineCalls: string[] = [];
-  const cliEngine = createMockEngine("cli", engineCalls);
-  const runtimeEngine = createMockEngine("runtime", engineCalls);
-  const router = new EngineRouter(freshBinding, cliEngine, runtimeEngine);
-  const transport = createEngineRouterTransport(router);
-
-  const commandRouter = new CommandRouter(sessions, transport, config);
-
-  // 1. /clear on cold restarted bridge
   const clearReply = await commandRouter.handle("wx:user", "/clear");
   expect(clearReply.text).toBe(t().misc.sessionResetSuccess("main"));
 
-  // Verify session state after reset
   const afterReset = await sessions.getCurrentSession("wx:user");
   expect(afterReset).not.toBeNull();
   expect(afterReset!.alias).toBe("main");
   expect(afterReset!.logicalSessionId).toBeDefined();
   expect(afterReset!.logicalSessionId).not.toBe(initialLid);
   expect(afterReset!.transportEngine).toBe("runtime");
-  expect(afterReset!.transportSession).toMatch(/^backend:main:reset-/);
 
-  const newLid = afterReset!.logicalSessionId!;
-  expect(freshBinding.engineFor(newLid)).toBe("runtime");
-
-  // 2. Prompt works after /clear
-  const prompt = await commandRouter.handle("wx:user", "prompt after cold reset");
-  expect(prompt.text).toBe("reply:prompt after cold reset");
-  expect(engineCalls).toContain(`runtime:prompt:${afterReset!.transportSession}:${newLid}:prompt after cold reset`);
-  // CLI engine should never have been invoked
-  expect(engineCalls.some((call) => call.startsWith("cli:"))).toBe(false);
+  const prompt = await commandRouter.handle("wx:user", "after cold reset");
+  expect(prompt.text).toBe("reply:after cold reset");
+  expect(calls).toContain(
+    `prompt:${afterReset!.transportSession}:${afterReset!.logicalSessionId}:after cold reset`,
+  );
 });

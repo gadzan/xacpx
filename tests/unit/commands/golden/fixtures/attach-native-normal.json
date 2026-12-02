@@ -31,7 +31,7 @@
       "transportSession": "backend:relay:demo",
       "source": "agent-side",
       "logicalSessionId": "<logical-session-id>",
-      "transportEngine": "cli",
+      "transportEngine": "runtime",
       "agentSessionId": "sess-1",
       "attachedAt": "<ts>",
       "cwd": "/tmp/backend",

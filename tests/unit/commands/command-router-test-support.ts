@@ -24,8 +24,7 @@ import { sameCoordinatorSession } from "../../../src/orchestration/coordinator-i
 export function createConfig(): AppConfig {
   return {
     transport: {
-      type: "acpx-cli",
-      command: "acpx",
+      type: "acpx-bridge",
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
     },
@@ -170,6 +169,7 @@ export function createTransport(): SessionTransport {
     resumeAgentSession: mock(async (_session: ResolvedSession, _agentSessionId: string) => {}),
     removeSession: mock(async (_session: ResolvedSession) => {}),
     deleteSession: mock(async (_session: ResolvedSession) => {}),
+    releaseLogicalSession: mock(async (_session: ResolvedSession) => {}),
     updatePermissionPolicy: mock(async (_policy) => {}),
   };
 }
@@ -865,6 +865,10 @@ export function getUpdatePermissionPolicyMock(transport: SessionTransport) {
 
 export function getRemoveSessionMock(transport: SessionTransport) {
   return transport.removeSession as ReturnType<typeof mock>;
+}
+
+export function getReleaseLogicalSessionMock(transport: SessionTransport) {
+  return transport.releaseLogicalSession as ReturnType<typeof mock>;
 }
 
 export function getDeleteSessionMock(transport: SessionTransport) {

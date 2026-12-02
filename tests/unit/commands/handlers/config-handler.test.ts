@@ -13,7 +13,7 @@ async function makeContext() {
   const dir = await mkdtemp(join(tmpdir(), "xacpx-config-handler-"));
   const configPath = join(dir, "config.json");
   const store = new ConfigStore(configPath);
-  await store.updateTransport({ type: "acpx-cli" });
+  await store.updateTransport({ type: "acpx-bridge" });
   await store.updateChannel({ type: "weixin", replyMode: "verbose" });
   await store.replaceChannels([
     { id: "weixin", type: "weixin", enabled: true },

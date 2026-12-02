@@ -12,8 +12,7 @@ beforeEach(() => {
 function createConfig(): AppConfig {
   return {
     transport: {
-      type: "acpx-cli",
-      command: "acpx",
+      type: "acpx-bridge",
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
     },

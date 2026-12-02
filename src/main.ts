@@ -13,7 +13,6 @@ import type { ConfigMutationMutex } from "./commands/router-types";
 import { ConfigStore } from "./config/config-store";
 import { ensureConfigExists } from "./config/ensure-config";
 import { loadConfig } from "./config/load-config";
-import { resolveAcpxCommandMetadata } from "./config/resolve-acpx-command";
 import { ConsoleAgent } from "./console-agent";
 import { isRestartRequiredTransportChange } from "./config/transport-topology";
 import type { AppConfig, ConversationRouterConfigPatch, LoggingLevel } from "./config/types";
@@ -89,13 +88,10 @@ import type { AppState } from "./state/types";
 import { isHiddenProductSessionOwner } from "./state/types";
 import { toDisplaySessionAlias, toInternalSessionAlias, listKnownChannelIds } from "./channels/channel-scope";
 import { createStateCapabilityCache } from "./agents/capability-cache";
-import { spawnAcpxBridgeClient } from "./transport/acpx-bridge/acpx-bridge-client";
-import { AcpxBridgeTransport } from "./transport/acpx-bridge/acpx-bridge-transport";
-import { AcpxCliTransport } from "./transport/acpx-cli/acpx-cli-transport";
+import { spawnBridgeClient } from "./transport/bridge/bridge-client";
+import { BridgeTransport } from "./transport/bridge/bridge-transport";
 import { createBackgroundFollowupTransport } from "./transport/background-followup-transport";
 import type { ResolvedSession, SessionTransport } from "./transport/types";
-import { reapQueueOwners } from "./transport/queue-owner-reaper";
-import { collectReapTargets } from "./transport/collect-reap-targets";
 import type {
   MessageChannelRuntime,
   CoordinatorMessageInput,
@@ -158,12 +154,6 @@ import {
   probeWindowsProcessIdentity,
   snapshotWindowsProcessesByToken,
 } from "./process/windows-process-tree";
-import { createQueueOwnerAdapterContext } from "./transport/queue-owner-adapter-context";
-import {
-  computeAgentOverlayEntries,
-  ensureAgentOverlays,
-  type EnsureAgentOverlaysResult,
-} from "./transport/acpx-agent-overlay";
 import {
   assertEligibleForRuntimePermissionChange,
 } from "./bridge/engine/runtime/runtime-permission-policy";
@@ -173,7 +163,6 @@ export interface ApplyRuntimePermissionConfigOptions {
   nextConfig: AppConfig;
   sessions: SessionService;
   transport: SessionTransport;
-  provisionOverlays: (target: AppConfig) => Promise<void>;
   logger: AppLogger;
   /** Authoritative interaction capability (broker + channel dispatch wired). */
   permissionInteractionCapable?: boolean;
@@ -182,15 +171,12 @@ export interface ApplyRuntimePermissionConfigOptions {
 export async function applyRuntimePermissionConfig(
   options: ApplyRuntimePermissionConfigOptions,
 ): Promise<AppConfig> {
-  const { config, nextConfig, sessions, transport, provisionOverlays, logger, permissionInteractionCapable } =
+  const { config, nextConfig, sessions, transport, logger, permissionInteractionCapable } =
     options;
   try {
     // Transport topology is restart-required: the live transport object is
-    // constructed once in buildApp(). A different type/command on disk is a
-    // pending restart, never a hot apply. replaceRuntimeConfig() below holds
-    // the live type/command while every other field hot-applies, so the
-    // persisted affinity selector (which sees the held live config) cannot
-    // disagree with the transport that actually executes sessions.
+    // constructed once in buildApp(). A different type on disk is a pending
+    // restart, never a hot apply.
     // 1. Fail-closed Runtime eligibility gate. Shared with the `/config set`
     // + `/pm` handlers (assertEligibleForRuntimePermissionChange) so the two
     // paths cannot drift on interaction availability or the error contract.
@@ -217,16 +203,7 @@ export async function applyRuntimePermissionConfig(
       currentNonInteractive !== nextNonInteractive ||
       currentPolicy !== nextPolicy;
 
-    // 4. Provision overlays BEFORE committing the new permission to the live
-    // transport. provisionOverlays() can throw (malformed acpx config, alias
-    // argv conflict, lock/verification failure): committing the policy first
-    // would leave the executor running approve-all while the live config
-    // still says deny-all and the reload reports FAILED (partial commit).
-    // Overlay provisioning is additive — a leftover correct alias is safe,
-    // a widened live policy with a stale config is not.
-    await provisionOverlays(nextConfig);
-
-    // 5. Only then commit the permission tuple to the live transport, then
+    // 4. Only then commit the permission tuple to the live transport, then
     // publish. replaceRuntimeConfig() holds a pending restart topology while
     // every other field hot-applies; surface the hold so it stays visible.
     if (permissionChanged && transport.updatePermissionPolicy) {
@@ -258,20 +235,6 @@ export async function applyRuntimePermissionConfig(
     );
     throw error;
   }
-}
-
-async function defaultProvisionAgentOverlays(
-  config: AppConfig,
-  logger: AppLogger,
-): Promise<EnsureAgentOverlaysResult> {
-  const entries = computeAgentOverlayEntries(config);
-  const result = await ensureAgentOverlays(entries);
-  for (const [alias, outcome] of Object.entries(result.outcomes)) {
-    await logger.info("acpx.overlay", `acpx agent overlay ${outcome}`, {
-      alias,
-    });
-  }
-  return result;
 }
 
 export interface RuntimePaths {
@@ -332,8 +295,13 @@ export interface AppRuntime {
 }
 
 interface RuntimeDeps {
-  createCliTransport?: (command: string) => SessionTransport;
   createBridgeTransport?: () => Promise<SessionTransport>;
+  /**
+   * Whether this process owns the runtime (the daemon), and may therefore sweep
+   * the durable orphan registry. Injected by the CLI entry; omitted means
+   * "always owns", which is what an embedded/test host wants.
+   */
+  canReapQueueOwners?: () => boolean;
   defaultLoggingLevel?: LoggingLevel;
   loggerNow?: () => Date;
   channel?: Pick<
@@ -363,15 +331,6 @@ interface RuntimeDeps {
   stateSaveDebounceMs?: number;
   daemonIdentity?: DaemonIdentity;
   orphanRegistry?: OrphanRegistry;
-  canReapQueueOwners?: () => boolean;
-  /**
-   * Provision xacpx-managed acpx agent overlays before transport creation.
-   * Injectable for tests; defaults to provisioning from the loaded config.
-   */
-  provisionAgentOverlays?: (
-    config: AppConfig,
-    logger: AppLogger,
-  ) => Promise<EnsureAgentOverlaysResult>;
 }
 
 function startProgressHeartbeat(
@@ -468,15 +427,8 @@ export async function buildApp(
   // world-readable /tmp/openclaw). Must run before any weixin activity starts.
   setWeixinLog(logger);
   await logger.cleanup();
-  // Hot-reload path: any new/changed agent (argv, adapter pin, registry) may need
-  // a fresh overlay alias. Provision BEFORE swapping the in-memory config so a
-  // conflicting/failed overlay never leaves memory and disk disagreeing.
-  const provisionOverlays = async (target: AppConfig): Promise<void> => {
-    await (deps.provisionAgentOverlays ?? defaultProvisionAgentOverlays)(
-      target,
-      logger,
-    );
-  };
+  // Hot-reload path: no CLI-provisioned overlay exists anymore, so a config
+  // change only needs the in-memory snapshot swapped.
   const perfLogPath = paths.perfLogPath ?? resolvePerfLogPath(paths.configPath);
   const perfTracer: PerfTracer = config.logging.perf.enabled
     ? createPerfTracer({
@@ -488,17 +440,6 @@ export async function buildApp(
       })
     : createNoopPerfTracer();
   await perfTracer.cleanup();
-  // Provision xacpx-managed acpx agent overlays (`~/.acpx/config.json` agents
-  // entries) before any transport exists, so every acpx launch resolves its
-  // positional alias to the exact structured argv.
-  await (deps.provisionAgentOverlays ?? defaultProvisionAgentOverlays)(
-    config,
-    logger,
-  );
-  const acpxCommandMetadata = resolveAcpxCommandMetadata({
-    configuredCommand: config.transport.command,
-  });
-  const acpxCommand = acpxCommandMetadata.command;
   const stateStore = new StateStore(paths.statePath);
   const state = await stateStore.load();
   const stateLoadReport = stateStore.lastLoadReport;
@@ -700,31 +641,26 @@ export async function buildApp(
   const sessions = new SessionService(config, debouncedStateStore, state, {
     stateMutex,
     runtimeRoot,
-    acpxCommandMetadata,
     // True capability only: escalation MAY be Runtime-routed somewhere.
     // Per-request fail-closed still applies for unsupported channels and
     // non-human turns.
     ...(permissionInteractionCapable ? { permissionInteractionCapable: true as const } : {}),
   });
+  // One engine means every persisted session runs on the Runtime, so an
+  // ineligible permission policy (or a malformed/unreadable one) must refuse
+  // startup instead of starting degraded and failing every bound session later.
   if (sessions.hasPersistedRuntimeBindings()) {
-    // Fail startup LOUD, reusing the shared gate: both a runtime-ineligible
-    // tuple AND a malformed/unreadable policy (parse errors propagate, never
-    // read as "no policy") refuse startup while bindings exist.
     try {
       assertEligibleForRuntimePermissionChange(true, {
         permissionPolicy: config.transport.permissionPolicy,
         nonInteractivePermissions: config.transport.nonInteractivePermissions,
       }, { interactionAvailable: permissionInteractionCapable });
     } catch (error) {
-      // Fail startup LOUD: persisted Runtime bindings can no longer legally
-      // run under this config, and silently starting degraded would brick
-      // every bound session with RUNTIME_ENGINE_UNSUPPORTED.
-      // Close the fork store first: it holds an open SQLite handle inside the
-      // state directory, and leaking it keeps the whole directory locked on
-      // Windows (a later `rm -rf` of the state root fails with EBUSY).
+      // Release the fork store's SQLite handle so the state directory is not
+      // left locked on Windows before refusing startup.
       sessionForks?.close();
       throw new Error(
-        `state has persisted runtime bindings but the current transport permission config is invalid (${error instanceof Error ? error.message : String(error)}); refusing startup (migrate bindings to cli or restore an eligible policy)`,
+        `state has persisted runtime bindings but the current transport permission config is invalid (${error instanceof Error ? error.message : String(error)}); refusing startup (restore an eligible policy)`,
       );
     }
   }
@@ -801,60 +737,51 @@ export async function buildApp(
   const pendingWorkerDispatches = new Set<Promise<void>>();
   const loadAgentRegistry = createAcpxAgentRegistryLoader({ logger });
   const baseTransport =
-    config.transport.type === "acpx-bridge"
-      ? await (deps.createBridgeTransport?.() ??
-          Promise.resolve(
-            new AcpxBridgeTransport(
-              await spawnAcpxBridgeClient({
-                acpxCommand,
-                bridgeEntryPath: resolveBridgeEntryPath(),
-                agentOverlays: computeAgentOverlayEntries(config),
-                permissionInteractionCapable,
-                // Read live at spawn time, not from the pre-start snapshot.
-                elicitationFormCapable: isElicitationFormCapable(),
-                permissionMode: config.transport.permissionMode,
-                nonInteractivePermissions:
-                  config.transport.nonInteractivePermissions,
-                ...(typeof config.transport.permissionPolicy === "string"
-                  ? { permissionPolicy: config.transport.permissionPolicy }
-                  : {}),
-                ...(typeof config.transport.queueOwnerTtlSeconds === "number"
-                  ? {
-                      queueOwnerTtlSeconds:
-                        config.transport.queueOwnerTtlSeconds,
-                    }
-                  : {}),
-                ...(typeof config.transport.acpxMaxIncomingMessageBytes === "number"
-                  ? { acpxMaxIncomingMessageBytes: config.transport.acpxMaxIncomingMessageBytes }
-                  : {}),
-                ...(typeof config.transport.acpxTerminalMaxOutputBytes === "number"
-                  ? { acpxTerminalMaxOutputBytes: config.transport.acpxTerminalMaxOutputBytes }
-                  : {}),
-                ...(typeof config.transport.sessionInitTimeoutMs === "number"
-                  ? {
-                      sessionInitTimeoutMs:
-                        config.transport.sessionInitTimeoutMs,
-                    }
-                  : {}),
-                ...(Array.isArray(config.transport.agentEnvAllow)
-                  ? { agentEnvAllow: config.transport.agentEnvAllow }
-                  : {}),
-                ...(Array.isArray(config.transport.agentEnvBlock)
-                  ? { agentEnvBlock: config.transport.agentEnvBlock }
-                  : {}),
-                ...(deps.orphanRegistry
-                  ? {
-                      generationFilePath: join(
-                        deps.orphanRegistry.root,
-                        "generation.json",
-                      ),
-                    }
-                  : {}),
-                // A dropped (undecodable) bridge stdout line can be a lost
-                // response; the client-side request timeout unblocks the
-                // caller, but the corruption itself must be visible in logs.
-                onMalformedLine: (line) => {
-                  void logger.error(
+    await (deps.createBridgeTransport?.() ??
+      Promise.resolve(
+        new BridgeTransport(
+          await spawnBridgeClient({
+            bridgeEntryPath: resolveBridgeEntryPath(),
+            permissionInteractionCapable,
+            // Read live at spawn time, not from the pre-start snapshot.
+            elicitationFormCapable: isElicitationFormCapable(),
+            permissionMode: config.transport.permissionMode,
+            nonInteractivePermissions:
+              config.transport.nonInteractivePermissions,
+            ...(typeof config.transport.permissionPolicy === "string"
+              ? { permissionPolicy: config.transport.permissionPolicy }
+              : {}),
+            ...(typeof config.transport.acpxMaxIncomingMessageBytes === "number"
+              ? { acpxMaxIncomingMessageBytes: config.transport.acpxMaxIncomingMessageBytes }
+              : {}),
+            ...(typeof config.transport.acpxTerminalMaxOutputBytes === "number"
+              ? { acpxTerminalMaxOutputBytes: config.transport.acpxTerminalMaxOutputBytes }
+              : {}),
+            ...(typeof config.transport.sessionInitTimeoutMs === "number"
+              ? {
+                  sessionInitTimeoutMs:
+                    config.transport.sessionInitTimeoutMs,
+                }
+              : {}),
+            ...(Array.isArray(config.transport.agentEnvAllow)
+              ? { agentEnvAllow: config.transport.agentEnvAllow }
+              : {}),
+            ...(Array.isArray(config.transport.agentEnvBlock)
+              ? { agentEnvBlock: config.transport.agentEnvBlock }
+              : {}),
+            ...(deps.orphanRegistry
+              ? {
+                  generationFilePath: join(
+                    deps.orphanRegistry.root,
+                    "generation.json",
+                  ),
+                }
+              : {}),
+            // A dropped (undecodable) bridge stdout line can be a lost
+            // response; the client-side request timeout unblocks the
+            // caller, but the corruption itself must be visible in logs.
+            onMalformedLine: (line) => {
+              void logger.error(
                     "bridge.protocol.malformed_line",
                     "dropped undecodable bridge output line",
                     {
@@ -905,88 +832,32 @@ export async function buildApp(
                 onBridgeDisconnect: () => launchIntentCoordinator.disconnect(),
               }),
             ),
-          ))
-      : (deps.createCliTransport?.(acpxCommand) ??
-        new AcpxCliTransport({
-          ...config.transport,
-          loadAgentRegistry,
-          command: acpxCommand,
-          createAdapterContext: ({ id, sessionKey, agentCommand }) =>
-            createQueueOwnerAdapterContext({
-              id,
-              sessionKey,
-              agentCommand,
-              launcherIdentity: async () => {
-                if (process.platform !== "win32")
-                  return { pid: process.pid, creationDate: "0" };
-                const identity = await probeWindowsProcessIdentity(process.pid);
-                if (identity.status !== "found")
-                  throw new Error("CLI launcher identity is unavailable");
-                return {
-                  pid: process.pid,
-                  creationDate: identity.identity.creationDate,
-                };
-              },
-              requestDaemon: (method, params) =>
-                launchIntentCoordinator.handle(method, params, {
-                  launcherPid: process.pid,
-                }),
-              readCurrentGeneration: async () => {
-                const current = await deps.orphanRegistry?.readGeneration();
-                return current && current.terminating !== true
-                  ? current.generationId
-                  : null;
-              },
-            }),
-        }));
+          ));
   const transport = createBackgroundFollowupTransport(baseTransport, {
     logger,
     resolveDriver: (agent) => config.agents[agent]?.driver,
   });
-  // Affinity/transport boundary: a non-bridge transport cannot execute
-  // Runtime-bound sessions. Refuse startup LOUD rather than letting the CLI
-  // silently run persisted Runtime affinity (the Runtime fence cannot
-  // protect against a CLI queue owner).
-  if (config.transport.type !== "acpx-bridge" && sessions.hasPersistedRuntimeBindings()) {
-    // Same resource discipline as the permission refusal above: release the
-    // fork store's SQLite handle so the state directory is not left locked.
-    sessionForks?.close();
-    throw new Error(
-      'state has persisted runtime bindings but transport.type is not "acpx-bridge"; refusing startup (migrate bindings to cli or switch transport.type to acpx-bridge)',
-    );
-  }
-  // PR10 capability gate: ask the Bridge host for its real Runtime capability
-  // (native ACP base + contract probe on the host that will own workers, not a
-  // local file check). Cached into SessionService so auto/strict resolution
-  // gates on the probe BEFORE persisting affinity — a worker file existing
-  // locally must never bind runtime when the Bridge host cannot pass the probe.
-  // Probe failure pins a known-bad capability (fail-safe to cli), never the
-  // local file check.
+  // There is exactly one engine (the native ACP Runtime), so a Bridge host that
+  // cannot load it is a broken install, not a reason to route elsewhere. The
+  // probe still runs so the failure is visible in the log instead of surfacing
+  // only on the first session.
   try {
-    const maybeCapable = baseTransport as unknown as { getEngineCapabilities?: () => Promise<{ runtimeAvailable?: boolean; runtimeImportOk?: boolean; contractProbeOk?: boolean }> };
+    const maybeCapable = baseTransport as unknown as { getEngineCapabilities?: () => Promise<{ runtimeAvailable?: boolean; runtimeImportOk?: boolean; contractProbeOk?: boolean; reason?: string }> };
     if (typeof maybeCapable.getEngineCapabilities === "function") {
       const capabilities = await maybeCapable.getEngineCapabilities();
-      sessions.setRuntimeCapability({
-        ...(capabilities.runtimeAvailable !== undefined ? { runtimeAvailable: capabilities.runtimeAvailable } : {}),
-        ...(capabilities.runtimeImportOk !== undefined ? { runtimeImportOk: capabilities.runtimeImportOk } : {}),
-        ...(capabilities.contractProbeOk !== undefined ? { contractProbeOk: capabilities.contractProbeOk } : {}),
-      });
-      await logger.info("transport.engine.capabilities", "cached Bridge engine capabilities", {
+      await logger.info("transport.engine.capabilities", "Bridge engine capabilities", {
         runtimeAvailable: capabilities.runtimeAvailable,
         runtimeImportOk: capabilities.runtimeImportOk,
         contractProbeOk: capabilities.contractProbeOk,
       }).catch(() => {});
+      if (capabilities.runtimeAvailable !== true) {
+        await logger.warn("transport.engine.unavailable", "the Bridge host cannot run the native runtime; sessions will fail until this is fixed", {
+          reason: capabilities.reason,
+        }).catch(() => {});
+      }
     }
   } catch (error) {
-    // Fail-safe: an unavailable probe is NOT evidence of availability. Pin a
-    // known-bad capability so auto falls back to cli and strict runtime fails
-    // before persistence, instead of falling back to the local file check.
-    sessions.setRuntimeCapability({
-      runtimeAvailable: false,
-      runtimeImportOk: false,
-      contractProbeOk: false,
-    });
-    await logger.warn("transport.engine.capabilities_failed", "Bridge capability probe failed; treating Runtime as unavailable", {
+    await logger.warn("transport.engine.capabilities_failed", "Bridge capability probe failed", {
       error: error instanceof Error ? error.message : String(error),
     }).catch(() => {});
   }
@@ -998,7 +869,6 @@ export async function buildApp(
       nextConfig,
       sessions,
       transport,
-      provisionOverlays,
       logger,
       permissionInteractionCapable,
     });
@@ -1251,13 +1121,7 @@ export async function buildApp(
     // sessions): a config-only engine could bind a CLI shell over a
     // Runtime-owned physical session.
     await persistWorkerBindingIdentity(state, input, {
-      resolveEngine: (shape) =>
-        sessions.resolveEngineForWorkerBinding({
-          workerSession: input.workerSession,
-          targetAgent: shape.agent,
-          workspace: shape.workspace,
-          ...(input.cwd ? { cwd: input.cwd } : {}),
-        }),
+      resolveEngine: () => "runtime",
       saveNow: (nextState) => debouncedStateStore.saveNow(nextState),
       publish: (nextState) => replaceRuntimeState(state, nextState),
       runExclusive: (critical) => stateMutex.run(critical),
@@ -1309,14 +1173,7 @@ export async function buildApp(
     }
     const guardAcpOutput = shouldGuardWorkerAcpOutput(binding);
     const logicalSessionId = binding?.logicalSessionId;
-    const transportEngine =
-      binding?.transportEngine ??
-      sessions.resolveEngineForWorkerBinding({
-        workerSession: input.workerSession,
-        targetAgent: input.targetAgent,
-        workspace: input.workspace,
-        ...(input.cwd ? { cwd: input.cwd } : {}),
-      });
+    const transportEngine = binding?.transportEngine ?? "runtime";
     if (!input.cwd) {
       const resolved = sessions.resolveSession(
         input.workerSession,
@@ -1542,8 +1399,7 @@ export async function buildApp(
       replaceRuntimeState(state, nextState);
     },
     stateMutex,
-    resolveWorkerBindingEngine: (request) =>
-      sessions.resolveEngineForWorkerBinding(request),
+    resolveWorkerBindingEngine: () => "runtime",
     ensureWorkerSession: async ({
       workerSession,
       targetAgent,
@@ -1616,9 +1472,9 @@ export async function buildApp(
     // Verified owner teardown for a STAGED worker identity
     // (rollback-after-owner): the caller passes the staged LID/engine, never
     // re-resolved, so convergence targets exactly the owner ensure started.
-    // Runtime releases the logical identity (worker shutdown, fence retire,
-    // journal drop — all verified, fails closed on an active turn); CLI
-    // closes its acpx session. Either failure retains the caller's shell.
+    // Release stops the worker, retires its fence and drops its journal — all
+    // verified, failing closed on an active turn. Any failure retains the
+    // caller's shell.
     releaseWorkerSession: async ({
       workerSession,
       targetAgent,
@@ -1638,25 +1494,16 @@ export async function buildApp(
       });
       session.logicalSessionId = logicalSessionId;
       session.transportEngine = transportEngine;
-      if (transportEngine === "runtime") {
-        if (!transport.releaseLogicalSession) {
-          throw new Error(
-            `transport cannot release runtime worker "${workerSession}": no releaseLogicalSession operation`,
-          );
-        }
-        await transport.releaseLogicalSession(session);
-        return;
-      }
-      if (!transport.removeSession) {
+      if (!transport.releaseLogicalSession) {
         throw new Error(
-          `transport cannot converge worker "${workerSession}": no removeSession operation`,
+          `transport cannot release worker "${workerSession}": no releaseLogicalSession operation`,
         );
       }
       // Converge the last-dispatched identity alongside the current one (see
       // releaseWorkerOwnerSessions): the binding is deleted right after this
       // returns, so a previous-pin owner would otherwise become undiscoverable.
       await releaseWorkerOwnerSessions(
-        (candidate) => transport.removeSession!(candidate),
+        (candidate) => transport.releaseLogicalSession!(candidate),
         session,
         { launchAgentCommand, launchAcpxAgent, launchRawCommand },
       );
@@ -2441,7 +2288,6 @@ export async function buildApp(
         // mutation domain (see ConfigMutationMutex).
         return await configMutationMutex.run(async () => {
           const updated = await configStore.upsertAgent(name, { driver });
-          await provisionOverlays(updated);
           publishLiveConfig(updated);
           return { name, driver };
         });
@@ -2896,79 +2742,43 @@ export async function buildApp(
     logger,
   });
 
-  // Terminate warm acpx queue owners for our sessions. At shutdown this stops them
-  // lingering until their --ttl expires (or forever, when ttl=0). At startup it sweeps
-  // owners orphaned by a previous daemon that died without a clean shutdown (Windows
-  // verified `stop`, crashes, reboots) — safe because this daemon has
-  // not launched any owners yet, so every recorded owner is stale. Best-effort and
-  // bounded: failures/timeouts just leave owners to expire on TTL.
-  const reapWarmQueueOwners = async (
+  // Reconcile durable Windows orphan records for agent children this daemon's
+  // previous generation left behind (crashes, reboots, force-killed stop). At
+  // startup every recorded child is stale by definition; periodic and shutdown
+  // sweeps keep the registry from growing. Best-effort and bounded.
+  const reconcileOrphanProcesses = async (
     phase: "startup" | "periodic" | "shutdown",
   ): Promise<void> => {
     try {
+      if (!deps.orphanRegistry || !deps.daemonIdentity) return;
+      // Only the owning daemon may sweep: a one-shot/unowned runtime would
+      // otherwise kill children the running daemon still owns.
       if (deps.canReapQueueOwners && !deps.canReapQueueOwners()) return;
-      if (deps.orphanRegistry && deps.daemonIdentity) {
-        const outcome = await sweepWindowsOrphans(
-          deps.orphanRegistry,
-          deps.daemonIdentity.generationId,
-          {
-            phase,
-            onWarning: (message) => {
-              void logger
-                .info("transport.orphan_reap.degraded", message, { phase })
-                .catch(() => {});
-            },
-          },
-        );
-        await logger
-          .info(
-            "transport.orphan_reap.completed",
-            "reconciled durable Windows orphan records",
-            {
-              phase,
-              ...outcome,
-            },
-          )
-          .catch(() => {});
-        return;
-      }
-      const targets = collectReapTargets(sessions, state.orchestration, config);
-      if (targets.length === 0) {
-        return;
-      }
-      const { terminated, attempted } = await reapQueueOwners(
-        acpxCommand,
-        targets,
+      const outcome = await sweepWindowsOrphans(
+        deps.orphanRegistry,
+        deps.daemonIdentity.generationId,
         {
-          onError: (target, error) => {
+          phase,
+          onWarning: (message) => {
             void logger
-              .info(
-                "transport.queue_owner_reap.failed",
-                "failed to reap queue owner",
-                {
-                  phase,
-                  transport_session: target.transportSession,
-                  error: error instanceof Error ? error.message : String(error),
-                },
-              )
+              .info("transport.orphan_reap.degraded", message, { phase })
               .catch(() => {});
           },
         },
       );
       await logger
         .info(
-          "transport.queue_owner_reap.completed",
-          "reaped warm queue owners",
+          "transport.orphan_reap.completed",
+          "reconciled durable Windows orphan records",
           {
             phase,
-            terminated,
-            attempted,
+            ...outcome,
           },
         )
         .catch(() => {});
     } catch (err) {
       await logger
-        .error("transport.queue_owner_reap.error", "queue owner reap failed", {
+        .error("transport.orphan_reap.error", "orphan record reconciliation failed", {
           phase,
           error: err instanceof Error ? err.message : String(err),
         })
@@ -3006,9 +2816,9 @@ export async function buildApp(
     reloadRuntimeConfig,
     applyRuntimePermissionConfig: applyPermissionConfig,
     configMutationMutex,
-    reapStaleQueueOwners: () => reapWarmQueueOwners("startup"),
+    reapStaleQueueOwners: () => reconcileOrphanProcesses("startup"),
     ...(deps.orphanRegistry && deps.daemonIdentity
-      ? { reconcileOrphans: () => reapWarmQueueOwners("periodic") }
+      ? { reconcileOrphans: () => reconcileOrphanProcesses("periodic") }
       : {}),
     dispose: async () => {
       control.cancelPendingCatalogWaits();
@@ -3058,7 +2868,7 @@ export async function buildApp(
         // releases the consumer guard, so no old launcher can publish afterward.
         await transport.dispose();
       }
-      await reapWarmQueueOwners("shutdown");
+      await reconcileOrphanProcesses("shutdown");
       try {
         await perfTracer.flush();
       } catch (err) {
@@ -3121,24 +2931,13 @@ function replaceRuntimeConfig(target: AppConfig, source: AppConfig): boolean {
   // its identity for holders of the reference. Object.assign stays exhaustive
   // automatically, so a newly added AppConfig field cannot be silently missed.
   // Returns true when a pending restart topology on disk was HELD: the live
-  // transport.type/command keep their current values while every other field
-  // hot-applies. Callers log the hold so the pending restart stays visible.
+  // transport.type keeps its current value while every other field hot-applies.
+  // Callers log the hold so the pending restart stays visible.
   const liveType = target.transport.type;
-  const liveCommand = target.transport.command;
-  const held = isRestartRequiredTransportChange(
-    { type: liveType, ...(liveCommand !== undefined ? { command: liveCommand } : {}) },
-    source.transport,
-  );
+  const held = isRestartRequiredTransportChange({ type: liveType }, source.transport);
   Object.assign(target, source);
   if (held) {
-    target.transport = {
-      ...source.transport,
-      type: liveType,
-      ...(liveCommand !== undefined ? { command: liveCommand } : {}),
-    };
-    if (liveCommand === undefined) {
-      delete target.transport.command;
-    }
+    target.transport = { ...source.transport, type: liveType };
   }
   return held;
 }

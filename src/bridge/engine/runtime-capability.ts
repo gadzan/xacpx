@@ -1,12 +1,10 @@
 import { statSync } from "node:fs";
-import { XACPX_CORE_VERSION } from "../../version";
 import { RuntimeEngine, defaultWorkerEntryCandidates } from "./runtime-engine";
-import type { BridgeEngineCapabilities } from "../../transport/acpx-bridge/acpx-bridge-protocol";
+import type { BridgeEngineCapabilities } from "../../transport/bridge/bridge-protocol";
 
 export interface ProbeEngineCapabilitiesOptions {
   workerEntryPath?: string;
   loadRuntime?: () => Promise<unknown> | unknown;
-  loadAcpxVersion?: () => Promise<string | undefined> | string | undefined;
   createRuntimeEngine?: (options: unknown) => unknown;
 }
 
@@ -21,17 +19,6 @@ function fileExists(p: string): boolean {
 export async function probeEngineCapabilities(
   options: ProbeEngineCapabilitiesOptions = {},
 ): Promise<BridgeEngineCapabilities> {
-  let acpxVersion: string | undefined;
-  if (options.loadAcpxVersion) {
-    try {
-      acpxVersion = await options.loadAcpxVersion();
-    } catch {
-      acpxVersion = undefined;
-    }
-  } else {
-    acpxVersion = XACPX_CORE_VERSION;
-  }
-
   let runtimeMod: Record<string, unknown> | null = null;
   try {
     if (options.loadRuntime) {
@@ -55,7 +42,6 @@ export async function probeEngineCapabilities(
       runtimeAvailable: false,
       runtimeImportOk: false,
       contractProbeOk: false,
-      acpxVersion,
       reason: `native ACP base import failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
@@ -65,7 +51,6 @@ export async function probeEngineCapabilities(
       runtimeAvailable: false,
       runtimeImportOk: false,
       contractProbeOk: false,
-      acpxVersion,
       reason: "native ACP base export is not an object",
     };
   }
@@ -81,7 +66,6 @@ export async function probeEngineCapabilities(
       runtimeAvailable: false,
       runtimeImportOk: true,
       contractProbeOk: false,
-      acpxVersion,
       reason: `native ACP base contract check failed: missing required exports [${missingExports.join(", ")}]`,
     };
   }
@@ -96,7 +80,6 @@ export async function probeEngineCapabilities(
         runtimeAvailable: false,
         runtimeImportOk: true,
         contractProbeOk: true,
-        acpxVersion,
         reason: "runtime worker entry not found or not built",
       };
     }
@@ -117,7 +100,6 @@ export async function probeEngineCapabilities(
       runtimeAvailable: false,
       runtimeImportOk: true,
       contractProbeOk: false,
-      acpxVersion,
       reason: `RuntimeEngine construction failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
@@ -126,6 +108,5 @@ export async function probeEngineCapabilities(
     runtimeAvailable: true,
     runtimeImportOk: true,
     contractProbeOk: true,
-    acpxVersion,
   };
 }

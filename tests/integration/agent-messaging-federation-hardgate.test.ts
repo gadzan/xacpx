@@ -125,7 +125,7 @@ async function makeRealDaemon(
     `${JSON.stringify(
       {
         transport: {
-          type: "acpx-cli",
+          type: "acpx-bridge",
           command: ACPX,
           permissionMode: "approve-all",
           nonInteractivePermissions: "deny",

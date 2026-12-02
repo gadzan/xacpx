@@ -60,7 +60,7 @@ test("rejects an invalid default config template", () => {
       },
       workspaces: {},
     })
-  ).toThrow("transport.type must be acpx-cli or acpx-bridge");
+  ).toThrow('transport.type must be "acpx-bridge"');
 });
 
 test("ensureConfigExists falls back to the built-in default template when bundled template is missing", async () => {

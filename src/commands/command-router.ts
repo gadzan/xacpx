@@ -8,7 +8,7 @@ import type { AgentCommand, PromptMediaInput, PromptUsage, SessionTransport } fr
 import type { AgentSession, ResolvedSession } from "../transport/types";
 import type { PerfSpan } from "../perf/perf-tracer";
 import type { QuotaManager } from "../weixin/messaging/quota-manager.js";
-import { resolveSessionAgentCommandFromRecord, type SessionAgentCommandResolver } from "../transport/acpx-session-agent-command";
+import { resolveSessionAgentCommandFromRecord, type SessionAgentCommandResolver } from "../transport/session-agent-command";
 import { parseCommand } from "./parse-command";
 import { authorizeCommandForChat, renderCommandAccessDenied, withEffectiveOwner } from "./command-policy";
 import type { ChatRequestMetadata } from "../weixin/agent/interface";
@@ -720,25 +720,17 @@ export class CommandRouter {
     }
 
     // Replace reference to prevent mutation of caller's object. A pending
-    // restart topology on disk is held: the live transport.type/command keep
-    // their current values while every other field hot-applies.
+    // restart topology on disk is held: the live transport.type keeps its
+    // current value while every other field hot-applies.
     const topologyHeld = isRestartRequiredTransportChange(
       this.config.transport,
       updated.transport,
     );
     const liveType = this.config.transport.type;
-    const liveCommand = this.config.transport.command;
     this.config.transport = topologyHeld
-      ? {
-          ...updated.transport,
-          type: liveType,
-          ...(liveCommand !== undefined ? { command: liveCommand } : {}),
-        }
+      ? { ...updated.transport, type: liveType }
       : { ...updated.transport };
     if (topologyHeld) {
-      if (liveCommand === undefined) {
-        delete this.config.transport.command;
-      }
       void this.logger.warn(
         "config.topology_pending_restart",
         "transport topology change on disk is pending a daemon restart; live transport keeps running",

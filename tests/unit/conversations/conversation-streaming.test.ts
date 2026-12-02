@@ -6,13 +6,13 @@ import { createControlEventBus, type ControlEvent } from "../../../src/control/c
 import { SessionTurnRunner } from "../../../src/control/session-turn-runner";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type LogicalSessionOwner } from "../../../src/state/types";
-import { AcpxBridgeTransport } from "../../../src/transport/acpx-bridge/acpx-bridge-transport";
+import { BridgeTransport } from "../../../src/transport/bridge/bridge-transport";
 
 type BotSessionKind = "bot-direct" | "group-member";
 
 function config(replyMode: ReplyMode): AppConfig {
   return {
-    transport: { type: "acpx-bridge", command: "acpx", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
     logging: { level: "info", maxSizeBytes: 1024, maxFiles: 2, retentionDays: 1 },
     channel: { type: "weixin", replyMode },
     channels: [{ id: "weixin", type: "weixin", enabled: true }],
@@ -42,7 +42,7 @@ async function runReply(input: {
   };
   const sessions = new SessionService(appConfig, { save: async () => {}, saveNow: async () => {} }, state);
   const bridgeParams: Record<string, unknown>[] = [];
-  const transport = new AcpxBridgeTransport({
+  const transport = new BridgeTransport({
     async request<T>(method, params, onEvent): Promise<T> {
       if (method === "hasSession") return { exists: true } as T;
       if (method === "prompt") {

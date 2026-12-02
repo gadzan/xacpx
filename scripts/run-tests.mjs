@@ -61,8 +61,6 @@ const runtimeWorkerBuildCode = await runOne("bun", [
   "fs-ext",
   "--external",
   "write-file-atomic",
-  "--external",
-  "acpx",
 ]);
 if (runtimeWorkerBuildCode !== 0) {
   process.exit(runtimeWorkerBuildCode ?? 1);

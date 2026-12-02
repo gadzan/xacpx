@@ -466,12 +466,10 @@ function parseOrchestrationState(
       });
     }
     if (binding.transportEngine === undefined) {
-      // Fail-safe engine binding: a legacy worker binding must never silently
-      // upgrade to Runtime on first use — default it to cli once, durably.
       migrated.push({
         section: "orchestration.workerBindings",
         key: workerSession,
-        reason: "legacy worker binding missing transportEngine; defaulted to cli",
+        reason: "legacy worker binding missing transportEngine; resolved to runtime",
       });
     }
     if (binding.logicalSessionId === undefined) {
@@ -487,7 +485,10 @@ function parseOrchestrationState(
       ...binding,
       agentEndpointId: binding.agentEndpointId ?? createAgentEndpointId(),
       logicalSessionId: binding.logicalSessionId ?? randomUUID(),
-      transportEngine: binding.transportEngine ?? "cli",
+      // Single engine: a legacy "cli" binding reads as runtime in memory (no
+      // migration note — the value is valid legacy data, and the next save
+      // persists the collapse).
+      transportEngine: "runtime",
     };
   }
   const parsedGroups: OrchestrationState["groups"] = {};
@@ -772,18 +773,16 @@ function parseSessions(
       });
     }
     if (value.transport_engine === undefined) {
-      // Fail-safe engine binding (plan §47): never auto-upgrade existing
-      // sessions onto the Runtime — default them to cli once, durably.
       migrated.push({
         section: "sessions",
         key: alias,
-        reason: "legacy record missing transport_engine; defaulted to cli",
+        reason: "legacy record missing transport_engine; resolved to runtime",
       });
     }
     sessions[alias] = {
       ...value,
       logical_session_id: value.logical_session_id ?? randomUUID(),
-      transport_engine: value.transport_engine ?? "cli",
+      transport_engine: "runtime",
     };
   }
   return sessions;

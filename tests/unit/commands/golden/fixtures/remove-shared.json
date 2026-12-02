@@ -6,6 +6,7 @@
     "orchestration.listSessionBlockingTasks(\"backend:shared\")",
     "sessions.countAliasesSharingTransport(\"backend:shared\", \"relay:demo\")",
     "sessions.findPhysicalSiblings(session(relay:demo/backend:shared), \"relay:demo\")",
+    "transport.releaseLogicalSession(session(relay:demo/backend:shared))",
     "sessions.removeSession(\"relay:demo\")",
     "orchestration.purgeSessionReferences(\"backend:shared\")"
   ],

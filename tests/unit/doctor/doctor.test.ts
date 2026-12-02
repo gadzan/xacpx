@@ -362,7 +362,7 @@ test("wechat check warns when no account is logged in", async () => {
   }
 });
 
-test("bridge check passes when acpx-bridge client starts and pings", async () => {
+test("bridge check passes when the bridge client starts one native engine", async () => {
   let disposed = false;
 
   const result = await checkBridge({
@@ -373,15 +373,9 @@ test("bridge check passes when acpx-bridge client starts and pings", async () =>
         nonInteractivePermissions: "deny",
       },
     }) as any,
-    resolveAcpxCommandMetadata: () => ({
-      command: "/resolved/acpx",
-      source: "bundled",
-      explanation: "bundled acpx found",
-    }),
     resolveBridgeEntryPath: () => "/resolved/bridge-main.ts",
-    spawnAcpxBridgeClient: async (options) => {
+    spawnBridgeClient: async (options) => {
       expect(options).toMatchObject({
-        acpxCommand: "/resolved/acpx",
         bridgeEntryPath: "/resolved/bridge-main.ts",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
@@ -402,25 +396,9 @@ test("bridge check passes when acpx-bridge client starts and pings", async () =>
   expect(result.severity).toBe("pass");
   expect(result.summary).toContain("responded to ping");
   expect(result.metadata).toMatchObject({
-    acpxCommand: "/resolved/acpx",
-    source: "bundled",
+    bridgeEntryPath: "/resolved/bridge-main.ts",
   });
   expect(disposed).toBe(true);
-});
-
-test("bridge check skips when transport type is acpx-cli", async () => {
-  const result = await checkBridge({
-    loadConfig: async () => ({
-      transport: {
-        type: "acpx-cli",
-        permissionMode: "approve-all",
-        nonInteractivePermissions: "deny",
-      },
-    }) as any,
-  });
-
-  expect(result.severity).toBe("skip");
-  expect(result.summary).toContain("acpx-cli");
 });
 
 test("bridge check fails when bridge startup fails", async () => {
@@ -432,12 +410,7 @@ test("bridge check fails when bridge startup fails", async () => {
         nonInteractivePermissions: "deny",
       },
     }) as any,
-    resolveAcpxCommandMetadata: () => ({
-      command: "/resolved/acpx",
-      source: "config",
-      explanation: "configured command",
-    }),
-    spawnAcpxBridgeClient: async () => {
+    spawnBridgeClient: async () => {
       throw new Error("spawn exploded");
     },
   });
@@ -513,7 +486,6 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
       checkDaemon: createCheck("daemon"),
       checkOrphans: createCheck("orphans") as never,
       checkWechat: createCheck("wechat"),
-      checkAcpx: createCheck("acpx"),
       checkAntigravity: createCheck("antigravity") as never,
       checkBridge: createCheck("bridge"),
       checkPlugins: createCheck("plugins") as never,
@@ -529,7 +501,6 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
     "daemon",
     "orphans",
     "wechat",
-    "acpx",
     "antigravity",
     "bridge",
     "plugins",
@@ -543,7 +514,6 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
     "daemon",
     "orphans",
     "wechat",
-    "acpx",
     "antigravity",
     "bridge",
     "plugins",
@@ -571,7 +541,6 @@ test("runDoctor places the logs check after runtime and before daemon and honors
       }) as never,
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -602,7 +571,6 @@ test("doctor orchestrator runs the real smoke check only when --smoke is true", 
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
       checkSmoke: async () => {
@@ -619,7 +587,6 @@ test("doctor orchestrator runs the real smoke check only when --smoke is true", 
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
       checkSmoke: async () => {
@@ -665,10 +632,6 @@ test("doctor orchestrator uses injected home coherently for runtime and config-b
         return { id: "daemon", label: "Daemon", severity: "pass", summary: "ok" };
       },
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async (options) => {
-        seen.acpxPath = options.resolveRuntimePaths?.().configPath;
-        return { id: "acpx", label: "acpx", severity: "pass", summary: "ok" };
-      },
       checkBridge: async (options) => {
         seen.bridgePath = options.resolveRuntimePaths?.().configPath;
         return { id: "bridge", label: "Bridge", severity: "pass", summary: "ok" };
@@ -683,7 +646,6 @@ test("doctor orchestrator uses injected home coherently for runtime and config-b
   expect(seen.runtimeConfigPath).toBe(expectedConfigPath);
   expect(seen.daemonConfigPath).toBe(expectedConfigPath);
   expect(seen.configPath).toBe(expectedConfigPath);
-  expect(seen.acpxPath).toBe(expectedConfigPath);
   expect(seen.bridgePath).toBe(expectedConfigPath);
 });
 
@@ -699,7 +661,6 @@ test("doctor orchestrator returns exit code 1 when any check fails", async () =>
       // stub it so the summary counts are platform-independent.
       checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "skip", summary: "skip" }),
       checkPlugins: async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -709,7 +670,7 @@ test("doctor orchestrator returns exit code 1 when any check fails", async () =>
   );
 
   expect(result.exitCode).toBe(1);
-  expect(result.output).toContain("Summary: PASS 4, WARN 1, FAIL 1, SKIP 8");
+  expect(result.output).toContain("Summary: PASS 3, WARN 1, FAIL 1, SKIP 8");
 });
 
 test("doctor orchestrator returns exit code 0 when report only contains pass warn and skip", async () => {
@@ -724,7 +685,6 @@ test("doctor orchestrator returns exit code 0 when report only contains pass war
       // stub it so the summary counts are platform-independent.
       checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "skip", summary: "skip" }),
       checkPlugins: async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -734,7 +694,7 @@ test("doctor orchestrator returns exit code 0 when report only contains pass war
   );
 
   expect(result.exitCode).toBe(0);
-  expect(result.output).toContain("Summary: PASS 5, WARN 1, FAIL 0, SKIP 8");
+  expect(result.output).toContain("Summary: PASS 4, WARN 1, FAIL 0, SKIP 8");
 });
 
 test("runDoctor includes the orchestration-health check result", async () => {
@@ -746,7 +706,6 @@ test("runDoctor includes the orchestration-health check result", async () => {
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkOrchestrationHealth: async () => {
         called = true;
@@ -768,7 +727,6 @@ test("runDoctor places the plugins check between bridge and orchestration and ho
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkPlugins: (async () => {
         called = true;
@@ -800,7 +758,6 @@ test("runDoctor places the orchestration-socket check after orchestration and be
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
       checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
-      checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -865,7 +822,6 @@ function createStateDoctorStubs() {
     // `skip` elsewhere, which would shift the summary counts per platform.
     checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
     checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }) as DoctorCheckResult,
-    checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
     checkOrchestrationSocket: (async () => ({ id: "orchestration-socket", label: "Orchestration IPC", severity: "skip", summary: "skip" })) as never,
@@ -933,7 +889,6 @@ function createFixDoctorStubs() {
     // `skip` elsewhere, which would shift the summary counts per platform.
     checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
     checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }) as DoctorCheckResult,
-    checkAcpx: async () => ({ id: "acpx", label: "acpx", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
     checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }) as DoctorCheckResult,

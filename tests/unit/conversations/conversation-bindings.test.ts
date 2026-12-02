@@ -28,7 +28,7 @@ import { ConversationIngressRejection } from "../../../src/conversations/convers
 async function compose(options: { state?: AppState; path?: string; agent?: Agent; router?: unknown; ownerConfig?: ChannelOwnerConfig } = {}) {
   const state = options.state ?? createEmptyState();
   const path = options.path ?? join(mkdtempSync(join(tmpdir(), "xacpx-bindings-")), "conversations.sqlite");
-  const config = { transport: { type: "acpx-cli", permissionMode: "approve-all" },
+  const config = { transport: { type: "acpx-bridge", permissionMode: "approve-all" },
     agents: { codex: { driver: "codex" } }, workspaces: { backend: { cwd: tmpdir() } }, ...options.ownerConfig } as never;
   const stateStore = { save: async () => {}, saveNow: async () => {} };
   const stateMutex = new AsyncMutex();

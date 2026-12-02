@@ -12,7 +12,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { RuntimeEngine } from "../../../../../src/bridge/engine/runtime-engine";
 import { RuntimeWorkerClient } from "../../../../../src/bridge/engine/runtime/runtime-worker-client";
-import { buildXacpxMcpServerSpec } from "../../../../../src/transport/acpx-queue-owner-launcher";
+import { buildXacpxMcpServerSpec } from "../../../../../src/mcp/mcp-server-spec";
 import { quoteIfNeeded } from "../../../../../src/util/text";
 import { OrchestrationServer } from "../../../../../src/orchestration/orchestration-server";
 import { resolveOrchestrationEndpoint } from "../../../../../src/orchestration/orchestration-ipc";
@@ -493,7 +493,7 @@ import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { buildXacpxMcpServerSpec } from ${JSON.stringify(join(process.cwd(), "src/transport/acpx-queue-owner-launcher.ts"))};
+import { buildXacpxMcpServerSpec } from ${JSON.stringify(join(process.cwd(), "src/mcp/mcp-server-spec.ts"))};
 
 let state = {
   ensureParams: null,
@@ -765,7 +765,7 @@ import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { buildXacpxMcpServerSpec } from ${JSON.stringify(join(process.cwd(), "src/transport/acpx-queue-owner-launcher.ts"))};
+import { buildXacpxMcpServerSpec } from ${JSON.stringify(join(process.cwd(), "src/mcp/mcp-server-spec.ts"))};
 
 let state = {
   ensureParams: null,

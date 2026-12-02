@@ -1777,7 +1777,7 @@ test("mcp-stdio survives malformed local state by quarantining it instead of bri
     await writeFile(
       join(root, "config.json"),
       JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx" },
+        transport: { type: "acpx-bridge" },
         agents: { codex: { driver: "codex" } },
         workspaces: {
           backend: {

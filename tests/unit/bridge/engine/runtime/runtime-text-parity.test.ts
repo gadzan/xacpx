@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { mapEvents } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
-import type { AcpRuntimeEvent } from "acpx/runtime";
+import type { NativeAcpRuntimeEvent as AcpRuntimeEvent } from "../../../../../src/acp/native-acp-runtime";
 import type { XacpxRuntimeEvent } from "../../../../../src/bridge/engine/runtime/runtime-contract";
-import { AcpxBridgeTransport } from "../../../../../src/transport/acpx-bridge/acpx-bridge-transport";
-import type { BridgeEvent } from "../../../../../src/transport/acpx-bridge/acpx-bridge-client";
+import { BridgeTransport } from "../../../../../src/transport/bridge/bridge-transport";
+import type { BridgeEvent } from "../../../../../src/transport/bridge/bridge-client";
 import { mapRuntimeToolEvent } from "../../../../../src/bridge/engine/runtime-engine";
 import { toolUseEventToStepDto } from "../../../../../packages/channel-relay/src/tool-presentation";
 import { createStateMirror } from "../../../../../packages/channel-relay/src/state-mirror";
@@ -314,7 +314,7 @@ describe("Runtime Text / Ordered Transcript Parity (spec §25-§33)", () => {
       },
     };
 
-    const transport = new AcpxBridgeTransport(client);
+    const transport = new BridgeTransport(client);
     const session = {
       alias: "backend",
       type: "claude",

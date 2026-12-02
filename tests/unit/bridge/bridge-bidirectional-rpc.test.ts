@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 
 import { BridgeServer } from "../../../src/bridge/bridge-server";
-import { AcpxBridgeClient } from "../../../src/transport/acpx-bridge/acpx-bridge-client";
+import { BridgeClient } from "../../../src/transport/bridge/bridge-client";
 
 test("bridge-originated requests interleave with ordinary responses and replay duplicate ids", async () => {
   const writes: string[] = [];
   const calls: string[] = [];
   let launcherPid: number | undefined;
-  const client = new AcpxBridgeClient((line) => { writes.push(line); }, {
+  const client = new BridgeClient((line) => { writes.push(line); }, {
     bridgeProcessPid: 4321,
     onBridgeRequest: async (method, params, context) => {
       calls.push(`${method}:${String(params.sessionKey)}`);
@@ -36,7 +36,7 @@ test("bridge-originated requests interleave with ordinary responses and replay d
 
 test("daemon side cancellation aborts an active bridge request", async () => {
   const writes: string[] = [];
-  const client = new AcpxBridgeClient((line) => { writes.push(line); }, {
+  const client = new BridgeClient((line) => { writes.push(line); }, {
     onBridgeRequest: async (_method, _params, { signal }) => {
       await new Promise<void>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(new Error("aborted by bridge")), { once: true });

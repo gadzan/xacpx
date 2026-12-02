@@ -1,12 +1,10 @@
 import { loadConfig } from "../../config/load-config";
-import { resolveAcpxCommandMetadata, type AcpxCommandMetadata } from "../../config/resolve-acpx-command";
 import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command";
 import type { AgentLaunchSpec } from "../../config/agent-launch";
 import type { AppConfig } from "../../config/types";
 import { resolveBridgeEntryPath, resolveRuntimePaths, type RuntimePaths } from "../../main";
-import { spawnAcpxBridgeClient, type ManagedBridgeClient } from "../../transport/acpx-bridge/acpx-bridge-client";
-import { AcpxBridgeTransport } from "../../transport/acpx-bridge/acpx-bridge-transport";
-import { AcpxCliTransport } from "../../transport/acpx-cli/acpx-cli-transport";
+import { spawnBridgeClient, type ManagedBridgeClient } from "../../transport/bridge/bridge-client";
+import { BridgeTransport } from "../../transport/bridge/bridge-transport";
 import type { ResolvedSession, SessionTransport } from "../../transport/types";
 import type { DoctorCheckResult, DoctorRunOptions } from "../doctor-types";
 
@@ -15,11 +13,9 @@ const SMOKE_PROMPT = "Reply with exactly: ok";
 export interface SmokeCheckOptions extends DoctorRunOptions {
   resolveRuntimePaths?: () => RuntimePaths;
   loadConfig?: (configPath: string) => Promise<AppConfig>;
-  resolveAcpxCommandMetadata?: (options: { configuredCommand?: string }) => AcpxCommandMetadata;
-  createTransport?: (context: { config: AppConfig; metadata: AcpxCommandMetadata }) => Promise<SessionTransport>;
+  createTransport?: (context: { config: AppConfig; bridgeEntryPath: string }) => Promise<SessionTransport>;
   resolveBridgeEntryPath?: () => string;
-  spawnAcpxBridgeClient?: (options: {
-    acpxCommand?: string;
+  spawnBridgeClient?: (options: {
     bridgeEntryPath?: string;
     cwd?: string;
     permissionMode?: string;
@@ -79,20 +75,12 @@ export async function checkSmoke(
       };
     }
 
-    // Provision overlay aliases first: a fresh HOME or a daemon that never ran
-    // would otherwise leave managed/user-argv aliases unresolvable and turn the
-    // smoke into a false "unknown agent" failure.
-    const { ensureAgentOverlays, computeAgentOverlayEntries } = await import("../../transport/acpx-agent-overlay");
-    await ensureAgentOverlays(computeAgentOverlayEntries(config));
-
-    const metadata = (resolvedOptions.resolveAcpxCommandMetadata ?? resolveAcpxCommandMetadata)({
-      configuredCommand: config.transport.command,
-    });
+    const bridgeEntryPath = (resolvedOptions.resolveBridgeEntryPath ?? resolveBridgeEntryPath)();
     const transport = await (resolvedOptions.createTransport ?? defaultCreateTransport)({
       config,
-      metadata,
+      bridgeEntryPath,
       resolveBridgeEntryPath: resolvedOptions.resolveBridgeEntryPath,
-      spawnAcpxBridgeClient: resolvedOptions.spawnAcpxBridgeClient,
+      spawnBridgeClient: resolvedOptions.spawnBridgeClient,
     });
 
     const session = buildSession({
@@ -115,7 +103,7 @@ export async function checkSmoke(
           summary: "smoke prompt returned empty text",
           details: buildDetails({
             runtimePaths,
-            metadata,
+            bridgeEntryPath,
             session,
             agentReason: agentSelection.reason,
             workspaceReason: workspaceSelection.reason,
@@ -134,7 +122,7 @@ export async function checkSmoke(
           : "smoke prompt succeeded with non-ideal reply",
         details: buildDetails({
           runtimePaths,
-          metadata,
+          bridgeEntryPath,
           session,
           agentReason: agentSelection.reason,
           workspaceReason: workspaceSelection.reason,
@@ -300,29 +288,21 @@ function launchSpecFields(launch: AgentLaunchSpec): {
 
 async function defaultCreateTransport(options: {
   config: AppConfig;
-  metadata: AcpxCommandMetadata;
+  bridgeEntryPath: string;
   resolveBridgeEntryPath?: SmokeCheckOptions["resolveBridgeEntryPath"];
-  spawnAcpxBridgeClient?: SmokeCheckOptions["spawnAcpxBridgeClient"];
+  spawnBridgeClient?: SmokeCheckOptions["spawnBridgeClient"];
 }): Promise<SessionTransport> {
-  if (options.config.transport.type === "acpx-bridge") {
-    const client = await (options.spawnAcpxBridgeClient ?? spawnAcpxBridgeClient)({
-      acpxCommand: options.metadata.command,
-      bridgeEntryPath: (options.resolveBridgeEntryPath ?? resolveBridgeEntryPath)(),
-      permissionMode: options.config.transport.permissionMode,
-      nonInteractivePermissions: options.config.transport.nonInteractivePermissions,
-    });
-    return new AcpxBridgeTransport(client);
-  }
-
-  return new AcpxCliTransport({
-    ...options.config.transport,
-    command: options.metadata.command,
+  const client = await (options.spawnBridgeClient ?? spawnBridgeClient)({
+    bridgeEntryPath: options.bridgeEntryPath,
+    permissionMode: options.config.transport.permissionMode,
+    nonInteractivePermissions: options.config.transport.nonInteractivePermissions,
   });
+  return new BridgeTransport(client);
 }
 
 function buildDetails(options: {
   runtimePaths: RuntimePaths;
-  metadata: AcpxCommandMetadata;
+  bridgeEntryPath: string;
   session: ResolvedSession;
   agentReason: string;
   workspaceReason: string;
@@ -342,8 +322,7 @@ function buildDetails(options: {
 
   if (options.verbose) {
     details.push(`transport type: ${options.session.agentCommand ? "agent-command" : "driver-default"}`);
-    details.push(`acpx command: ${options.metadata.command}`);
-    details.push(`acpx source: ${options.metadata.source}`);
+    details.push(`bridge entry: ${options.bridgeEntryPath}`);
     details.push(`smoke prompt: ${JSON.stringify(SMOKE_PROMPT)}`);
   }
 

@@ -11,5 +11,5 @@ export const router: RouterMessages = {
   agentInitializing: (agent, elapsed) => `🔧 \`${agent}\` initializing… (waited ${elapsed}s)`,
 
   // createProgressHandler — acpx note with elapsed
-  acpxNoteElapsed: (note, elapsed) => `${note} (waited ${elapsed}s)`,
+  noteElapsed: (note, elapsed) => `${note} (waited ${elapsed}s)`,
 };

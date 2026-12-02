@@ -12,7 +12,7 @@ test("throws when an agent entry is missing driver", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: {} },
       workspaces: {
         backend: {
@@ -34,7 +34,7 @@ test("throws when a workspace entry is missing cwd", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -55,7 +55,7 @@ test("throws when an agent command is empty", async () => {
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: {
           driver: "codex",
@@ -82,7 +82,7 @@ test("throws when workspace allowed_agents is present but invalid", async () => 
   await writeFile(
     path,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {

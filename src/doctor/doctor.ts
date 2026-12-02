@@ -10,7 +10,6 @@ import { isProcessAlive, resolveDaemonPaths, resolveRuntimeDirFromConfigPath } f
 import { resolveRuntimePaths, type RuntimePaths } from "../main";
 import { StateStore, type StateLoadReport } from "../state/state-store";
 import { checkAntigravity } from "./checks/antigravity-check";
-import { checkAcpx } from "./checks/acpx-check";
 import { checkConversationRouter } from "./checks/conversation-router-check";
 import { checkBridge } from "./checks/bridge-check";
 import { checkConfig } from "./checks/config-check";
@@ -49,7 +48,6 @@ interface DoctorDeps {
   checkOrphans?: typeof checkOrphans;
   checkLogs?: typeof checkLogs;
   checkWechat?: typeof checkWechat;
-  checkAcpx?: typeof checkAcpx;
   checkAntigravity?: typeof checkAntigravity;
   checkBridge?: typeof checkBridge;
   checkPlugins?: typeof checkPlugins;
@@ -124,15 +122,6 @@ export async function runDoctor(options: DoctorRunOptions = {}, deps: DoctorDeps
       run: () =>
         (deps.checkWechat ?? checkWechat)({
           verbose: options.verbose,
-        }),
-    },
-    {
-      id: "acpx",
-      run: () =>
-        (deps.checkAcpx ?? checkAcpx)({
-          verbose: options.verbose,
-          loadConfig: sharedLoadConfig,
-          resolveRuntimePaths: () => runtimePaths,
         }),
     },
     {

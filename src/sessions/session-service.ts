@@ -13,9 +13,10 @@ import {
 import { isDefaultHermesCommand, isHermesShimCommand } from "../adapters/hermes-shim";
 import { deriveAgentAlias, isDerivedAgentArgv, renderAgentArgvIdentity, type AgentLaunchSpec } from "../config/agent-launch";
 import { resolveConfigPathForCurrentEnv } from "../config/config-path";
-import { resolveAcpxCommandMetadata, type AcpxCommandMetadata } from "../config/resolve-acpx-command";
+import { ENFORCED_READ_ONLY_EXECUTOR_VERSION } from "../adapters/conversation-effect-policy";
 import type { AgentConfig, AppConfig, WechatReplyMode } from "../config/types";
 import { t } from "../i18n/index.js";
+import { assertEligibleForRuntimePermissionChange } from "../bridge/engine/runtime/runtime-permission-policy";
 import { AsyncMutex } from "../orchestration/async-mutex";
 import { sameCoordinatorSession, stableCoordinatorSession } from "../orchestration/coordinator-identity";
 import { resolveWorkerAgentLaunch, shouldGuardWorkerAcpOutput } from "../orchestration/worker-launch";
@@ -24,10 +25,8 @@ import type { StateStore } from "../state/state-store";
 import { replaceRuntimeState } from "../state/replace-runtime-state";
 import type { AppState, BackgroundResult, ChatContextState, LogicalSession, LogicalSessionOwner, SessionTransportEngine } from "../state/types";
 import { isHiddenProductSessionOwner } from "../state/types";
-import { resolveTransportEngine } from "./transport-engine";
 import type { SessionResourceLifecyclePublishInput } from "./session-resource-catalog";
 import type { AgentSession, ResolvedSession } from "../transport/types";
-import type { ReapTarget } from "../transport/queue-owner-reaper";
 import { physicalLifecycleKeyForResolvedSession } from "../bridge/engine/runtime/physical-session-identity";
 import {
   buildDefaultTransportSession,
@@ -95,21 +94,8 @@ interface SessionServiceOptions {
   platform?: NodeJS.Platform;
   /** Trusted root for classifying persisted preinstalled adapter identities. */
   runtimeRoot?: string;
-  /** Trusted startup resolution used to construct this daemon's transport. */
-  acpxCommandMetadata?: AcpxCommandMetadata;
   /** Whether interactive permission confirmation is available. */
   permissionInteractionCapable?: boolean;
-  /**
-   * Cached Bridge capability probe (daemon startup via getEngineCapabilities).
-   * When present it outranks the local worker-file check: a file can exist
-   * while the Bridge host cannot load the native ACP base or pass the contract
-   * probe, and new sessions must not bind runtime in that case.
-   */
-  runtimeCapability?: {
-    runtimeAvailable?: boolean;
-    runtimeImportOk?: boolean;
-    contractProbeOk?: boolean;
-  };
 }
 
 export interface ResolveSessionOptions {
@@ -153,7 +139,15 @@ export class SessionService {
   private readonly now: () => number;
   private readonly platform: NodeJS.Platform;
   private readonly runtimeRoot: string;
-  private readonly acpxCommandMetadata: Readonly<AcpxCommandMetadata>;
+  /**
+   * The executor this daemon attests for enforced read-only Runs: the released
+   * xacpx build itself, which spawns the agent from its own pinned adapter. A
+   * custom or PATH-resolved executor cannot be attested by version.
+   */
+  private readonly readOnlyExecutor = Object.freeze({
+    source: "bundled" as const,
+    packageVersion: ENFORCED_READ_ONLY_EXECUTOR_VERSION,
+  });
   private readonly permissionInteractionCapable?: boolean;
   /**
    * Platform every launch spec in this service was resolved under. Callers that
@@ -164,7 +158,6 @@ export class SessionService {
   get resolvedPlatform(): NodeJS.Platform {
     return this.platform;
   }
-  private runtimeCapability?: SessionServiceOptions["runtimeCapability"];
   private readonly pendingSessionAliasOperations = new Set<string>();
   private lifecyclePublisher: ((input: SessionResourceLifecyclePublishInput) => void) | undefined;
   constructor(
@@ -177,52 +170,31 @@ export class SessionService {
     this.now = options.now ?? (() => Date.now());
     this.platform = options.platform ?? process.platform;
     this.runtimeRoot = options.runtimeRoot ?? dirname(resolveConfigPathForCurrentEnv());
-    // A later resolver result must not attest a different executable than the
-    // transport selected at startup. Copy so caller-owned metadata cannot drift.
-    this.acpxCommandMetadata = Object.freeze({ ...(options.acpxCommandMetadata
-      ?? resolveAcpxCommandMetadata({ configuredCommand: config.transport?.command })) });
     this.permissionInteractionCapable = options.permissionInteractionCapable;
-    this.runtimeCapability = options.runtimeCapability;
   }
 
   /**
-   * Cache the Bridge capability probe (daemon startup via
-   * getEngineCapabilities). Presence outranks the local worker-file check.
+   * Engine affinity for a NEW session. There is exactly one engine now (the
+   * native ACP Runtime); the value is still recorded on the session so
+   * persisted identity tuples and legacy rows keep comparing like with like.
    */
-  setRuntimeCapability(capability: NonNullable<SessionServiceOptions["runtimeCapability"]>): void {
-    this.runtimeCapability = { ...capability };
-  }
-
-  private resolveRuntimeAvailabilityInput(): { runtimeAvailable?: boolean; capability?: { runtimeAvailable?: boolean; runtimeImportOk?: boolean; contractProbeOk?: boolean } } {
-    if (this.runtimeCapability) {
-      return { capability: { ...this.runtimeCapability } };
-    }
-    return { runtimeAvailable: isRuntimeEngineAvailable() };
-  }
-
-  /**
-   * Single source of truth for NEW-session engine affinity (logical create,
-   * reset replacement, native attach, orchestration worker binding). Uses the
-   * cached Bridge capability when present, so every path gates on the probe
-   * BEFORE persisting affinity. Throws on strict-runtime ineligibility.
-   */
-  resolveEngineForNewSession(input: { alias: string; agent: string; workspace: string }): SessionTransportEngine {
-    return resolveTransportEngine({
-      config: this.config.transport,
-      session: {
-        alias: input.alias,
-        agent: input.agent,
-        workspace: input.workspace,
+  resolveEngineForNewSession(_input: { alias: string; agent: string; workspace: string }): SessionTransportEngine {
+    // One engine, no fallback: a permission tuple the Runtime cannot honour must
+    // refuse creation here (before any row is persisted) instead of producing a
+    // session whose every turn is doomed.
+    assertEligibleForRuntimePermissionChange(
+      true,
+      {
+        permissionPolicy: this.config.transport.permissionPolicy,
+        nonInteractivePermissions: this.config.transport.nonInteractivePermissions,
       },
-      ...this.resolveRuntimeAvailabilityInput(),
-      ...(this.permissionInteractionCapable !== undefined
-        ? { permissionInteractionCapable: this.permissionInteractionCapable }
-        : {}),
-    }).engine;
+      { interactionAvailable: this.permissionInteractionCapable === true },
+    );
+    return "runtime";
   }
 
   supportsConversationReadOnly(agent: string): boolean {
-    return supportsEnforcedReadOnly(this.config.agents[agent], this.config.transport, this.acpxCommandMetadata);
+    return supportsEnforcedReadOnly(this.config.agents[agent], this.config.transport, this.readOnlyExecutor);
   }
 
   async createSession(
@@ -231,6 +203,16 @@ export class SessionService {
     workspace: string,
     options?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"] },
   ): Promise<ResolvedSession> {
+    // One engine means one eligibility rule: a permission tuple the Runtime
+    // cannot honour refuses creation here, before anything is persisted.
+    assertEligibleForRuntimePermissionChange(
+      true,
+      {
+        permissionPolicy: this.config.transport.permissionPolicy,
+        nonInteractivePermissions: this.config.transport.nonInteractivePermissions,
+      },
+      { interactionAvailable: this.permissionInteractionCapable === true },
+    );
     return await this.createLogicalSession(
       alias,
       agent,
@@ -313,59 +295,6 @@ export class SessionService {
     return targets;
   }
 
-  /**
-   * Warm acpx queue-owner reap targets, including HISTORICAL identities.
-   * Derived recorded commands (managed adapter pins, hermes shim, preinstalled
-   * adapters) are recomputed from the CURRENT pin on restart, so a current-only
-   * target cannot locate an owner spawned under a previous pin: after a crash
-   * + pin upgrade, the old owner would survive startup/shutdown reaping, and
-   * with `queueOwnerTtlSeconds=0` it would linger forever. The persisted
-   * `transport_agent_command` is byte-identical to the acpx record's
-   * `agent_command`, so it is emitted command-only (no alias): the reaper
-   * passes it as `--agent`, which acpx matches verbatim with no
-   * alias-registry round trip. Sticky custom commands resolve to themselves
-   * and dedupe away here. Sessions whose agent/workspace are de-registered
-   * are skipped, same as listAllResolvedSessions; never throws.
-   */
-  listReapTargets(): ReapTarget[] {
-    const seen = new Set<string>();
-    const targets: ReapTarget[] = [];
-    const push = (target: ReapTarget): void => {
-      // Same composite key as listAllResolvedSessions/reapQueueOwners.
-      const key = JSON.stringify([target.agent, target.agentCommand ?? null, target.cwd, target.transportSession]);
-      if (seen.has(key)) {
-        return;
-      }
-      seen.add(key);
-      targets.push(target);
-    };
-    for (const session of Object.values(this.state.sessions)) {
-      let candidate: ResolvedSession;
-      try {
-        candidate = this.toResolvedSession(session);
-      } catch {
-        // Agent/workspace de-registered since this session was created — skip it.
-        continue;
-      }
-      push({
-        agent: candidate.agent,
-        ...(candidate.agentCommand ? { agentCommand: candidate.agentCommand } : {}),
-        ...(candidate.acpxAgent ? { acpxAgent: candidate.acpxAgent } : {}),
-        ...(candidate.rawCommand ? { rawCommand: candidate.rawCommand } : {}),
-        cwd: candidate.cwd,
-        transportSession: candidate.transportSession,
-      });
-      if (session.transport_agent_command) {
-        push({
-          agent: candidate.agent,
-          agentCommand: session.transport_agent_command,
-          cwd: candidate.cwd,
-          transportSession: candidate.transportSession,
-        });
-      }
-    }
-    return targets;
-  }
 
   /**
    * One entry per persisted logical session — NO physical dedupe. This is the
@@ -1696,133 +1625,11 @@ export class SessionService {
   // Commits the state snapshot to the store; with the production
   // DebouncedStateStore this resolves at commit time (the disk write happens
   // debounced, off the mutex), so persisting inside mutate() is cheap.
-  /**
-   * Engine affinity for a new logical row with physical-group inheritance.
-   * When persisted siblings already contend for the same physical session,
-   * the group owns exactly one engine: the new alias inherits it instead of
-   * re-deriving from config (which could otherwise bind a CLI and a Runtime
-   * alias to one physical session, splitting ownership and lifecycle).
-   * Mixed-engine or indeterminate sibling groups fail closed so an explicit
-   * repair/migration resolves them first.
-   */
-  private resolveEngineWithPhysicalInheritance(input: {
-    owner?: LogicalSessionOwner;
-    executionWorktree?: LogicalSession["execution_worktree"];
-    executionPolicy?: EnforcedExecutionPolicy;
-    alias: string;
-    agent: string;
-    workspace: string;
-    transportSession: string;
-    transportAgentCommand?: string;
-    transportAcpxAgent?: string;
-    transportAgentArgv?: string[];
-    sameAgentExisting?: LogicalSession;
-  }): SessionTransportEngine {
-    const now = new Date(this.now()).toISOString();
-    let candidate: ResolvedSession;
-    try {
-      // Pass-through candidate: the stored row will carry exactly these
-      // launch fields, so resolving with the same (recording, options) the
-      // future row will resolve with predicts its real dispatch identity —
-      // guarded recordings restore guarded, bare rows resolve current.
-      candidate = this.toResolvedSession({
-        ...(input.owner ? { owner: input.owner } : {}),
-        ...(input.executionWorktree ? { execution_worktree: input.executionWorktree } : {}),
-        ...(input.executionPolicy ? { execution_policy: input.executionPolicy } : {}),
-        alias: input.alias,
-        agent: input.agent,
-        workspace: input.workspace,
-        transport_session: input.transportSession,
-        logical_session_id: randomUUID(),
-        transport_engine: "cli",
-        ...(input.transportAgentCommand ? { transport_agent_command: input.transportAgentCommand } : {}),
-        ...(input.transportAcpxAgent ? { transport_acpx_agent: input.transportAcpxAgent } : {}),
-        ...(input.transportAgentArgv ? { transport_agent_argv: [...input.transportAgentArgv] } : {}),
-        created_at: now,
-        last_used_at: now,
-      });
-    } catch (error) {
-      throw new Error(
-        `cannot determine physical siblings for new session "${input.alias}": ` +
-          `${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    return this.resolveEngineByPhysicalGroup({
-      noun: "session",
-      name: input.alias,
-      transportSession: input.transportSession,
-      candidate,
-      excludeAlias: input.alias,
-      ...(input.sameAgentExisting?.transport_engine
-        ? { sameAgentExistingEngine: input.sameAgentExisting.transport_engine }
-        : {}),
-      fallback: () => this.resolveEngineForNewSession({ alias: input.alias, agent: input.agent, workspace: input.workspace }),
-    });
-  }
 
   /**
-   * Engine affinity for a (possibly not yet persisted) orchestration worker
-   * binding. Same physical-group rule as logical sessions: a group owns
-   * exactly one engine, so a new binding inherits its physical siblings'
-   * engine instead of re-deriving from config. Worker bindings resolve no
-   * same-alias carry-over; an engine-less binding never counts as a sibling
-   * (it resolves to null), so no self-exclusion is needed.
-   */
-  resolveEngineForWorkerBinding(input: {
-    workerSession: string;
-    targetAgent: string;
-    workspace: string;
-    cwd?: string;
-    guardAcpOutput?: boolean;
-  }): SessionTransportEngine {
-    const fallback = (): SessionTransportEngine =>
-      this.resolveEngineForNewSession({ alias: input.workerSession, agent: input.targetAgent, workspace: input.workspace });
-    const binding = this.state.orchestration.workerBindings[input.workerSession];
-    const agentConfig = this.config.agents[input.targetAgent];
-    const workspaceConfig = this.config.workspaces[input.workspace];
-    if (!agentConfig || !workspaceConfig) {
-      // Pathless/ephemeral workers (standalone cwd workspaces, late-added
-      // agents) may resolve before their configs exist. The group cannot be
-      // scanned without a candidate, so fall back to config derivation —
-      // the legacy behavior. A same-name owner that IS resolvable still
-      // forces fail-closed when this worker is scanned from the other side.
-      return fallback();
-    }
-    // Candidate launch MUST equal what the worker will dispatch with:
-    // resolveWorkerRuntimeSession builds from the same binding-derived guard
-    // and binding cwd, otherwise the scan key and the fence key diverge.
-    const guard = input.guardAcpOutput ?? shouldGuardWorkerAcpOutput(binding);
-    const launch = resolveWorkerAgentLaunch(agentConfig, this.config.transport, guard ? { guardAcpOutput: true } : binding);
-    const candidate = {
-      alias: input.workerSession,
-      agent: input.targetAgent,
-      driver: agentConfig.driver,
-      settingsPolicy: agentConfig.settingsPolicy,
-      ...(launch.agentCommand ? { agentCommand: launch.agentCommand } : {}),
-      ...(launch.acpxAgent ? { acpxAgent: launch.acpxAgent } : {}),
-      ...(launch.rawCommand ? { rawCommand: launch.rawCommand } : {}),
-      ...(launch.agentArgv ? { agentArgv: launch.agentArgv } : {}),
-      model: agentConfig.model,
-      workspace: input.workspace,
-      transportSession: input.workerSession,
-      cwd: expandHome(input.cwd ?? binding?.cwd ?? workspaceConfig.cwd),
-    } as ResolvedSession;
-    return this.resolveEngineByPhysicalGroup({
-      noun: "worker binding",
-      name: input.workerSession,
-      transportSession: input.workerSession,
-      candidate,
-      excludeWorkerBinding: input.workerSession,
-      fallback,
-    });
-  }
-
-  /**
-   * Transient (never persisted) attach candidate with the SAME engine the
-   * authoritative attachSession would durably bind: same guarded candidate
-   * construction, same physical-group inheritance. Preflight existence
-   * checks MUST use this — a config-derived transient can route the check
-   * to the wrong engine and refuse an attach the group would inherit.
+   * Transient (never persisted) attach candidate, built exactly like the row
+   * `attachSession` would durably write — same guarded candidate construction —
+   * so an attach preflight checks the session the attach will really use.
    */
   resolveAttachCandidate(
     alias: string,
@@ -1835,81 +1642,22 @@ export class SessionService {
     const existing = this.state.sessions[alias];
     const sameAgentExisting = existing && existing.agent === agent ? existing : undefined;
     const now = new Date().toISOString();
-    let candidate: ResolvedSession;
-    try {
-      candidate = this.toResolvedSession({
-        alias,
-        agent,
-        workspace,
-        transport_session: transportSession,
-        logical_session_id: existing?.logical_session_id ?? randomUUID(),
-        transport_engine: "cli",
-        transport_agent_command: sameAgentExisting?.transport_agent_command,
-        transport_acpx_agent: sameAgentExisting?.transport_acpx_agent,
-        transport_agent_argv: sameAgentExisting?.transport_agent_argv,
-        model: sameAgentExisting?.model,
-        effort: sameAgentExisting?.effort,
-        created_at: existing?.created_at ?? now,
-        last_used_at: now,
-      }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
-    } catch (error) {
-      throw new Error(
-        `cannot determine physical siblings for attach "${alias}": ` +
-          `${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    const engine = this.resolveEngineByPhysicalGroup({
-      noun: "session",
-      name: alias,
-      transportSession,
-      candidate,
-      excludeAlias: alias,
-      ...(sameAgentExisting?.transport_engine
-        ? { sameAgentExistingEngine: sameAgentExisting.transport_engine }
-        : {}),
-      fallback: () => this.resolveEngineForNewSession({ alias, agent, workspace }),
-    });
-    return { ...candidate, transportEngine: engine };
-  }
-
-  /** Shared physical-group engine rule for logical sessions and worker bindings. */
-  private resolveEngineByPhysicalGroup(input: {
-    noun: "session" | "worker binding";
-    name: string;
-    transportSession: string;
-    candidate: ResolvedSession;
-    excludeAlias?: string;
-    excludeWorkerBinding?: string;
-    sameAgentExistingEngine?: SessionTransportEngine;
-    fallback: () => SessionTransportEngine;
-  }): SessionTransportEngine {
-    const { siblings, indeterminateAliases } = this.findPhysicalSiblings(
-      input.candidate,
-      input.excludeAlias,
-      input.excludeWorkerBinding,
-    );
-    if (indeterminateAliases.length > 0) {
-      throw new Error(
-        `cannot create ${input.noun} "${input.name}": ${indeterminateAliases.length} persisted owner(s) ` +
-          `(${indeterminateAliases.join(", ")}) cannot be resolved, so physical ownership cannot be proven uniform`,
-      );
-    }
-    // Legacy rows predate the binding field; they behaved as CLI.
-    const engines = new Set(siblings.map((sibling) => sibling.transportEngine ?? "cli"));
-    if (engines.size > 1) {
-      throw new Error(
-        `physical session "${input.transportSession}" has mixed engine ownership ` +
-          `(${[...engines].sort().join(", ")}); migrate or remove the conflicting owners first`,
-      );
-    }
-    const siblingEngine = siblings.length > 0 ? (siblings[0]!.transportEngine ?? "cli") : undefined;
-    if (input.sameAgentExistingEngine && siblingEngine && input.sameAgentExistingEngine !== siblingEngine) {
-      throw new Error(
-        `session "${input.name}" keeps engine "${input.sameAgentExistingEngine}" but its physical siblings use ` +
-          `"${siblingEngine}"; migrate or remove the conflicting owners first`,
-      );
-    }
-    return input.sameAgentExistingEngine ?? siblingEngine ?? input.fallback();
+    const candidate = this.toResolvedSession({
+      alias,
+      agent,
+      workspace,
+      transport_session: transportSession,
+      logical_session_id: existing?.logical_session_id ?? randomUUID(),
+      transport_engine: "runtime",
+      transport_agent_command: sameAgentExisting?.transport_agent_command,
+      transport_acpx_agent: sameAgentExisting?.transport_acpx_agent,
+      transport_agent_argv: sameAgentExisting?.transport_agent_argv,
+      model: sameAgentExisting?.model,
+      effort: sameAgentExisting?.effort,
+      created_at: existing?.created_at ?? now,
+      last_used_at: now,
+    }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
+    return { ...candidate, transportEngine: "runtime" };
   }
 
   private async createLogicalSession(
@@ -1985,30 +1733,9 @@ export class SessionService {
         effort: extras?.effort ?? sameAgentExisting?.effort,
         reply_mode: sameAgentExisting?.reply_mode,
         display_name: sameAgentExisting?.display_name,
-        // Persist the engine binding BEFORE any owner can launch for this
-        // record (plan §45). A recreated same-agent alias keeps its binding;
-        // a physical sibling group owns exactly one engine, so a new alias
-        // inherits it instead of re-deriving from config (which could bind
-        // a CLI and a Runtime alias to one physical session). Otherwise the
-        // config decides (PR10 default: auto with eligibility fallback).
-        // nonInteractivePermissions, session shape) is evaluated BEFORE
-        // persisting affinity. If strict runtime is ineligible, an error is thrown
-        // before state mutation (preventing durable binding).
-        transport_engine: this.resolveEngineWithPhysicalInheritance({
-          ...(extras?.owner ? { owner: extras.owner } : {}),
-          ...(extras?.executionWorktree ? { executionWorktree: extras.executionWorktree } : {}),
-          ...(extras?.executionPolicy ? { executionPolicy: extras.executionPolicy } : {}),
-          alias,
-          agent,
-          workspace,
-          transportSession,
-          ...(normalizedTransportAgentCommand
-            ? { transportAgentCommand: normalizedTransportAgentCommand }
-            : {}),
-          ...(transportAcpxAgent ? { transportAcpxAgent } : {}),
-          ...(transportAgentArgv && transportAgentArgv.length > 0 ? { transportAgentArgv } : {}),
-          ...(sameAgentExisting ? { sameAgentExisting } : {}),
-        }),
+        // One engine, one binding: persisted for identity comparisons with
+        // existing rows, never a routing decision.
+        transport_engine: "runtime",
         created_at: existingSession?.created_at ?? now,
         last_used_at: now,
         ...(extras?.owner ? { owner: extras.owner } : {}),

@@ -18,7 +18,7 @@ async function readRaw(path: string): Promise<Record<string, unknown>> {
 
 test("loads config from disk", async () => {
   const { dir, path } = await makeConfigFile({
-    transport: { type: "acpx-bridge", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
   });
@@ -89,14 +89,12 @@ test("defaults absent from the file stay absent after a mutation", async () => {
   const saved = await readRaw(path);
   const transport = saved.transport as Record<string, unknown>;
   expect(transport).toEqual({ type: "acpx-bridge" });
-  expect(transport.queueOwnerTtlSeconds).toBeUndefined();
   expect(transport.permissionMode).toBeUndefined();
   expect(saved.logging).toBeUndefined();
   expect(saved.orchestration).toBeUndefined();
 
   // The read model still materializes defaults.
   expect(config.transport.permissionMode).toBe("approve-all");
-  expect(config.transport.queueOwnerTtlSeconds).toBe(1800);
 
   await rm(dir, { recursive: true, force: true });
 });
@@ -218,7 +216,7 @@ test("an invalid patched document is rejected before anything is written", async
 
 test("upserts a workspace while preserving transport and agents", async () => {
   const { dir, path } = await makeConfigFile({
-    transport: { type: "acpx-bridge", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: {
       codex: { driver: "codex", command: "./node_modules/.bin/codex-acp" },
       custom: { driver: "custom", command: "npx some-agent" },
@@ -240,7 +238,7 @@ test("upserts a workspace while preserving transport and agents", async () => {
     driver: "codex",
     command: "./node_modules/.bin/codex-acp",
   });
-  expect((saved.transport as Record<string, unknown>)).toEqual({ type: "acpx-bridge", command: "acpx" });
+  expect((saved.transport as Record<string, unknown>)).toEqual({ type: "acpx-bridge" });
   expect((saved.workspaces as Record<string, unknown>).frontend).toEqual({
     cwd: "/tmp/frontend",
     description: "frontend repo",
@@ -251,7 +249,7 @@ test("upserts a workspace while preserving transport and agents", async () => {
 
 test("removes a workspace and keeps the rest of the config intact", async () => {
   const { dir, path } = await makeConfigFile({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { claude: { driver: "claude" } },
     workspaces: {
       backend: { cwd: "/tmp/backend" },
@@ -266,14 +264,14 @@ test("removes a workspace and keeps the rest of the config intact", async () => 
 
   const saved = await readRaw(path);
   expect(saved.workspaces).toEqual({ frontend: { cwd: "/tmp/frontend" } });
-  expect(saved.transport).toEqual({ type: "acpx-cli", command: "acpx" });
+  expect(saved.transport).toEqual({ type: "acpx-bridge" });
 
   await rm(dir, { recursive: true, force: true });
 });
 
 test("removing a workspace with an expected cwd leaves a replaced entry intact", async () => {
   const { dir, path } = await makeConfigFile({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { claude: { driver: "claude" } },
     workspaces: { backend: { cwd: "/tmp/replacement" } },
   });
@@ -298,8 +296,7 @@ test("removing a workspace with an expected cwd leaves a replaced entry intact",
 test("updates transport keys without pinning unrelated defaults", async () => {
   const { dir, path } = await makeConfigFile({
     transport: {
-      type: "acpx-cli",
-      command: "custom-acpx",
+      type: "acpx-bridge",
       sessionInitTimeoutMs: 45000,
     },
     agents: { codex: { driver: "codex" } },
@@ -310,16 +307,14 @@ test("updates transport keys without pinning unrelated defaults", async () => {
   const config = await store.updateTransport({ permissionMode: "approve-reads" });
 
   expect(config.transport).toMatchObject({
-    type: "acpx-cli",
-    command: "custom-acpx",
+    type: "acpx-bridge",
     sessionInitTimeoutMs: 45000,
     permissionMode: "approve-reads",
   });
 
   const saved = await readRaw(path);
   expect(saved.transport).toEqual({
-    type: "acpx-cli",
-    command: "custom-acpx",
+    type: "acpx-bridge",
     sessionInitTimeoutMs: 45000,
     permissionMode: "approve-reads",
   });
@@ -379,7 +374,7 @@ test("replaces managed adapter versions atomically without touching other transp
 
 test("updates channel reply mode while preserving channel ownerIds and unknown keys", async () => {
   const { dir, path } = await makeConfigFile({
-    transport: { type: "acpx-cli" },
+    transport: { type: "acpx-bridge" },
     channel: { type: "weixin", replyMode: "stream", ownerIds: ["wx-op"], custom: 1 },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },

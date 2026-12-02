@@ -33,6 +33,7 @@ import {
   getDirectCancelTaskMock,
   getPromptMock,
   getDeleteSessionMock,
+  getReleaseLogicalSessionMock,
   getRequestDelegateMock,
   getSetModeMock,
 } from "./command-router-test-support";
@@ -1767,7 +1768,7 @@ test("tears down the transport session when removing a logical session", async (
   expect(reply.text).not.toContain("后端会话未能自动关闭");
 });
 
-test("still removes the logical session and warns when transport teardown fails", async () => {
+test("a failed last-owner teardown keeps the logical session (fail closed)", async () => {
   const config = createConfig();
   const sessions = new SessionService(config, new MemoryStateStore(), createEmptyState());
   const transport = createTransport();
@@ -1777,12 +1778,11 @@ test("still removes the logical session and warns when transport teardown fails"
   const router = new CommandRouter(sessions, transport, config);
 
   await router.handle("wx:user", "/session new main --agent codex --ws backend");
-  const reply = await router.handle("wx:user", "/session rm main");
+  await expect(router.handle("wx:user", "/session rm main")).rejects.toThrow("backend unreachable");
 
-  expect(reply.text).toContain("已删除会话「main」");
-  expect(reply.text).toContain("后端会话未能自动关闭");
-  expect(reply.text).toContain("backend unreachable");
-  expect(await sessions.getSession("main")).toBeNull();
+  // One engine means one lifecycle contract: a physical teardown that cannot
+  // be verified leaves the retry handle in place instead of dropping the row.
+  expect(await sessions.getSession("main")).not.toBeNull();
 });
 
 test("skips transport teardown when another logical session shares the same transport session", async () => {

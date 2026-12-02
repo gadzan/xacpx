@@ -39,7 +39,6 @@ export interface RuntimeDiagnosticsSnapshot {
     staleAfterTurn?: boolean;
   };
   compatibility: {
-    acpxVersion: string;
     runtimeImportOk: boolean;
     contractProbeOk: boolean;
   };

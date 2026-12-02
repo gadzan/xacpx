@@ -7,7 +7,7 @@ import { ConfigStore } from "../../../src/config/config-store";
 
 function baseRaw(agentExtra: Record<string, unknown>) {
   return {
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex", ...agentExtra } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
   };

@@ -13,7 +13,7 @@ async function writeConfig(raw: unknown): Promise<{ path: string; dir: string }>
 }
 
 const base = {
-  transport: { type: "acpx-cli", command: "acpx" },
+  transport: { type: "acpx-bridge" },
   agents: { codex: { driver: "codex" } },
   workspaces: { backend: { cwd: "/tmp/backend" } },
 };

@@ -49,7 +49,7 @@ test("real Weixin adapter delivers Conversation after /use B without entering he
   const { saveWeixinAccount, registerWeixinAccountId } = await import("../../../src/weixin/auth/accounts");
   saveWeixinAccount("default", { token: "test", baseUrl: "https://example.com" }); registerWeixinAccountId("default");
   const state = createEmptyState();
-  const config = { transport: { type: "acpx-cli", permissionMode: "approve-all" },
+  const config = { transport: { type: "acpx-bridge", permissionMode: "approve-all" },
     agents: { codex: { driver: "codex" } }, workspaces: { backend: { cwd: root } } } as never;
   const stateStore = { save: async () => {}, saveNow: async () => {} };
   const stateMutex = new AsyncMutex();
