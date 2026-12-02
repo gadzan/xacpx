@@ -20,6 +20,10 @@ import type {
 import type { SqliteMemberTurnTraceStore } from "./sqlite-member-turn-trace-store";
 import type { RunWorkOutcome } from "./conversation-work-graph";
 import type { RoutingAssignmentRecord } from "./conversation-router-types";
+import type { HandoffMode } from "../handoff/agent-handoff";
+import type { ParkedEngineAnchor } from "../handoff/parked-engines";
+import type { SwitchTarget } from "../handoff/switch-intent";
+import type { PendingHandoffRegistry } from "../handoff/switch-intent";
 
 /** A completion reason on runnable work is durable cancel intent, not routing work. */
 export function isRunCancelling(run: ConversationRun): boolean {
@@ -592,8 +596,77 @@ export interface TopicForkCopyResult {
 }
 
 
+export interface PendingTopicSwitch {
+  topicId: string;
+  target: SwitchTarget;
+  revision: number;
+  clearEpoch: number;
+  requestedAt: string;
+  reason?: string;
+}
+
+export interface AgentSwitchCommitInput {
+  switchId: string;
+  topicId: string;
+  fromTarget: SwitchTarget;
+  toTarget: SwitchTarget;
+  handoffText: string;
+  handoffMode: HandoffMode;
+  expectedRevision: number;
+  resumeUsed?: boolean;
+  now?: string;
+}
+
+export interface AgentSwitchRecord {
+  switchId: string;
+  topicId: string;
+  fromTarget: SwitchTarget;
+  toTarget: SwitchTarget;
+  handoffText: string;
+  handoffMode: HandoffMode;
+  consumed: boolean;
+  consumedAt?: string;
+  clearEpoch: number;
+  resumeUsed: boolean;
+  createdAt: string;
+  seq: number;
+  revision: number;
+}
+
+export interface SetPendingTopicSwitchInput {
+  topicId: string;
+  /** Optional for topics that already own SQLite rows; required for a brand-new topic. */
+  conversationId?: string;
+  target: SwitchTarget;
+  clearEpoch?: number;
+  requestedAt?: string;
+  reason?: string;
+}
+
+export interface ParkTopicEngineInput {
+  topicId: string;
+  anchor: ParkedEngineAnchor;
+}
+
 export interface ConversationStore {
   readonly traces: SqliteMemberTurnTraceStore;
+  /** Persist a model/agent switch intent without interrupting the active turn. */
+  setPendingTopicSwitch(input: SetPendingTopicSwitchInput): PendingTopicSwitch;
+  getPendingTopicSwitch(topicId: string): PendingTopicSwitch | undefined;
+  /** Validate the send-boundary revision; stale writers fail closed. */
+  commitPendingTopicSwitchCas(topicId: string, expectedRevision: number): PendingTopicSwitch;
+  clearPendingTopicSwitch(topicId: string): void;
+  /** Atomically write the switch audit row + system timeline boundary and
+   *  consume the matching pending intent. */
+  recordAgentSwitchCommit(input: AgentSwitchCommitInput): ConversationMessage;
+  peekUnconsumedAgentSwitchHandoff(topicId: string): AgentSwitchRecord | undefined;
+  markAgentSwitchConsumed(switchId: string, consumedAt: string): void;
+  /** Cold-start projection of the last unconsumed boundary into the handoff registry. */
+  rebuildPendingSwitchHandoffs(topicId: string): PendingHandoffRegistry;
+  parkTopicEngine(input: ParkTopicEngineInput): void;
+  getTopicParkedEngine(topicId: string, engineKey: string): ParkedEngineAnchor | undefined;
+  listTopicParkedEngines(topicId: string): ParkedEngineAnchor[];
+  evictTopicParkedEngine(topicId: string, engineKey: string): boolean;
   /** Internal trusted execution input. No public caller supplies its identity. */
   acceptPublicHandoff(input: AcceptPublicHandoffInput): PublicHandoffReceipt;
   getPublicHandoff(sourceTurnId: string, invocationId: string, args: GroupSendInput): PublicHandoffReceipt | undefined;

@@ -179,6 +179,11 @@ export function projectConversationTimeline(
     oldestSeq = oldestSeq === undefined ? message.seq : Math.min(oldestSeq, message.seq);
     newestSeq = newestSeq === undefined ? message.seq : Math.max(newestSeq, message.seq);
 
+    // Agent/model switches remain structured system message rows. Their
+    // metadata is immutable, but they must never claim a MemberTurn or enter
+    // Bot capsule/PeerChipGroup ownership inference.
+    const agentSwitchBoundary = message.agentSwitch !== undefined;
+
     const runTurns = message.runId === undefined ? [] : (turnsByRun.get(message.runId) ?? []);
     let memberTurnId: string | undefined;
     let ownership: ConversationTimelineOwnership | undefined;
@@ -223,6 +228,10 @@ export function projectConversationTimeline(
       ownership = undefined;
     } else if (ownership === undefined) {
       ownership = "unresolved";
+    }
+    if (agentSwitchBoundary) {
+      memberTurnId = undefined;
+      ownership = undefined;
     }
     // System receipts describe delivery, not speech. Keep their memberTurnId
     // for correlation, but never let them claim the turn or hide its live
