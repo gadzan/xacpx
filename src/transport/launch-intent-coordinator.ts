@@ -6,7 +6,7 @@ import type {
   LaunchSettledParams,
   RegisterAdapterIntentParams,
   ResolveAdapterCommandParams,
-} from "./acpx-bridge/acpx-bridge-protocol";
+} from "./bridge/bridge-protocol";
 import type { OwnerFingerprint, OrphanRegistry } from "./orphan-registry";
 
 type TokenState = "registering" | "registered" | "spawn-committed" | "canceled" | "owner-committed" | "launch-failed" | "aborted";

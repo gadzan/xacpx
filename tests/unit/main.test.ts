@@ -55,7 +55,7 @@ test("builds the runtime services from config and state paths", async () => {
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -88,11 +88,11 @@ test("buildApp persists one stable messaging node identity beside config", async
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: {},
   }));
-  const createCliTransport = () => ({
+  const createBridgeTransport = () => ({
     ensureSession: async () => {},
     prompt: async () => ({ text: "ok" }),
     cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -100,11 +100,11 @@ test("buildApp persists one stable messaging node identity beside config", async
     listSessions: async () => [],
   });
 
-  const first = await buildApp({ configPath, statePath }, { createCliTransport });
+  const first = await buildApp({ configPath, statePath }, { createBridgeTransport });
   await first.dispose();
   const firstIdentity = await readFile(join(dir, "agent-messaging", "node.json"), "utf8");
 
-  const second = await buildApp({ configPath, statePath }, { createCliTransport });
+  const second = await buildApp({ configPath, statePath }, { createBridgeTransport });
   await second.dispose();
   const secondIdentity = await readFile(join(dir, "agent-messaging", "node.json"), "utf8");
 
@@ -119,7 +119,7 @@ test("an unowned runtime cannot sweep the active daemon's orphan registry during
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: {},
   }));
@@ -140,7 +140,7 @@ test("an unowned runtime cannot sweep the active daemon's orphan registry during
     },
     orphanRegistry: registry,
     canReapQueueOwners: () => false,
-    createCliTransport: () => ({
+    createBridgeTransport: () => ({
       ensureSession: async () => {},
       prompt: async () => ({ text: "ok" }),
       cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -166,7 +166,7 @@ test("buildApp exposes orchestration IPC runtime state", async () => {
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -184,7 +184,7 @@ test("buildApp exposes orchestration IPC runtime state", async () => {
       orchestrationSocketPath: join(dir, "runtime", "orchestration.sock"),
     },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -211,7 +211,7 @@ test("external coordinator delegation sees agents added after daemon startup", a
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
       },
@@ -227,7 +227,7 @@ test("external coordinator delegation sees agents added after daemon startup", a
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -250,7 +250,7 @@ test("external coordinator delegation sees agents added after daemon startup", a
       // hosts — without it, a machine with the `opencode` CLI installed resolves to
       // "opencode acp" and the agentCommand:undefined assertions below fail (passes
       // in CI, fails locally).
-      transport: { type: "acpx-cli", command: "acpx", preferLocalAgents: false },
+      transport: { type: "acpx-bridge", preferLocalAgents: false },
       agents: {
         codex: { driver: "codex" },
         opencode: { driver: "opencode" },
@@ -308,7 +308,7 @@ test("buildApp keeps session and orchestration mutations on the same runtime sta
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -322,7 +322,7 @@ test("buildApp keeps session and orchestration mutations on the same runtime sta
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -361,7 +361,7 @@ test("buildApp serializes external coordinator registration against logical sess
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -375,7 +375,7 @@ test("buildApp serializes external coordinator registration against logical sess
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -448,7 +448,7 @@ test("buildApp reserves logical session transport before session creation side e
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -462,7 +462,7 @@ test("buildApp reserves logical session transport before session creation side e
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {
           ensureStarted.resolve();
           await releaseEnsure.promise;
@@ -526,7 +526,7 @@ test("buildApp reserves attached logical session transport before attach side ef
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -540,7 +540,7 @@ test("buildApp reserves attached logical session transport before attach side ef
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -596,7 +596,7 @@ test("buildApp reserves reset logical session transport before reset side effect
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -610,7 +610,7 @@ test("buildApp reserves reset logical session transport before reset side effect
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async (session) => {
           if (session.transportSession.includes(":reset-")) {
             resetTransportSession = session.transportSession;
@@ -622,6 +622,7 @@ test("buildApp reserves reset logical session transport before reset side effect
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
         hasSession: async () => true,
         listSessions: async () => [],
+        releaseLogicalSession: async () => {},
       }),
     },
   );
@@ -671,7 +672,7 @@ test("wires orchestration into the runtime router so /delegate creates and persi
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -688,7 +689,7 @@ test("wires orchestration into the runtime router so /delegate creates and persi
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -817,7 +818,7 @@ test("dispatches worker tasks asynchronously, records completion, and notifies t
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -834,7 +835,7 @@ test("dispatches worker tasks asynchronously, records completion, and notifies t
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -929,7 +930,7 @@ test("external coordinator worker completion does not wake coordinator transport
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -966,7 +967,7 @@ test("external coordinator worker completion does not wake coordinator transport
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -1012,7 +1013,7 @@ test("pathless external coordinator dispatches workers in the requested cwd", as
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { claude: { driver: "claude", settingsPolicy: "provider-only" } },
       workspaces: {},
     }),
@@ -1040,7 +1041,7 @@ test("pathless external coordinator dispatches workers in the requested cwd", as
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1112,7 +1113,7 @@ test("keeps the previous orchestration snapshot visible until task completion is
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -1143,7 +1144,7 @@ test("keeps the previous orchestration snapshot visible until task completion is
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "worker finished" }),
         setMode: async () => {},
@@ -1229,7 +1230,7 @@ test("does not notify delegated task completion when the originating reply conte
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -1246,7 +1247,7 @@ test("does not notify delegated task completion when the originating reply conte
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1291,7 +1292,7 @@ test("buildApp dispose waits for in-flight worker dispatches to settle", async (
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -1308,7 +1309,7 @@ test("buildApp dispose waits for in-flight worker dispatches to settle", async (
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async (session) => {
           if (session.alias === "backend:claude:backend:main") {
@@ -1353,7 +1354,7 @@ test("buildApp dispose awaits logger flush before returning", async () => {
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
       },
@@ -1369,7 +1370,7 @@ test("buildApp dispose awaits logger flush before returning", async () => {
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         setMode: async () => {},
@@ -1420,7 +1421,7 @@ test("persists delegated task completion even when sending the completion notice
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -1437,7 +1438,7 @@ test("persists delegated task completion even when sending the completion notice
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1500,7 +1501,7 @@ test("replays pending orchestration notices during runtime startup", async () =>
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: {
         codex: { driver: "codex" },
         claude: { driver: "claude" },
@@ -1548,7 +1549,7 @@ test("replays pending orchestration notices during runtime startup", async () =>
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         setMode: async () => {},
@@ -1582,7 +1583,7 @@ test("propagates running task cancellation to the worker transport and completes
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] } },
     }),
@@ -1638,7 +1639,7 @@ test("propagates running task cancellation to the worker transport and completes
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1696,7 +1697,7 @@ test("records cancellation errors when worker transport cancel is not acknowledg
     configPath,
     JSON.stringify({
       language: "zh",
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] } },
     }),
@@ -1750,7 +1751,7 @@ test("records cancellation errors when worker transport cancel is not acknowledg
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         setMode: async () => {},
@@ -1842,46 +1843,6 @@ test("creates a default config on first run when the config file is missing", as
   await rm(dir, { recursive: true, force: true });
 });
 
-test("prefers the configured acpx command when building the cli transport", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-app-"));
-  const configPath = join(dir, "config.json");
-  const statePath = join(dir, "state.json");
-  let capturedCommand = "";
-
-  await writeFile(
-    configPath,
-    JSON.stringify({
-      transport: { type: "acpx-cli", command: "/custom/acpx" },
-      agents: { codex: { driver: "codex" } },
-      workspaces: {
-        backend: {
-          cwd: "/tmp/backend",
-        },
-      },
-    }),
-  );
-
-  const runtime = await buildApp(
-    { configPath, statePath },
-    {
-      createCliTransport: (command) => {
-        capturedCommand = command;
-        return {
-          ensureSession: async () => {},
-          prompt: async () => ({ text: "ok" }),
-          cancel: async () => ({ cancelled: true, message: "cancelled" }),
-          hasSession: async () => true,
-          listSessions: async () => [],
-        };
-      },
-    },
-  );
-
-  expect(capturedCommand).toBe("/custom/acpx");
-  await runtime.dispose();
-  await rm(dir, { recursive: true, force: true });
-});
-
 test("builds the bridge transport when transport.type is acpx-bridge", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-app-"));
   const configPath = join(dir, "config.json");
@@ -1890,7 +1851,7 @@ test("builds the bridge transport when transport.type is acpx-bridge", async () 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-bridge", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -1928,7 +1889,7 @@ test("defaults to the bridge transport when transport.type is omitted", async ()
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { command: "acpx" },
+      transport: {  },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -2004,7 +1965,7 @@ test("extracts [PROGRESS] markers from worker output and sends progress notifica
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: {
         backend: {
@@ -2020,7 +1981,7 @@ test("extracts [PROGRESS] markers from worker output and sends progress notifica
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async (_session, _text, reply, _replyContext, options) => {
           if (reply) {
@@ -2079,7 +2040,7 @@ test("buildApp logs quarantined state records at error level with the quarantine
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -2109,7 +2070,7 @@ test("buildApp logs quarantined state records at error level with the quarantine
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -2142,7 +2103,7 @@ test("buildApp cleans stale rotated app logs and can default logging to debug", 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -2160,7 +2121,7 @@ test("buildApp cleans stale rotated app logs and can default logging to debug", 
     {
       defaultLoggingLevel: "debug",
       loggerNow: () => new Date("2026-03-27T00:00:00.000Z"),
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -2198,7 +2159,7 @@ test("workerRaiseQuestion auto-wakes the preferred coordinator session with a bl
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] } },
     }),
@@ -2207,7 +2168,7 @@ test("workerRaiseQuestion auto-wakes the preferred coordinator session with a bl
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2268,7 +2229,7 @@ test("workerRaiseQuestion wake prefers the canonical alias over a more recently 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: {
         backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] },
@@ -2280,7 +2241,7 @@ test("workerRaiseQuestion wake prefers the canonical alias over a more recently 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2339,7 +2300,7 @@ test("coordinatorRequestHumanInput sends a proactive package through the latest 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] } },
     }),
@@ -2348,7 +2309,7 @@ test("coordinatorRequestHumanInput sends a proactive package through the latest 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async (session) =>
           session.alias === "backend:claude:backend:main" ? await workerPrompt.promise : { text: "ok" },
@@ -2427,7 +2388,7 @@ test("worker prompt return after workerRaiseQuestion leaves the task blocked ins
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] } },
     }),
@@ -2436,7 +2397,7 @@ test("worker prompt return after workerRaiseQuestion leaves the task blocked ins
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2511,7 +2472,7 @@ test("coordinatorAnswerQuestion resumes asynchronously and persists the resumed 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
       workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex", "claude"] } },
     }),
@@ -2520,7 +2481,7 @@ test("coordinatorAnswerQuestion resumes asynchronously and persists the resumed 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2605,16 +2566,17 @@ test("coordinatorAnswerQuestion resumes asynchronously and persists the resumed 
   await rm(dir, { recursive: true, force: true });
 });
 
-test("releaseWorkerSession dep calls transport.removeSession with the resolved session", async () => {
+test("releaseWorkerSession dep releases the resolved worker session through the single engine", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-app-"));
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   const removeSession = mock(async () => {});
+  const releaseLogicalSession = mock(async () => {});
 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: { cwd: "/tmp/backend", allowed_agents: ["codex"] },
@@ -2625,13 +2587,14 @@ test("releaseWorkerSession dep calls transport.removeSession with the resolved s
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
         hasSession: async () => true,
         listSessions: async () => [],
         removeSession,
+        releaseLogicalSession,
       }),
     },
   );
@@ -2662,8 +2625,8 @@ test("releaseWorkerSession dep calls transport.removeSession with the resolved s
   // Trigger reconcile so it can close the ephemeral session and invoke removeSession.
   await runtime.orchestration.service.reconcileParallelSlots();
 
-  expect(removeSession.mock.calls.length).toBeGreaterThan(0);
-  const sessionArg = removeSession.mock.calls[0]?.[0];
+  expect(releaseLogicalSession.mock.calls.length).toBeGreaterThan(0);
+  const sessionArg = releaseLogicalSession.mock.calls[0]?.[0];
   expect(sessionArg).toMatchObject({
     agent: "codex",
     workspace: "backend",
@@ -2708,28 +2671,30 @@ test("legacy ephemeral close keeps the unguarded launch identity after binding d
   };
 
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend", allowed_agents: ["codex"] } },
   }));
   await writeFile(statePath, JSON.stringify(state));
 
   const removeSession = mock(async () => {});
+  const releaseLogicalSession = mock(async () => {});
   const runtime = await buildApp({ configPath, statePath }, {
-    createCliTransport: () => ({
+    createBridgeTransport: () => ({
       ensureSession: async () => {},
       prompt: async () => ({ text: "ok" }),
       cancel: async () => ({ cancelled: true, message: "cancelled" }),
       hasSession: async () => true,
       listSessions: async () => [],
       removeSession,
+      releaseLogicalSession,
     }),
   });
 
   await runtime.orchestration.service.reconcileParallelSlots();
 
-  expect(removeSession).toHaveBeenCalledTimes(1);
-  const session = removeSession.mock.calls[0]?.[0];
+  expect(releaseLogicalSession).toHaveBeenCalledTimes(1);
+  const session = releaseLogicalSession.mock.calls[0]?.[0];
   expect(session?.agentArgv?.some((arg) => arg.includes("acp-output-guard-main"))).toBe(false);
 
   await runtime.dispose();
@@ -2741,11 +2706,12 @@ test("reconcileParallelSlots is called after a worker turn completes", async () 
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   const removeSession = mock(async () => {});
+  const releaseLogicalSession = mock(async () => {});
 
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: { cwd: "/tmp/backend", allowed_agents: ["codex"] },
@@ -2756,13 +2722,14 @@ test("reconcileParallelSlots is called after a worker turn completes", async () 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "done" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
         hasSession: async () => true,
         listSessions: async () => [],
         removeSession,
+        releaseLogicalSession,
       }),
     },
   );
@@ -2791,7 +2758,7 @@ test("reconcileParallelSlots is called after a worker turn completes", async () 
 
   // The post-turn reconcile must have verified-released the owner (CLI
   // closes its acpx session) before the binding disappeared.
-  expect(removeSession.mock.calls.length).toBeGreaterThan(0);
+  expect(releaseLogicalSession.mock.calls.length).toBeGreaterThan(0);
   expect(await runtime.orchestration.service.getTask(result.taskId)).toMatchObject({
     status: "completed",
     ephemeralWorkerSessionClosed: true,
@@ -2832,7 +2799,7 @@ test("buildApp wires weixinLog to the app logger", async () => {
   await writeFile(
     configPath,
     JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
+      transport: { type: "acpx-bridge" },
       agents: { codex: { driver: "codex" } },
       workspaces: {
         backend: {
@@ -2860,115 +2827,6 @@ test("buildApp wires weixinLog to the app logger", async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("buildApp provisions acpx agent overlays before transport creation", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-main-"));
-  try {
-    const configPath = join(dir, "config.json");
-    const statePath = join(dir, "state.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx" },
-        agents: { codex: { driver: "codex" }, pool: { driver: "pool" } },
-        workspaces: { backend: { cwd: "/tmp/backend" } },
-      }),
-    );
-
-    let provisionedConfig: unknown;
-    const runtime = await buildApp({ configPath, statePath }, {
-      createCliTransport: () => ({
-        ensureSession: async () => ({}),
-        prompt: async () => ({ text: "ok" }),
-        setMode: async () => ({}),
-        cancel: async () => ({}),
-        hasSession: () => false,
-        dispose: async () => {},
-      }),
-      provisionAgentOverlays: async (config) => {
-        provisionedConfig = config;
-        return { outcomes: {}, raced: false };
-      },
-    });
-
-    expect(provisionedConfig).toMatchObject({
-      agents: { codex: { driver: "codex" }, pool: { driver: "pool" } },
-    });
-    await runtime.dispose();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test(
-  "config hot reload provisions overlays for newly added agents",
-  async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-main-"));
-  try {
-    const configPath = join(dir, "config.json");
-    const statePath = join(dir, "state.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx" },
-        agents: { codex: { driver: "codex" } },
-        workspaces: { backend: { cwd: "/tmp/backend" } },
-      }),
-    );
-
-    const provisioned: Array<Record<string, unknown>> = [];
-    const runtime = await buildApp({ configPath, statePath }, {
-      createCliTransport: () => ({
-        ensureSession: async () => ({}),
-        prompt: async () => ({ text: "ok" }),
-        setMode: async () => ({}),
-        cancel: async () => ({}),
-        hasSession: () => false,
-        dispose: async () => {},
-      }),
-      provisionAgentOverlays: async (config) => {
-        provisioned.push(config.agents as Record<string, unknown>);
-        return { outcomes: {}, raced: false };
-      },
-    });
-
-    expect(provisioned).toHaveLength(1); // startup provision
-
-    // Give the newly started fs.watch FSEvents listener 150ms to settle
-    await Bun.sleep(150);
-    const updatedConfig = JSON.stringify({
-      transport: { type: "acpx-cli", command: "acpx" },
-      agents: {
-        codex: { driver: "codex" },
-        custom: { driver: "custom", argv: ["C:\\Program Files\\agent.exe", "--acp"] },
-      },
-      workspaces: { backend: { cwd: "/tmp/backend" } },
-    });
-    await writeFile(configPath, updatedConfig);
-    await readJsonWithRetry<{ agents?: unknown }>(configPath);
-    for (let attempt = 0; attempt < 500; attempt++) {
-      const hasCustom = provisioned.some((p) => (p as Record<string, unknown>).custom !== undefined);
-      if (hasCustom) break;
-      await Bun.sleep(20);
-      if (attempt === 50) {
-        // Safety poke: if FSEvents missed the burst or the first reload raced the write and read stale content,
-        // touch the file again so the watcher re-fires with the correct updated content.
-        await writeFile(configPath, updatedConfig);
-      }
-    }
-    expect(provisioned.some((p) => (p as Record<string, unknown>).custom !== undefined)).toBe(true);
-    expect(provisioned.find((p) => (p as Record<string, unknown>).custom !== undefined)).toMatchObject({
-      custom: { driver: "custom", argv: ["C:\\Program Files\\agent.exe", "--acp"] },
-    });
-    await runtime.dispose();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-  },
-  // The in-test poll budget is 5s (watcher debounce + async reload); Bun's
-  // default ~5s test timeout would race it. Give the test explicit headroom.
-  { timeout: 15_000 },
-);
-
 // ── legacy logical_session_id startup migration ──────────────────────────────
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -2989,9 +2847,6 @@ function legacyStateJson() {
   });
 }
 
-// buildApp boots the full runtime; under full-suite parallel load the default
-// 5s test timeout is not enough headroom even though the migration itself is
-// a single atomic write (isolated runs finish in ~30ms).
 test("buildApp durably migrates legacy sessions missing logical_session_id before serving", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-main-migrate-"));
   try {
@@ -3000,7 +2855,7 @@ test("buildApp durably migrates legacy sessions missing logical_session_id befor
     await writeFile(
       configPath,
       JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx" },
+        transport: { type: "acpx-bridge" },
         agents: { codex: { driver: "codex" } },
         workspaces: { backend: { cwd: "/tmp/backend" } },
       }),
@@ -3044,7 +2899,7 @@ itUnix("buildApp fails and publishes no temporary ids when the migration save ca
     await writeFile(
       configPath,
       JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx" },
+        transport: { type: "acpx-bridge" },
         agents: { codex: { driver: "codex" } },
         workspaces: { backend: { cwd: "/tmp/backend" } },
       }),
@@ -3063,141 +2918,12 @@ itUnix("buildApp fails and publishes no temporary ids when the migration save ca
     await rm(dir, { recursive: true, force: true });
   }
 }, 30_000);
-test("bridge capability RPC failure pins Runtime unavailable: auto falls back to cli", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-cap-fail-"));
-  try {
-    const configPath = join(dir, "config.json");
-    const statePath = join(dir, "state.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        transport: { type: "acpx-bridge", engine: "auto" },
-        agents: { codex: { driver: "codex" } },
-        workspaces: { backend: { cwd: "/tmp/backend" } },
-      }),
-    );
-    const runtime = await buildApp(
-      { configPath, statePath },
-      {
-        createBridgeTransport: async () => ({
-          ensureSession: async () => {},
-          prompt: async () => ({ text: "ok" }),
-          cancel: async () => ({ cancelled: true, message: "cancelled" }),
-          hasSession: async () => true,
-          getEngineCapabilities: async () => {
-            throw new Error("bridge probe unavailable");
-          },
-        }),
-      },
-    );
-    const session = await runtime.sessions.createSession("cap-fail", "codex", "backend");
-    expect(session.transportEngine).toBe("cli");
-    await runtime.dispose();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("bridge capability RPC failure rejects strict runtime before persistence", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-cap-fail-strict-"));
-  try {
-    const configPath = join(dir, "config.json");
-    const statePath = join(dir, "state.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        transport: { type: "acpx-bridge", engine: "runtime" },
-        agents: { codex: { driver: "codex" } },
-        workspaces: { backend: { cwd: "/tmp/backend" } },
-      }),
-    );
-    const runtime = await buildApp(
-      { configPath, statePath },
-      {
-        createBridgeTransport: async () => ({
-          ensureSession: async () => {},
-          prompt: async () => ({ text: "ok" }),
-          cancel: async () => ({ cancelled: true, message: "cancelled" }),
-          hasSession: async () => true,
-          getEngineCapabilities: async () => {
-            throw new Error("bridge probe unavailable");
-          },
-        }),
-      },
-    );
-    await expect(runtime.sessions.createSession("cap-fail-strict", "codex", "backend")).rejects.toThrow();
-    await runtime.dispose();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-test("startup refuses acpx-cli transport when persisted runtime bindings exist", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-cli-gate-"));
-  try {
-    const configPath = join(dir, "config.json");
-    const statePath = join(dir, "state.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        transport: { type: "acpx-cli", command: "acpx" },
-        agents: { codex: { driver: "codex" } },
-        workspaces: { backend: { cwd: "/tmp/backend" } },
-      }),
-    );
-    const now = new Date().toISOString();
-    const rawState = JSON.stringify({
-      sessions: {
-        demo: {
-          alias: "demo",
-          agent: "codex",
-          workspace: "backend",
-          transport_session: "backend:demo",
-          transport_engine: "runtime",
-          logical_session_id: "11111111-1111-4111-8111-111111111111",
-          created_at: now,
-          last_used_at: now,
-        },
-      },
-      chat_contexts: {},
-      orchestration: {
-        tasks: {},
-        workerBindings: {},
-        groups: {},
-        humanQuestionPackages: {},
-        coordinatorQuestionState: {},
-        coordinatorRoutes: {},
-        externalCoordinators: {},
-      },
-      scheduled_tasks: {},
-    });
-    await writeFile(statePath, rawState);
-    await expect(
-      buildApp(
-        { configPath, statePath },
-        {
-          createCliTransport: () => ({
-            ensureSession: async () => {},
-            prompt: async () => ({ text: "ok" }),
-            setMode: async () => {},
-            cancel: async () => ({ cancelled: true, message: "cancelled" }),
-            hasSession: () => false,
-            dispose: async () => {},
-          }),
-        },
-      ),
-    ).rejects.toThrow(/not "acpx-bridge"/);
-    expect(await readFile(statePath, "utf8")).toBe(rawState);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("control agent/workspace remove refuses while persisted sessions reference them", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-app-refguard-"));
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
   }));
@@ -3237,7 +2963,7 @@ test("control workspace remove rechecks occupancy under the state lock", async (
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
   }));
@@ -3281,7 +3007,7 @@ test("a Bot rollback keeps an auto workspace already bound by a persisted sessio
   const now = new Date().toISOString();
   const previousHome = process.env.HOME;
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
   }));
@@ -3337,7 +3063,7 @@ test("control agent/workspace remove refuses while worker bindings reference the
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: "/tmp/backend" } },
   }));

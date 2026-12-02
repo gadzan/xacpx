@@ -8,11 +8,10 @@ import type { SessionService } from "./session-service";
  * Conversations and Bot runtime must not call `SessionService.removeSession`
  * for teardown: that only drops the LogicalSession row. Production wiring is
  * `createStrictOwnedSessionRelease`, which calls
- * `removeAliasWithPhysicalLifecycle` with `physicalFailurePolicy: "strict"`.
+ * `removeAliasWithPhysicalLifecycle`.
  *
- * Any physical Runtime or CLI release/delete failure throws BEFORE the
- * LogicalSession row disappears. Ordinary user `/session rm` keeps the
- * helper's default legacy CLI best-effort path and is not this seam.
+ * A physical release/delete failure throws BEFORE the LogicalSession row
+ * disappears, so callers keep their retry handle.
  *
  * Callers keep LogicalSession + binding + deleting tombstone when this throws.
  */
@@ -33,7 +32,6 @@ export function createStrictOwnedSessionRelease(options: {
       transport,
       session,
       internalAlias: alias,
-      physicalFailurePolicy: "strict",
     });
   };
 }

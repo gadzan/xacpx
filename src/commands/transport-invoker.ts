@@ -3,13 +3,12 @@ import type { AppLogger } from "../logging/app-logger";
 import type { SessionService } from "../sessions/session-service";
 import type { AgentCommand, EnsureSessionProgress, PromptMediaInput, PromptUsage, ReplyQuotaContext, ResolvedSession, SessionTransport } from "../transport/types";
 import type { PerfSpan } from "../perf/perf-tracer";
-import type { SessionAgentCommandResolver } from "../transport/acpx-session-agent-command";
+import type { SessionAgentCommandResolver } from "../transport/session-agent-command";
 import { PromptCommandError } from "../transport/prompt-output";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
 import { AutoInstallFailedError, MissingOptionalDepError } from "../recovery/errors";
 import type { autoInstallOptionalDep as defaultAutoInstall } from "../recovery/auto-install-optional-dep";
 import type { discoverParentPackagePaths as defaultDiscoverPaths } from "../recovery/discover-parent-package-paths";
-import { translateAcpxNote } from "./translate-acpx-note";
 import {
   summarizeTransportDiagnostic,
   summarizeTransportDiagnosticTail,
@@ -139,12 +138,12 @@ export class TransportInvoker {
         }
         return;
       }
-      // progress.kind === "note"
+      // progress.kind === "note": the agent's own note line, shown with its wait.
       if (now - lastMessageAt < DEBOUNCE_MS) return;
-      const translated = translateAcpxNote(progress.text);
-      if (!translated) return;
+      const note = progress.text.trim();
+      if (!note) return;
       const elapsed = Math.floor((now - startedAt) / 1000);
-      void reply(t().router.acpxNoteElapsed(translated, elapsed)).catch(() => {});
+      void reply(t().router.noteElapsed(note, elapsed)).catch(() => {});
       lastMessageAt = now;
     };
 
@@ -380,6 +379,6 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function inferTransportKind(transport: SessionTransport): TransportConfig["type"] {
-  return transport.constructor.name.includes("Bridge") ? "acpx-bridge" : "acpx-cli";
+function inferTransportKind(_transport: SessionTransport): TransportConfig["type"] {
+  return "acpx-bridge";
 }

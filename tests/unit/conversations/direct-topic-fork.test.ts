@@ -52,7 +52,7 @@ async function harness() {
   const config = {
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: tmpdir() } },
-    transport: { type: "acpx-cli" },
+    transport: { type: "acpx-bridge" },
     channel: { type: "weixin" },
     channels: [],
     plugins: [],

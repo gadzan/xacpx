@@ -1,4 +1,4 @@
-import { createAgentRegistry } from "acpx/runtime";
+import { createAgentRegistry } from "../../../src/acp/agent-registry";
 import { expect, test } from "bun:test";
 import { listAgentCatalog } from "../../../src/config/agent-catalog";
 import { listAgentTemplates } from "../../../src/config/agent-templates";

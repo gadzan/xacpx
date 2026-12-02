@@ -2,7 +2,7 @@
 // Run: node scripts/smoke-terminal-conpty.mjs
 import { spawn } from "node-pty";
 import { createRequire } from "node:module";
-import { ensureNodePtyHelperExecutable, resolveNodePtyHelperPath } from "../src/transport/acpx-cli/node-pty-helper.ts";
+import { ensureNodePtyHelperExecutable, resolveNodePtyHelperPath } from "../src/process/node-pty-helper.ts";
 
 const MARKER = "__PTY_SMOKE_OK__";
 

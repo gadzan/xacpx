@@ -16,7 +16,6 @@ import { permission } from "./permission";
 import { help } from "./help";
 import { hints } from "./hints";
 import { router } from "./router";
-import { acpxNote } from "./acpx-note";
 import { render } from "./render";
 import { cli } from "./cli";
 import { cliUpdate } from "./cli-update";
@@ -27,4 +26,4 @@ import { weixin } from "./weixin";
 import { migrate } from "./migrate";
 import { misc } from "./misc";
 
-export const zh: Messages = { common, session, nativeSession, recovery, shortcut, workspace, agent, later, scheduledRender, orchestration, coordinatorPrompt, workerPrompt, config, permission, help, hints, router, acpxNote, render, cli, cliUpdate, channelCli, pluginCli, login, weixin, migrate, misc };
+export const zh: Messages = { common, session, nativeSession, recovery, shortcut, workspace, agent, later, scheduledRender, orchestration, coordinatorPrompt, workerPrompt, config, permission, help, hints, router, render, cli, cliUpdate, channelCli, pluginCli, login, weixin, migrate, misc };

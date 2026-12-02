@@ -34,7 +34,7 @@ async function compose(options?: {
   const path = options?.path ?? join(mkdtempSync(join(tmpdir(), "xacpx-bot-remove-")), "conversations.sqlite");
   const released: string[] = [];
   const config = {
-    transport: { type: "acpx-cli", permissionMode: "approve-all" },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all" },
     agents: { codex: { driver: "codex" } },
     workspaces: { backend: { cwd: tmpdir() } },
   } as never;

@@ -62,7 +62,7 @@ async function fixture() {
   };
   credentials();
   const state = createEmptyState(); const stateStore = { save: async () => {}, saveNow: async () => {} }; const stateMutex = new AsyncMutex();
-  const config = { transport: { type: "acpx-cli", permissionMode: "approve-all" },
+  const config = { transport: { type: "acpx-bridge", permissionMode: "approve-all" },
     agents: { codex: { driver: "codex" } }, workspaces: { backend: { cwd: root } } } as never;
   const sessions = new SessionService(config, stateStore, state, { stateMutex }); const events = createControlEventBus();
   const sessionReads: string[] = []; const peek = sessions.peekCurrentSessionAlias.bind(sessions);

@@ -10,11 +10,11 @@
  * client modules are bundled inside it, not importable) with a fixture ACP
  * agent that emits populated and explicitly-empty plan notifications.
  *
- * This covers the full production path: packed acpx dependency (structured
+ * This covers the full production path: packed runtime host (structured
  * entries must survive shipping) → adapter normalize → worker protocol →
  * RuntimeEngine → prompt.plan wire events (replace semantics, including the
- * empty clearing snapshot). A stale acpx pin, or a regression that drops the
- * prompt.plan mapping, fails here with missing prompt.plan events.
+ * empty clearing snapshot). A regression that drops the prompt.plan mapping
+ * fails here with missing prompt.plan events.
  *
  * Lifecycle: the generated driver owns its bridge subprocess explicitly —
  * bounded shutdown RPC → stdin.end → bounded exit wait → SIGKILL only when
@@ -67,11 +67,11 @@ sh(
 );
 console.log("tarball installed (production tree)");
 
-const acpxPkg = join(installDir, "node_modules", "acpx", "package.json");
-const { version: acpxVersion } = JSON.parse(
-  (await import("node:fs")).readFileSync(acpxPkg, "utf8"),
+const xacpxPkg = join(installDir, "node_modules", "@ganglion", "xacpx", "package.json");
+const { version: xacpxVersion } = JSON.parse(
+  (await import("node:fs")).readFileSync(xacpxPkg, "utf8"),
 );
-console.log(`installed acpx: ${acpxVersion}`);
+console.log(`installed xacpx: ${xacpxVersion}`);
 
 writeFileSync(
   join(installDir, "plan-agent.mjs"),
@@ -120,7 +120,7 @@ import { join } from "node:path";
 // Drive the PACKED bridge over stdio JSON-RPC. dist/bridge/bridge-main.js is
 // the only bridge surface the tarball ships (transport/client modules are
 // bundled inside it, not importable). This still exercises the full
-// production chain: packed acpx → adapter → worker → RuntimeEngine →
+// production chain: packed runtime host → adapter → worker → RuntimeEngine →
 // prompt.plan wire events.
 const here = process.cwd();
 // Keep the isolated HOME under the outer release stage so the parent's exit
@@ -130,10 +130,11 @@ const home = join(here, ".boundary-home");
 mkdirSync(home, { recursive: true });
 process.env.HOME = home;
 process.env.USERPROFILE = home;
-// Isolate ALL filesystem state the bridge touches: acpx sessions (~/.acpx),
-// xacpx durable root (~/.xacpx/runtime queues+fences), and the cwd record dir.
-const acpxHome = join(home, ".acpx");
-mkdirSync(join(acpxHome, "sessions"), { recursive: true });
+// Isolate ALL filesystem state the bridge touches: its own ACP session store
+// (under the isolated home), xacpx durable root (~/.xacpx/runtime queues+fences),
+// and the cwd record dir.
+const acpxHome = join(home, ".xacpx");
+mkdirSync(acpxHome, { recursive: true });
 // Fixture agent reachable at a stable absolute path (cwd-independent).
 const agentPath = join(home, "plan-agent.mjs");
 {
@@ -147,7 +148,6 @@ const bridge = spawn(process.execPath, [join(here, "node_modules/@ganglion/xacpx
     ...process.env,
     HOME: home,
     USERPROFILE: home,
-    XACPX_BRIDGE_ACPX_COMMAND: "acpx",
     XACPX_BRIDGE_PERMISSION_MODE: "approve-all",
     XACPX_BRIDGE_NON_INTERACTIVE_PERMISSIONS: "deny",
     XACPX_BRIDGE_PERMISSION_INTERACTION_CAPABLE: "0",
@@ -216,10 +216,9 @@ function request(method, params, timeoutMs) {
     });
   });
 }
-// Agent identity: custom driver + explicit argv, like the compat harness
-// (tests/compat/acpx-latest.test.ts writes an ~/.acpx/config.json overlay);
-// here argv rides directly on the session params (agentArgv), which the
-// Runtime worker turns into agentOverrides for the proof alias.
+// Agent identity: custom driver + explicit argv; argv rides directly on the
+// session params (agentArgv), which the Runtime worker turns into
+// agentOverrides for the proof alias.
 const sessionParams = {
   agent: "proof",
   driver: "proof",
@@ -288,8 +287,8 @@ try {
   try { await request("shutdown", {}, SHUTDOWN_TIMEOUT_MS); } catch {}
   try { bridge.stdin.end(); } catch {}
   // NOTE: the bridge does NOT exit on shutdown/stdin.end by design (it
-  // owns acpx queue-owner/agent children that outlive the RPC). Teardown is
-  // therefore kill-based: SIGTERM for grace, then SIGKILL. waitForBridgeExit
+  // owns agent children that outlive the RPC). Teardown is therefore
+  // kill-based: SIGTERM for grace, then SIGKILL. waitForBridgeExit
   // still reports whether the process actually went away at each stage.
   let exited = await waitForBridgeExit(10000);
   if (!exited) {

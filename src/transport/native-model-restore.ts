@@ -27,7 +27,6 @@
  */
 
 import { nativeCatalogIdentityForLaunch } from "../sessions/native-session-guard";
-import { assertAcpxQueueOwnerAbsent } from "./acpx-queue-owner-launcher";
 import { CommandTimeoutError, isCommandTimeoutError } from "./command-timeouts";
 import { modelRestoreFailure, recoverOmpSessionModel } from "./omp-model-recovery";
 import { resolveOmpRecoveryLaunch } from "./omp-recovery-launch";
@@ -71,7 +70,6 @@ export interface NativeModelRestoreDeps {
   now?: () => number;
   /** Test seams for the OMP native recovery path. */
   ompModelRecovery?: { recoverOmpSessionModel: typeof recoverOmpSessionModel };
-  queueOwnerAbsence?: { assertAcpxQueueOwnerAbsent: typeof assertAcpxQueueOwnerAbsent };
 }
 
 /**
@@ -249,15 +247,8 @@ async function recoverNativeModel(
     }
     known.add(nativeId);
     try {
-      const assertAbsent = deps.queueOwnerAbsence?.assertAcpxQueueOwnerAbsent ?? assertAcpxQueueOwnerAbsent;
-      try {
-        await assertAbsent(record.acpxRecordId);
-      } catch (error) {
-        throw new Error(
-          `cannot restore model "${restoreModelId}" for session "${session.transportSession}": ${error instanceof Error ? error.message : String(error)}; free the queue owner (or let it idle out) and retry the model change`,
-          { cause: error },
-        );
-      }
+      // No queue-owner exclusion proof is needed: the retained Runtime fence is
+      // the exclusion, and the worker that owns this session runs the restore.
       const recover = deps.ompModelRecovery?.recoverOmpSessionModel ?? recoverOmpSessionModel;
       try {
         await recover({

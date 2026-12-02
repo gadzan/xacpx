@@ -145,7 +145,7 @@ test("load migrates legacy worker and external coordinator endpoint ids durably"
     await rm(dir, { recursive: true, force: true });
   }
 });
-test("load migrates legacy worker bindings to cli engine and mints LID durably", async () => {
+test("load resolves legacy worker bindings onto the single runtime engine and mints LID durably", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-state-"));
   const path = join(dir, "state.json");
   const state = createEmptyState();
@@ -162,8 +162,8 @@ test("load migrates legacy worker bindings to cli engine and mints LID durably",
     const store = new StateStore(path);
     const loaded = await store.load();
     const binding = loaded.orchestration.workerBindings.worker;
-    // Fail-safe: legacy bindings never auto-upgrade to Runtime.
-    expect(binding?.transportEngine).toBe("cli");
+    // Single engine: a legacy binding resolves to runtime.
+    expect(binding?.transportEngine).toBe("runtime");
     expect(binding?.logicalSessionId).toMatch(/^[0-9a-f-]{36}$/);
     const reasons = (store.lastLoadReport?.migrated ?? []).map((m) => m.reason);
     expect(reasons.some((r) => r.includes("transportEngine"))).toBe(true);
@@ -173,10 +173,10 @@ test("load migrates legacy worker bindings to cli engine and mints LID durably",
     const onDisk = JSON.parse(await readFile(path, "utf8")) as {
       orchestration: { workerBindings: Record<string, { transportEngine?: string; logicalSessionId?: string }> };
     };
-    expect(onDisk.orchestration.workerBindings.worker?.transportEngine).toBe("cli");
+    expect(onDisk.orchestration.workerBindings.worker?.transportEngine).toBe("runtime");
     expect(onDisk.orchestration.workerBindings.worker?.logicalSessionId).toBe(binding?.logicalSessionId);
     const reloaded = await new StateStore(path).load();
-    expect(reloaded.orchestration.workerBindings.worker?.transportEngine).toBe("cli");
+    expect(reloaded.orchestration.workerBindings.worker?.transportEngine).toBe("runtime");
     expect(reloaded.orchestration.workerBindings.worker?.logicalSessionId).toBe(binding?.logicalSessionId);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -482,7 +482,7 @@ test("persists sessions and chat context", async () => {
         transport_session: "backend:api-fix",
         logical_session_id: "33333333-3333-4333-8333-333333333333",
         transport_agent_command: "npx @zed-industries/codex-acp@^0.9.5",
-        transport_engine: "cli",
+        transport_engine: "runtime",
         created_at: "2026-03-24T10:00:00.000Z",
         last_used_at: "2026-03-24T10:00:00.000Z",
       },
@@ -552,7 +552,7 @@ test("persists sessions and chat context", async () => {
         "backend:claude-reviewer:feature-x": {
           ...state.orchestration.workerBindings["backend:claude-reviewer:feature-x"],
           // Load-time legacy migration (fail-safe cli, stable LID).
-          transportEngine: "cli",
+          transportEngine: "runtime",
           logicalSessionId: expect.any(String),
         },
       },
@@ -713,7 +713,7 @@ test("round-trips blocker-loop state records through load", async () => {
         "backend:claude:backend:main": {
           ...state.orchestration.workerBindings["backend:claude:backend:main"],
           // Load-time legacy migration (fail-safe cli, stable LID).
-          transportEngine: "cli",
+          transportEngine: "runtime",
           logicalSessionId: expect.any(String),
         },
       },

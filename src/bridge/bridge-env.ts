@@ -19,14 +19,6 @@ export function normalizeBridgePermissionPolicy(value: string | undefined): stri
   return value;
 }
 
-export function normalizeBridgeSessionInitTimeoutMs(value: string | undefined): number | undefined {
-  if (value === undefined || value.trim().length === 0) {
-    return undefined;
-  }
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
 export function normalizeBridgeQueueOwnerTtlSeconds(value: string | undefined): number | undefined {
   if (value === undefined) {
     return undefined;

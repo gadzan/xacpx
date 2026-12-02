@@ -11,8 +11,6 @@ import { ConversationWorktreeManager } from "../../../src/conversations/conversa
 import { WorktreeIntegrationService } from "../../../src/conversations/worktree-integration-service";
 import { createSqlDriver } from "../../../src/conversations/sql-driver";
 import { worktreeStatus } from "../../../src/conversations/conversation-worktree-types";
-import { AcpxCliTransport } from "../../../src/transport/acpx-cli/acpx-cli-transport";
-import { resolveAcpxCommand } from "../../../src/config/resolve-acpx-command";
 import { RuntimeEngine } from "../../../src/bridge/engine/runtime-engine";
 import { buildTestRuntimeWorker, assertExternalsResolveFrom, classifyPreflightFailure, runEsmPreflight, TEST_ARTIFACT_ROOT, RuntimeWorkerBuildError } from "../../helpers/build-test-runtime-worker";
 import { GroupHandoffService } from "../../../src/conversations/group-handoff";
@@ -544,67 +542,47 @@ test("public handoff to an earlier member reuses its worktree and preserves orch
   h.runner.finish(3); await drain; expect(h.runner.calls).toHaveLength(4); handoffs.close(); h.store.close();
 }, 60_000);
 
-for (const engine of ["cli", "runtime"] as const) {
-  test(`${engine} launches a real ACP child in the verified member worktree`, async () => {
-    const h = await gitFixture({ transport: { engine, ...(engine === "runtime" ? { type: "acpx-bridge" as const } : {}) } });
-    h.sessions.setRuntimeCapability({ runtimeAvailable: true, runtimeImportOk: true, contractProbeOk: true });
-    h.config.agents.codex!.argv = ["node", resolve("tests/fixtures/mock-acp-agent.mjs")];
-    const a = await h.accept(`physical-${engine}`, 2); const drain = h.dispatcher.kick(); await wait(() => h.runner.calls.length === 2);
-    const sessions = h.runner.calls.map(c => h.sessions.getResolvedSessionByInternalAlias(c.sessionAlias)!);
-    expect(sessions.every(s => s.transportEngine === engine)).toBe(true);
-    let texts: string[] = [];
-    if (engine === "cli") {
-      const home = join(h.dir, "cli-home"); await mkdir(join(home, ".acpx"), { recursive: true });
-      await writeFile(join(home, ".acpx", "config.json"), JSON.stringify({ agents: { [sessions[0]!.acpxAgent!]: { argv: sessions[0]!.agentArgv } } }));
-      const transport = new AcpxCliTransport({ command: resolveAcpxCommand({ configuredCommand: undefined }), queueOwnerTtlSeconds: 1,
-        resolveSpawnEnvironment: () => ({ ...process.env, HOME: home, USERPROFILE: home }) });
-      try {
-        // Keep catalog creation separate from physical prompt overlap.
-        for (const s of sessions) await transport.ensureSession(s);
-        if (process.platform === "win32") {
-          // acpx 0.16.0's shared catalog rename can fail EPERM during concurrent
-          // CLI startup. Validate both real cwd/write paths here; Runtime and
-          // dispatcher tests independently exercise physical overlap on Windows.
-          for (let n = 0; n < sessions.length; n++) texts.push((await transport.prompt(sessions[n]!, `worktree-write:${engine}-${n}`)).text);
-        } else texts = await Promise.all(sessions.map(async (s, n) => (await transport.prompt(s, `worktree-write:${engine}-${n}`)).text));
-      } finally { for (const s of sessions) await transport.deleteSession(s).catch(() => {}); }
-    } else {
-      // The worker bundle must sit inside the repository's package scope: its
-      // external `acpx/runtime` import resolves from the bundle's own location,
-      // and the OS temp directory has no `node_modules` ancestor. The helper
-      // builds it there and preflights that resolution before the engine starts.
-      const worker = await buildTestRuntimeWorker();
-      const runtime = new RuntimeEngine({ workerEntryPath: worker.entryPath, stateDir: join(h.dir, "runtime-state", "sessions"),
-        durableRootDir: join(h.dir, "runtime-durable"), permissionMode: "approve-all" });
-      try {
-        texts = await Promise.all(sessions.map(async (s, n) => (await runtime.prompt({ agent: s.agent, agentCommand: s.agentCommand, acpxAgent: s.acpxAgent,
-          agentArgv: s.agentArgv, cwd: s.cwd, name: s.transportSession, logicalSessionId: s.logicalSessionId,
-          text: `worktree-write:${engine}-${n}` }, async () => {})).text));
-      } finally {
-        // A failed teardown is a real failure: the durable ownership fence and
-        // the Windows descendant tree must be provably released, and this test
-        // asserts safe release. Swallowing it would hide an unsafe teardown.
-        await runtime.shutdown();
-        // The worker exited safely, so its bundle is no longer needed.
-        await worker.release();
-      }
-    }
-    for (let n = 0; n < sessions.length; n++) {
-      expect(texts[n]!.replaceAll("\\", "/")).toContain(`cwd=${sessions[n]!.cwd.replaceAll("\\", "/")}`);
-      expect(h.store.worktrees.get(a.run.id)!.resources.some(r => r.worktreePath === sessions[n]!.cwd)).toBe(true);
-      expect(await readFile(join(sessions[n]!.cwd, "same.txt"), "utf8")).toBe(`${engine}-${n}`);
-      h.runner.finish(n);
-    }
-    expect(await readFile(join(h.source, "same.txt"), "utf8")).toBe("first\nsecond\nthird\n");
-    await drain; h.store.close();
-  }, 90_000);
-}
+test("the single engine launches a real ACP child in the verified member worktree", async () => {
+  const h = await gitFixture({});
+  h.config.agents.codex!.argv = ["node", resolve("tests/fixtures/mock-acp-agent.mjs")];
+  const a = await h.accept("physical-runtime", 2); const drain = h.dispatcher.kick(); await wait(() => h.runner.calls.length === 2);
+  const sessions = h.runner.calls.map(c => h.sessions.getResolvedSessionByInternalAlias(c.sessionAlias)!);
+  expect(sessions.every(s => s.transportEngine === "runtime")).toBe(true);
+  // The worker bundle must sit inside the repository's package scope: its
+  // external dependencies resolve from the bundle's own location, and the OS
+  // temp directory has no `node_modules` ancestor. The helper builds it there
+  // and preflights that resolution before the engine starts.
+  const worker = await buildTestRuntimeWorker();
+  const runtime = new RuntimeEngine({ workerEntryPath: worker.entryPath, stateDir: join(h.dir, "runtime-state", "sessions"),
+    durableRootDir: join(h.dir, "runtime-durable"), permissionMode: "approve-all" });
+  let texts: string[] = [];
+  try {
+    texts = await Promise.all(sessions.map(async (s, n) => (await runtime.prompt({ agent: s.agent, agentCommand: s.agentCommand, acpxAgent: s.acpxAgent,
+      agentArgv: s.agentArgv, cwd: s.cwd, name: s.transportSession, logicalSessionId: s.logicalSessionId,
+      text: `worktree-write:runtime-${n}` }, async () => {})).text));
+  } finally {
+    // A failed teardown is a real failure: the durable ownership fence and
+    // the Windows descendant tree must be provably released, and this test
+    // asserts safe release. Swallowing it would hide an unsafe teardown.
+    await runtime.shutdown();
+    // The worker exited safely, so its bundle is no longer needed.
+    await worker.release();
+  }
+  for (let n = 0; n < sessions.length; n++) {
+    expect(texts[n]!.replaceAll("\\", "/")).toContain(`cwd=${sessions[n]!.cwd.replaceAll("\\", "/")}`);
+    expect(h.store.worktrees.get(a.run.id)!.resources.some(r => r.worktreePath === sessions[n]!.cwd)).toBe(true);
+    expect(await readFile(join(sessions[n]!.cwd, "same.txt"), "utf8")).toBe(`runtime-${n}`);
+    h.runner.finish(n);
+  }
+  expect(await readFile(join(h.source, "same.txt"), "utf8")).toBe("first\nsecond\nthird\n");
+  await drain; h.store.close();
+}, 90_000);
 
-// The real-worker case above depends on the built bundle resolving its external
-// `acpx/runtime` import. These cases pin the helper that guarantees it, so a
-// regression in artifact placement fails here with a named stage instead of
-// surfacing as a bare "worker crashed (code 1)".
-test("the runtime worker build preflights acpx/runtime and releases only its own artifacts", async () => {
+// The real-worker run above depends on the built bundle resolving its external
+// dependencies. These cases pin the helper that guarantees it, so a regression
+// in artifact placement fails here with a named stage instead of surfacing as a
+// bare "worker crashed (code 1)".
+test("the runtime worker build preflights its externals and releases only its own artifacts", async () => {
   const first = await buildTestRuntimeWorker();
   const second = await buildTestRuntimeWorker();
   try {
@@ -619,7 +597,7 @@ test("the runtime worker build preflights acpx/runtime and releases only its own
     await first.release();
     expect(await readFile(second.entryPath).then(() => true, () => false)).toBe(true);
     expect(existsSync(join(second.artifactDir, "esm-preflight.mjs"))).toBe(true);
-    expect(existsSync(resolve("node_modules/acpx/package.json"))).toBe(true);
+    expect(existsSync(resolve("node_modules/write-file-atomic/package.json"))).toBe(true);
   } finally { await second.release(); }
   // Artifacts are build output and must never reach version control.
   expect(execFileSync("git", ["check-ignore", "-q", join(TEST_ARTIFACT_ROOT, "runtime-worker-x", "runtime-worker-main.js")]).length).toBe(0);
@@ -646,7 +624,7 @@ test("the ESM preflight rejects an unresolvable dependency instead of reporting 
     const report = JSON.parse(real.detail.split("\n").at(-1) ?? "{}") as { outcome?: string; resolved?: string };
     expect(report.outcome).toBe("ok");
     // Resolution must come from the repository's own node_modules.
-    expect(report.resolved).toContain("node_modules/acpx");
+    expect(report.resolved).toContain("node_modules/write-file-atomic");
   } finally { await built.release(); }
 }, 60_000);
 

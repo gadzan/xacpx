@@ -1,5 +1,5 @@
 import type { McpServer } from "@agentclientprotocol/sdk";
-import { buildXacpxMcpServerSpec, resolveDefaultXacpxCommand } from "../../../transport/acpx-queue-owner-launcher";
+import { buildXacpxMcpServerSpec, resolveDefaultXacpxCommand } from "../../../mcp/mcp-server-spec";
 
 export function buildRuntimeMcpServers(input: {
   mcpCoordinatorSession?: string;

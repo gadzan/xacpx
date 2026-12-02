@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { AgentConfig, TransportConfig } from "../config/types";
-import type { AcpxCommandMetadata } from "../config/resolve-acpx-command";
+import { XACPX_CORE_VERSION } from "../version";
 import { effectiveAdapterVersion } from "./adapter-catalog";
 import { DEFAULT_ADAPTER_REGISTRY, effectiveAdapterRegistry } from "./adapter-registry";
 import { unwrapAcpOutputGuardArgv } from "./acp-output-guard";
@@ -11,33 +11,34 @@ export type EnforcedExecutionPolicy = typeof CLAUDE_READ_ONLY_POLICY;
 export type RequestedFilesystemPolicy = "read-only" | "read-write";
 
 /**
- * Bundled acpx executor version the read-only contract is verified against.
- * The guard is xacpx-owned, but the contract also covers how the executor
- * launches and drives the guarded agent, so it is attested per exact version.
+ * Version of the executor the read-only contract is attested against.
  *
- * 0.23.0 is attested by the vendored native-SDK compat run
- * (tests/compat/conversation-read-only.test.ts with
- * XACPX_CLAUDE_READ_ONLY_TEST_ROOT): the real pinned Claude SDK, driven through
- * the production guard by the real bundled executor, rejects Write/Bash/MCP and
- * allows Read. That run gates every CI job on Linux and macOS. A different or
- * unknown bundled executor version fails closed, which surfaces as
- * runtime_revision_mismatch for read-only Runs rather than an unverified
- * enforcement claim.
- *
- * 0.22.0 was the previous attestation; the bump to 0.23.0 re-ran the same
- * vendored suite green before the constant moved.
+ * The daemon is now the only executor: it spawns the guarded agent itself from
+ * its own pinned adapter, so the attestation follows the running build. The
+ * vendored compat run (tests/compat/conversation-read-only.test.ts) drives the
+ * real pinned Claude SDK through the production guard on this same build and
+ * gates CI on Linux and macOS, so "the running core version" is exactly what
+ * was verified — nothing to bump by hand and nothing to drift.
  */
-export const ENFORCED_READ_ONLY_EXECUTOR_VERSION = "0.23.0" as const;
+export const ENFORCED_READ_ONLY_EXECUTOR_VERSION = XACPX_CORE_VERSION;
 
+/**
+ * Identity of the process that actually executes a Run. The daemon executes
+ * every Run itself now, so this describes the released build: a custom or
+ * PATH-resolved executor cannot be attested by version and fails closed.
+ */
+export interface EnforcedReadOnlyExecutor {
+  source: "config" | "bundled" | "PATH";
+  packageVersion?: string;
+}
 export function supportsEnforcedReadOnly(
   agent: Pick<AgentConfig, "driver" | "command" | "argv"> | undefined,
-  transport?: Pick<TransportConfig, "command" | "adapterVersions" | "adapterRegistry">,
-  executor?: Pick<AcpxCommandMetadata, "source" | "packageVersion">,
+  transport?: Pick<TransportConfig, "adapterVersions" | "adapterRegistry">,
+  executor?: EnforcedReadOnlyExecutor,
 ): boolean {
   return agent?.driver === "claude" && !agent.command && agent.argv === undefined
-    // Proof includes the actual startup executor: arbitrary acpx programs can
-    // ignore guarded agent argv. Do not attest a custom/PATH binary by version.
-    && transport?.command === undefined
+    // Proof includes the actual executor: the daemon spawns the guarded argv
+    // itself from its pinned adapter, so a version-attested build is required.
     && executor?.source === "bundled" && executor.packageVersion === ENFORCED_READ_ONLY_EXECUTOR_VERSION
     && effectiveAdapterVersion("claude", transport?.adapterVersions) === "0.78.0"
     && effectiveAdapterRegistry(transport?.adapterRegistry) === DEFAULT_ADAPTER_REGISTRY;

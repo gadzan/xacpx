@@ -87,7 +87,7 @@ const OWNER = createBotDirectOwner({
 
 function createConfig(): AppConfig {
   return {
-    transport: { type: "acpx-cli", command: "acpx", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
     logging: {
       level: "info",
       maxSizeBytes: 1024,

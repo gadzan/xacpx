@@ -16,6 +16,7 @@
     "sessions.getSession(\"demo\")",
     "sessions.useSession(\"wx:user\", \"demo\")",
     "logger.info(session.reset)",
+    "transport.releaseLogicalSession(session(demo/backend:demo))",
     "sessions.findPhysicalSiblings(session(demo/backend:demo), \"demo\")",
     "logger.info(command.completed)"
   ],

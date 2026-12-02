@@ -2,7 +2,6 @@ import type { Locale } from "../i18n/resolve-locale";
 import type { AdapterVersionOverrides } from "../adapters/adapter-catalog";
 import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
 
-export type BridgeEngineMode = "auto" | "cli" | "runtime";
 export type PermissionMode = "approve-all" | "approve-reads" | "deny-all";
 export type NonInteractivePermissions = "deny" | "fail";
 export type ReplyMode = "stream" | "final" | "verbose";
@@ -27,30 +26,12 @@ export interface WechatConfig {
 }
 
 export interface TransportConfig {
-  type: "acpx-cli" | "acpx-bridge";
-  /**
-   * acpx-bridge engine selection: which bridge engine executes a session.
-   * - absent / "auto" (default): eligible new sessions bind Runtime, ineligible fall back to CLI.
-   * - "cli": every session runs on the CLI engine.
-   * - "runtime": strict — sessions must be eligible or creation fails loudly.
-   * Non-bridge transports always resolve new sessions to cli. Explicit
-   * transport.command (self-provided acpx) always forces cli under "auto"
-   * and is a configuration error under "runtime".
-   */
-  engine?: BridgeEngineMode;
+  /** The single topology: a bridge process hosting the native ACP Runtime. */
+  type: "acpx-bridge";
   sessionInitTimeoutMs?: number;
-  /** Legacy raw acpx command override; forces the CLI engine (self-provided acpx). */
-  command?: string;
   permissionMode: PermissionMode;
   nonInteractivePermissions: NonInteractivePermissions;
   permissionPolicy?: string;
-  /**
-   * Idle TTL (seconds) passed to acpx as `--ttl` on prompt commands. Governs how
-   * long the acpx queue owner (and the warm ACP agent it holds) survives between
-   * prompts, so follow-up messages in a conversation skip the agent cold start.
-   * `0` keeps the owner alive forever. Defaults to 1800 (30 min).
-   */
-  queueOwnerTtlSeconds?: number;
   /**
    * Prefer a locally-installed native agent CLI over acpx's `npx -y <pkg>` fallback
    * when one is on PATH (currently opencode, kilocode, plus the local-fallback drivers

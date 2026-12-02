@@ -53,6 +53,11 @@ const runtimeWorkerBuildCode = await runOne("bun", [
   "./src/bridge/bridge-main.ts",
   "--outdir",
   "./dist",
+  // Same root as `bun run build`: without it the two entrypoints land at
+  // dist/engine/runtime/... instead of dist/bridge/engine/runtime/..., and a
+  // source-spawned bridge cannot find its worker entry.
+  "--root",
+  "./src",
   "--target",
   "node",
   "--external",
@@ -61,8 +66,6 @@ const runtimeWorkerBuildCode = await runOne("bun", [
   "fs-ext",
   "--external",
   "write-file-atomic",
-  "--external",
-  "acpx",
 ]);
 if (runtimeWorkerBuildCode !== 0) {
   process.exit(runtimeWorkerBuildCode ?? 1);

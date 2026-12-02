@@ -862,8 +862,8 @@ export interface RouterMessages {
   agentSpawning: (agent: string) => string;
   agentInitializing: (agent: string, elapsed: number) => string;
 
-  // createProgressHandler — acpx note with elapsed
-  acpxNoteElapsed: (note: string, elapsed: number) => string;
+  // createProgressHandler — agent note with elapsed
+  noteElapsed: (note: string, elapsed: number) => string;
 }
 
 export interface RenderMessages {
@@ -872,26 +872,6 @@ export interface RenderMessages {
 
   // render-text: renderTaskHeartbeat
   taskHeartbeat: (taskId: string, minutes: number) => string;
-}
-
-export interface AcpxNoteMessages {
-  // translateAcpxNote — built-in agent spawn
-  spawnBuiltIn: (name: string) => string;
-
-  // translateAcpxNote — generic agent spawn
-  spawnAgent: string;
-
-  // translateAcpxNote — downloading deps
-  downloading: string;
-
-  // translateAcpxNote — installing/extracting deps
-  installing: string;
-
-  // translateAcpxNote — initializing
-  initializing: string;
-
-  // translateAcpxNote — fallback raw line
-  fallback: (line: string) => string;
 }
 
 export interface CliMessages {
@@ -1435,7 +1415,7 @@ export interface Messages {
   help: HelpMessages;
   hints: HintsMessages;
   router: RouterMessages;
-  acpxNote: AcpxNoteMessages;
+  // (no acpx-note group: the CLI note translator is gone)
   render: RenderMessages;
   cli: CliMessages;
   cliUpdate: CliUpdateMessages;

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { statSync } from "node:fs";
 import { spawn as spawnPty } from "node-pty";
-import { resolveNodePtyHelperPath, ensureNodePtyHelperExecutable } from "../transport/acpx-cli/node-pty-helper";
+import { resolveNodePtyHelperPath, ensureNodePtyHelperExecutable } from "../process/node-pty-helper";
 import type { ControlEventBus } from "./control-event-bus";
 
 const require = createRequire(import.meta.url);

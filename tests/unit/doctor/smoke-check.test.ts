@@ -7,7 +7,7 @@ import type { ResolvedSession, SessionTransport } from "../../../src/transport/t
 function createConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     transport: {
-      type: "acpx-cli",
+      type: "acpx-bridge",
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
       ...(overrides.transport ?? {}),
@@ -266,13 +266,8 @@ test("smoke check passes the real bridge entry path when using acpx-bridge trans
             nonInteractivePermissions: "deny",
           },
         }),
-      resolveAcpxCommandMetadata: () => ({
-        command: "/resolved/acpx",
-        source: "bundled",
-        explanation: "bundled acpx found",
-      }),
       resolveBridgeEntryPath: () => "/resolved/bridge-main.ts",
-      spawnAcpxBridgeClient: async (options) => {
+      spawnBridgeClient: async (options) => {
         spawnOptions = options as Record<string, unknown>;
         return {
           request: async (method) => {
@@ -291,7 +286,6 @@ test("smoke check passes the real bridge entry path when using acpx-bridge trans
 
   expect(result.severity).toBe("pass");
   expect(spawnOptions).toMatchObject({
-    acpxCommand: "/resolved/acpx",
     bridgeEntryPath: "/resolved/bridge-main.ts",
     permissionMode: "approve-all",
     nonInteractivePermissions: "deny",

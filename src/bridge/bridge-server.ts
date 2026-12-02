@@ -13,20 +13,19 @@ import {
   type BridgeOriginatedResponse,
   type BridgeResponse,
   encodeBridgeOriginatedMessage,
-} from "../transport/acpx-bridge/acpx-bridge-protocol";
+} from "../transport/bridge/bridge-protocol";
 import { isClaudeSettingsPolicy, type ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
 import { PromptCommandError } from "../transport/prompt-output";
-import { AcpxQueueOverflowError } from "../transport/acpx-queue-overflow";
 import { MessageInjectionError } from "../transport/message-injection";
+import { CommandTimeoutError } from "../transport/command-timeouts";
+import { MissingOptionalDepError } from "../recovery/errors";
 import type { PromptMedia, PromptMediaInput } from "../transport/types";
 import { BridgeRequestScheduler, type BridgeRequestLane } from "./bridge-request-scheduler";
-import { BridgeRuntime, CommandTimeoutError, EnsureSessionFailedError } from "./bridge-runtime";
-import { EngineRouter, SessionEngineBinding, type BridgeEngine, type EngineSessionInput } from "./engine";
-import { EngineMismatchError, EngineUnsupportedError } from "./engine/engine-router";
+import { type BridgeEngine, type EngineSessionInput } from "./engine";
 import { RuntimeError } from "./engine/runtime-engine";
 
 import { probeEngineCapabilities } from "./engine/runtime-capability";
-import type { BridgeEngineCapabilities } from "../transport/acpx-bridge/acpx-bridge-protocol";
+import type { BridgeEngineCapabilities } from "../transport/bridge/bridge-protocol";
 function withMcp<T extends Record<string, unknown>>(base: T, params: Record<string, unknown>): T & { mcpCoordinatorSession?: string; mcpSourceHandle?: string } {
   return {
     ...base,
@@ -113,19 +112,12 @@ export class BridgeServer {
   }
 
   constructor(
-    runtime: BridgeRuntime | EngineRouter,
+    runtime: BridgeEngine,
     private readonly daemonRequestTimeoutMs = 10_000,
     private readonly capabilityProbe?: () => Promise<BridgeEngineCapabilities>,
   ) {
-    // EngineRouter is the single routing entrypoint. A raw BridgeRuntime
-    // (legacy tests / bridge-main) already implements the cli engine surface
-    // (readonly kind = "cli"), so it is wired directly behind a fresh router
-    // for affinity from day one. Passing a bare RuntimeEngine
-    // is a compile-time error — it must be wired through an EngineRouter
-    // with proper SessionEngineBinding so kind-based routing is correct.
-    this.engines = runtime instanceof EngineRouter
-      ? runtime
-      : new EngineRouter(new SessionEngineBinding(), runtime as BridgeRuntime);
+    // One engine: the bridge hosts the native ACP Runtime and nothing else.
+    this.engines = runtime;
   }
   async handleLine(line: string, writeLine?: (line: string) => void): Promise<string | null> {
     if (writeLine) this.daemonWriter = writeLine;
@@ -148,8 +140,15 @@ export class BridgeServer {
       } satisfies BridgeResponse)}\n`;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const ensureSessionFields = error instanceof EnsureSessionFailedError
-        ? { kind: error.kind, ...(error.data ? { data: error.data } : {}) }
+      const ensureSessionFields = error instanceof MissingOptionalDepError
+        ? {
+            kind: "missing_optional_dep" as const,
+            data: {
+              package: error.package,
+              parentPackagePath: error.parentPackagePath,
+              rawMessage: error.rawMessage,
+            },
+          }
         : {};
       const promptDetails = error instanceof PromptCommandError
         ? { details: { exitCode: error.exitCode, stdout: error.stdout, stderr: error.stderr } }
@@ -165,18 +164,13 @@ export class BridgeServer {
             },
           }
         : {};
-      const queueOverflowCleanup = error instanceof AcpxQueueOverflowError && error.cleanup
-        ? { queueOverflowCleanup: error.cleanup }
-        : {};
-      const errorCode = error instanceof AcpxQueueOverflowError
+      const errorCode = error instanceof MessageInjectionError
         ? error.code
-        : error instanceof MessageInjectionError
-          ? error.code
-        : error instanceof EngineUnsupportedError || error instanceof EngineMismatchError || error instanceof RuntimeError
-          ? "code" in error && typeof error.code === "string" ? error.code : "RUNTIME_ENGINE_UNSUPPORTED"
-        : error instanceof BridgeInvalidRequestError
-          ? "BRIDGE_INVALID_REQUEST"
-          : "BRIDGE_INTERNAL_ERROR";
+        : error instanceof RuntimeError
+          ? (typeof (error as { code?: unknown }).code === "string" ? (error as unknown as { code: string }).code : "RUNTIME_ENGINE_UNSUPPORTED")
+          : error instanceof BridgeInvalidRequestError
+            ? "BRIDGE_INVALID_REQUEST"
+            : "BRIDGE_INTERNAL_ERROR";
       return `${JSON.stringify({
         id: requestId,
         ok: false,
@@ -186,7 +180,6 @@ export class BridgeServer {
           ...ensureSessionFields,
           ...promptDetails,
           ...timeoutDetails,
-          ...queueOverflowCleanup,
         },
       } satisfies BridgeResponse)}\n`;
     }

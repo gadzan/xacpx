@@ -22,8 +22,6 @@ import { quoteWorkspaceNameIfNeeded } from "../workspace-name";
 import type { SessionSwitchResult } from "../../sessions/session-service";
 import { decorateUnread } from "./session-list-marker";
 import { t } from "../../i18n";
-import { AcpxQueueOverflowError } from "../../transport/acpx-queue-overflow";
-import { queueOverflowTipText } from "./session-recovery-handler";
 import { PermissionInteractionBroker, getGlobalPermissionBroker } from "../../permissions/permission-interaction-broker.js";
 import { resolvePermissionTurnRoute } from "../../permissions/permission-turn-route.js";
 import { resolveElicitationTurnRoute, resolveSessionElicitationTurnRoute } from "../../interactions/elicitation-turn-route.js";
@@ -1420,31 +1418,6 @@ export async function handlePromptWithSession(
       if (code === "RUNTIME_TURN_FAILED" || code === "RUNTIME_TURN_CANCELLED"
         || code === "RUNTIME_PERMISSION_DENIED" || code === "PERMISSION_DENIED") throw error;
       throw new GroupExecutionOutcomeUnknownError(error);
-    }
-    if (error instanceof AcpxQueueOverflowError) {
-      const confirmed = error.cleanup?.ownerTerminationSucceeded === true;
-      await context.logger.warn(
-        confirmed ? "transport.queue_overflow_downgraded" : "transport.queue_overflow_unconfirmed",
-        confirmed
-          ? "acpx queue overflow downgraded to soft warning"
-          : "acpx queue overflow cleanup unconfirmed, downgraded without ready promise",
-        {
-          alias: session.alias,
-          transportSession: session.transportSession,
-          code: "ACPX_QUEUE_MESSAGE_OVERFLOW",
-          ownerTerminationSucceeded: error.cleanup?.ownerTerminationSucceeded,
-          cancelSucceeded: error.cleanup?.cancelSucceeded,
-          diagnostic: error.cleanupDiagnostic ?? (error instanceof Error ? error.message.slice(0, 512) : String(error).slice(0, 512)),
-          confirmed,
-        },
-      );
-      context.onQueueOverflowTip?.({
-        chatKey,
-        sessionAlias: session.alias,
-        confirmed,
-        text: queueOverflowTipText(confirmed),
-      });
-      return { silent: true };
     }
     const recovered = await context.recovery.tryRecoverMissingSession(session, error);
     if (recovered) {

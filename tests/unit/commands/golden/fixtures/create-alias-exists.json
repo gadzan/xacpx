@@ -31,7 +31,7 @@
       "workspace": "backend",
       "transportSession": "backend:relay:demo-2:reset-<n>",
       "logicalSessionId": "<logical-session-id>",
-      "transportEngine": "cli",
+      "transportEngine": "runtime",
       "cwd": "/tmp/backend",
       "archived": false
     }

@@ -4,8 +4,8 @@
  * dependencies.
  *
  * Why the bundle must live inside the repository: `Bun.build(..., { external:
- * ["acpx", ...] })` keeps `import ... from "acpx/runtime"` as a live ESM import.
- * Node resolves that from the bundle's own location, walking up to the nearest
+ * ["node-pty", ...] })` keeps those specifiers as live ESM imports. Node
+ * resolves them from the bundle's own location, walking up to the nearest
  * `node_modules`. The OS temp directory has no such ancestor, so a worker built
  * there dies at import time with exit code 1 and no stderr — which surfaces in
  * CI as `runtime worker crashed unexpectedly (code 1)`. Building inside the
@@ -13,10 +13,10 @@
  *
  * The ESM preflight below turns that silent crash into an actionable diagnosis.
  * The probe is a real module sitting in the same directory as the bundle, so its
- * own static `import "acpx/runtime"` exercises exactly the resolution the worker
- * depends on. It runs under real Node with a deliberately unrelated cwd, so a
- * pass proves resolution comes from the bundle's location rather than from
- * whatever directory the test happened to run in.
+ * own static `import` of the worker's externals exercises exactly the
+ * resolution the worker depends on. It runs under real Node with a deliberately
+ * unrelated cwd, so a pass proves resolution comes from the bundle's location
+ * rather than from whatever directory the test happened to run in.
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -26,7 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const WORKER_ENTRY = "runtime-worker-main.js";
-const WORKER_EXTERNALS = ["acpx", "node-pty", "fs-ext", "write-file-atomic"] as const;
+const WORKER_EXTERNALS = ["node-pty", "fs-ext", "write-file-atomic"] as const;
 
 /** Repository root, derived from this file rather than the process cwd. */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -108,13 +108,14 @@ export async function buildTestRuntimeWorker(): Promise<TestRuntimeWorker> {
 
 /**
  * The probe's static import is the resolution under test: it sits beside the
- * bundle, so Node must find `acpx/runtime` the same way the worker does.
+ * bundle, so Node must find the worker's externals the same way the worker does.
  */
 const PREFLIGHT_SOURCE = [
-  `import { createAcpRuntime } from "acpx/runtime";`,
+  `import writeFileAtomic from "write-file-atomic";`,
+  `import "node-pty";`,
   `console.log(JSON.stringify({`,
-  `  outcome: typeof createAcpRuntime === "function" ? "ok" : "export-missing",`,
-  `  resolved: import.meta.resolve("acpx/runtime"),`,
+  `  outcome: typeof writeFileAtomic === "function" ? "ok" : "export-missing",`,
+  `  resolved: import.meta.resolve("write-file-atomic"),`,
   `  node: process.version,`,
   `  bundleDir: import.meta.dirname,`,
   `}));`,
@@ -203,7 +204,7 @@ export function classifyPreflightFailure(detail: string): RuntimeWorkerBuildStag
 }
 
 /**
- * Proves a module sitting in `bundleDir` resolves `acpx/runtime`.
+ * Proves a module sitting in `bundleDir` resolves the worker's externals.
  *
  * The probe runs under `process.execPath` — the exact runtime that
  * RuntimeWorkerClient uses to spawn the worker — so it checks the resolution
@@ -236,7 +237,7 @@ export async function assertExternalsResolveFrom(bundleDir: string, runtime?: st
     // exactly the CI symptom this preflight exists to explain.
     throw new RuntimeWorkerBuildError(
       classifyPreflightFailure(preflight.detail),
-      `${process.execPath} (${process.version}) could not load acpx/runtime from ${bundleDir}: ${preflight.detail}`,
+      `${process.execPath} (${process.version}) could not load the worker's externals from ${bundleDir}: ${preflight.detail}`,
     );
   }
 
@@ -244,7 +245,7 @@ export async function assertExternalsResolveFrom(bundleDir: string, runtime?: st
   try { parsed = JSON.parse(preflight.detail.split("\n").at(-1) ?? "{}"); }
   catch { throw new RuntimeWorkerBuildError("preflight-spawn", `unreadable preflight output: ${preflight.detail}`); }
   if (parsed.outcome !== "ok") {
-    throw new RuntimeWorkerBuildError("esm-export", `acpx/runtime did not export createAcpRuntime (resolved ${parsed.resolved ?? "unknown"})`);
+    throw new RuntimeWorkerBuildError("esm-export", `write-file-atomic did not export a callable default (resolved ${parsed.resolved ?? "unknown"})`);
   }
 }
 

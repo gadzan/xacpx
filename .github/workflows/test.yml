@@ -191,9 +191,6 @@ jobs:
         run: |
           bun build tests/unit/conversations/conversation-worktree-sqlite.test.ts --target node --external bun:sqlite --outfile "$RUNNER_TEMP/conversation-worktree-sqlite.mjs"
           node --test "$RUNNER_TEMP/conversation-worktree-sqlite.mjs"
-
-      - name: Benchmark CLI vs Runtime (macOS)
-        run: bun scripts/benchmark-runtime-vs-cli.mjs
   relay-web-e2e:
     name: Web dashboard E2E
     runs-on: ubuntu-latest
@@ -389,7 +386,7 @@ jobs:
       - name: Windows handle-stable process identity and tree termination
         run: bun test tests/unit/process/windows-process-identity.test.ts tests/unit/process/windows-process-tree.test.ts tests/unit/bridge/engine/runtime/runtime-worker-windows.test.ts tests/unit/bridge/engine/runtime/runtime-worker-fence.test.ts
       - name: Windows daemon stop, fencing, and orphan convergence
-        run: bun test tests/unit/daemon/daemon-controller.test.ts tests/unit/transport/orphan-registry.test.ts tests/unit/transport/windows-orphan-reaper.test.ts tests/unit/transport/launch-intent-coordinator.test.ts tests/unit/transport/acpx-queue-owner-launcher.test.ts
+        run: bun test tests/unit/daemon/daemon-controller.test.ts tests/unit/transport/orphan-registry.test.ts tests/unit/transport/windows-orphan-reaper.test.ts tests/unit/transport/launch-intent-coordinator.test.ts
 
       - name: Conversation worktree execution, integration and recovery (Windows)
         run: bun test tests/unit/conversations/conversation-worktree.test.ts tests/unit/conversations/conversation-worktree-sqlite.test.ts

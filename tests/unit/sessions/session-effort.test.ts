@@ -7,8 +7,7 @@ import { createEmptyState, type AppState } from "../../../src/state/types";
 
 const config: AppConfig = {
   transport: {
-    type: "acpx-cli",
-    command: "acpx",
+    type: "acpx-bridge",
     permissionMode: "approve-all",
     nonInteractivePermissions: "deny",
   },

@@ -18,6 +18,7 @@ import type {
   AppConfig,
   ChannelConfig,
   ChannelRuntimeConfig,
+  TransportConfig,
   ConversationsConfig,
   LaterConfig,
   LoggingConfig,
@@ -50,7 +51,6 @@ const DEFAULT_NON_INTERACTIVE_PERMISSIONS: NonInteractivePermissions = "deny";
 // Warm window for the acpx queue owner / ACP agent. acpx's own default is 300s,
 // but WeChat conversations routinely pause longer than that; a 30 min window keeps
 // the agent warm across natural gaps so follow-up prompts skip the cold start.
-const DEFAULT_QUEUE_OWNER_TTL_SECONDS = 1800;
 const DEFAULT_CHANNEL_CONFIG: ChannelConfig = {
   type: "weixin",
   replyMode: "verbose",
@@ -162,12 +162,15 @@ export function parseConfig(
   if (!isRecord(transport)) {
     throw new Error("transport must be an object");
   }
+  // One topology exists. `acpx-cli` (written by an older build) is accepted and
+  // migrated to the bridge, which is what that lane is now; anything else is a
+  // typo worth failing on.
   if (
     "type" in transport &&
     transport.type !== "acpx-cli" &&
     transport.type !== "acpx-bridge"
   ) {
-    throw new Error("transport.type must be acpx-cli or acpx-bridge");
+    throw new Error('transport.type must be "acpx-bridge"');
   }
   if (
     "sessionInitTimeoutMs" in transport &&
@@ -188,15 +191,6 @@ export function parseConfig(
     throw new Error("transport.permissionMode must be approve-all, approve-reads, or deny-all");
   }
   if (
-    "engine" in transport &&
-    transport.engine !== undefined &&
-    transport.engine !== "auto" &&
-    transport.engine !== "cli" &&
-    transport.engine !== "runtime"
-  ) {
-    throw new Error("transport.engine must be auto, cli, or runtime");
-  }
-  if (
     "nonInteractivePermissions" in transport &&
     transport.nonInteractivePermissions !== "deny" &&
     transport.nonInteractivePermissions !== "fail"
@@ -207,14 +201,6 @@ export function parseConfig(
     if (typeof transport.permissionPolicy !== "string" || transport.permissionPolicy.trim().length === 0) {
       throw new Error("transport.permissionPolicy must be a non-empty string");
     }
-  }
-  if (
-    "queueOwnerTtlSeconds" in transport &&
-    (typeof transport.queueOwnerTtlSeconds !== "number" ||
-      !Number.isFinite(transport.queueOwnerTtlSeconds) ||
-      transport.queueOwnerTtlSeconds < 0)
-  ) {
-    throw new Error("transport.queueOwnerTtlSeconds must be a non-negative number (0 = keep alive forever)");
   }
   if (
     "turnIdleTimeoutSeconds" in transport &&
@@ -380,9 +366,10 @@ export function parseConfig(
     };
   }
 
-  const transportType = transport.type === "acpx-cli" || transport.type === "acpx-bridge"
-    ? transport.type
-    : "acpx-bridge";
+  // One transport topology exists now. A config written by an older build may
+  // still say `acpx-cli`; that lane IS this bridge now, so it migrates silently
+  // instead of being an error the operator has to understand.
+  const transportType: TransportConfig["type"] = "acpx-bridge";
   const permissionMode: PermissionMode =
     transport.permissionMode === "approve-all" ||
     transport.permissionMode === "approve-reads" ||
@@ -408,14 +395,10 @@ export function parseConfig(
 
   return {
     transport: {
-      ...(typeof transport.command === "string" ? { command: transport.command } : {}),
       ...(typeof transport.sessionInitTimeoutMs === "number"
         ? { sessionInitTimeoutMs: transport.sessionInitTimeoutMs }
         : {}),
       ...(typeof transport.preferLocalAgents === "boolean" ? { preferLocalAgents: transport.preferLocalAgents } : {}),
-      ...(transport.engine === "auto" || transport.engine === "cli" || transport.engine === "runtime"
-        ? { engine: transport.engine }
-        : {}),
       ...(typeof transport.permissionPolicy === "string" ? { permissionPolicy: transport.permissionPolicy } : {}),
       ...(adapterVersions ? { adapterVersions } : {}),
       ...(adapterRegistry ? { adapterRegistry } : {}),
@@ -433,10 +416,6 @@ export function parseConfig(
       type: transportType,
       permissionMode,
       nonInteractivePermissions,
-      queueOwnerTtlSeconds:
-        typeof transport.queueOwnerTtlSeconds === "number"
-          ? transport.queueOwnerTtlSeconds
-          : DEFAULT_QUEUE_OWNER_TTL_SECONDS,
     },
     logging: {
       level: resolvedLoggingLevel,

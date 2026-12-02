@@ -5,7 +5,6 @@ import { BotService } from "../../../../src/bots/bot-service";
 import { BotRuntimeManager } from "../../../../src/bots/bot-runtime-manager";
 import { snapshotBotProfile } from "../../../../src/bots/bot-types";
 import type { AppConfig } from "../../../../src/config/types";
-import type { AcpxCommandMetadata } from "../../../../src/config/resolve-acpx-command";
 import { ConversationDispatcher, type ConversationDispatcherHooks } from "../../../../src/conversations/conversation-dispatcher";
 import { ConversationRunService } from "../../../../src/conversations/conversation-run-service";
 import { ConversationRouterEngine } from "../../../../src/conversations/conversation-router-engine";
@@ -62,7 +61,8 @@ export class ControlledRunner implements ConversationTurnRunner {
     return { outcome: "cancelled" as const };
   }
 }
-export async function harness(options: { path?: string; state?: AppState; hooks?: ConversationDispatcherHooks; router?: ConversationRouter; ownerId?: string; beforeAcceptPersist?: () => Promise<void>; transport?: Partial<AppConfig["transport"]>; acpxCommandMetadata?: AcpxCommandMetadata; workspaceCwd?: string; altWorkspaceCwd?: string; worktreeRoot?: string; worktreeHooks?: WorktreeManagerHooks; maxConcurrentRunExecutions?: number; publicMemoryMembers?: (conversationId: string, topicId: string) => readonly string[] | undefined } = {}) {
+
+export async function harness(options: { path?: string; state?: AppState; hooks?: ConversationDispatcherHooks; router?: ConversationRouter; ownerId?: string; beforeAcceptPersist?: () => Promise<void>; transport?: Partial<AppConfig["transport"]>; workspaceCwd?: string; altWorkspaceCwd?: string; worktreeRoot?: string; worktreeHooks?: WorktreeManagerHooks; maxConcurrentRunExecutions?: number; publicMemoryMembers?: (conversationId: string, topicId: string) => readonly string[] | undefined } = {}) {
   const path = options.path ?? join(mkdtempSync(join(tmpdir(), "xacpx-concurrency-")), "conversations.sqlite");
   const store = await SqliteConversationStore.open(path, options.publicMemoryMembers
     ? { publicMemoryMembers: options.publicMemoryMembers }
@@ -82,22 +82,11 @@ export async function harness(options: { path?: string; state?: AppState; hooks?
       ...(options.altWorkspaceCwd !== undefined ? { alt: { cwd: options.altWorkspaceCwd } } : {}),
     },
     // Pin the validated enforcement contract independently of release defaults.
-    transport: { type: "acpx-cli", adapterVersions: { claude: "0.78.0" }, ...options.transport },
+    transport: { type: "acpx-bridge", adapterVersions: { claude: "0.78.0" }, ...options.transport },
   } as AppConfig;
   const stateMutex = new AsyncMutex();
-  // The enforcement contract is attested per exact executor version, so the
-  // harness pins the verified one instead of inheriting whichever acpx the
-  // repo currently installs. Drift tests inject their own metadata; the
-  // fail-closed behavior for the installed-but-unverified version is asserted
-  // directly against supportsEnforcedReadOnly.
   const sessions = new SessionService(config, stateStore, state, {
     stateMutex,
-    acpxCommandMetadata: options.acpxCommandMetadata ?? {
-      command: "bundled-acpx",
-      source: "bundled",
-      explanation: "verified enforcement contract executor",
-      packageVersion: ENFORCED_READ_ONLY_EXECUTOR_VERSION,
-    },
   });
   const releaseOwnedSession = createStrictOwnedSessionRelease({ sessions, transport: { async deleteSession() {}, async releaseLogicalSession() {} } });
   let id = Object.keys(state.bots).length;

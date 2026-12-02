@@ -18,7 +18,7 @@ test("the direct source entry reaches the guarded default runtime without a TLA 
   const lockFilePath = join(root, ".xacpx", "runtime", "runtime-consumer.lock.json");
   await mkdir(join(root, ".xacpx"), { recursive: true });
   await writeFile(configPath, JSON.stringify({
-    transport: { type: "acpx-cli", command: "acpx" },
+    transport: { type: "acpx-bridge" },
     channel: { type: "weixin" },
     agents: { codex: { driver: "codex" } },
     workspaces: { home: { cwd: root } },

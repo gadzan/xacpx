@@ -4,9 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { RuntimeEngine, RuntimeError } from "../../../../../src/bridge/engine/runtime-engine";
-import { EngineRouter } from "../../../../../src/bridge/engine/engine-router";
-import { SessionEngineBinding } from "../../../../../src/bridge/engine/session-engine-binding";
-import type { BridgeRuntime } from "../../../../../src/bridge/bridge-runtime";
 import { BridgeServer } from "../../../../../src/bridge/bridge-server";
 import type { BridgeEngine, EngineSessionInput } from "../../../../../src/bridge/engine/bridge-engine";
 
@@ -74,72 +71,6 @@ async function withCrashWorker(entry: string): Promise<void> {
   );
 }
 
-function stubCli(log: string[]): BridgeEngine {
-  return {
-    kind: "cli",
-    async hasSession() {
-      log.push("cli:hasSession");
-      return { exists: false };
-    },
-    async tailSessionHistory() {
-      throw new Error("not implemented");
-    },
-    async listAgentSessions() {
-      return undefined;
-    },
-    async ensureSession() {
-      throw new Error("not implemented");
-    },
-    async resumeAgentSession() {
-      throw new Error("not implemented");
-    },
-    async prompt() {
-      throw new Error("not implemented");
-    },
-    async injectMessage() {
-      throw new Error("not implemented");
-    },
-    async setMode() {
-      throw new Error("not implemented");
-    },
-    async setModel() {
-      throw new Error("not implemented");
-    },
-    async getSessionModel() {
-      throw new Error("not implemented");
-    },
-    async setSessionEffort() {
-      throw new Error("not implemented");
-    },
-    async getSessionEffort() {
-      throw new Error("not implemented");
-    },
-    async cancel() {
-      throw new Error("not implemented");
-    },
-    async removeSession() {
-      throw new Error("not implemented");
-    },
-    async deleteSession() {
-      throw new Error("not implemented");
-    },
-    async freeWarmProcess() {
-      throw new Error("not implemented");
-    },
-    async isSessionWarm() {
-      throw new Error("not implemented");
-    },
-    async getAgentSessionId() {
-      throw new Error("not implemented");
-    },
-    async updatePermissionPolicy() {
-      return {};
-    },
-    async shutdown() {
-      return {};
-    },
-  } as unknown as BridgeEngine;
-}
 
 test("engine boundary: WorkerRpcError keeps its stable contract code (RUNTIME_PERMISSION_DENIED)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rt-eb-rpc-"));
@@ -209,10 +140,7 @@ test("bridge-server end-to-end: runtime worker crash surfaces as stable RUNTIME_
     const entry = join(dir, "worker.mjs");
     await withCrashWorker(entry);
     const runtime = new RuntimeEngine({ workerEntryPath: entry, permissionMode: "approve-all", fenceDir: join(dir, "wf") });
-    const binding = new SessionEngineBinding();
-    binding.setBinding("rt", "runtime");
-    const router = new EngineRouter(binding, stubCli([]), runtime);
-    const server = new BridgeServer(router as unknown as BridgeRuntime);
+    const server = new BridgeServer(runtime);
 
     const response = await server.handleLine(
       JSON.stringify({

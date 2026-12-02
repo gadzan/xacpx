@@ -29,7 +29,7 @@ async function harness(hooks?: ConversationDispatcherHooks) {
   const stateStore = { async save(_state: AppState) {}, async saveNow(_state: AppState) {} };
   const stateMutex = new AsyncMutex();
   const config = { agents: { codex: { driver: "codex" } }, workspaces: { backend: { cwd: tmpdir() } },
-    transport: { type: "acpx-cli" }, channel: { type: "weixin" }, channels: [], plugins: [] } as unknown as AppConfig;
+    transport: { type: "acpx-bridge" }, channel: { type: "weixin" }, channels: [], plugins: [] } as unknown as AppConfig;
   const sessions = new SessionService(config, stateStore, state, { stateMutex });
   const releaseOwnedSession = createStrictOwnedSessionRelease({ sessions, transport: {
     async releaseLogicalSession() {}, async deleteSession() {},

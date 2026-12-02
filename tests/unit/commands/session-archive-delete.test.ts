@@ -54,6 +54,7 @@ function makeTransport(): SessionTransport {
     cancel: mock(async () => ({ cancelled: true, message: "cancelled" })),
     removeSession: mock(async (_session: ResolvedSession) => {}),
     deleteSession: mock(async (_session: ResolvedSession) => {}),
+    releaseLogicalSession: mock(async (_session: ResolvedSession) => {}),
     freeWarmProcess: mock(async (_session: ResolvedSession) => {}),
   } as unknown as SessionTransport;
 }
@@ -81,6 +82,7 @@ test("removeSessionWithTransport leaves the shared transport intact", async () =
 
   expect((sessions.removeSession as ReturnType<typeof mock>).mock.calls.length).toBe(1);
   expect((transport.deleteSession as ReturnType<typeof mock>).mock.calls.length).toBe(0);
+  expect((transport.releaseLogicalSession as ReturnType<typeof mock>).mock.calls.length).toBe(1);
   expect(result.transportTornDown).toBe(false);
   expect(result.sharedAliasCount).toBe(1);
 });
@@ -260,7 +262,7 @@ test("unarchiveSession flips the archived flag with no transport action", async 
 
 function makeRealConfig(): AppConfig {
   return {
-    transport: { type: "acpx-cli", command: "acpx", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
     logging: { level: "info", maxSizeBytes: 1024, maxFiles: 2, retentionDays: 1 },
     channel: { type: "weixin", replyMode: "stream" },
     channels: [{ id: "weixin", type: "weixin", enabled: true }],

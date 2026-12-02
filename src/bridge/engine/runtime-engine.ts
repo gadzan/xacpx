@@ -39,7 +39,7 @@ import type {
   RuntimeWorkerElicitationRequestPayload,
   RuntimeElicitationDecision,
 } from "./runtime/runtime-worker-protocol";
-import { resolveAcpxHostPolicyEnv } from "../../transport/acpx-host-policy";
+import { resolveHostPolicyEnv } from "../../transport/host-policy";
 import { ELICITATION_RPC_TIMEOUT_MS } from "../../interactions/elicitation-interaction-broker.js";
 
 function sleep(ms: number): Promise<void> {
@@ -736,7 +736,7 @@ export class RuntimeEngine implements BridgeEngine {
         // by the embedding client at Runtime construction). Explicit test
         // spawnEnv still wins on collision; unset policy contributes nothing.
         spawnEnv: {
-          ...resolveAcpxHostPolicyEnv({
+          ...resolveHostPolicyEnv({
             acpxMaxIncomingMessageBytes: options.acpxMaxIncomingMessageBytes,
             acpxTerminalMaxOutputBytes: options.acpxTerminalMaxOutputBytes,
           }),

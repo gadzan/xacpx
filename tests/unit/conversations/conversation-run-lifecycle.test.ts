@@ -97,7 +97,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 function createConfig(): AppConfig {
   return {
-    transport: { type: "acpx-cli", command: "acpx", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+    transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
     logging: { level: "info", maxSizeBytes: 1024, maxFiles: 2, retentionDays: 1, perf: { enabled: false } },
     channel: { type: "weixin", replyMode: "stream" },
     channels: [{ id: "weixin", type: "weixin", enabled: true }],
@@ -2948,7 +2948,7 @@ test("teardownGroupTopic emits conversations-changed once on success", async () 
   const stateStore = { save: async () => {} };
   const stateMutex = new AsyncMutex();
   const config = {
-    transport: { type: "acpx-cli" },
+    transport: { type: "acpx-bridge" },
     agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
     workspaces: { backend: { root: "/tmp/backend" } },
   } as never;

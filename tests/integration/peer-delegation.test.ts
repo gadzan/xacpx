@@ -53,7 +53,7 @@ test(
         "ws-a": { cwd: wsA },
         "ws-b": { cwd: wsB },
       },
-      transport: { type: "acpx-cli", command: ACPX },
+      transport: { type: "acpx-bridge", command: ACPX },
       logging: { level: "error" },
     };
     await writeFile(join(home, "config.json"), JSON.stringify(config, null, 2));

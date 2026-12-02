@@ -15,14 +15,13 @@ beforeEach(() => { setLocale("zh"); });
 afterAll(() => { setLocale("en"); });
 
 interface TestBuildAppDeps {
-  createCliTransport?: (command: string) => SessionTransport;
+  createBridgeTransport?: (command: string) => SessionTransport;
   createBridgeTransport?: () => Promise<SessionTransport>;
 }
 
 const buildApp = (paths: RuntimePaths, deps: TestBuildAppDeps = {}): Promise<AppRuntime> =>
   buildAppRaw(paths, {
     stateSaveDebounceMs: 0,
-    provisionAgentOverlays: async () => ({ outcomes: {}, raced: false }),
     ...deps,
   });
 
@@ -70,8 +69,7 @@ test("external edit to config.json propagates permission policy update to transp
     configPath,
     JSON.stringify({
       transport: {
-        type: "acpx-cli",
-        command: "acpx",
+        type: "acpx-bridge",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
       },
@@ -90,7 +88,7 @@ test("external edit to config.json propagates permission policy update to transp
 
   const app = await buildApp(
     { configPath, statePath },
-    { createCliTransport: () => mockTransport },
+    { createBridgeTransport: () => mockTransport },
   );
 
   try {
@@ -101,8 +99,7 @@ test("external edit to config.json propagates permission policy update to transp
       configPath,
       JSON.stringify({
         transport: {
-          type: "acpx-cli",
-          command: "acpx",
+          type: "acpx-bridge",
           permissionMode: "approve-reads",
           nonInteractivePermissions: "deny",
           permissionPolicy: JSON.stringify({ autoDeny: ["delete_file"] }),
@@ -227,64 +224,6 @@ test("ineligible policy update is rejected when active runtime sessions exist, p
     }
     expect(threwEscalate).toBe(true);
     expect(policyUpdates.length).toBe(0);
-  } finally {
-    await app.dispose();
-    await rmTemp(dir);
-  }
-});
-test("reload overlay failure never commits the new permission to the live transport", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "xacpx-perm-overlay-fail-"));
-  const configPath = join(dir, "config.json");
-  const statePath = join(dir, "state.json");
-  await writeFile(
-    configPath,
-    JSON.stringify({
-      transport: {
-        type: "acpx-bridge",
-        permissionMode: "deny-all",
-        nonInteractivePermissions: "deny",
-      },
-      agents: { codex: { driver: "codex" } },
-      workspaces: { backend: { cwd: "/tmp/backend" } },
-    }),
-  );
-  const policyUpdates: PermissionPolicy[] = [];
-  let failOverlays = false;
-  const app = await buildApp(
-    { configPath, statePath },
-    {
-      createBridgeTransport: async () => ({
-        prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
-        updatePermissionPolicy: mock(async (policy: PermissionPolicy) => {
-          policyUpdates.push(policy);
-        }),
-      }),
-      provisionAgentOverlays: async () => {
-        if (failOverlays) throw new Error("overlay boom: malformed acpx config");
-        return { outcomes: {}, raced: false };
-      },
-    },
-  );
-  try {
-    failOverlays = true;
-    await writeFile(
-      configPath,
-      JSON.stringify({
-        transport: {
-          type: "acpx-bridge",
-          permissionMode: "approve-all",
-          nonInteractivePermissions: "deny",
-        },
-        agents: { codex: { driver: "codex" } },
-        workspaces: { backend: { cwd: "/tmp/backend" } },
-      }),
-    );
-    await expect(app.reloadRuntimeConfig?.()).rejects.toThrow(/overlay boom/);
-    // The executor must still run the old policy and the live config must
-    // still say so — no deny-all → approve-all partial commit.
-    expect(policyUpdates.length).toBe(0);
-    const live = viewRouterConfig(app.router).config;
-    expect(live.transport.permissionMode).toBe("deny-all");
   } finally {
     await app.dispose();
     await rmTemp(dir);
@@ -505,8 +444,7 @@ test("permission diffing does not trigger transport update when permission tuple
     JSON.stringify({
       language: "en",
       transport: {
-        type: "acpx-cli",
-        command: "acpx",
+        type: "acpx-bridge",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
       },
@@ -525,7 +463,7 @@ test("permission diffing does not trigger transport update when permission tuple
 
   const app = await buildApp(
     { configPath, statePath },
-    { createCliTransport: () => mockTransport },
+    { createBridgeTransport: () => mockTransport },
   );
 
   try {
@@ -535,8 +473,7 @@ test("permission diffing does not trigger transport update when permission tuple
       JSON.stringify({
         language: "zh",
         transport: {
-          type: "acpx-cli",
-          command: "acpx",
+          type: "acpx-bridge",
           permissionMode: "approve-all",
           nonInteractivePermissions: "deny",
         },
@@ -731,7 +668,7 @@ test("startup fails closed when only a worker binding is runtime and config is i
   expect(await readFile(statePath, "utf8")).toBe(rawState);
   await rmTemp(dir);
 });
-test("hot reload holds pending topology while hot-applying other fields", async () => {
+test("reload applies the permission tuple to the live transport", async () => {
   const dir = await mkdtemp(join(tmpdir(), "xacpx-perm-topology-"));
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
@@ -740,8 +677,7 @@ test("hot reload holds pending topology while hot-applying other fields", async 
     configPath,
     JSON.stringify({
       transport: {
-        type: "acpx-cli",
-        command: "acpx",
+        type: "acpx-bridge",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
       },
@@ -753,7 +689,7 @@ test("hot reload holds pending topology while hot-applying other fields", async 
   const app = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
         updatePermissionPolicy,
       }),
@@ -777,8 +713,7 @@ test("hot reload holds pending topology while hot-applying other fields", async 
     );
     await app.reloadRuntimeConfig?.();
     const routerContext = viewRouterConfig(app.router).config;
-    expect(routerContext.transport.type).toBe("acpx-cli");
-    expect(routerContext.transport.command).toBe("acpx");
+    expect(routerContext.transport.type).toBe("acpx-bridge");
     expect(routerContext.transport.permissionMode).toBe("deny-all");
     expect(updatePermissionPolicy).toHaveBeenCalled();
 
@@ -799,15 +734,14 @@ test("hot reload holds pending topology while hot-applying other fields", async 
       }),
     );
     await app.reloadRuntimeConfig?.();
-    expect(routerContext.transport.type).toBe("acpx-cli");
-    expect(routerContext.transport.command).toBe("acpx");
+    expect(routerContext.transport.type).toBe("acpx-bridge");
     expect(routerContext.transport.nonInteractivePermissions).toBe("fail");
   } finally {
     await app.dispose();
     await rmTemp(dir);
   }
 });
-test("/config set while a restart is pending holds live topology", async () => {
+test("/config set hot-applies permission fields on the single transport", async () => {
   const dir = await mkdtemp(join(tmpdir(), "xacpx-perm-second-write-"));
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
@@ -816,8 +750,7 @@ test("/config set while a restart is pending holds live topology", async () => {
     configPath,
     JSON.stringify({
       transport: {
-        type: "acpx-cli",
-        command: "acpx",
+        type: "acpx-bridge",
         permissionMode: "approve-all",
         nonInteractivePermissions: "deny",
       },
@@ -828,7 +761,7 @@ test("/config set while a restart is pending holds live topology", async () => {
   const app = await buildApp(
     { configPath, statePath },
     {
-      createCliTransport: () => ({
+      createBridgeTransport: () => ({
         prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
         updatePermissionPolicy: mock(async () => {}),
       }),
@@ -848,36 +781,29 @@ test("/config set while a restart is pending holds live topology", async () => {
       configMutationMutex: app.configMutationMutex,
     };
 
-    // First write stages a pending restart topology on disk; the live
-    // transport keeps running CLI.
+    // A permission write hot-applies without touching the transport type.
     await handleConfigSet(handlerContext, "transport.type", "acpx-bridge");
-    expect(liveConfig.transport.type).toBe("acpx-cli");
+    expect(liveConfig.transport.type).toBe("acpx-bridge");
 
-    // Second write of a hot-appliable field must apply without rescuing the
-    // pending topology into the live transport.
     await handleConfigSet(
       handlerContext,
       "transport.nonInteractivePermissions",
       "fail",
     );
     expect(liveConfig.transport.nonInteractivePermissions).toBe("fail");
-    expect(liveConfig.transport.type).toBe("acpx-cli");
-    expect(liveConfig.transport.command).toBe("acpx");
-    // Reviewer repro: an unrelated language write must hot-apply the language
-    // without rescuing the pending bridge topology into the live transport.
+    expect(liveConfig.transport.type).toBe("acpx-bridge");
+    // An unrelated language write hot-applies on its own.
     await handleConfigSet(handlerContext, "language", "zh");
     expect(liveConfig.language).toBe("zh");
-    expect(liveConfig.transport.type).toBe("acpx-cli");
+    expect(liveConfig.transport.type).toBe("acpx-bridge");
     // Workspace/agent mutations go through a different publisher
-    // (publishLiveConfig in main.ts) but must hold the same pending topology.
+    // (publishLiveConfig in main.ts).
     await app.control.createWorkspace("extra-ws", "/tmp/extra-ws");
     expect(liveConfig.workspaces["extra-ws"]?.cwd).toBe("/tmp/extra-ws");
-    expect(liveConfig.transport.type).toBe("acpx-cli");
-    expect(liveConfig.transport.command).toBe("acpx");
+    expect(liveConfig.transport.type).toBe("acpx-bridge");
     await app.control.createAgent("extra-agent", "codex");
     expect(liveConfig.agents["extra-agent"]?.driver).toBe("codex");
-    expect(liveConfig.transport.type).toBe("acpx-cli");
-    expect(liveConfig.transport.command).toBe("acpx");
+    expect(liveConfig.transport.type).toBe("acpx-bridge");
   } finally {
     await app.dispose();
     await rmTemp(dir);

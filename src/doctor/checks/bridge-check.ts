@@ -1,11 +1,10 @@
 import { loadConfig } from "../../config/load-config";
-import { resolveAcpxCommandMetadata, type AcpxCommandMetadata } from "../../config/resolve-acpx-command";
 import type { AppConfig } from "../../config/types";
 import { resolveBridgeEntryPath, resolveRuntimePaths, type RuntimePaths } from "../../main";
 import {
-  spawnAcpxBridgeClient,
+  spawnBridgeClient,
   type ManagedBridgeClient,
-} from "../../transport/acpx-bridge/acpx-bridge-client";
+} from "../../transport/bridge/bridge-client";
 import type { DoctorCheckResult } from "../doctor-types";
 
 export interface BridgeCheckOptions {
@@ -13,10 +12,8 @@ export interface BridgeCheckOptions {
   cwd?: string;
   resolveRuntimePaths?: () => RuntimePaths;
   loadConfig?: (configPath: string) => Promise<AppConfig>;
-  resolveAcpxCommandMetadata?: (options: { configuredCommand?: string }) => AcpxCommandMetadata;
   resolveBridgeEntryPath?: () => string;
-  spawnAcpxBridgeClient?: (options: {
-    acpxCommand?: string;
+  spawnBridgeClient?: (options: {
     bridgeEntryPath?: string;
     cwd?: string;
     permissionMode?: string;
@@ -29,21 +26,9 @@ export async function checkBridge(options: BridgeCheckOptions = {}): Promise<Doc
 
   try {
     const config = await (options.loadConfig ?? loadConfig)(runtimePaths.configPath);
-    if (config.transport.type === "acpx-cli") {
-      return {
-        id: "bridge",
-        label: "Bridge",
-        severity: "skip",
-        summary: "bridge check skipped for acpx-cli transport",
-      };
-    }
-
-    const metadata = (options.resolveAcpxCommandMetadata ?? resolveAcpxCommandMetadata)({
-      configuredCommand: config.transport.command,
-    });
-    const client = await (options.spawnAcpxBridgeClient ?? spawnAcpxBridgeClient)({
-      acpxCommand: metadata.command,
-      bridgeEntryPath: (options.resolveBridgeEntryPath ?? resolveBridgeEntryPath)(),
+    const bridgeEntryPath = (options.resolveBridgeEntryPath ?? resolveBridgeEntryPath)();
+    const client = await (options.spawnBridgeClient ?? spawnBridgeClient)({
+      bridgeEntryPath,
       cwd: options.cwd ?? process.cwd(),
       permissionMode: config.transport.permissionMode,
       nonInteractivePermissions: config.transport.nonInteractivePermissions,
@@ -55,11 +40,8 @@ export async function checkBridge(options: BridgeCheckOptions = {}): Promise<Doc
         label: "Bridge",
         severity: "pass",
         summary: "bridge responded to ping",
-        details: buildDetails(metadata, options.verbose),
-        metadata: {
-          acpxCommand: metadata.command,
-          source: metadata.source,
-        },
+        details: buildDetails(bridgeEntryPath, options.verbose),
+        metadata: { bridgeEntryPath },
       };
     } finally {
       await client.dispose();
@@ -75,13 +57,9 @@ export async function checkBridge(options: BridgeCheckOptions = {}): Promise<Doc
   }
 }
 
-function buildDetails(metadata: AcpxCommandMetadata, verbose?: boolean): string[] | undefined {
-  const details = [`acpx command: ${metadata.command}`, `source: ${metadata.source}`];
-
-  if (verbose) {
-    details.push(`resolution: ${metadata.explanation}`);
-  }
-
+function buildDetails(bridgeEntryPath: string, verbose?: boolean): string[] | undefined {
+  const details = [`bridge entry: ${bridgeEntryPath}`];
+  if (verbose) details.push("engine: native ACP runtime (single engine)");
   return details;
 }
 

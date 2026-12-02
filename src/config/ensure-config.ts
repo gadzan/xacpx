@@ -89,7 +89,6 @@ export function normalizeDefaultConfigTemplate(raw: unknown): Record<string, unk
   return {
     transport: {
       type: template.transport.type,
-      ...(template.transport.command ? { command: template.transport.command } : {}),
     },
     channel: {
       type: template.channel.type,

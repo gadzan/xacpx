@@ -2,19 +2,6 @@ import { expect, test } from "bun:test";
 
 import { processBridgeInput, resolveBridgeSharedConfig } from "../../../src/bridge/bridge-main";
 
-test("resolveBridgeSharedConfig carries queueOwnerTtlSeconds through, including explicit 0", () => {
-  const zero = resolveBridgeSharedConfig((name) =>
-    name === "BRIDGE_QUEUE_OWNER_TTL_SECONDS" ? "0" : undefined,
-  );
-  expect(zero.queueOwnerTtlSeconds).toBe(0);
-  const unset = resolveBridgeSharedConfig(() => undefined);
-  expect(unset.queueOwnerTtlSeconds).toBeUndefined();
-  const configured = resolveBridgeSharedConfig((name) =>
-    name === "BRIDGE_QUEUE_OWNER_TTL_SECONDS" ? "1800" : undefined,
-  );
-  expect(configured.queueOwnerTtlSeconds).toBe(1800);
-});
-
 test("resolveBridgeSharedConfig carries host ceilings, dropping malformed input", () => {
   const configured = resolveBridgeSharedConfig((name) =>
     name === "BRIDGE_ACPX_MAX_MESSAGE_BYTES" ? String(8 * 1024 * 1024)

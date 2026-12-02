@@ -184,6 +184,7 @@ export async function runRouterOracle(
     listAgentSessions: async () => ({ source: "agent" as const, sessions: [] }),
     resumeAgentSession: async () => {},
     deleteSession: async () => {},
+    releaseLogicalSession: async () => {},
     freeWarmProcess: async () => {},
     ...scenario.transport,
   };

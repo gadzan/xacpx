@@ -193,52 +193,6 @@ test("refreshes a recorded legacy codex shim to the current managed pin", async 
   );
 });
 
-test("listReapTargets keeps the previous-pin identity after a managed-pin upgrade", () => {
-  // Crash + upgrade: the persisted record still carries codex 1.1.9 while the
-  // current catalog resolves 2.2.2. Both must be reaped, or the old owner
-  // survives startup/shutdown cleanup (forever, with queueOwnerTtlSeconds=0).
-  const state = createEmptyState();
-  state.sessions.review = {
-    alias: "review",
-    agent: "codex",
-    workspace: "backend",
-    transport_session: "backend:review",
-    transport_agent_command: "npx -y --registry=https://registry.npmjs.org --@agentclientprotocol:registry=https://registry.npmjs.org @agentclientprotocol/codex-acp@1.1.9",
-    transport_acpx_agent: "xacpx-managed-codex-f4349e35c3c8",
-  };
-  const service = new SessionService(createConfig(), new MemoryStateStore(), state);
-  expect(service.listReapTargets()).toEqual([
-    {
-      agent: "codex",
-      agentCommand: "npx -y --registry=https://registry.npmjs.org --@agentclientprotocol:registry=https://registry.npmjs.org @agentclientprotocol/codex-acp@2.2.2",
-      acpxAgent: "xacpx-managed-codex-3cf7475b4e53",
-      cwd: "/tmp/backend",
-      transportSession: "backend:review",
-    },
-    {
-      agent: "codex",
-      agentCommand: "npx -y --registry=https://registry.npmjs.org --@agentclientprotocol:registry=https://registry.npmjs.org @agentclientprotocol/codex-acp@1.1.9",
-      cwd: "/tmp/backend",
-      transportSession: "backend:review",
-    },
-  ]);
-});
-
-test("listReapTargets dedupes sticky custom commands to a single target", () => {
-  const state = createEmptyState();
-  state.sessions.review = {
-    alias: "review",
-    agent: "codex",
-    workspace: "backend",
-    transport_session: "backend:review",
-    transport_agent_command: "my-codex-wrapper --safe",
-  };
-  const service = new SessionService(createConfig(), new MemoryStateStore(), state);
-  const targets = service.listReapTargets();
-  expect(targets).toHaveLength(1);
-  expect(targets[0]?.agentCommand).toBe("my-codex-wrapper --safe");
-});
-
 test("an explicit agents.<name>.command overrides a recorded session command", async () => {
   const config = createConfig();
   config.agents.codex = { driver: "codex", command: "configured-codex-wrapper" };
@@ -1846,7 +1800,7 @@ test("strict runtime engine fails session creation before persist when nonIntera
   const service = new SessionService(config, store, state);
 
   await expect(service.createSession("ineligible-session", "codex", "backend")).rejects.toThrow(
-    /is not eligible with nonInteractivePermissions = "fail"/,
+    /runtime-ineligible policy/,
   );
 });
 
@@ -1861,45 +1815,10 @@ test("strict runtime engine fails session creation before persist when escalate 
   const service = new SessionService(config, store, state, { permissionInteractionCapable: false });
 
   await expect(service.createSession("escalate-session", "codex", "backend")).rejects.toThrow(
-    /is not eligible under current permission policy/,
+    /runtime-ineligible policy/,
   );
 });
 
-test("auto engine falls back to cli when nonInteractivePermissions is fail and persists cli", async () => {
-  const state = createEmptyState();
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  config.transport.engine = "auto";
-  config.transport.nonInteractivePermissions = "fail";
-  const service = new SessionService(config, store, state);
-
-  const session = await service.createSession("auto-ineligible", "codex", "backend");
-  expect(session.transportEngine).toBe("cli");
-  expect(state.sessions["auto-ineligible"]?.transport_engine).toBe("cli");
-});
-
-test("recreated session retains persisted runtime transport_engine even under ineligible config", async () => {
-  const state = createEmptyState();
-  state.sessions["existing-rt"] = {
-    alias: "existing-rt",
-    agent: "codex",
-    workspace: "backend",
-    transport_session: "backend:existing-rt",
-    logical_session_id: "prev-id",
-    transport_engine: "runtime",
-    created_at: new Date().toISOString(),
-    last_used_at: new Date().toISOString(),
-  };
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  config.transport.engine = "cli";
-  config.transport.nonInteractivePermissions = "fail";
-  const service = new SessionService(config, store, state);
-
-  const session = await service.createSession("existing-rt", "codex", "backend");
-  expect(session.transportEngine).toBe("runtime");
-  expect(state.sessions["existing-rt"]?.transport_engine).toBe("runtime");
-});
 test("resolveSession carries persisted runtime transport_engine on transient resolution", () => {
   const state = createEmptyState();
   state.sessions["existing-rt"] = {
@@ -1995,73 +1914,6 @@ test("updateNativeAgentSessionId updates native session fields without changing 
   expect(state.sessions["native-sess"]?.logical_session_id).toBe("stable-lid");
   expect(state.sessions["native-sess"]?.source).toBeUndefined();
   expect(state.sessions["native-sess"]?.agent_session_id).toBeUndefined();
-});
-test("cached Bridge capability probe failure forces auto to cli before persist", async () => {
-  const state = createEmptyState();
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  delete config.transport.command;
-  config.transport.type = "acpx-bridge";
-  config.transport.engine = "auto";
-  const service = new SessionService(config, store, state);
-  // Worker file may exist locally, but the Bridge host failed the probe.
-  service.setRuntimeCapability({ runtimeAvailable: true, runtimeImportOk: false, contractProbeOk: false });
-  const session = await service.createSession("probe-fail", "codex", "backend");
-  expect(session.transportEngine).toBe("cli");
-  expect(state.sessions["probe-fail"]?.transport_engine).toBe("cli");
-});
-
-test("cached Bridge capability probe failure rejects strict runtime before state mutation", async () => {
-  const state = createEmptyState();
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  delete config.transport.command;
-  config.transport.type = "acpx-bridge";
-  config.transport.engine = "runtime";
-  const service = new SessionService(config, store, state);
-  service.setRuntimeCapability({ runtimeAvailable: true, runtimeImportOk: true, contractProbeOk: false });
-  await expect(service.createSession("probe-fail-strict", "codex", "backend")).rejects.toThrow(
-    /capability probe/,
-  );
-  expect(state.sessions["probe-fail-strict"]).toBeUndefined();
-});
-
-test("cached Bridge capability success allows auto to bind runtime", async () => {
-  const state = createEmptyState();
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  delete config.transport.command;
-  config.transport.type = "acpx-bridge";
-  config.transport.engine = "auto";
-  const service = new SessionService(config, store, state);
-  service.setRuntimeCapability({ runtimeAvailable: true, runtimeImportOk: true, contractProbeOk: true });
-  const session = await service.createSession("probe-ok", "codex", "backend");
-  expect(session.transportEngine).toBe("runtime");
-  expect(state.sessions["probe-ok"]?.transport_engine).toBe("runtime");
-});
-test("acpx-cli transport never binds runtime for new sessions even when eligible", async () => {
-  const state = createEmptyState();
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  delete config.transport.command;
-  config.transport.engine = "auto";
-  const service = new SessionService(config, store, state);
-  const session = await service.createSession("cli-auto", "codex", "backend");
-  expect(session.transportEngine).toBe("cli");
-  expect(state.sessions["cli-auto"]?.transport_engine).toBe("cli");
-});
-
-test("acpx-cli transport with strict runtime throws before state mutation", async () => {
-  const state = createEmptyState();
-  const store = new MemoryStateStore();
-  const config = createConfig();
-  delete config.transport.command;
-  config.transport.engine = "runtime";
-  const service = new SessionService(config, store, state);
-  await expect(service.createSession("cli-strict", "codex", "backend")).rejects.toThrow(
-    /requires transport.type = "acpx-bridge"/,
-  );
-  expect(state.sessions["cli-strict"]).toBeUndefined();
 });
 test("listRuntimeQueueRecoverySessions covers shared-physical aliases and worker bindings", () => {
   const state = createEmptyState();
@@ -2177,115 +2029,6 @@ test("resolveWorkerBindingSession resolves a pathless worker after its workspace
   expect(service.listRuntimeQueueRecoverySessions().map((session) => session.logicalSessionId)).toEqual([
     workerLid,
   ]);
-});
-
-test("attach to a sibling physical session inherits the sibling engine, not the config", async () => {
-  const config = createConfig();
-  const state = createEmptyState();
-  const sessions = new SessionService(config, new MemoryStateStore(), state);
-  const a = await sessions.createSession("aff-a", "codex", "backend");
-  expect(a.transportEngine).toBe("cli");
-  // Flip the config default to runtime AFTER A exists: a new alias on the
-  // same physical session must still inherit A's CLI binding.
-  config.transport.engine = "runtime";
-  const b = await sessions.attachSession(
-    "aff-b",
-    "codex",
-    "backend",
-    a.transportSession,
-  );
-  expect(b.transportSession).toBe(a.transportSession);
-  expect(b.transportEngine).toBe("cli");
-  expect(state.sessions["aff-b"]!.transport_engine).toBe("cli");
-});
-
-test("create fails closed on mixed-engine physical siblings", async () => {
-  const config = createConfig();
-  const state = createEmptyState();
-  const sessions = new SessionService(config, new MemoryStateStore(), state);
-  const a = await sessions.createSession("mix-a", "codex", "backend");
-  // Legacy/manual mixed state: same transport session, conflicting engines.
-  const rowA = state.sessions["mix-a"]!;
-  state.sessions["mix-b"] = {
-    ...rowA,
-    alias: "mix-b",
-    transport_engine: "runtime",
-    logical_session_id: "22222222-2222-4222-8222-222222222222",
-  };
-  expect(a.transportSession).toBeDefined();
-  await expect(
-    sessions.attachSession("mix-c", "codex", "backend", a.transportSession),
-  ).rejects.toThrow(/mixed engine ownership/);
-  // Failed create leaves no row behind.
-  expect(state.sessions["mix-c"]).toBeUndefined();
-});
-test("attach inherits a worker binding's runtime engine instead of config cli", async () => {
-  const config = createConfig();
-  const state = createEmptyState();
-  const sessions = new SessionService(config, new MemoryStateStore(), state);
-  // Production-shaped reusable worker binding: durable LID + runtime engine,
-  // no live worker (cold). Config still selects cli for new sessions.
-  state.orchestration.workerBindings["backend:codex:backend:main"] = {
-    sourceHandle: "backend:codex:backend:main",
-    coordinatorSession: "backend:main",
-    workspace: "backend",
-    targetAgent: "codex",
-    guardAcpOutput: true,
-    logicalSessionId: "worker-lid-1",
-    transportEngine: "runtime",
-  };
-  // Chat/control attach stores a guarded launch probe; pass the same shape so
-  // the candidate predicts the row's real dispatch identity.
-  const launch = resolveConfiguredAgentLaunch(config.agents.codex!, config.transport, { guardAcpOutput: true });
-  const attached = await sessions.attachSession(
-    "user-alias",
-    "codex",
-    "backend",
-    "backend:codex:backend:main",
-    launch.agentCommand,
-    launch.acpxAgent,
-    launch.agentArgv,
-  );
-  expect(attached.transportEngine).toBe("runtime");
-  expect(state.sessions["user-alias"]?.transport_engine).toBe("runtime");
-});
-
-test("attach fails closed on an engine-less worker binding sharing the name", async () => {
-  const config = createConfig();
-  const state = createEmptyState();
-  const sessions = new SessionService(config, new MemoryStateStore(), state);
-  // Same transport name, but the binding carries no resolvable identity: it
-  // can be neither proven in nor proven out of the group.
-  state.orchestration.workerBindings["backend:codex:backend:main"] = {
-    sourceHandle: "backend:codex:backend:main",
-    coordinatorSession: "backend:main",
-    workspace: "backend",
-    targetAgent: "codex",
-  };
-  await expect(
-    sessions.attachSession("user-alias", "codex", "backend", "backend:codex:backend:main"),
-  ).rejects.toThrow(/cannot be resolved/);
-  expect(state.sessions["user-alias"]).toBeUndefined();
-});
-test("worker binding engine resolution inherits the logical group's engine", async () => {
-  const config = createConfig();
-  // Explicit command: the launch identity is guard-independent, so the
-  // logical row and the worker candidate hash the same physical key.
-  config.agents.custom = { driver: "codex", command: "my-agent-bin" };
-  config.transport.engine = "cli";
-  const state = createEmptyState();
-  const sessions = new SessionService(config, new MemoryStateStore(), state);
-  const logical = await sessions.attachSession("user-alias", "custom", "backend", "backend:custom:main");
-  // The worker binding targets the same physical session: it must inherit
-  // cli, not re-derive from a (possibly drifted) config.
-  config.transport.engine = "runtime";
-  expect(
-    sessions.resolveEngineForWorkerBinding({
-      workerSession: "backend:custom:main",
-      targetAgent: "custom",
-      workspace: "backend",
-    }),
-  ).toBe("cli");
 });
 
 test("remove of a logical alias keeps the physical record while a cold worker binding survives", async () => {
