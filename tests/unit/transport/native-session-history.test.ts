@@ -23,15 +23,13 @@ test("maps ACP store user/agent messages into neutral history with ordered parts
         { type: "reasoning", text: "thinking" },
         {
           type: "tool",
-          tool: {
-            toolCallId: "t1",
-            toolName: "Read File",
-            kind: "read",
-            rawInput: { path: "a.ts" },
-            rawOutput: "export const x",
-            content: [{ type: "text", text: "export const x" }],
-            status: "success",
-          },
+          toolCallId: "t1",
+          toolName: "Read File",
+          kind: "read",
+          rawInput: { path: "a.ts" },
+          rawOutput: "export const x",
+          content: [{ type: "text", text: "export const x" }],
+          status: "success",
         },
         { type: "thought", text: "more thinking" },
         { type: "text", text: "second" },
@@ -61,32 +59,34 @@ test("ACP store tool parts preserve or recover machineToolName", () => {
     {
       type: "tool",
       machineToolName: "persisted-name",
-      tool: { toolCallId: "t1", toolName: "Display one", kind: "other", status: "success" },
+      toolCallId: "t1",
+      toolName: "Display one",
+      kind: "other",
+      status: "success",
     },
     {
       type: "tool",
-      tool: {
-        toolCallId: "t2",
-        toolName: "Display two",
-        kind: "execute",
-        rawInput: { path: "xd://mcp__xacpx_agent_send" },
-        status: "success",
-      },
+      toolCallId: "t2",
+      toolName: "Display two",
+      kind: "execute",
+      rawInput: { path: "xd://mcp__xacpx_agent_send" },
+      status: "success",
     },
     {
       type: "tool",
-      tool: {
-        toolCallId: "t3",
-        toolName: "Display three",
-        kind: "execute",
-        rawOutput: { details: { xdev: { tool: "mcp__terminal" } } },
-        status: "success",
-      },
+      toolCallId: "t3",
+      toolName: "Display three",
+      kind: "execute",
+      rawOutput: { details: { xdev: { tool: "mcp__terminal" } } },
+      status: "success",
     },
     {
       type: "tool",
       _meta: { claudeCode: { toolName: "Read" } },
-      tool: { toolCallId: "t4", toolName: "Display four", kind: "read", status: "success" },
+      toolCallId: "t4",
+      toolName: "Display four",
+      kind: "read",
+      status: "success",
     },
   ];
   const tools = mapAcpSessionMessagesToHistory([{ role: "agent", parts }])[0]!.parts!
@@ -107,7 +107,7 @@ test("ACP store mapper skips unknown shapes without throwing", () => {
     null,
     42,
     { role: "system", parts: [{ type: "text", text: "ignored" }] },
-    { role: "agent", parts: [null, { type: "image" }, { type: "tool", tool: null }] },
+    { role: "agent", parts: [null, { type: "image" }, { type: "tool" }] },
   ] as unknown as AcpSessionMessage[])).toEqual([{ role: "agent", text: "" }]);
 });
 
@@ -258,15 +258,13 @@ test("omp ACP store history recovery preserves agent_send receipt through histor
       role: "agent",
       parts: [{
         type: "tool",
-        tool: {
-          toolCallId: "call_omp_1",
-          toolName: "Send comm test to release agent",
-          kind: "execute",
-          rawInput: OMP_TOOL_INPUT,
-          rawOutput: OMP_TOOL_OUTPUT,
-          content: OMP_TOOL_OUTPUT.content,
-          status: "success",
-        },
+        toolCallId: "call_omp_1",
+        toolName: "Send comm test to release agent",
+        kind: "execute",
+        rawInput: OMP_TOOL_INPUT,
+        rawOutput: OMP_TOOL_OUTPUT,
+        content: OMP_TOOL_OUTPUT.content,
+        status: "success",
       }],
     }]);
 
