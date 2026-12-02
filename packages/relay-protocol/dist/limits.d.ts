@@ -106,3 +106,14 @@ export declare const ROUTER_COMMAND_MAX_LENGTH = 4096;
 export declare const ROUTER_AUTH_ENV_PATTERN: RegExp;
 /** Max base64 wire length that can decode to `maxDecodedBytes` (with padding). */
 export declare function maxBase64EncodedLength(maxDecodedBytes: number): number;
+export declare const MAX_REMOTE_ID_LENGTH = 256;
+export declare const MAX_REMOTE_SESSION_ID_LENGTH = 512;
+export declare const MAX_REMOTE_AGENT_LENGTH = 256;
+export declare const MAX_REMOTE_MODEL_LENGTH = 512;
+export declare const MAX_REMOTE_HANDOFF_CHARS = 100000;
+export declare const MAX_REMOTE_PROMPT_CHARS: number;
+export declare const MAX_REMOTE_EVENT_TEXT_CHARS: number;
+export declare const MAX_REMOTE_PARAMS_BYTES: number;
+export declare const MAX_REMOTE_SEQ: number;
+export declare const REMOTE_SESSION_LEASE_TTL_MS: number;
+export declare const REMOTE_SESSION_MAX_LEASES = 10000;

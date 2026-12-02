@@ -122,3 +122,16 @@ export const ROUTER_AUTH_ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export function maxBase64EncodedLength(maxDecodedBytes: number): number {
   return 4 * Math.ceil(Math.max(0, maxDecodedBytes) / 3);
 }
+
+// --- same-account remote execution hard limits -----------------------------
+export const MAX_REMOTE_ID_LENGTH = 256;
+export const MAX_REMOTE_SESSION_ID_LENGTH = 512;
+export const MAX_REMOTE_AGENT_LENGTH = 256;
+export const MAX_REMOTE_MODEL_LENGTH = 512;
+export const MAX_REMOTE_HANDOFF_CHARS = 100_000;
+export const MAX_REMOTE_PROMPT_CHARS = 256 * 1024;
+export const MAX_REMOTE_EVENT_TEXT_CHARS = 256 * 1024;
+export const MAX_REMOTE_PARAMS_BYTES = 256 * 1024;
+export const MAX_REMOTE_SEQ = Number.MAX_SAFE_INTEGER;
+export const REMOTE_SESSION_LEASE_TTL_MS = 24 * 60 * 60_000;
+export const REMOTE_SESSION_MAX_LEASES = 10_000;
