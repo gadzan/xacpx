@@ -60,30 +60,35 @@ export function mapAcpSessionMessagesToHistory(messages: AcpSessionMessage[]): N
 }
 
 function mapAcpToolPart(part: AcpSessionMessagePart): NativeHistoryPart | undefined {
-  if (!isRecord(part.tool)) return;
-  const tool = part.tool;
-  const toolName = typeof tool.toolName === "string" ? tool.toolName : "tool";
+  // A tool part with neither an id nor a name identifies nothing; skipping it
+  // keeps a malformed record readable instead of inventing an empty step.
+  if (typeof part.toolCallId !== "string" && typeof part.toolName !== "string") return undefined;
+  const toolName = typeof part.toolName === "string" && part.toolName
+    ? part.toolName
+    : typeof part.text === "string" && part.text
+      ? part.text
+      : "tool";
   const machineToolName = typeof part.machineToolName === "string"
     ? part.machineToolName
     : machineToolNameOf({
-      rawInput: tool.rawInput,
-      rawOutput: tool.rawOutput,
-      _meta: part._meta ?? tool._meta,
+      rawInput: part.rawInput,
+      rawOutput: part.rawOutput,
+      _meta: part._meta,
     });
-  const kind = isToolUseKind(tool.kind) ? tool.kind : classifyToolKind(toolName);
-  const status = tool.status === "running" || tool.status === "success" || tool.status === "error"
-    ? tool.status
+  const kind = isToolUseKind(part.kind) ? part.kind : classifyToolKind(toolName);
+  const status = part.status === "running" || part.status === "success" || part.status === "error"
+    ? part.status
     : "success";
   return {
     kind: "tool",
     tool: {
-      toolCallId: typeof tool.toolCallId === "string" ? tool.toolCallId : "",
+      toolCallId: typeof part.toolCallId === "string" ? part.toolCallId : "",
       toolName,
       ...(machineToolName !== undefined ? { machineToolName } : {}),
       kind,
-      ...(tool.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
-      ...(tool.content !== undefined ? { content: tool.content } : {}),
-      ...(tool.rawOutput !== undefined ? { rawOutput: tool.rawOutput } : {}),
+      ...(part.rawInput !== undefined ? { rawInput: part.rawInput } : {}),
+      ...(part.content !== undefined ? { content: part.content } : {}),
+      ...(part.rawOutput !== undefined ? { rawOutput: part.rawOutput } : {}),
       status,
     },
   };

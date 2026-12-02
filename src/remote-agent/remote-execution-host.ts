@@ -280,59 +280,25 @@ export class RemoteExecutionHost {
       signal: session.abort.signal,
     });
     session.turn = turn;
-    void this.driveTurn(session, payload.text, turn);
+    void this.driveTurn(session, turn);
     return { accepted: true, runId };
   }
 
-  private async driveTurn(session: HostSession, text: string, turn: NativeAcpTurnHandle): Promise<void> {
-    const parts: AcpSessionMessagePart[] = [];
-    let textOutput = "";
+  private async driveTurn(session: HostSession, turn: NativeAcpTurnHandle): Promise<void> {
     let result: XacpxTurnResult;
     try {
+      // The runtime owns the durable transcript: it persists the turn's text,
+      // reasoning and tool parts into the session store once the event stream
+      // closes. Writing a second copy here raced that write (two read-modify-
+      // writes on one record) and duplicated every turn in native history.
       for await (const event of turn.events) {
         this.emit(session, event);
-        if (event.type === "text_delta" && event.stream !== "thought") {
-          textOutput += event.text;
-          parts.push({ type: "text", text: event.text });
-        } else if (event.type === "text_delta") {
-          parts.push({ type: "reasoning", text: event.text });
-        } else if (event.type === "tool_call") {
-          parts.push({
-            type: "tool",
-            toolCallId: event.toolCallId,
-            toolName: event.title ?? event.text,
-            ...(machineToolNameOf({ rawInput: event.rawInput, rawOutput: event.rawOutput, _meta: (event as { _meta?: unknown })._meta })
-              ? { machineToolName: machineToolNameOf({ rawInput: event.rawInput, rawOutput: event.rawOutput, _meta: (event as { _meta?: unknown })._meta }) } : {}),
-            status: event.status,
-            kind: event.kind,
-            rawInput: event.rawInput,
-            rawOutput: event.rawOutput,
-            content: event.content,
-            locations: event.locations,
-          });
-        }
       }
       result = await turn.result;
     } catch (error) {
       result = { status: "failed", error: { message: error instanceof Error ? error.message : String(error) } };
     }
     session.turn = undefined;
-    try {
-      if (this.sessions.get(session.leaseId) !== session) return;
-      const record = await this.store.load(session.sessionKey);
-      if (record) {
-        await this.store.save({
-          ...record,
-          messages: [
-            ...record.messages,
-            { role: "user", parts: [{ type: "text", text }] },
-            { role: "agent", parts: [{ type: "text", text: textOutput }, ...parts.filter((part) => part.type !== "text")] },
-          ],
-        });
-      }
-    } catch (error) {
-      result = { status: "failed", error: { message: error instanceof Error ? error.message : String(error) } };
-    }
     this.emit(session, { type: "done", result });
   }
 

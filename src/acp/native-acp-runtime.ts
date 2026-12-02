@@ -704,17 +704,19 @@ class TurnTranscript {
     const toolCallId = event.toolCallId ?? `tool-${this.tools.size + 1}`;
     let part = this.tools.get(toolCallId);
     if (!part) {
-      part = { type: "tool", tool: { toolCallId } };
+      // Flat part, matching what every store reader (native history, the remote
+      // execution host) and writer uses: tool fields live on the part itself.
+      part = { type: "tool", toolCallId };
       this.tools.set(toolCallId, part);
       this.partsOut.push(part);
     }
-    const tool = part.tool as Record<string, unknown>;
-    if (event.title) tool.toolName = event.title;
-    if (event.kind) tool.kind = event.kind;
-    if (event.status) tool.status = event.status;
-    if (event.rawInput !== undefined) tool.rawInput = event.rawInput;
-    if (event.rawOutput !== undefined) tool.rawOutput = event.rawOutput;
-    if (event.content !== undefined) tool.content = event.content;
+    if (event.title) part.toolName = event.title;
+    if (event.kind) part.kind = event.kind;
+    if (event.status) part.status = event.status;
+    if (event.rawInput !== undefined) part.rawInput = event.rawInput;
+    if (event.rawOutput !== undefined) part.rawOutput = event.rawOutput;
+    if (event.content !== undefined) part.content = event.content;
+    if (event.locations !== undefined) part.locations = event.locations;
     const machineToolName = machineToolNameOf({
       rawInput: event.rawInput,
       rawOutput: event.rawOutput,
