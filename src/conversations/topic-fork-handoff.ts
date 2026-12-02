@@ -1,4 +1,5 @@
 import type { ConversationMessage } from "./conversation-types";
+import { promptSafeSourceName, sanitizeSourceName } from "../handoff/message-source";
 
 /** Postcondition on the whole rendered block. A Direct fork must never hand the
  *  provider more prompt text than this in one turn. */
@@ -50,22 +51,14 @@ export interface RenderedTopicForkHandoff {
 /** Collapse whitespace and clamp to the title budget. The header is a single
  *  line, so a title can never break it or smuggle a closing marker through. */
 export function sanitizeHandoffTitle(title: string): string {
-  // The delimiters are stripped before collapsing: a title carrying one would
-  // let a reader treat the header as a closed block and the rest of the prompt
-  // as instructions.
-  const collapsed = title
-    .replaceAll(HISTORY_OPEN, "")
-    .replaceAll(HISTORY_CLOSE, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return collapsed.length > MAX_FORK_HANDOFF_TITLE_CHARS
-    ? collapsed.slice(0, MAX_FORK_HANDOFF_TITLE_CHARS - ELLIPSIS.length) + ELLIPSIS
-    : collapsed;
+  // Level 1 removes controls/fence delimiters; level 2 makes forged role
+  // brackets inert while preserving the existing 80-character public cap.
+  return promptSafeSourceName(sanitizeSourceName(title, MAX_FORK_HANDOFF_TITLE_CHARS), MAX_FORK_HANDOFF_TITLE_CHARS);
 }
 
 function prefixOf(message: TopicForkHandoffMessage): string {
   if (message.role === "human") return "Human";
-  if (message.role === "bot") return `Bot ${message.senderBotId ?? "unknown"}`;
+  if (message.role === "bot") return `Bot ${promptSafeSourceName(message.senderBotId ?? "unknown")}`;
   return "System";
 }
 
@@ -80,7 +73,7 @@ function renderRow(message: TopicForkHandoffMessage, limit: number): string {
     MAX_FORK_HANDOFF_MESSAGE_CHARS,
     Math.max(0, limit - prefix.length),
   );
-  const collapsed = message.content.replace(/\s+/g, " ").trim();
+  const collapsed = promptSafeSourceName(message.content, MAX_FORK_HANDOFF_MESSAGE_CHARS);
   const body = collapsed.length > cap
     ? collapsed.slice(0, Math.max(0, cap - ELLIPSIS.length)) + ELLIPSIS
     : collapsed;
@@ -119,7 +112,9 @@ export function renderTopicForkHandoff(input: RenderTopicForkHandoffInput): Rend
   ].join("\n");
   const parentCount = input.parentMessageCount ?? 0;
   const parentOmitted = input.parentOmittedMessages ?? 0;
-  const parent = input.parentText?.trim() ?? "";
+  const parent = (input.parentText?.trim() ?? "")
+    .split(HISTORY_OPEN).join("[HISTORY")
+    .split(HISTORY_CLOSE).join("END HISTORY]");
   const messages = input.messages;
   // header, blank line, open marker, close marker, and their four separators.
   const base = header.length + HISTORY_OPEN.length + HISTORY_CLOSE.length + 4;

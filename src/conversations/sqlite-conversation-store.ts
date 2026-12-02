@@ -65,6 +65,11 @@ import type {
   TopicOperationKind,
   TopicOperationReceipt,
   TopicTeardownRetirement,
+  PendingTopicSwitch,
+  SetPendingTopicSwitchInput,
+  AgentSwitchCommitInput,
+  AgentSwitchRecord,
+  ParkTopicEngineInput,
 } from "./conversation-store";
 import { MAX_AUTOMATIC_MEMBER_TURNS, MAX_QUEUED_RUNS_PER_TOPIC, assignmentOutcomeOf, isRunCancelling, publicMessageMatchesRunScope, requestSnapshotMatches } from "./conversation-store";
 import type { RoutingAssignmentRecord } from "./conversation-router-types";
@@ -105,6 +110,10 @@ import {
   type RunWorkOutcome,
 } from "./conversation-work-graph";
 import { durableProgressReduction } from "./collaboration-policy";
+import { promptSafeSourceName } from "../handoff/message-source";
+import { PendingHandoffRegistry, type SwitchTarget } from "../handoff/switch-intent";
+import { parkedEngineKeyOf, type ParkedEngineAnchor } from "../handoff/parked-engines";
+import type { HandoffMode } from "../handoff/agent-handoff";
 
 export interface ConversationIdFactory {
   messageId: () => string;
@@ -191,6 +200,7 @@ interface MessageRow {
   group_say_json?: string | null;
   dispatched_session_json?: string | null;
   peer_receipt_json?: string | null;
+  agent_switch_json?: string | null;
   id: string;
   conversation_id: string;
   topic_id: string;
@@ -320,6 +330,50 @@ interface HandoffRow {
   consumed_at: string | null;
 }
 
+interface PendingSwitchRow {
+  topic_id: string;
+  conversation_id: string;
+  target_instance_id: string | null;
+  target_agent: string;
+  target_model: string | null;
+  target_effort: string | null;
+  revision: number;
+  clear_epoch: number;
+  requested_at: string;
+  reason: string | null;
+}
+
+interface AgentSwitchRow {
+  switch_id: string;
+  topic_id: string;
+  message_id: string;
+  from_target_json: string;
+  to_target_json: string;
+  handoff_text: string;
+  handoff_mode: string;
+  consumed: number;
+  consumed_at: string | null;
+  clear_epoch: number;
+  resume_used: number;
+  created_at: string;
+  seq: number;
+  revision: number;
+}
+
+interface ParkedEngineRow {
+  topic_id: string;
+  engine_key: string;
+  instance_id: string;
+  agent: string;
+  agent_launch_key: string;
+  cwd: string;
+  agent_session_id: string;
+  transport_session: string | null;
+  anchor_seq: number;
+  parked_at: string;
+  clear_epoch: number;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS conversation_bindings (
   chat_key TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, topic_id TEXT NOT NULL, revision TEXT NOT NULL
@@ -362,6 +416,51 @@ CREATE TABLE IF NOT EXISTS topic_context (
   conversation_id TEXT NOT NULL,
   context_generation INTEGER NOT NULL,
   updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS topic_pending_switches (
+  topic_id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  target_instance_id TEXT,
+  target_agent TEXT NOT NULL,
+  target_model TEXT,
+  target_effort TEXT,
+  revision INTEGER NOT NULL,
+  clear_epoch INTEGER NOT NULL,
+  requested_at TEXT NOT NULL,
+  reason TEXT
+);
+CREATE TABLE IF NOT EXISTS topic_agent_switches (
+  switch_id TEXT PRIMARY KEY,
+  topic_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  from_target_json TEXT NOT NULL,
+  to_target_json TEXT NOT NULL,
+  handoff_text TEXT NOT NULL,
+  handoff_mode TEXT NOT NULL,
+  consumed INTEGER NOT NULL DEFAULT 0,
+  consumed_at TEXT,
+  clear_epoch INTEGER NOT NULL,
+  resume_used INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  UNIQUE (topic_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_switches_topic_seq ON topic_agent_switches (topic_id, seq);
+CREATE TABLE IF NOT EXISTS topic_parked_engines (
+  topic_id TEXT NOT NULL,
+  engine_key TEXT NOT NULL,
+  instance_id TEXT NOT NULL,
+  agent TEXT NOT NULL,
+  agent_launch_key TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  transport_session TEXT,
+  anchor_seq INTEGER NOT NULL,
+  parked_at TEXT NOT NULL,
+  clear_epoch INTEGER NOT NULL,
+  PRIMARY KEY (topic_id, engine_key)
 );
 
 CREATE TABLE IF NOT EXISTS topic_request_receipts (
@@ -746,6 +845,7 @@ function mapMessage(row: MessageRow): ConversationMessage {
     ...(row.group_say_json ? { groupSay: JSON.parse(row.group_say_json) as ConversationMessage["groupSay"] } : {}),
     ...(row.dispatched_session_json ? { dispatchedSession: JSON.parse(row.dispatched_session_json) as ConversationMessage["dispatchedSession"] } : {}),
     ...(row.peer_receipt_json ? { peerReceipt: JSON.parse(row.peer_receipt_json) as ConversationMessage["peerReceipt"] } : {}),
+    ...(row.agent_switch_json ? { agentSwitch: JSON.parse(row.agent_switch_json) as ConversationMessage["agentSwitch"] } : {}),
     ...(optionalString(row.run_id) ? { runId: row.run_id as string } : {}),
     ...(optionalString(row.member_turn_id) ? { memberTurnId: row.member_turn_id as string } : {}),
     createdAt: row.created_at,
@@ -1030,6 +1130,7 @@ export class SqliteConversationStore implements ConversationStore {
     this.ensureRoundtableColumns();
     this.ensureMessageMemberTurnColumn();
     this.ensureForkedFromMessageColumn();
+    this.ensureAgentSwitchColumn();
     this.ensureExternalStopIngress();
     this.ensureLifecycleWorkspaceCleanupColumn();
     if (!this.sqlite.all<{ name: string }>("PRAGMA table_info(messages)").some(c => c.name === "input_metadata_json")) {
@@ -1041,6 +1142,12 @@ export class SqliteConversationStore implements ConversationStore {
     this.ensureBindingRevision();
     this.traces = new SqliteMemberTurnTraceStore(this.sqlite);
     this.reportPublicMemoryOrphans();
+  }
+
+  private ensureAgentSwitchColumn(): void {
+    if (!this.sqlite.all<{ name: string }>("PRAGMA table_info(messages)").some((column) => column.name === "agent_switch_json")) {
+      this.sqlite.exec("ALTER TABLE messages ADD COLUMN agent_switch_json TEXT");
+    }
   }
 
   private ensureBindingRevision(): void {
@@ -4722,6 +4829,232 @@ export class SqliteConversationStore implements ConversationStore {
     }, "immediate");
   }
 
+  private mapPendingSwitch(row: PendingSwitchRow): PendingTopicSwitch {
+    return {
+      topicId: row.topic_id,
+      target: {
+        ...(row.target_instance_id ? { instanceId: row.target_instance_id } : {}),
+        agent: row.target_agent,
+        ...(row.target_model ? { model: row.target_model } : {}),
+        ...(row.target_effort ? { effort: row.target_effort } : {}),
+      },
+      revision: Number(row.revision),
+      clearEpoch: Number(row.clear_epoch),
+      requestedAt: row.requested_at,
+      ...(row.reason ? { reason: row.reason } : {}),
+    };
+  }
+
+  private mapAgentSwitch(row: AgentSwitchRow): AgentSwitchRecord {
+    return {
+      switchId: row.switch_id,
+      topicId: row.topic_id,
+      fromTarget: JSON.parse(row.from_target_json) as SwitchTarget,
+      toTarget: JSON.parse(row.to_target_json) as SwitchTarget,
+      handoffText: row.handoff_text,
+      handoffMode: row.handoff_mode as HandoffMode,
+      consumed: row.consumed === 1,
+      ...(row.consumed_at ? { consumedAt: row.consumed_at } : {}),
+      clearEpoch: Number(row.clear_epoch),
+      resumeUsed: row.resume_used === 1,
+      createdAt: row.created_at,
+      seq: Number(row.seq),
+      revision: Number(row.revision),
+    };
+  }
+
+  private mapParkedEngine(row: ParkedEngineRow): ParkedEngineAnchor {
+    return {
+      instanceId: row.instance_id,
+      agent: row.agent,
+      agentLaunchKey: row.agent_launch_key,
+      cwd: row.cwd,
+      agentSessionId: row.agent_session_id,
+      ...(row.transport_session ? { transportSession: row.transport_session } : {}),
+      anchorSeq: Number(row.anchor_seq),
+      parkedAt: row.parked_at,
+    };
+  }
+
+  setPendingTopicSwitch(input: SetPendingTopicSwitchInput): PendingTopicSwitch {
+    return this.sqlite.transaction(() => {
+      const previous = this.getPendingTopicSwitch(input.topicId);
+      const record: PendingTopicSwitch = {
+        topicId: input.topicId,
+        target: { ...input.target },
+        revision: (previous?.revision ?? 0) + 1,
+        clearEpoch: input.clearEpoch ?? this.topicContextGeneration(input.topicId),
+        requestedAt: input.requestedAt ?? new Date().toISOString(),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      };
+      this.sqlite.run(
+        `INSERT INTO topic_pending_switches
+          (topic_id, conversation_id, target_instance_id, target_agent, target_model, target_effort, revision, clear_epoch, requested_at, reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(topic_id) DO UPDATE SET
+           conversation_id = excluded.conversation_id,
+           target_instance_id = excluded.target_instance_id,
+           target_agent = excluded.target_agent,
+           target_model = excluded.target_model,
+           target_effort = excluded.target_effort,
+           revision = excluded.revision,
+           clear_epoch = excluded.clear_epoch,
+           requested_at = excluded.requested_at,
+           reason = excluded.reason`,
+        [record.topicId, input.conversationId ?? this.messageConversationId(input.topicId), record.target.instanceId ?? null, record.target.agent, record.target.model ?? null,
+          record.target.effort ?? null, record.revision, record.clearEpoch, record.requestedAt, record.reason ?? null],
+      );
+      return record;
+    }, "immediate");
+  }
+
+  getPendingTopicSwitch(topicId: string): PendingTopicSwitch | undefined {
+    const row = this.sqlite.get<PendingSwitchRow>("SELECT * FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
+    if (!row || Number(row.clear_epoch) !== this.topicContextGeneration(topicId)) return undefined;
+    return this.mapPendingSwitch(row);
+  }
+
+  commitPendingTopicSwitchCas(topicId: string, expectedRevision: number): PendingTopicSwitch {
+    return this.sqlite.transaction(() => this.requirePendingSwitchRevision(topicId, expectedRevision), "immediate");
+  }
+
+  private requirePendingSwitchRevision(topicId: string, expectedRevision: number): PendingTopicSwitch {
+    const row = this.sqlite.get<PendingSwitchRow>("SELECT * FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
+    if (!row || Number(row.clear_epoch) !== this.topicContextGeneration(topicId)) {
+      throw new ConversationError("pending_switch_missing", `No pending switch for topic "${topicId}"`);
+    }
+    if (Number(row.revision) !== expectedRevision) {
+      throw new ConversationError("stale_switch_revision", `Pending switch revision changed from ${expectedRevision} to ${row.revision}`);
+    }
+    return this.mapPendingSwitch(row);
+  }
+
+  clearPendingTopicSwitch(topicId: string): void {
+    this.sqlite.run("DELETE FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
+  }
+
+  recordAgentSwitchCommit(input: AgentSwitchCommitInput): ConversationMessage {
+    return this.sqlite.transaction(() => {
+      const prior = this.sqlite.get<AgentSwitchRow>("SELECT * FROM topic_agent_switches WHERE switch_id = ?", [input.switchId]);
+      if (prior) {
+        if (prior.topic_id !== input.topicId) throw new ConversationError("switch_id_conflict", "switchId belongs to another topic");
+        const message = this.getMessage(prior.message_id);
+        if (!message) throw new ConversationError("agent_switch_corrupt", "switch boundary lost its timeline message");
+        return message;
+      }
+      const pending = this.requirePendingSwitchRevision(input.topicId, input.expectedRevision);
+      const conversationId = this.sqlite.get<PendingSwitchRow>("SELECT conversation_id FROM topic_pending_switches WHERE topic_id = ?", [input.topicId])?.conversation_id
+        ?? this.messageConversationId(input.topicId);
+      const now = input.now ?? new Date().toISOString();
+      const seq = this.allocateSeq(conversationId, input.topicId);
+      const messageId = this.ids.messageId();
+      const metadata = {
+        switchId: input.switchId,
+        fromTarget: input.fromTarget,
+        toTarget: input.toTarget,
+        handoffMode: input.handoffMode,
+        clearEpoch: pending.clearEpoch,
+        resumeUsed: input.resumeUsed === true,
+      };
+      const from = promptSafeSourceName(input.fromTarget.agent);
+      const to = promptSafeSourceName(input.toTarget.agent);
+      const model = input.toTarget.model ? ` (${promptSafeSourceName(input.toTarget.model)})` : "";
+      this.sqlite.run(
+        `INSERT INTO messages (id, conversation_id, topic_id, seq, role, content, created_at, agent_switch_json)
+         VALUES (?, ?, ?, ?, 'system', ?, ?, ?)`,
+        [messageId, conversationId, input.topicId, seq, `Switched ${from} → ${to}${model}`, now, JSON.stringify(metadata)],
+      );
+      this.sqlite.run(
+        `INSERT INTO topic_agent_switches
+          (switch_id, topic_id, message_id, from_target_json, to_target_json, handoff_text, handoff_mode, consumed, consumed_at,
+           clear_epoch, resume_used, created_at, seq, revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?)`,
+        [input.switchId, input.topicId, messageId, JSON.stringify(input.fromTarget), JSON.stringify(input.toTarget),
+          input.handoffText, input.handoffMode, pending.clearEpoch, input.resumeUsed === true ? 1 : 0, now, seq, pending.revision],
+      );
+      this.clearPendingTopicSwitch(input.topicId);
+      return this.getMessage(messageId)!;
+    }, "immediate");
+  }
+
+  private messageConversationId(topicId: string): string {
+    return this.sqlite.get<{ conversation_id: string }>("SELECT conversation_id FROM messages WHERE topic_id = ? ORDER BY seq DESC LIMIT 1", [topicId])?.conversation_id
+      ?? this.sqlite.get<{ conversation_id: string }>("SELECT conversation_id FROM topic_context WHERE topic_id = ?", [topicId])?.conversation_id
+      ?? "";
+  }
+
+  peekUnconsumedAgentSwitchHandoff(topicId: string): AgentSwitchRecord | undefined {
+    const row = this.sqlite.get<AgentSwitchRow>(
+      `SELECT * FROM topic_agent_switches
+       WHERE topic_id = ? AND consumed = 0 AND clear_epoch = ?
+         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.topic_id = topic_agent_switches.topic_id AND m.role = 'human' AND m.seq > topic_agent_switches.seq)
+       ORDER BY seq DESC LIMIT 1`,
+      [topicId, this.topicContextGeneration(topicId)],
+    );
+    return row ? this.mapAgentSwitch(row) : undefined;
+  }
+
+  markAgentSwitchConsumed(switchId: string, consumedAt: string): void {
+    this.sqlite.run(
+      "UPDATE topic_agent_switches SET consumed = 1, consumed_at = COALESCE(consumed_at, ?) WHERE switch_id = ? AND consumed = 0",
+      [consumedAt, switchId],
+    );
+  }
+
+  rebuildPendingSwitchHandoffs(topicId: string): PendingHandoffRegistry {
+    const registry = new PendingHandoffRegistry();
+    const epoch = this.topicContextGeneration(topicId);
+    const switches = this.sqlite.all<AgentSwitchRow>(
+      "SELECT * FROM topic_agent_switches WHERE topic_id = ? AND consumed = 0 AND clear_epoch = ? ORDER BY seq",
+      [topicId, epoch],
+    ).map((row) => ({ seq: Number(row.seq), event: { kind: "agent_switch" as const, text: row.handoff_text, clearEpoch: Number(row.clear_epoch), revision: Number(row.revision) } }));
+    const users = this.sqlite.all<{ seq: number }>(
+      "SELECT seq FROM messages WHERE topic_id = ? AND role = 'human' AND seq > 0 ORDER BY seq",
+      [topicId],
+    ).map((row) => ({ seq: Number(row.seq), event: { kind: "user_message" as const } }));
+    registry.rebuildFromBoundary(topicId, [...switches, ...users].sort((left, right) => left.seq - right.seq).map((entry) => entry.event));
+    return registry;
+  }
+
+  parkTopicEngine(input: ParkTopicEngineInput): void {
+    const epoch = this.topicContextGeneration(input.topicId);
+    const key = parkedEngineKeyOf(input.anchor);
+    this.sqlite.run(
+      `INSERT INTO topic_parked_engines
+        (topic_id, engine_key, instance_id, agent, agent_launch_key, cwd, agent_session_id, transport_session, anchor_seq, parked_at, clear_epoch)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(topic_id, engine_key) DO UPDATE SET
+         agent_session_id = excluded.agent_session_id,
+         transport_session = excluded.transport_session,
+         anchor_seq = excluded.anchor_seq,
+         parked_at = excluded.parked_at,
+         clear_epoch = excluded.clear_epoch`,
+      [input.topicId, key, input.anchor.instanceId, input.anchor.agent, input.anchor.agentLaunchKey, input.anchor.cwd,
+        input.anchor.agentSessionId, input.anchor.transportSession ?? null, input.anchor.anchorSeq, input.anchor.parkedAt, epoch],
+    );
+  }
+
+  getTopicParkedEngine(topicId: string, engineKey: string): ParkedEngineAnchor | undefined {
+    const row = this.sqlite.get<ParkedEngineRow>(
+      "SELECT * FROM topic_parked_engines WHERE topic_id = ? AND engine_key = ? AND clear_epoch = ?",
+      [topicId, engineKey, this.topicContextGeneration(topicId)],
+    );
+    return row ? this.mapParkedEngine(row) : undefined;
+  }
+
+  listTopicParkedEngines(topicId: string): ParkedEngineAnchor[] {
+    return this.sqlite.all<ParkedEngineRow>(
+      "SELECT * FROM topic_parked_engines WHERE topic_id = ? AND clear_epoch = ? ORDER BY parked_at",
+      [topicId, this.topicContextGeneration(topicId)],
+    ).map((row) => this.mapParkedEngine(row));
+  }
+
+  evictTopicParkedEngine(topicId: string, engineKey: string): boolean {
+    if (!this.sqlite.get("SELECT 1 AS ok FROM topic_parked_engines WHERE topic_id = ? AND engine_key = ?", [topicId, engineKey])) return false;
+    this.sqlite.run("DELETE FROM topic_parked_engines WHERE topic_id = ? AND engine_key = ?", [topicId, engineKey]);
+    return true;
+  }
+
   putTopicForkHandoff(input: TopicForkHandoff): void {
     this.sqlite.run(
       `INSERT INTO topic_fork_handoffs
@@ -4870,6 +5203,9 @@ export class SqliteConversationStore implements ConversationStore {
       "DELETE FROM topic_fork_handoffs WHERE conversation_id = ? AND topic_id = ?",
       [conversationId, topicId],
     );
+    this.sqlite.run("DELETE FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
+    this.sqlite.run("DELETE FROM topic_agent_switches WHERE topic_id = ?", [topicId]);
+    this.sqlite.run("DELETE FROM topic_parked_engines WHERE topic_id = ?", [topicId]);
     this.traces.deleteRows(conversationId, topicId);
     this.sqlite.run(
       `DELETE FROM pending_dispatches
@@ -4926,10 +5262,14 @@ export class SqliteConversationStore implements ConversationStore {
       this.sqlite.run("DELETE FROM run_budget_decisions WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", [conversationId]);
       this.sqlite.run("DELETE FROM member_turns WHERE conversation_id = ?", [conversationId]);
       this.sqlite.run("DELETE FROM bot_public_memory WHERE conversation_id = ?", [conversationId]);
+      this.sqlite.run("DELETE FROM topic_pending_switches WHERE conversation_id = ?", [conversationId]);
+      this.sqlite.run("DELETE FROM topic_agent_switches WHERE topic_id IN (SELECT topic_id FROM messages WHERE conversation_id = ?)", [conversationId]);
+      this.sqlite.run("DELETE FROM topic_parked_engines WHERE topic_id IN (SELECT topic_id FROM messages WHERE conversation_id = ?)", [conversationId]);
       this.sqlite.run("DELETE FROM messages WHERE conversation_id = ?", [conversationId]);
       this.sqlite.run("DELETE FROM topic_fork_handoffs WHERE conversation_id = ?", [conversationId]);
       this.sqlite.run("DELETE FROM routing_decisions WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", [conversationId]);
       this.sqlite.run("DELETE FROM recovery_attempts WHERE run_id IN (SELECT id FROM runs WHERE conversation_id = ?)", [conversationId]);
+      this.sqlite.run("DELETE FROM topic_parked_engines WHERE topic_id IN (SELECT topic_id FROM topic_seq WHERE conversation_id = ?)", [conversationId]);
       this.sqlite.run("DELETE FROM runs WHERE conversation_id = ?", [conversationId]);
       this.sqlite.run("DELETE FROM topic_seq WHERE conversation_id = ?", [conversationId]);
       this.sqlite.run("DELETE FROM topic_lifecycle WHERE conversation_id = ?", [conversationId]);
