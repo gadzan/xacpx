@@ -321,6 +321,24 @@ describe("NewSessionDialog", () => {
     expect(store.beginSessionCreation).toHaveBeenCalledWith("i1", "backend-codex", "codex", "backend", undefined, "gpt-5.2[high]");
   });
 
+  it("filters the new-session model list before selecting", async () => {
+    const { wrapper, store } = mountDialog({
+      agents: [{ name: "codex", driver: "codex" }],
+      workspaces: [{ name: "backend", cwd: "/b" }],
+      capabilityModels: ["gpt-5.2[high]", "gpt-5.2[low]"],
+      sessions: [],
+    });
+    await flushPromises();
+    await wrapper.get('[data-test="ns-model"]').trigger("focus");
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(2);
+    await wrapper.get('[data-test="model-picker-search"]').setValue("5.2[LOW]");
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(1);
+    await wrapper.get('[data-test="model-option"]').trigger("mousedown");
+    await wrapper.get('[data-test="ns-create"]').trigger("click");
+    await flushPromises();
+    expect(store.beginSessionCreation).toHaveBeenCalledWith("i1", "backend-codex", "codex", "backend", undefined, "gpt-5.2[low]");
+  });
+
   it("treats a literal \"default\" (or blank) model as the agent default — no override sent", async () => {
     const { wrapper, store } = mountDialog({
       agents: [{ name: "codex", driver: "codex" }],

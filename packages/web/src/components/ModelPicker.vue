@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Check, RefreshCw } from "lucide-vue-next";
+import { Check, RefreshCw, Search } from "lucide-vue-next";
 import type { AgentCapabilityState, CapabilityModel, SelectionEffect } from "@ganglion/xacpx-relay-protocol";
 import { classifySelection } from "@ganglion/xacpx-relay-protocol";
 import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
@@ -43,19 +43,27 @@ const { t } = useI18n();
 // pointerdown and Esc close it, Escape returns focus to the field) exactly like
 // every other dropdown.
 const dd = useDropdown();
+// Filtering is local to one open session. It never writes the saved/custom model
+// value; only clicking a candidate emits update:model.
+const query = ref("");
 // Esc returns focus to the trigger, and focus opens the list again — which
 // would make Esc a no-op. The close marks that focus as ours so the handler
 // below does not re-open on it.
 let focusIsReturn = false;
 const closeMenu = dd.closeMenu.bind(dd);
 dd.closeMenu = (options?: { focusTrigger?: boolean }) => {
+  query.value = "";
   focusIsReturn = true;
   closeMenu(options);
   focusIsReturn = false;
 };
+function openModelMenu(): void {
+  if (!dd.open) query.value = "";
+  dd.openMenu();
+}
 function onFocus(): void {
   if (focusIsReturn) return;
-  dd.openMenu();
+  openModelMenu();
 }
 
 const settled = computed(() => props.state.status === "loading" ? undefined : props.state);
@@ -65,6 +73,26 @@ const suggestions = computed((): CapabilityModel[] => {
   if (!state || state.status === "error" || !("suggestions" in state)) return [];
   return state.suggestions;
 });
+const normalizedQuery = computed(() => query.value.trim().toLowerCase());
+const filteredAdapterModels = computed(() => {
+  const needle = normalizedQuery.value;
+  if (!needle) return adapterModels.value;
+  return adapterModels.value.filter((entry) =>
+    entry.name.toLowerCase().includes(needle) || entry.modelId.toLowerCase().includes(needle));
+});
+const filteredSuggestions = computed(() => {
+  const needle = normalizedQuery.value;
+  if (!needle) return suggestions.value;
+  return suggestions.value.filter((entry) =>
+    entry.name.toLowerCase().includes(needle) || entry.modelId.toLowerCase().includes(needle));
+});
+const showDefault = computed(() => {
+  const needle = normalizedQuery.value;
+  return !needle || t("capability.defaultModel").toLowerCase().includes(needle);
+});
+const showModelSearch = computed(() => adapterModels.value.length + suggestions.value.length > 0);
+const noModelMatches = computed(() => !!normalizedQuery.value
+  && !showDefault.value && !filteredAdapterModels.value.length && !filteredSuggestions.value.length);
 const appliedModelId = computed(() => settled.value?.status === "ready" ? settled.value.appliedModelId : undefined);
 const effortOptions = computed(() => {
   // A list scoped to another model stays hidden; the error carry below is
@@ -180,8 +208,15 @@ onBeforeUnmount(() => {
 });
 
 function onCustom(event: Event): void {
-  emit("update:model", (event.target as HTMLInputElement).value);
-  dd.openMenu();
+  const value = (event.target as HTMLInputElement).value;
+  emit("update:model", value);
+  if (dd.open) query.value = value;
+  else {
+    // Typing in a closed field is an explicit filter intent, unlike focus/click
+    // which always reveal the full list first.
+    query.value = value;
+    dd.openMenu();
+  }
 }
 function onEffort(value: string): void {
   emit("update:effort", value);
@@ -207,7 +242,7 @@ function onEffort(value: string): void {
             :placeholder="t('capability.defaultModel')"
             class="w-full rounded-lg ui-well py-1.5 pl-3 pr-9 text-sm outline-none transition-colors"
             @focus="onFocus"
-            @click="dd.openMenu()"
+            @click="openModelMenu()"
             @input="onCustom"
           />
           <button
@@ -229,7 +264,18 @@ function onEffort(value: string): void {
             class="thin-scroll absolute z-30 max-h-80 w-full overflow-y-auto rounded-lg border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
             :class="openUpward ? 'bottom-full mb-1' : 'mt-1'"
             :style="listMaxHeight === null ? undefined : { maxHeight: `${listMaxHeight}px` }">
-          <li>
+          <!-- Sticky search stays put while only the rows scroll. The input owns
+               data-dd-panel through this list, so focus/click never dismisses it. -->
+          <li v-if="showModelSearch" class="sticky top-0 z-10 -mx-1 -mt-1 bg-glass-strong px-1 pb-1 pt-1">
+            <div class="flex h-8 items-center gap-2 rounded-sm border border-hairline bg-fill-track px-2">
+              <Search :size="14" class="shrink-0 text-fg-muted-overlay" />
+              <input v-model="query" type="search" data-test="model-picker-search"
+                     :aria-label="t('common.filter')" :placeholder="t('common.filter')"
+                     autocomplete="off"
+                     class="min-w-0 flex-1 bg-transparent text-ui text-fg outline-none placeholder:text-fg-muted-overlay" />
+            </div>
+          </li>
+          <li v-if="showDefault">
             <button type="button" data-test="model-picker-default"
                     class="flex h-[30px] w-full items-center rounded-item px-2 text-left text-ui"
                     :class="model === '' ? 'bg-fill-strong font-semibold text-fg' : 'text-fg-muted hover:bg-fill-hover'"
@@ -238,7 +284,7 @@ function onEffort(value: string): void {
               <Check v-if="model === ''" :size="16" class="shrink-0 text-accent-text" />
             </button>
           </li>
-          <li v-for="entry in adapterModels" :key="entry.modelId">
+          <li v-for="entry in filteredAdapterModels" :key="entry.modelId">
             <button type="button"
                 data-test="model-option"
                 :data-model-id="entry.modelId"
@@ -253,8 +299,8 @@ function onEffort(value: string): void {
               <span v-if="entry.name !== entry.modelId" class="block w-full truncate font-mono text-xs text-fg-muted-overlay">{{ entry.modelId }}</span>
             </button>
           </li>
-          <li v-if="suggestions.length" class="px-2 pb-1 pt-2 text-xs text-fg-muted-overlay">{{ t("capability.suggestion") }}</li>
-          <li v-for="entry in suggestions" :key="`suggestion:${entry.modelId}`">
+          <li v-if="filteredSuggestions.length" class="px-2 pb-1 pt-2 text-xs text-fg-muted-overlay">{{ t("capability.suggestion") }}</li>
+          <li v-for="entry in filteredSuggestions" :key="`suggestion:${entry.modelId}`">
             <button type="button"
                 data-test="model-suggestion"
                 :data-model-id="entry.modelId"
@@ -265,6 +311,9 @@ function onEffort(value: string): void {
               <span class="min-w-0 flex-1 truncate">{{ entry.modelId }}</span>
               <Check v-if="entry.modelId === model" :size="16" class="shrink-0 text-accent-text" />
             </button>
+          </li>
+          <li v-if="noModelMatches" data-test="model-picker-empty" class="px-2 py-3 text-sm text-fg-muted-overlay">
+            {{ t("common.noMatch") }}
           </li>
         </ul>
       </div>

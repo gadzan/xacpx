@@ -766,6 +766,7 @@ describe("Direct Bot Components", () => {
       capabilities: string[];
       workspace?: string;
       dedicatedWorkspace?: { name: string; path: string };
+      model?: string;
     }) {
       const instances = useInstancesStore();
       instances.instances = [
@@ -781,6 +782,7 @@ describe("Direct Bot Components", () => {
       const directBots = useDirectBotsStore();
       vi.spyOn(directBots, "loadBotDetail").mockResolvedValue({
         id: "bot_1", name: "Existing Bot", agent: "codex", workspace,
+        ...(options.model !== undefined ? { model: options.model } : {}),
         ...(options.dedicatedWorkspace ? { dedicatedWorkspace: options.dedicatedWorkspace } : {}),
         enabled: true, profileRevision: 1,
         createdAt: "2026-09-18T00:00:00.000Z", updatedAt: "2026-09-18T00:00:00.000Z",
@@ -793,6 +795,7 @@ describe("Direct Bot Components", () => {
       }));
       const existingBot: BotSummaryDto = {
         id: "bot_1", name: "Existing Bot", agent: "codex", workspace,
+        ...(options.model !== undefined ? { model: options.model } : {}),
         enabled: true, updatedAt: "2026-09-18T00:00:00.000Z",
       };
       const wrapper = mount(BotDialog, {
@@ -801,6 +804,43 @@ describe("Direct Bot Components", () => {
       });
       return { wrapper, updateSpy };
     }
+
+    it("filters the create-Bot model list and saves the selected id", async () => {
+      vi.spyOn(useInstancesStore(), "getAgentCapabilities").mockResolvedValue(readyCapability("runtime", [
+        { modelId: "gpt-saved", name: "GPT Saved" },
+        { modelId: "claude-latest", name: "Claude Latest" },
+      ], { fetchedAt: "2026-10-09T00:00:00.000Z" }));
+      const { wrapper, createSpy } = mountCreateDialog({ dedicated: false });
+      await flushPromises();
+      await wrapper.get('[data-test="bot-model"]').trigger("focus");
+      expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(2);
+      await wrapper.get('[data-test="model-picker-search"]').setValue("CLAUDE");
+      expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(1);
+      await wrapper.get('[data-test="model-option"]').trigger("mousedown");
+      await wrapper.find("#bot-name").setValue("Filtered Bot");
+      await wrapper.find("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(createSpy.mock.calls[0]?.[1]).toMatchObject({ name: "Filtered Bot", model: "claude-latest" });
+    });
+
+    it("opens a prefilled edit-Bot model list unfiltered and saves a filtered pick", async () => {
+      vi.spyOn(useInstancesStore(), "getAgentCapabilities").mockResolvedValue(readyCapability("runtime", [
+        { modelId: "gpt-saved", name: "GPT Saved" },
+        { modelId: "claude-latest", name: "Claude Latest" },
+      ], { fetchedAt: "2026-10-09T00:00:00.000Z" }));
+      const { wrapper, updateSpy } = mountEditDialog({ capabilities: [], model: "gpt-saved" });
+      await flushPromises();
+      expect((wrapper.get('[data-test="bot-model"]').element as HTMLInputElement).value).toBe("gpt-saved");
+      await wrapper.get('[data-test="bot-model"]').trigger("focus");
+      expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(2);
+      await wrapper.get('[data-test="model-picker-search"]').setValue("claude");
+      expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(1);
+      expect((wrapper.get('[data-test="bot-model"]').element as HTMLInputElement).value).toBe("gpt-saved");
+      await wrapper.get('[data-test="model-option"]').trigger("mousedown");
+      await wrapper.find("form").trigger("submit.prevent");
+      await flushPromises();
+      expect(updateSpy.mock.calls[0]?.[2]).toMatchObject({ model: "claude-latest" });
+    });
 
     it("does not offer a second dedicated workspace while editing a Bot that has none", async () => {
       // Requesting a fresh directory would orphan the one the Bot already owns: the
