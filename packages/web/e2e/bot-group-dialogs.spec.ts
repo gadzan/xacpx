@@ -207,6 +207,27 @@ for (const kind of ["bot", "group"] as const) {
   });
 }
 
+test("bot model picker filters by id while keeping the saved field value until selection", async ({ page }) => {
+  const models = Array.from({ length: 12 }, (_, i) => ({ modelId: `openai-codex/gpt-6-${i}`, name: `GPT-6 ${i}` }));
+  await page.route("**/api/instances/i1/rpc", async (route) => {
+    const { type } = route.request().postDataJSON() as { type: string };
+    if (type !== "control.agents.capabilities.get") return route.fallback();
+    await route.fulfill({ json: { result: readyCapability("runtime", models, { fetchedAt: "2026-10-10T00:00:00.000Z" }) } });
+  });
+
+  const dialog = await openDialog(page, "bot");
+  const field = dialog.getByTestId("bot-model");
+  await field.click();
+  const list = dialog.getByTestId("bot-model-list");
+  await expect(list.getByTestId("model-option")).toHaveCount(12);
+  await list.getByTestId("model-picker-search").fill("GPT-6-10");
+  await expect(list.getByTestId("model-option")).toHaveCount(1);
+  await expect(list).toBeVisible();
+  await expect(field).toHaveValue("");
+  await list.getByTestId("model-option").click();
+  await expect(field).toHaveValue("openai-codex/gpt-6-10");
+});
+
 test("the model list stays inside the form instead of running under the footer", async ({ page }) => {
   // A long model list used to open downward unconditionally, so a field near
   // the form's bottom edge pushed the panel under the fixed footer and the
@@ -247,4 +268,19 @@ test("the model list stays inside the form instead of running under the footer",
   // being clipped by the form.
   expect(m.flipped).toBe(true);
   expect(m.scrollHeight).toBeGreaterThan(m.clientHeight);
+
+  // The sticky search header stays at the top while the rows still reach the end.
+  const searchTopBefore = await list.getByTestId("model-picker-search").evaluate((el) => el.getBoundingClientRect().top);
+  await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const scrolled = await list.evaluate((el) => {
+    const search = el.querySelector('[data-test="model-picker-search"]')!.getBoundingClientRect();
+    const rows = [...el.querySelectorAll('[data-test="model-option"]')];
+    const last = rows.at(-1)!.getBoundingClientRect();
+    const panel = el.getBoundingClientRect();
+    return { searchTop: search.top, panelTop: panel.top, lastBottom: last.bottom, panelBottom: panel.bottom };
+  });
+  expect(scrolled.searchTop).toBeGreaterThanOrEqual(scrolled.panelTop - 1);
+  expect(Math.abs(scrolled.searchTop - searchTopBefore)).toBeLessThanOrEqual(1);
+  expect(scrolled.searchTop).toBeLessThan(scrolled.panelTop + 24);
+  expect(scrolled.lastBottom).toBeLessThanOrEqual(scrolled.panelBottom + 1);
 });

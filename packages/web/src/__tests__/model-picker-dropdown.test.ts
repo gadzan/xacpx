@@ -11,10 +11,10 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function mountPicker() {
+function mountPicker(models = [{ modelId: "gpt-5.5", name: "GPT 5.5" }]) {
   return mount(ModelPicker, {
     props: {
-      state: readyCapability("probe", [{ modelId: "gpt-5.5", name: "GPT 5.5" }], { fetchedAt: "2026-10-09T00:00:00.000Z" }),
+      state: readyCapability("probe", models, { fetchedAt: "2026-10-09T00:00:00.000Z" }),
       model: "",
       effort: "",
       modelTestId: "ns-model",
@@ -60,6 +60,62 @@ describe("ModelPicker dropdown contract", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await nextTick();
     expect(document.querySelector('[data-test="ns-model-list"]')).toBeNull();
+    w.unmount();
+  });
+
+  it("keeps the panel open when its search field is clicked and resets on reopen", async () => {
+    window.innerWidth = 1280;
+    const w = mountPicker([
+      { modelId: "gpt-5.5", name: "GPT 5.5" },
+      { modelId: "claude-latest", name: "Claude Latest" },
+    ]);
+    const field = w.get('[data-test="ns-model"]');
+    await field.trigger("focus");
+    await nextTick();
+    const search = w.get('[data-test="model-picker-search"]');
+    await search.trigger("click");
+    expect(w.find('[data-test="ns-model-list"]').exists()).toBe(true);
+    await search.setValue("claude");
+    expect(w.findAll('[data-test="model-option"]')).toHaveLength(1);
+
+    (search.element as HTMLInputElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await nextTick();
+    expect(w.find('[data-test="ns-model-list"]').exists()).toBe(false);
+
+    await field.trigger("focus");
+    await nextTick();
+    expect((w.get('[data-test="model-picker-search"]').element as HTMLInputElement).value).toBe("");
+    expect(w.findAll('[data-test="model-option"]')).toHaveLength(2);
+    w.unmount();
+  });
+
+  it("closes on an outside pointerdown even while the search field has focus", async () => {
+    window.innerWidth = 1280;
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const w = mountPicker();
+    await w.get('[data-test="ns-model"]').trigger("focus");
+    await w.get('[data-test="model-picker-search"]').setValue("gpt");
+    document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 4, clientY: 4 }));
+    await nextTick();
+    expect(w.find('[data-test="ns-model-list"]').exists()).toBe(false);
+    outside.remove();
+    w.unmount();
+  });
+
+  it("closes when Tab moves focus out of the panel search", async () => {
+    window.innerWidth = 1280;
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    const w = mountPicker();
+    await w.get('[data-test="ns-model"]').trigger("focus");
+    const search = w.get('[data-test="model-picker-search"]');
+    (search.element as HTMLInputElement).focus();
+    (search.element as HTMLInputElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    outside.focus();
+    await nextTick();
+    expect(w.find('[data-test="ns-model-list"]').exists()).toBe(false);
+    outside.remove();
     w.unmount();
   });
 

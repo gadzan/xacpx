@@ -53,6 +53,62 @@ describe("ModelPicker", () => {
     expect(wrapper.emitted("update:model")?.at(-1)).toEqual(["vendor/custom"]);
   });
 
+  it("filters adapter models by display name and id without touching the selected value", async () => {
+    const state = readyCapability("probe", [
+      { modelId: "vendor/Falcon-1", name: "Friendly Falcon" },
+      { modelId: "openai/gpt-5.5", name: "GPT 5.5" },
+    ], { fetchedAt: FETCHED });
+    const wrapper = mountPicker(state, "vendor/Falcon-1");
+    await wrapper.get('[data-test="ns-model"]').trigger("focus");
+    // Opening a prefilled picker always starts from the full list.
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(2);
+
+    await wrapper.get('[data-test="model-picker-search"]').setValue("FALCON");
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="model-option"]').attributes("data-model-id")).toBe("vendor/Falcon-1");
+    await wrapper.get('[data-test="model-picker-search"]').setValue("OPENAI/GPT");
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="model-option"]').attributes("data-model-id")).toBe("openai/gpt-5.5");
+    expect(wrapper.emitted("update:model")).toBeFalsy();
+    expect((wrapper.get('[data-test="ns-model"]').element as HTMLInputElement).value).toBe("vendor/Falcon-1");
+  });
+
+  it("filters suggestions by name/id and hides an empty group heading", async () => {
+    const state = emptyCapability(
+      { code: "discovery-available", message: "the adapter answered but advertised no models" },
+      "Use the default model or type a custom id.",
+      { fetchedAt: FETCHED, suggestions: ["config/Alpha", "other/Beta"] },
+    );
+    const wrapper = mountPicker(state);
+    await wrapper.get('[data-test="ns-model"]').trigger("focus");
+    await wrapper.get('[data-test="model-picker-search"]').setValue("CONFIG");
+    expect(wrapper.findAll('[data-test="model-suggestion"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="model-suggestion"]').attributes("data-model-id")).toBe("config/Alpha");
+    await wrapper.get('[data-test="model-picker-search"]').setValue("beta");
+    expect(wrapper.get('[data-test="model-suggestion"]').attributes("data-model-id")).toBe("other/Beta");
+    await wrapper.get('[data-test="model-picker-search"]').setValue("missing");
+    expect(wrapper.findAll('[data-test="model-suggestion"]')).toHaveLength(0);
+    expect(wrapper.get('[data-test="ns-model-list"]').text()).not.toContain("Suggestion, not adapter-verified");
+    expect(wrapper.get('[data-test="model-picker-empty"]').text()).toBe("No match");
+  });
+
+  it("filters from the main combobox while keeping custom model ids untouched", async () => {
+    const state = readyCapability("probe", [
+      { modelId: "gpt-5.2[high]", name: "GPT 5.2 high" },
+      { modelId: "claude-latest", name: "Claude Latest" },
+    ], { fetchedAt: FETCHED });
+    const wrapper = mountPicker(state);
+    await wrapper.get('[data-test="ns-model"]').trigger("focus");
+    await wrapper.get('[data-test="ns-model"]').setValue("gpt-5.2");
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(1);
+    expect(wrapper.get('[data-test="model-option"]').attributes("data-model-id")).toBe("gpt-5.2[high]");
+    expect(wrapper.emitted("update:model")?.at(-1)).toEqual(["gpt-5.2"]);
+
+    await wrapper.get('[data-test="ns-model"]').setValue("  vendor/custom  ");
+    expect(wrapper.find('[data-test="model-picker-empty"]').exists()).toBe(true);
+    expect(wrapper.emitted("update:model")?.at(-1)).toEqual(["  vendor/custom  "]);
+  });
+
   it("refreshes a verified catalog from the icon and stays selectable while it runs", async () => {
     const wrapper = mountPicker(readyCapability("cache", [{ modelId: "old" }], { fetchedAt: FETCHED }));
     expect(isSpinning(wrapper)).toBe(false);
