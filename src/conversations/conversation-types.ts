@@ -1,5 +1,7 @@
 import type { PromptAttachmentRef, ThreadForkSourcePointDto } from "@ganglion/xacpx-relay-protocol";
 import type { BotProfileSnapshot } from "../bots/bot-types";
+import type { HandoffMode } from "../handoff/agent-handoff";
+import type { SwitchTarget } from "../handoff/switch-intent";
 
 export type ConversationKind = "bot" | "group";
 export type ConversationLifecycle = "active" | "deleting";
@@ -309,6 +311,15 @@ export interface ConversationTopic {
   forkedFrom?: ConversationTopicFork;
 }
 
+export interface ConversationAgentSwitchMetadata {
+  switchId: string;
+  fromTarget: SwitchTarget;
+  toTarget: SwitchTarget;
+  handoffMode: HandoffMode;
+  clearEpoch: number;
+  resumeUsed: boolean;
+}
+
 export interface ConversationMessage {
   inputMetadata?: import("./direct-input-metadata").DirectInputMetadata;
   id: string;
@@ -357,6 +368,10 @@ export interface ConversationMessage {
    *  Topic that executed the delivery stays hidden and is never injected into
    *  human history. Never carries hidden runtime aliases. */
   peerReceipt?: DirectPeerReceipt;
+  /** Immutable agent/model switch boundary. Timeline projection renders this as
+   *  a system separator and never as Bot speech. Full handoff text lives in
+   *  `topic_agent_switches`, not in this public message row. */
+  agentSwitch?: ConversationAgentSwitchMetadata;
 }
 
 /** One Direct peer message projected onto a public Direct timeline. */
