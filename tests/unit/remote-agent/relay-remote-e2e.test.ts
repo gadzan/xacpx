@@ -1,0 +1,367 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { WebSocket, WebSocketServer } from "ws";
+
+import {
+  MSG,
+  RELAY_PROTOCOL_VERSION,
+  decodeEnvelope,
+  encodeEnvelope,
+  errorPayload,
+  isErrorPayload,
+  type RemoteExecCallPayload,
+  type RemoteSessionEventPayload,
+  type RelayEnvelope,
+} from "@ganglion/xacpx-relay-protocol";
+import { InstanceGateway, type GatewaySocket } from "../../../packages/relay/src/gateway/instance-gateway";
+import { RemoteExecutionHost, RemoteExecutionError } from "../../../src/remote-agent/remote-execution-host";
+import {
+  RemoteSessionClient,
+  type RemoteSessionTransport,
+} from "../../../src/remote-agent/remote-session-client";
+import type { XacpxRuntimeEvent } from "../../../src/bridge/engine/runtime/runtime-contract";
+
+const MOCK_AGENT = String.raw`
+import { createInterface } from "node:readline";
+function send(message) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n"); }
+function respond(id, result) { send({ id, result }); }
+function update(sessionId, value) { send({ method: "session/update", params: { sessionId, update: value } }); }
+const pending = new Map();
+let nextId = 1000;
+let pendingPrompt = null;
+function request(method, params) {
+  const id = nextId++;
+  return new Promise((resolve) => { pending.set(id, resolve); send({ id, method, params }); });
+}
+let model = "model-a";
+let effort = "medium";
+function configOptions() {
+  return [
+    { type: "select", id: "model", name: "Model", category: "model", currentValue: model,
+      options: [{ value: "model-a", name: "A" }, { value: "model-b", name: "B" }] },
+    { type: "select", id: "effort", name: "Effort", category: "thought_level", currentValue: effort,
+      options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+  ];
+}
+async function handle(message) {
+  if (!message.method) {
+    const resolve = pending.get(message.id);
+    if (resolve) { pending.delete(message.id); resolve(message); }
+    return;
+  }
+  const { id, method, params } = message;
+  if (method === "initialize") return respond(id, { protocolVersion: 1, agentCapabilities: { fs: true, terminal: true } });
+  if (method === "session/new") return respond(id, { sessionId: "mock-session", configOptions: configOptions() });
+  if (method === "session/set_model") { model = params.modelId; return respond(id, { configOptions: configOptions() }); }
+  if (method === "session/set_config_option") {
+    if (params.configId === "effort") effort = params.value;
+    return respond(id, { configOptions: configOptions() });
+  }
+  if (method === "session/close") return respond(id, {});
+  if (method === "session/cancel") {
+    if (pendingPrompt) { respond(pendingPrompt.id, { stopReason: "cancelled" }); pendingPrompt = null; }
+    return;
+  }
+  if (method === "session/prompt") {
+    const sessionId = params.sessionId;
+    const promptText = params.prompt.map((part) => part.text ?? "").join("");
+    if (promptText === "wait") { pendingPrompt = { id, sessionId }; return; }
+    const read = await request("fs/read_text_file", { sessionId, path: "hello.txt" });
+    await request("fs/write_text_file", { sessionId, path: "from-agent.txt", content: "written-over-relay" });
+    const terminal = await request("terminal/create", {
+      sessionId, command: process.execPath,
+      args: ["-e", "process.stdout.write(process.cwd())"], outputByteLimit: 4096,
+    });
+    const waited = await request("terminal/wait_for_exit", { sessionId, terminalId: terminal.result.terminalId });
+    const output = await request("terminal/output", { sessionId, terminalId: terminal.result.terminalId });
+    await request("terminal/release", { sessionId, terminalId: terminal.result.terminalId });
+    update(sessionId, {
+      sessionUpdate: "tool_call", toolCallId: "read-1", title: "Read hello", kind: "read", status: "completed",
+      rawInput: { _toolName: "Read", path: "hello.txt" }, rawOutput: { content: read.result.content },
+      content: [{ type: "content", content: { type: "text", text: read.result.content } }],
+    });
+    update(sessionId, {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: "REMOTE_REPORT:" + JSON.stringify({
+        read: read.result.content, waited: waited.result, output: output.result.output,
+      }) },
+    });
+    return respond(id, { stopReason: "end_turn" });
+  }
+  if (id !== undefined) send({ id, error: { code: -32601, message: "unknown method" } });
+}
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => { void handle(JSON.parse(line)).catch((error) => send({ id: undefined, error: { code: -32603, message: String(error) } })); });
+`;
+
+class Mailbox {
+  readonly messages: RelayEnvelope[] = [];
+  private readonly listeners = new Set<() => void>();
+  push(envelope: RelayEnvelope): void {
+    this.messages.push(envelope);
+    for (const listener of this.listeners) listener();
+  }
+  async wait(predicate: (envelope: RelayEnvelope) => boolean, timeoutMs = 5000): Promise<RelayEnvelope> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const index = this.messages.findIndex(predicate);
+      if (index >= 0) return this.messages.splice(index, 1)[0]!;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error("timed out waiting for relay envelope");
+      await new Promise<void>((resolve) => {
+        const listener = (): void => { this.listeners.delete(listener); resolve(); };
+        this.listeners.add(listener);
+        setTimeout(listener, remaining);
+      });
+    }
+  }
+}
+
+class RelayTransportError extends Error {
+  constructor(readonly code: string, message: string) { super(message); this.name = "RelayTransportError"; }
+}
+
+async function makeStack() {
+  const base = await mkdtemp(path.join(tmpdir(), "xacpx-relay-remote-e2e-"));
+  const workspaceA = path.join(base, "workspaceA");
+  const stateB = path.join(base, "stateB");
+  await mkdir(workspaceA, { recursive: true });
+  await mkdir(stateB, { recursive: true });
+  await writeFile(path.join(workspaceA, "AGENTS.md"), "# A instructions\n", "utf8");
+  await writeFile(path.join(workspaceA, "hello.txt"), "hello-from-A\n", "utf8");
+  await writeFile(path.join(base, "secret.txt"), "outside-secret\n", "utf8");
+  const agentPath = path.join(base, "mock-agent.mjs");
+  await writeFile(agentPath, MOCK_AGENT, "utf8");
+
+  const identities: Array<{ id: string; accountId: string; credential: string }> = [];
+  const gateway = new InstanceGateway({
+    instances: {
+      verifyCredential: (id: string, credential: string) => identities.find((entry) => entry.id === id && entry.credential === credential),
+      redeemPairingToken: () => null,
+      registerInstanceForAccount: () => { throw new Error("unused"); },
+      touch: () => {},
+    } as never,
+    accounts: { resolveLoginToken: () => null } as never,
+    requestTimeoutMs: 5000,
+    heartbeatIntervalMs: 60_000,
+  });
+  const wss = new WebSocketServer({ port: 0 });
+  await new Promise<void>((resolve) => wss.on("listening", () => resolve()));
+  wss.on("connection", (socket) => gateway.handleConnection(socket as unknown as GatewaySocket));
+  const port = (wss.address() as { port: number }).port;
+  const sockets: WebSocket[] = [];
+
+  const connect = async (accountId: string) => {
+    const id = `instance-${identities.length + 1}`;
+    const credential = `credential-${id}`;
+    identities.push({ id, accountId, credential });
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+    sockets.push(socket);
+    await new Promise<void>((resolve, reject) => { socket.once("open", () => resolve()); socket.once("error", reject); });
+    const mailbox = new Mailbox();
+    socket.on("message", (data) => {
+      const decoded = decodeEnvelope(String(data));
+      if (decoded.ok) mailbox.push(decoded.envelope);
+    });
+    socket.send(encodeEnvelope({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id: `auth-${id}`, type: MSG.instanceAuth, payload: { instanceId: id, credential } }));
+    expect((await mailbox.wait((envelope) => envelope.id === `auth-${id}`)).payload).toEqual({ ok: true });
+    await mailbox.wait((envelope) => envelope.type === MSG.agentDirectorySnapshot);
+    return { id, socket, mailbox };
+  };
+
+  let nextRpc = 0;
+  const rpc = async (client: { socket: WebSocket; mailbox: Mailbox }, type: string, payload: unknown): Promise<unknown> => {
+    const id = `rpc-${++nextRpc}`;
+    client.socket.send(encodeEnvelope({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id, type, payload }));
+    return (await client.mailbox.wait((envelope) => envelope.kind === "res" && envelope.id === id)).payload;
+  };
+
+  const a = await connect("account-a");
+  const b = await connect("account-a");
+  const eventListeners = new Set<(payload: RemoteSessionEventPayload) => void>();
+  const reverseListeners = new Set<(payload: RemoteExecCallPayload) => Promise<unknown>>();
+  const host = new RemoteExecutionHost({
+    stateDir: stateB,
+    agentOverrides: { mock: [process.execPath, agentPath] },
+    allowRemoteExecution: (agent) => agent === "mock",
+    transportFactory: ({ leaseId, sourceInstanceId }) => ({
+      sendCall: (call) => rpc(b, MSG.remoteExecCall, call),
+      sendEvent: (payload) => b.socket.send(encodeEnvelope({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "event", type: MSG.remoteSessionEvent, payload })),
+    }),
+  });
+
+  const forwardedOpenPayloads: unknown[] = [];
+  b.socket.once("close", () => { void host.dispose(); });
+  b.socket.on("message", (data) => {
+    const decoded = decodeEnvelope(String(data));
+    if (!decoded.ok || decoded.envelope.kind !== "req") return;
+    const envelope = decoded.envelope;
+    void (async () => {
+      const payload = envelope.payload as any;
+      if (envelope.type === MSG.remoteSessionOpen) forwardedOpenPayloads.push(payload);
+      let result: unknown;
+      try {
+        switch (envelope.type) {
+          case MSG.remoteSessionOpen: result = await host.handleOpen(payload); break;
+          case MSG.remoteSessionPrompt: result = await host.handlePrompt(payload); break;
+          case MSG.remoteSessionCancel: result = await host.handleCancel(payload); break;
+          case MSG.remoteSessionClose: result = await host.handleClose(payload); break;
+          case MSG.remoteSessionSetModel: result = await host.handleSetModel(payload); break;
+          case MSG.remoteSessionSetEffort: result = await host.handleSetEffort(payload); break;
+          case MSG.remoteModelCatalogRead: result = await host.handleReadModelCatalog(payload); break;
+          case MSG.remoteSessionNativeHistory: result = await host.handleReadNativeHistory(payload); break;
+          default: result = errorPayload("invalid-request", "unknown host request");
+        }
+      } catch (error) {
+        result = errorPayload(error instanceof RemoteExecutionError ? error.code : "REMOTE_HOST_FAILED", error instanceof Error ? error.message : String(error));
+      }
+      b.socket.send(encodeEnvelope({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "res", id: envelope.id, type: envelope.type, payload: result }));
+    })();
+  });
+  b.socket.on("message", (data) => {
+    const decoded = decodeEnvelope(String(data));
+    if (!decoded.ok || decoded.envelope.kind !== "event" || decoded.envelope.type !== MSG.remoteSessionEvent) return;
+    const event = decoded.envelope.payload as RemoteSessionEventPayload;
+    if (event.event.type === "closed") void host.onSourceDisconnected({ leaseId: event.leaseId, sourceInstanceId: a.id });
+  });
+  a.socket.on("message", (data) => {
+    const decoded = decodeEnvelope(String(data));
+    if (!decoded.ok || decoded.envelope.kind !== "req" || decoded.envelope.type !== MSG.remoteExecCall) return;
+    const envelope = decoded.envelope;
+    void (async () => {
+      let result: unknown;
+      for (const listener of reverseListeners) {
+        result = await listener(envelope.payload as RemoteExecCallPayload);
+      }
+      a.socket.send(encodeEnvelope({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "res", id: envelope.id, type: envelope.type, payload: result }));
+    })();
+  });
+
+  const transport: RemoteSessionTransport = {
+    request: async <T,>(type: string, payload: unknown): Promise<T> => {
+      const response = await rpc(a, type, payload);
+      if (isErrorPayload(response)) throw new RelayTransportError(response.error.code, response.error.message);
+      return response as T;
+    },
+    onEvent: (listener) => {
+      eventListeners.add(listener);
+      a.socket.on("message", (data) => {
+        const decoded = decodeEnvelope(String(data));
+        if (decoded.ok && decoded.envelope.kind === "event" && decoded.envelope.type === MSG.remoteSessionEvent) {
+          listener(decoded.envelope.payload as RemoteSessionEventPayload);
+        }
+      });
+      return () => eventListeners.delete(listener);
+    },
+    onReverseCall: (listener) => {
+      reverseListeners.add(listener);
+      return () => reverseListeners.delete(listener);
+    },
+  };
+  const client = new RemoteSessionClient({ workspaceCwd: workspaceA, transport });
+  const cleanup = async (): Promise<void> => {
+    client.dispose();
+    await host.dispose();
+    for (const socket of sockets.splice(0)) socket.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
+  return { base, workspaceA, stateB, a, b, host, client, connect, forwardedOpenPayloads, cleanup };
+}
+
+const stacks: Array<Awaited<ReturnType<typeof makeStack>>> = [];
+afterEach(async () => {
+  await Promise.all(stacks.splice(0).map((stack) => stack.cleanup()));
+});
+
+async function collect(events: AsyncIterable<XacpxRuntimeEvent>): Promise<XacpxRuntimeEvent[]> {
+  const out: XacpxRuntimeEvent[] = [];
+  for await (const event of events) out.push(event);
+  return out;
+}
+
+describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => {
+  test("prompt round-trip reads/writes/executes on A, preserves tool identity, catalogs, history, and path privacy", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
+    expect(opened.sessionId).toBe("mock-session");
+    expect(JSON.stringify(stack.forwardedOpenPayloads)).not.toContain(stack.workspaceA);
+    expect(JSON.stringify(stack.forwardedOpenPayloads)).toContain("AGENTS.md");
+    expect((await readdir(path.join(opened.mirrorRoot, "fs"))).sort()).toEqual(["AGENTS.md"]);
+
+    const turn = await stack.client.prompt(opened.leaseId, "run");
+    const events = await collect(turn.events);
+    const result = await turn.result;
+    expect(result.status).toBe("completed");
+    expect(await readFile(path.join(stack.workspaceA, "from-agent.txt"), "utf8")).toBe("written-over-relay");
+    const tool = events.find((event) => event.type === "tool_call") as any;
+    expect(tool).toMatchObject({ machineToolName: "Read", toolCallId: "read-1", status: "completed" });
+    expect(tool.rawInput).toMatchObject({ _toolName: "Read", path: "hello.txt" });
+    expect(tool.content).toBeDefined();
+    const text = events.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join("");
+    expect(text).toContain("hello-from-A");
+    expect(text).not.toContain(stack.workspaceA);
+    expect(text).toContain(opened.mirrorRoot.replaceAll("\\", "/"));
+    expect((await readdir(path.join(opened.mirrorRoot, "fs"))).sort()).toEqual(["AGENTS.md"]);
+
+    expect(await stack.client.readModelCatalog(opened.leaseId, "mock")).toEqual({
+      models: [{ id: "model-a", name: "A" }, { id: "model-b", name: "B" }],
+    });
+    expect(await stack.client.setModel(opened.leaseId, "model-b")).toEqual({ ok: true });
+    expect(await stack.client.setEffort(opened.leaseId, "high")).toEqual({ ok: true });
+    const history = await stack.client.readNativeHistory(opened.leaseId);
+    const historyTool = history.messages.flatMap((message) => message.parts ?? []).find((part) => part.kind === "tool") as any;
+    expect(historyTool.machineToolName).toBe("Read");
+    expect(historyTool.rawInput).toMatchObject({ path: "hello.txt" });
+    expect(history.messages.some((message) => message.text.includes("REMOTE_REPORT"))).toBe(true);
+
+    await stack.client.closeSession(opened.leaseId);
+    expect(stack.client.activeLeases()).toBe(0);
+    expect(stack.host.activeLeases()).toBe(0);
+  });
+
+  test("cross-account and unauthorized agents fail closed", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const foreign = await stack.connect("account-b");
+    for (const [target, agent, code] of [[foreign.id, "mock", "DELIVERY_DENIED"], [stack.b.id, "forbidden", "REMOTE_AGENT_NOT_ALLOWED"]] as const) {
+      let error: Error | undefined;
+      try {
+        await stack.client.openSession({ targetInstanceId: target, agent });
+      } catch (caught) {
+        error = caught instanceof Error ? caught : new Error(String(caught));
+      }
+      expect((error as RelayTransportError).code).toBe(code);
+    }
+    expect(stack.client.activeLeases()).toBe(0);
+    expect(stack.host.activeLeases()).toBe(0);
+  });
+
+  test("B disconnect cancels A's run and cleans both lease sides", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
+    // A control-frame event uses a synthetic run and exercises the same closed path.
+    const turn = await stack.client.prompt(opened.leaseId, "wait");
+    stack.b.socket.close();
+    expect((await turn.result).status).toBe("cancelled");
+    expect(stack.client.activeLeases()).toBe(0);
+    expect(stack.host.activeLeases()).toBe(0);
+  });
+
+  test("A disconnect automatically aborts the host turn and removes its lease", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
+    await stack.client.prompt(opened.leaseId, "wait");
+    stack.a.socket.close();
+    const deadline = Date.now() + 3000;
+    while (stack.host.activeLeases() > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(stack.host.activeLeases()).toBe(0);
+    expect(opened.leaseId).toBeTruthy();
+  });
+});
