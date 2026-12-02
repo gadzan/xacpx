@@ -1,0 +1,648 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  AcpClient,
+  type AcpClientOptions,
+  type AcpRuntimeEvent,
+} from "../../../src/acp/acp-client";
+import { machineToolNameOf } from "../../../src/transport/machine-tool-name";
+
+const MOCK_AGENT_SOURCE = String.raw`
+import { appendFileSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const logFile = process.env.MOCK_AGENT_LOG;
+function record(message) {
+  if (logFile) appendFileSync(logFile, JSON.stringify(message) + "\n");
+}
+function send(message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+}
+function respond(id, result) { send({ id, result }); }
+function fail(id, code, message) { send({ id, error: { code, message } }); }
+function update(sessionId, value) {
+  send({ method: "session/update", params: { sessionId, update: value } });
+}
+
+const pendingRequests = new Map();
+let nextRequestId = 1000;
+function request(method, params) {
+  const id = nextRequestId++;
+  return new Promise((resolve) => {
+    pendingRequests.set(id, resolve);
+    record({ id, method, params });
+    send({ id, method, params });
+  });
+}
+
+const sessions = new Map();
+let nextSession = 1;
+let pendingPrompt = null;
+const modelOption = {
+  type: "select",
+  id: "model",
+  name: "Model",
+  category: "model",
+  currentValue: "model-a",
+  options: [
+    { value: "model-a", name: "Model A" },
+    { value: "model-b", name: "Model B" },
+  ],
+};
+const effortOption = {
+  type: "select",
+  id: "effort",
+  name: "Effort",
+  category: "thought_level",
+  currentValue: "medium",
+  options: [
+    { value: "low", name: "Low" },
+    { value: "high", name: "High" },
+  ],
+};
+const modes = {
+  currentModeId: "code",
+  availableModes: [{ id: "code", name: "Code" }, { id: "ask", name: "Ask" }],
+};
+
+function promptText(prompt) {
+  return Array.isArray(prompt)
+    ? prompt.map((block) => block?.type === "text" ? block.text : "").join("")
+    : String(prompt ?? "");
+}
+
+async function handle(message) {
+  if (!message.method) {
+    record(message);
+    const resolve = pendingRequests.get(message.id);
+    if (resolve) {
+      pendingRequests.delete(message.id);
+      resolve(message);
+    }
+    return;
+  }
+
+  record(message);
+  const { id, method, params } = message;
+  switch (method) {
+    case "initialize":
+      respond(id, {
+        protocolVersion: 1,
+        authMethods: [{ id: "token", name: "Token", description: "test auth" }],
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { embeddedContext: true },
+          sessionCapabilities: { list: {}, resume: {}, close: {} },
+        },
+      });
+      return;
+    case "authenticate":
+      respond(id, {});
+      return;
+    case "session/new": {
+      const sessionId = "acp-" + nextSession++;
+      sessions.set(sessionId, { cwd: params.cwd, title: "Session " + sessionId });
+      respond(id, { sessionId, modes, configOptions: [modelOption, effortOption] });
+      return;
+    }
+    case "session/load":
+      sessions.set(params.sessionId, { cwd: params.cwd, title: "Loaded" });
+      respond(id, { modes, configOptions: [modelOption, effortOption] });
+      return;
+    case "session/resume":
+      sessions.set(params.sessionId, { cwd: params.cwd, title: "Resumed" });
+      respond(id, { modes, configOptions: [modelOption, effortOption] });
+      return;
+    case "session/list":
+      respond(id, {
+        sessions: [...sessions.entries()].map(([sessionId, session]) => ({
+          sessionId,
+          cwd: session.cwd,
+          title: session.title,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        })),
+      });
+      return;
+    case "session/close":
+      sessions.delete(params.sessionId);
+      respond(id, {});
+      return;
+    case "session/set_mode":
+      respond(id, {});
+      return;
+    case "session/set_model":
+      if (params.modelId === "bad") fail(id, -32602, "model does not exist");
+      else fail(id, -32602, "session/set_model semantics are unsupported");
+      return;
+    case "session/set_config_option":
+      respond(id, {
+        configOptions: [modelOption, effortOption].map((option) =>
+          option.id === params.configId
+            ? { ...option, currentValue: String(params.value) }
+            : option,
+        ),
+      });
+      return;
+    case "session/cancel":
+      if (pendingPrompt) {
+        respond(pendingPrompt.id, { stopReason: "cancelled" });
+        pendingPrompt = null;
+      }
+      return;
+    case "session/prompt": {
+      const sessionId = params.sessionId;
+      const text = promptText(params.prompt);
+      if (text === "wait") {
+        update(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "waiting" },
+        });
+        pendingPrompt = { id, sessionId };
+        return;
+      }
+
+      if (text === "stream") {
+        update(sessionId, {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Thinking" },
+          messageId: "thought-1",
+        });
+        update(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Hello" },
+          messageId: "message-1",
+        });
+        update(sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: " world" },
+          messageId: "message-1",
+        });
+
+        const toolCalls = [
+          {
+            toolCallId: "claude-tool",
+            title: "Claude read",
+            kind: "read",
+            status: "in_progress",
+            rawInput: { file_path: "README.md" },
+            rawOutput: { provider: "claude" },
+            content: [{ type: "content", content: { type: "text", text: "claude content" } }],
+            _meta: { claudeCode: { toolName: "Read" } },
+          },
+          {
+            toolCallId: "qoder-tool",
+            title: "Qoder search",
+            kind: "search",
+            status: "in_progress",
+            rawInput: { query: "acp" },
+            content: [],
+            _meta: { qoder: { toolName: "Grep" } },
+          },
+          {
+            toolCallId: "codex-tool",
+            title: "Codex MCP",
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { server: "filesystem", tool: "read_file" },
+            content: [],
+          },
+          {
+            toolCallId: "cursor-tool",
+            title: "Cursor edit",
+            kind: "edit",
+            status: "in_progress",
+            rawInput: { _toolName: "edit_file", path: "src/index.ts" },
+            content: [],
+          },
+          {
+            toolCallId: "omp-tool",
+            title: "OMP device",
+            kind: "execute",
+            status: "in_progress",
+            rawInput: { path: "xd://omp/terminal", command: "pwd" },
+            rawOutput: { details: {} },
+            content: [],
+          },
+        ];
+        for (const toolCall of toolCalls) {
+          update(sessionId, { sessionUpdate: "tool_call", ...toolCall });
+        }
+        update(sessionId, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "omp-tool",
+          status: "completed",
+          rawInput: { path: "xd://omp/terminal", command: "pwd" },
+          rawOutput: { details: { xdev: { tool: "omp_terminal" } } },
+          content: [{ type: "content", content: { type: "text", text: "omp output" } }],
+          _meta: { complete: true },
+        });
+        update(sessionId, {
+          sessionUpdate: "plan",
+          entries: [{ content: "Inspect", priority: "high", status: "completed" }],
+        });
+        update(sessionId, {
+          sessionUpdate: "usage_update",
+          used: 20,
+          size: 100,
+          cost: { amount: 0.01, currency: "USD" },
+        });
+        respond(id, { stopReason: "end_turn", _meta: { trace: "done" } });
+        return;
+      }
+
+      if (text === "callbacks" || text === "defaults") {
+        const permission = await request("session/request_permission", {
+          sessionId,
+          toolCall: { toolCallId: "permission-tool", title: "Sensitive tool", rawInput: { action: "test" } },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        });
+        const elicitation = text === "callbacks"
+          ? await request("elicitation/create", {
+              sessionId,
+              mode: "form",
+              message: "Pick an answer",
+              requestedSchema: {
+                type: "object",
+                properties: { answer: { type: "string" } },
+                required: ["answer"],
+              },
+            })
+          : null;
+        const read = await request("fs/read_text_file", {
+          sessionId,
+          path: "hello.txt",
+          line: 1,
+          limit: 1,
+        });
+        await request("fs/write_text_file", {
+          sessionId,
+          path: "written.txt",
+          content: "written by agent",
+        });
+        const terminal = await request("terminal/create", {
+          sessionId,
+          command: process.execPath,
+          args: ["-e", "process.stdout.write('terminal-ok')"],
+          outputByteLimit: 1024,
+        });
+        const terminalId = terminal.result.terminalId;
+        const waited = await request("terminal/wait_for_exit", { sessionId, terminalId });
+        const output = await request("terminal/output", { sessionId, terminalId });
+        await request("terminal/kill", { sessionId, terminalId });
+        await request("terminal/release", { sessionId, terminalId });
+
+        if (text === "defaults") {
+          const escaped = await request("fs/read_text_file", {
+            sessionId,
+            path: "../outside.txt",
+          });
+          const written = readFileSync("written.txt", "utf8");
+          update(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: JSON.stringify({
+                permission: permission.result,
+                read: read.result,
+                written,
+                waited: waited.result,
+                output: output.result,
+                escaped: escaped.error?.message,
+              }),
+            },
+          });
+        } else {
+          update(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "callbacks complete" },
+          });
+        }
+        respond(id, { stopReason: "end_turn" });
+        return;
+      }
+
+      update(sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "echo:" + text },
+      });
+      respond(id, { stopReason: "end_turn" });
+      return;
+    }
+    default:
+      if (id !== undefined) fail(id, -32601, "method not found");
+  }
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  void handle(JSON.parse(line)).catch((error) => record({ handlerError: String(error) }));
+});
+`;
+
+const temporaryDirectories: string[] = [];
+const clients: AcpClient[] = [];
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((client) => client.close()));
+  await Promise.all(temporaryDirectories.splice(0).map((directory) =>
+    rm(directory, { recursive: true, force: true }),
+  ));
+});
+
+async function startClient(options: Partial<AcpClientOptions> = {}): Promise<{
+  client: AcpClient;
+  directory: string;
+  logPath: string;
+}> {
+  const directory = await mkdtemp(join(tmpdir(), "xacpx-acp-client-"));
+  temporaryDirectories.push(directory);
+  const agentPath = join(directory, "mock-agent.mjs");
+  const logPath = join(directory, "agent.jsonl");
+  await writeFile(agentPath, MOCK_AGENT_SOURCE, "utf8");
+  await writeFile(logPath, "", "utf8");
+  const client = await AcpClient.connect({
+    command: process.execPath,
+    args: [agentPath],
+    cwd: directory,
+    ...options,
+    agentProcessEnv: { MOCK_AGENT_LOG: logPath, ...options.agentProcessEnv },
+  });
+  clients.push(client);
+  return { client, directory, logPath };
+}
+
+async function readLog(logPath: string): Promise<Array<Record<string, any>>> {
+  try {
+    const text = await readFile(logPath, "utf8");
+    return text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+async function collectEvents(events: AsyncIterable<AcpRuntimeEvent>): Promise<AcpRuntimeEvent[]> {
+  const collected: AcpRuntimeEvent[] = [];
+  for await (const event of events) collected.push(event);
+  return collected;
+}
+
+describe("AcpClient", () => {
+  test("runs ACP v1 lifecycle, streams updates, preserves tool fields, and falls back for unsupported set-model", async () => {
+    const { client, directory, logPath } = await startClient();
+    const initialized = await client.initialize({
+      _meta: { claudeCode: { options: { verbose: true } } },
+    });
+    expect(initialized.protocolVersion).toBe(1);
+
+    const created = await client.newSession({
+      cwd: directory,
+      mcpServers: [],
+      systemPrompt: { mode: "append", content: [{ type: "text", text: "Be precise" }] },
+      _meta: { claudeCode: { options: { model: "model-a", effort: "high" } } },
+    });
+    const sessionId = created.sessionId;
+    expect(created.modes?.currentModeId).toBe("code");
+
+    const turn = client.prompt({
+      sessionId,
+      prompt: [{ type: "text", text: "stream" }],
+      _meta: { trace: "prompt-meta" },
+    });
+    const events = await collectEvents(turn.events);
+    expect(await turn.result).toEqual({ stopReason: "end_turn", _meta: { trace: "done" } });
+
+    expect(events.filter((event): event is Extract<AcpRuntimeEvent, { type: "text_delta" }> =>
+      event.type === "text_delta",
+    ).map((event) => event.text).join("")).toBe("ThinkingHello world");
+    expect(events).toContainEqual({
+      type: "status",
+      text: "Inspect",
+      tag: "plan",
+      entries: [{ content: "Inspect", priority: "high", status: "completed" }],
+    });
+    expect(events).toContainEqual({
+      type: "status",
+      text: "20/100",
+      tag: "usage",
+      used: 20,
+      size: 100,
+      cost: { amount: 0.01, currency: "USD" },
+    });
+
+    const tools = events.filter((event): event is Extract<AcpRuntimeEvent, { type: "tool_call" }> =>
+      event.type === "tool_call",
+    );
+    const byId = new Map(tools.map((event) => [event.toolCallId, event]));
+    expect(machineToolNameOf(byId.get("claude-tool")!, "claude")).toBe("Read");
+    expect(machineToolNameOf(byId.get("qoder-tool")!, "qoder")).toBe("Grep");
+    expect(machineToolNameOf(byId.get("codex-tool")!, "codex")).toBe("read_file");
+    expect(machineToolNameOf(byId.get("cursor-tool")!, "cursor")).toBe("edit_file");
+    expect(machineToolNameOf(byId.get("omp-tool")!, "omp")).toBe("omp_terminal");
+    expect(byId.get("claude-tool")).toMatchObject({
+      rawInput: { file_path: "README.md" },
+      rawOutput: { provider: "claude" },
+      content: [{ type: "content", content: { type: "text", text: "claude content" } }],
+      _meta: { claudeCode: { toolName: "Read" } },
+    });
+    expect(byId.get("omp-tool")).toMatchObject({
+      tag: "tool_call_update",
+      status: "completed",
+      rawInput: { path: "xd://omp/terminal", command: "pwd" },
+      rawOutput: { details: { xdev: { tool: "omp_terminal" } } },
+      content: [{ type: "content", content: { type: "text", text: "omp output" } }],
+      _meta: { complete: true },
+    });
+
+    await client.authenticate({ methodId: "token", _meta: { source: "test" } });
+    await client.loadSession({ sessionId: "acp-loaded", cwd: directory, mcpServers: [] });
+    await client.resumeSession({ sessionId: "acp-resumed", cwd: directory, mcpServers: [] });
+    expect((await client.listSessions({ cwd: directory })).sessions.length).toBeGreaterThanOrEqual(3);
+    await client.setMode({ sessionId, modeId: "ask", _meta: { source: "test" } });
+    await client.setConfigOption({ sessionId, configId: "effort", value: "high" });
+
+    // NOTE: intentionally try/catch instead of expect().rejects — the SDK's
+    // live-connection rejection promise hangs under expect().rejects in bun
+    // test (reproduced deterministically), while try/catch settles in ~100ms.
+    // Same contract: a non-unsupported model error must surface to the caller.
+    try {
+      await client.setModel({ sessionId, modelId: "bad" });
+      expect.unreachable("setModel with an unknown model must reject");
+    } catch (error) {
+      expect((error as Error).message).toContain("model does not exist");
+    }
+    const modelResponse = await client.setModel({
+      sessionId,
+      modelId: "model-b",
+      _meta: { claudeCode: { options: { model: "model-b" } } },
+    });
+    expect(modelResponse?.configOptions.find((option) => option.id === "model")?.currentValue).toBe("model-b");
+    await client.closeSession({ sessionId, _meta: { source: "test" } });
+
+    const log = await readLog(logPath);
+    const initializeRequest = log.find((message) => message.method === "initialize");
+    expect(initializeRequest?.params).toMatchObject({
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: true, writeTextFile: true },
+        terminal: true,
+      },
+      _meta: { claudeCode: { options: { verbose: true } } },
+    });
+    const newRequest = log.find((message) => message.method === "session/new");
+    expect(newRequest?.params).toMatchObject({
+      cwd: directory,
+      systemPrompt: { mode: "append", content: [{ type: "text", text: "Be precise" }] },
+      _meta: { claudeCode: { options: { model: "model-a", effort: "high" } } },
+    });
+    expect(log.find((message) => message.method === "session/prompt")?.params._meta)
+      .toEqual({ trace: "prompt-meta" });
+    expect(log.filter((message) => message.method === "session/set_model")).toHaveLength(2);
+    expect(log.filter((message) => message.method === "session/set_config_option")).toHaveLength(2);
+    expect(log.find((message) => message.method === "session/set_config_option" && message.params.configId === "model"))
+      .toMatchObject({
+        params: {
+          sessionId,
+          configId: "model",
+          value: "model-b",
+          _meta: { claudeCode: { options: { model: "model-b" } } },
+        },
+      });
+    expect(log.some((message) => message.method === "session/close")).toBe(true);
+  }, 20_000);
+
+  test("delegates permission, elicitation, filesystem, and terminal callbacks", async () => {
+    const permissionRequests: unknown[] = [];
+    const elicitationRequests: unknown[] = [];
+    const fsRequests: unknown[] = [];
+    const terminalRequests: unknown[] = [];
+    const { client, directory, logPath } = await startClient({
+      elicitationModes: ["form"],
+      onPermissionRequest: async (request) => {
+        permissionRequests.push(request);
+        return { outcome: { outcome: "selected", optionId: "allow" } };
+      },
+      onElicitation: async (request) => {
+        elicitationRequests.push(request);
+        return { action: "accept", content: { answer: "yes" } };
+      },
+      fsHandler: {
+        readTextFile: async (request) => {
+          fsRequests.push(request);
+          return { content: "custom-read" };
+        },
+        writeTextFile: async (request) => {
+          fsRequests.push(request);
+          return {};
+        },
+      },
+      terminalHandler: {
+        createTerminal: async (request) => {
+          terminalRequests.push(request);
+          return { terminalId: "custom-terminal" };
+        },
+        waitForTerminalExit: async (request) => {
+          terminalRequests.push(request);
+          return { exitCode: 0 };
+        },
+        terminalOutput: async (request) => {
+          terminalRequests.push(request);
+          return { output: "custom-output", truncated: false, exitStatus: { exitCode: 0 } };
+        },
+        killTerminal: async (request) => {
+          terminalRequests.push(request);
+          return {};
+        },
+        releaseTerminal: async (request) => {
+          terminalRequests.push(request);
+          return {};
+        },
+      },
+    });
+
+    await client.initialize({});
+    const { sessionId } = await client.newSession({ cwd: directory, mcpServers: [] });
+    const turn = client.prompt({ sessionId, prompt: [{ type: "text", text: "callbacks" }] });
+    const events = await collectEvents(turn.events);
+    expect((await turn.result).stopReason).toBe("end_turn");
+    expect(events).toContainEqual({
+      type: "text_delta",
+      text: "callbacks complete",
+      stream: "output",
+    });
+
+    expect(permissionRequests).toHaveLength(1);
+    expect(permissionRequests[0]).toMatchObject({
+      sessionId,
+      toolCall: { toolCallId: "permission-tool", rawInput: { action: "test" } },
+    });
+    expect(elicitationRequests).toHaveLength(1);
+    expect(elicitationRequests[0]).toMatchObject({ sessionId, mode: "form", message: "Pick an answer" });
+    expect(fsRequests).toHaveLength(2);
+    expect(terminalRequests).toHaveLength(5);
+
+    const log = await readLog(logPath);
+    const callbackMethods = new Set([
+      "session/request_permission",
+      "elicitation/create",
+      "fs/read_text_file",
+      "fs/write_text_file",
+      "terminal/create",
+      "terminal/wait_for_exit",
+      "terminal/output",
+      "terminal/kill",
+      "terminal/release",
+    ]);
+    const callbackRequests = log.filter((message) => callbackMethods.has(message.method));
+    const responses = new Map(log
+      .filter((message) => message.method === undefined && message.id !== undefined)
+      .map((message) => [message.id, message]));
+    expect(responses.get(callbackRequests.find((message) => message.method === "session/request_permission")?.id)?.result)
+      .toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
+    expect(responses.get(callbackRequests.find((message) => message.method === "elicitation/create")?.id)?.result)
+      .toEqual({ action: "accept", content: { answer: "yes" } });
+    expect(responses.get(callbackRequests.find((message) => message.method === "fs/read_text_file")?.id)?.result)
+      .toEqual({ content: "custom-read" });
+    expect(responses.get(callbackRequests.find((message) => message.method === "terminal/output")?.id)?.result)
+      .toMatchObject({ output: "custom-output", truncated: false, exitStatus: { exitCode: 0 } });
+    expect(log.find((message) => message.method === "initialize")?.params.clientCapabilities.elicitation)
+      .toEqual({ form: {} });
+  }, 20_000);
+
+  test("cancels an in-flight prompt and provides safe local filesystem/terminal defaults", async () => {
+    const { client, directory, logPath } = await startClient();
+    await writeFile(join(directory, "hello.txt"), "hello\nworld\n", "utf8");
+    await client.initialize({});
+    const { sessionId } = await client.newSession({ cwd: directory, mcpServers: [] });
+
+    const waiting = client.prompt({ sessionId, prompt: [{ type: "text", text: "wait" }] });
+    const first = await waiting.events[Symbol.asyncIterator]().next();
+    expect(first.value).toMatchObject({ type: "text_delta", text: "waiting" });
+    await client.cancel({ sessionId });
+    expect((await waiting.result).stopReason).toBe("cancelled");
+
+    const defaults = client.prompt({ sessionId, prompt: [{ type: "text", text: "defaults" }] });
+    const events = await collectEvents(defaults.events);
+    expect((await defaults.result).stopReason).toBe("end_turn");
+    const summaryEvent = events.find((event) => event.type === "text_delta" && event.text.startsWith("{"));
+    expect(summaryEvent).toBeDefined();
+    const summary = JSON.parse((summaryEvent as Extract<AcpRuntimeEvent, { type: "text_delta" }>).text);
+    expect(summary.permission).toEqual({ outcome: { outcome: "selected", optionId: "reject" } });
+    expect(summary.read).toEqual({ content: "hello" });
+    expect(summary.written).toBe("written by agent");
+    expect(summary.waited).toEqual({ exitCode: 0, signal: null });
+    expect(summary.output).toMatchObject({ output: "terminal-ok", truncated: false, exitStatus: { exitCode: 0, signal: null } });
+    expect(summary.escaped).toContain("escapes ACP session workspace");
+    expect(await readFile(join(directory, "written.txt"), "utf8")).toBe("written by agent");
+
+    const log = await readLog(logPath);
+    expect(log.some((message) => message.method === "session/cancel")).toBe(true);
+    expect(log.some((message) => message.handlerError)).toBe(false);
+  }, 20_000);
+});
