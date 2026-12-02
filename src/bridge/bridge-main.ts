@@ -24,6 +24,7 @@ import { RuntimeEngine, defaultWorkerEntryCandidates } from "./engine/runtime-en
 import { coreEnv } from "../runtime/core-env";
 import { coreHomeDir } from "../runtime/core-home";
 import { resolveAcpxHomeDir } from "../transport/acpx-session-files";
+import { defaultAcpStateDir } from "../acp/acp-session-store";
 import { createAcpxAgentRegistryLoader } from "../transport/agent-registry";
 import { ensurePrivateRuntimeDir } from "../daemon/private-runtime-dir";
 import { createQueueOwnerAdapterContext } from "../transport/queue-owner-adapter-context";
@@ -172,7 +173,9 @@ export async function runBridgeMain(): Promise<void> {
       try { return statSync(p).isFile(); } catch { return false; }
     });
     if (workerEntry) {
-      const bridgeStateDir = coreEnv("BRIDGE_STATE_DIR") ?? join(resolveAcpxHomeDir(), ".acpx", "sessions");
+      // The ACP session store is xacpx-owned: one record per logical session,
+      // never the legacy `~/.acpx/sessions` tree.
+      const bridgeStateDir = coreEnv("BRIDGE_STATE_DIR") ?? defaultAcpStateDir();
       // Queue journals and worker fences are xacpx-private coordination state:
       // they live under the xacpx-owned durable root, never inside upstream
       // acpx internals next to the sessions dir.

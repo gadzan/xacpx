@@ -1,16 +1,18 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import type { EngineSessionInput } from "../../../../../src/bridge/engine/bridge-engine";
-import { createXacpxRuntimeAdapter } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
+import { createXacpxRuntimeAdapter, type XacpxRuntimeSessionHandle } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
 import { RuntimeEngine } from "../../../../../src/bridge/engine/runtime-engine";
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
+import { rmTemp } from "../../../../helpers/rm-temp";
 
 import { agentEnvListIdentityKey, agentProcessEnvIdentityKey } from "../../../../../src/bridge/engine/runtime/runtime-worker-protocol";
 
 /**
- * PR B1 gate: Runtime child env parity via acpx 0.15 agentProcessEnv.
+ * PR B1 gate: native Runtime child env parity.
  * The overlay is a construction-time snapshot for agent children only —
  * never persisted, never the worker's own env — and part of the immutable
  * construction identity.
@@ -26,6 +28,7 @@ async function runMarkerTurn(
     agentProcessEnvAllow?: readonly string[];
     agentProcessEnvBlock?: readonly string[];
   } = {},
+  discardPersistentState = true,
 ): Promise<string> {
   const adapter = createXacpxRuntimeAdapter({
     stateDir,
@@ -36,17 +39,21 @@ async function runMarkerTurn(
     ...(env.agentProcessEnvAllow !== undefined ? { agentProcessEnvAllow: env.agentProcessEnvAllow } : {}),
     ...(env.agentProcessEnvBlock !== undefined ? { agentProcessEnvBlock: env.agentProcessEnvBlock } : {}),
   });
-  const handle = await adapter.ensure({ sessionKey, agent: "marker", cwd: stateDir });
-  const turn = adapter.startTurn({ handle, text: "go" });
-  await turn.promptStarted;
-  let text = "";
-  for await (const event of turn.events) {
-    if (event.type === "text_delta" && event.stream !== "thought") text += event.text;
+  let handle: XacpxRuntimeSessionHandle | undefined;
+  try {
+    handle = await adapter.ensure({ sessionKey, agent: "marker", cwd: stateDir });
+    const turn = adapter.startTurn({ handle, text: "go" });
+    await turn.promptStarted;
+    let text = "";
+    for await (const event of turn.events) {
+      if (event.type === "text_delta" && event.stream !== "thought") text += event.text;
+    }
+    const result = await turn.result;
+    expect(result.status).toBe("completed");
+    return text;
+  } finally {
+    if (handle) await adapter.close(handle, { discardPersistentState }).catch(() => {});
   }
-  const result = await turn.result;
-  expect(result.status).toBe("completed");
-  await adapter.close(handle, { discardPersistentState: true }).catch(() => {});
-  return text;
 }
 
 test("agentProcessEnvIdentityKey is order-stable and folds Windows case collisions", () => {
@@ -58,7 +65,7 @@ test("agentProcessEnvIdentityKey is order-stable and folds Windows case collisio
   // Windows: PATH and Path are one variable upstream; identity must agree.
   const folded = agentProcessEnvIdentityKey({ PATH: "/a", Path: "/b" }, "win32");
   expect(folded).toBe(agentProcessEnvIdentityKey({ path: "/b" }, "win32"));
-  // Insertion order decides the winner exactly like upstream assignSessionEnv
+  // Insertion order decides the winner exactly like the native env merge
   // (delete-then-set in entry order): reversed duplicates build different
   // effective envs, so their identities must differ.
   expect(agentProcessEnvIdentityKey({ Path: "/a", PATH: "/b" }, "win32")).toBe(folded);
@@ -79,7 +86,7 @@ test("cold first launch receives the child-only overlay", async () => {
     expect(text).toContain(`marker=${value}`);
   } finally {
     if (saved !== undefined) process.env[MARKER_VAR] = saved;
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 60_000);
 
@@ -87,9 +94,11 @@ test("mutating the caller map after construction does not change the snapshot", 
   const saved = process.env[MARKER_VAR];
   delete process.env[MARKER_VAR];
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-agent-env-snap-"));
+  let adapter: ReturnType<typeof createXacpxRuntimeAdapter> | undefined;
+  let handle: XacpxRuntimeSessionHandle | undefined;
   try {
     const env: Record<string, string> = { [MARKER_VAR]: "original" };
-    const adapter = createXacpxRuntimeAdapter({
+    adapter = createXacpxRuntimeAdapter({
       stateDir,
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
@@ -97,7 +106,7 @@ test("mutating the caller map after construction does not change the snapshot", 
       agentProcessEnv: env,
     });
     env[MARKER_VAR] = "mutated-after-construction";
-    const handle = await adapter.ensure({ sessionKey: "env-snap", agent: "marker", cwd: stateDir });
+    handle = await adapter.ensure({ sessionKey: "env-snap", agent: "marker", cwd: stateDir });
     const turn = adapter.startTurn({ handle, text: "go" });
     await turn.promptStarted;
     let text = "";
@@ -105,10 +114,10 @@ test("mutating the caller map after construction does not change the snapshot", 
       if (event.type === "text_delta" && event.stream !== "thought") text += event.text;
     }
     expect(text).toContain("marker=original");
-    await adapter.close(handle, { discardPersistentState: true }).catch(() => {});
   } finally {
+    if (handle) await adapter?.close(handle, { discardPersistentState: true }).catch(() => {});
     if (saved !== undefined) process.env[MARKER_VAR] = saved;
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 60_000);
 
@@ -116,36 +125,36 @@ test("overlay values never land in the persisted session record", async () => {
   const saved = process.env[MARKER_VAR];
   delete process.env[MARKER_VAR];
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-agent-env-rec-"));
+  let adapter: ReturnType<typeof createXacpxRuntimeAdapter> | undefined;
+  let handle: XacpxRuntimeSessionHandle | undefined;
   try {
     const value = `secret-${Date.now().toString(36)}`;
-    const adapter = createXacpxRuntimeAdapter({
+    adapter = createXacpxRuntimeAdapter({
       stateDir,
       permissionMode: "approve-all",
       nonInteractivePermissions: "deny",
       agentOverrides: { marker: [process.execPath, MARKER_AGENT] },
-      agentProcessEnv: { [MARKER_VAR]: value },
+      agentProcessEnv: { [MARKER_VAR]: "marker-visible", XACPX_TEST_OVERLAY_SECRET: value },
     });
-    const handle = await adapter.ensure({ sessionKey: "env-rec", agent: "marker", cwd: stateDir });
+    handle = await adapter.ensure({ sessionKey: "env-rec", agent: "marker", cwd: stateDir });
     const turn = adapter.startTurn({ handle, text: "go" });
     await turn.promptStarted;
-    for await (const _event of turn.events) {
-      /* drain */
+    let text = "";
+    for await (const event of turn.events) {
+      if (event.type === "text_delta" && event.stream !== "thought") text += event.text;
     }
     expect((await turn.result).status).toBe("completed");
-    // Keep the record on disk this time: the overlay must not be persisted
-    // as session options/env. (The reply text itself echoes the marker into
-    // the transcript history — that is agent output, not env persistence —
-    // so transcript fields are excluded from the scan.)
-    const safeId = encodeURIComponent(handle.acpxRecordId!);
-    const recordFile = join(stateDir, "sessions", `${safeId}.json`);
-    expect((await stat(recordFile)).isFile()).toBe(true);
-    const { messages, event_log, ...rest } = JSON.parse(await readFile(recordFile, "utf8")) as Record<string, unknown>;
-    expect(messages).toBeDefined();
-    expect(JSON.stringify(rest)).not.toContain(value);
-    await adapter.close(handle, { discardPersistentState: true }).catch(() => {});
+    expect(text).toContain("marker=marker-visible");
+    // Keep the record on disk this time: the overlay secret must not be
+    // serialized. It is deliberately not the marker key so agent output
+    // cannot accidentally satisfy this persistence assertion.
+    const record = await new AcpSessionStore(stateDir).load(handle.sessionKey);
+    expect(record).toBeDefined();
+    expect(JSON.stringify(record)).not.toContain(value);
   } finally {
+    if (handle) await adapter?.close(handle, { discardPersistentState: true }).catch(() => {});
     if (saved !== undefined) process.env[MARKER_VAR] = saved;
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 60_000);
 
@@ -224,7 +233,7 @@ test("engine sends the resolved overlay and recycles the worker when it changes"
     expect(lines[1].generation).toBeTypeOf("string");
     expect(lines[1].generation).not.toBe(lines[0].generation);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);
 
@@ -260,7 +269,7 @@ test("one ensure resolves the overlay once: recorded identity matches sent param
     const expected = engine["constructionIdentityForInput"](engineSessionInput, A);
     expect(recorded).toBe(expected);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);
 
@@ -293,7 +302,7 @@ test("throwing resolver rejects the op but leaks no business-op count", async ()
     expect(outcome).not.toBe("RUNTIME_PERMISSION_BUSY");
     await engine.shutdown().catch(() => {});
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);
 
@@ -310,7 +319,7 @@ test("engine narrows full resolver output to the intentional overlay", async () 
       durableRootDir: join(dir, "durable"),
       workerClientDeps: { spawnEnv: { CAPTURE_FILE: capture } },
       // A resolver returning the whole parent plus one intentional key must
-      // not re-elevate the parent above persisted session env: only the
+      // not re-elevate the parent above the intentional child overlay: only the
       // delta crosses into agentProcessEnv.
       resolveSpawnEnvironment: () => ({ ...process.env, B1_NARROW_VAR: "one" }),
     });
@@ -320,7 +329,7 @@ test("engine narrows full resolver output to the intentional overlay", async () 
     expect(lines.length).toBe(1);
     expect(lines[0].agentProcessEnv).toEqual({ B1_NARROW_VAR: "one" });
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);
 
@@ -382,45 +391,9 @@ test("B5: host ceilings reach the worker HOST env; unset policy leaves it alone"
       if (savedTerm !== undefined) process.env.ACPX_TERMINAL_MAX_OUTPUT_BYTES = savedTerm;
     }
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);
-
-/** Raw-runtime turn against the marker agent with explicit persisted session env. */
-async function runRawMarkerTurn(
-  stateDir: string,
-  sessionKey: string,
-  agentProcessEnv: Record<string, string> | undefined,
-  persistedEnv: Record<string, string> | undefined,
-  requestId: string,
-): Promise<string> {
-  const adapter = createXacpxRuntimeAdapter({
-    stateDir,
-    permissionMode: "approve-all",
-    nonInteractivePermissions: "deny",
-    agentOverrides: { marker: [process.execPath, MARKER_AGENT] },
-    ...(agentProcessEnv ? { agentProcessEnv } : {}),
-  });
-  const runtime = adapter.raw();
-  const handle = await runtime.ensureSession({
-    sessionKey,
-    agent: "marker",
-    mode: "persistent" as const,
-    cwd: stateDir,
-    ...(persistedEnv ? { sessionOptions: { env: persistedEnv } } : {}),
-  });
-  const turn = runtime.startTurn({ handle, text: "go", mode: "prompt" as const, requestId });
-  await turn.promptStarted;
-  let text = "";
-  for await (const event of turn.events) {
-    if (event.type === "text_delta") text += event.text;
-  }
-  const result = await turn.result;
-  expect(result.status).toBe("completed");
-  // No discard: the record (with its persisted env) must survive for reconnect.
-  await runtime.close({ handle, reason: "test done" });
-  return text;
-}
 
 async function withTestEnv(vars: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
   const saved = new Map<string, string | undefined>();
@@ -440,57 +413,56 @@ async function withTestEnv(vars: Record<string, string | undefined>, fn: () => P
   }
 }
 
-test("persisted session env beats parent; explicit overlay beats persisted env", async () => {
+test("explicit overlay beats the parent and survives reconnect", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-env-precedence-"));
   try {
     await withTestEnv({ MARKER_VAR: "XACPX_ENV_PRECEDENCE", XACPX_ENV_PRECEDENCE: "parent" }, async () => {
-      // No overlay for the key: the agent must see the persisted record value.
-      const first = await runRawMarkerTurn(
-        stateDir, "prec-session", { UNRELATED: "1" }, { XACPX_ENV_PRECEDENCE: "session" }, "prec-1",
-      );
-      expect(first).toContain("marker=session");
-      // Reconnect (same key, no sessionOptions): "session" can now only come
-      // from the record — and the explicit overlay must win over it.
-      const second = await runRawMarkerTurn(
-        stateDir, "prec-session", { XACPX_ENV_PRECEDENCE: "runtime" }, undefined, "prec-2",
-      );
+      // Both launches use the same persistent session key; the overlay must
+      // win over the inherited parent value before and after reconnect.
+      const first = await runMarkerTurn(stateDir, "prec-session", {
+        agentProcessEnv: { XACPX_ENV_PRECEDENCE: "runtime" },
+      }, false);
+      expect(first).toContain("marker=runtime");
+      const second = await runMarkerTurn(stateDir, "prec-session", {
+        agentProcessEnv: { XACPX_ENV_PRECEDENCE: "runtime" },
+      }, false);
       expect(second).toContain("marker=runtime");
     });
   } finally {
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 120_000);
 
-test("persisted empty string masks the parent even with an unrelated overlay", async () => {
+test("explicit empty overlay string masks the parent", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-env-mask-"));
   try {
     await withTestEnv({ MARKER_VAR: "SECRET", SECRET: "secret" }, async () => {
-      const text = await runRawMarkerTurn(stateDir, "prec-mask", { UNRELATED: "1" }, { SECRET: "" }, "prec-mask-1");
+      const text = await runMarkerTurn(stateDir, "prec-mask", {
+        agentProcessEnv: { SECRET: "" },
+      });
       expect(text).toContain("marker=");
       expect(text).not.toContain("secret");
     });
   } finally {
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 120_000);
 
-test("explicit overlay clear beats a stale persisted flag", async () => {
+test("explicit overlay clear replaces a stale value on reconnect", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "xacpx-env-clear-"));
   try {
-    // Parent never had the flag; the persisted record still carries "1"
-    // (e.g. from an older full-user session). An isolated-policy overlay
     await withTestEnv({ MARKER_VAR: "ACPX_CLAUDE_INCLUDE_USER_SETTINGS", ACPX_CLAUDE_INCLUDE_USER_SETTINGS: undefined }, async () => {
-      const text = await runRawMarkerTurn(
-        stateDir,
-        "prec-clear",
-        { ACPX_CLAUDE_INCLUDE_USER_SETTINGS: "0" },
-        { ACPX_CLAUDE_INCLUDE_USER_SETTINGS: "1" },
-        "prec-clear-1",
-      );
-      expect(text).toContain("marker=0");
+      const first = await runMarkerTurn(stateDir, "prec-clear", {
+        agentProcessEnv: { ACPX_CLAUDE_INCLUDE_USER_SETTINGS: "1" },
+      }, false);
+      expect(first).toContain("marker=1");
+      const second = await runMarkerTurn(stateDir, "prec-clear", {
+        agentProcessEnv: { ACPX_CLAUDE_INCLUDE_USER_SETTINGS: "0" },
+      }, false);
+      expect(second).toContain("marker=0");
     });
   } finally {
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 120_000);
 
@@ -530,7 +502,7 @@ test("agent children inherit the daemon env when no policy is configured", async
     const text = await runPolicyProbeTurn(stateDir, "env-policy-base", {});
     expect(text).toContain("marker=parent-secret");
   } finally {
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 60_000);
 
@@ -540,7 +512,7 @@ test("agentProcessEnvBlock withholds the named variable from the agent child", a
     const text = await runPolicyProbeTurn(stateDir, "env-policy-block", { agentProcessEnvBlock: [POLICY_PROBE_VAR] });
     expect(text).toContain("marker=<unset>");
   } finally {
-    await rm(stateDir, { recursive: true, force: true });
+    await rmTemp(stateDir);
   }
 }, 60_000);
 
@@ -553,8 +525,8 @@ test("agentProcessEnvAllow keeps the named variable and an empty list keeps only
     const empty = await runPolicyProbeTurn(emptyDir, "env-policy-empty", { agentProcessEnvAllow: [] });
     expect(empty).toContain("marker=<unset>");
   } finally {
-    await rm(allowDir, { recursive: true, force: true });
-    await rm(emptyDir, { recursive: true, force: true });
+    await rmTemp(allowDir);
+    await rmTemp(emptyDir);
   }
 }, 60_000);
 
@@ -583,7 +555,7 @@ test("engine forwards the env policy to the worker and leaves it absent when uns
     const expected = engine["constructionIdentityForInput"](engineSessionInput, lines[0].agentProcessEnv ?? undefined);
     expect(recorded).toBe(expected);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);
 
@@ -606,6 +578,6 @@ test("an unconfigured env policy stays absent end to end", async () => {
     expect(lines[0].agentProcessEnvAllow).toBeNull();
     expect(lines[0].agentProcessEnvBlock).toBeNull();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rmTemp(dir);
   }
 }, 60_000);

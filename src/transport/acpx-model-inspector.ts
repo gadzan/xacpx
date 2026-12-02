@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
-import { inspectAgentModels } from "acpx/runtime";
-import type { AcpRuntimeSessionModels, InspectAgentModelsOptions } from "acpx/runtime";
+
+import { inspectNativeAcpModels } from "../acp/acp-model-inspector";
 import type { AgentCommandRegistry } from "../config/agent-catalog";
 import { resolveModelProbeLaunch } from "../config/resolve-agent-command";
 import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult } from "./types";
 
 /**
- * Sole wrapper around acpx/runtime `inspectAgentModels` (design §4.3). xacpx
- * resolves the agent argv upstream; this module only hands that argv to acpx
- * and maps the snapshot onto `AgentCapabilityProbeResult`. No cache, no
- * session, no transport wiring.
+ * Sole wrapper around the native ACP model inspector (design §4.3). xacpx
+ * resolves the agent argv upstream; this module only hands that argv to the
+ * native base and maps the snapshot onto `AgentCapabilityProbeResult`. No
+ * cache, no session, no transport wiring.
  */
 export const ACPX_MODEL_INSPECT_TIMEOUT_MS = 75_000;
 /** Cold npx fallback needs download/unpack on top of adapter init (Windows slowest).
@@ -31,9 +31,43 @@ export interface AcpxModelInspectorInput {
   timeoutMs?: number;
 }
 
+interface AcpRuntimeSessionModels {
+  currentModelId?: string;
+  availableModels?: Array<{ modelId: string; name: string }>;
+  availableModelIds: string[];
+}
+
+interface InspectAgentModelsOptions {
+  agentCommand: string[];
+  cwd: string;
+  agentProcessEnv?: Record<string, string>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
 export type AcpxModelInspectFn = (
   options: InspectAgentModelsOptions,
 ) => Promise<AcpRuntimeSessionModels | undefined>;
+
+const inspectAgentModels: AcpxModelInspectFn = async (options) => {
+  const result = await inspectNativeAcpModels(options);
+  if (result.ok) {
+    return {
+      availableModelIds: result.models.map((model) => model.modelId),
+      availableModels: result.models,
+      ...(result.currentModelId ? { currentModelId: result.currentModelId } : {}),
+    };
+  }
+  // `unsupported` means the adapter never enumerated models at all (a genuine
+  // start/transport failure is classified `transport` and throws below), so it
+  // maps onto the acpx result of "no model catalog" rather than an error.
+  if (result.failure === "unsupported") return undefined;
+  const error = new Error(result.failure === "unauthenticated"
+    ? "AUTH_REQUIRED: authentication required"
+    : result.message);
+  if (result.failure === "timeout") error.name = "TimeoutError";
+  throw error;
+};
 
 export interface AcpxModelInspectorDeps {
   inspectAgentModels?: AcpxModelInspectFn;
@@ -52,8 +86,8 @@ export async function inspectAcpxModels(
   let result: AgentCapabilityProbeResult;
   let status: string;
   try {
-    // Awaited, never raced: the upstream finally closes its own transport, so
-    // racing here would orphan cleanup.
+    // Awaited, never raced: the native inspector closes its own transport in
+    // finally, so racing here would orphan cleanup.
     const snapshot = await inspect({
       agentCommand: input.agentCommand,
       cwd: input.cwd,

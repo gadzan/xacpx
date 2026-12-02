@@ -52,12 +52,14 @@ function effortOption(currentValue = "medium"): SessionConfigOption {
 interface MockClientOptions {
   configOptions?: SessionConfigOption[];
   sessionId?: string;
+  /** Advertised ACP capabilities; the runtime never assumes a session method. */
+  agentCapabilities?: Record<string, unknown>;
   prompt?: (params: unknown) => { result: Promise<never> | Promise<{ stopReason: "end_turn" | "cancelled"; _meta?: Record<string, unknown> }>; events: AsyncIterable<AcpRuntimeEvent> };
 }
 
 function makeClient(options: MockClientOptions = {}) {
   const calls: Record<string, unknown[][]> = {
-    initialize: [], newSession: [], resumeSession: [], prompt: [], cancel: [],
+    initialize: [], newSession: [], loadSession: [], resumeSession: [], prompt: [], cancel: [],
     setMode: [], setModel: [], setConfigOption: [], closeSession: [], listSessions: [], close: [],
   };
   const configOptions = options.configOptions ?? [modelOption(), effortOption()];
@@ -66,13 +68,26 @@ function makeClient(options: MockClientOptions = {}) {
   let currentModel = modelOption().currentValue;
   let currentEffort = effortOption().currentValue;
   const raw = {
-    initialize: async (params: unknown) => { calls.initialize!.push([params]); return { protocolVersion: 1 }; },
+    initialize: async (params: unknown) => {
+      calls.initialize!.push([params]);
+      return {
+        protocolVersion: 1,
+        agentCapabilities: options.agentCapabilities ?? {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, list: {} },
+        },
+      };
+    },
     newSession: async (params: unknown) => {
       calls.newSession!.push([params]);
       return { sessionId: options.sessionId ?? "acp-session-1", configOptions };
     },
     resumeSession: async (params: unknown) => {
       calls.resumeSession!.push([params]);
+      return { sessionId: (params as { sessionId: string }).sessionId, configOptions };
+    },
+    loadSession: async (params: unknown) => {
+      calls.loadSession!.push([params]);
       return { sessionId: (params as { sessionId: string }).sessionId, configOptions };
     },
     prompt: (params: unknown) => {
@@ -167,6 +182,39 @@ describe("NativeAcpRuntime", () => {
       cwd: path.resolve("/workspace"),
       mcpServers: [],
     }]]);
+  });
+
+  test("falls back to session/load when the agent advertises load but not resume", async () => {
+    // A guard proxy (or an older agent) hides resume while supporting load;
+    // sending an unadvertised method would fail the whole ensure.
+    const { runtime, calls } = await makeRuntime({
+      agentCapabilities: { loadSession: true },
+    });
+    const handle = await runtime.ensure({
+      sessionKey: "native-load-only",
+      agent: "mock",
+      cwd: "/workspace",
+      resumeSessionId: "native-existing",
+    });
+
+    expect(calls.resumeSession).toHaveLength(0);
+    expect(calls.loadSession).toEqual([[{ sessionId: "native-existing", cwd: path.resolve("/workspace"), mcpServers: [] }]]);
+    expect(handle.agentSessionId).toBe("native-existing");
+  });
+
+  test("starts a new session when neither resume nor load is advertised", async () => {
+    const { runtime, calls } = await makeRuntime({ agentCapabilities: {} });
+    const handle = await runtime.ensure({
+      sessionKey: "native-nothing",
+      agent: "mock",
+      cwd: "/workspace",
+      resumeSessionId: "native-existing",
+    });
+
+    expect(calls.resumeSession).toHaveLength(0);
+    expect(calls.loadSession).toHaveLength(0);
+    expect(calls.newSession).toHaveLength(1);
+    expect(handle.agentSessionId).toBe("acp-session-1");
   });
 
   test("reuses a stored session after a local close and resumes it in a fresh runtime", async () => {

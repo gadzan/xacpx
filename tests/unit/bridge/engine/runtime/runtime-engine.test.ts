@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { RuntimeEngine, WorkerUnavailableError } from "../../../../../src/bridge/engine/runtime-engine";
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
 import { physicalFenceKeyForSession } from "../../../../../src/bridge/engine/runtime/physical-session-identity";
 import type { RuntimeWorkerClientDeps } from "../../../../../src/bridge/engine/runtime/runtime-worker-client";
 
@@ -492,30 +493,29 @@ test("native resume followed by normal prompt keeps ONE AcpRuntime owner", async
 
 test("hasSession and tailSessionHistory read state without heating a cold worker", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rt-has-tail-"));
-  const sessionsDir = join(dir, ".acpx", "sessions");
+  const sessionsDir = join(dir, "acp-sessions");
   try {
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(sessionsDir, { recursive: true });
-
-    // Record on disk
-    const recFile = join(sessionsDir, "rec-hist-1.json");
-    await writeFile(
-      recFile,
-      JSON.stringify({ schema: "acpx.session.v1", acpx_record_id: "rec-hist-1", name: "hist-session", cwd: sessionInput.cwd }),
-    );
-    // Stream chunks (stream.1.ndjson is older rotated, stream.ndjson is active newest)
-    const stream1 = join(sessionsDir, "rec-hist-1.stream.1.ndjson");
-    const streamActive = join(sessionsDir, "rec-hist-1.stream.ndjson");
-    await writeFile(stream1, '{"type":"text_delta","text":"line 1"}\n{"type":"text_delta","text":"line 2"}\n');
-    await writeFile(streamActive, '{"type":"text_delta","text":"line 3"}\n{"type":"text_delta","text":"line 4"}\n');
+    await new AcpSessionStore(sessionsDir).save({
+      sessionKey: "hist-session",
+      acpSessionId: "acp-hist-1",
+      agent: sessionInput.agent,
+      agentCommand: ["codex", "acp"],
+      cwd: sessionInput.cwd,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "line 1" }] },
+        { role: "agent", parts: [{ type: "text", text: "line 2" }] },
+        { role: "user", parts: [{ type: "text", text: "line 3" }] },
+        { role: "agent", parts: [{ type: "text", text: "line 4" }] },
+      ],
+    });
     const engine = new RuntimeEngine({ workerEntryPath: "/nonexistent.js", stateDir: sessionsDir, permissionMode: "approve-all" });
 
-    // hasSession returns true for existing on-disk record
+    // hasSession returns true for an existing store record
     expect((await engine.hasSession({ ...sessionInput, name: "hist-session" })).exists).toBe(true);
-    // hasSession returns false for nonexistent record
+    // hasSession returns false for a nonexistent record
     expect((await engine.hasSession({ ...sessionInput, name: "nonexistent", logicalSessionId: "nonexistent-id" })).exists).toBe(false);
 
-    // tailSessionHistory returns last 2 lines
+    // tailSessionHistory returns the last 2 stored turns
     const tail = await engine.tailSessionHistory({ ...sessionInput, name: "hist-session", lines: 2 });
     expect(tail.text).toBe("line 3\nline 4");
 
@@ -793,77 +793,40 @@ test("toolEventMode structured emits structured event but skips text segment for
   }
 });
 
-test("tailSessionHistory parses legacy acpx stream rotation and JSON-RPC message formats (schema v1, 0.13.1-era records still readable on 0.15.1)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "rt-acpx-history-"));
-  const sessionsDir = join(dir, ".acpx", "sessions");
+test("tailSessionHistory reads stored turns in order and honours the line window", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rt-store-history-"));
+  const sessionsDir = join(dir, "acp-sessions");
   try {
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(sessionsDir, { recursive: true });
-
-    // Main JSON record
-    const recFile = join(sessionsDir, "rec-acpx-rot-1.json");
-    await writeFile(
-      recFile,
-      JSON.stringify({
-        schema: "acpx.session.v1",
-        acpx_record_id: "rec-acpx-rot-1",
-        name: "acpx-rot-session",
-        cwd: sessionInput.cwd,
-        messages: [],
-      }),
-    );
-
-    // Stream rotation files:
-    // .stream.2.ndjson (oldest rotated)
-    const stream2 = join(sessionsDir, "rec-acpx-rot-1.stream.2.ndjson");
-    await writeFile(
-      stream2,
-      JSON.stringify({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "s1", update: { type: "text_delta", text: "message from stream 2" } },
-      }) + "\n",
-    );
-
-    // .stream.1.ndjson (newer rotated)
-    const stream1 = join(sessionsDir, "rec-acpx-rot-1.stream.1.ndjson");
-    await writeFile(
-      stream1,
-      JSON.stringify({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "s1", update: { content: [{ type: "text", text: "message from stream 1" }] } },
-      }) + "\n",
-    );
-
-    // .stream.ndjson (active newest stream)
-    const streamActive = join(sessionsDir, "rec-acpx-rot-1.stream.ndjson");
-    await writeFile(
-      streamActive,
-      JSON.stringify({
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: { sessionId: "s1", update: { content: { type: "text", text: "message from active stream" } } },
-      }) + "\n",
-    );
+    await new AcpSessionStore(sessionsDir).save({
+      sessionKey: "acp-rot-session",
+      acpSessionId: "acp-rot-1",
+      agent: sessionInput.agent,
+      agentCommand: ["codex", "acp"],
+      cwd: sessionInput.cwd,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "message from turn 2" }] },
+        { role: "agent", parts: [{ type: "text", text: "message from turn 1" }] },
+        { role: "user", parts: [{ type: "text", text: "message from active turn" }] },
+      ],
+    });
 
     const engine = new RuntimeEngine({ workerEntryPath: "/fake/worker.js", stateDir: sessionsDir, permissionMode: "approve-all" });
 
-    // tail 3 lines: must arrive in exact chronological order (stream 2 -> stream 1 -> active stream)
+    // tail 3: exact chronological order as stored
     const tail3 = await engine.tailSessionHistory({
       ...sessionInput,
-      name: "acpx-rot-session",
+      name: "acp-rot-session",
       lines: 3,
     });
-    expect(tail3.text).toBe("message from stream 2\nmessage from stream 1\nmessage from active stream");
+    expect(tail3.text).toBe("message from turn 2\nmessage from turn 1\nmessage from active turn");
 
-    // tail 2 lines: last 2 lines
+    // tail 2: last two stored turns
     const tail2 = await engine.tailSessionHistory({
       ...sessionInput,
-      name: "acpx-rot-session",
+      name: "acp-rot-session",
       lines: 2,
     });
-    expect(tail2.text).toBe("message from stream 1\nmessage from active stream");
+    expect(tail2.text).toBe("message from turn 1\nmessage from active turn");
 
     await engine.shutdown();
   } finally {
@@ -950,30 +913,23 @@ test("freeWarmProcess while prompt is active marks coolPending and terminates on
   }
 });
 
-test("tailSessionHistory parses real acpx record.messages conversation turns", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "rt-acpx-conv-"));
-  const sessionsDir = join(dir, ".acpx", "sessions");
+test("tailSessionHistory returns stored conversation turns", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rt-store-conv-"));
+  const sessionsDir = join(dir, "acp-sessions");
   try {
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(sessionsDir, { recursive: true });
-
-    // Real acpx record.messages format with User and Agent turns
-    const recFile = join(sessionsDir, "rec-conv-1.json");
-    await writeFile(
-      recFile,
-      JSON.stringify({
-        schema: "acpx.session.v1",
-        acpx_record_id: "rec-conv-1",
-        name: "conv-session",
-        cwd: sessionInput.cwd,
-        messages: [
-          { User: { content: [{ Text: "what is the capital of France?" }] } },
-          { Agent: { content: [{ Text: "The capital of France is Paris." }] } },
-          { User: { content: [{ Text: "what is its population?" }] } },
-          { Agent: { content: [{ Text: "Paris has about 2.1 million residents." }] } },
-        ],
-      }),
-    );
+    await new AcpSessionStore(sessionsDir).save({
+      sessionKey: "conv-session",
+      acpSessionId: "acp-conv-1",
+      agent: sessionInput.agent,
+      agentCommand: ["codex", "acp"],
+      cwd: sessionInput.cwd,
+      messages: [
+        { role: "user", parts: [{ type: "text", text: "what is the capital of France?" }] },
+        { role: "agent", parts: [{ type: "text", text: "The capital of France is Paris." }] },
+        { role: "user", parts: [{ type: "text", text: "what is its population?" }] },
+        { role: "agent", parts: [{ type: "text", text: "Paris has about 2.1 million residents." }] },
+      ],
+    });
 
     const engine = new RuntimeEngine({ workerEntryPath: "/fake/worker.js", stateDir: sessionsDir, permissionMode: "approve-all" });
 
@@ -992,18 +948,18 @@ test("tailSessionHistory parses real acpx record.messages conversation turns", a
 });
 test("G4: hard delete on dead+failed unverified owner fails closed and does not touch files", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rt-del-dead-failed-"));
-  const sessionsDir = join(dir, ".acpx", "sessions");
+  const sessionsDir = join(dir, "acp-sessions");
   try {
     const entry = join(dir, "fake-worker.mjs");
     await withFakeWorker(entry);
-    const { mkdir } = await import("node:fs/promises");
-    await mkdir(sessionsDir, { recursive: true });
-
-    const recordFile = join(sessionsDir, "rec-dead-fail-1.json");
-    await writeFile(
-      recordFile,
-      JSON.stringify({ schema: "acpx.session.v1", acpx_record_id: "rec-dead-fail-1", name: "dead-fail-session", cwd: sessionInput.cwd }),
-    );
+    const store = new AcpSessionStore(sessionsDir);
+    await store.save({
+      sessionKey: "dead-fail-session",
+      acpSessionId: "acp-dead-fail-1",
+      agent: sessionInput.agent,
+      agentCommand: ["codex", "acp"],
+      cwd: sessionInput.cwd,
+    });
 
     const engine = new RuntimeEngine({
       workerEntryPath: entry,
@@ -1035,8 +991,8 @@ test("G4: hard delete on dead+failed unverified owner fails closed and does not 
       engine.deleteSession({ ...sessionInput, name: "dead-fail-session" }),
     ).rejects.toMatchObject({ code: "RUNTIME_WORKER_TEARDOWN_PENDING" });
 
-    // Record file remains untouched on disk
-    await access(recordFile);
+    // Record remains untouched in the store
+    expect(await store.load("dead-fail-session")).toBeDefined();
 
     // The retained failed owner makes final shutdown best-effort (expected reject)
     await engine.shutdown().catch(() => {});
@@ -1187,12 +1143,13 @@ test("Host crash (SIGKILL) → worker EOF self-exit → adapter descendant also 
   }
 });
 
-test("buildEnsureParams passes state ROOT (not sessions dir) to runtime store", async () => {
-  const sessionsDir = join("/tmp/fake-home", ".acpx", "sessions");
+test("buildEnsureParams hands the worker the ACP session store directory", async () => {
+  const sessionsDir = join("/tmp/fake-home", ".xacpx", "acp-sessions");
   const engine = new RuntimeEngine({ workerEntryPath: "/fake/worker.js", stateDir: sessionsDir, permissionMode: "approve-all" });
   const params = engine["buildEnsureParams"]({ ...sessionInput }, undefined);
-  expect(params.stateDir).toBe(join("/tmp/fake-home", ".acpx"));
-  // Sessions dir itself is unchanged for disk helpers
+  // One directory, no derivation: the store root the engine reads is exactly
+  // what the worker writes.
+  expect(params.stateDir).toBe(sessionsDir);
   expect(engine["sessionsDir"]()).toBe(sessionsDir);
 });
 

@@ -205,9 +205,9 @@ interface BridgeRuntimeOptions {
   /** Test seams for the omp native model-restore recovery path (mirrors the CLI lane). */
   ompModelRecovery?: { recoverOmpSessionModel: typeof import("../transport/omp-model-recovery").recoverOmpSessionModel };
   queueOwnerAbsence?: { assertAcpxQueueOwnerAbsent: typeof import("../transport/acpx-queue-owner-launcher").assertAcpxQueueOwnerAbsent };
-  /** acpx registry for bare-driver probes; without it a bare driver is probe-unavailable. */
+  /** Agent registry for bare-driver probes; without it a bare driver is probe-unavailable. */
   loadAgentRegistry?: () => AgentCommandRegistry | null;
-  /** Test seam for the model inspector (production calls acpx/runtime). */
+  /** Test seam for the model inspector (production runs the native ACP probe). */
   inspectAgentModels?: AcpxModelInspectFn;
 }
 

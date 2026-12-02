@@ -1,4 +1,4 @@
-import { createRequire } from "node:module";
+import { createAgentRegistry } from "../acp/agent-registry";
 import type { AgentCommandRegistry } from "../config/agent-catalog";
 import type { AppLogger } from "../logging/app-logger";
 
@@ -8,15 +8,14 @@ interface AcpxRuntime {
 
 export interface AcpxAgentRegistryLoaderDeps {
   logger?: Pick<AppLogger, "error">;
-  /** Test seam; production lazily requires the optional acpx runtime subpath. */
+  /** Test seam; production loads the native ACP base shipped in this package. */
   loadRuntime?: () => AcpxRuntime;
 }
 
-const require = createRequire(import.meta.url);
-const loadRuntime = (): AcpxRuntime => require("acpx/runtime") as AcpxRuntime;
+// The native ACP base replaces the upstream acpx runtime at this boundary.
+const loadRuntime = (): AcpxRuntime => ({ createAgentRegistry });
 
-/** Creates a lazy registry loader that caches both success and failure. Keeping the runtime
- * import here preserves src/transport as the only production boundary that executes acpx APIs. */
+/** Creates a lazy registry loader that caches both success and failure. */
 export function createAcpxAgentRegistryLoader(
   deps: AcpxAgentRegistryLoaderDeps = {},
 ): () => AgentCommandRegistry | null {

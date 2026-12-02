@@ -1,208 +1,68 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { existsSync, readdirSync } from "node:fs";
 
-import { createXacpxRuntimeAdapter } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
-import { MOCK_ACP_AGENT, runAcpxCli } from "../../../../helpers/acpx-cli-spawn";
+import { createXacpxRuntimeAdapter, type XacpxRuntimeSessionHandle } from "../../../../../src/bridge/engine/runtime/runtime-adapter";
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
+import { MOCK_ACP_AGENT } from "../../../../helpers/acpx-cli-spawn";
 import { rmTemp } from "../../../../helpers/rm-temp";
 
 const MOCK_AGENT = MOCK_ACP_AGENT;
-const runAcpx = runAcpxCli;
 
-
-interface AcpxSessionRecord {
-  schema?: string;
-  acpxRecordId?: string;
-  acpSessionId?: string;
-  agentSessionId?: string;
-  agentCommand?: string;
-  cwd?: string;
-  name?: string;
-  createdAt?: string;
-  lastUsedAt?: string;
-  lastSeq?: number;
-  closed?: boolean;
-  closedAt?: string;
-  pid?: number;
-  eventLog?: string;
-}
-
-function getSessionFiles(sessionsDir: string): { records: string[]; streams: string[] } {
-  if (!existsSync(sessionsDir)) return { records: [], streams: [] };
-  const entries = readdirSync(sessionsDir);
-  const records = entries.filter((f) => f.endsWith(".json") && f !== "index.json" && !f.startsWith("."));
-  const streams = entries.filter((f) => f.endsWith(".stream.ndjson"));
-  return { records, streams };
-}
-
-test("CLI vs Runtime close parity differential test", async () => {
-  // 1. Run CLI Lifecycle: create -> prompt -> status/list -> close -> verify all 6 axes
-  const cliHome = await mkdtemp(join(tmpdir(), "close-parity-cli-"));
-  const cliSessionsDir = join(cliHome, ".acpx", "sessions");
-
-  let cliRecordBeforeClose: AcpxSessionRecord = {};
-  let cliRecordAfterClose: AcpxSessionRecord = {};
-  let cliStreamExistsBefore = false;
-  let cliStreamExistsAfter = false;
-  let cliStreamSizeAfter = 0;
-  let cliListOutputAfter = "";
-  let cliShowCodeAfter = 0;
-  let cliShowOutAfter = "";
-  let cliResumeCode = 0;
-  let cliResumeErr = "";
+test("Runtime close preserves or discards persistent state and releases the agent process", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "close-parity-rt-"));
+  const store = new AcpSessionStore(stateDir);
+  const pids: number[] = [];
+  const handles: XacpxRuntimeSessionHandle[] = [];
+  const adapter = createXacpxRuntimeAdapter({
+    stateDir,
+    agentOverrides: { mock: [process.execPath, MOCK_AGENT] },
+    permissionMode: "approve-all",
+    processLifecycle: {
+      onSpawned: (started) => {
+        pids.push(started.pid);
+      },
+    },
+  });
 
   try {
-    // Create + prompt
-    const initRes = await runAcpx(cliHome, ["--ttl", "1800", "sessions", "new", "--name", "test-session"]);
-    expect(initRes.code).toBe(0);
-
-    const promptRes = await runAcpx(cliHome, ["--ttl", "1800", "prompt", "-s", "test-session", "hello world"]);
-    expect(promptRes.code).toBe(0);
-
-    const filesBefore = getSessionFiles(cliSessionsDir);
-    expect(filesBefore.records.length).toBe(1);
-    const recordFileBefore = join(cliSessionsDir, filesBefore.records[0]!);
-    cliRecordBeforeClose = JSON.parse(await readFile(recordFileBefore, "utf8")) as AcpxSessionRecord;
-    cliStreamExistsBefore = filesBefore.streams.length > 0;
-
-    // Close session
-    const closeRes = await runAcpx(cliHome, ["sessions", "close", "test-session"]);
-    expect(closeRes.code).toBe(0);
-
-    // Read record after close
-    cliRecordAfterClose = JSON.parse(await readFile(recordFileBefore, "utf8")) as AcpxSessionRecord;
-    const filesAfter = getSessionFiles(cliSessionsDir);
-    cliStreamExistsAfter = filesAfter.streams.length > 0;
-    if (cliStreamExistsAfter) {
-      const streamStat = await stat(join(cliSessionsDir, filesAfter.streams[0]!));
-      cliStreamSizeAfter = streamStat.size;
+    for (const sessionKey of ["close-keep", "close-discard"]) {
+      const handle = await adapter.ensure({ sessionKey, agent: "mock", cwd: stateDir });
+      handles.push(handle);
+      const turn = adapter.startTurn({ handle, text: "hello world" });
+      await turn.promptStarted;
+      for await (const _event of turn.events) {
+        /* drain */
+      }
+      expect((await turn.result).status).toBe("completed");
+      expect(pids[sessionKey === "close-keep" ? 0 : 1]).toBeGreaterThan(0);
+      expect(await store.load(sessionKey)).toMatchObject({ sessionKey, closed: false });
     }
 
-    // List after close
-    const listRes = await runAcpx(cliHome, ["sessions", "list", "--local"]);
-    cliListOutputAfter = listRes.out;
+    // Ordinary close releases the child but keeps a resumable record.
+    const [keep, discard] = handles;
+    await adapter.close(keep!);
+    expect(await store.load("close-keep")).toMatchObject({
+      sessionKey: "close-keep",
+      closed: true,
+    });
+    expect((await store.list()).map((record) => record.sessionKey)).toContain("close-keep");
+    expect(() => process.kill(pids[0]!, 0)).toThrow();
+    await expect(adapter.getStatus(keep!)).rejects.toThrow("ACP session not found: close-keep");
+    expect(() => adapter.startTurn({ handle: keep!, text: "after close" })).toThrow(
+      "ACP session not found: close-keep",
+    );
 
-    // Show after close
-    const showRes = await runAcpx(cliHome, ["sessions", "show", "test-session"]);
-    cliShowCodeAfter = showRes.code;
-    cliShowOutAfter = showRes.out;
-
-    // Resume after close attempt
-    const resumeRes = await runAcpx(cliHome, ["prompt", "-s", "test-session", "after close"]);
-    cliResumeCode = resumeRes.code;
-    cliResumeErr = resumeRes.err || resumeRes.out;
+    // Explicit discard removes the record as well as releasing the child.
+    await adapter.close(discard!, { discardPersistentState: true });
+    expect(await store.load("close-discard")).toBeUndefined();
+    expect((await store.list()).map((record) => record.sessionKey)).not.toContain("close-discard");
+    expect(() => process.kill(pids[1]!, 0)).toThrow();
   } finally {
-    await rmTemp(cliHome).catch(() => {});
+    for (const handle of handles) {
+      await adapter.close(handle, { discardPersistentState: true }).catch(() => {});
+    }
+    await rmTemp(stateDir);
   }
-
-  // 2. Run Runtime Lifecycle: create -> prompt -> status/list -> close -> verify all 6 axes
-  const rtHome = await mkdtemp(join(tmpdir(), "close-parity-rt-"));
-  const rtStateDir = join(rtHome, ".acpx");
-  const rtSessionsDir = join(rtStateDir, "sessions");
-
-  let rtRecordBeforeClose: AcpxSessionRecord = {};
-  let rtRecordAfterClose: AcpxSessionRecord = {};
-  let rtStreamExistsBefore = false;
-  let rtStreamExistsAfter = false;
-  let rtStreamSizeAfter = 0;
-  let rtListAfter: AcpxSessionRecord[] = [];
-  let rtStatusAfterError: string | null = null;
-  let rtResumeError: string | null = null;
-
-  try {
-    const adapter = createXacpxRuntimeAdapter({
-      cwd: rtHome,
-      stateDir: rtStateDir,
-      agentOverrides: { mock: [process.execPath, MOCK_AGENT] },
-      permissionMode: "approve-all",
-    });
-
-    const handle = await adapter.ensure({
-      sessionKey: "test-session",
-      agent: "mock",
-      cwd: rtHome,
-    });
-    const turn = adapter.startTurn({
-      handle,
-      text: "hello world",
-      mode: "prompt",
-      requestId: "turn-1",
-    });
-    await turn.promptStarted;
-    for await (const _ of turn.events) {}
-    await turn.result;
-
-    const filesBefore = getSessionFiles(rtSessionsDir);
-    expect(filesBefore.records.length).toBe(1);
-    const recordFileBefore = join(rtSessionsDir, filesBefore.records[0]!);
-    rtRecordBeforeClose = JSON.parse(await readFile(recordFileBefore, "utf8")) as AcpxSessionRecord;
-    rtStreamExistsBefore = filesBefore.streams.length > 0;
-
-    // Close session via adapter
-    await adapter.close(handle);
-
-    // Read record after close
-    rtRecordAfterClose = JSON.parse(await readFile(recordFileBefore, "utf8")) as AcpxSessionRecord;
-    const filesAfter = getSessionFiles(rtSessionsDir);
-    rtStreamExistsAfter = filesAfter.streams.length > 0;
-    if (rtStreamExistsAfter) {
-      const streamStat = await stat(join(rtSessionsDir, filesAfter.streams[0]!));
-      rtStreamSizeAfter = streamStat.size;
-    }
-
-    // List after close from disk
-    const filesAfterList = getSessionFiles(rtSessionsDir);
-    rtListAfter = [];
-    for (const f of filesAfterList.records) {
-      const content = await readFile(join(rtSessionsDir, f), "utf8");
-      rtListAfter.push(JSON.parse(content) as AcpxSessionRecord);
-    }
-    // GetStatus after close
-    try {
-      await adapter.getStatus(handle);
-    } catch (err: unknown) {
-      rtStatusAfterError = err instanceof Error ? err.message : String(err);
-    }
-
-    // Resume attempt after close
-    try {
-      const resumeTurn = adapter.startTurn({
-        handle,
-        text: "after close",
-        mode: "prompt",
-        requestId: "turn-2",
-      });
-      await resumeTurn.promptStarted;
-      await resumeTurn.result;
-    } catch (err: unknown) {
-      rtResumeError = err instanceof Error ? err.message : String(err);
-    }
-  } finally {
-    await rmTemp(rtHome).catch(() => {});
-  }
-
-  // Assert and compare parity
-  console.log("=== Close Parity Comparison ===");
-  console.log("CLI Record Before Close:", JSON.stringify(cliRecordBeforeClose, null, 2));
-  console.log("CLI Record After Close :", JSON.stringify(cliRecordAfterClose, null, 2));
-  console.log("RT  Record Before Close:", JSON.stringify(rtRecordBeforeClose, null, 2));
-  console.log("RT  Record After Close :", JSON.stringify(rtRecordAfterClose, null, 2));
-  console.log("CLI Stream History Preserved:", cliStreamExistsAfter, `(${cliStreamSizeAfter} bytes)`);
-  console.log("CLI List Output:", cliListOutputAfter.trim());
-  console.log("CLI Show Exit Code:", cliShowCodeAfter, "Out:", cliShowOutAfter.trim());
-  console.log("CLI Resume Exit Code:", cliResumeCode, "Err:", cliResumeErr.trim());
-  console.log("RT  Status After Error:", rtStatusAfterError);
-  console.log("RT  Resume Result:", rtResumeError ?? "succeeded");
-
-  // Assertions
-  expect(cliRecordAfterClose.closed).toBe(true);
-  expect(rtRecordAfterClose.closed).toBe(true);
-  const cliIdBefore = cliRecordBeforeClose.acpxRecordId ?? (cliRecordBeforeClose as Record<string, unknown>)["acpx_record_id"];
-  const cliIdAfter = cliRecordAfterClose.acpxRecordId ?? (cliRecordAfterClose as Record<string, unknown>)["acpx_record_id"];
-  const rtIdBefore = rtRecordBeforeClose.acpxRecordId ?? (rtRecordBeforeClose as Record<string, unknown>)["acpx_record_id"];
-  const rtIdAfter = rtRecordAfterClose.acpxRecordId ?? (rtRecordAfterClose as Record<string, unknown>)["acpx_record_id"];
-  expect(cliIdAfter).toBe(cliIdBefore);
-  expect(rtIdAfter).toBe(rtIdBefore);
 }, 30_000);

@@ -1,15 +1,33 @@
 import { expect, test, describe } from "bun:test";
+import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 
+import { AcpSessionStore } from "../../../../../src/acp/acp-session-store";
 import { RuntimeEngine, type EngineSessionInput } from "../../../../../src/bridge/engine/runtime-engine";
 import { RuntimeWorkerManager, WorkerTeardownPendingError } from "../../../../../src/bridge/engine/runtime/runtime-worker-manager";
 import { RuntimeWorkerFence, type RuntimeWorkerFenceRecord } from "../../../../../src/bridge/engine/runtime/runtime-worker-fence";
 import { physicalFenceKeyForSession as computePhysicalFenceKey } from "../../../../../src/bridge/engine/runtime/physical-session-identity";
 import { windowsJobNameForGeneration } from "../../../../../src/process/windows-job-query";
 import type { RuntimeWorkerClientDeps } from "../../../../../src/bridge/engine/runtime/runtime-worker-client";
+
+function recordPath(stateDir: string, sessionKey: string): string {
+  return join(stateDir, `${createHash("sha256").update(sessionKey).digest("hex")}.json`);
+}
+
+async function seedRecord(stateDir: string, sessionKey: string): Promise<string> {
+  await new AcpSessionStore(stateDir).save({
+    sessionKey,
+    acpSessionId: `acp-${sessionKey}`,
+    agent: "codex",
+    agentCommand: "codex",
+    cwd: "/repo",
+    messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+  });
+  return recordPath(stateDir, sessionKey);
+}
 
 const fakeWorkerClientDeps: RuntimeWorkerClientDeps = {
   platform: "win32",
@@ -33,7 +51,7 @@ async function withFakeWorker(entry: string): Promise<void> {
       "    if (!line) continue;",
       "    try { const msg = JSON.parse(line);",
       "      if (msg.method === 'ensure') {",
-      "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { ready: true, sessionKey: msg.params?.sessionKey, acpxRecordId: 'real-acpx-rec-1234' } }) + '\\n');",
+      "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { ready: true, sessionKey: msg.params?.sessionKey, acpxRecordId: msg.params?.sessionKey } }) + '\\n');",
       "      } else if (msg.method === 'prompt') {",
       "        process.stdout.write(JSON.stringify({ id: msg.id, event: 'text_delta', payload: { type: 'text_delta', text: 'ok' } }) + '\\n');",
       "        process.stdout.write(JSON.stringify({ id: msg.id, ok: true, result: { result: { status: 'completed' }, finalText: 'ok' } }) + '\\n');",
@@ -60,7 +78,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       const manager = new RuntimeWorkerManager({ entryPath: entry, fenceDir, clientDeps: fakeWorkerClientDeps });
       await expect(manager.assertOwnershipQuiescent("logical-1", "physical-1")).resolves.toBeUndefined();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -79,7 +97,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       );
       await manager.shutdownAll();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -108,7 +126,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
         WorkerTeardownPendingError,
       );
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -147,7 +165,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       // The stale fence is retired off disk, not just skipped in memory.
       expect((await fence.read("physical-stale")).kind).toBe("absent");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -187,7 +205,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).resolves.toBeUndefined();
       expect((await fence.read("physical-stale")).kind).toBe("absent");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -221,7 +239,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).rejects.toThrow(WorkerTeardownPendingError);
       expect((await fence.read("physical-live")).kind).toBe("present");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -255,7 +273,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).rejects.toThrow(WorkerTeardownPendingError);
       expect((await fence.read("physical-deleting")).kind).toBe("present");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -292,7 +310,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).rejects.toThrow(WorkerTeardownPendingError);
       expect((await fence.read("physical-admitted")).kind).toBe("present");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -338,7 +356,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).resolves.toBeUndefined();
       expect((await fence.read("physical-admitted")).kind).toBe("absent");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -381,7 +399,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).rejects.toThrow(/present and not discharged \(phase: admitted/);
       expect((await fence.read("physical-admitted-live-job")).kind).toBe("present");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -415,7 +433,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       })).rejects.toThrow(/present and not discharged \(phase: admitted/);
       expect((await fence.read("physical-admitted-no-job")).kind).toBe("present");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -433,7 +451,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
         WorkerTeardownPendingError,
       );
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -461,7 +479,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       await expect(manager.assertOwnershipQuiescent("logical-1", "physical-discharged")).resolves.toBeUndefined();
       expect(await fence.read("physical-discharged")).toEqual({ kind: "absent" });
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -481,7 +499,7 @@ describe("RuntimeWorkerManager assertOwnershipQuiescent & physicalFenceKeyFor", 
       await manager.release("logical-1", worker);
       expect(manager.physicalFenceKeyFor("logical-1")).toBeUndefined();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
@@ -505,17 +523,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "019cf-real-rec.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "019cf-real-rec",
-          name: sessionInput.name,
-          cwd: sessionInput.cwd,
-          agent_command: sessionInput.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sessionInput.name);
 
       const physicalKey = computePhysicalFenceKey(sessionInput);
       const fence = new RuntimeWorkerFence(fenceDir);
@@ -548,11 +556,16 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
 
       // Record on disk MUST remain untouched
       const content = await readFile(recordFile, "utf-8");
-      expect(JSON.parse(content).acpx_record_id).toBe("019cf-real-rec");
+      expect(JSON.parse(content)).toMatchObject({
+        sessionKey: sessionInput.name,
+        cwd: sessionInput.cwd,
+        agentCommand: sessionInput.agent,
+        messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+      });
 
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -574,17 +587,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "stale-admitted-rec.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "stale-admitted-rec",
-          name: sessionInput.name,
-          cwd: sessionInput.cwd,
-          agent_command: sessionInput.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sessionInput.name);
 
       // The reported production shape: a hard host kill left the fence in
       // "admitted" with its worker + supervisor births recorded, while the
@@ -627,7 +630,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       expect(await fence.read(physicalKey)).toEqual({ kind: "absent" });
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -649,17 +652,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "corrupt-fence-rec.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "corrupt-fence-rec",
-          name: sessionInput.name,
-          cwd: sessionInput.cwd,
-          agent_command: sessionInput.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sessionInput.name);
 
       const physicalKey = computePhysicalFenceKey(sessionInput);
       const corruptFenceFile = join(fenceDir, `${encodeURIComponent(physicalKey)}.json`);
@@ -679,10 +672,13 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       });
       // Record MUST be untouched
       const content = await readFile(recordFile, "utf-8");
-      expect(JSON.parse(content).acpx_record_id).toBe("corrupt-fence-rec");
+      expect(JSON.parse(content)).toMatchObject({
+        sessionKey: sessionInput.name,
+        messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+      });
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -704,17 +700,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "discharged-rec.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "discharged-rec",
-          name: sessionInput.name,
-          cwd: sessionInput.cwd,
-          agent_command: sessionInput.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sessionInput.name);
 
       const physicalKey = computePhysicalFenceKey(sessionInput);
       const fence = new RuntimeWorkerFence(fenceDir);
@@ -750,7 +736,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
 
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -772,17 +758,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "named-rec.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "named-rec",
-          name: sessionInput.name,
-          cwd: sessionInput.cwd,
-          agent_command: sessionInput.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sessionInput.name);
 
       const physicalKey = computePhysicalFenceKey(sessionInput);
       expect(physicalKey).not.toBe(sessionInput.logicalSessionId);
@@ -816,10 +792,15 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       });
       // Record is untouched
       const content = await readFile(recordFile, "utf-8");
-      expect(JSON.parse(content).acpx_record_id).toBe("named-rec");
+      expect(JSON.parse(content)).toMatchObject({
+        sessionKey: sessionInput.name,
+        cwd: sessionInput.cwd,
+        agentCommand: sessionInput.agent,
+        messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+      });
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -848,17 +829,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "shared-physical-rec.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "shared-physical-rec",
-          name: sibling1.name,
-          cwd: sibling1.cwd,
-          agent_command: sibling1.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sibling1.name);
 
       const engine = new RuntimeEngine({
         workerClientDeps: fakeWorkerClientDeps,
@@ -888,10 +859,15 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
 
       // Shared record file is STILL present on disk
       const content = await readFile(recordFile, "utf-8");
-      expect(JSON.parse(content).acpx_record_id).toBe("shared-physical-rec");
+      expect(JSON.parse(content)).toMatchObject({
+        sessionKey: sibling1.name,
+        cwd: sibling1.cwd,
+        agentCommand: sibling1.agent,
+        messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+      });
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -921,17 +897,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
         const entry = join(dir, "fake-worker.mjs");
         await withFakeWorker(entry);
 
-        const recordFile = join(sessionsDir, "real-acpx-rec-1234.json");
-        await writeFile(
-          recordFile,
-          JSON.stringify({
-            schema: "acpx.session.v1",
-            acpx_record_id: "real-acpx-rec-1234",
-            name: sibling1.name,
-            cwd: sibling1.cwd,
-            agent_command: sibling1.agent,
-          }),
-        );
+        const recordFile = await seedRecord(sessionsDir, sibling1.name);
 
         const engine = new RuntimeEngine({
           workerClientDeps: fakeWorkerClientDeps,
@@ -971,9 +937,12 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
         } catch {
           // ESRCH: dead as required.
         }
-        expect(
-          JSON.parse(await readFile(recordFile, "utf-8")).acpx_record_id,
-        ).toBe("real-acpx-rec-1234");
+        expect(JSON.parse(await readFile(recordFile, "utf-8"))).toMatchObject({
+          sessionKey: sibling1.name,
+          cwd: sibling1.cwd,
+          agentCommand: sibling1.agent,
+          messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+        });
         const physicalKey = computePhysicalFenceKey(sibling1);
         const fence = new RuntimeWorkerFence(fenceDir);
         expect((await fence.read(physicalKey)).kind).toBe("absent");
@@ -991,7 +960,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
         expect((await fence.read(physicalKey)).kind).toBe("absent");
         await engine.shutdown();
       } finally {
-        await rm(dir, { recursive: true, force: true });
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     });
 
@@ -1021,17 +990,7 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       const entry = join(dir, "fake-worker.mjs");
       await withFakeWorker(entry);
 
-      const recordFile = join(sessionsDir, "real-acpx-rec-1234.json");
-      await writeFile(
-        recordFile,
-        JSON.stringify({
-          schema: "acpx.session.v1",
-          acpx_record_id: "real-acpx-rec-1234",
-          name: sibling1.name,
-          cwd: sibling1.cwd,
-          agent_command: sibling1.agent,
-        }),
-      );
+      const recordFile = await seedRecord(sessionsDir, sibling1.name);
 
       const engine = new RuntimeEngine({
         workerClientDeps: fakeWorkerClientDeps,
@@ -1071,10 +1030,15 @@ describe("RuntimeEngine G4 physical fence delete quiescence", () => {
       if (fenceRead.kind === "present") {
         expect(fenceRead.record.phase).toMatch(/owned|admitted/);
       }
-      expect(JSON.parse(await readFile(recordFile, "utf-8")).acpx_record_id).toBe("real-acpx-rec-1234");
+      expect(JSON.parse(await readFile(recordFile, "utf-8"))).toMatchObject({
+        sessionKey: sibling1.name,
+        cwd: sibling1.cwd,
+        agentCommand: sibling1.agent,
+        messages: [{ role: "user", parts: [{ type: "text", text: "preserved history" }] }],
+      });
       await engine.shutdown();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

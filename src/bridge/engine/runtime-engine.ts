@@ -7,13 +7,11 @@ import { coreHomeDir } from "../../runtime/core-home";
 import { raceWithTimeout } from "../../util/async.js";
 import { normalizePathForComparison, physicalFenceKeyForSession } from "./runtime/physical-session-identity";
 
-import { deleteAcpxSessionFiles, resolveAcpxHomeDir } from "../../transport/acpx-session-files";
-import { modelRestoreFailure, recoverOmpSessionModel } from "../../transport/omp-model-recovery";
+import { AcpSessionStore, defaultAcpStateDir, type AcpSessionRecord } from "../../acp/acp-session-store";
+import { recoverOmpSessionModel, modelRestoreFailure } from "../../transport/omp-model-recovery";
 import { resolveOmpRecoveryLaunch } from "../../transport/omp-recovery-launch";
-import { assertAcpxQueueOwnerAbsent } from "../../transport/acpx-queue-owner-launcher";
 import { isModelNotAdvertisedError } from "../../transport/model-not-advertised";
 import { isEffortNotAdvertisedError } from "../../transport/model-not-advertised";
-import { acpxRecordFileNameMatches } from "../../transport/acpx-record-discovery";
 import type {
   AgentSessionListResult,
   SessionEffortState,
@@ -105,122 +103,59 @@ export interface DeleteTombstoneRecord {
   recordId: string;
 }
 
-
+/**
+ * Identity proof for a stored ACP session record. The store is keyed by
+ * sessionKey, so a name can only ever resolve to one record; what still needs
+ * proving is that the record belongs to this cwd and launch, so a reused alias
+ * never inherits a prevision's conversation.
+ */
 export function matchSessionRecord(
-  parsed: Record<string, unknown>,
+  record: AcpSessionRecord,
   criteria: SessionRecordMatchCriteria,
 ): IdentityMatch {
-  if (typeof parsed.name !== "string" || parsed.name !== criteria.name) {
+  if (record.sessionKey !== criteria.name) return "no-match";
+  if (criteria.cwd && normalizePathForComparison(record.cwd) !== normalizePathForComparison(criteria.cwd)) {
     return "no-match";
   }
-  if (typeof parsed.acpx_record_id !== "string" || !parsed.acpx_record_id) {
-    return "indeterminate";
-  }
-
-  // Cwd matching: if criteria specifies cwd, candidate MUST prove matching cwd
-  if (criteria.cwd) {
-    if (typeof parsed.cwd !== "string" || !parsed.cwd) {
-      return "indeterminate"; // required identity field missing -> fail closed
-    }
-    const criteriaCwd = normalizePathForComparison(criteria.cwd);
-    const parsedCwd = normalizePathForComparison(parsed.cwd);
-    if (criteriaCwd !== parsedCwd) {
-      return "no-match";
-    }
-  }
-
-  // Agent matching: build accepted identities set
   const acceptedAgents = new Set(
     [criteria.agentCommand, criteria.rawCommand, criteria.acpxAgent].filter(
-      (v): v is string => typeof v === "string" && v.length > 0,
+      (value): value is string => typeof value === "string" && value.length > 0,
     ),
   );
   if (acceptedAgents.size > 0) {
-    if (typeof parsed.agent_command !== "string" || !parsed.agent_command) {
-      return "indeterminate"; // required agent identity missing -> fail closed
-    }
-    if (!acceptedAgents.has(parsed.agent_command)) {
-      return "no-match";
-    }
+    const recordAgents = new Set(
+      [Array.isArray(record.agentCommand) ? record.agentCommand.join(" ") : record.agentCommand, record.agent]
+        .filter((value): value is string => typeof value === "string" && value.length > 0),
+    );
+    if (![...recordAgents].some((value) => acceptedAgents.has(value))) return "no-match";
   }
-
   return "match";
 }
 
 /**
- * Scans the sessions directory for an acpx record matching the session criteria (plan §39).
- * Fails closed if the directory or any candidate file is unreadable, if any candidate identity
- * is indeterminate, or if multiple matching records exist on disk (G4).
+ * Resolves the stored record for one logical session without spawning a worker
+ * (plan §39). Only an unreadable store is a failure — identity mismatches are
+ * absence, never a guess.
  */
-export async function findAcpxRecordIdFromDisk(
+export async function findAcpSessionRecordId(
   criteria: string | SessionRecordMatchCriteria,
-  sessionsDir = join(resolveAcpxHomeDir(), ".acpx", "sessions"),
+  stateDir = defaultAcpStateDir(),
 ): Promise<RecordLookupResult> {
   const matchCriteria: SessionRecordMatchCriteria =
     typeof criteria === "string" ? { name: criteria } : criteria;
-
-  let entries: string[];
+  let records: AcpSessionRecord[];
   try {
-    entries = await readdir(sessionsDir);
+    records = await new AcpSessionStore(stateDir).list();
   } catch (error) {
-    if (isEnoent(error)) {
-      return { kind: "absent" };
-    }
-    return {
-      kind: "failed",
-      error: new Error(`failed to scan sessions directory "${sessionsDir}": ${error instanceof Error ? error.message : String(error)}`),
-    };
-  }
-
-  const matches: Array<{ recordId: string; file: string }> = [];
-  const indeterminateCandidates: string[] = [];
-
-  for (const file of entries) {
-    if (!file.endsWith(".json") || file === "index.json" || file.startsWith(".xacpx-delete-tombstone-")) continue;
-    try {
-      const content = await readFile(join(sessionsDir, file), "utf8");
-      const parsed = JSON.parse(content) as Record<string, unknown>;
-      const matchResult = matchSessionRecord(parsed, matchCriteria);
-      if (matchResult === "match") {
-        // acpx ignores a record whose filename does not match its encoded id;
-        // a mismatched copy is not the canonical record for this session.
-        if (!acpxRecordFileNameMatches(file, parsed.acpx_record_id as string)) continue;
-        matches.push({ recordId: parsed.acpx_record_id as string, file });
-      } else if (matchResult === "indeterminate") {
-        indeterminateCandidates.push(file);
-      }
-    } catch (error) {
-      if (!isEnoent(error)) {
-        return {
-          kind: "failed",
-          error: new Error(`cannot read candidate session record "${file}" in "${sessionsDir}": ${error instanceof Error ? error.message : String(error)}`),
-        };
-      }
-    }
-  }
-
-  // Fail closed if any candidate was indeterminate (G4: cannot prove identity != identity matches)
-  if (indeterminateCandidates.length > 0) {
     return {
       kind: "failed",
       error: new Error(
-        `cannot prove session record identity for candidate(s) in "${sessionsDir}" (${indeterminateCandidates.join(", ")}): missing required identity fields (cwd / agent_command); fail closed`,
+        `failed to scan the ACP session store "${stateDir}": ${error instanceof Error ? error.message : String(error)}`,
       ),
     };
   }
-
-  if (matches.length === 0) {
-    return { kind: "absent" };
-  }
-  if (matches.length === 1 && matches[0]) {
-    return { kind: "found", recordId: matches[0].recordId };
-  }
-  return {
-    kind: "failed",
-    error: new Error(
-      `ambiguous session record resolution for session "${matchCriteria.name}": found ${matches.length} matching records on disk (${matches.map((m) => m.file).join(", ")})`,
-    ),
-  };
+  const record = records.find((entry) => matchSessionRecord(entry, matchCriteria) === "match");
+  return record ? { kind: "found", recordId: record.sessionKey } : { kind: "absent" };
 }
 
 function tombstonePath(sessionsDir: string, safeId: string): string {
@@ -833,8 +768,13 @@ export class RuntimeEngine implements BridgeEngine {
     return input.logicalSessionId ?? input.name;
   }
 
+  /**
+   * xacpx-owned ACP session store directory: one JSON record per logical
+   * session, keyed by sessionKey. Shared verbatim with the worker and with the
+   * native-history reader, so a record written by one is readable by the other.
+   */
   private sessionsDir(): string {
-    return this.options.stateDir ?? join(resolveAcpxHomeDir(), ".acpx", "sessions");
+    return this.options.stateDir ?? defaultAcpStateDir();
   }
 
   private queueDir(): string {
@@ -849,23 +789,6 @@ export class RuntimeEngine implements BridgeEngine {
     return this.queueStore;
   }
 
-  /**
-   * acpx Runtime store root: createRuntimeStore internally joins "sessions"
-   * onto stateDir, so the root is the parent of the sessions dir. Because the
-   * sessions dir basename is a hard contract (see RuntimeEngineOptions.stateDir),
-   * a non-"sessions" basename would silently misalign disk helpers and the
-   * Runtime store — fail closed instead.
-   */
-  private runtimeStateRoot(): string {
-    const sessions = this.sessionsDir();
-    if (sessions.split(/[\\/]/).pop() !== "sessions") {
-      throw new RuntimeError(
-        "RUNTIME_INIT_FAILED",
-        `RuntimeEngineOptions.stateDir must end in "sessions" (got "${sessions}") — upstream acpx createRuntimeStore hard-codes stateRoot + "/sessions"`,
-      );
-    }
-    return dirname(sessions);
-  }
   private scheduleIdleTtl(key: string, client: RuntimeWorkerClient): void {
     const existing = this.idleTimers.get(key);
     if (existing) clearTimeout(existing);
@@ -1390,7 +1313,7 @@ export class RuntimeEngine implements BridgeEngine {
       input.name,
       runtimeAgentName,
       input.cwd ?? null,
-      this.runtimeStateRoot(),
+      this.sessionsDir(),
       overrideValue !== undefined ? { [runtimeAgentName]: overrideValue } : null,
       input.mcpCoordinatorSession ?? null,
       input.mcpSourceHandle ?? null,
@@ -1495,10 +1418,10 @@ export class RuntimeEngine implements BridgeEngine {
     // settle could erase a newer caller's entry and widen the race.
     const manager = this.manager;
     const acquire = (async (): Promise<RuntimeWorkerClient> => {
-      // Fail-closed validation: any unreadable/corrupt/ambiguous record on
-      // disk blocks spawn (G4). This runs before claim so we never spawn
-      // over unverifiable ownership evidence.
-      const recordLookup = await findAcpxRecordIdFromDisk(input, this.sessionsDir());
+      // Fail-closed validation: an unreadable store blocks spawn (G4). This
+      // runs before the fence claim so we never spawn over unverifiable
+      // ownership evidence.
+      const recordLookup = await findAcpSessionRecordId(input, this.sessionsDir());
       if (recordLookup.kind === "failed") {
         throw new RuntimeError(
           "RUNTIME_INIT_FAILED",
@@ -1741,7 +1664,7 @@ export class RuntimeEngine implements BridgeEngine {
       sessionKey: input.name,
       agent: runtimeAgentName,
       cwd: input.cwd,
-      stateDir: this.runtimeStateRoot(),
+      stateDir: this.sessionsDir(),
       permissionMode: this.options.permissionMode,
       ...(this.options.permissionPolicy !== undefined ? { permissionPolicy: this.options.permissionPolicy } : {}),
       ...(overrideValue !== undefined ? { agentOverrides: { [runtimeAgentName]: overrideValue } } : {}),
@@ -1813,7 +1736,7 @@ export class RuntimeEngine implements BridgeEngine {
     if (this.recordIds.has(key)) {
       return { exists: true };
     }
-    const lookup = await findAcpxRecordIdFromDisk(input, this.sessionsDir());
+    const lookup = await findAcpSessionRecordId(input, this.sessionsDir());
     if (lookup.kind === "found") {
       this.recordIds.set(key, lookup.recordId);
       return { exists: true };
@@ -1831,81 +1754,86 @@ export class RuntimeEngine implements BridgeEngine {
 
   async tailSessionHistory(input: EngineSessionInput & { lines: number }): Promise<{ text: string }> {
     const recordId = await this.resolveRecordId(input);
-    if (!recordId) {
-      return { text: "" };
-    }
-    const sessionsDir = this.sessionsDir();
-    const safeId = encodeURIComponent(recordId);
-
-    // 1. Authoritative conversation messages from main session record (matches CLI sessions history)
+    if (!recordId) return { text: "" };
+    let record: AcpSessionRecord | undefined;
     try {
-      const mainContent = await readFile(join(sessionsDir, `${safeId}.json`), "utf8");
-      const record = JSON.parse(mainContent) as Record<string, unknown>;
-      const history = extractConversationEntries(record);
-      if (history.length > 0) {
-        const visible = input.lines === 0 ? history : history.slice(Math.max(0, history.length - input.lines));
-        const text = visible.map((entry) => entry.textPreview).join("\n");
-        return { text };
-      }
+      record = await new AcpSessionStore(this.sessionsDir()).load(recordId);
     } catch (error) {
-      if (!isEnoent(error)) {
-        // Corrupt or unreadable record: surface the failure instead of
-        // pretending there is no history.
-        throw new RuntimeError(
-          "RUNTIME_INIT_FAILED",
-          `cannot read session history for record "${recordId}": ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-      // ENOENT: main record not yet written — fall through to stream reading.
+      // Corrupt or unreadable record: surface the failure instead of pretending
+      // there is no history.
+      throw new RuntimeError(
+        "RUNTIME_INIT_FAILED",
+        `cannot read session history for record "${recordId}": ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-
-    // 2. Stream files fallback if record has not synced messages
-    const entries: string[] = await readdir(sessionsDir).catch(() => {
-      throw new RuntimeError("RUNTIME_INIT_FAILED", `cannot read sessions directory "${sessionsDir}" for history lookup`);
-    });
-    const numberedStreams = entries
-      .filter((file) => file.startsWith(`${safeId}.stream.`) && file.endsWith(".ndjson") && file !== `${safeId}.stream.ndjson`)
-      .sort((a, b) => {
-        const numA = parseInt(a.slice(`${safeId}.stream.`.length, -".ndjson".length), 10) || 0;
-        const numB = parseInt(b.slice(`${safeId}.stream.`.length, -".ndjson".length), 10) || 0;
-        return numB - numA;
-      });
-    const activeStream: string[] = entries.includes(`${safeId}.stream.ndjson`) ? [`${safeId}.stream.ndjson`] : [];
-    const streamFiles: string[] = [...numberedStreams, ...activeStream];
-
-    const streamLines: string[] = [];
-    for (const file of streamFiles) {
-      try {
-        const content = await readFile(join(sessionsDir, file), "utf8");
-        for (const line of content.split("\n")) {
-          if (!line.trim()) continue;
-          try {
-            const parsed = JSON.parse(line) as Record<string, unknown>;
-            const texts = extractTextFromAcpMessage(parsed);
-            for (const t of texts) {
-              if (t) streamLines.push(t);
-            }
-          } catch {
-            streamLines.push(line);
-          }
-        }
-      } catch (error) {
-        if (!isEnoent(error)) {
-          throw new RuntimeError(
-            "RUNTIME_INIT_FAILED",
-            `cannot read session history stream "${file}": ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
-    }
-
-    const text = streamLines.slice(-input.lines).join("\n");
-    return { text };
+    if (!record) return { text: "" };
+    const history = extractConversationEntries(record as unknown as Record<string, unknown>);
+    const visible = input.lines === 0 ? history : history.slice(Math.max(0, history.length - input.lines));
+    return { text: visible.map((entry) => entry.textPreview).join("\n") };
   }
 
-  async listAgentSessions(_input: EngineListInput): Promise<AgentSessionListResult | undefined> {
-    // Agent-level discovery stays on the CLI utility (plan §38); router never routes it here.
-    throw new Error("listAgentSessions must be served by the CLI utility");
+  /**
+   * Agent-level discovery: the live session's own ACP `session/list` when a
+   * worker is warm, otherwise the sessions this daemon already knows for the
+   * requested workspace. Returning undefined means "nothing native to list",
+   * so the caller keeps serving the query from the legacy CLI lane.
+   */
+  async listAgentSessions(input: EngineListInput): Promise<AgentSessionListResult | undefined> {
+    const filterCwd = input.filterCwd ?? input.cwd;
+    // `session/list` is answered by ONE agent, so only a session launched for the
+    // requested agent may answer it; anything else is a different catalog.
+    const acceptedAgents = new Set(
+      [input.agent, input.acpxAgent, input.agentCommand, input.rawCommand]
+        .filter((value): value is string => typeof value === "string" && value.length > 0),
+    );
+    const knowsAgent = (candidate: { agent?: string; command?: string }): boolean =>
+      [candidate.agent, candidate.command]
+        .some((value) => typeof value === "string" && acceptedAgents.has(value));
+    const sameCwd = (cwd: string | undefined): boolean =>
+      !filterCwd || !cwd || normalizePathForComparison(cwd) === normalizePathForComparison(filterCwd);
+    // One launch can be described as the bare driver, the registry agent, or the
+    // resolved argv; the record and the catalog each keep a different one.
+    const commandOf = (command: string | string[] | undefined): string | undefined =>
+      Array.isArray(command) ? (command.length > 0 ? command.join(" ") : undefined) : command;
+
+    const warmKey = [...this.sessionCatalog.entries()].find(
+      ([key, session]) =>
+        this.manager?.get(key)?.alive === true
+        && knowsAgent({ agent: session.agent, command: commandOf(session.agentCommand ?? session.agentArgv) })
+        && sameCwd(session.cwd),
+    )?.[0];
+    if (warmKey) {
+      try {
+        const listing = await this.manager!.get(warmKey)!.request<{
+          sessions?: AgentSessionListResult["sessions"];
+          nextCursor?: string | null;
+        }>("listSessions", { ...(input.cursor ? { cursor: input.cursor } : {}) });
+        return {
+          source: "agent",
+          sessions: listing?.sessions ?? [],
+          ...(input.cursor ? { cursor: input.cursor } : {}),
+          ...(listing?.nextCursor ? { nextCursor: listing.nextCursor } : {}),
+        };
+      } catch {
+        // The agent may not implement `session/list`; fall through to what this
+        // daemon already knows and let the caller fall back to the CLI lane.
+      }
+    }
+    const records = (await new AcpSessionStore(this.sessionsDir()).list()).filter(
+      (record) =>
+        knowsAgent({ agent: record.agent, command: commandOf(record.agentCommand) })
+        && sameCwd(record.cwd),
+    );
+    if (records.length === 0) return undefined;
+    return {
+      source: "agent",
+      sessions: records.map((record) => ({
+        sessionId: record.acpSessionId,
+        cwd: record.cwd,
+        updatedAt: record.updatedAt,
+      })),
+      ...(filterCwd ? { cwd: filterCwd } : {}),
+    };
   }
 
   /**
@@ -2150,7 +2078,7 @@ export class RuntimeEngine implements BridgeEngine {
     await this.withWorker(input, async (client, agentProcessEnv) => {
       try {
         await this.ensureSessionHandle(input, client, agentProcessEnv);
-        await client.request("setConfigOption", { key: "model", value: input.modelId });
+        await client.request("setModel", { model: input.modelId });
       } catch (error) {
         // Failed (often timed-out) mutation: authoritative value is unknown.
         this.markSessionMetadataStale(sessionKey);
@@ -2226,10 +2154,10 @@ export class RuntimeEngine implements BridgeEngine {
         }
       }
       this.assertLifecycleEpoch(key, epoch);
-      // Native exclusion (acpx CLI queue owner) before the helper launch. The
-      // queue-owner lock is keyed by the acpx RECORD id (shortHash(id,24)), so
-      // the absence check must use the record id, never the session name.
-      await assertAcpxQueueOwnerAbsent(acpxRecordId);
+      // Exclusive ownership before the helper launch is already proven the
+      // xacpx way: the worker is stopped and its fence is deliberately RETAINED,
+      // so no second owner can admit over the native helper window. There is no
+      // acpx CLI queue owner in this lane to consult.
       const launch = resolveOmpRecoveryLaunch(input);
       if (!launch) {
         throw new RuntimeError("RUNTIME_INIT_FAILED", `cannot restore model for session "${key}": unsupported omp launch configuration`);
@@ -2250,14 +2178,14 @@ export class RuntimeEngine implements BridgeEngine {
           `native model restore for session "${key}" (model "${input.modelId}") did not finish: ${nativeError instanceof Error ? nativeError.message : String(nativeError)}; retry the model change to reconcile the saved selection`,
         );
       }
-      // Sync: fresh worker + normal setConfigOption under the chosen model.
+      // Sync: fresh worker + normal set-model under the chosen model.
       // Partial success (native saved but sync failed) must report the truth
       // and stay retry-forward.
       try {
         this.assertLifecycleEpoch(key, epoch);
         const fresh = await this.ensureWorker(input, true);
         await this.ensureSessionHandle(input, fresh, agentProcessEnv);
-        await fresh.request("setConfigOption", { key: "model", value: input.modelId });
+        await fresh.request("setModel", { model: input.modelId });
         fresh.lifecycle = fresh.isBootstrapVerified ? "ready" : "starting";
         this.scheduleIdleTtl(key, fresh);
       } catch (syncError) {
@@ -3037,8 +2965,8 @@ export class RuntimeEngine implements BridgeEngine {
       return tombstoneId;
     }
 
-    // Cold worker / post-restart: scan on-disk sessions without spawning a worker.
-    const lookup = await findAcpxRecordIdFromDisk(
+    // Cold worker / post-restart: resolve the record without spawning a worker.
+    const lookup = await findAcpSessionRecordId(
       {
         name: input.name,
         cwd: input.cwd,
@@ -3055,7 +2983,7 @@ export class RuntimeEngine implements BridgeEngine {
     if (lookup.kind === "failed") {
       throw new RuntimeError(
         "RUNTIME_INIT_FAILED",
-        `failed to resolve acpx record id for delete (disk verification failed): ${lookup.error.message}`,
+        `failed to resolve the session record for delete (store verification failed): ${lookup.error.message}`,
       );
     }
     return undefined;
@@ -3071,7 +2999,7 @@ export class RuntimeEngine implements BridgeEngine {
     const key = this.workerKey(input);
     const recordId = this.recordIds.get(key);
     if (!recordId) {
-      const lookup = await findAcpxRecordIdFromDisk(
+      const lookup = await findAcpSessionRecordId(
         {
           name: input.name,
           cwd: input.cwd,
@@ -3092,10 +3020,10 @@ export class RuntimeEngine implements BridgeEngine {
     if (cached && cached.recordId === resolvedRecordId) return cached;
     let agentSessionId: string | undefined;
     try {
-      const content = await readFile(join(this.sessionsDir(), `${encodeURIComponent(resolvedRecordId)}.json`), "utf8");
-      const parsed = JSON.parse(content) as { acp_session_id?: unknown; agent_session_id?: unknown };
-      if (typeof parsed.acp_session_id === "string" && parsed.acp_session_id.length > 0) agentSessionId = parsed.acp_session_id;
-      else if (typeof parsed.agent_session_id === "string" && parsed.agent_session_id.length > 0) agentSessionId = parsed.agent_session_id;
+      const record = await new AcpSessionStore(this.sessionsDir()).load(resolvedRecordId);
+      if (typeof record?.acpSessionId === "string" && record.acpSessionId.length > 0) {
+        agentSessionId = record.acpSessionId;
+      }
     } catch (error) {
       if (isEnoent(error)) return undefined;
       // I/O uncertainty is NOT absence: the record exists but cannot be read.
@@ -3109,12 +3037,6 @@ export class RuntimeEngine implements BridgeEngine {
     this.recordNativeIds.set(key, resolved);
     return resolved;
   }
-  /**
-   * Strict delete (G4): verified complete eradication of all record and history artifacts.
-   * Unlinks the main .json record AND all stream/history files matching the record id.
-   * Every retry iteration re-enumerates the directory; success is returned ONLY when
-   * zero matching artifacts remain on disk.
-   */
   private async acquireTurnLease(key: string): Promise<() => void> {
     const prior = this.turnLeases.get(key) ?? Promise.resolve();
     let release!: () => void;
@@ -3133,47 +3055,36 @@ export class RuntimeEngine implements BridgeEngine {
     };
   }
 
+  /**
+   * Strict delete (G4): remove the session's record and verify it is gone. The
+   * store keeps one hashed file per session, so "deleted" is proven by loading
+   * it back as absent rather than by globbing a directory of acpx artifacts.
+   */
   private async deleteRecordFilesStrict(recordId: string): Promise<void> {
-    const dir = this.sessionsDir();
-    const safeId = encodeURIComponent(recordId);
-    const mainJson = `${safeId}.json`;
+    const store = new AcpSessionStore(this.sessionsDir());
     const deadline = Date.now() + 5_000;
-
     for (;;) {
-      await deleteAcpxSessionFiles({ acpxRecordId: recordId, sessionsDir: dir }).catch(() => {});
-
-      let remaining: string[] = [];
+      await store.remove(recordId).catch((error) => {
+        if (!isEnoent(error)) throw error;
+      });
+      let remaining: AcpSessionRecord | undefined;
       try {
-        const entries = await readdir(dir);
-        // Match ALL artifacts for this session: the index json and any stream segments
-        const matching = entries.filter((name) => name === mainJson || name.startsWith(`${safeId}.stream.`));
-        for (const file of matching) {
-          await unlink(join(dir, file)).catch(() => {});
-        }
-        // Re-read directory to verify whether any artifacts remain on disk
-        const afterEntries = await readdir(dir);
-        remaining = afterEntries.filter((name) => name === mainJson || name.startsWith(`${safeId}.stream.`));
+        remaining = await store.load(recordId);
       } catch (error) {
-        if (isEnoent(error)) {
-          return; // sessions dir is genuinely gone -> zero artifacts remain
-        }
         if (Date.now() >= deadline) {
           throw new RuntimeError(
             "RUNTIME_INIT_FAILED",
-            `cannot verify deletion of acpx session record "${recordId}": readdir("${dir}") failed: ${error instanceof Error ? error.message : String(error)}`,
+            `cannot verify deletion of session record "${recordId}": ${error instanceof Error ? error.message : String(error)}`,
           );
         }
         await sleep(100);
         continue;
       }
-      if (remaining.length === 0) {
-        return; // Complete verification: zero record or history artifacts remain on disk.
-      }
-
+      if (!remaining) return;
       if (Date.now() >= deadline) {
         throw new RuntimeError(
           "RUNTIME_INIT_FAILED",
-          `acpx session record "${recordId}" has ${remaining.length} artifact(s) still remaining after delete deadline: ${remaining.join(", ")}`,
+          `session record "${recordId}" still exists after the delete deadline`,
         );
       }
       await sleep(100);
@@ -3673,6 +3584,18 @@ function agentContentToText(content: unknown): string {
   return "";
 }
 
+/** One stored transcript part, as the ACP session store persists it. */
+function messagePartToText(part: Record<string, unknown>): string {
+  const text = typeof part.text === "string" ? part.text : "";
+  if (part.type === "reasoning") return text;
+  if (part.type === "tool") {
+    const tool = part.tool as Record<string, unknown> | undefined;
+    const name = typeof tool?.toolName === "string" && tool.toolName ? tool.toolName : "tool";
+    return `[tool:${name}]`;
+  }
+  return text;
+}
+
 export function extractConversationEntries(record: Record<string, unknown>): Array<{ role: string; textPreview: string }> {
   const entries: Array<{ role: string; textPreview: string }> = [];
   if (Array.isArray(record.messages)) {
@@ -3692,7 +3615,9 @@ export function extractConversationEntries(record: Record<string, unknown>): Arr
           ? message.content
           : Array.isArray(message.content)
             ? message.content.map((b: unknown) => typeof b === "string" ? b : typeof (b as { text?: string })?.text === "string" ? (b as { text: string }).text : "").join(" ").trim()
-            : typeof (message as { text?: string }).text === "string" ? (message as { text: string }).text : "";
+            : Array.isArray(message.parts)
+              ? (message.parts as Array<Record<string, unknown>>).map(messagePartToText).join(" ").trim()
+              : typeof (message as { text?: string }).text === "string" ? (message as { text: string }).text : "";
         if (text) entries.push({ role: message.role, textPreview: text });
       }
     }

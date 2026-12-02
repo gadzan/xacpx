@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import type { AcpRuntimeSessionModels } from "acpx/runtime";
 import {
   ACPX_MODEL_INSPECT_TIMEOUT_MS,
   inspectAcpxModels,
@@ -7,9 +6,11 @@ import {
   type AcpxModelInspectFn,
 } from "../../../src/transport/acpx-model-inspector";
 
+type InspectSnapshot = Awaited<ReturnType<AcpxModelInspectFn>>;
+
 const INPUT = { agentCommand: ["mock-agent", "--acp"], cwd: "/tmp/probe-cwd" };
 
-function stub(result: AcpRuntimeSessionModels | undefined): { fn: AcpxModelInspectFn; seen: Array<Record<string, unknown>> } {
+function stub(result: InspectSnapshot): { fn: AcpxModelInspectFn; seen: Array<Record<string, unknown>> } {
   const seen: Array<Record<string, unknown>> = [];
   return {
     seen,

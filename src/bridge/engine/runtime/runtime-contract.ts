@@ -172,9 +172,13 @@ export function mapRuntimeError(err: unknown): { code: RuntimeBridgeErrorCode; m
   // Match on stable detailCode first, message second (detailCode may not
   // survive the worker JSON protocol, but the message always does).
   if (detailCode === "ACP_MESSAGE_TOO_LARGE" || /ACPX_MAX_ACP_MESSAGE_BYTES/.test(message)) {
+    // The native runtime already names the knob and the recycle requirement;
+    // never append a second copy of the same guidance.
     return {
       code: "RUNTIME_TURN_FAILED",
-      message: `${message} (xacpx: the limit is read at Runtime worker/queue-owner startup — raise ACPX_MAX_ACP_MESSAGE_BYTES and recycle the worker for it to apply; do not default it to 0)`,
+      message: /recycle/i.test(message)
+        ? message
+        : `${message} (xacpx: the limit is read at Runtime worker/queue-owner startup — raise ACPX_MAX_ACP_MESSAGE_BYTES and recycle the worker for it to apply; do not default it to 0)`,
     };
   }
    if (name === "AcpRuntimeError" || /runtime|init|backend/i.test(message) || codeText === "RUNTIME_INIT_FAILED") {

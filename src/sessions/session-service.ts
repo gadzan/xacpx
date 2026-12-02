@@ -102,7 +102,7 @@ interface SessionServiceOptions {
   /**
    * Cached Bridge capability probe (daemon startup via getEngineCapabilities).
    * When present it outranks the local worker-file check: a file can exist
-   * while the Bridge host cannot import acpx/runtime or pass the contract
+   * while the Bridge host cannot load the native ACP base or pass the contract
    * probe, and new sessions must not bind runtime in that case.
    */
   runtimeCapability?: {

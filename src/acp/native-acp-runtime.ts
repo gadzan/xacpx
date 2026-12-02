@@ -5,6 +5,7 @@ import type {
   ContentBlock,
   ListSessionsResponse,
   NewSessionRequest,
+  InitializeResponse,
   PromptResponse,
   SessionConfigOption,
   SessionConfigSelectOptions,
@@ -12,23 +13,29 @@ import type {
 
 import {
   createAcpClient,
+  normalizeTextMeta,
   type AcpClient,
   type AcpClientOptions,
   type AcpRuntimeEvent,
 } from "./acp-client";
 import { createAgentRegistry } from "./agent-registry";
 import type { AgentCommandRegistry } from "../config/agent-catalog";
-import { AcpSessionStore } from "./acp-session-store";
+import { AcpSessionStore, type AcpSessionMessage, type AcpSessionMessagePart } from "./acp-session-store";
 import type {
   XacpxConfigSnapshot,
   XacpxNonInteractivePermissions,
   XacpxPermissionMode,
+  XacpxPlanEntry,
   XacpxRuntimeEvent,
   XacpxRuntimeSessionHandle,
   XacpxTurnHandle,
   XacpxTurnResult,
 } from "../bridge/engine/runtime/runtime-contract";
 import type {
+  XacpxElicitationContext,
+  XacpxElicitationHandler,
+  XacpxElicitationRequest,
+  XacpxElicitationResponse,
   XacpxEnsureInput,
   XacpxRuntimeAdapter,
   XacpxStartTurnInput,
@@ -42,6 +49,7 @@ import {
   markTranscriptActivity,
   normalizeTranscriptTextChunk,
 } from "../transport/transcript-text-boundary";
+import { machineToolNameOf } from "../transport/machine-tool-name";
 
 export const ACP_MODEL_UNSUPPORTED_ERROR_CODE = "ACP_MODEL_UNSUPPORTED" as const;
 export const ACP_MODEL_UNSUPPORTED = ACP_MODEL_UNSUPPORTED_ERROR_CODE;
@@ -73,6 +81,7 @@ export function isRequestedModelUnsupportedError(value: unknown): value is Reque
 export type NativeAcpClient = Pick<AcpClient,
   | "initialize"
   | "newSession"
+  | "loadSession"
   | "resumeSession"
   | "prompt"
   | "cancel"
@@ -140,6 +149,12 @@ interface NativeSessionState {
   model?: string;
   modeId?: string;
   closed: boolean;
+  /** What the agent advertised at initialize: capabilities are never assumed. */
+  capabilities: AgentSessionCapabilities;
+  /** Elicitation handler of the turn currently in flight on this client. */
+  onElicitation?: XacpxElicitationHandler;
+  /** Transcript of the turn currently in flight, fed by session updates. */
+  transcript?: TurnTranscript;
 }
 
 interface ModelState {
@@ -148,15 +163,55 @@ interface ModelState {
   availableModels: Array<{ modelId: string; name: string }>;
 }
 
+/** The parts of an agent's advertised ACP capabilities this runtime gates on. */
+interface AgentSessionCapabilities {
+  /** `session/resume` (no history replay). Advertised by newer agents only. */
+  resume: boolean;
+  /** `session/load` (replays history to the client). */
+  load: boolean;
+  /** `session/list`. */
+  list: boolean;
+}
+
+function readAgentSessionCapabilities(
+  response: InitializeResponse,
+): AgentSessionCapabilities {
+  const capabilities = response.agentCapabilities;
+  const sessions = capabilities?.sessionCapabilities;
+  return {
+    // An advertised sub-capability is the presence signal: a guard proxy or an
+    // older agent may support load only, and choosing an unadvertised method
+    // fails the whole ensure.
+    resume: sessions?.resume !== undefined,
+    load: capabilities?.loadSession === true,
+    list: sessions?.list !== undefined,
+  };
+}
+
 export class NativeAcpRuntime implements NativeAcpRuntimeContract {
   private readonly options: CreateNativeAcpRuntimeOptions;
+  /**
+   * Snapshot of the trusted child-only env. Taken once at construction so a
+   * caller mutating its own map afterwards cannot change what any agent child
+   * receives.
+   */
+  private readonly agentProcessEnv?: Record<string, string>;
   private readonly store: AcpSessionStore;
   private readonly registry: AgentCommandRegistry;
   private readonly clientFactory: AcpClientFactory;
   private readonly sessions = new Map<string, NativeSessionState>();
+  /**
+   * Per-session transcript write chain. `appendMessage` is a
+   * read-modify-write, so two appends racing (the prompt's user turn and the
+   * previous turn's agent turn, or two workers of one session) would drop one
+   * of them. Serialized per session, best-effort: a history write never fails
+   * a turn.
+   */
+  private readonly transcriptWrites = new Map<string, Promise<void>>();
 
   constructor(options: CreateNativeAcpRuntimeOptions) {
     this.options = options;
+    this.agentProcessEnv = options.agentProcessEnv ? { ...options.agentProcessEnv } : undefined;
     this.store = options.sessionStore ?? new AcpSessionStore(options.stateDir);
     this.registry = options.agentRegistry ?? createAgentRegistry({
       ...(options.agentOverrides ? { overrides: options.agentOverrides } : {}),
@@ -178,17 +233,35 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     const resumeSessionId = input.resumeSessionId ?? (canReuseStored ? stored.acpSessionId : undefined);
 
     let state: NativeSessionState | undefined;
-    const client = await this.createClient(launch.command, launch.args, cwd, (sessionId, configOptions) => {
-      if (state?.handle.agentSessionId === sessionId && configOptions) state.configOptions = configOptions;
-    });
+    const client = await this.createClient(
+      launch.command,
+      launch.args,
+      cwd,
+      input.sessionKey,
+      (sessionId, configOptions) => {
+        if (state?.handle.agentSessionId === sessionId && configOptions) state.configOptions = configOptions;
+      },
+      () => state?.onElicitation,
+      () => state?.transcript,
+    );
     try {
-      await client.initialize();
-      const response = resumeSessionId
-        ? await client.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
-        : await client.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
-      const agentSessionId = resumeSessionId
-        ?? (response as { sessionId?: string }).sessionId
-        ?? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })();
+      const initialize = await client.initialize();
+      const capabilities = readAgentSessionCapabilities(initialize);
+      // An explicit resume id is only a request: the agent decides which session
+      // method exists. Prefer resume (no replay), fall back to load (replays
+      // history), and start a new session when neither is advertised.
+      const attach = resumeSessionId === undefined
+        ? undefined
+        : capabilities.resume
+          ? await client.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+          : capabilities.load
+            ? await client.loadSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+            : undefined;
+      const response = attach ?? await client.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
+      const agentSessionId = (response as { sessionId?: string }).sessionId
+        ?? (attach === undefined
+          ? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })()
+          : resumeSessionId!);
       const configOptions = response.configOptions ?? undefined;
       state = {
         client,
@@ -203,6 +276,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         cwd,
         configOptions,
         closed: false,
+        capabilities,
       };
       this.sessions.set(input.sessionKey, state);
       const requestedModel = input.sessionOptions?.model ?? (canReuseStored ? stored?.model : undefined);
@@ -218,7 +292,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     }
   }
 
-  startTurn({ handle, text, attachments, signal, _meta }: NativeAcpStartTurnInput): NativeAcpTurnHandle {
+  startTurn({ handle, text, attachments, signal, _meta, onElicitation }: NativeAcpStartTurnInput): NativeAcpTurnHandle {
     const state = this.requireSession(handle);
     const requestId = `xacpx-${Date.now()}-${randomUUID()}`;
     const prompt: ContentBlock[] = [{ type: "text", text }];
@@ -228,6 +302,19 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         prompt.push({ type: mediaType, mimeType: attachment.mediaType, data: attachment.data });
       }
     }
+    // The transcript is persisted so native history is readable from the same
+    // xacpx-owned store the session itself lives in: the user's prompt first,
+    // then the agent turn (text / reasoning / merged tool parts) when it
+    // settles. Best-effort: history writes never fail a turn.
+    this.appendTranscript(state.handle.sessionKey, { role: "user", parts: [{ type: "text", text }] });
+    // Observation happens on the session-update hook, not on the consumer's
+    // event iterator: the transcript must be complete even if the caller stops
+    // draining early. The turn only settles once the stream itself is closed
+    // (`turn.done`), because the prompt response can be dispatched ahead of the
+    // turn's last notifications.
+    const transcript = new TurnTranscript();
+    state.onElicitation = onElicitation;
+    state.transcript = transcript;
     const turn = state.client.prompt({
       sessionId: state.handle.agentSessionId!,
       prompt,
@@ -248,7 +335,23 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       requestId,
       promptStarted,
       events: mapEvents(turn.events),
-      result: mapResult(turn.result).finally(() => signal?.removeEventListener("abort", onAbort)),
+      // The turn settles only after its transcript is durable, so a tail/history
+      // read that starts right after the reply can never miss the agent turn.
+      result: (async () => {
+        try {
+          const mapped = await mapResult(turn.result);
+          await turn.done;
+          return mapped;
+        } finally {
+          signal?.removeEventListener("abort", onAbort);
+          if (state.onElicitation === onElicitation) state.onElicitation = undefined;
+          if (state.transcript === transcript) state.transcript = undefined;
+          const parts = transcript.parts();
+          if (parts.length > 0) {
+            await this.appendTranscript(state.handle.sessionKey, { role: "agent", parts });
+          }
+        }
+      })(),
       cancel,
     };
   }
@@ -338,6 +441,11 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     params?: { cursor?: string },
   ): Promise<ListSessionsResponse> {
     const state = this.requireSession(handle);
+    // Capability, not hope: an agent that never advertised `session/list` gets
+    // no request, and the caller keeps its own fallback.
+    if (!state.capabilities.list) {
+      throw new Error(`agent "${state.agent}" does not implement ACP session/list`);
+    }
     return await state.client.listSessions({ cwd: state.cwd, ...params });
   }
 
@@ -345,25 +453,52 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     command: string,
     args: string[],
     cwd: string,
+    sessionKey: string,
     onSessionUpdate: (sessionId: string, configOptions: SessionConfigOption[]) => void,
+    currentElicitationHandler: () => XacpxElicitationHandler | undefined,
+    currentTranscript: () => TurnTranscript | undefined,
   ): Promise<NativeAcpClient> {
     return Promise.resolve(this.clientFactory({
       command,
       args,
       cwd,
-      ...(this.options.agentProcessEnv ? { agentProcessEnv: this.options.agentProcessEnv } : {}),
+      // Agent-root observers classify by scope: a Runtime session must be
+      // admissible as `runtime-session`, never as an anonymous client.
+      processLaunchScope: { kind: "runtime-session", sessionKey },
+      ...(this.agentProcessEnv ? { agentProcessEnv: this.agentProcessEnv } : {}),
       ...(this.options.agentProcessEnvAllow !== undefined ? { agentProcessEnvAllow: this.options.agentProcessEnvAllow } : {}),
       ...(this.options.agentProcessEnvBlock !== undefined ? { agentProcessEnvBlock: this.options.agentProcessEnvBlock } : {}),
       ...(this.options.processLifecycle ? { processLifecycle: this.options.processLifecycle } : {}),
       ...(this.options.elicitationModes ? { elicitationModes: [...this.options.elicitationModes] } : {}),
       onPermissionRequest: this.options.onPermissionRequest ?? permissionHandler(this.options.permissionMode ?? "approve-all"),
+      // One client serves exactly one session, so the turn's handler is the
+      // session's current handler: no request-to-turn routing needed here.
+      onElicitation: async (params: XacpxElicitationRequest, context) => {
+        const handler = currentElicitationHandler();
+        if (!handler) return { action: "cancel" } as XacpxElicitationResponse;
+        const response = await handler(params, {
+          requestId: context.requestId ?? null,
+          signal: context.signal,
+        } satisfies XacpxElicitationContext);
+        return response;
+      },
       onSessionUpdate: (event, notification) => {
         if (notification.update.sessionUpdate === "config_option_update") {
           onSessionUpdate(notification.sessionId, notification.update.configOptions);
         }
+        currentTranscript()?.observe(event as NativeAcpRuntimeEvent);
         return this.options.onSessionUpdate?.(event, notification);
       },
     }));
+  }
+
+  private appendTranscript(sessionKey: string, message: AcpSessionMessage): Promise<void> {
+    const prior = this.transcriptWrites.get(sessionKey) ?? Promise.resolve();
+    const next = prior
+      .then(() => this.store.appendMessage(sessionKey, message))
+      .then(() => undefined, () => undefined);
+    this.transcriptWrites.set(sessionKey, next);
+    return next;
   }
 
   private requireSession(handle: XacpxRuntimeSessionHandle): NativeSessionState {
@@ -543,11 +678,92 @@ function toConfigSnapshot(response: unknown): XacpxConfigSnapshot | undefined {
   };
 }
 
+/**
+ * Ordered transcript of one agent turn, persisted into the ACP session store so
+ * native history (attach seed, tail, Web fold/unfold) can be read back without
+ * a third-party record format. Tool parts are mutable in place: a tool call
+ * arrives as pending and only its terminal frame carries output.
+ */
+class TurnTranscript {
+  private readonly partsOut: AcpSessionMessagePart[] = [];
+  private readonly tools = new Map<string, AcpSessionMessagePart>();
+
+  observe(event: NativeAcpRuntimeEvent): void {
+    if (event.type === "text_delta") {
+      if (!event.text) return;
+      const type = event.stream === "thought" ? "reasoning" : "text";
+      const tail = this.partsOut[this.partsOut.length - 1];
+      if (tail && tail.type === type && typeof tail.text === "string") {
+        tail.text += event.text;
+      } else {
+        this.partsOut.push({ type, text: event.text });
+      }
+      return;
+    }
+    if (event.type !== "tool_call") return;
+    const toolCallId = event.toolCallId ?? `tool-${this.tools.size + 1}`;
+    let part = this.tools.get(toolCallId);
+    if (!part) {
+      part = { type: "tool", tool: { toolCallId } };
+      this.tools.set(toolCallId, part);
+      this.partsOut.push(part);
+    }
+    const tool = part.tool as Record<string, unknown>;
+    if (event.title) tool.toolName = event.title;
+    if (event.kind) tool.kind = event.kind;
+    if (event.status) tool.status = event.status;
+    if (event.rawInput !== undefined) tool.rawInput = event.rawInput;
+    if (event.rawOutput !== undefined) tool.rawOutput = event.rawOutput;
+    if (event.content !== undefined) tool.content = event.content;
+    const machineToolName = machineToolNameOf({
+      rawInput: event.rawInput,
+      rawOutput: event.rawOutput,
+      _meta: event._meta,
+    });
+    if (machineToolName) part.machineToolName = machineToolName;
+  }
+
+  parts(): AcpSessionMessagePart[] {
+    return [...this.partsOut];
+  }
+}
+
+const PLAN_STATUSES = new Set(["pending", "in_progress", "completed"]);
+const PLAN_PRIORITIES = new Set(["high", "medium", "low"]);
+
+/**
+ * Normalize an agent plan list defensively. Returns undefined when the agent
+ * sent no list at all, so "absent" stays distinguishable from "explicitly
+ * empty" (the agent cleared its plan).
+ */
+function normalizePlanEntries(value: unknown): XacpxPlanEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  if (value.length === 0) return [];
+  const entries: XacpxPlanEntry[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    const content = typeof record.content === "string" ? record.content.trim() : "";
+    const status = typeof record.status === "string" ? record.status.trim() : "";
+    if (!content || !PLAN_STATUSES.has(status)) continue;
+    const priority = typeof record.priority === "string" ? record.priority.trim() : "";
+    entries.push({
+      content,
+      status: status as XacpxPlanEntry["status"],
+      ...(PLAN_PRIORITIES.has(priority) ? { priority: priority as XacpxPlanEntry["priority"] } : {}),
+    });
+  }
+  return entries.length > 0 ? entries : undefined;
+}
+
 export async function* mapEvents(events: AsyncIterable<AcpRuntimeEvent>): AsyncIterable<NativeAcpRuntimeEvent> {
   const toolCalls = new Map<string, RuntimeToolCallSnapshot>();
   const textBoundary = createTranscriptTextBoundaryState();
   for await (const event of events) {
     if (event.type === "text_delta") {
+      // Only the allowlisted text metadata crosses into the Runtime; anything
+      // else (`_meta` extras, driver-private keys) stays inside the ACP layer.
+      const meta = normalizeTextMeta(event.meta);
       if (event.stream === "thought") {
         markTranscriptActivity(textBoundary);
         yield {
@@ -556,7 +772,7 @@ export async function* mapEvents(events: AsyncIterable<AcpRuntimeEvent>): AsyncI
           stream: "thought",
           ...(event.tag ? { tag: event.tag } : {}),
           ...(event.messageId ? { messageId: event.messageId } : {}),
-          ...(event.meta ? { meta: event.meta } : {}),
+          ...(meta ? { meta } : {}),
         };
       } else {
         yield {
@@ -565,11 +781,17 @@ export async function* mapEvents(events: AsyncIterable<AcpRuntimeEvent>): AsyncI
           ...(event.stream ? { stream: event.stream } : {}),
           ...(event.tag ? { tag: event.tag } : {}),
           ...(event.messageId ? { messageId: event.messageId } : {}),
-          ...(event.meta ? { meta: event.meta } : {}),
+          ...(meta ? { meta } : {}),
         };
       }
     } else if (event.type === "status") {
-      yield { ...event };
+      // Structured plan entries ride on status events. Absent stays absent
+      // (text-only plan), an explicit empty list clears a displayed plan, and
+      // malformed entries are skipped rather than fabricated — a wholly
+      // unusable list is absence, never a clearing replacement.
+      const { entries: rawEntries, ...rest } = event as typeof event & { entries?: unknown };
+      const entries = normalizePlanEntries(rawEntries);
+      yield (entries !== undefined ? { ...rest, entries } : rest) as NativeAcpRuntimeEvent;
     } else if (event.type === "tool_call") {
       const initial = event.toolCallId ? !toolCalls.has(event.toolCallId) : event.tag !== "tool_call_update";
       if (initial) markTranscriptActivity(textBoundary);
@@ -613,7 +835,12 @@ export async function mapResult(result: Promise<PromptResponse>): Promise<XacpxT
     return {
       status: "failed",
       error: {
-        message: error instanceof Error ? error.message : String(error),
+        // Name the knob the operator can turn: the transport's own wording
+        // ("incoming data exceeds the configured N byte limit") is accurate but
+        // not actionable on its own.
+        message: error instanceof Error && error.name === "MessageTooLargeError"
+          ? `ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (${String(details?.maxMessageBytes ?? "unknown")} bytes). The limit is read at worker startup — raise it and recycle the worker.`
+          : error instanceof Error ? error.message : String(error),
         ...(typeof details?.code === "string" ? { code: details.code } : {}),
         ...(typeof details?.detailCode === "string" ? { detailCode: details.detailCode } : {}),
         ...(typeof details?.retryable === "boolean" ? { retryable: details.retryable } : {}),

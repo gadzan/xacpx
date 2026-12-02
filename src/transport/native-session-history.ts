@@ -1,5 +1,7 @@
 import { join } from "node:path";
 
+import { AcpSessionStore, defaultAcpStateDir } from "../acp/acp-session-store";
+import type { AcpSessionMessage, AcpSessionMessagePart } from "../acp/acp-session-store";
 import type { ToolUseEvent, ToolUseKind } from "../channels/types";
 import { scanAcpxSessionRecords } from "./acpx-record-discovery";
 import { resolveAcpxHomeDir } from "./acpx-session-files";
@@ -18,6 +20,89 @@ export interface NativeHistoryMessage {
   text: string;
   /** Ordered transcript for agent turns (text / reasoning / tool), as the agent produced it. */
   parts?: NativeHistoryPart[];
+}
+
+/** Map xacpx ACP store messages to neutral history. Pure + defensive: unknown
+ *  message/part shapes are skipped rather than breaking a native attach. */
+export function mapAcpSessionMessagesToHistory(messages: AcpSessionMessage[]): NativeHistoryMessage[] {
+  if (!Array.isArray(messages)) return [];
+  const out: NativeHistoryMessage[] = [];
+  for (const message of messages) {
+    if (!isRecord(message) || (message.role !== "user" && message.role !== "agent")) continue;
+    const parts = Array.isArray(message.parts) ? message.parts : [];
+    if (message.role === "user") {
+      const text = parts
+        .filter((part): part is AcpSessionMessagePart & { type: "text"; text: string } =>
+          isRecord(part) && part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text)
+        .join("\n");
+      out.push({ role: "user", text });
+      continue;
+    }
+
+    const mappedParts: NativeHistoryPart[] = [];
+    const textChunks: string[] = [];
+    for (const part of parts) {
+      if (!isRecord(part)) continue;
+      if (part.type === "text" && typeof part.text === "string") {
+        mappedParts.push({ kind: "text", text: part.text });
+        textChunks.push(part.text);
+      } else if ((part.type === "reasoning" || part.type === "thought") && typeof part.text === "string") {
+        mappedParts.push({ kind: "reasoning", text: part.text });
+      } else if (part.type === "tool") {
+        const tool = mapAcpToolPart(part as AcpSessionMessagePart);
+        if (tool) mappedParts.push(tool);
+      }
+    }
+    out.push({ role: "agent", text: textChunks.join("\n\n"), ...(mappedParts.length ? { parts: mappedParts } : {}) });
+  }
+  return out;
+}
+
+function mapAcpToolPart(part: AcpSessionMessagePart): NativeHistoryPart | undefined {
+  if (!isRecord(part.tool)) return;
+  const tool = part.tool;
+  const toolName = typeof tool.toolName === "string" ? tool.toolName : "tool";
+  const machineToolName = typeof part.machineToolName === "string"
+    ? part.machineToolName
+    : machineToolNameOf({
+      rawInput: tool.rawInput,
+      rawOutput: tool.rawOutput,
+      _meta: part._meta ?? tool._meta,
+    });
+  const kind = isToolUseKind(tool.kind) ? tool.kind : classifyToolKind(toolName);
+  const status = tool.status === "running" || tool.status === "success" || tool.status === "error"
+    ? tool.status
+    : "success";
+  return {
+    kind: "tool",
+    tool: {
+      toolCallId: typeof tool.toolCallId === "string" ? tool.toolCallId : "",
+      toolName,
+      ...(machineToolName !== undefined ? { machineToolName } : {}),
+      kind,
+      ...(tool.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+      ...(tool.content !== undefined ? { content: tool.content } : {}),
+      ...(tool.rawOutput !== undefined ? { rawOutput: tool.rawOutput } : {}),
+      status,
+    },
+  };
+}
+
+function isToolUseKind(value: unknown): value is ToolUseKind {
+  return value === "read"
+    || value === "search"
+    || value === "execute"
+    || value === "edit"
+    || value === "delete"
+    || value === "move"
+    || value === "fetch"
+    || value === "think"
+    || value === "other";
+}
+
+function normalizedAgentCommand(command: string | string[]): string {
+  return (Array.isArray(command) ? command.join(" ") : command).trim().replace(/\s+/g, " ");
 }
 
 // --- acpx on-disk shapes (the subset we read) -------------------------------------
@@ -204,46 +289,48 @@ export function mapAcpxMessagesToHistory(raw: unknown): NativeHistoryMessage[] {
 export interface ReadNativeHistoryOptions {
   agentSessionId: string;
   agentCommand?: string;
-  /** Override for the acpx sessions dir (tests). Defaults to `<acpx home>/.acpx/sessions`. */
+  /** Override for the ACP session store root (tests). Defaults to the canonical xacpx ACP state dir. */
   sessionsDir?: string;
+  /** Test home override; the ACP session store lives under `<homeDir>/acp-sessions`. */
   homeDir?: string;
-  /** Observability seam for scan diagnostics (unreadable dir, skipped records). */
+  /** Observability seam for store diagnostics (unreadable dir, corrupt records). */
   onDiagnostic?: (diagnostic: string) => void;
 }
 
-/** Recover a native (agent-side) session's prior conversation from acpx's own persisted
- *  record. Best-effort: any I/O or shape problem yields `[]` so a native attach never
- *  fails just because history couldn't be read. Discovery is the canonical record scan
- *  (acpx 0.19 ignores the legacy index.json), matching the acpx session id that
- *  `--resume-session` accepts. When several records share that id (the source record
- *  plus the freshly-created empty attach record), the one with the most messages wins —
- *  i.e. the real history, not the empty stub. */
+/** Recover a native (agent-side) session's prior conversation from xacpx's ACP
+ *  session store. Best-effort: any I/O or shape problem yields `[]` so a native
+ *  attach never fails just because history couldn't be read. When several records
+ *  share the ACP session id (the source record plus a freshly-created empty attach
+ *  record), the one with the most mappable messages wins. */
 export async function readNativeSessionHistory(opts: ReadNativeHistoryOptions): Promise<NativeHistoryMessage[]> {
   const onDiagnostic = (diagnostic: string): void => {
     opts.onDiagnostic?.(diagnostic);
   };
   try {
-    const dir = opts.sessionsDir ?? join(opts.homeDir ?? resolveAcpxHomeDir(), ".acpx", "sessions");
-    const records = await scanAcpxSessionRecords({ sessionsDir: dir, onDiagnostic });
+    const dir = opts.sessionsDir ?? (opts.homeDir ? join(opts.homeDir, "acp-sessions") : defaultAcpStateDir());
+    const store = new AcpSessionStore(dir);
+    // findByAcpSessionId returns only the first match; inspect all matches so command
+    // filtering and richest-record selection still work when ids are shared.
+    const records = await store.list();
     const candidates = records.filter(
       (record) =>
-        record.acpSessionId === opts.agentSessionId &&
-        (!opts.agentCommand || record.agentCommand === opts.agentCommand),
+        record.acpSessionId === opts.agentSessionId
+        && (!opts.agentCommand || normalizedAgentCommand(record.agentCommand) === normalizedAgentCommand(opts.agentCommand)),
     );
     if (candidates.length === 0) {
       onDiagnostic(
-        `no acpx record matches acp session id "${opts.agentSessionId}" in "${dir}" (${records.length} record(s) scanned)`,
+        `no record matches acp session id "${opts.agentSessionId}" in ACP store "${dir}" (${records.length} record(s) scanned)`,
       );
       return [];
     }
     let best: NativeHistoryMessage[] = [];
     for (const record of candidates) {
-      const mapped = mapAcpxMessagesToHistory(record.messages);
+      const mapped = mapAcpSessionMessagesToHistory(record.messages);
       if (mapped.length > best.length) best = mapped;
     }
     if (best.length === 0) {
       onDiagnostic(
-        `acpx record(s) for acp session id "${opts.agentSessionId}" in "${dir}" hold no mappable messages`,
+        `ACP store record(s) for acp session id "${opts.agentSessionId}" in "${dir}" hold no mappable messages`,
       );
     }
     return best;

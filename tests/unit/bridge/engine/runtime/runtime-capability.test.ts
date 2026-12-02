@@ -7,10 +7,17 @@ import { BridgeServer } from "../../../../../src/bridge/bridge-server";
 import { BridgeRuntime } from "../../../../../src/bridge/bridge-runtime";
 import { AcpxBridgeTransport } from "../../../../../src/transport/acpx-bridge/acpx-bridge-transport";
 
+const nativeRuntime = () => ({
+  createNativeAcpRuntime: () => {},
+  AcpSessionStore: class {},
+  createAgentRegistry: () => {},
+  inspectNativeAcpModels: () => {},
+});
+
 test("probeEngineCapabilities: returns failure when runtime import throws", async () => {
   const result = await probeEngineCapabilities({
     loadRuntime: () => {
-      throw new Error("Module not found: acpx/runtime");
+      throw new Error("Module not found: native ACP base");
     },
     loadAcpxVersion: () => "0.16.0",
   });
@@ -19,15 +26,16 @@ test("probeEngineCapabilities: returns failure when runtime import throws", asyn
   expect(result.runtimeImportOk).toBe(false);
   expect(result.contractProbeOk).toBe(false);
   expect(result.acpxVersion).toBe("0.16.0");
-  expect(result.reason).toContain("acpx/runtime import failed: Module not found");
+  expect(result.reason).toContain("native ACP base import failed: Module not found");
 });
 
 test("probeEngineCapabilities: returns failure when required exports are missing", async () => {
   const result = await probeEngineCapabilities({
     loadRuntime: () => ({
-      createAcpRuntime: () => {},
-      // createRuntimeStore missing
+      createNativeAcpRuntime: () => {},
+      AcpSessionStore: class {},
       createAgentRegistry: () => {},
+      // inspectNativeAcpModels missing
     }),
     loadAcpxVersion: () => "0.16.0",
   });
@@ -36,16 +44,28 @@ test("probeEngineCapabilities: returns failure when required exports are missing
   expect(result.runtimeImportOk).toBe(true);
   expect(result.contractProbeOk).toBe(false);
   expect(result.acpxVersion).toBe("0.16.0");
-  expect(result.reason).toContain("missing required exports [createRuntimeStore]");
+  expect(result.reason).toContain("missing required exports [inspectNativeAcpModels]");
+});
+
+test("probeEngineCapabilities: returns failure when a required export has the wrong shape", async () => {
+  const result = await probeEngineCapabilities({
+    loadRuntime: () => ({
+      ...nativeRuntime(),
+      AcpSessionStore: {},
+    }),
+    loadAcpxVersion: () => "0.16.0",
+  });
+
+  expect(result.runtimeAvailable).toBe(false);
+  expect(result.runtimeImportOk).toBe(true);
+  expect(result.contractProbeOk).toBe(false);
+  expect(result.acpxVersion).toBe("0.16.0");
+  expect(result.reason).toContain("missing required exports [AcpSessionStore]");
 });
 
 test("probeEngineCapabilities: returns failure when worker entry is missing", async () => {
   const result = await probeEngineCapabilities({
-    loadRuntime: () => ({
-      createAcpRuntime: () => {},
-      createRuntimeStore: () => {},
-      createAgentRegistry: () => {},
-    }),
+    loadRuntime: nativeRuntime,
     loadAcpxVersion: () => "0.16.0",
     workerEntryPath: "/nonexistent/path/worker.js",
   });
@@ -64,11 +84,7 @@ test("probeEngineCapabilities: returns failure when RuntimeEngine construction t
     await writeFile(workerEntry, "export {};\n");
     const result = await probeEngineCapabilities({
       workerEntryPath: workerEntry,
-      loadRuntime: () => ({
-        createAcpRuntime: () => {},
-        createRuntimeStore: () => {},
-        createAgentRegistry: () => {},
-      }),
+      loadRuntime: nativeRuntime,
       loadAcpxVersion: () => "0.16.0",
       createRuntimeEngine: () => {
         throw new Error("Construction failed: invalid state dir");
@@ -92,11 +108,7 @@ test("probeEngineCapabilities: returns success when all checks pass", async () =
     await writeFile(workerEntry, "export {};\n");
     const result = await probeEngineCapabilities({
       workerEntryPath: workerEntry,
-      loadRuntime: () => ({
-        createAcpRuntime: () => {},
-        createRuntimeStore: () => {},
-        createAgentRegistry: () => {},
-      }),
+      loadRuntime: nativeRuntime,
       loadAcpxVersion: () => "0.16.0",
       createRuntimeEngine: () => ({}),
     });

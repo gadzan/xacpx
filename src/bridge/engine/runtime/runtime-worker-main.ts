@@ -684,6 +684,15 @@ async function dispatch(request: RuntimeWorkerRequest): Promise<void> {
         respond({ id, ok: true, result: {} });
         break;
       }
+      case "setModel": {
+        const { model } = request.params as { model: string };
+        if (!state.adapter || !state.handle) throw new Error("worker not ensured");
+        // The agent's own set-model path, with its config-option fallback: the
+        // model option id is agent-defined, so it must never be assumed.
+        await state.adapter.setModel(state.handle, model);
+        respond({ id, ok: true, result: {} });
+        break;
+      }
       case "setConfigOption": {
         const { key, value } = request.params as { key: string; value: string };
         if (!state.adapter || !state.handle) throw new Error("worker not ensured");
@@ -703,6 +712,18 @@ async function dispatch(request: RuntimeWorkerRequest): Promise<void> {
       case "status": {
         if (!state.adapter || !state.handle) throw new Error("worker not ensured");
         respond({ id, ok: true, result: await state.adapter.getStatus(state.handle) });
+        break;
+      }
+      case "listSessions": {
+        if (!state.adapter || !state.handle) throw new Error("worker not ensured");
+        const { cursor } = (request.params ?? {}) as { cursor?: string };
+        respond({
+          id,
+          ok: true,
+          result: await state.adapter.listSessions(state.handle, {
+            ...(cursor ? { cursor } : {}),
+          }),
+        });
         break;
       }
       case "cancel": {

@@ -70,6 +70,9 @@ export async function inspectNativeAcpModels(
       command: input.agentCommand[0]!,
       args: input.agentCommand.slice(1),
       cwd: input.cwd,
+      // A cold probe is its own scope: it must never be mistaken for a live
+      // Runtime session in the agent-root lease evidence.
+      processLaunchScope: { kind: "runtime-probe", agent: input.agentCommand[0]! },
       ...(input.agentProcessEnv ? { agentProcessEnv: input.agentProcessEnv } : {}),
     }));
     let rejectInterruption!: (error: unknown) => void;

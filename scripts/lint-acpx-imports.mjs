@@ -1,12 +1,10 @@
 #!/usr/bin/env node
-// G13 gate (plan §61): xacpx source may import ONLY "acpx/runtime". The
-// Runtime ENGINE boundary is src/bridge/engine/runtime/runtime-adapter.ts.
-// The model-discovery inspector src/transport/acpx-model-inspector.ts is the
-// single controlled inspectAgentModels wrapper (design §4.3). One deliberate
-// legacy exception: src/transport/agent-registry.ts lazily requires
-// "acpx/runtime" for createAgentRegistry (install hints). Anything
-// else — acpx/dist/*, acpx/src/*, or a bare "acpx" — fails with a file:line
-// list.
+// G13 gate (plan §61): xacpx's own source must not import the `acpx` package at
+// all. The Runtime runs on the self-built ACP base in src/acp/ (client, session
+// store, agent registry, model inspector), so any `acpx`, `acpx/runtime`,
+// `acpx/dist/*` or `acpx/src/*` specifier — static, dynamic or require — is a
+// regression: it would silently pull a second runtime back into the engine
+// boundary. Fails with a file:line list.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,16 +12,6 @@ import { fileURLToPath } from "node:url";
 // URL.pathname on Windows yields "/D:/..." which path.join mangles into
 // "D:\D:\..." — always convert through fileURLToPath for a real platform path.
 const ROOT = fileURLToPath(new URL("../src", import.meta.url));
-const ALLOWED_FILE = join(ROOT, "bridge/engine/runtime/runtime-adapter.ts");
-// Model-discovery inspector (design §4.3): the single controlled wrapper
-// around inspectAgentModels. Legacy lazy requires for install-hint flows;
-// Wave B folds them into the adapter.
-const ALLOWED_LAZY_FILES = new Set([
-  join(ROOT, "transport/agent-registry.ts"),
-  join(ROOT, "bridge/engine/runtime-capability.ts"),
-  join(ROOT, "transport/acpx-model-inspector.ts"),
-]);
-const ALLOWED_SPEC = "acpx/runtime";
 
 const violations = [];
 
@@ -38,15 +26,12 @@ function walk(dir) {
       lines.forEach((line, idx) => {
         // Static: from "acpx..." — dynamic: import("acpx...") / require("acpx...")
         const matches = [
-          line.match(/from\s+["'](acpx[^"']*)["']/),
-          line.match(/import\(\s*["'](acpx[^"']*)["']\s*\)/),
-          line.match(/require\(\s*["'](acpx[^"']*)["']\s*\)/),
+          line.match(/from\s+["'](acpx(?:\/[^"']*)?)["']/),
+          line.match(/import\(\s*["'](acpx(?:\/[^"']*)?)["']\s*\)/),
+          line.match(/require\(\s*["'](acpx(?:\/[^"']*)?)["']\s*\)/),
         ].filter(Boolean);
         for (const match of matches) {
-          const spec = match[1];
-          if (spec === ALLOWED_SPEC && full === ALLOWED_FILE) continue;
-          if (spec === ALLOWED_SPEC && ALLOWED_LAZY_FILES.has(full)) continue;
-          violations.push(`${full}:${idx + 1}: imports "${spec}"`);
+          violations.push(`${full}:${idx + 1}: imports "${match[1]}"`);
         }
       });
     }
@@ -56,8 +41,8 @@ function walk(dir) {
 walk(ROOT);
 
 if (violations.length > 0) {
-  console.error("acpx import policy violated (engine boundary: runtime-adapter.ts; inspector: acpx-model-inspector.ts; legacy exception: agent-registry.ts):");
+  console.error("acpx import policy violated (src/ must use the native ACP base in src/acp/ only):");
   for (const v of violations) console.error(`  ${v}`);
   process.exit(1);
 }
-console.log("acpx import policy OK (engine boundary: runtime-adapter.ts; inspector: acpx-model-inspector.ts; legacy exception: agent-registry.ts)");
+console.log("acpx import policy OK (src/ imports no acpx module; the Runtime uses src/acp/)");
