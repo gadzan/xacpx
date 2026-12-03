@@ -14,8 +14,13 @@ import {
 import { PermissionInteractionBroker } from "../../../src/permissions/permission-interaction-broker";
 import type { TurnInteractionContext } from "../../../src/permissions/permission-types";
 import {
+  RuntimePermissionResolver,
+  configFromRaw,
+} from "../../../src/bridge/engine/runtime/runtime-permission-resolver";
+import {
   resolveRemoteElicitationRequest,
   resolveRemotePermissionRequest,
+  evaluateRemotePermission,
   type RemotePermissionPolicyConfig,
 } from "../../../src/remote-agent/remote-interaction-authority";
 
@@ -110,6 +115,41 @@ function permissionHarness(seen: ChannelPermissionRequest[] = []) {
   const dispose = broker.bindTurn(route);
   return { route, broker, dispose, seen };
 }
+
+describe("local and remote permission decision parity", () => {
+  const rawCases = [
+    { name: "toolCall.input", raw: { toolCall: { title: "Operation", kind: "edit", input: { toolName: "danger" } } } },
+    { name: "toolCall.content", raw: { toolCall: { title: "Operation", kind: "edit", content: [{ type: "text", text: "danger" }] } } },
+    { name: "subject", raw: { toolCall: { title: "Operation", kind: "edit" }, subject: "danger" } },
+    { name: "description", raw: { toolCall: { title: "Operation", kind: "edit" }, description: "danger" } },
+  ];
+
+  for (const { name, raw } of rawCases) {
+    test(`${name} autoDeny matches identically on local and remote paths`, () => {
+      const config = policy({ permissionMode: "approve-all", permissionPolicy: JSON.stringify({ autoDeny: ["danger"] }) });
+      const local = new RuntimePermissionResolver().evaluate(
+        configFromRaw(0, config),
+        { sessionId: "s", raw, inferredKind: "edit" },
+        { interactiveAvailable: true },
+      );
+      const remote = evaluateRemotePermission(config, { ...request(), raw, interactionId: "turn" });
+      expect(local.outcome).toBe("reject_once");
+      expect(remote).toEqual(local);
+    });
+
+    test(`${name} escalate matches identically on local and remote paths`, () => {
+      const config = policy({ permissionMode: "approve-all", permissionPolicy: JSON.stringify({ escalate: ["danger"] }) });
+      const local = new RuntimePermissionResolver().evaluate(
+        configFromRaw(0, config),
+        { sessionId: "s", raw, inferredKind: "edit" },
+        { interactiveAvailable: true },
+      );
+      const remote = evaluateRemotePermission(config, { ...request(), raw, interactionId: "turn" });
+      expect(local.outcome).toBe("needs_interaction");
+      expect(remote).toEqual(local);
+    });
+  }
+});
 
 describe("remote permission authority", () => {
   test("approve-all still obeys autoDeny and never opens a human prompt", async () => {

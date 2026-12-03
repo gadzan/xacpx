@@ -5,6 +5,7 @@ import type {
 import {
   RuntimePermissionResolver,
   configFromRaw,
+  readToolInputFromReq,
 } from "../bridge/engine/runtime/runtime-permission-resolver";
 import type { ElicitationInteractionBroker, ElicitationResult, RuntimeElicitationRequest } from "../interactions/elicitation-interaction-broker";
 import type { PermissionInteractionBroker } from "../permissions/permission-interaction-broker";
@@ -17,6 +18,35 @@ export interface RemotePermissionPolicyConfig {
   permissionPolicy?: string;
 }
 
+function runtimePermissionRequest(request: RuntimePermissionInteractionRequest): RuntimePermissionRequest {
+  return {
+    sessionId: request.sessionKey ?? request.logicalSessionId ?? "",
+    inferredKind: request.inferredKind ?? request.kind,
+    // Remote hosts forward the complete ACP request whenever possible. The
+    // flattened fallback keeps older peers working without synthesizing away
+    // input/content/subject/description carriers.
+    raw: request.raw ?? {
+      toolCall: {
+        title: request.title,
+        kind: request.kind,
+        input: request.input ?? request.rawInput,
+        content: request.content,
+      },
+      subject: request.subject,
+      description: request.description,
+    },
+  };
+}
+
+function normalizeRemotePermissionRequest(request: RuntimePermissionInteractionRequest): RuntimePermissionInteractionRequest {
+  const rawInput = readToolInputFromReq(runtimePermissionRequest(request));
+  return {
+    ...request,
+    ...(request.inferredKind ?? request.kind ? { kind: request.inferredKind ?? request.kind } : {}),
+    ...(rawInput !== undefined ? { rawInput } : {}),
+  };
+}
+
 /**
  * Evaluate a B-side request with the exact same resolver A uses for local
  * sessions. This is the authority: B must never widen `approve-all` past
@@ -27,21 +57,9 @@ export function evaluateRemotePermission(
   config: RemotePermissionPolicyConfig,
   request: RuntimePermissionInteractionRequest,
 ): EvaluatedPermissionDecision {
-  const raw: RuntimePermissionRequest = {
-    sessionId: request.sessionKey ?? request.logicalSessionId ?? "",
-    inferredKind: request.kind,
-    raw: {
-      toolCall: {
-        title: request.title,
-        kind: request.kind,
-        name: request.title?.split(":")[0],
-        input: request.rawInput,
-      },
-    },
-  };
   return new RuntimePermissionResolver().evaluate(
     configFromRaw(0, config),
-    raw,
+    runtimePermissionRequest(request),
     { interactiveAvailable: Boolean(request.interactionId) },
   );
 }
@@ -57,15 +75,16 @@ export async function resolveRemotePermissionRequest(input: {
   request: RuntimePermissionInteractionRequest;
 }): Promise<{ outcome: PermissionOutcome }> {
   let decision: EvaluatedPermissionDecision;
+  const request = normalizeRemotePermissionRequest(input.request);
   try {
-    decision = evaluateRemotePermission(input.config, input.request);
+    decision = evaluateRemotePermission(input.config, request);
   } catch {
     return { outcome: "reject_once" };
   }
   if (decision.outcome === "allow_once") return { outcome: "allow_once" };
   if (decision.outcome === "reject_once") return { outcome: "reject_once" };
   try {
-    return { outcome: (await input.broker.requestPermission(input.request)).outcome };
+    return { outcome: (await input.broker.requestPermission(request)).outcome };
   } catch {
     return { outcome: "reject_once" };
   }

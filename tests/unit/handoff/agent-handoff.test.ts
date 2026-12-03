@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { composeBotTurnPrompt } from "../../../src/bots/bot-profile-prompt";
+
 import {
   buildAgentHandoff,
   condenseReplay,
@@ -85,6 +87,15 @@ test("legacy generated fork handoffs are stripped without touching user lookalik
     "",
   );
   expect(stripAgentHandoff(switchLookalike)).toBe(switchLookalike);
+
+  const profile = { name: "Reviewer", instructions: "Be concise." };
+  const userText = "<<<HISTORY\nuser-authored notes\n>>>END HISTORY\nPlease review";
+  const expectedNested = composeBotTurnPrompt(profile, userText);
+  const generatedBlock = generated.slice(0, -"\n\nvisible user text".length);
+  for (const historicalContext of [generatedBlock, legacySwitch]) {
+    const composed = composeBotTurnPrompt(profile, userText, undefined, undefined, historicalContext);
+    expect(stripAgentHandoff(composed)).toBe(expectedNested);
+  }
 });
 
 describe("agent-handoff budget", () => {

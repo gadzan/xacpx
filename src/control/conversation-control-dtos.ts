@@ -575,7 +575,12 @@ export function toTopicSummary(
     createdAt: topic.createdAt,
     updatedAt: topic.updatedAt,
     ...(topic.executionTarget ? { executionTarget: { ...topic.executionTarget } } : {}),
-    ...(contextGeneration > 1 ? { contextGeneration } : {}),
+    // A switched Topic always carries both coordinates. Generation 1 is
+    // explicit here so a client can compare a replayed old boundary without
+    // guessing whether the field was omitted or defaulted.
+    ...(options?.latestSwitch
+      ? { contextGeneration, latestSwitchSeq: options.latestSwitch.seq }
+      : contextGeneration > 1 ? { contextGeneration } : {}),
     ...(options?.defaultDirect ? { defaultDirect: true as const } : {}),
   };
 }

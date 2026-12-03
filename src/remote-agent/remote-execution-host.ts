@@ -192,6 +192,8 @@ export class RemoteExecutionHost {
         kind === "allow_once" || kind === "allow_always" || kind === "reject_once" || kind === "reject_always");
     if (availableOutcomes.length === 0) return this.permissionResponse(request, "reject_once");
     const requestId = `perm-${randomUUID()}`;
+    const raw = request as unknown as Record<string, unknown>;
+    const toolCall = request.toolCall as unknown as Record<string, unknown> | undefined;
     try {
       const result = await session.transport.sendCall({
         leaseId: session.leaseId,
@@ -205,6 +207,12 @@ export class RemoteExecutionHost {
           ...(request.toolCall?.title ? { title: request.toolCall.title } : {}),
           ...(request.toolCall?.kind ? { kind: request.toolCall.kind } : {}),
           ...(request.toolCall?.rawInput !== undefined ? { rawInput: request.toolCall.rawInput } : {}),
+          raw,
+          ...(toolCall?.input !== undefined ? { input: toolCall.input } : {}),
+          ...(toolCall?.content !== undefined ? { content: toolCall.content } : {}),
+          ...(raw.subject !== undefined ? { subject: raw.subject } : {}),
+          ...(raw.description !== undefined ? { description: raw.description } : {}),
+          ...(raw.inferredKind !== undefined ? { inferredKind: raw.inferredKind } : {}),
           policyGeneration: 0,
           workerGeneration: "remote",
           ...(session.activeInteractionId ? { interactionId: session.activeInteractionId } : {}),
