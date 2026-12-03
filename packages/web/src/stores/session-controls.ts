@@ -53,10 +53,9 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
   const authoritativeEfforts = new Map<string, { revision: number; current: string | undefined }>();
   const modelSnapshots = ref<Record<string, ControlSnapshot>>({});
   const effortSnapshots = ref<Record<string, ControlSnapshot>>({});
+  const modelScopeRevisions = new Map<string, number>();
+  const effortScopeRevisions = new Map<string, number>();
   const effectiveSessionTargets = new Map<string, EffectiveExecutionTarget>();
-  // A pending intent is consumed only by the send boundary that started WITH
-  // that revision. A selection made mid-turn belongs to the following send.
-  const pendingAtTurnStart = new Map<string, number>();
   let accountGeneration = 0;
   // The web store intentionally holds controls for only the selected session. When that
   // session starts a turn, refresh model+effort on its FIRST real-time activity event so
@@ -127,15 +126,40 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
 
   function sessionEffectiveTarget(instanceId: string, alias: string): EffectiveExecutionTarget {
     const context = contextKey(instanceId, alias);
+    const row = useInstancesStore().findSessionRow(instanceId, alias);
+    const advertised = row?.effectiveTarget;
+    if (advertised?.agent) {
+      return {
+        instanceId: advertised.instanceId ?? row?.executionInstanceId ?? instanceId,
+        agent: advertised.agent,
+        model: advertised.resetModel ? undefined : advertised.model,
+        effort: advertised.resetEffort ? undefined : advertised.effort,
+      };
+    }
     const stored = effectiveSessionTargets.get(context);
     if (stored) return stored;
-    const row = useInstancesStore().findSessionRow(instanceId, alias);
     return {
-      instanceId,
+      instanceId: row?.executionInstanceId ?? instanceId,
       agent: row?.agent ?? "",
       model: modelStateFor(instanceId, alias).current,
       effort: effortStateFor(instanceId, alias).current,
     };
+  }
+
+  function syncEffectiveTarget(instanceId: string, alias: string): void {
+    effectiveSessionTargets.set(contextKey(instanceId, alias), sessionEffectiveTarget(instanceId, alias));
+  }
+
+  function recordEffectiveFromControls(instanceId: string, alias: string): void {
+    const row = useInstancesStore().findSessionRow(instanceId, alias);
+    const target: EffectiveExecutionTarget = {
+      instanceId: row?.executionInstanceId ?? instanceId,
+      agent: row?.agent ?? "",
+      model: modelStateFor(instanceId, alias).current,
+      effort: effortStateFor(instanceId, alias).current,
+    };
+    effectiveSessionTargets.set(contextKey(instanceId, alias), target);
+    if (row) row.effectiveTarget = target;
   }
 
   function isUnsupportedRpcError(error: unknown): boolean {
@@ -146,8 +170,10 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
   }
 
   async function legacySwitchFallback(instanceId: string, alias: string, target: SwitchTargetDto, row: SessionRow | undefined): Promise<boolean> {
-    // A remote move can never be approximated by a local model mutation.
-    if (target.instanceId !== undefined && target.instanceId !== instanceId) {
+    const currentExecution = row?.executionInstanceId ?? instanceId;
+    const requestedExecution = target.instanceId ?? instanceId;
+    // A machine move can never be approximated by a local model mutation.
+    if (requestedExecution !== instanceId || currentExecution !== instanceId) {
       pushToast("info", "switch.crossMachineUnsupported");
       return false;
     }
@@ -157,9 +183,9 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     }
     const currentModel = modelStateFor(instanceId, alias).current;
     const currentEffort = effortStateFor(instanceId, alias).current;
-    // Native ACP treats an empty model as a no-op, and an empty effort is not a
-    // valid config value. Never report a requested Default reset as applied.
-    if ((target.model === "" && currentModel) || (target.effort === "" && currentEffort)) {
+    // Older cores have no adapter-default reset contract.
+    if ((target.resetModel === true && currentModel !== undefined)
+      || (target.resetEffort === true && currentEffort !== undefined)) {
       pushToast("info", "switch.defaultUnsupported");
       return false;
     }
@@ -281,12 +307,13 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     reset();
     pendingModelSets.clear();
     authoritativeModels.clear();
+    modelScopeRevisions.clear();
     pendingEffortSets.clear();
     authoritativeEfforts.clear();
+    effortScopeRevisions.clear();
     modelSnapshots.value = {};
     effortSnapshots.value = {};
     effectiveSessionTargets.clear();
-    pendingAtTurnStart.clear();
     useInstancesStore().resetSessionSwitches();
   }
 
@@ -298,7 +325,9 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
       awaitingFirstActivityFor = null;
     }
     activeContext = context;
-    const revision = ++requestRevision;
+    const revision = (modelScopeRevisions.get(context) ?? 0) + 1;
+    modelScopeRevisions.set(context, revision);
+    const currentLoad = (): boolean => modelScopeRevisions.get(context) === revision;
     const cacheOwner = cacheUser();
     const cacheToken = cacheOwner
       ? viewCache.captureGenerationToken(cacheOwner, "session-model", instanceId, alias)
@@ -313,16 +342,16 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
       const pendingSet = pendingModelSets.get(context);
       if (pendingSet) {
         await pendingSet;
-        if (!isCurrentRequest(context, revision) || (isValid && !isValid())) return false;
+        if (!currentLoad() || (isValid && !isValid())) return false;
       }
       const user = cacheOwner;
       if (user && !options?.refresh) {
         const snapshot = viewCache.peek<ControlSnapshot>(user, "session-model", instanceId, alias)
           ?? await viewCache.read<ControlSnapshot>(user, "session-model", instanceId, alias);
-        if (!isCurrentRequest(context, revision) || cacheUser() !== user || (isValid && !isValid())) return false;
+        if (!currentLoad() || cacheUser() !== user || (isValid && !isValid())) return false;
         if (snapshot) {
-          applyModelSnapshot(snapshot);
           modelSnapshots.value[context] = snapshot;
+          if (activeContext === context) applyModelSnapshot(snapshot);
           seeded = true;
         }
       }
@@ -334,28 +363,34 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         sessionAlias: alias,
         ...(options?.refresh ? { refresh: true } : {}),
       });
-      if (!isCurrentRequest(context, revision) || (isValid && !isValid())) return false;
+      if (!currentLoad() || (isValid && !isValid())) return false;
       if (isErrorPayload(r)) {
-        if (!seeded) clearModelState();
-        modelError.value = r.error.message;
-        modelErrorSource.value = "load";
+        if (!seeded && activeContext === context) clearModelState();
+        if (activeContext === context) {
+          modelError.value = r.error.message;
+          modelErrorSource.value = "load";
+        }
         return false;
       }
-      modelCurrent.value = typeof r.current === "string" ? r.current : undefined;
-      recordAuthoritativeModel(context, revision, modelCurrent.value);
-      // Never trust the wire to hand back an array — a malformed/partial result must
-      // not blow up the composer's `available.length` reads (white-screens the input).
-      modelAvailable.value = Array.isArray(r.available) ? r.available : [];
-      cacheModel(cacheOwner, instanceId, alias, { current: modelCurrent.value, available: modelAvailable.value }, cacheToken);
+      const observedModel = typeof r.current === "string" ? r.current : undefined;
+      const observedAvailable = Array.isArray(r.available) ? r.available : [];
+      recordAuthoritativeModel(context, revision, observedModel);
+      cacheModel(cacheOwner, instanceId, alias, { current: observedModel, available: observedAvailable }, cacheToken);
+      if (activeContext === context) {
+        modelCurrent.value = observedModel;
+        modelAvailable.value = observedAvailable;
+      }
       return true;
     } catch (error) {
-      if (!isCurrentRequest(context, revision) || (isValid && !isValid())) return false;
-      if (!seeded) clearModelState();
-      modelError.value = error instanceof Error ? error.message : String(error);
-      modelErrorSource.value = "load";
+      if (!currentLoad() || (isValid && !isValid())) return false;
+      if (activeContext === context) {
+        if (!seeded) clearModelState();
+        modelError.value = error instanceof Error ? error.message : String(error);
+        modelErrorSource.value = "load";
+      }
       return false;
     } finally {
-      if (isCurrentRequest(context, revision)) modelLoading.value = false;
+      if (activeContext === context && currentLoad()) modelLoading.value = false;
     }
   }
 
@@ -364,6 +399,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     const context = contextKey(instanceId, alias);
     if (activeContext !== context) clearModelState();
     activeContext = context;
+    modelScopeRevisions.set(context, (modelScopeRevisions.get(context) ?? 0) + 1);
     const cacheOwner = cacheUser();
     const ownerGeneration = accountGeneration;
     const cacheToken = cacheOwner
@@ -433,7 +469,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         if (isCurrentRequest(context, revision)) {
           modelCurrent.value = observed;
         }
-        effectiveSessionTargets.delete(context);
+        recordEffectiveFromControls(instanceId, alias);
         return true;
       } catch (e) {
         if (isCurrentRequest(context, revision)) {
@@ -471,7 +507,9 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
       awaitingFirstActivityFor = null;
     }
     effortActiveContext = context;
-    const revision = ++effortRevision;
+    const revision = (effortScopeRevisions.get(context) ?? 0) + 1;
+    effortScopeRevisions.set(context, revision);
+    const currentLoad = (): boolean => effortScopeRevisions.get(context) === revision;
     const cacheOwner = cacheUser();
     const cacheToken = cacheOwner
       ? viewCache.captureGenerationToken(cacheOwner, "session-effort", instanceId, alias)
@@ -482,40 +520,44 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
       const pendingSet = pendingEffortSets.get(context);
       if (pendingSet) {
         await pendingSet;
-        if (effortActiveContext !== context || effortRevision !== revision || (isValid && !isValid())) return false;
+        if (!currentLoad() || (isValid && !isValid())) return false;
       }
       const user = cacheOwner;
       if (user) {
         const snapshot = viewCache.peek<ControlSnapshot>(user, "session-effort", instanceId, alias)
           ?? await viewCache.read<ControlSnapshot>(user, "session-effort", instanceId, alias);
-        if (effortActiveContext !== context || effortRevision !== revision || cacheUser() !== user || (isValid && !isValid())) return false;
+        if (!currentLoad() || cacheUser() !== user || (isValid && !isValid())) return false;
         if (snapshot) {
-          applyEffortSnapshot(snapshot);
           effortSnapshots.value[context] = snapshot;
+          if (effortActiveContext === context) applyEffortSnapshot(snapshot);
           seeded = true;
         }
       }
       const effortResult = await api.rpc<SessionEffortResult>(instanceId, "control.session.effort.get", { sessionAlias: alias });
-      if (effortActiveContext !== context || effortRevision !== revision || (isValid && !isValid())) return false;
+      if (!currentLoad() || (isValid && !isValid())) return false;
       if (isErrorPayload(effortResult)) {
         effortSnapshots.value[context] = { current: undefined, available: [] };
-        if (!seeded) clearEffortState();
+        if (!seeded && effortActiveContext === context) clearEffortState();
         return false;
       }
-      effortCurrent.value = typeof effortResult.current === "string" ? effortResult.current : undefined;
-      recordAuthoritativeEffort(context, revision, effortCurrent.value);
-      effortAvailable.value = Array.isArray(effortResult.available) ? effortResult.available : [];
-      cacheEffort(cacheOwner, instanceId, alias, { current: effortCurrent.value, available: effortAvailable.value }, cacheToken);
+      const observedEffort = typeof effortResult.current === "string" ? effortResult.current : undefined;
+      const observedAvailable = Array.isArray(effortResult.available) ? effortResult.available : [];
+      recordAuthoritativeEffort(context, revision, observedEffort);
+      cacheEffort(cacheOwner, instanceId, alias, { current: observedEffort, available: observedAvailable }, cacheToken);
+      if (effortActiveContext === context) {
+        effortCurrent.value = observedEffort;
+        effortAvailable.value = observedAvailable;
+      }
       return true;
     } catch {
-      if (effortActiveContext === context && effortRevision === revision) {
+      if (effortActiveContext === context && currentLoad()) {
         effortSnapshots.value[context] = { current: undefined, available: [] };
       }
-      if (effortActiveContext !== context || effortRevision !== revision || (isValid && !isValid())) return false;
-      if (!seeded) clearEffortState();
+      if (!currentLoad() || (isValid && !isValid())) return false;
+      if (effortActiveContext === context && !seeded) clearEffortState();
       return false;
     } finally {
-      if (effortActiveContext === context && effortRevision === revision) effortLoading.value = false;
+      if (effortActiveContext === context && currentLoad()) effortLoading.value = false;
     }
   }
 
@@ -531,6 +573,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     const previous = authoritativeEfforts.get(context)?.current ?? effortCurrent.value;
     const availableAtSet = [...effortAvailable.value];
     const revision = ++effortRevision;
+    effortScopeRevisions.set(context, (effortScopeRevisions.get(context) ?? 0) + 1);
     effortLoading.value = false;
     effortCurrent.value = effort;
     const operation = (async (): Promise<boolean> => {
@@ -560,7 +603,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         }
         cacheEffort(cacheOwner, instanceId, alias, { current: observed, available: availableAtSet }, cacheToken);
         if (effortActiveContext === context && effortRevision === revision) effortCurrent.value = observed;
-        effectiveSessionTargets.delete(context);
+        recordEffectiveFromControls(instanceId, alias);
         return true;
       } catch (error) {
         if (effortActiveContext === context && effortRevision === revision) {
@@ -673,42 +716,55 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
 
     if (event.kind !== "control-event") return;
     const e = event.event;
+    const applySnapshot = (alias: string, snapshot: {
+      consumedRevision?: number;
+      pendingSwitch?: SwitchIntentDto;
+      effectiveTarget?: SwitchTargetDto;
+    }): void => {
+      useInstancesStore().applySessionSwitchSnapshot(event.instanceId, alias, snapshot);
+      syncEffectiveTarget(event.instanceId, alias);
+    };
     if (e.type === "sessions-changed") {
+      if (e.sessionAlias) {
+        applySnapshot(e.sessionAlias, {
+          ...(e.consumedRevision !== undefined ? { consumedRevision: e.consumedRevision } : {}),
+          ...(e.pendingSwitch ? { pendingSwitch: e.pendingSwitch } : {}),
+          ...(e.effectiveTarget ? { effectiveTarget: e.effectiveTarget } : {}),
+        });
+      }
       if (e.readySessionAlias && e.readyTransportSession) {
         await refreshReadyControls(event.instanceId, e.readySessionAlias, e.readyTransportSession);
       }
       return;
     }
     if (!("sessionAlias" in e) || typeof e.sessionAlias !== "string") return;
-    const context = contextKey(event.instanceId, e.sessionAlias);
+    const alias = e.sessionAlias;
+    const context = contextKey(event.instanceId, alias);
     const selected = isSelectedContext(context);
 
+    if (e.type === "session-agent-switch") {
+      applySnapshot(alias, {
+        ...(e.consumedRevision !== undefined ? { consumedRevision: e.consumedRevision } : {}),
+        effectiveTarget: e.agentSwitch.toTarget,
+      });
+      if (selected) await refreshLiveControls(event.instanceId, alias);
+      return;
+    }
+
     if (e.type === "turn-started") {
-      const pending = sessionPendingSwitch(event.instanceId, e.sessionAlias);
-      if (pending) pendingAtTurnStart.set(context, pending.revision);
-      else pendingAtTurnStart.delete(context);
       if (selected) awaitingFirstActivityFor = context;
       return;
     }
 
     if (e.type === "turn-finished") {
-      const expectedRevision = pendingAtTurnStart.get(context);
-      pendingAtTurnStart.delete(context);
-      const pending = sessionPendingSwitch(event.instanceId, e.sessionAlias);
-      if (e.ok === true && expectedRevision !== undefined && pending?.revision === expectedRevision) {
-        const applied = writePendingSwitch(event.instanceId, e.sessionAlias, undefined, expectedRevision);
-        if (applied) {
-          effectiveSessionTargets.set(context, {
-            instanceId: pending.target.instanceId ?? event.instanceId,
-            agent: pending.target.agent,
-            model: pending.target.model,
-            effort: pending.target.effort,
-          });
-        }
-      }
+      applySnapshot(alias, {
+        ...(e.consumedRevision !== undefined ? { consumedRevision: e.consumedRevision } : {}),
+        ...(e.pendingSwitch ? { pendingSwitch: e.pendingSwitch } : {}),
+        ...(e.effectiveTarget ? { effectiveTarget: e.effectiveTarget } : {}),
+      });
       if (selected) {
         if (awaitingFirstActivityFor === context) awaitingFirstActivityFor = null;
-        await refreshLiveControls(event.instanceId, e.sessionAlias);
+        await refreshLiveControls(event.instanceId, alias);
       }
       return;
     }
@@ -716,7 +772,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
 
     if (LIVE_CONTROL_ACTIVITY_TYPES.has(e.type) && awaitingFirstActivityFor === context) {
       awaitingFirstActivityFor = null;
-      await refreshLiveControls(event.instanceId, e.sessionAlias);
+      await refreshLiveControls(event.instanceId, alias);
     }
   }
 

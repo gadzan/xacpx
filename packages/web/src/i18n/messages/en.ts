@@ -203,6 +203,13 @@ export default {
   },
   copy: { copy: "Copy", copied: "Copied" },
   palette: { placeholder: "Jump to a session…", noMatches: "no matches" },
+  execution: {
+    machine: "Execution machine",
+    thisMachine: "This machine · {name}",
+    offlineMachine: "{name} (offline)",
+    loadingAgents: "Loading available Agents…",
+    noAgents: "No Agent is open for execution on this machine.",
+  },
   switch: {
     short: "Switch",
     title: "Switch Agent / model",

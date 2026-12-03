@@ -198,6 +198,13 @@ export default {
   },
   copy: { copy: "复制", copied: "已复制" },
   palette: { placeholder: "跳转到会话…", noMatches: "无匹配项" },
+  execution: {
+    machine: "执行机器",
+    thisMachine: "本机 · {name}",
+    offlineMachine: "{name}（离线）",
+    loadingAgents: "正在加载可用 Agent…",
+    noAgents: "这台机器当前没有开放执行的 Agent。",
+  },
   switch: {
     short: "切换",
     title: "切换 Agent / 模型",

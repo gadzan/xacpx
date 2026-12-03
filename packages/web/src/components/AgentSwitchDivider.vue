@@ -3,10 +3,26 @@ import { computed } from "vue";
 import { ArrowRight, RefreshCw } from "lucide-vue-next";
 import type { ConversationAgentSwitchDto } from "@ganglion/xacpx-relay-protocol";
 import { switchTargetLabel } from "../lib/switch-target";
+import { useInstancesStore } from "../stores/instances";
 
 const props = defineProps<{ agentSwitch: ConversationAgentSwitchDto; compact?: boolean }>();
-const from = computed(() => switchTargetLabel(props.agentSwitch.fromTarget));
-const to = computed(() => switchTargetLabel(props.agentSwitch.toTarget));
+const instances = useInstancesStore();
+const crossesMachine = computed(() => {
+  const from = props.agentSwitch.fromTarget.instanceId;
+  const to = props.agentSwitch.toTarget.instanceId;
+  return !!from && !!to && from !== to;
+});
+const machineName = (id: string): string => instances.byId(id)?.name ?? id;
+const from = computed(() => switchTargetLabel(props.agentSwitch.fromTarget, {
+  ownerInstanceId: props.agentSwitch.fromTarget.instanceId ?? props.agentSwitch.toTarget.instanceId,
+  includeMachine: crossesMachine.value,
+  machineName,
+}));
+const to = computed(() => switchTargetLabel(props.agentSwitch.toTarget, {
+  ownerInstanceId: props.agentSwitch.toTarget.instanceId ?? props.agentSwitch.fromTarget.instanceId,
+  includeMachine: crossesMachine.value,
+  machineName,
+}));
 </script>
 
 <template>

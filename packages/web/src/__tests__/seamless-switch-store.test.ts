@@ -109,6 +109,18 @@ describe("seamless session switch store", () => {
     expect(useInstancesStore().findSessionRow("i1", "backend")?.pendingSwitch).toEqual(pending3);
   });
 
+  it("rejects a slower Set response for the exact revision a Cancel already retired", async () => {
+    let resolveSet!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveSet = resolve; }));
+    const controls = useSessionControlsStore();
+    const setting = controls.setSessionSwitch("i1", "backend", target);
+    rpc.mockResolvedValueOnce({ cancelled: true });
+    await expect(controls.cancelSessionSwitch("i1", "backend", 2)).resolves.toBe(true);
+    resolveSet({ pending });
+    await expect(setting).resolves.toBe(false);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toBeUndefined();
+  });
+
   it("does not resurrect a cancelled revision from a list snapshot taken before the cancel", async () => {
     const store = useInstancesStore();
     store.writeSessionPendingSwitch("i1", "backend", pending);
@@ -160,7 +172,7 @@ describe("seamless session switch store", () => {
     rpc.mockResolvedValueOnce({ current: "gpt-5", available: ["gpt-5"] });
     await controls.loadModel("i1", "backend");
     rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
-    await expect(controls.setSessionSwitch("i1", "backend", { agent: "codex", model: "" })).resolves.toBe(false);
+    await expect(controls.setSessionSwitch("i1", "backend", { agent: "codex", resetModel: true })).resolves.toBe(false);
     expect(rpc.mock.calls.map((call) => call[1])).toEqual(["control.session.model.get", "control.session.switch.set"]);
   });
 
@@ -169,6 +181,15 @@ describe("seamless session switch store", () => {
     const controls = useSessionControlsStore();
     await expect(controls.setSessionSwitch("i1", "backend", { ...target, instanceId: "i2" })).resolves.toBe(false);
     expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a local model downgrade while the session is executing on another machine", async () => {
+    const row = useInstancesStore().findSessionRow("i1", "backend")!;
+    row.executionInstanceId = "i2";
+    rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
+    const controls = useSessionControlsStore();
+    await expect(controls.setSessionSwitch("i1", "backend", { instanceId: "i1", agent: "codex", model: "gpt-5.2" })).resolves.toBe(false);
+    expect(rpc.mock.calls.map((call) => call[1])).toEqual(["control.session.switch.set"]);
   });
 
   it("compares against the addressed split pane, not the globally selected model", async () => {
@@ -181,7 +202,7 @@ describe("seamless session switch store", () => {
     expect(rpc.mock.calls.map((call) => call[1])).toEqual(["control.session.model.get", "control.session.switch.set"]);
   });
 
-  it("keeps pending at turn start and failed finish, then consumes only the matching successful turn", async () => {
+  it("keeps pending until the server reports the matching consumed revision", async () => {
     useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
     const controls = useSessionControlsStore();
     const started = { kind: "control-event", instanceId: "i1", event: { type: "turn-started", chatKey: "relay:a", sessionAlias: "backend" } } as WebServerEvent;
@@ -190,17 +211,17 @@ describe("seamless session switch store", () => {
     await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: false } } as WebServerEvent);
     expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending);
     await controls.applyLiveEvent(started);
-    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: true } } as WebServerEvent);
+    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: true, consumedRevision: 2, pendingSwitch: undefined, effectiveTarget: target } } as WebServerEvent);
     expect(controls.sessionPendingSwitch("i1", "backend")).toBeUndefined();
     expect(controls.sessionEffectiveTarget("i1", "backend")).toMatchObject(target);
   });
 
-  it("does not consume a selection registered mid-turn when the older turn finishes", async () => {
+  it("does not consume a newer selection when an older turn finishes", async () => {
     const controls = useSessionControlsStore();
     await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-started", chatKey: "relay:a", sessionAlias: "backend" } } as WebServerEvent);
-    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
-    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: true } } as WebServerEvent);
-    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending);
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending3);
+    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: true, consumedRevision: 2, effectiveTarget: target } } as WebServerEvent);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending3);
   });
 });
 
@@ -267,6 +288,19 @@ describe("seamless Direct Bot topic switch store", () => {
     resolveList({ topics: [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z" }] });
     await loading;
     expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(topicPending3);
+  });
+
+  it("rejects a slower topic Set response for the revision a Cancel already retired", async () => {
+    const store = useDirectBotsStore();
+    seedTopic();
+    let resolveSet!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveSet = resolve; }));
+    const setting = store.setTopicSwitch("i1", "conv-1", "topic-1", target);
+    rpc.mockResolvedValueOnce({ cancelled: true });
+    await expect(store.cancelTopicSwitch("i1", "conv-1", "topic-1", 2)).resolves.toBe(true);
+    resolveSet(topicPending);
+    await expect(setting).resolves.toBe(false);
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toBeUndefined();
   });
 
   it("does not resurrect a cancelled topic revision from an older list snapshot", async () => {

@@ -376,6 +376,32 @@ describe("session-controls store", () => {
     log.mockRestore();
   });
 
+  it("keeps a background split pane's late model snapshot instead of dropping it for the active pane", async () => {
+    let resolveA!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveA = resolve; }));
+    const s = useSessionControlsStore();
+    const loadA = s.loadModel("i1", "session-a");
+    rpc.mockResolvedValueOnce({ current: "model-b", available: ["model-b"] });
+    await s.loadModel("i1", "session-b");
+    resolveA({ current: "model-a", available: ["model-a", "model-b"] });
+    await loadA;
+    expect(s.modelCurrent).toBe("model-b");
+    expect(s.modelStateFor("i1", "session-a")).toEqual({ current: "model-a", available: ["model-a", "model-b"] });
+  });
+
+  it("keeps a background split pane's late effort snapshot instead of dropping it for the active pane", async () => {
+    let resolveA!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveA = resolve; }));
+    const s = useSessionControlsStore();
+    const loadA = s.loadEffort("i1", "session-a");
+    rpc.mockResolvedValueOnce({ current: "high", available: ["low", "high"] });
+    await s.loadEffort("i1", "session-b");
+    resolveA({ current: "low", available: ["low", "high"] });
+    await loadA;
+    expect(s.effortCurrent).toBe("high");
+    expect(s.effortStateFor("i1", "session-a")).toEqual({ current: "low", available: ["low", "high"] });
+  });
+
   it("reloads a session only after its pending model selection settles", async () => {
     rpc.mockResolvedValueOnce({ current: "model-a", available: ["model-a", "model-b"] });
     const s = useSessionControlsStore();

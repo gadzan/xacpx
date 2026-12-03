@@ -1,30 +1,42 @@
 import type { SwitchTargetDto } from "@ganglion/xacpx-relay-protocol";
 
-/** Execution identity used by switch comparisons. `instanceId` is reserved for
- *  the upcoming remote target picker; omitted means the current instance. */
+/** Resolved execution identity. `instanceId` is never optional here: the owner
+ *  machine is explicit, so comparing or keying a target can never mistake an
+ *  omitted id for "any machine". */
 export interface EffectiveExecutionTarget {
-  instanceId?: string;
+  instanceId: string;
   agent: string;
   model?: string;
   effort?: string;
 }
 
+export function normalizeExecutionInstanceId(value: string | undefined, ownerInstanceId: string): string {
+  return value || ownerInstanceId;
+}
+
 export function sameExecutionTarget(left: EffectiveExecutionTarget, right: EffectiveExecutionTarget): boolean {
-  return (left.instanceId === undefined || right.instanceId === undefined || left.instanceId === right.instanceId)
+  return left.instanceId === right.instanceId
     && left.agent === right.agent
     && (left.model ?? "") === (right.model ?? "")
     && (left.effort ?? "") === (right.effort ?? "");
 }
 
 export function executionTargetKey(target: EffectiveExecutionTarget): string {
-  return JSON.stringify([target.instanceId ?? null, target.agent, target.model ?? null, target.effort ?? null]);
+  return JSON.stringify([target.instanceId, target.agent, target.model ?? null, target.effort ?? null]);
 }
 
+/**
+ * Build the wire target without ever sending an empty model/effort string.
+ * Omitted fields preserve on the same agent; explicitly returning to the
+ * adapter default uses `resetModel` / `resetEffort`. An agent change omits the
+ * field so the new agent's default applies.
+ */
 export function completeExecutionTarget(target: EffectiveExecutionTarget, current: EffectiveExecutionTarget): SwitchTargetDto {
-  return {
-    ...(target.instanceId ?? current.instanceId ? { instanceId: target.instanceId ?? current.instanceId } : {}),
-    agent: target.agent,
-    model: target.model ?? current.model ?? "",
-    effort: target.effort ?? current.effort ?? "",
-  };
+  const result: SwitchTargetDto = { instanceId: target.instanceId, agent: target.agent };
+  const sameAgent = target.agent === current.agent;
+  if (target.model !== undefined) result.model = target.model;
+  else if (sameAgent && current.model !== undefined) result.resetModel = true;
+  if (target.effort !== undefined) result.effort = target.effort;
+  else if (sameAgent && current.effort !== undefined) result.resetEffort = true;
+  return result;
 }

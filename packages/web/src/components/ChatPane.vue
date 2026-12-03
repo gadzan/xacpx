@@ -488,7 +488,7 @@ onUnmounted(() => clearInterval(timer));
                                      @dismiss="onInteractionDismiss" />
         <div key="composer-layer" class="stack-layer stack-layer--composer relative z-30"
              :class="{ 'stack-layer--pull': showPlan || showQueue }">
-          <PendingSwitchStrip v-if="panePendingSwitch" :pending="panePendingSwitch" @cancel="cancelPaneSwitch" />
+          <PendingSwitchStrip v-if="panePendingSwitch" :pending="panePendingSwitch" :owner-instance-id="effInstanceId ?? undefined" @cancel="cancelPaneSwitch" />
           <PromptInput ref="promptInput" :busy="paneBusy" :draft-key="paneSessionKey"
                        :instance-id="effInstanceId" :session-alias="effSessionAlias"
                        @send="onSend" @cancel="onCancel" />

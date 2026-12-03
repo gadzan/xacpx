@@ -12,6 +12,7 @@ import { genAlias, uniqueName, workspaceNameFromPath } from "../lib/session-form
 import { fmtDateTime } from "../lib/format";
 import { isAdapterAuthError } from "../lib/adapter-auth-error";
 import SelectMenu, { type SelectGroup } from "./SelectMenu.vue";
+import ExecutionMachineSelect from "./ExecutionMachineSelect.vue";
 import DirectoryPicker from "./DirectoryPicker.vue";
 import ModelPicker from "./ModelPicker.vue";
 
@@ -26,6 +27,11 @@ const store = useInstancesStore();
 const inst = computed(() => store.byId(props.instanceId));
 
 const alias = ref("");
+const executionInstanceId = ref("");
+const executionAgents = ref<Array<{ name: string; driver: string }>>([]);
+const executionAgentsLoading = ref(false);
+const executionAgentsError = ref("");
+let executionAgentsSeq = 0;
 const agentValue = ref("");           // chosen agent NAME or un-configured driver
 const sessionSource = ref<"new" | "native">("new"); // fresh transport session vs attach existing native session
 const wsMode = ref<"existing" | "path">("existing");
@@ -65,12 +71,7 @@ onMounted(async () => {
   }
   // default selections — a preset (from the grouped sidebar's group ＋) wins when it
   // still exists in the loaded options; otherwise fall back to the first option.
-  const agents = inst.value?.agents ?? [];
-  agentValue.value =
-    (props.presetAgent && agents.some((a) => a.name === props.presetAgent) ? props.presetAgent : undefined)
-    ?? agents[0]?.name
-    ?? inst.value?.agentCatalog.find((c) => c.installed !== "unknown")?.driver
-    ?? "";
+  await loadExecutionAgents("", props.presetAgent);
   const workspaces = inst.value?.workspaces ?? [];
   workspaceSel.value =
     (props.presetWorkspace && workspaces.some((w) => w.name === props.presetWorkspace) ? props.presetWorkspace : undefined)
@@ -78,11 +79,56 @@ onMounted(async () => {
     ?? "";
 });
 
+async function loadExecutionAgents(targetInstanceId: string, preferredAgent?: string): Promise<void> {
+  const seq = ++executionAgentsSeq;
+  if (!targetInstanceId) {
+    const agents = inst.value?.agents ?? [];
+    executionAgents.value = agents;
+    executionAgentsError.value = agents.length ? "" : t("execution.noAgents");
+    executionAgentsLoading.value = false;
+    agentValue.value = (preferredAgent && agents.some((a) => a.name === preferredAgent) ? preferredAgent : undefined)
+      ?? agents[0]?.name
+      ?? inst.value?.agentCatalog.find((c) => c.installed !== "unknown")?.driver
+      ?? "";
+    return;
+  }
+  executionAgentsLoading.value = true;
+  executionAgentsError.value = "";
+  try {
+    const agents = await store.loadExecutionAgents(props.instanceId, targetInstanceId || undefined);
+    if (seq !== executionAgentsSeq) return;
+    executionAgents.value = agents;
+    agentValue.value = (preferredAgent && agents.some((a) => a.name === preferredAgent) ? preferredAgent : undefined)
+      ?? agents[0]?.name
+      ?? (targetInstanceId ? "" : inst.value?.agentCatalog.find((c) => c.installed !== "unknown")?.driver)
+      ?? "";
+    if (!agents.length) executionAgentsError.value = t("execution.noAgents");
+  } catch (e) {
+    if (seq !== executionAgentsSeq) return;
+    executionAgents.value = [];
+    agentValue.value = "";
+    executionAgentsError.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    if (seq === executionAgentsSeq) executionAgentsLoading.value = false;
+  }
+}
+
+watch(executionInstanceId, (target) => {
+  if (target) {
+    sessionSource.value = "new";
+    model.value = "";
+  }
+  void loadExecutionAgents(target, agentValue.value);
+});
+watch(sessionSource, (source) => {
+  if (source === "native" && executionInstanceId.value) executionInstanceId.value = "";
+});
+
 // configured agent NAMEs (to know if a chosen value needs agent auto-create)
-const configuredNames = computed(() => new Set((inst.value?.agents ?? []).map((a) => a.name)));
+const configuredNames = computed(() => new Set(executionAgents.value.map((a) => a.name)));
 // catalog drivers not already configured (shown after configured agents)
 const extraDrivers = computed(() =>
-  (inst.value?.agentCatalog ?? []).filter((c) => !c.configured),
+  executionInstanceId.value ? [] : (inst.value?.agentCatalog ?? []).filter((c) => !c.configured),
 );
 
 // Agent picker groups: configured agents first, then un-configured catalog drivers.
@@ -93,7 +139,7 @@ const extraDrivers = computed(() =>
 // remote/configured setup can still honour.
 const agentGroups = computed<SelectGroup[]>(() => {
   const groups: SelectGroup[] = [];
-  const configured = inst.value?.agents ?? [];
+  const configured = executionAgents.value;
   if (configured.length) {
     groups.push({
       label: t("session.configured"),
@@ -201,6 +247,7 @@ async function loadCapabilities(probe = false): Promise<void> {
     const next = await store.getAgentCapabilities(props.instanceId, {
       agent: agentValue.value,
       workspace: workspaceSel.value,
+      ...(executionInstanceId.value ? { instanceId: executionInstanceId.value } : {}),
       ...(probe ? { probe: true } : {}),
     });
     if (seq !== capabilitySeq) return;
@@ -229,7 +276,7 @@ function onModelPick(value: string): void {
   model.value = value;
   void loadCapabilities(false);
 }
-watch([agentValue, workspaceSel, wsMode, sessionSource], () => {
+watch([agentValue, workspaceSel, wsMode, sessionSource, executionInstanceId], () => {
   // A new agent/workspace is a new capability scope: drop the previous
   // scope's settled list and effort carry before the loud read replaces them.
   if (sessionSource.value === "new") {
@@ -242,7 +289,7 @@ watch([agentValue, workspaceSel, wsMode, sessionSource], () => {
 // An invalidation that touches exactly this scope re-reads while the dialog is
 // open; anything else leaves the shown list alone.
 watch(
-  () => store.capabilityEpochFor(props.instanceId, agentValue.value, workspaceSel.value),
+  () => store.capabilityEpochFor(props.instanceId, agentValue.value, workspaceSel.value, undefined, executionInstanceId.value || undefined),
   () => { void loadCapabilities(false); },
 );
 
@@ -270,7 +317,7 @@ const nativeGroups = computed<SelectGroup[]>(() => [
 
 const canSubmit = computed(() => {
   if (submitting.value || !agentValue.value) return false;
-  if (sessionSource.value === "native") return !!nativeSel.value;
+  if (sessionSource.value === "native") return !!nativeSel.value && !executionInstanceId.value;
   if (wsMode.value === "existing") return !!workspaceSel.value;
   return !!workspacePath.value.trim();
 });
@@ -330,7 +377,7 @@ async function submit(): Promise<void> {
       return;
     }
     // 3) auto-create the config agent if an un-configured driver was picked
-    if (!configuredNames.value.has(agentName)) {
+    if (!executionInstanceId.value && !configuredNames.value.has(agentName)) {
       await store.createAgent(props.instanceId, agentName, agentName);
     }
     // 4) create the workspace from path once names are confirmed valid
@@ -343,7 +390,11 @@ async function submit(): Promise<void> {
     const modelArg = modelOverride && modelOverride.toLowerCase() !== "default" ? modelOverride : undefined;
     // A false return means the alias was taken between the guard above and now (race) —
     // surface it rather than emitting/closing onto the wrong (existing) session.
-    if (!store.beginSessionCreation(props.instanceId, finalAlias, agentName, workspaceName, undefined, modelArg)) {
+    const remoteExecution = executionInstanceId.value || undefined;
+    const started = remoteExecution
+      ? store.beginSessionCreation(props.instanceId, finalAlias, agentName, workspaceName, undefined, modelArg, remoteExecution)
+      : store.beginSessionCreation(props.instanceId, finalAlias, agentName, workspaceName, undefined, modelArg);
+    if (!started) {
       error.value = t("session.aliasTaken", { alias: finalAlias });
       return;
     }
@@ -390,10 +441,18 @@ async function submit(): Promise<void> {
                       :class="sessionSource === 'new' ? 'bg-raised text-fg font-semibold shadow-select' : 'text-fg-muted font-medium hover:text-fg'"
                       @click="sessionSource = 'new'">{{ $t("session.newSession") }}</button>
               <button type="button" data-test="ns-source-native"
-                      class="flex-1 rounded-sm px-2 py-1 text-xs"
+                      :disabled="!!executionInstanceId"
+                      class="flex-1 rounded-sm px-2 py-1 text-xs disabled:opacity-50"
                       :class="sessionSource === 'native' ? 'bg-raised text-fg font-semibold shadow-select' : 'text-fg-muted font-medium hover:text-fg'"
                       @click="sessionSource = 'native'">{{ $t("session.nativeSession") }}</button>
             </div>
+          </div>
+
+          <div class="block">
+            <span class="mb-1 block text-xs font-medium text-fg-muted">{{ $t("execution.machine") }}</span>
+            <ExecutionMachineSelect v-model="executionInstanceId" :owner-instance-id="instanceId" test-id="ns-execution-machine" :disabled="sessionSource === 'native' || loading" />
+            <p v-if="executionAgentsError" data-test="ns-execution-agents-error" class="mt-1 text-xs text-danger-overlay">{{ executionAgentsError }}</p>
+            <p v-else-if="executionAgentsLoading" class="mt-1 text-xs text-fg-muted">{{ $t("execution.loadingAgents") }}</p>
           </div>
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

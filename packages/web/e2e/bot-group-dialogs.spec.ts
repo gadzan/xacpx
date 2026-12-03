@@ -38,7 +38,7 @@ async function openDialog(page: Page, kind: "bot" | "group"): Promise<Locator> {
   const mode = page.getByTestId("instance-nav-bots");
   await expect(mode).toBeInViewport();
   await mode.click();
-  await page.getByTestId(`new-${kind}-button`).click();
+  await page.getByTestId(`new-${kind}-button`).first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   return dialog;
@@ -88,6 +88,85 @@ test("group dialog offers the handoff-memory opt-in only when the core advertise
   await expect(off.getByRole("radio")).not.toBeChecked();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toHaveCount(0);
+});
+
+test("new session dialog targets a remote execution machine while keeping the owner workspace", async ({ page, hub, isMobile }) => {
+  test.skip(isMobile, "new-session entry is the desktop sidebar");
+  await page.route("**/api/instances", async (route) => {
+    const response = await fetch(`http://127.0.0.1:${hub.port}/api/instances`);
+    const body = await response.json() as { instances: Array<Record<string, unknown>> };
+    body.instances.push({ id: "i2", name: "e2e-mac", online: true, lastSeenAt: null, capabilities: [] });
+    await route.fulfill({ json: body });
+  });
+  let created: Record<string, unknown> | undefined;
+  await page.route("**/api/instances/i1/rpc", async (route) => {
+    const { type, payload } = route.request().postDataJSON() as { type: string; payload?: Record<string, unknown> };
+    if (type === "control.agents.list" && payload?.instanceId === "i2") {
+      await route.fulfill({ json: { result: { agents: [{ name: "remote-claude", driver: "claude" }] } } });
+      return;
+    }
+    if (type === "control.agents.capabilities.get" && payload?.instanceId === "i2") {
+      await route.fulfill({ json: { result: readyCapability("runtime", [{ modelId: "sonnet" }], { fetchedAt: "now", appliedModelId: "sonnet" }) } });
+      return;
+    }
+    if (type === "control.sessions.create") {
+      created = payload;
+      await route.fulfill({ json: { result: { alias: payload?.alias, agent: payload?.agent, workspace: payload?.workspace, transportSession: "t-new", running: true, archived: false } } });
+      return;
+    }
+    await route.fallback();
+  });
+  await loginAndShowInstances(page);
+  await page.getByTestId("new-session").first().click();
+  const dialog = page.getByTestId("new-session-dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("ns-execution-machine").selectOption("i2");
+  await expect(dialog.locator("[data-test=ns-agent]")).toHaveText("remote-claude · claude");
+  await dialog.getByTestId("ns-model").click();
+  await expect(page.getByTestId("model-option")).toHaveAttribute("data-model-id", "sonnet");
+  await page.keyboard.press("Escape");
+  await dialog.getByTestId("ns-create").click();
+  await expect.poll(() => created).toBeDefined();
+  expect(created).toMatchObject({ agent: "remote-claude", workspace: "repo", executionInstanceId: "i2" });
+});
+
+test("bot dialog targets a remote execution machine and loads only its open Agents and models", async ({ page, hub }) => {
+  await page.route("**/api/instances", async (route) => {
+    const response = await fetch(`http://127.0.0.1:${hub.port}/api/instances`);
+    const body = await response.json() as { instances: Array<Record<string, unknown>> };
+    body.instances.push({ id: "i2", name: "e2e-mac", online: true, lastSeenAt: null, capabilities: [] });
+    await route.fulfill({ json: body });
+  });
+  let created: Record<string, unknown> | undefined;
+  await page.route("**/api/instances/i1/rpc", async (route) => {
+    const { type, payload } = route.request().postDataJSON() as { type: string; payload?: Record<string, unknown> };
+    if (type === "control.agents.list" && payload?.instanceId === "i2") {
+      await route.fulfill({ json: { result: { agents: [{ name: "remote-claude", driver: "claude" }] } } });
+      return;
+    }
+    if (type === "control.agents.capabilities.get" && payload?.instanceId === "i2") {
+      await route.fulfill({ json: { result: readyCapability("runtime", [{ modelId: "sonnet" }], { fetchedAt: "now", appliedModelId: "sonnet" }) } });
+      return;
+    }
+    if (type === "control.bots.create") {
+      created = payload;
+      await route.fulfill({ json: { result: { bot: { id: "bot_remote", name: payload?.name, agent: payload?.agent, workspace: "repo", enabled: true, profileRevision: 1, createdAt: "now", updatedAt: "now" } } } });
+      return;
+    }
+    await route.fallback();
+  });
+  const dialog = await openDialog(page, "bot");
+  const machine = dialog.getByTestId("bot-execution-machine");
+  await expect(machine.locator("option")).toContainText(["This machine · e2e-pc", "e2e-mac"]);
+  await machine.selectOption("i2");
+  await expect(dialog.locator("#bot-agent")).toHaveText("remote-claude (claude)");
+  await dialog.getByTestId("bot-model").click();
+  await expect(page.getByTestId("model-option")).toHaveAttribute("data-model-id", "sonnet");
+  await page.keyboard.press("Escape");
+  await dialog.locator("#bot-name").fill("Remote Bot");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect.poll(() => created).toBeDefined();
+  expect(created).toMatchObject({ agent: "remote-claude", executionInstanceId: "i2" });
 });
 
 test("bot dialog flags a name with no letters or digits on a core that allocates a workspace", async ({ page }) => {

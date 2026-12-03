@@ -5,7 +5,7 @@ import { Check, ChevronDown, SlidersHorizontal } from "lucide-vue-next";
 import type { AgentCapabilityState, AgentDto, PendingTopicSwitchDto, SwitchIntentDto, SwitchTargetDto } from "@ganglion/xacpx-relay-protocol";
 import { useIsMobile } from "../lib/use-dropdown";
 import { useInstancesStore } from "../stores/instances";
-import { completeExecutionTarget, sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
+import { completeExecutionTarget, normalizeExecutionInstanceId, sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
 import MobileSheet from "./MobileSheet.vue";
 import SeamlessSwitchFields from "./SeamlessSwitchFields.vue";
 
@@ -34,23 +34,27 @@ const trigger = ref<HTMLElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
 const panelStyle = ref<CSSProperties>({ visibility: "hidden" });
 const selectedAgent = ref(props.agent);
-const selectedModel = ref("");
-const selectedEffort = ref("");
+const selectedModel = ref<string | undefined>();
+const selectedEffort = ref<string | undefined>();
+const selectedExecutionInstanceId = ref(normalizeExecutionInstanceId(props.effectiveTarget?.instanceId, props.instanceId ?? ""));
+const machineAgents = ref<AgentDto[]>([]);
+const agentsLoading = ref(false);
+const agentsError = ref("");
 const capability = ref<{ status: "loading" } | AgentCapabilityState>({ status: "loading" });
 const loading = ref(false);
 let capabilityRevision = 0;
-let loadedScope = "";
+let agentsRevision = 0;
 let loadingScope = "";
 
-const agents = computed<AgentDto[]>(() => instances.byId(props.instanceId ?? "")?.agents ?? []);
+const agents = computed<AgentDto[]>(() => machineAgents.value);
 const currentTarget = computed<EffectiveExecutionTarget>(() => props.effectiveTarget ?? {
-  instanceId: props.instanceId ?? undefined,
+  instanceId: normalizeExecutionInstanceId(undefined, props.instanceId ?? ""),
   agent: props.agent,
-  model: props.model,
-  effort: props.effort,
+  model: props.model || undefined,
+  effort: props.effort || undefined,
 });
 const selectedTarget = computed<EffectiveExecutionTarget>(() => ({
-  instanceId: currentTarget.value.instanceId,
+  instanceId: selectedExecutionInstanceId.value,
   agent: selectedAgent.value,
   model: selectedModel.value,
   effort: selectedEffort.value,
@@ -59,7 +63,31 @@ const changed = computed(() => !sameExecutionTarget(selectedTarget.value, curren
 const actionLabel = computed(() => props.pending && !changed.value ? t("switch.cancel") : t("switch.apply"));
 
 function scopeFor(agent: string): string {
-  return `${props.instanceId ?? ""}\u0000${props.workspace}\u0000${props.botId ?? ""}\u0000${agent}`;
+  return `${props.instanceId ?? ""}\u0000${selectedExecutionInstanceId.value}\u0000${props.workspace}\u0000${props.botId ?? ""}\u0000${agent}`;
+}
+
+async function loadAgentsFor(executionInstanceId: string, preferredAgent: string): Promise<void> {
+  if (!props.instanceId) return;
+  const revision = ++agentsRevision;
+  agentsLoading.value = true;
+  agentsError.value = "";
+  try {
+    const list = await instances.loadExecutionAgents(props.instanceId, executionInstanceId);
+    if (revision !== agentsRevision) return;
+    machineAgents.value = list;
+    selectedAgent.value = list.some((entry) => entry.name === preferredAgent) ? preferredAgent : list[0]?.name ?? "";
+    if (!list.length) {
+      capability.value = { status: "loading" };
+      agentsError.value = t("execution.noAgents");
+    }
+  } catch (error) {
+    if (revision !== agentsRevision) return;
+    machineAgents.value = [];
+    selectedAgent.value = "";
+    agentsError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (revision === agentsRevision) agentsLoading.value = false;
+  }
 }
 
 async function loadCapabilities(agent: string, resetForAgent: boolean): Promise<void> {
@@ -73,24 +101,28 @@ async function loadCapabilities(agent: string, resetForAgent: boolean): Promise<
     agent,
     workspace: props.workspace,
     ...(props.botId ? { botId: props.botId } : {}),
+    ...(selectedExecutionInstanceId.value !== props.instanceId ? { instanceId: selectedExecutionInstanceId.value } : {}),
   });
   if (revision !== capabilityRevision) return;
   loadingScope = "";
   capability.value = state;
   loading.value = false;
-  loadedScope = scope;
   if (resetForAgent) {
-    selectedModel.value = state.status === "ready" ? state.appliedModelId ?? "" : "";
-    selectedEffort.value = "";
+    selectedModel.value = state.status === "ready" ? state.appliedModelId : undefined;
+    selectedEffort.value = undefined;
   }
 }
 
 function seed(): void {
   const source = props.pending?.target ?? currentTarget.value;
+  selectedExecutionInstanceId.value = normalizeExecutionInstanceId(source.instanceId, props.instanceId ?? "");
   selectedAgent.value = source.agent;
-  // Explicit Default is `""`; only an omitted field inherits the effective value.
-  selectedModel.value = source.model !== undefined ? source.model : currentTarget.value.model ?? "";
-  selectedEffort.value = source.effort !== undefined ? source.effort : currentTarget.value.effort ?? "";
+  const sourceModel = "model" in source ? source.model : undefined;
+  const sourceEffort = "effort" in source ? source.effort : undefined;
+  const resetModel = "resetModel" in source && source.resetModel === true;
+  const resetEffort = "resetEffort" in source && source.resetEffort === true;
+  selectedModel.value = resetModel ? undefined : sourceModel ? sourceModel : sourceModel === undefined ? currentTarget.value.model : undefined;
+  selectedEffort.value = resetEffort ? undefined : sourceEffort ? sourceEffort : sourceEffort === undefined ? currentTarget.value.effort : undefined;
 }
 
 function closePanel(restoreFocus = false): void {
@@ -107,9 +139,8 @@ async function openPanel(): Promise<void> {
   seed();
   open.value = true;
   await nextTick();
-  if (loadedScope !== scopeFor(selectedAgent.value) || capability.value.status === "loading") {
-    void loadCapabilities(selectedAgent.value, false);
-  }
+  await loadAgentsFor(selectedExecutionInstanceId.value, selectedAgent.value);
+  if (selectedAgent.value) void loadCapabilities(selectedAgent.value, false);
   if (!mobile.value) {
     await positionPanel();
     const first = panel.value?.querySelector<HTMLElement>("select, input, button");
@@ -119,11 +150,24 @@ async function openPanel(): Promise<void> {
 
 function onAgentChange(agent: string): void {
   selectedAgent.value = agent;
+  selectedModel.value = undefined;
+  selectedEffort.value = undefined;
   void loadCapabilities(agent, true);
 }
 
+async function onMachineChange(executionInstanceId: string): Promise<void> {
+  const target = normalizeExecutionInstanceId(executionInstanceId, props.instanceId ?? "");
+  if (target === selectedExecutionInstanceId.value) return;
+  selectedExecutionInstanceId.value = target;
+  selectedModel.value = undefined;
+  selectedEffort.value = undefined;
+  capability.value = { status: "loading" };
+  await loadAgentsFor(target, selectedAgent.value);
+  if (selectedAgent.value) await loadCapabilities(selectedAgent.value, true);
+}
+
 function apply(): void {
-  if (loading.value) return;
+  if (loading.value || !selectedAgent.value) return;
   if (!changed.value) {
     if (props.pending) emit("cancel", props.pending.revision);
     closePanel(true);
@@ -141,17 +185,37 @@ async function positionPanel(): Promise<void> {
   panelStyle.value = { left: "8px", top: "8px", width: `${width}px`, maxHeight: `${viewportHeight - 16}px`, visibility: "hidden" };
   await nextTick();
   const triggerRect = trigger.value.getBoundingClientRect();
-  const height = panel.value.getBoundingClientRect().height;
+  const measured = panel.value.getBoundingClientRect().height;
   const gap = 8;
-  const below = triggerRect.bottom + gap;
-  const above = Math.max(8, triggerRect.top - gap - height);
-  const fitsBelow = below + height <= viewportHeight - 8;
-  const fitsAbove = triggerRect.top - gap - height >= 8;
-  const top = fitsBelow || (!fitsAbove && below < viewportHeight - 8) ? below : above;
-  const maxHeight = Math.max(120, (fitsBelow || (!fitsAbove && below < viewportHeight - 8) ? viewportHeight - below - 8 : triggerRect.top - gap - 8));
+  const edge = 8;
+  const spaceBelow = viewportHeight - triggerRect.bottom - gap - edge;
+  const spaceAbove = triggerRect.top - gap - edge;
+  const placeBelow = spaceBelow >= Math.min(measured, 360) || spaceBelow >= spaceAbove;
+  const available = Math.max(0, placeBelow ? spaceBelow : spaceAbove);
+  const maxHeight = Math.max(96, Math.min(available, viewportHeight - edge * 2));
+  const panelHeight = Math.min(measured, maxHeight);
+  const naturalTop = placeBelow ? triggerRect.bottom + gap : triggerRect.top - gap - panelHeight;
+  const top = Math.max(edge, Math.min(naturalTop, viewportHeight - edge - panelHeight));
   const preferredLeft = triggerRect.right - width;
-  const left = Math.max(8, Math.min(preferredLeft, viewportWidth - width - 8));
+  const left = Math.max(edge, Math.min(preferredLeft, viewportWidth - width - edge));
   panelStyle.value = { left: `${left}px`, top: `${top}px`, width: `${width}px`, maxHeight: `${maxHeight}px`, visibility: "visible" };
+}
+
+function onPanelKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Tab" || !panel.value) return;
+  const focusable = [...panel.value.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])")]
+    .filter((element) => element.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0]!;
+  const last = focusable[focusable.length - 1]!;
+  const active = document.activeElement;
+  if (!event.shiftKey && active === last) {
+    event.preventDefault();
+    first.focus();
+  } else if (event.shiftKey && active === first) {
+    event.preventDefault();
+    last.focus();
+  }
 }
 
 function ownsTarget(target: Element | null): boolean {
@@ -224,21 +288,26 @@ onBeforeUnmount(() => {
       <SeamlessSwitchFields
         :agents="agents"
         :agent="selectedAgent"
-        :model="selectedModel"
-        :effort="selectedEffort"
+        :model="selectedModel ?? ''"
+        :effort="selectedEffort ?? ''"
         :state="capability"
         :loading="loading"
         test-prefix="seamless-switch"
+        :owner-instance-id="instanceId ?? undefined"
+        :execution-instance-id="selectedExecutionInstanceId"
+        :agents-loading="agentsLoading"
+        :agents-error="agentsError"
         @update:agent="onAgentChange"
-        @update:model="selectedModel = $event"
-        @update:effort="selectedEffort = $event"
+        @update:model="selectedModel = $event || undefined"
+        @update:effort="selectedEffort = $event || undefined"
+        @update:execution-instance-id="onMachineChange"
         @fetch="loadCapabilities(selectedAgent, false)"
       />
       <button
         type="button"
         data-test="apply-seamless-switch"
         class="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-contrast transition-colors hover:bg-accent-hover disabled:opacity-50"
-        :disabled="loading || (!changed && !pending)"
+        :disabled="loading || agentsLoading || !selectedAgent || (!changed && !pending)"
         @click="apply"
       >
         <Check :size="15" aria-hidden="true" />
@@ -255,6 +324,7 @@ onBeforeUnmount(() => {
         :aria-label="t('switch.title')"
         class="fixed z-[80] overflow-y-auto rounded-lg border border-hairline bg-glass-strong p-3 shadow-glass-float thin-scroll backdrop-blur-glass backdrop-saturate-glass"
         :style="panelStyle"
+        @keydown="onPanelKeydown"
       >
         <div class="mb-3 flex items-center justify-between gap-2">
           <p class="text-sm font-semibold text-fg">{{ t("switch.title") }}</p>
@@ -265,21 +335,26 @@ onBeforeUnmount(() => {
         <SeamlessSwitchFields
           :agents="agents"
           :agent="selectedAgent"
-          :model="selectedModel"
-          :effort="selectedEffort"
+          :model="selectedModel ?? ''"
+          :effort="selectedEffort ?? ''"
           :state="capability"
           :loading="loading"
           test-prefix="seamless-switch"
+          :owner-instance-id="instanceId ?? undefined"
+          :execution-instance-id="selectedExecutionInstanceId"
+          :agents-loading="agentsLoading"
+          :agents-error="agentsError"
           @update:agent="onAgentChange"
-          @update:model="selectedModel = $event"
-          @update:effort="selectedEffort = $event"
+          @update:model="selectedModel = $event || undefined"
+          @update:effort="selectedEffort = $event || undefined"
+          @update:execution-instance-id="onMachineChange"
           @fetch="loadCapabilities(selectedAgent, false)"
         />
         <button
           type="button"
           data-test="apply-seamless-switch"
           class="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-contrast transition-colors hover:bg-accent-hover disabled:opacity-50"
-          :disabled="loading || (!changed && !pending)"
+          :disabled="loading || agentsLoading || !selectedAgent || (!changed && !pending)"
           @click="apply"
         >
           <Check :size="15" aria-hidden="true" />

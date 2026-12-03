@@ -12,6 +12,7 @@ import { mergeEffortRefresh } from "../lib/capability-view";
 import type { BotAvatarState } from "../lib/bot-avatar-state";
 import ModelPicker from "./ModelPicker.vue";
 import SelectMenu, { type SelectGroup } from "./SelectMenu.vue";
+import ExecutionMachineSelect from "./ExecutionMachineSelect.vue";
 import BotRemovalDialog from "./BotRemovalDialog.vue";
 import BotAvatarEditor from "./BotAvatarEditor.vue";
 import BotAvatarQuickView from "./BotAvatarQuickView.vue";
@@ -108,6 +109,12 @@ const roleDirty = ref(false);
 const agentDirty = ref(false);
 const workspaceDirty = ref(false);
 const agent = ref(props.bot?.agent ?? "");
+const executionInstanceId = ref(props.bot?.executionInstanceId && props.bot.executionInstanceId !== props.instanceId ? props.bot.executionInstanceId : "");
+const executionDirty = ref(false);
+const executionAgents = ref<Array<{ name: string; driver: string }>>([]);
+const executionAgentsLoading = ref(false);
+const executionAgentsError = ref("");
+let executionAgentsSeq = 0;
 const workspace = ref(props.bot?.workspace ?? "");
 const model = ref(props.bot?.model ?? "");
 const effort = ref(props.bot?.effort ?? "");
@@ -154,6 +161,7 @@ async function loadCapabilities(probe = false): Promise<void> {
         agent: agent.value,
         workspace: previewWorkspace,
         ...(props.bot ? { botId: props.bot.id } : {}),
+        ...(executionInstanceId.value ? { instanceId: executionInstanceId.value } : {}),
         ...(probe ? { probe: true } : {}),
       });
     } finally {
@@ -205,7 +213,7 @@ function onEffortPick(value: string): void {
 // unconfigured driver fails backend validation (agent_not_registered), so it
 // must never appear as a selectable Bot agent.
 const availableAgents = computed(() => {
-  const list = inst.value?.agents ?? [];
+  const list = executionAgents.value;
   const names = new Set<string>();
   const options: Array<{ name: string; driver?: string }> = [];
 
@@ -216,6 +224,37 @@ const availableAgents = computed(() => {
     }
   }
   return options;
+});
+
+async function loadExecutionAgents(targetInstanceId: string, preferredAgent: string): Promise<void> {
+  const seq = ++executionAgentsSeq;
+  executionAgentsLoading.value = true;
+  executionAgentsError.value = "";
+  try {
+    const agents = await instancesStore.loadExecutionAgents(props.instanceId, targetInstanceId || undefined);
+    if (seq !== executionAgentsSeq) return;
+    executionAgents.value = agents;
+    if (!agents.some((entry) => entry.name === preferredAgent)) {
+      agent.value = agents[0]?.name ?? "";
+      model.value = "";
+      effort.value = "";
+      agentDirty.value = true;
+      modelDirty.value = true;
+      effortDirty.value = true;
+    }
+    if (!agents.length) executionAgentsError.value = t("execution.noAgents");
+  } catch (error) {
+    if (seq !== executionAgentsSeq) return;
+    executionAgents.value = [];
+    executionAgentsError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (seq === executionAgentsSeq) executionAgentsLoading.value = false;
+  }
+}
+watch(executionInstanceId, (target) => {
+  model.value = "";
+  effort.value = "";
+  void loadExecutionAgents(target, agent.value);
 });
 const avatarDriver = computed(() => availableAgents.value.find((option) => option.name === agent.value)?.driver ?? agent.value);
 
@@ -286,6 +325,7 @@ function applyDetail(detail: BotDetailDto): void {
   if (!agentDirty.value) agent.value = detail.agent;
   botDedicatedWorkspace.value = detail.dedicatedWorkspace;
   if (!workspaceDirty.value) workspace.value = detail.workspace;
+  if (!executionDirty.value) executionInstanceId.value = detail.executionInstanceId && detail.executionInstanceId !== props.instanceId ? detail.executionInstanceId : "";
   if (!modelDirty.value) model.value = detail.model ?? "";
   if (!effortDirty.value) effort.value = detail.effort ?? "";
   if (!enabledDirty.value) enabled.value = detail.enabled;
@@ -336,6 +376,8 @@ onMounted(() => {
     }
     if (generation !== dialogGeneration) return;
     syncFromStore();
+    await loadExecutionAgents(executionInstanceId.value, agent.value);
+    if (generation !== dialogGeneration) return;
     if (!agent.value && availableAgents.value.length > 0) {
       agent.value = availableAgents.value[0]?.name ?? "";
     }
@@ -345,7 +387,7 @@ onMounted(() => {
     await loadCapabilities(false);
   })();
 });
-watch([agent, capabilityWorkspace, () => props.bot?.id], () => {
+watch([agent, capabilityWorkspace, executionInstanceId, () => props.bot?.id], () => {
   // A new agent/workspace/bot is a new capability scope: the previous scope's
   // settled list and effort carry must not leak into it, even when the model
   // string matches. The loud read below replaces the list either way.
@@ -355,7 +397,7 @@ watch([agent, capabilityWorkspace, () => props.bot?.id], () => {
   void loadCapabilities(false);
 });
 watch(
-  () => instancesStore.capabilityEpochFor(props.instanceId, agent.value, capabilityWorkspace.value ?? "", props.bot?.id),
+  () => instancesStore.capabilityEpochFor(props.instanceId, agent.value, capabilityWorkspace.value ?? "", props.bot?.id, executionInstanceId.value || undefined),
   () => { void loadCapabilities(false); },
 );
 
@@ -413,6 +455,7 @@ async function submit(): Promise<void> {
         dedicatedWorkspace?: boolean;
         model?: string | null;
         effort?: string | null;
+        executionInstanceId?: string | null;
         enabled?: boolean | null;
         // Every field is dirty-gated: required-ness is enforced by the
         // validation above (empty name never reaches the patch), so an
@@ -430,6 +473,7 @@ async function submit(): Promise<void> {
       }
       if (modelDirty.value) patch.model = normalizedModel(model.value) ?? null;
       if (effortDirty.value) patch.effort = effort.value.trim() || null;
+      if (executionDirty.value) patch.executionInstanceId = executionInstanceId.value || null;
       if (enabledDirty.value) patch.enabled = enabled.value;
       const updated = await directBotsStore.updateBot(props.instanceId, props.bot.id, patch);
       emit("saved", updated);
@@ -444,6 +488,7 @@ async function submit(): Promise<void> {
         instructions: instructions.value.trim() || undefined,
         model: normalizedModel(model.value),
         effort: effort.value.trim() || undefined,
+        ...(executionInstanceId.value ? { executionInstanceId: executionInstanceId.value } : {}),
         enabled: enabled.value,
       });
       emit("saved", created);
@@ -608,6 +653,23 @@ function describeSubmitError(err: unknown): string {
             <h3 class="text-xs font-semibold tracking-wide text-fg">{{ $t("bot.groups.does") }}</h3>
             <p class="text-xs text-fg-muted">{{ $t("bot.groups.doesHint") }}</p>
           </div>
+        <!-- Execution machine. Workspace stays on the owner instance. -->
+        <div>
+          <label for="bot-execution-machine" class="block text-xs font-medium text-fg-muted mb-1.5">
+            {{ $t("execution.machine") }}
+          </label>
+          <ExecutionMachineSelect
+            id="bot-execution-machine"
+            v-model="executionInstanceId"
+            data-test="bot-execution-machine"
+            :owner-instance-id="instanceId"
+            test-id="bot-execution-machine"
+            :disabled="identityLocked"
+            @update:model-value="executionDirty = true"
+          />
+          <p v-if="executionAgentsError" data-test="bot-execution-agents-error" class="mt-1 text-xs text-danger-overlay">{{ executionAgentsError }}</p>
+          <p v-else-if="executionAgentsLoading" class="mt-1 text-xs text-fg-muted">{{ $t("execution.loadingAgents") }}</p>
+        </div>
         <!-- Agent & Workspace row -->
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <!-- Agent -->
