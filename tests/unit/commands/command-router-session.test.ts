@@ -1226,6 +1226,42 @@ test("a failed /session reset restores the original pending switch and clear epo
   expect(after.transport_session).toBe(before.transport_session);
 });
 
+test("a failed /session reset keeps a switch intent registered while it was ensuring", async () => {
+  const { router, transport, sessions } = buildRouter();
+  await router.handle("wx:user", "/session new api-fix --agent codex --ws backend");
+  const before = structuredClone(sessions.getLogicalSessionRecord("api-fix")!);
+  let registered: Awaited<ReturnType<typeof sessions.registerSessionSwitchIntent>> | undefined;
+  (transport.ensureSession as ReturnType<typeof mock>).mockImplementation(async () => {
+    registered = await sessions.registerSessionSwitchIntent("api-fix", { agent: "claude" });
+    throw new Error("No acpx session found");
+  });
+
+  await router.handle("wx:user", "/session reset");
+
+  const after = sessions.getLogicalSessionRecord("api-fix")!;
+  expect(after.pending_switch).toEqual(registered);
+  expect(after.pending_switch?.revision).toBe((before.switch_revision ?? 0) + 1);
+  expect(after.clear_epoch).toBe((before.clear_epoch ?? 0) + 1);
+  expect(after.transport_session).toBe(before.transport_session);
+});
+
+test("a failed /session reset does not resurrect a switch intent cancelled while ensuring", async () => {
+  const { router, transport, sessions } = buildRouter();
+  await router.handle("wx:user", "/session new api-fix --agent codex --ws backend");
+  const original = await sessions.registerSessionSwitchIntent("api-fix", { agent: "claude" });
+  (transport.ensureSession as ReturnType<typeof mock>).mockImplementation(async () => {
+    const latest = await sessions.registerSessionSwitchIntent("api-fix", { agent: "opencode" });
+    expect(await sessions.cancelSessionSwitchIntent("api-fix", latest.revision)).toBe(true);
+    throw new Error("No acpx session found");
+  });
+
+  await router.handle("wx:user", "/session reset");
+
+  const after = sessions.getLogicalSessionRecord("api-fix")!;
+  expect(after.pending_switch).toBeUndefined();
+  expect(after.switch_revision).toBe(original.revision + 1);
+});
+
 test("weixin prompts pass reply quota context to the transport", async () => {
   const { sessions, transport } = buildRouter();
   const router = new CommandRouter(sessions, transport, undefined, undefined, undefined, undefined, undefined, new QuotaManager());

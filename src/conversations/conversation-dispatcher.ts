@@ -1669,33 +1669,48 @@ export class ConversationDispatcher {
     if (existing && session) {
       const anchor = this.directEngineAnchor(work, session, requestSeq);
       if (anchor) this.store.parkTopicEngine({ topicId: work.run.topicId, anchor });
-      await this.runtime.releaseDirectBindingForSwitch(existing.id, assertStillDispatchable);
-    }
-    if (existing && parked && plan.kind === "rebuild" && plan.resumeAnchor && eagerResume) {
-      let resumed: BotRuntimeBinding | false;
       try {
-        resumed = await this.runtime.resumeDirectBinding({
-          binding: existing,
-          anchor: parked,
-          target,
-          execution,
-          executionPolicy: this.runtime.executionPolicyFor(work.memberTurn, target.agent),
-          assertStillDispatchable,
-        });
-      } catch {
-        resumed = false;
+        await this.runtime.releaseDirectBindingForSwitch(existing.id, assertStillDispatchable);
+      } catch (error) {
+        // The old binding may have been partially removed before the release
+        // failed; restore it while the switch snapshot is still available.
+        await rollbackRebuild();
+        throw error;
       }
-      if (resumed) {
-        switchBoundary.resumeUsed = true;
-        return { binding: resumed, execution, allowAgentSwitch: true, switchBoundary, switchTarget: target, switchRollback: rollbackRebuild };
-      }
-      this.store.evictTopicParkedEngine(work.run.topicId, parkedEngineKeyOf(parked));
-      handoffMode = "full";
-      handoffText = buildFullHandoff();
-      switchBoundary.handoffMode = handoffMode;
-      switchBoundary.handoffText = handoffText;
     }
-    return { execution, allowAgentSwitch: true, freshTransportSession: true, switchBoundary, switchTarget: target, switchRollback: rollbackRebuild };
+    try {
+      if (existing && parked && plan.kind === "rebuild" && plan.resumeAnchor && eagerResume) {
+        let resumed: BotRuntimeBinding | false;
+        try {
+          resumed = await this.runtime.resumeDirectBinding({
+            binding: existing,
+            anchor: parked,
+            target,
+            execution,
+            executionPolicy: this.runtime.executionPolicyFor(work.memberTurn, target.agent),
+            assertStillDispatchable,
+          });
+        } catch {
+          resumed = false;
+        }
+        if (resumed) {
+          switchBoundary.resumeUsed = true;
+          return { binding: resumed, execution, allowAgentSwitch: true, switchBoundary, switchTarget: target, switchRollback: rollbackRebuild };
+        }
+        this.store.evictTopicParkedEngine(work.run.topicId, parkedEngineKeyOf(parked));
+        handoffMode = "full";
+        handoffText = buildFullHandoff();
+        switchBoundary.handoffMode = handoffMode;
+        switchBoundary.handoffText = handoffText;
+      }
+      return { execution, allowAgentSwitch: true, freshTransportSession: true, switchBoundary, switchTarget: target, switchRollback: rollbackRebuild };
+    } catch (error) {
+      // Keeping the release inside a recoverable region means a later switch
+      // preparation failure restores the old binding instead of stranding a
+      // half-released Direct session.
+      await rollbackRebuild();
+      throw error;
+    }
   }
 
   private directSwitchHistory(work: ClaimedWork, requestSeq: number): HandoffHistoryMessage[] {

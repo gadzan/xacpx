@@ -21,6 +21,8 @@ import {
   RemoteSessionClient,
   type RemoteSessionTransport,
 } from "../../../src/remote-agent/remote-session-client";
+import { RemoteSessionTransportAdapter } from "../../../src/remote-agent/remote-session-transport";
+import type { ResolvedSession } from "../../../src/transport/types";
 import type { XacpxRuntimeEvent } from "../../../src/bridge/engine/runtime/runtime-contract";
 
 const MOCK_AGENT = String.raw`
@@ -88,6 +90,10 @@ async function handle(message) {
         requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
       });
       update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "elicitation:" + JSON.stringify(elicitation.result) } });
+      return respond(id, { stopReason: "end_turn" });
+    }
+    if (promptText === "state") {
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "state:" + model + ":" + effort } });
       return respond(id, { stopReason: "end_turn" });
     }
     const read = await request("fs/read_text_file", { sessionId, path: "hello.txt" });
@@ -352,7 +358,6 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
     const opened = await stack.client.openSession({
       targetInstanceId: stack.b.id,
       agent: "mock",
-      permissionMode: "approve-reads",
     });
     const interactions: Array<{ method: string; params: Record<string, unknown> }> = [];
     stack.client.setInteractionHandler(async (request) => {
@@ -382,7 +387,7 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
     await stack.client.closeSession(opened.leaseId);
   });
 
-  test("B enforces A's approve-all and deny-all modes without a human route", async () => {
+  test("B forwards a permission request to A even without a human turn route", async () => {
     const stack = await makeStack();
     stacks.push(stack);
     const interactions: string[] = [];
@@ -391,33 +396,15 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
       return { outcome: "reject_once" };
     });
 
-    const approved = await stack.client.openSession({
-      targetInstanceId: stack.b.id,
-      agent: "mock",
-      permissionMode: "approve-all",
-    });
-    const allowedTurn = await stack.client.prompt(approved.leaseId, "permission");
-    const allowedEvents = await collect(allowedTurn.events);
-    expect(await allowedTurn.result).toMatchObject({ status: "completed" });
-    expect(allowedEvents.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
-      .toContain('permission:{"outcome":{"outcome":"selected","optionId":"allow"}}');
-
-    const denied = await stack.client.openSession({
-      targetInstanceId: stack.b.id,
-      agent: "mock",
-      permissionMode: "deny-all",
-    });
-    expect(stack.forwardedOpenPayloads.at(-1)).toMatchObject({ permissionMode: "deny-all" });
-    expect(denied.sessionId).not.toBe(approved.sessionId);
-    const deniedTurn = await stack.client.prompt(denied.leaseId, "permission");
+    const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
+    const deniedTurn = await stack.client.prompt(opened.leaseId, "permission");
     const deniedEvents = await collect(deniedTurn.events);
     expect(await deniedTurn.result).toMatchObject({ status: "completed" });
     expect(deniedEvents.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
       .toContain('permission:{"outcome":{"outcome":"selected","optionId":"reject"}}');
-    expect(interactions).toEqual([]);
+    expect(interactions).toEqual(["resolvePermissionRequest"]);
 
-    await stack.client.closeSession(approved.leaseId);
-    await stack.client.closeSession(denied.leaseId);
+    await stack.client.closeSession(opened.leaseId);
   });
 
   test("the same remote lease completes three consecutive turns without stalling", async () => {
@@ -429,6 +416,36 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
       const events = await collect(pending.events);
       expect(await pending.result).toMatchObject({ status: "completed" });
       expect(events.some((event) => event.type === "text_delta")).toBe(true);
+    }
+  });
+
+  test("a hot model and effort switch reaches the live lease on B before the next turn", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const adapter = new RemoteSessionTransportAdapter({
+      client: stack.client,
+      targetInstanceId: stack.b.id,
+    });
+    const session: ResolvedSession = {
+      alias: "direct-hot",
+      agent: "mock",
+      workspace: "backend",
+      transportSession: "direct-hot",
+      cwd: stack.workspaceA,
+      model: "model-a",
+      effort: "medium",
+    };
+    try {
+      await adapter.ensureSession(session);
+      const first = await adapter.prompt(session, "state");
+      expect(first.text).toBe("state:model-a:medium");
+
+      const switched = { ...session, model: "model-b", effort: "high" };
+      await adapter.ensureSession(switched);
+      const second = await adapter.prompt(switched, "state");
+      expect(second.text).toBe("state:model-b:high");
+    } finally {
+      await adapter.dispose();
     }
   });
 

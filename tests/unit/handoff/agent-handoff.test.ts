@@ -42,6 +42,8 @@ test("stripAgentHandoff removes only the marked provider injection", () => {
   const handoff = wrapAgentHandoff(buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [textMessage("user", "secret history")] }).text);
   expect(stripAgentHandoff(`${handoff}\n\nvisible user text`)).toBe("visible user text");
   expect(stripAgentHandoff("plain user text")).toBe("plain user text");
+  // No generated marker: preserve the user's leading/trailing whitespace.
+  expect(stripAgentHandoff("  plain user text \n")).toBe("  plain user text \n");
   // A user pasting the public fence is ordinary text, not an injection.
   const pasted = "<<<HISTORY\nmy own notes\n>>>END HISTORY\nwhat changed?";
   expect(stripAgentHandoff(pasted)).toBe(pasted);
@@ -69,6 +71,20 @@ test("legacy generated fork handoffs are stripped without touching user lookalik
     "keep me",
   ].join("\n");
   expect(stripAgentHandoff(lookalike)).toBe(lookalike);
+
+  const legacySwitch = buildAgentHandoff({
+    sourceTitle: "Release",
+    surface: "Direct Topic",
+    reason: "switch model",
+    history: [textMessage("user", "private old context")],
+  }).text;
+  expect(stripAgentHandoff(`${legacySwitch}\n\nvisible user text`)).toBe("visible user text");
+
+  const switchLookalike = legacySwitch.replace(
+    "Attached files and live tool state are not replayed; re-read files from the workspace when needed.\n",
+    "",
+  );
+  expect(stripAgentHandoff(switchLookalike)).toBe(switchLookalike);
 });
 
 describe("agent-handoff budget", () => {

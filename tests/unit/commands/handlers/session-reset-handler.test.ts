@@ -257,6 +257,18 @@ test("returns the no-current-session message when there is no current session", 
   expect(ctx.attachSession).not.toHaveBeenCalled();
   expect(ctx.attachNativeSession).not.toHaveBeenCalled();
 });
+test("a failing clear epoch still releases the transport reservation", async () => {
+  const ctx = build({ current: resolved() });
+  const release = mock(() => {});
+  ctx.ops.reserveTransportSession = mock(async () => release);
+  (ctx.context.sessions as unknown as { advanceSessionClearEpoch: () => Promise<number> }).advanceSessionClearEpoch = mock(async () => {
+    throw new Error("state save failed");
+  });
+
+  await expect(handleSessionResetCommand(ctx.context, ctx.ops, "wx:user")).rejects.toThrow("state save failed");
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
 test("rolls back to previous snapshot when ensureTransportSession fails", async () => {
   const previous = resolved({ source: "xacpx", transportSession: "backend:review" });
   const ctx = build({ current: previous });
@@ -270,7 +282,7 @@ test("rolls back to previous snapshot when ensureTransportSession fails", async 
   expect(ctx.rollbackSessionRecord).toHaveBeenCalledWith("review", expect.objectContaining({
     alias: "review",
     logical_session_id: "prev-id",
-  }), { restoreIntentState: true });
+  }), expect.objectContaining({ restoreIntentState: true, intentBaseline: expect.anything() }));
   expect(ctx.useSession).not.toHaveBeenCalled();
   // Best-effort cleanup targets ONLY the fresh incarnation, never previous.
   expect(ctx.removeSession).toHaveBeenCalledTimes(1);

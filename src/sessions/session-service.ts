@@ -1765,24 +1765,34 @@ export class SessionService {
    * Durably roll back a session record to a previous logical session snapshot
    * (e.g. when ensure/check fails during session reset/replacement).
    */
-  async rollbackSessionRecord(alias: string, snapshot: LogicalSession | null, options?: { restoreIntentState?: boolean }): Promise<void> {
+  async rollbackSessionRecord(alias: string, snapshot: LogicalSession | null, options?: { restoreIntentState?: boolean; intentBaseline?: LogicalSession }): Promise<void> {
     await this.mutate(async () => {
       const nextState = structuredClone(this.state);
       if (snapshot) {
         const current = this.state.sessions[alias];
         const restored = structuredClone(snapshot);
-        if (current && !options?.restoreIntentState) {
-          const switchRevisions = [snapshot.switch_revision, current.switch_revision]
-            .filter((value): value is number => value !== undefined);
-          if (switchRevisions.length > 0) restored.switch_revision = Math.max(...switchRevisions);
-          else delete restored.switch_revision;
-          const consumedRevisions = [snapshot.consumed_switch_revision, current.consumed_switch_revision]
-            .filter((value): value is number => value !== undefined);
-          if (consumedRevisions.length > 0) restored.consumed_switch_revision = Math.max(...consumedRevisions);
-          else delete restored.consumed_switch_revision;
-          restored.clear_epoch = Math.max(snapshot.clear_epoch ?? 0, current.clear_epoch ?? 0);
-          if (current.pending_switch) restored.pending_switch = structuredClone(current.pending_switch);
-          else delete restored.pending_switch;
+        if (current) {
+          // A reset rollback may restore the pre-reset intent state only when
+          // nothing else changed it while the reset was in flight. A Set raised
+          // a newer revision, or a Cancel removed the pending intent; either
+          // one must survive and keeps the merge rules (max revision, current
+          // pending, advanced clear epoch) authoritative.
+          const intentChanged = current.pending_switch?.revision !== (options?.intentBaseline ?? snapshot).pending_switch?.revision
+            || (current.switch_revision ?? 0) > ((options?.intentBaseline ?? snapshot).switch_revision ?? 0)
+            || (current.consumed_switch_revision ?? 0) > ((options?.intentBaseline ?? snapshot).consumed_switch_revision ?? 0);
+          if (!options?.restoreIntentState || intentChanged) {
+            const switchRevisions = [snapshot.switch_revision, current.switch_revision]
+              .filter((value): value is number => value !== undefined);
+            if (switchRevisions.length > 0) restored.switch_revision = Math.max(...switchRevisions);
+            else delete restored.switch_revision;
+            const consumedRevisions = [snapshot.consumed_switch_revision, current.consumed_switch_revision]
+              .filter((value): value is number => value !== undefined);
+            if (consumedRevisions.length > 0) restored.consumed_switch_revision = Math.max(...consumedRevisions);
+            else delete restored.consumed_switch_revision;
+            restored.clear_epoch = Math.max(snapshot.clear_epoch ?? 0, current.clear_epoch ?? 0);
+            if (current.pending_switch) restored.pending_switch = structuredClone(current.pending_switch);
+            else delete restored.pending_switch;
+          }
         }
         nextState.sessions[alias] = restored;
       } else {

@@ -38,12 +38,17 @@ export async function handleSessionResetCommand(
     const freshTransportSession = context.sessions.buildFreshTransportSession(stableTransportSession);
 
     const releaseTransportReservation = await ops.reserveTransportSession(stableTransportSession);
-    // Ordinary-session switch intents and native anchors belong to the old
-    // context, but only after the transport slot is reserved: a failure here
-    // must leave the previous intent state untouched.
-    await context.sessions.advanceSessionClearEpoch?.(previous.alias);
     let persistedSession: ResolvedSession;
     try {
+      // Ordinary-session switch intents and native anchors belong to the old
+      // context, but only inside this reservation scope: a throw here still
+      // releases the transport slot.
+      await context.sessions.advanceSessionClearEpoch?.(previous.alias);
+      // Concurrent Set/Cancel must survive a failed reset. Compare rollback
+      // against the state immediately after the reset cleared intent, not the
+      // original snapshot, so the reset's own deletion is not mistaken for a
+      // user cancellation.
+      const intentBaseline = structuredClone(context.sessions.getLogicalSessionRecord(previous.alias)!);
       try {
         if (wasNative) {
           persistedSession = await context.sessions.attachNativeSession({
@@ -68,19 +73,19 @@ export async function handleSessionResetCommand(
           );
         }
       } catch (error) {
-        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
+        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true, intentBaseline });
         throw error;
       }
       try {
         await ops.ensureTransportSession(persistedSession);
         const exists = await ops.checkTransportSession(persistedSession);
         if (!exists) {
-          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
+          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true, intentBaseline });
           await cleanupFreshIncarnation(context, persistedSession);
           return { text: t().misc.sessionResetFailed(previous.alias) };
         }
       } catch (error) {
-        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
+        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true, intentBaseline });
         await cleanupFreshIncarnation(context, persistedSession);
         return renderTransportError(persistedSession, error);
       }
@@ -141,7 +146,7 @@ export async function handleSessionResetCommand(
       // fresh-ensure failure.
       if (previous.transportEngine === "runtime") {
         if (!context.transport.releaseLogicalSession) {
-          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
+          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true, intentBaseline });
           await cleanupFreshIncarnation(context, persistedSession);
           await context.logger.info(
             "session.reset.release_unsupported",
@@ -153,7 +158,7 @@ export async function handleSessionResetCommand(
         try {
           await context.transport.releaseLogicalSession(previous);
         } catch (error) {
-          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
+          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true, intentBaseline });
           await cleanupFreshIncarnation(context, persistedSession);
           await context.logger.info(
             "session.reset.release_previous_failed",
@@ -214,11 +219,10 @@ export async function handleSessionResetCommand(
           );
         }
       }
+      return { text: t().misc.sessionResetSuccess(persistedSession.alias) };
     } finally {
       await releaseTransportReservation();
     }
-
-    return { text: t().misc.sessionResetSuccess(persistedSession.alias) };
   } finally {
     releaseAliasOperation();
   }

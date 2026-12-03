@@ -28,19 +28,14 @@ export interface RemoteExecutionRouterOptions {
     method: string;
     params: Record<string, unknown>;
   }) => Promise<unknown>;
-  /** Initial permission policy; live updates are pushed to every remote adapter. */
-  permissionPolicy?: PermissionPolicy;
 }
 
 /** Routes each resolved session to its local or Relay-backed remote transport. */
 export class RemoteExecutionRouter implements SessionTransport {
   private readonly remote = new Map<string, SessionTransport>();
   private readonly remoteClients = new Map<string, RemoteSessionClient>();
-  private permissionPolicy?: PermissionPolicy;
 
-  constructor(private readonly options: RemoteExecutionRouterOptions) {
-    this.permissionPolicy = options.permissionPolicy ? { ...options.permissionPolicy } : undefined;
-  }
+  constructor(private readonly options: RemoteExecutionRouterOptions) {}
 
   private target(session: ResolvedSession): string {
     return session.executionInstanceId ?? this.options.getLocalInstanceId();
@@ -66,7 +61,6 @@ export class RemoteExecutionRouter implements SessionTransport {
     const transport = new RemoteSessionTransportAdapter({
       client,
       targetInstanceId: target,
-      ...(this.permissionPolicy ? { permissionPolicy: this.permissionPolicy } : {}),
     });
     this.remote.set(target, transport);
     this.remoteClients.set(target, client);
@@ -93,7 +87,6 @@ export class RemoteExecutionRouter implements SessionTransport {
       this.remote.set(instanceId, new RemoteSessionTransportAdapter({
         client,
         targetInstanceId: instanceId,
-        ...(this.permissionPolicy ? { permissionPolicy: this.permissionPolicy } : {}),
       }));
     }
     return (await client.listAgents(instanceId)).agents;
@@ -222,9 +215,7 @@ export class RemoteExecutionRouter implements SessionTransport {
   }
 
   async updatePermissionPolicy(policy: Parameters<NonNullable<SessionTransport["updatePermissionPolicy"]>>[0]): Promise<void> {
-    this.permissionPolicy = { ...policy };
     await this.options.localTransport.updatePermissionPolicy?.(policy);
-    for (const transport of this.remote.values()) await transport.updatePermissionPolicy?.(policy);
   }
 
   async dispose(): Promise<void> {
