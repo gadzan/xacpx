@@ -16,7 +16,7 @@ const ROOM: RoomView = {
   participants: [{ botId: "bot_a", name: "Ada", role: "Lead", enabled: true }],
 };
 
-function message(role: "human" | "bot", seq: number): ConversationMessageDto {
+function message(role: "human" | "bot" | "system", seq: number): ConversationMessageDto {
   return {
     id: `message_${seq}`,
     conversationId: CONVERSATION,
@@ -58,6 +58,31 @@ function mountRow(
     global: { plugins: [i18n] },
   });
 }
+
+describe("TimelineRow agent switch", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("renders the safe boundary without speech, ownership, or handoff text", () => {
+    const source: ConversationMessageDto = {
+      ...message("system", 3),
+      content: "INTERNAL HANDOFF MUST NOT RENDER",
+      agentSwitch: {
+        switchId: "switch-1",
+        fromTarget: { agent: "codex", model: "gpt-5" },
+        toTarget: { agent: "claude", model: "sonnet" },
+        handoffMode: "delta",
+        clearEpoch: 0,
+        resumeUsed: false,
+      },
+    };
+    const wrapper = mountRow(source);
+    expect(wrapper.get('[data-test="timeline-agent-switch"]').text()).toContain("codex · gpt-5");
+    expect(wrapper.get('[data-test="timeline-agent-switch"]').text()).toContain("claude · sonnet");
+    expect(wrapper.text()).not.toContain("INTERNAL HANDOFF");
+    expect(wrapper.find('[data-test="timeline-bot-message"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="copy-button"]').exists()).toBe(false);
+  });
+});
 
 describe("TimelineRow fork control", () => {
   beforeEach(() => {

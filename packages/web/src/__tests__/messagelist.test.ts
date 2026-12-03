@@ -103,6 +103,30 @@ async function expandTrace(wrapper: { find(selector: string): DOMWrapper<Element
 }
 
 describe("MessageList", () => {
+  it("renders an agent switch as a safe divider, never as an assistant bubble", () => {
+    const wrapper = mount(MessageList, {
+      props: {
+        messages: [msg({
+          direction: "out",
+          text: "INTERNAL HANDOFF MUST NOT RENDER",
+          agentSwitch: {
+            switchId: "switch-1",
+            fromTarget: { agent: "codex", model: "gpt-5", effort: "low" },
+            toTarget: { agent: "claude", model: "sonnet", effort: "high" },
+            handoffMode: "full",
+            clearEpoch: 0,
+            resumeUsed: false,
+          },
+        })],
+        liveTurn: null,
+      },
+    });
+    expect(wrapper.get('[data-test="msg-agent-switch"]').text()).toContain("codex · gpt-5 · low");
+    expect(wrapper.get('[data-test="msg-agent-switch"]').text()).toContain("claude · sonnet · high");
+    expect(wrapper.text()).not.toContain("INTERNAL HANDOFF");
+    expect(wrapper.find('[data-test="msg-out"]').exists()).toBe(false);
+  });
+
   it("shows agent text immediately while keeping inline tool details collapsed by default", async () => {
     const wrapper = mount(MessageList, {
       props: {

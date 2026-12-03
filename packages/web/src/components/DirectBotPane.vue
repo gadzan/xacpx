@@ -30,12 +30,15 @@ import type {
   ConversationRunDto,
   InteractionValueDto,
   MemberTurnSummaryDto,
+  SwitchTargetDto,
   TopicSummaryDto,
 } from "@ganglion/xacpx-relay-protocol";
 import { MSG, isErrorPayload } from "@ganglion/xacpx-relay-protocol";
 import { api } from "../api/client";
 import BotAvatar from "./BotAvatar.vue";
 import BotHeaderActions from "./BotHeaderActions.vue";
+import SeamlessSwitchControl from "./SeamlessSwitchControl.vue";
+import PendingSwitchStrip from "./PendingSwitchStrip.vue";
 import MobileConnStrip from "./MobileConnStrip.vue";
 import MobileSheet from "./MobileSheet.vue";
 import MobileSplitPagesButton from "./MobileSplitPagesButton.vue";
@@ -788,6 +791,26 @@ function openRemoval(): void {
 /** The timeline is the only conversation surface; a daemon without it sees one
  *  upgrade notice and no write controls. */
 const timelineSupported = computed(() => supportsConversationTimelineV1(instance.value));
+const pendingTopicSwitch = computed(() => {
+  const iId = viewInstanceId.value;
+  const conversationId = viewConversationId.value;
+  const topicId = viewActiveTopicId.value;
+  return iId && conversationId && topicId
+    ? directBotsStore.topicPendingSwitch(iId, conversationId, topicId)
+    : undefined;
+});
+async function applyTopicSwitch(target: SwitchTargetDto): Promise<void> {
+  const iId = viewInstanceId.value;
+  const conversationId = viewConversationId.value;
+  const topicId = viewActiveTopicId.value;
+  if (iId && conversationId && topicId) await directBotsStore.setTopicSwitch(iId, conversationId, topicId, target);
+}
+async function cancelTopicPendingSwitch(revision: number): Promise<void> {
+  const iId = viewInstanceId.value;
+  const conversationId = viewConversationId.value;
+  const topicId = viewActiveTopicId.value;
+  if (iId && conversationId && topicId) await directBotsStore.cancelTopicSwitch(iId, conversationId, topicId, revision);
+}
 
 /** Direct is the single-participant Room: same read model, same shell. */
 const roomView = computed<RoomView>(() => ({
@@ -976,6 +999,19 @@ const paneScrollKey = computed(() => {
         <span class="max-w-36 truncate text-xs font-semibold text-fg">{{ bot?.name ?? $t("bot.nav.title") }}</span>
       </div>
       <div class="pointer-events-auto flex shrink-0 items-center gap-1.5">
+        <SeamlessSwitchControl
+          v-if="bot && viewActiveTopicId"
+          compact
+          :instance-id="viewInstanceId"
+          :agent="bot.agent"
+          :workspace="bot.workspace"
+          :model="bot.model ?? undefined"
+          :effort="bot.effort ?? undefined"
+          :bot-id="bot.id"
+          :pending="pendingTopicSwitch"
+          :disabled="!timelineSupported || !viewTopicReady || bot.retired === true || viewTopic?.status !== 'active'"
+          @apply="applyTopicSwitch"
+        />
         <MobileSplitPagesButton v-if="pagerContext && pagerContext.total > 1" :primary="pagerContext.primary" />
         <button type="button" data-test="mobile-bot-more" :aria-label='$t("common.more")'
                 class="glass-control glass-btn grid h-11 w-11 place-items-center rounded-full text-fg"
@@ -1070,6 +1106,18 @@ const paneScrollKey = computed(() => {
            in the mobile ⋯ sheet only: the desktop sidebar already lists every Bot
            and Group, so the header control was a second way to the same places. -->
       <div class="ml-auto flex shrink-0 items-center gap-0.5">
+        <SeamlessSwitchControl
+          v-if="bot && viewActiveTopicId"
+          :instance-id="viewInstanceId"
+          :agent="bot.agent"
+          :workspace="bot.workspace"
+          :model="bot.model ?? undefined"
+          :effort="bot.effort ?? undefined"
+          :bot-id="bot.id"
+          :pending="pendingTopicSwitch"
+          :disabled="!timelineSupported || !viewTopicReady || bot.retired === true || viewTopic?.status !== 'active'"
+          @apply="applyTopicSwitch"
+        />
         <BotHeaderActions
           :rows="dispatchedSessions"
           :is-open="isDispatchedOpen"
@@ -1121,6 +1169,19 @@ const paneScrollKey = computed(() => {
         <span class="truncate">{{ bot.role }}</span>
       </span>
       <template #trailing>
+        <SeamlessSwitchControl
+          v-if="bot && viewActiveTopicId"
+          compact
+          :instance-id="viewInstanceId"
+          :agent="bot.agent"
+          :workspace="bot.workspace"
+          :model="bot.model ?? undefined"
+          :effort="bot.effort ?? undefined"
+          :bot-id="bot.id"
+          :pending="pendingTopicSwitch"
+          :disabled="!timelineSupported || !viewTopicReady || bot.retired === true || viewTopic?.status !== 'active'"
+          @apply="applyTopicSwitch"
+        />
         <BotHeaderActions
           compact
           :rows="dispatchedSessions"
@@ -1290,6 +1351,7 @@ const paneScrollKey = computed(() => {
          and Stop now lives in the composer. The Group pane keeps its bar: there the
          round/speaker progress is real information. -->
 
+    <PendingSwitchStrip v-if="pendingTopicSwitch" :pending="pendingTopicSwitch" @cancel="cancelTopicPendingSwitch" />
     <ConversationPromptInput
       ref="composerRef"
       :disabled="!timelineSupported || bot?.retired === true || !viewTopicReady || (!!viewActiveTopicId && viewTopic?.status !== 'active')"

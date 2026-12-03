@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useSplitLayoutStore } from "../stores/split-layout";
-import type { PeerMessageHistoryEntry, ScheduledOriginDto, TurnPartDto } from "@ganglion/xacpx-relay-protocol";
+import type { ConversationAgentSwitchDto, PeerMessageHistoryEntry, ScheduledOriginDto, TurnPartDto } from "@ganglion/xacpx-relay-protocol";
 import type { ChatMessage, LiveTurn } from "../stores/chat";
 import StreamMarkdown from "./StreamMarkdown.vue";
 import ReasoningPanel from "./ReasoningPanel.vue";
@@ -12,6 +12,7 @@ import ConversationMeta from "./ConversationMeta.vue";
 import ConversationSkeleton from "./ConversationSkeleton.vue";
 import { AlertCircle, CircleStop, Clock, GitFork, Loader2, RotateCcw, TriangleAlert } from "lucide-vue-next";
 import AgentMessageCard from "./AgentMessageCard.vue";
+import AgentSwitchDivider from "./AgentSwitchDivider.vue";
 import TranscriptRow from "./TranscriptRow.vue";
 import LiveTurnAvatar from "./LiveTurnAvatar.vue";
 import ThinkingDots from "./ThinkingDots.vue";
@@ -715,8 +716,9 @@ watch(
               <ThinkingDots v-else data-test="live-working" />
             </div>
           </div>
+          <AgentSwitchDivider v-if="m.agentSwitch" :agent-switch="m.agentSwitch" :class="enterRowClass" :style="enterStyle(i)" />
           <AgentMessageCard
-            v-if="m.structured?.agentMessage && !isSuppressedPeerRow(m)"
+            v-else-if="m.structured?.agentMessage && !isSuppressedPeerRow(m)"
             :message="m.structured.agentMessage"
             :class="enterRowClass"
             :style="enterStyle(i)"

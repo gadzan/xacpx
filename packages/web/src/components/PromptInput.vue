@@ -19,7 +19,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-vue-next";
-import type { PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
+import type { PromptAttachmentRef, SwitchTargetDto } from "@ganglion/xacpx-relay-protocol";
 import {
   rankAgentMentions,
   type AgentAutocompleteContext,
@@ -44,6 +44,7 @@ import {
 } from "../lib/sidebar-group-mode";
 import { useI18n } from "vue-i18n";
 import DropdownPanel from "./DropdownPanel.vue";
+import SeamlessSwitchControl from "./SeamlessSwitchControl.vue";
 import { useDropdown } from "../lib/use-dropdown";
 import type { DropdownGroup } from "../lib/use-dropdown";
 
@@ -115,6 +116,10 @@ const sessionDriver = computed(() => {
   return row?.driver ?? instancesStore.byId(props.instanceId)?.agents.find((agent) => agent.name === row?.agent)?.driver;
 });
 const modelRecovery = computed(() => isOmpModelRestoreFailure(sessionDriver.value, chat.error));
+const switchSession = computed(() => props.instanceId && props.sessionAlias
+  ? instancesStore.findSessionRow(props.instanceId, props.sessionAlias)
+  : undefined);
+const pendingSwitch = computed(() => controls.sessionPendingSwitch(props.instanceId ?? null, props.sessionAlias ?? null));
 const modelUnavailable = computed(() => !controls.modelAvailable.length
   || !!controls.modelError
   || (!!controls.modelCurrent && !controls.modelAvailable.includes(controls.modelCurrent)));
@@ -191,6 +196,9 @@ async function pickEffort(effort: string) {
   if (props.instanceId && props.sessionAlias) {
     await controls.setEffort(props.instanceId, props.sessionAlias, effort);
   }
+}
+async function applySessionSwitch(target: SwitchTargetDto): Promise<void> {
+  if (props.instanceId && props.sessionAlias) await controls.setSessionSwitch(props.instanceId, props.sessionAlias, target);
 }
 const text = ref(loadDraft(props.draftKey ?? ""));
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -1031,6 +1039,16 @@ function onKeydown(e: KeyboardEvent) {
                            :title='$t("chat.effort")' test-id="effort-menu"
                            :groups="effortGroups" @select="pickEffort" />
           </div>
+          <SeamlessSwitchControl
+            v-if="switchSession"
+            :instance-id="props.instanceId ?? null"
+            :agent="switchSession.agent"
+            :workspace="switchSession.workspace"
+            :model="controls.modelCurrent"
+            :effort="controls.effortCurrent"
+            :pending="pendingSwitch"
+            @apply="applySessionSwitch"
+          />
           <!-- context-usage meter: click to open the cost / token-breakdown popover -->
           <button
             v-if="context"

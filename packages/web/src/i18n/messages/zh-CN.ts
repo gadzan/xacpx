@@ -198,6 +198,19 @@ export default {
   },
   copy: { copy: "复制", copied: "已复制" },
   palette: { placeholder: "跳转到会话…", noMatches: "无匹配项" },
+  switch: {
+    short: "切换",
+    title: "切换 Agent / 模型",
+    agent: "Agent",
+    apply: "从下一条消息开始使用",
+    pending: "待下条消息生效：{target}",
+    pendingHint: "当前回复会继续完成。",
+    cancel: "取消待切换",
+    cancelStale: "已有更新的选择，已为你同步为最新待切换状态。",
+    boundary: "已切换：{from} → {to}",
+    agentUnsupported: "此实例暂不支持会话内切换 Agent。",
+    failed: "无法更新切换设置，请重试。",
+  },
   chat: {
     emptyStateTitle: "继续上次的工作",
     bento: {

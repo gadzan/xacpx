@@ -6,11 +6,13 @@ import { pushToast } from "../lib/use-toasts";
 import type { ChatMessage } from "../stores/chat";
 import { useFilesStore } from "../stores/files";
 import { useComposerStore } from "../stores/composer";
+import { useSessionControlsStore } from "../stores/session-controls";
 import { useVirtualKeyboardInset } from "../lib/use-virtual-keyboard";
 import { isOmpModelRestoreFailure, ompRestoreFailure } from "../lib/omp-model-recovery";
 import type { PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
 import MessageList from "./MessageList.vue";
 import PromptInput from "./PromptInput.vue";
+import PendingSwitchStrip from "./PendingSwitchStrip.vue";
 import PlanPanel from "./PlanPanel.vue";
 import QueueStrip from "./QueueStrip.vue";
 import ConversationInteractionForm from "./ConversationInteractionForm.vue";
@@ -37,6 +39,7 @@ const instances = useInstancesStore();
 const directBots = useDirectBotsStore();
 const files = useFilesStore();
 const composer = useComposerStore();
+const controls = useSessionControlsStore();
 
 /** Split-workbench target: when both props are provided, this pane reads/writes the
  *  scoped session state instead of the global selection (which keeps tracking the
@@ -129,6 +132,10 @@ const showPlan = computed(() => (panePlan.value?.length ?? 0) > 0);
 // Pending-prompt queue joins the same document-flow stack as its own layer
 // (between plan and input).
 const showQueue = computed(() => paneQueue.value.length > 0);
+const panePendingSwitch = computed(() => controls.sessionPendingSwitch(effInstanceId.value ?? null, effSessionAlias.value ?? null));
+async function cancelPaneSwitch(revision: number): Promise<void> {
+  if (effInstanceId.value && effSessionAlias.value) await controls.cancelSessionSwitch(effInstanceId.value, effSessionAlias.value, revision);
+}
 
 /**
  * The form an agent opened on THIS session, if one is open (or just closed).
@@ -481,6 +488,7 @@ onUnmounted(() => clearInterval(timer));
                                      @dismiss="onInteractionDismiss" />
         <div key="composer-layer" class="stack-layer stack-layer--composer relative z-30"
              :class="{ 'stack-layer--pull': showPlan || showQueue }">
+          <PendingSwitchStrip v-if="panePendingSwitch" :pending="panePendingSwitch" @cancel="cancelPaneSwitch" />
           <PromptInput ref="promptInput" :busy="paneBusy" :draft-key="paneSessionKey"
                        :instance-id="effInstanceId" :session-alias="effSessionAlias"
                        @send="onSend" @cancel="onCancel" />

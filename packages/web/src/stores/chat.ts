@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { computed, markRaw, ref } from "vue";
-import type { AgentCommandDto, AttachmentMetadata, ConversationCommandsSnapshotDto, LiveTurnSnapshotDto, MessageRecordDto, PlanEntryDto, PromptAttachmentRef, QueueItemDto, ScheduledOriginDto, SessionCommandsSnapshotDto, SessionUsageSnapshotDto, ToolStepDto, TurnPartDto, UsageBreakdownDto, UsageCostDto, WebServerEvent } from "@ganglion/xacpx-relay-protocol";
+import type { AgentCommandDto, AttachmentMetadata, ConversationAgentSwitchDto, ConversationCommandsSnapshotDto, LiveTurnSnapshotDto, MessageRecordDto, PlanEntryDto, PromptAttachmentRef, QueueItemDto, ScheduledOriginDto, SessionCommandsSnapshotDto, SessionUsageSnapshotDto, ToolStepDto, TurnPartDto, UsageBreakdownDto, UsageCostDto, WebServerEvent } from "@ganglion/xacpx-relay-protocol";
 import { api, ApiError } from "../api/client";
 import { createDebouncedFlush } from "../lib/debounce-flush";
 import { placeTurnsInSlots, slotAfterIndexFromAnchor } from "../lib/history-turn-slots";
@@ -96,6 +96,9 @@ const toolStepsOf = (parts: TurnPart[]): ToolStepDto[] => parts.filter((p) => p.
 const reasoningOf = (parts: TurnPart[]): string => parts.filter((p) => p.type === "reasoning").map((p) => p.text).join("");
 
 export interface ChatMessage extends MessageRecordDto {
+  /** Session switch boundary. The conversation DTO shares this safe metadata;
+   *  handoff text never crosses the wire. */
+  agentSwitch?: ConversationAgentSwitchDto;
   failed?: boolean;
   status?: TurnStatus;
   // Present on an inbound prompt produced by a fired scheduled task — drives the
