@@ -945,6 +945,12 @@ export async function createRelayRuntime(dbPath: string, options: CreateRuntimeO
                 messages.append(instanceId, event.sessionAlias, row.direction, row.text, row.structured ? capSeededStructured(row.structured) : row.structured);
               }
             }
+          } else if (event.type === "session-agent-switch") {
+            // Core emits this after the switched turn's finish row. Appending it
+            // here keeps a received peer card directly adjacent to its reply.
+            messages.append(instanceId, event.sessionAlias, "out", event.text, {
+              agentSwitch: event.agentSwitch,
+            });
           } else if (event.type === "agent-message") {
             const updated = messages.updateAgentMessage(
               instanceId,

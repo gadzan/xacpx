@@ -1,6 +1,7 @@
 import type { NonInteractivePermissions, PermissionMode } from "../config/types";
 import type { SessionTransportEngine } from "../state/types";
 import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
+import type { NativeHistoryMessage } from "./native-session-history";
 import type { QuotaManager } from "../weixin/messaging/quota-manager.js";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
 import type { ToolEventMode } from "./tool-event-mode.js";
@@ -97,6 +98,8 @@ export interface ResolvedSession {
   /** Cosmetic per-session display label (relay-web only). Mirrors LogicalSession.display_name;
    *  undefined when unset. Does not affect identity or transport. */
   displayName?: string;
+  /** Optional remote execution target; omitted means this daemon's machine. */
+  executionInstanceId?: string;
   workspace: string;
   transportSession: string;
   source?: "xacpx" | "agent-side";
@@ -248,6 +251,8 @@ export interface SessionTransport {
     onProgress?: (progress: EnsureSessionProgress) => void,
   ): Promise<void>;
   tailSessionHistory(session: ResolvedSession, lines: number): Promise<{ text: string }>;
+  /** Target-aware native history read used by remote execution. */
+  readNativeHistory?(session: ResolvedSession, limit?: number): Promise<{ messages: NativeHistoryMessage[] }>;
   prompt(
     session: ResolvedSession,
     text: string,
@@ -368,6 +373,8 @@ export interface AgentCapabilityProbeRequest {
   agentArgv?: readonly string[];
   /** Spawn overlay (Claude settingsPolicy). Never logged, cached, or persisted. */
   agentProcessEnv?: Record<string, string>;
+  /** Optional remote execution target for capability inspection. */
+  executionInstanceId?: string;
   identity?: AgentCapabilityProbeIdentity;
 }
 

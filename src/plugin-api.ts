@@ -9,6 +9,11 @@ export type {
   ChannelRetireHook,
 } from "./channels/plugin.js";
 export type { ChannelFactory, CreateChannelDeps } from "./channels/create-channel.js";
+export type {
+  RemoteAgentHost,
+  RemoteAgentSender,
+  RemoteSessionTransport,
+} from "./remote-agent/remote-agent-contract.js";
 // ACP form Elicitation: core-owned normalized field model + terminal decision.
 // Channel plugins consume these instead of raw ACP SDK types (plugin contract
 // principle §7); declaring `elicitationModes` without implementing

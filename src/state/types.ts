@@ -127,6 +127,8 @@ export interface LogicalSession {
   clear_epoch?: number;
   /** Persistent high-water switch revision; cancellation never rewinds it. */
   switch_revision?: number;
+  /** Optional remote execution target; omitted means this daemon's machine. */
+  execution_instance_id?: string;
   /** Persisted bridge-engine affinity for this session ("cli" | "runtime").
    *  Missing on legacy records => migrated once at load time to "cli" (fail-safe:
    *  existing sessions are never auto-upgraded onto the Runtime). */

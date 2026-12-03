@@ -71,6 +71,14 @@ test("createBot persists a profile with a stable id independent from its name", 
   expect(service.getBot("bot_fixed").profileRevision).toBe(2);
 });
 
+test("Bot execution instance is persisted, updated, and cleared explicitly", async () => {
+  const { service, state } = createService();
+  const bot = await service.createBot({ name: "Reviewer", agent: "codex", workspace: "backend", executionInstanceId: "instance-b" });
+  expect(state.bots[bot.id]?.executionInstanceId).toBe("instance-b");
+  expect((await service.updateBot(bot.id, { executionInstanceId: "instance-c" })).executionInstanceId).toBe("instance-c");
+  expect((await service.updateBot(bot.id, { executionInstanceId: null })).executionInstanceId).toBeUndefined();
+});
+
 test("avatar writes own their values and omitted updates preserve them while null clears", async () => {
   const { service, state, store } = createService();
   const avatar: CharacterAvatarConfig = {

@@ -43,6 +43,7 @@ export interface CreateBotInput {
   workspace: string;
   model?: string;
   effort?: string;
+  executionInstanceId?: string;
   enabled?: boolean;
   createdByBotId?: string;
   spawnDepth?: number;
@@ -81,6 +82,7 @@ export interface UpdateBotInput {
   workspace?: string;
   model?: string | null;
   effort?: string | null;
+  executionInstanceId?: string | null;
   enabled?: boolean | null;
 }
 
@@ -1121,19 +1123,20 @@ export class BotService {
     return value;
   }
 
-  private optionalFields(input: CreateBotInput): Partial<Pick<BotProfile, "avatar" | "role" | "instructions" | "model" | "effort">> {
+  private optionalFields(input: CreateBotInput): Partial<Pick<BotProfile, "avatar" | "role" | "instructions" | "model" | "effort" | "executionInstanceId">> {
     return {
       ...(input.avatar !== undefined ? { avatar: this.validatedAvatar(input.avatar) } : {}),
       ...(this.optionalString(input.role, "role", 256) ? { role: this.optionalString(input.role, "role", 256) } : {}),
       ...(this.optionalString(input.instructions, "instructions") ? { instructions: this.optionalString(input.instructions, "instructions") } : {}),
       ...(this.optionalString(input.model, "model", 256) ? { model: this.optionalString(input.model, "model", 256) } : {}),
       ...(this.optionalString(input.effort, "effort", 64) ? { effort: this.optionalString(input.effort, "effort", 64) } : {}),
+      ...(this.optionalString(input.executionInstanceId, "executionInstanceId", 256) ? { executionInstanceId: this.optionalString(input.executionInstanceId, "executionInstanceId", 256) } : {}),
     };
   }
 
   private patchOptional(existing: BotProfile, patch: UpdateBotInput): Partial<BotProfile> {
     const next: Partial<BotProfile> = {};
-    const apply = (field: "role" | "instructions" | "model" | "effort", max?: number) => {
+    const apply = (field: "role" | "instructions" | "model" | "effort" | "executionInstanceId", max?: number) => {
       if (!(field in patch)) {
         return;
       }
@@ -1148,6 +1151,7 @@ export class BotService {
     apply("instructions");
     apply("model", 256);
     apply("effort", 64);
+    apply("executionInstanceId", 256);
     return {
       avatar: patch.avatar === undefined ? copyBotAvatar(existing.avatar)
         : patch.avatar === null ? undefined : this.validatedAvatar(patch.avatar),
@@ -1155,6 +1159,7 @@ export class BotService {
       instructions: "instructions" in next ? next.instructions : existing.instructions,
       model: "model" in next ? next.model : existing.model,
       effort: "effort" in next ? next.effort : existing.effort,
+      executionInstanceId: "executionInstanceId" in next ? next.executionInstanceId : existing.executionInstanceId,
     };
   }
 

@@ -92,6 +92,9 @@ import { spawnBridgeClient } from "./transport/bridge/bridge-client";
 import { BridgeTransport } from "./transport/bridge/bridge-transport";
 import { createBackgroundFollowupTransport } from "./transport/background-followup-transport";
 import type { ResolvedSession, SessionTransport } from "./transport/types";
+import { RemoteHostService } from "./remote-agent/remote-host-service";
+import { RemoteExecutionRouter } from "./remote-agent/remote-execution-router";
+import type { RemoteSessionTransport } from "./remote-agent/remote-agent-contract";
 import type {
   MessageChannelRuntime,
   CoordinatorMessageInput,
@@ -256,6 +259,8 @@ export interface AppRuntime {
   perfTracer: PerfTracer;
   quota: QuotaManager;
   transport: SessionTransport;
+  /** B-side remote execution host, present only when explicitly enabled. */
+  remoteAgentHost?: RemoteHostService;
   daemonIdentity?: DaemonIdentity;
   orphanRegistry?: OrphanRegistry;
   launchIntentCoordinator?: LaunchIntentCoordinator;
@@ -294,8 +299,15 @@ export interface AppRuntime {
   configMutationMutex: ConfigMutationMutex;
 }
 
-interface RuntimeDeps {
+export interface RemoteExecutionState {
+  transport?: RemoteSessionTransport;
+  instanceId?: string;
+}
+
+export interface RuntimeDeps {
   createBridgeTransport?: () => Promise<SessionTransport>;
+  /** Mutable A-side Relay transport slot populated when the channel connects. */
+  remoteExecutionState?: RemoteExecutionState;
   /**
    * Whether this process owns the runtime (the daemon), and may therefore sweep
    * the durable orphan registry. Injected by the CLI entry; omitted means
@@ -556,6 +568,20 @@ export async function buildApp(
     );
   }
   const runtimeRoot = dirname(paths.configPath);
+  const remoteAgentOverrides: Record<string, string | string[]> = {};
+  for (const [name, agent] of Object.entries(config.agents)) {
+    if (agent.argv) remoteAgentOverrides[name] = [...agent.argv];
+    else if (agent.command) remoteAgentOverrides[name] = agent.command;
+  }
+  const remoteAgentHost = config.remoteExecution?.enabled === true
+    ? new RemoteHostService({
+        stateDir: join(runtimeRoot, "remote-agent"),
+        allowedAgents: config.remoteExecution.allowedAgents,
+        agentOverrides: remoteAgentOverrides,
+        ...(config.transport.agentEnvAllow ? { agentProcessEnvAllow: config.transport.agentEnvAllow } : {}),
+        ...(config.transport.agentEnvBlock ? { agentProcessEnvBlock: config.transport.agentEnvBlock } : {}),
+      })
+    : undefined;
   // Adapter model lists survive a daemon restart through the regenerable
   // capability_lists state section. Persistence rides the same debounced
   // writer every other mutation uses, serialized by the shared state mutex.
@@ -833,7 +859,40 @@ export async function buildApp(
               }),
             ),
           ));
-  const transport = createBackgroundFollowupTransport(baseTransport, {
+  const remoteExecutionState = deps.remoteExecutionState ?? {};
+  const routedTransport = new RemoteExecutionRouter({
+    localTransport: baseTransport,
+    getRemoteTransport: () => remoteExecutionState.transport,
+    getLocalInstanceId: () => remoteExecutionState.instanceId ?? "local",
+    onRemoteInteraction: async ({ method, params }) => {
+      if (method === "resolvePermissionRequest") {
+        try {
+          const result = await permissionBroker.requestPermission(
+            params as unknown as RuntimePermissionInteractionRequest,
+          );
+          return { outcome: result.outcome };
+        } catch {
+          return { outcome: "reject_once" };
+        }
+      }
+      if (method === "resolveElicitationRequest") {
+        if (!elicitationBroker) return { action: "cancel" };
+        try {
+          return await elicitationBroker.resolveElicitation({
+            promptRequestId: params.promptRequestId as string,
+            elicitationRequestId: params.elicitationRequestId as string,
+            ...(typeof params.interactionId === "string" ? { interactionId: params.interactionId } : {}),
+            ...(typeof params.agentName === "string" ? { agentName: params.agentName } : {}),
+            request: params.request,
+          }, new AbortController().signal);
+        } catch {
+          return { action: "cancel" };
+        }
+      }
+      return { action: "cancel" };
+    },
+  });
+  const transport = createBackgroundFollowupTransport(routedTransport, {
     logger,
     resolveDriver: (agent) => config.agents[agent]?.driver,
   });
@@ -2223,8 +2282,9 @@ export async function buildApp(
     sessions,
     capabilityCache,
     transport,
-    createSessionWithTransport: (internalAlias, agent, workspace, model) =>
-      router.createSessionWithTransport(internalAlias, agent, workspace, model),
+    instanceId: () => remoteExecutionState.instanceId ?? "local",
+    createSessionWithTransport: (internalAlias, agent, workspace, model, executionInstanceId) =>
+      router.createSessionWithTransport(internalAlias, agent, workspace, model, executionInstanceId),
     listNativeSessions: (agent, workspace) =>
       router.listNativeSessionsForControl(agent, workspace),
     attachNativeSessionWithTransport: (
@@ -2233,6 +2293,7 @@ export async function buildApp(
       workspace,
       agentSessionId,
       nativeMeta,
+      executionInstanceId,
     ) =>
       router.attachNativeSessionWithTransport(
         internalAlias,
@@ -2240,6 +2301,7 @@ export async function buildApp(
         workspace,
         agentSessionId,
         nativeMeta,
+        executionInstanceId,
       ),
     removeSessionWithTransport: (internalAlias) =>
       router.removeSessionWithTransport(internalAlias),
@@ -2617,6 +2679,52 @@ export async function buildApp(
     messagingNodeId: messagingNodeIdentity.nodeId,
     sqlitePath: resolveConversationStorePath(paths.configPath),
     releaseOwnedSession: createProductionOwnedSessionRelease({ sessions, transport }),
+    releaseDirectWorker: async (binding, assertStillDispatchable) => {
+      assertStillDispatchable?.();
+      const session = sessions.getResolvedSessionByInternalAlias(binding.sessionAlias);
+      if (!session) return;
+      if (transport.releaseLogicalSession) await transport.releaseLogicalSession(session);
+      else await transport.freeWarmProcess?.(session);
+    },
+    resumeDirectEngine: async ({ binding, anchor, target, execution, executionPolicy, assertStillDispatchable }) => {
+      assertStillDispatchable?.();
+      const previous = sessions.getLogicalSessionRecord(binding.sessionAlias);
+      if (!previous || !transport.resumeAgentSession) return false;
+      const snapshot = structuredClone(previous);
+      const freshName = sessions.buildFreshTransportSession(previous.transport_session);
+      const candidate = sessions.resolveSession(binding.sessionAlias, target.agent, execution.workspace, freshName, { guardAcpOutput: true });
+      let fresh: ResolvedSession;
+      try {
+        fresh = await sessions.replaceSessionSwitchBinding(binding.sessionAlias, candidate, target);
+        await transport.resumeAgentSession(fresh, anchor.agentSessionId);
+        if (!await transport.hasSession(fresh)) throw new Error(`resumed transport session "${fresh.transportSession}" could not be verified`);
+      } catch {
+        await sessions.rollbackSessionRecord(binding.sessionAlias, snapshot);
+        return false;
+      }
+      const runtime = conversationRuntimeRef;
+      if (!runtime) return false;
+      try {
+        const resumedBinding = await runtime.botRuntime.getOrCreateDirectSession({
+          botId: binding.botId,
+          conversationId: binding.conversationId,
+          topicId: binding.topicId,
+          execution,
+          executionPolicy,
+          allowAgentSwitch: true,
+          assertStillDispatchable,
+        });
+        return resumedBinding.scope === "bot-direct" ? resumedBinding : false;
+      } catch {
+        await sessions.rollbackSessionRecord(binding.sessionAlias, snapshot);
+        return false;
+      }
+    },
+    instanceId: () => remoteExecutionState.instanceId ?? "local",
+    switchCapabilities: () => ({
+      hotModelSwitch: Boolean(transport.setModel && transport.setSessionEffort),
+      resumable: Boolean(transport.resumeAgentSession),
+    }),
     ...(routerResolution.router ? { router: routerResolution.router } : {}),
     routerAvailability: routerResolution.availability,
     onProductEvent: (event) => conversationKernel(control).emitConversationProduct(event),
@@ -2798,6 +2906,7 @@ export async function buildApp(
     perfTracer,
     quota,
     transport,
+    ...(remoteAgentHost ? { remoteAgentHost } : {}),
     ...(deps.daemonIdentity ? { daemonIdentity: deps.daemonIdentity } : {}),
     ...(deps.orphanRegistry ? { orphanRegistry: deps.orphanRegistry } : {}),
     launchIntentCoordinator,
@@ -2868,6 +2977,7 @@ export async function buildApp(
         // releases the consumer guard, so no old launcher can publish afterward.
         await transport.dispose();
       }
+      await remoteAgentHost?.dispose();
       await reconcileOrphanProcesses("shutdown");
       try {
         await perfTracer.flush();

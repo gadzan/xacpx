@@ -828,12 +828,16 @@ export class RelayChannel implements MessageChannelRuntime {
     });
 
     const mirror = createStateMirror({ logger: input.logger });
-    this.remoteAgentBridge = this.deps.remoteAgentBridge ?? new RemoteAgentBridge({ host: this.deps.remoteAgentHost });
+    this.remoteAgentBridge = this.deps.remoteAgentBridge ?? new RemoteAgentBridge({ host: input.remoteAgentHost ?? this.deps.remoteAgentHost });
     this.client = client;
     this.remoteAgentBridge.bindSender({
       sendRequest: <T = unknown,>(type: string, payload: unknown, options?: { timeoutMs?: number }) =>
         client.sendRequest!<T>(type, payload, options),
       sendEvent: (type, payload, onFlush) => client.sendEvent(type, payload, onFlush),
+    });
+    input.remoteAgentTransportReady?.({
+      transport: this.remoteAgentBridge,
+      ...(this.credentials.load()?.instanceId ? { instanceId: this.credentials.load()!.instanceId } : {}),
     });
 
     if (this.terminal) {

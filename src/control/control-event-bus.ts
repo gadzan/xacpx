@@ -11,6 +11,7 @@ import type { ToolUseEvent, PlanEntry } from "../channels/types";
 import type { AgentCommand, UsageBreakdown, UsageCost } from "../transport/types";
 import type { NativeHistoryMessage } from "../transport/native-session-history";
 import type { PeerMessageHistoryEntry } from "../orchestration/agent-messaging-types";
+import type { ConversationAgentSwitchMetadata } from "../conversations/conversation-types";
 
 export interface ScheduledOrigin {
   taskId: string;
@@ -69,6 +70,15 @@ export type ControlEvent =
   // Recovered prior conversation for a freshly-attached native session, so the hub can
   // seed it into history. `sessionAlias` is the display alias the web loads history by.
   | { type: "session-history"; chatKey: string; sessionAlias: string; messages: NativeHistoryMessage[] }
+  // Durable ordinary-Session engine boundary. Emitted after the switched turn's
+  // finish row so it can never separate a received peer card from its reply.
+  | {
+      type: "session-agent-switch";
+      chatKey: string;
+      sessionAlias: string;
+      text: string;
+      agentSwitch: ConversationAgentSwitchMetadata;
+    }
   // Interactive terminal byte stream (web terminal). Emitted directly by
   // TerminalService — NOT an agent-turn callback, so it does not traverse
   // command-router/handlers. `seq` is a per-terminal monotonic counter for v2 replay.

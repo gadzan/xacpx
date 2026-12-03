@@ -66,6 +66,7 @@ export class SessionControlService {
     agent: string,
     workspace: string,
     model?: string,
+    executionInstanceId?: string,
   ): Promise<ResolvedSession> {
     const reserved = this.sessions.tryReserveFreeSessionAlias(internalAlias);
     if (!reserved) {
@@ -89,15 +90,26 @@ export class SessionControlService {
       let transportSucceeded = false;
       try {
         try {
-          persisted = await this.sessions.attachSession(
-            finalInternalAlias,
-            agent,
-            workspace,
-            launchProbe.transportSession,
-            launchProbe.agentCommand,
-            launchProbe.acpxAgent,
-            launchProbe.agentArgv,
-          );
+          persisted = executionInstanceId
+            ? await this.sessions.attachSession(
+                finalInternalAlias,
+                agent,
+                workspace,
+                launchProbe.transportSession,
+                launchProbe.agentCommand,
+                launchProbe.acpxAgent,
+                launchProbe.agentArgv,
+                executionInstanceId,
+              )
+            : await this.sessions.attachSession(
+                finalInternalAlias,
+                agent,
+                workspace,
+                launchProbe.transportSession,
+                launchProbe.agentCommand,
+                launchProbe.acpxAgent,
+                launchProbe.agentArgv,
+              );
           if (normalizedModel) {
             await this.sessions.setSessionModel(finalInternalAlias, normalizedModel);
             const refreshed = this.sessions.getResolvedSessionByInternalAlias(finalInternalAlias);
@@ -399,6 +411,7 @@ export class SessionControlService {
     workspace: string,
     agentSessionId: string,
     nativeMeta?: { title?: string | null; updatedAt?: string },
+    executionInstanceId?: string,
   ): Promise<ResolvedSession> {
     if (!this.transport.resumeAgentSession) {
       throw new Error("the active transport does not support native sessions");
@@ -439,6 +452,7 @@ export class SessionControlService {
             ...(launchProbe.acpxAgent ? { transportAcpxAgent: launchProbe.acpxAgent } : {}),
             ...(launchProbe.agentArgv ? { transportAgentArgv: launchProbe.agentArgv } : {}),
             agentSessionId,
+            ...(executionInstanceId ? { executionInstanceId } : {}),
             ...(nativeMeta?.title !== undefined ? { title: nativeMeta.title } : {}),
             ...(nativeMeta?.updatedAt !== undefined ? { updatedAt: nativeMeta.updatedAt } : {}),
           });

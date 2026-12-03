@@ -45,8 +45,9 @@ import { createBotDirectOwner, createGroupMemberOwner, type AppState, type Logic
 export interface BotRuntimeManagerOptions {
   now?: () => Date;
   stateMutex?: AsyncMutex;
-  /** Stable local instance identity used by Topic switch classification. */
-  instanceId?: string;
+  /** Stable local instance identity used by Topic switch classification.
+   *  A function is re-read so a Relay instance id learned after startup is honored. */
+  instanceId?: string | (() => string);
   /** Adapter-owned hot-switch/resume capabilities. Absent is conservative. */
   switchCapabilities?: (agent: string) => SwitchCapabilities;
   /** Optional eager native resume seam. Returning false or throwing falls back
@@ -94,7 +95,7 @@ export class BotRuntimeManager {
   private readonly releaseDirectWorker?: (binding: DirectBotRuntimeBinding, assertStillDispatchable?: () => void) => Promise<void>;
   private readonly onRuntimeMaterialized?: (botId: string) => void;
   private readonly forkHandoffs?: ForkHandoffReader;
-  readonly instanceId: string;
+  private readonly instanceIdProvider?: () => string;
   private readonly switchCapabilities?: (agent: string) => SwitchCapabilities;
   private readonly resumeDirectEngine?: (input: ResumeDirectEngineInput) => Promise<DirectBotRuntimeBinding | false>;
 
@@ -103,7 +104,7 @@ export class BotRuntimeManager {
     private readonly sessions: Pick<
       SessionService,
       "createSession" | "getLogicalSessionRecord" | "getLogicalSessionById" | "setSessionModel" | "setSessionEffort" | "removeSession"
-    > & Partial<Pick<SessionService, "supportsConversationReadOnly" | "buildFreshTransportSession">>,
+    > & Partial<Pick<SessionService, "supportsConversationReadOnly" | "buildFreshTransportSession" | "resolveSession" | "replaceSessionSwitchBinding">>,
     private readonly state: AppState,
     private readonly stateStore: SessionWriter,
     options: BotRuntimeManagerOptions,
@@ -115,9 +116,16 @@ export class BotRuntimeManager {
     this.releaseOwnedSession = options.releaseOwnedSession;
     this.releaseDirectWorker = options.releaseDirectWorker;
     this.onRuntimeMaterialized = options.onRuntimeMaterialized;
-    this.instanceId = options.instanceId ?? "local";
+    const providedInstanceId = options.instanceId;
+    this.instanceIdProvider = typeof providedInstanceId === "function"
+      ? providedInstanceId
+      : providedInstanceId ? () => providedInstanceId : undefined;
     this.switchCapabilities = options.switchCapabilities;
     this.resumeDirectEngine = options.resumeDirectEngine;
+  }
+
+  get instanceId(): string {
+    return this.instanceIdProvider?.() ?? "local";
   }
 
   getBot(botId: string): BotProfile {
@@ -322,7 +330,7 @@ export class BotRuntimeManager {
     if (!execution) {
       return;
     }
-    if ((!allowAgentSwitch && bot.agent !== execution.agent) || bot.workspace !== execution.workspace) {
+    if ((!allowAgentSwitch && (bot.agent !== execution.agent || bot.executionInstanceId !== execution.executionInstanceId)) || bot.workspace !== execution.workspace) {
       throw new BotError(
         "runtime_revision_mismatch",
         `bot "${bot.id}" sticky identity no longer matches the accepted execution`,
@@ -398,7 +406,7 @@ export class BotRuntimeManager {
       }
       this.assertBindingOwnsSession(live, byAlias);
       await this.releaseDirectWorker?.(live, assertStillDispatchable);
-      await this.sessions.removeSession(live.sessionAlias);
+      if (!this.releaseDirectWorker) await this.sessions.removeSession(live.sessionAlias);
     }
     assertStillDispatchable?.();
     await this.removeDirectBindingRow(bindingId, live.sessionAlias, live.logicalSessionId);
@@ -509,6 +517,7 @@ export class BotRuntimeManager {
     const scopedId = createScopedDirectBindingId(scope.conversationId, scope.topicId, bot.id);
     const existing = this.findScopedBinding(scope.conversationId, scope.topicId, bot.id);
     const generation = this.state.conversation_topics[scope.topicId]?.contextGeneration ?? 1;
+    let freshTransportSession = input.freshTransportSession === true;
     if (existing && this.bindingSessionIsLive(existing) && (existing.contextGeneration ?? 1) !== generation) {
       await this.releaseDirectBindingInternal(existing, existing.id);
     } else if (existing && this.bindingSessionIsLive(existing)) {
@@ -516,8 +525,9 @@ export class BotRuntimeManager {
         ?? this.sessions.getLogicalSessionById(existing.logicalSessionId);
       const target = input.execution ?? bot;
       const targetEffort = target.effort;
-      if (session && (session.execution_policy !== input.executionPolicy || (session.effort && !targetEffort))) {
+      if (session && (session.execution_policy !== input.executionPolicy || (session.effort && !targetEffort) || session.execution_instance_id !== (target.executionInstanceId ?? undefined))) {
         await this.releaseDirectBindingInternal(existing, existing.id);
+        freshTransportSession = true;
       } else {
         await this.alignSessionRuntime(existing, input.execution ?? bot);
         return existing;
@@ -531,8 +541,9 @@ export class BotRuntimeManager {
         ?? this.findOwnedSession(adopted.id, bot.id, scope.conversationId);
       const target = input.execution ?? bot;
       const targetEffort = target.effort;
-      if (session && (session.execution_policy !== input.executionPolicy || (session.effort && !targetEffort))) {
+      if (session && (session.execution_policy !== input.executionPolicy || (session.effort && !targetEffort) || session.execution_instance_id !== (target.executionInstanceId ?? undefined))) {
         await this.releaseDirectBindingInternal(adopted, adopted.id);
+        freshTransportSession = true;
       } else {
         await this.alignSessionRuntime(adopted, input.execution ?? bot);
         await this.afterDirectSnapshot?.(bot);
@@ -540,7 +551,7 @@ export class BotRuntimeManager {
       }
     }
     await this.afterDirectSnapshot?.(bot);
-    const session = await this.ensureOwnedSession(bot, scopedId, scope, input.execution, input.executionPolicy, input.freshTransportSession === true);
+    const session = await this.ensureOwnedSession(bot, scopedId, scope, input.execution, input.executionPolicy, freshTransportSession);
     return await this.publishDirectRuntime(bot, session, scopedId, scope);
   }
 
@@ -809,7 +820,21 @@ export class BotRuntimeManager {
           current,
         );
       }
-      return current;
+      if (!freshTransportSession) return current;
+      if (this.sessions.resolveSession && this.sessions.replaceSessionSwitchBinding) {
+        const stable = `${current.workspace}:${current.alias}`;
+        const freshName = this.sessions.buildFreshTransportSession?.(stable) ?? `${stable}:switch-${Date.now()}`;
+        const target = execution ?? bot;
+        const candidate = this.sessions.resolveSession(current.alias, target.agent, target.workspace, freshName, { guardAcpOutput: true });
+        await this.sessions.replaceSessionSwitchBinding(current.alias, candidate, {
+          agent: target.agent,
+          ...(target.executionInstanceId ? { instanceId: target.executionInstanceId } : {}),
+          ...(target.model !== undefined ? { model: target.model } : {}),
+          ...(target.effort !== undefined ? { effort: target.effort } : {}),
+        });
+        return this.findOwnedSession(bindingId, bot.id, scope.conversationId)!;
+      }
+      await this.sessions.removeSession(current.alias);
     }
     const occupant = this.sessions.getLogicalSessionRecord(alias);
     if (occupant) {
@@ -841,6 +866,7 @@ export class BotRuntimeManager {
       await this.sessions.createSession(alias, agent, workspace, {
         ...(executionPolicy ? { executionPolicy } : {}),
         ...(transportSession ? { transportSession } : {}),
+        ...(target.executionInstanceId ? { executionInstanceId: target.executionInstanceId } : {}),
         owner: createBotDirectOwner({
           bindingId,
           botId: bot.id,
@@ -903,6 +929,7 @@ export class BotRuntimeManager {
       await this.sessions.createSession(alias, target.agent, target.workspace, {
         ...(executionWorktree ? { executionWorktree } : {}),
         ...(executionPolicy ? { executionPolicy } : {}),
+        ...(target.executionInstanceId ? { executionInstanceId: target.executionInstanceId } : {}),
         owner: createGroupMemberOwner({
           bindingId,
           botId: bot.id,

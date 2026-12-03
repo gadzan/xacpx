@@ -512,6 +512,7 @@ var CONTROL_EVENT_TYPE_MAP = {
   "conversation-router-changed": true,
   "scheduled-changed": true,
   "session-history": true,
+  "session-agent-switch": true,
   "orchestration-changed": true,
   "terminal-output": true,
   "terminal-exit": true,
@@ -772,7 +773,7 @@ function validTopicSummary(value) {
   if (typeof value !== "object" || value === null)
     return false;
   const c = value;
-  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.title === "string" && (c.status === "active" || c.status === "archived" || c.status === "deleting") && typeof c.createdAt === "string" && typeof c.updatedAt === "string" && validExecutionTarget(c.executionTarget) && (c.maxConcurrentMemberTurns === undefined || typeof c.maxConcurrentMemberTurns === "number" && Number.isInteger(c.maxConcurrentMemberTurns) && c.maxConcurrentMemberTurns >= 1 && c.maxConcurrentMemberTurns <= 64) && (c.contextGeneration === undefined || typeof c.contextGeneration === "number" && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1) && validTopicFork(c.forkedFrom) && (c.defaultDirect === undefined || c.defaultDirect === true) && (c.pendingSwitch === undefined || validPendingTopicSwitch(c.pendingSwitch));
+  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.title === "string" && (c.status === "active" || c.status === "archived" || c.status === "deleting") && typeof c.createdAt === "string" && typeof c.updatedAt === "string" && validExecutionTarget(c.executionTarget) && (c.maxConcurrentMemberTurns === undefined || typeof c.maxConcurrentMemberTurns === "number" && Number.isInteger(c.maxConcurrentMemberTurns) && c.maxConcurrentMemberTurns >= 1 && c.maxConcurrentMemberTurns <= 64) && (c.contextGeneration === undefined || typeof c.contextGeneration === "number" && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1) && validTopicFork(c.forkedFrom) && (c.defaultDirect === undefined || c.defaultDirect === true) && optStr(c.executionInstanceId) && (c.effectiveTarget === undefined || validSwitchTarget(c.effectiveTarget)) && (c.pendingSwitch === undefined || validPendingTopicSwitch(c.pendingSwitch));
 }
 function validDispatchedSession(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -1237,6 +1238,8 @@ function validControlEvent(e) {
       return typeof c.chatKey === "string" && typeof c.sessionAlias === "string" && Array.isArray(c.items);
     case "session-history":
       return typeof c.chatKey === "string" && typeof c.sessionAlias === "string" && Array.isArray(c.messages) && c.messages.every((m) => m !== null && typeof m === "object" && (m.direction === "in" || m.direction === "out") && typeof m.text === "string");
+    case "session-agent-switch":
+      return typeof c.chatKey === "string" && typeof c.sessionAlias === "string" && typeof c.text === "string" && validConversationAgentSwitch(c.agentSwitch);
     case "tool-event":
       return typeof c.chatKey === "string" && typeof c.sessionAlias === "string" && validToolStep(c.step) && validConversationCorrelation(c.conversation);
     case "terminal-output":
@@ -1588,7 +1591,7 @@ var validateSessionsList = (p) => {
 };
 var validateSessionsCreate = (p) => {
   const o = fields(p);
-  return o && isStr(o.chatKey) && isStr(o.alias) && isStr(o.agent) && isStr(o.workspace) && optStr(o.agentSessionId) && optStr(o.model) ? o : null;
+  return o && isStr(o.chatKey) && isStr(o.alias) && isStr(o.agent) && isStr(o.workspace) && optStr(o.agentSessionId) && optStr(o.model) && optStr(o.executionInstanceId) ? o : null;
 };
 var validateSessionsNativeList = (p) => {
   const o = fields(p);
@@ -1644,10 +1647,10 @@ var validSwitchTarget2 = (v) => {
 };
 var validateSessionSwitchSet = (p) => {
   const o = fields(p);
-  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, reason: true })) {
+  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
-  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && validSwitchTarget2(o.target) ? o : null;
+  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && optStr(o.targetInstanceId) && validSwitchTarget2(o.target) ? o : null;
 };
 var validateSessionSwitchCancel = (p) => {
   const o = fields(p);
@@ -1957,11 +1960,11 @@ var validateBotsGet = (p) => {
 };
 var validateBotsCreate = (p) => {
   const o = fields(p);
-  return o && isStr(o.name) && isStr(o.agent) && optStr(o.workspace) && (o.avatar === undefined || isBotAvatarWriteConfig(o.avatar)) && optStr(o.role) && optStr(o.instructions) && optStr(o.model) && optStr(o.effort) && optBool(o.enabled) ? o : null;
+  return o && isStr(o.name) && isStr(o.agent) && optStr(o.workspace) && (o.avatar === undefined || isBotAvatarWriteConfig(o.avatar)) && optStr(o.role) && optStr(o.instructions) && optStr(o.model) && optStr(o.effort) && optStr(o.executionInstanceId) && optBool(o.enabled) ? o : null;
 };
 var validateBotsUpdate = (p) => {
   const o = fields(p);
-  return o && isStr(o.id) && optStr(o.name) && (o.avatar === undefined || o.avatar === null || isBotAvatarWriteConfig(o.avatar)) && optStrOrNull(o.role) && optStrOrNull(o.instructions) && optStr(o.agent) && optStr(o.workspace) && optBool(o.dedicatedWorkspace) && optStrOrNull(o.model) && optStrOrNull(o.effort) && optBoolOrNull(o.enabled) ? o : null;
+  return o && isStr(o.id) && optStr(o.name) && (o.avatar === undefined || o.avatar === null || isBotAvatarWriteConfig(o.avatar)) && optStrOrNull(o.role) && optStrOrNull(o.instructions) && optStr(o.agent) && optStr(o.workspace) && optBool(o.dedicatedWorkspace) && optStrOrNull(o.model) && optStrOrNull(o.effort) && optStrOrNull(o.executionInstanceId) && optBoolOrNull(o.enabled) ? o : null;
 };
 var validateBotsDelete = (p) => {
   const o = fields(p);
@@ -2026,10 +2029,10 @@ var validateTopicsPreview = (p) => {
 };
 var validateTopicsSwitchSet = (p) => {
   const o = fields(p);
-  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, reason: true })) {
+  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
-  return validateTopicRef(o) && optStr(o.reason) && validSwitchTarget2(o.target) ? o : null;
+  return validateTopicRef(o) && optStr(o.reason) && optStr(o.targetInstanceId) && validSwitchTarget2(o.target) ? o : null;
 };
 var validateTopicsSwitchCancel = (p) => {
   const o = fields(p);
@@ -2715,7 +2718,7 @@ var LEASE_KEYS = { leaseId: true, targetInstanceId: true, sourceInstanceId: true
 var OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true };
 var PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true };
 var CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true };
-var CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true };
+var CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true, release: true };
 var SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true };
 var SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true };
 var CATALOG_KEYS = { ...LEASE_KEYS, agent: true };
@@ -2793,7 +2796,7 @@ var validateCancel = (value) => {
 };
 var validateClose = (value) => {
   const o = isObj(value) ? value : null;
-  return o && hasOnlyKeys(o, CLOSE_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) ? o : null;
+  return o && hasOnlyKeys(o, CLOSE_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && (o.release === undefined || o.release === true) ? o : null;
 };
 var validateSetModel = (value) => {
   const o = isObj(value) ? value : null;

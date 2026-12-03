@@ -78,6 +78,38 @@ describe("switch intent control bridge", () => {
     ]);
   });
 
+  test("forwards execution instance aliases and create/update fields", async () => {
+    const calls: unknown[][] = [];
+    const control = {
+      setSessionSwitchIntent: async (...args: unknown[]) => { calls.push(["session-switch", ...args]); return {}; },
+      setTopicSwitchIntent: async (...args: unknown[]) => { calls.push(["topic-switch", ...args]); return {}; },
+      createSession: async (...args: unknown[]) => { calls.push(["session-create", ...args]); return {}; },
+      createBot: async (...args: unknown[]) => { calls.push(["bot-create", ...args]); return {}; },
+      updateBot: async (...args: unknown[]) => { calls.push(["bot-update", ...args]); return {}; },
+    };
+    const bridge = createControlBridge(control as never);
+    await dispatch(bridge, MSG.sessionSwitchSet, {
+      chatKey: "relay:account", sessionAlias: "work", target, targetInstanceId: "instance-b",
+    });
+    await dispatch(bridge, MSG.topicsSwitchSet, {
+      conversationId: "conversation-1", topicId: "topic-1", target, targetInstanceId: "instance-b",
+    });
+    await dispatch(bridge, MSG.sessionsCreate, {
+      chatKey: "relay:account", alias: "work", agent: "codex", workspace: "backend", executionInstanceId: "instance-b",
+    });
+    await dispatch(bridge, MSG.botsCreate, {
+      name: "Reviewer", agent: "codex", workspace: "backend", executionInstanceId: "instance-b",
+    });
+    await dispatch(bridge, MSG.botsUpdate, { id: "bot-1", executionInstanceId: null });
+    expect(calls).toEqual([
+      ["session-switch", "relay:account", "work", target, undefined],
+      ["topic-switch", "conversation-1", "topic-1", target, undefined],
+      ["session-create", "relay:account", "work", "codex", "backend", undefined, undefined, "instance-b"],
+      ["bot-create", { name: "Reviewer", agent: "codex", workspace: "backend", executionInstanceId: "instance-b" }],
+      ["bot-update", "bot-1", { executionInstanceId: null }],
+    ]);
+  });
+
   test("dispatches Topic set/cancel with Conversation scope and revision", async () => {
     const calls: unknown[][] = [];
     const topic = {

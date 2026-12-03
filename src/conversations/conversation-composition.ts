@@ -101,6 +101,13 @@ export interface CreateConversationRuntimeInput {
   releaseOwnedSession: ReleaseOwnedSession;
   /** Optional worker-only release used by seamless Direct Topic switches. */
   releaseDirectWorker?: BotRuntimeManagerOptions["releaseDirectWorker"];
+  /** Stable local Relay instance identity used by Topic switch classification.
+   *  A function keeps it current when the Relay channel attaches after build. */
+  instanceId?: string | (() => string);
+  /** Adapter-owned hot-switch/resume capabilities. */
+  switchCapabilities?: BotRuntimeManagerOptions["switchCapabilities"];
+  /** Production eager native resume seam for Direct Topic switches. */
+  resumeDirectEngine?: BotRuntimeManagerOptions["resumeDirectEngine"];
   onProductEvent?: ConversationProductEventSink;
   controlEvents?: ControlEventBus;
   onTraceError?: (error: unknown) => void;
@@ -194,6 +201,9 @@ export async function createConversationRuntime(
   const botRuntime = new BotRuntimeManager(bots, input.sessions, input.state, input.stateStore, {
     releaseOwnedSession: input.releaseOwnedSession,
     ...(input.releaseDirectWorker ? { releaseDirectWorker: input.releaseDirectWorker } : {}),
+    ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+    ...(input.switchCapabilities ? { switchCapabilities: input.switchCapabilities } : {}),
+    ...(input.resumeDirectEngine ? { resumeDirectEngine: input.resumeDirectEngine } : {}),
     forkHandoffs: {
       getTopicForkHandoff: (topicId: string) => store.getTopicForkHandoff(topicId),
     },

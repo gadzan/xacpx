@@ -27,7 +27,7 @@ describe("remote session protocol", () => {
     expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, agent: "codex", model: "gpt-5" })).toMatchObject({ agent: "codex" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionPrompt, { ...lease, sessionId: "s", text: "hello" })).toMatchObject({ text: "hello" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionCancel, { ...lease, sessionId: "s", runId: "r" })).toMatchObject({ runId: "r" });
-    expect(parseRemoteSessionPayload(MSG.remoteSessionClose, { ...lease, sessionId: "s" })).toMatchObject({ sessionId: "s" });
+    expect(parseRemoteSessionPayload(MSG.remoteSessionClose, { ...lease, sessionId: "s", release: true })).toMatchObject({ release: true });
     expect(parseRemoteSessionPayload(MSG.remoteSessionSetModel, { ...lease, sessionId: "s", model: "gpt-5" })).toMatchObject({ model: "gpt-5" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionSetEffort, { ...lease, sessionId: "s", effort: "high" })).toMatchObject({ effort: "high" });
     expect(parseRemoteSessionPayload(MSG.remoteModelCatalogRead, { ...lease, agent: "codex" })).toMatchObject({ agent: "codex" });
@@ -39,6 +39,7 @@ describe("remote session protocol", () => {
     expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, agent: "" })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, leaseId: "x".repeat(MAX_REMOTE_ID_LENGTH + 1), agent: "codex" })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionPrompt, { ...lease, sessionId: "s", text: 1 })).toBeNull();
+    expect(parseRemoteSessionPayload(MSG.remoteSessionClose, { ...lease, sessionId: "s", release: false })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionNativeHistory, { ...lease, sessionId: "s", limit: 0 })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionNativeHistory, { ...lease, sessionId: "s", limit: 1.5 })).toBeNull();
     expect(parseRemoteSessionEventPayload({ leaseId: "l", runId: "r", seq: -1, event: { type: "text" } })).toBeNull();

@@ -764,6 +764,26 @@ relay-web 文件浏览器的文件树操作配置。
 }
 ```
 
+## `remoteExecution`
+
+同账号 Relay 远程会话的受控 B 端托管配置。默认关闭；即使启用，空的 `allowedAgents` 也会拒绝所有代理。模型凭据和 agent 环境始终留在执行实例上。A 端工作区继续拥有自己的文件：远程文件系统和终端调用会代理回原始工作区。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 否 | 是否把本 daemon 暴露为远程执行宿主，默认 `false`。 |
+| `allowedAgents` | `string[]` | 否 | 明确允许为对端执行的 agent 名称，默认 `[]`（全部拒绝）。 |
+
+```json
+{
+  "remoteExecution": {
+    "enabled": true,
+    "allowedAgents": ["codex", "claude"]
+  }
+}
+```
+
+Session 和 Bot 可以设置可选的 `executionInstanceId`；省略表示在本机执行。切换到不同实例时始终执行完整交接，绝不复用停泊的 native session。
+
 ## `conversations.followupRedispatch`
 
 多轮群组交接，默认开启。followup 唤醒可以派发新任务，一个 Run 的工作窗口会按 `max(8, shortage)` 续期（每个 `budgetEpoch` 审计一次），而不是在预算上失败；发送方的回归唤醒在派发时被预留；只有整个 Run 的等待图不再欠任何东西时，显式 Run 才完成。设为 `false` 可逐字节恢复 V2 之前的按批次范围行为。

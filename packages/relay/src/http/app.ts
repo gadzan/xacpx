@@ -150,6 +150,13 @@ const CHAT_SCOPED_TYPES = new Set<string>([
   MSG.terminalCreate,
 ]);
 
+const CHAT_KEY_ONLY_TYPES = new Set<string>([
+  // Switch-intent validators deliberately accept only chatKey plus their own
+  // fields. Generic sender/owner/chatType stamping would make valid browser
+  // calls fail as invalid-payload.
+  MSG.sessionSwitchSet, MSG.sessionSwitchCancel,
+]);
+
 function requireJson(contentType: string | undefined): boolean {
   return (contentType ?? "").toLowerCase().includes("application/json");
 }
@@ -754,6 +761,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
         // genuinely assert `direct`. A renderer may show a form only when it can
         // prove that, and "absent" means unproven — not direct.
         chatType: "direct",
+      };
+    }
+    if (CHAT_KEY_ONLY_TYPES.has(body.type)) {
+      payload = {
+        ...(payload as Record<string, unknown>),
+        chatKey: `relay:${account.id}`,
       };
     }
     if (body.type === MSG.conversationPrompt || body.type === MSG.conversationPromptWithPolicy) {

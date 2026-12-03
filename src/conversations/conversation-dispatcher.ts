@@ -1496,21 +1496,34 @@ export class ConversationDispatcher {
     const committedTarget = latest?.toTarget;
     const baseTarget: SwitchTarget = committedTarget ?? {
       agent: bot.agent,
+      ...(bot.executionInstanceId ? { instanceId: bot.executionInstanceId } : {}),
       ...(bot.model !== undefined ? { model: bot.model } : {}),
       ...(bot.effort !== undefined ? { effort: bot.effort } : {}),
     };
     const current: CurrentEngine = session
       ? {
-          instanceId: this.runtime.instanceId,
+          instanceId: session.execution_instance_id ?? this.runtime.instanceId,
           agent: session.agent,
           ...(session.model !== undefined ? { model: session.model } : {}),
           ...(session.effort !== undefined ? { effort: session.effort } : {}),
         }
-      : { ...baseTarget, instanceId: this.runtime.instanceId };
-    const target = pending?.target ?? committedTarget ?? snapshot.execution;
+      : { ...baseTarget, instanceId: baseTarget.instanceId ?? this.runtime.instanceId };
+    const target: SwitchTarget = pending?.target ?? committedTarget ?? {
+      agent: snapshot.execution.agent,
+      ...(snapshot.execution.executionInstanceId ? { instanceId: snapshot.execution.executionInstanceId } : {}),
+      ...(snapshot.execution.model !== undefined ? { model: snapshot.execution.model } : {}),
+      ...(snapshot.execution.effort !== undefined ? { effort: snapshot.execution.effort } : {}),
+    };
     const execution: BotProfileExecution = {
       agent: target.agent,
       workspace: snapshot.execution.workspace,
+      ...(target.instanceId !== undefined
+        ? { executionInstanceId: target.instanceId }
+        : current.instanceId !== this.runtime.instanceId
+          ? { executionInstanceId: current.instanceId }
+          : snapshot.execution.executionInstanceId
+            ? { executionInstanceId: snapshot.execution.executionInstanceId }
+            : {}),
       ...(target.model !== undefined ? { model: target.model } : {}),
       ...(target.effort !== undefined ? { effort: target.effort } : {}),
     };
@@ -1539,6 +1552,12 @@ export class ConversationDispatcher {
       this.runtime.switchCapabilitiesFor(target.agent),
       parked ? { agentSessionId: parked.agentSessionId, ...(parked.transportSession !== undefined ? { transportSession: parked.transportSession } : {}) } : undefined,
     );
+    const crossInstance = target.instanceId !== undefined && target.instanceId !== current.instanceId;
+    if (plan.kind === "noop") {
+      assertStillDispatchable();
+      this.store.clearPendingTopicSwitch(work.run.topicId);
+      return { binding: existing, execution, allowAgentSwitch: true };
+    }
     let history = plan.kind === "rebuild" ? this.directSwitchHistory(work, requestSeq) : [];
     const buildFullHandoff = (): string => buildAgentHandoff({
       sourceTitle: bot.name,
@@ -1547,10 +1566,13 @@ export class ConversationDispatcher {
       workspaceCwd: session
         ? this.sessions.getResolvedSessionByInternalAlias(session.alias)?.cwd ?? session.workspace
         : bot.workspace,
+      ...(crossInstance
+        ? { locationNote: `Execution location changes from "${current.instanceId}" to "${target.instanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
+        : {}),
       history,
       mode: "full",
     }).text;
-    const eagerResume = plan.kind === "rebuild" && existing !== undefined && parked !== undefined
+    const eagerResume = !crossInstance && plan.kind === "rebuild" && existing !== undefined && parked !== undefined
       && plan.resumeAnchor !== undefined && this.runtime.canResumeDirectEngine(target.agent);
     const handoffText = plan.kind === "rebuild"
       ? eagerResume
@@ -1561,6 +1583,9 @@ export class ConversationDispatcher {
             workspaceCwd: session
               ? this.sessions.getResolvedSessionByInternalAlias(session.alias)?.cwd ?? session.workspace
               : bot.workspace,
+            ...(crossInstance
+              ? { locationNote: `Execution location changes from "${current.instanceId}" to "${target.instanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
+              : {}),
             history: [],
             mode: "delta",
           }).text
@@ -1580,7 +1605,6 @@ export class ConversationDispatcher {
     this.emitProduct({ type: "conversation-message", message: boundary });
     assertStillDispatchable();
 
-    if (plan.kind === "noop") return { binding: existing, execution, allowAgentSwitch: true };
     if (plan.kind === "hot") {
       if (!existing) return { execution, allowAgentSwitch: true };
       try {

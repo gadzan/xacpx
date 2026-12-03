@@ -285,6 +285,8 @@ export interface RemoteSessionCancelPayload extends RemoteLeaseIdentity {
 }
 export interface RemoteSessionClosePayload extends RemoteLeaseIdentity {
     sessionId: string;
+    /** Release the lease without discarding native session state. Older hosts ignore it. */
+    release?: true;
 }
 export interface RemoteSessionSetModelPayload extends RemoteLeaseIdentity {
     sessionId: string;
@@ -517,6 +519,8 @@ export interface SessionsCreatePayload {
     /** Optional per-session model override (e.g. `gpt-5.2[high]`). Omitted/empty means
      *  "use the agent's default model" — the web form's `default` choice. */
     model?: string;
+    /** Optional remote execution target; omitted means this instance's machine. */
+    executionInstanceId?: string;
 }
 export type SessionsCreateResult = SessionDto;
 /** An agent-native (acpx-owned) session offered in the web add-session "native" picker. */
@@ -629,6 +633,8 @@ export interface SessionSwitchSetPayload {
     sessionAlias: string;
     /** Complete target for the next send boundary. */
     target: SwitchTargetDto;
+    /** Backward-compatible alias for target.instanceId. */
+    targetInstanceId?: string;
     reason?: string;
 }
 export interface SessionSwitchSetResult {
@@ -697,6 +703,7 @@ export interface BotsCreatePayload {
     workspace?: string;
     model?: string;
     effort?: string;
+    executionInstanceId?: string;
     enabled?: boolean;
 }
 export interface BotsCreateResult {
@@ -715,6 +722,7 @@ export interface BotsUpdatePayload {
     dedicatedWorkspace?: boolean;
     model?: string | null;
     effort?: string | null;
+    executionInstanceId?: string | null;
     enabled?: boolean | null;
 }
 export interface BotsUpdateResult {
@@ -831,6 +839,8 @@ export interface TopicsSwitchSetPayload {
     /** Omitted targets are rejected by dispatch; kept optional at the wire-shape boundary. */
     /** Complete target for the next send boundary. */
     target: SwitchTargetDto;
+    /** Backward-compatible alias for target.instanceId. */
+    targetInstanceId?: string;
     reason?: string;
 }
 export type TopicsSwitchSetResult = PendingTopicSwitchDto;

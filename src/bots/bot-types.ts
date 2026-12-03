@@ -15,6 +15,8 @@ export interface BotProfileBehavior {
 export interface BotProfileExecution {
   agent: string;
   workspace: string;
+  /** Omitted means this daemon's machine. */
+  executionInstanceId?: string;
   model?: string;
   effort?: string;
 }
@@ -71,6 +73,8 @@ export interface BotProfile {
   cwd?: string;
   model?: string;
   effort?: string;
+  /** Omitted means this daemon's machine. */
+  executionInstanceId?: string;
   enabled: boolean;
   /** Monotonic Bot-config generation. Missing on PR2 records; parse defaults to 1. */
   profileRevision: number;
@@ -85,11 +89,12 @@ export interface BotProfile {
 }
 
 export function sessionMatchesExecution(
-  session: { agent: string; workspace: string; model?: string; effort?: string },
+  session: { agent: string; workspace: string; model?: string; effort?: string; execution_instance_id?: string },
   execution: BotProfileExecution,
 ): boolean {
   return session.agent === execution.agent
     && session.workspace === execution.workspace
+    && (session.execution_instance_id ?? undefined) === (execution.executionInstanceId ?? undefined)
     && (session.model ?? undefined) === (execution.model ?? undefined)
     && (session.effort ?? undefined) === (execution.effort ?? undefined);
 }
@@ -109,6 +114,7 @@ export function snapshotBotProfile(bot: BotProfile, capturedAt: string): BotProf
     execution: {
       agent: bot.agent,
       workspace: bot.workspace,
+      ...(bot.executionInstanceId ? { executionInstanceId: bot.executionInstanceId } : {}),
       ...(bot.model ? { model: bot.model } : {}),
       ...(bot.effort ? { effort: bot.effort } : {}),
     },

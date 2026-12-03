@@ -12,14 +12,29 @@ const AGENT = String.raw`
 import { createInterface } from "node:readline";
 function send(m) { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n"); }
 function options() { return [{ type: "select", id: "model", name: "Model", category: "model", currentValue: "a", options: [{ value: "a", name: "A" }, { value: "b", name: "B" }] }, { type: "select", id: "effort", name: "Effort", category: "thought_level", currentValue: "low", options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }]; }
+const pending = new Map();
+let nextId = 1000;
+function request(method, params) {
+  const id = nextId++;
+  return new Promise((resolve) => { pending.set(id, resolve); send({ id, method, params }); });
+}
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   const m = JSON.parse(line);
-  if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (!m.method) { const resolve = pending.get(m.id); if (resolve) { pending.delete(m.id); resolve(m); } return; }
+  if (m.method === "initialize") send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { fs: true } } });
   else if (m.method === "session/new") send({ id: m.id, result: { sessionId: "mock-session", configOptions: options() } });
   else if (m.method === "session/set_model" || m.method === "session/set_config_option") send({ id: m.id, result: { configOptions: options() } });
   else if (m.method === "session/close") send({ id: m.id, result: {} });
-  else send({ id: m.id, error: { code: -32601, message: "unknown" } });
+  else if (m.method === "fs/read_text_file") send({ id: m.id, result: { content: "from-A" } });
+  else if (m.method === "session/prompt") {
+    void (async () => {
+      const read = await request("fs/read_text_file", { sessionId: m.params.sessionId, path: "hello.txt" });
+      send({ method: "session/update", params: { sessionId: m.params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "read-1", title: "Read", kind: "read", status: "completed", rawInput: { _toolName: "Read", path: "hello.txt" }, rawOutput: { content: read.result.content } } } });
+      send({ method: "session/update", params: { sessionId: m.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: read.result.content } } } });
+      send({ id: m.id, result: { stopReason: "end_turn" } });
+    })();
+  } else send({ id: m.id, error: { code: -32601, message: "unknown" } });
 });
 `;
 
@@ -34,8 +49,11 @@ async function makeService(allowedAgents: string[] = ["mock"]) {
     agentOverrides: { mock: [process.execPath, agentPath] },
   });
   service.setSender({
-    sendCall: async (payload) => { sent.push({ type: MSG.remoteExecCall, payload }); return {}; },
-    sendEvent: (payload) => { sent.push({ type: MSG.remoteSessionEvent, payload }); },
+    sendRequest: async (type, payload) => {
+      sent.push({ type, payload });
+      return type === MSG.remoteExecCall ? { content: "from-A" } : {};
+    },
+    sendEvent: (type, payload) => { sent.push({ type, payload }); },
   });
   return { base, service, sent };
 }
@@ -71,11 +89,20 @@ describe("RemoteHostService", () => {
       expect(await service.handleRequest({ type: MSG.remoteSessionSetEffort, payload: { ...common, effort: "high" }, sourceInstanceId: "a" })).toEqual({ ok: true });
       expect(await service.handleRequest({ type: MSG.remoteModelCatalogRead, payload: { leaseId: "lease-1", targetInstanceId: "b", agent: "mock" }, sourceInstanceId: "a" })).toEqual({ models: [{ id: "a", name: "A" }, { id: "b", name: "B" }] });
       expect(await service.handleRequest({ type: MSG.remoteSessionNativeHistory, payload: common, sourceInstanceId: "a" })).toEqual({ messages: [] });
+      await service.handleRequest({ type: MSG.remoteSessionPrompt, payload: { ...common, text: "hello" }, sourceInstanceId: "a" });
+      const deadline = Date.now() + 2000;
+      while (!sent.some((entry) => entry.type === MSG.remoteSessionEvent) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(sent.some((entry) => entry.type === MSG.remoteExecCall)).toBe(true);
+      expect(sent.some((entry) => entry.type === MSG.remoteSessionEvent)).toBe(true);
       expect(await service.handleRequest({ type: MSG.remoteSessionClose, payload: common, sourceInstanceId: "a" })).toEqual({ ok: true });
       expect(service.activeLeases()).toBe(0);
-      expect(sent).toEqual([]);
 
       await service.handleRequest({ type: MSG.remoteSessionOpen, payload: open("lease-2"), sourceInstanceId: "a" });
+      await service.handleRequest({ type: MSG.remoteSessionClose, payload: { leaseId: "lease-2", targetInstanceId: "b", sessionId: "mock-session", release: true }, sourceInstanceId: "a" });
+      expect(service.activeLeases()).toBe(0);
+      await service.handleRequest({ type: MSG.remoteSessionOpen, payload: open("lease-3"), sourceInstanceId: "a" });
       await service.onDisconnected();
       expect(service.activeLeases()).toBe(0);
     } finally { await service.dispose(); await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }

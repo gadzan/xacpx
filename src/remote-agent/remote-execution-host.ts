@@ -244,6 +244,7 @@ export class RemoteExecutionHost {
         sessionKey: session.sessionKey,
         agent: payload.agent,
         cwd: session.fsRoot,
+        ...(payload.agentSessionId ? { resumeSessionId: payload.agentSessionId } : {}),
         ...(payload.model ? { sessionOptions: { model: payload.model } } : {}),
       });
       if (payload.effort) await this.setEffort(session, payload.effort);
@@ -336,6 +337,7 @@ export class RemoteExecutionHost {
   }
 
   async handleClose(payload: RemoteSessionClosePayload): Promise<{ ok: true }> {
+    if (payload.release) return await this.handleRelease(payload);
     const session = this.sessions.get(payload.leaseId);
     if (!session) return { ok: true };
     this.sessions.delete(payload.leaseId);
@@ -343,6 +345,17 @@ export class RemoteExecutionHost {
     if (session.turn) await session.turn.cancel().catch(() => {});
     if (session.handle) await this.runtime.close(session.handle, { discardPersistentState: true }).catch(() => {});
     await this.store.remove(session.sessionKey);
+    await rm(session.mirrorRoot, { recursive: true, force: true });
+    return { ok: true };
+  }
+
+  async handleRelease(payload: RemoteSessionClosePayload): Promise<{ ok: true }> {
+    const session = this.sessions.get(payload.leaseId);
+    if (!session) return { ok: true };
+    this.sessions.delete(payload.leaseId);
+    session.abort.abort();
+    if (session.turn) await session.turn.cancel().catch(() => {});
+    if (session.handle) await this.runtime.close(session.handle).catch(() => {});
     await rm(session.mirrorRoot, { recursive: true, force: true });
     return { ok: true };
   }

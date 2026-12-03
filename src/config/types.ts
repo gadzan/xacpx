@@ -205,6 +205,13 @@ export interface PluginConfig {
   enabled: boolean;
 }
 
+export interface RemoteExecutionConfig {
+  /** Defaults to false; disabled instances expose no remote host. */
+  enabled: boolean;
+  /** Explicit agents this instance may execute for peers. Empty means deny all. */
+  allowedAgents: string[];
+}
+
 export interface AppConfig {
   transport: TransportConfig;
   logging: LoggingConfig;
@@ -219,6 +226,7 @@ export interface AppConfig {
   language?: Locale;
   terminal?: TerminalConfig;
   files?: FilesConfig;
+  remoteExecution?: RemoteExecutionConfig;
 }
 
 export function terminalEnabled(config: AppConfig): boolean {

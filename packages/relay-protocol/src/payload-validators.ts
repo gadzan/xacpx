@@ -208,7 +208,7 @@ const validateSessionsList: Validator<SessionsListPayload> = (p) => {
 const validateSessionsCreate: Validator<SessionsCreatePayload> = (p) => {
   const o = fields(p);
   return o && isStr(o.chatKey) && isStr(o.alias) && isStr(o.agent) && isStr(o.workspace)
-    && optStr(o.agentSessionId) && optStr(o.model) ? (o as unknown as SessionsCreatePayload) : null;
+    && optStr(o.agentSessionId) && optStr(o.model) && optStr(o.executionInstanceId) ? (o as unknown as SessionsCreatePayload) : null;
 };
 const validateSessionsNativeList: Validator<SessionsNativeListPayload> = (p) => {
   const o = fields(p);
@@ -265,10 +265,10 @@ const validSwitchTarget = (v: unknown): boolean => {
 };
 const validateSessionSwitchSet: Validator<SessionSwitchSetPayload> = (p) => {
   const o = fields(p);
-  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, reason: true })) {
+  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
-  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason)
+  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && optStr(o.targetInstanceId)
     && validSwitchTarget(o.target)
     ? (o as unknown as SessionSwitchSetPayload) : null;
 };
@@ -637,7 +637,7 @@ const validateBotsCreate: Validator<BotsCreatePayload> = (p) => {
   const o = fields(p);
   return o && isStr(o.name) && isStr(o.agent) && optStr(o.workspace)
     && (o.avatar === undefined || isBotAvatarWriteConfig(o.avatar)) && optStr(o.role) && optStr(o.instructions)
-    && optStr(o.model) && optStr(o.effort) && optBool(o.enabled)
+    && optStr(o.model) && optStr(o.effort) && optStr(o.executionInstanceId) && optBool(o.enabled)
     ? (o as unknown as BotsCreatePayload) : null;
 };
 const validateBotsUpdate: Validator<BotsUpdatePayload> = (p) => {
@@ -645,7 +645,7 @@ const validateBotsUpdate: Validator<BotsUpdatePayload> = (p) => {
   return o && isStr(o.id)
     && optStr(o.name) && (o.avatar === undefined || o.avatar === null || isBotAvatarWriteConfig(o.avatar)) && optStrOrNull(o.role)
     && optStrOrNull(o.instructions) && optStr(o.agent) && optStr(o.workspace) && optBool(o.dedicatedWorkspace)
-    && optStrOrNull(o.model) && optStrOrNull(o.effort) && optBoolOrNull(o.enabled)
+    && optStrOrNull(o.model) && optStrOrNull(o.effort) && optStrOrNull(o.executionInstanceId) && optBoolOrNull(o.enabled)
     ? (o as unknown as BotsUpdatePayload) : null;
 };
 const validateBotsDelete: Validator<BotsDeletePayload> = (p) => {
@@ -725,10 +725,10 @@ const validateTopicsPreview: Validator<TopicsPreviewPayload> = (p) => {
 };
 const validateTopicsSwitchSet: Validator<TopicsSwitchSetPayload> = (p) => {
   const o = fields(p);
-  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, reason: true })) {
+  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
-  return validateTopicRef(o) && optStr(o.reason)
+  return validateTopicRef(o) && optStr(o.reason) && optStr(o.targetInstanceId)
     && validSwitchTarget(o.target)
     ? (o as unknown as TopicsSwitchSetPayload) : null;
 };

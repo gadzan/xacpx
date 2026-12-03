@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { MSG, RELAY_CAPABILITIES } from "@ganglion/xacpx-relay-protocol";
 
 import { createLocalWebApp } from "../../../../packages/channel-web/src/app";
+import { LOCAL_INSTANCE_ID } from "../../../../packages/channel-web/src/config";
 
 function control(seen: Array<Record<string, unknown>> = []) {
   return {
@@ -206,6 +207,73 @@ describe("local web app", () => {
       { chatKey: "web:local", alias: "demo" },
       { chatKey: "web:local", alias: "demo" },
     ]);
+  });
+
+  test("projects an ordinary Session switch boundary into durable local history", () => {
+    const local = createLocalWebApp({
+      config: { host: "127.0.0.1", port: 7138, terminal: { enabled: false } },
+      port: 7138,
+      control: control() as never,
+    });
+    local.project({
+      type: "session-agent-switch",
+      chatKey: "web:local",
+      sessionAlias: "demo",
+      text: "Session engine switched",
+      agentSwitch: {
+        switchId: "switch-1",
+        fromTarget: { instanceId: "local", agent: "codex" },
+        toTarget: { instanceId: "remote", agent: "claude" },
+        handoffMode: "full",
+        clearEpoch: 0,
+        resumeUsed: false,
+      },
+    } as never);
+    expect(local.messages.listBySession("local", LOCAL_INSTANCE_ID, "demo", { limit: 10 }).messages[0])
+      .toMatchObject({ direction: "out", text: "Session engine switched", agentSwitch: { switchId: "switch-1" } });
+  });
+
+  test("stamps only chatKey for session switch intents before wire validation", async () => {
+    const seen: Array<{ kind: "set" | "cancel"; chatKey: string; sessionAlias: string }> = [];
+    const local = createLocalWebApp({
+      config: { host: "127.0.0.1", port: 7138, terminal: { enabled: false } },
+      port: 7138,
+      control: {
+        events: { subscribe: () => () => undefined },
+        setSessionSwitchIntent: async (chatKey: string, sessionAlias: string) => {
+          seen.push({ kind: "set", chatKey, sessionAlias });
+          return {};
+        },
+        cancelSessionSwitchIntent: async (chatKey: string, sessionAlias: string) => {
+          seen.push({ kind: "cancel", chatKey, sessionAlias });
+          return { cancelled: true };
+        },
+      } as never,
+    });
+    for (const { type, payload } of [
+      { type: MSG.sessionSwitchSet, payload: { chatKey: "weixin:victim", sessionAlias: "demo", target: { agent: "claude" } } },
+      { type: MSG.sessionSwitchCancel, payload: { chatKey: "weixin:victim", sessionAlias: "demo", expectedRevision: 3 } },
+    ]) {
+      const response = await local.app.request("/api/instances/local/rpc", {
+        method: "POST",
+        headers: headers({ "content-type": "application/json" }),
+        body: JSON.stringify({ type, payload }),
+      });
+      expect(response.status).toBe(200);
+    }
+    expect(seen).toEqual([
+      { kind: "set", chatKey: "web:local", sessionAlias: "demo" },
+      { kind: "cancel", chatKey: "web:local", sessionAlias: "demo" },
+    ]);
+    const rejected = await local.app.request("/api/instances/local/rpc", {
+      method: "POST",
+      headers: headers({ "content-type": "application/json" }),
+      body: JSON.stringify({
+        type: MSG.sessionSwitchSet,
+        payload: { sessionAlias: "demo", target: { agent: "claude" }, senderId: "forged" },
+      }),
+    });
+    expect(rejected.status).toBe(400);
   });
 
   test("stamps the local chat scope before a browser prompt reaches core", async () => {

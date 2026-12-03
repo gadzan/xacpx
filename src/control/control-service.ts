@@ -146,6 +146,7 @@ import type { TopicSchedulingOptions } from "../conversations/conversation-sched
 import { parseHumanIngress } from "../conversations/conversation-execution";
 import type { ConversationProductEvent } from "../conversations/conversation-product-events";
 import type {
+  ConversationAgentSwitchMetadata,
   ConversationRecord,
   ConversationRun,
   GroupDefaultRouting,
@@ -231,7 +232,7 @@ export interface ModelSetRequestOptions {
 }
 
 export interface SessionSwitchState {
-  current: { agent: string; model?: string; effort?: string };
+  current: { agent: string; model?: string; effort?: string; instanceId?: string };
   pending?: SwitchIntentRecord;
   parkedEngines: Record<string, ParkedEngineAnchor>;
   clearEpoch: number;
@@ -269,6 +270,8 @@ export interface ControlSessionInfo {
   displayName?: string;
   /** Selection waiting for the next send boundary; never mutates the live turn. */
   pendingSwitch?: SwitchIntentRecord;
+  /** Optional remote execution target; omitted means this daemon's machine. */
+  executionInstanceId?: string;
 }
 
 export interface ControlAgentInfo {
@@ -350,6 +353,7 @@ export interface ControlServiceDeps {
     SessionTransport,
     "prepareSessionCommands" | "setModel" | "getSessionModel" | "setSessionEffort" | "getSessionEffort" | "probeAgentCapabilities"
     | "ensureSession" | "hasSession" | "resumeAgentSession" | "releaseLogicalSession" | "freeWarmProcess" | "getAgentSessionId"
+    | "readNativeHistory"
   >;
   // Full-lifecycle session creator (resolve → ensure acpx session → bind),
   // wired to CommandRouter.createSessionWithTransport in main.ts. Replaces the
@@ -359,6 +363,7 @@ export interface ControlServiceDeps {
     agent: string,
     workspace: string,
     model?: string,
+    executionInstanceId?: string,
   ) => Promise<ResolvedSession>;
   // Full-lifecycle session teardown/archival, wired to CommandRouter in main.ts so the
   // web path shares the chat path's shared-transport guard + acpx teardown.
@@ -390,6 +395,7 @@ export interface ControlServiceDeps {
     workspace: string,
     agentSessionId: string,
     nativeMeta?: { title?: string | null; updatedAt?: string },
+    executionInstanceId?: string,
   ) => Promise<ResolvedSession>;
   activeTurns: Pick<ActiveTurnRegistry, "isActiveAnywhere">;
   /** Warmth tracker view for the cold-session indicator; absent ⇒ `warm` omitted from listings. */
@@ -410,7 +416,7 @@ export interface ControlServiceDeps {
    *  `session.fork.handoff.v1` probe fail closed. */
   sessionForks?: SessionForkStore;
   /** Local instance identity used to reject cross-machine native resume. */
-  instanceId?: string;
+  instanceId?: string | (() => string);
   /** Test seam for the acpx-record history read; production uses the canonical scan. */
   readSessionForkHistory?: typeof readTransportSessionHistory;
   /**
@@ -1232,7 +1238,13 @@ export class ControlService {
   ): Promise<{ pending: SessionSwitchState["pending"] }> {
     const session = await this.resolveControlSession(chatKey, alias);
     if (!session) throw new Error("session not found");
-    const normalized = { ...target, agent: target.agent.trim() };
+    const normalized = {
+      ...target,
+      agent: target.agent.trim(),
+      ...(target.instanceId === undefined && this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.execution_instance_id
+        ? { instanceId: this.deps.sessions.getLogicalSessionRecord(session.alias)!.execution_instance_id }
+        : {}),
+    };
     if (!this.deps.agents.list().some((entry) => entry.name === normalized.agent)) {
       throw new Error(`agent "${target.agent}" is not registered`);
     }
@@ -1255,7 +1267,11 @@ export class ControlService {
     }
     const previous = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch?.target;
     const pending = await this.deps.sessions.registerSessionSwitchIntent(session.alias, {
-      ...(previous?.instanceId !== undefined ? { instanceId: previous.instanceId } : {}),
+      ...(previous?.instanceId !== undefined
+        ? { instanceId: previous.instanceId }
+        : this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.execution_instance_id
+          ? { instanceId: this.deps.sessions.getLogicalSessionRecord(session.alias)!.execution_instance_id }
+          : {}),
       agent: agent.trim(),
       ...(previous?.model !== undefined
         ? { model: previous.model }
@@ -1289,6 +1305,7 @@ export class ControlService {
     return {
       current: {
         agent: session.agent,
+        ...(session.executionInstanceId ? { instanceId: session.executionInstanceId } : {}),
         ...(session.model !== undefined ? { model: session.model } : {}),
         ...(session.effort !== undefined ? { effort: session.effort } : {}),
       },
@@ -1409,7 +1426,20 @@ export class ControlService {
     onActivity: () => void,
   ): Promise<Awaited<ReturnType<SessionTurnRunner["run"]>>> {
     const prepared = await this.prepareSessionSwitch(req);
-    if (signal.aborted) return { ok: false, cancelled: true };
+    const emitBoundary = (): void => {
+      if (!prepared.switchBoundary) return;
+      this.deps.events.emit({
+        type: "session-agent-switch",
+        chatKey: req.chatKey,
+        sessionAlias: prepared.switchBoundary.sessionAlias,
+        text: prepared.switchBoundary.text,
+        agentSwitch: prepared.switchBoundary.agentSwitch,
+      });
+    };
+    if (signal.aborted) {
+      emitBoundary();
+      return { ok: false, cancelled: true };
+    }
     const runner = prepared.providerText === undefined
       ? this.runner
       : new SessionTurnRunner({
@@ -1427,12 +1457,18 @@ export class ControlService {
         prepared.consumed.clearEpoch,
       );
     }
+    emitBoundary();
     return result;
   }
 
   private async prepareSessionSwitch(req: TurnRequest): Promise<{
     providerText?: string;
     consumed?: { alias: string; revision: number; clearEpoch: number };
+    switchBoundary?: {
+      sessionAlias: string;
+      text: string;
+      agentSwitch: ConversationAgentSwitchMetadata;
+    };
   }> {
     if (!this.deps.sessions.claimSessionSwitchIntent) return {};
     const alias = req.boundSessionAlias
@@ -1445,7 +1481,7 @@ export class ControlService {
     const current = await this.deps.sessions.getSession(alias);
     if (!current) return {};
     const consumed = { alias, revision: intent.revision, clearEpoch: intent.clearEpoch };
-    const instanceId = this.deps.instanceId ?? "local";
+    const instanceId = current.executionInstanceId ?? (typeof this.deps.instanceId === "function" ? this.deps.instanceId() : this.deps.instanceId) ?? "local";
     const target = intent.target;
     const sameMachine = target.instanceId === undefined || target.instanceId === instanceId;
     const hotModelSwitch = Boolean(this.deps.transport.setModel && this.deps.transport.setSessionEffort)
@@ -1505,15 +1541,14 @@ export class ControlService {
       if (!this.deps.transport.releaseLogicalSession && !this.deps.transport.freeWarmProcess) {
         throw new Error("the active transport cannot release the previous session worker");
       }
-      const history = await (this.deps.readSessionHistory ?? readTransportSessionHistory)({
-        transportSession: current.transportSession,
-        cwd: current.cwd,
-        ...(current.agentCommand ? { agentCommand: current.agentCommand } : {}),
-      });
+      const history = await this.readHistoryForSession(current, { includeCwd: true, includeAgentCommand: true });
       const handoff = buildAgentHandoff({
         sourceTitle: current.alias,
         reason: intent.reason,
         workspaceCwd: current.cwd,
+        ...(target.instanceId !== undefined && target.instanceId !== instanceId
+          ? { locationNote: `Execution location changes from "${instanceId}" to "${target.instanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
+          : {}),
         history,
       });
       let nativeId = current.agentSessionId;
@@ -1556,13 +1591,31 @@ export class ControlService {
       }
       await this.releaseSwitchWorker(current, alias);
       committed = true;
+      const toTarget: SwitchTarget = { ...target, instanceId: target.instanceId ?? instanceId };
+      const switchBoundary = {
+        sessionAlias: alias,
+        text: `Session engine switched from "${current.agent}" to "${target.agent}".`,
+        agentSwitch: {
+          switchId: `switch_${randomUUID()}`,
+          fromTarget: {
+            instanceId,
+            agent: current.agent,
+            ...(current.model !== undefined ? { model: current.model } : {}),
+            ...(current.effort !== undefined ? { effort: current.effort } : {}),
+          },
+          toTarget,
+          handoffMode: resumed ? "delta" as const : "full" as const,
+          clearEpoch,
+          resumeUsed: resumed,
+        } satisfies ConversationAgentSwitchMetadata,
+      };
       if (resumed) {
         const nativeId = this.deps.transport.getAgentSessionId
           ? await this.deps.transport.getAgentSessionId(fresh).catch(() => resumeAnchor?.agentSessionId)
           : resumeAnchor?.agentSessionId;
         if (nativeId) await this.deps.sessions.recordSessionNativeIdentity?.(alias, nativeId);
         this.deps.events.emit({ type: "sessions-changed" });
-        return { consumed };
+        return { consumed, switchBoundary };
       }
       this.pendingHandoffs.setPendingHandoff(alias, {
         text: handoff.text,
@@ -1573,6 +1626,7 @@ export class ControlService {
       return {
         providerText: this.pendingHandoffs.prependHandoffToUserMessage(alias, req.text, clearEpoch),
         consumed,
+        switchBoundary,
       };
     } catch (error) {
       if (!committed) {
@@ -1998,6 +2052,7 @@ export class ControlService {
             ? { agentCommand: session.agentCommand }
             : {}),
           ...(session.displayName ? { displayName: session.displayName } : {}),
+          ...(session.executionInstanceId ? { executionInstanceId: session.executionInstanceId } : {}),
         };
       });
   }
@@ -2085,27 +2140,32 @@ export class ControlService {
     const internalAlias = this.lookupInternalAlias(channelId, sessionAlias);
     const record = this.deps.sessions.getLogicalSessionRecord?.(internalAlias);
     const transportSession = record?.transport_session;
-    if (!record || !transportSession) {
+    const session = await this.deps.sessions.getSession(internalAlias);
+    if (!record || !transportSession || !session) {
       return { messages: [], hasMore: false };
     }
-    // `cwd` is NOT passed: the record's cwd and the session's workspace disagree
-    // often enough that filtering on it silently drops every message. The
-    // transport session name is already unique per agent launch.
-    const history: NativeHistoryMessage[] = await (
-      this.deps.readSessionHistory ?? readTransportSessionHistory
-    )({
-      transportSession,
-      onDiagnostic: (diagnostic) =>
-        this.deps.logger?.debug("control.session.history", diagnostic, {
-          sessionAlias,
-        }),
-    });
+    const history = await this.readHistoryForSession(session);
     const cap = Math.min(Math.max(limit ?? DEFAULT_SESSION_HISTORY_LIMIT, 1), MAX_SESSION_HISTORY_LIMIT);
     const kept = history.length > cap ? history.slice(-cap) : history;
     return {
       messages: kept,
       hasMore: history.length > kept.length,
     };
+  }
+
+  private async readHistoryForSession(session: ResolvedSession, options?: { includeCwd?: boolean; includeAgentCommand?: boolean }): Promise<NativeHistoryMessage[]> {
+    if (session.executionInstanceId && this.deps.transport.readNativeHistory) {
+      return (await this.deps.transport.readNativeHistory(session)).messages;
+    }
+    return await (this.deps.readSessionHistory ?? readTransportSessionHistory)({
+      transportSession: session.transportSession,
+      ...(options?.includeCwd ? { cwd: session.cwd } : {}),
+      ...(options?.includeAgentCommand && session.agentCommand ? { agentCommand: session.agentCommand } : {}),
+      onDiagnostic: (diagnostic) =>
+        this.deps.logger?.debug("control.session.history", diagnostic, {
+          sessionAlias: session.alias,
+        }),
+    });
   }
 
   async createSession(
@@ -2115,6 +2175,7 @@ export class ControlService {
     workspace: string,
     agentSessionId?: string,
     model?: string,
+    executionInstanceId?: string,
   ): Promise<ControlSessionInfo> {
     const internalAlias = await this.deps.sessions.resolveAliasForChat(
       chatKey,
@@ -2154,12 +2215,15 @@ export class ControlService {
           agent,
           workspace,
           agentSessionId,
+          undefined,
+          executionInstanceId,
         )
       : await this.deps.createSessionWithTransport(
           internalAlias,
           agent,
           workspace,
           model,
+          executionInstanceId,
         );
     this.deps.events.emit({
       type: "sessions-changed",
@@ -2746,6 +2810,7 @@ export class ControlService {
       ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
       ...(session.agentCommand ? { agentCommand: session.agentCommand } : {}),
       ...(session.displayName ? { displayName: session.displayName } : {}),
+      ...(session.executionInstanceId ? { executionInstanceId: session.executionInstanceId } : {}),
       ...(this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch
         ? { pendingSwitch: structuredClone(this.deps.sessions.getLogicalSessionRecord(session.alias)!.pending_switch!) }
         : {}),
@@ -3463,11 +3528,31 @@ export class ControlService {
         throw error;
       }
     }
+    const latestSwitch = this.conversationRuntime?.store.getLatestTopicAgentSwitch(topic.id);
+    let effectiveTarget: SwitchTarget | undefined = latestSwitch?.toTarget;
+    if (!effectiveTarget && this.conversationRuntime) {
+      try {
+        const conversation = this.conversationRuntime.runs.getConversation(topic.conversationId);
+        const bot = conversation.botIds[0] ? this.conversationRuntime.bots.getBot(conversation.botIds[0]) : undefined;
+        if (bot) {
+          effectiveTarget = {
+            instanceId: bot.executionInstanceId ?? this.conversationRuntime.botRuntime.instanceId,
+            agent: bot.agent,
+            ...(bot.model !== undefined ? { model: bot.model } : {}),
+            ...(bot.effort !== undefined ? { effort: bot.effort } : {}),
+          };
+        }
+      } catch (error) {
+        if (!(error instanceof ConversationError) || error.code !== "conversation_not_direct") throw error;
+      }
+    }
     return toTopicSummary(topic, {
       defaultDirect,
+      ...(effectiveTarget ? { effectiveTarget } : {}),
       ...(this.conversationRuntime?.store.getPendingTopicSwitch(topic.id)
         ? { pendingSwitch: this.conversationRuntime.store.getPendingTopicSwitch(topic.id) }
         : {}),
+      ...(latestSwitch ? { latestSwitch } : {}),
     });
   }
 

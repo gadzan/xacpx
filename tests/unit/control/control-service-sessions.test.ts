@@ -18,6 +18,8 @@ function makeDeps() {
     agent: string;
     workspace: string;
     agentSessionId?: string;
+    model?: string;
+    executionInstanceId?: string;
   }> = [];
   events.subscribe((event) => seen.push(event));
   const session = {
@@ -49,6 +51,7 @@ function makeDeps() {
       agent: string,
       workspace: string,
       model?: string,
+      executionInstanceId?: string,
     ) => {
       calls.push({
         kind: "fresh",
@@ -56,6 +59,7 @@ function makeDeps() {
         agent,
         workspace,
         ...(model ? { model } : {}),
+        ...(executionInstanceId ? { executionInstanceId } : {}),
       });
       return { ...session, alias: internalAlias, agent, workspace };
     },
@@ -73,6 +77,8 @@ function makeDeps() {
       agent: string,
       workspace: string,
       agentSessionId: string,
+      nativeMeta?: { title?: string | null; updatedAt?: string },
+      executionInstanceId?: string,
     ) => {
       calls.push({
         kind: "native",
@@ -80,6 +86,7 @@ function makeDeps() {
         agent,
         workspace,
         agentSessionId,
+        ...(executionInstanceId ? { executionInstanceId } : {}),
       });
       return { ...session, alias: internalAlias, agent, workspace };
     },
@@ -460,6 +467,30 @@ test("createSession forwards a model override to the fresh-create lifecycle", as
       agent: "codex",
       workspace: "/ws/docs",
       model: "gpt-5.2[high]",
+    },
+  ]);
+});
+
+test("createSession forwards the remote execution instance to the transport lifecycle", async () => {
+  const { deps, calls } = makeDeps();
+  const control = new ControlService(deps as never);
+  await control.createSession(
+    "relay:acct",
+    "docs",
+    "codex",
+    "/ws/docs",
+    undefined,
+    "gpt-5.2[high]",
+    "instance-b",
+  );
+  expect(calls).toEqual([
+    {
+      kind: "fresh",
+      internalAlias: "docs",
+      agent: "codex",
+      workspace: "/ws/docs",
+      model: "gpt-5.2[high]",
+      executionInstanceId: "instance-b",
     },
   ]);
 });

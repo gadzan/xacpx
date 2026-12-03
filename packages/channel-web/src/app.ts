@@ -45,6 +45,11 @@ const CHAT_SCOPED = new Set<string>([
   MSG.sessionModelGet, MSG.sessionModelSet, MSG.sessionEffortGet, MSG.sessionEffortSet,
 ]);
 
+const CHAT_KEY_ONLY = new Set<string>([
+  // Switch-intent validators reject the generic sender/owner/chatType stamps.
+  MSG.sessionSwitchSet, MSG.sessionSwitchCancel,
+]);
+
 interface Client {
   send: (data: string, done?: (error?: Error) => void) => void;
   end: () => void;
@@ -368,6 +373,8 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
       if (started) started.slotAfterId = messages.lastId(LOCAL_INSTANCE_ID, alias) ?? 0;
     } else if (event.type === "session-history") {
       installRecoveredHistory(alias, event.messages);
+    } else if (event.type === "session-agent-switch") {
+      messages.append(LOCAL_INSTANCE_ID, alias, "out", event.text, { agentSwitch: event.agentSwitch });
     } else if (event.type === "turn-output") {
       const turn = turns.get(alias) ?? blankTurn(now());
       turn.text += event.chunk;
@@ -643,6 +650,9 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
         isOwner: true,
         chatType: "direct",
       };
+    }
+    if (CHAT_KEY_ONLY.has(body.type)) {
+      payload = { ...payload, chatKey: LOCAL_CHAT_KEY };
     }
     if (body.type === MSG.conversationPrompt || body.type === MSG.conversationPromptWithPolicy) {
       payload = {

@@ -582,8 +582,9 @@ export class CommandRouter {
     agent: string,
     workspace: string,
     model?: string,
+    executionInstanceId?: string,
   ): Promise<ResolvedSession> {
-    return this.sessionControl.createSessionWithTransport(internalAlias, agent, workspace, model);
+    return this.sessionControl.createSessionWithTransport(internalAlias, agent, workspace, model, executionInstanceId);
   }
 
   /** Real delete: logical removal + acpx history delete, guarded so a transport
@@ -652,8 +653,9 @@ export class CommandRouter {
     workspace: string,
     agentSessionId: string,
     nativeMeta?: { title?: string | null; updatedAt?: string },
+    executionInstanceId?: string,
   ): Promise<ResolvedSession> {
-    return this.sessionControl.attachNativeSessionWithTransport(internalAlias, agent, workspace, agentSessionId, nativeMeta);
+    return this.sessionControl.attachNativeSessionWithTransport(internalAlias, agent, workspace, agentSessionId, nativeMeta, executionInstanceId);
   }
 
   private createSessionInteractionOps(perfSpan?: PerfSpan): SessionInteractionOps {

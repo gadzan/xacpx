@@ -66,6 +66,24 @@ describe("switch intent protocol", () => {
     }
   });
 
+  test("accepts optional execution instance fields without changing existing payloads", () => {
+    expect(parseControlPayload(MSG.sessionsCreate, {
+      chatKey: "relay:account", alias: "work", agent: "codex", workspace: "backend", executionInstanceId: "instance-b",
+    })).toMatchObject({ executionInstanceId: "instance-b" });
+    expect(parseControlPayload(MSG.botsCreate, {
+      name: "Reviewer", agent: "codex", workspace: "backend", executionInstanceId: "instance-b",
+    })).toMatchObject({ executionInstanceId: "instance-b" });
+    expect(parseControlPayload(MSG.botsUpdate, {
+      id: "bot-1", executionInstanceId: null,
+    })).toMatchObject({ executionInstanceId: null });
+    expect(parseControlPayload(MSG.sessionSwitchSet, {
+      chatKey: "relay:account", sessionAlias: "work", target, targetInstanceId: "instance-b",
+    })).toMatchObject({ targetInstanceId: "instance-b" });
+    expect(parseControlPayload(MSG.topicsSwitchSet, {
+      conversationId: "conversation-1", topicId: "topic-1", target, targetInstanceId: "instance-b",
+    })).toMatchObject({ targetInstanceId: "instance-b" });
+  });
+
   test("validates Topic switch payloads and both cancel revision names", () => {
     expect(parseControlPayload(MSG.topicsSwitchSet, {
       conversationId: "conversation-1",
@@ -139,11 +157,17 @@ describe("switch intent protocol", () => {
         clearEpoch: 1,
         requestedAt: "2026-01-01T00:00:00.000Z",
       },
+      effectiveTarget: target,
+      executionInstanceId: target.instanceId,
     };
     expect(validControlEvent({ type: "conversation-topic-changed", topic })).toBe(true);
     expect(validControlEvent({
       type: "conversation-topic-changed",
       topic: { ...topic, pendingSwitch: { ...topic.pendingSwitch!, revision: -1 } },
+    })).toBe(false);
+    expect(validControlEvent({
+      type: "conversation-topic-changed",
+      topic: { ...topic, effectiveTarget: { agent: 1 } },
     })).toBe(false);
 
     const message: ConversationMessageDto = {
@@ -174,6 +198,20 @@ describe("switch intent protocol", () => {
         ...message,
         agentSwitch: { ...message.agentSwitch!, handoffMode: "unknown" },
       },
+    })).toBe(false);
+    expect(validControlEvent({
+      type: "session-agent-switch",
+      chatKey: "relay:acct",
+      sessionAlias: "work",
+      text: "Session engine switched",
+      agentSwitch: message.agentSwitch,
+    })).toBe(true);
+    expect(validControlEvent({
+      type: "session-agent-switch",
+      chatKey: "relay:acct",
+      sessionAlias: "work",
+      text: "Session engine switched",
+      agentSwitch: { ...message.agentSwitch!, resumeUsed: "yes" },
     })).toBe(false);
   });
 });

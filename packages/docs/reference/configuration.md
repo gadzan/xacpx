@@ -35,6 +35,7 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
   "agents": { ... },
   "workspaces": { ... },
   "orchestration": { ... },
+  "remoteExecution": { ... },
   "later": { ... }
 }
 ```
@@ -49,6 +50,17 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
   "orchestration": {}
 }
 ```
+
+## Remote execution hosting
+
+`remoteExecution` lets this daemon host same-account Relay sessions for another instance. It is disabled by default, and an empty allowlist denies every agent. Model credentials stay on the executing instance; filesystem and terminal calls from the remote agent are proxied back to the originating workspace.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `enabled` | `boolean` | No | Expose this daemon as a remote execution host. Defaults to `false`. |
+| `allowedAgents` | `string[]` | No | Agent names this daemon may execute for peers. Defaults to `[]` (deny all). |
+
+Sessions and Bots may set `executionInstanceId`; omitted means local. Switching instances always performs a full handoff and never resumes a parked native session across machines.
 
 ## Language
 

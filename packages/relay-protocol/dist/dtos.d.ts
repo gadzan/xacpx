@@ -71,6 +71,8 @@ export interface SessionDto {
     displayName?: string;
     /** Durable switch intent committed at the next send boundary. Absent on older cores. */
     pendingSwitch?: SwitchIntentDto;
+    /** Optional remote execution target; omitted means this instance's machine. */
+    executionInstanceId?: string;
 }
 /** Wire DTO for a configured agent on an instance. */
 export interface AgentDto {
@@ -311,6 +313,8 @@ export interface BotSummaryDto {
     workspace: string;
     model?: string;
     effort?: string;
+    /** Optional remote execution target; omitted means this instance's machine. */
+    executionInstanceId?: string;
     enabled: boolean;
     updatedAt: string;
     /** Monotonic per-Bot revision, bumped on every update. Lets the Web order
@@ -485,6 +489,10 @@ export interface TopicSummaryDto {
     defaultDirect?: true;
     /** Durable switch intent committed at the next send boundary. Absent on older cores. */
     pendingSwitch?: PendingTopicSwitchDto;
+    /** Latest committed remote execution target, when this Topic has switched. */
+    executionInstanceId?: string;
+    /** Current sticky Direct Topic execution target, including Agent/model/effort. */
+    effectiveTarget?: SwitchTargetDto;
 }
 export interface TopicImpactDto {
     topic: TopicSummaryDto;
@@ -1039,6 +1047,12 @@ export type ControlEventDto = {
     chatKey: string;
     sessionAlias: string;
     messages: SessionHistoryRowDto[];
+} | {
+    type: "session-agent-switch";
+    chatKey: string;
+    sessionAlias: string;
+    text: string;
+    agentSwitch: ConversationAgentSwitchDto;
 } | {
     type: "terminal-output";
     terminalId: string;

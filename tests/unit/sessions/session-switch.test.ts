@@ -65,6 +65,16 @@ test("a cancelled revision is never reused by the next selection", async () => {
   expect(sessions.getLogicalSessionRecord("relay:backend")?.pending_switch?.revision).toBe(2);
 });
 
+test("session creation and switch rebinding carry the execution instance", async () => {
+  const { sessions } = await fixture();
+  const remote = await sessions.createSession("relay:remote", "codex", "backend", { executionInstanceId: "instance-b" });
+  expect(remote.executionInstanceId).toBe("instance-b");
+  expect(sessions.getLogicalSessionRecord(remote.alias)?.execution_instance_id).toBe("instance-b");
+  const candidate = sessions.resolveSession(remote.alias, "claude", "backend", "fresh-remote");
+  await sessions.replaceSessionSwitchBinding(remote.alias, candidate, { agent: "claude", instanceId: "instance-c" });
+  expect(sessions.getLogicalSessionRecord(remote.alias)?.execution_instance_id).toBe("instance-c");
+});
+
 test("parked anchors persist and evict by engine key", async () => {
   const { sessions, store } = await fixture();
   const anchor: ParkedEngineAnchor = {

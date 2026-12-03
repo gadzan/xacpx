@@ -341,6 +341,7 @@ async function dispatchControlRequest(
         input.workspace,
         input.agentSessionId,
         input.model,
+        input.executionInstanceId,
       );
     }
     case MSG.sessionsNativeList: {
@@ -442,7 +443,7 @@ async function dispatchControlRequest(
       return await switchControl.setSessionSwitchIntent(
         input.chatKey,
         input.sessionAlias,
-        input.target,
+        { ...input.target, ...(input.targetInstanceId ? { instanceId: input.targetInstanceId } : {}) },
         input.reason,
       );
     }
@@ -1335,7 +1336,7 @@ async function dispatchControlRequest(
       return await switchControl.setTopicSwitchIntent(
         input.conversationId,
         input.topicId,
-        input.target,
+        { ...input.target, ...(input.targetInstanceId ? { instanceId: input.targetInstanceId } : {}) },
         input.reason,
       );
     }

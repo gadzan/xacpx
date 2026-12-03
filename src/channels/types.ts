@@ -14,6 +14,7 @@ import type {
   ConversationPromptResponseDto,
 } from "../control/conversation-control-dtos.js";
 import type { HumanIngressContext } from "../conversations/conversation-types.js";
+import type { RemoteAgentHost, RemoteSessionTransport } from "../remote-agent/remote-agent-contract.js";
 import type {
   ChannelElicitationDecision,
   ChannelElicitationMode,
@@ -191,6 +192,13 @@ export interface ChannelStartInput {
    * and a lifecycle-event subscription. Optional: text-only channels ignore it.
    */
   sessionResources?: SessionResourceCatalog;
+  /** B-side remote execution host constructed by the daemon. Optional for old plugins. */
+  remoteAgentHost?: RemoteAgentHost;
+  /** A-side Relay transport + authenticated instance identity, when connected. */
+  remoteAgentTransportReady?: (input: {
+    transport: RemoteSessionTransport;
+    instanceId?: string;
+  }) => void;
 }
 
 export interface OrchestrationDeliveryCallbacks {
