@@ -812,6 +812,50 @@ test("a concurrent reselection during a hot Direct switch rolls back the old mod
   }
 });
 
+test("a prepare failure after first materialization removes the provisional Direct runtime", async () => {
+  const h = await harness();
+  try {
+    await expect(h.runtime.prepareDirectSession(
+      { botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id },
+      async () => { throw new Error("command discovery rejected"); },
+    )).rejects.toThrow("command discovery rejected");
+    expect(Object.values(h.state.sessions).filter((session) => session.owner?.kind === "bot-direct")).toHaveLength(0);
+    expect(h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })).toBeUndefined();
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a failed first Direct materialization leaves no hidden session for the retry to adopt", async () => {
+  let verifyCalls = 0;
+  let failing = true;
+  const h = await harness({
+    verifyDirectEngine: async () => {
+      verifyCalls += 1;
+      if (failing) throw new Error("first materialization rejected");
+    },
+  });
+  try {
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
+    await h.send(h.topic.id, "first attempt", "first-fail-1");
+    const pending = h.store.getPendingTopicSwitch(h.topic.id)!;
+    expect(pending.target.agent).toBe("claude");
+    expect(verifyCalls).toBeGreaterThan(0);
+    expect(h.runner.calls).toHaveLength(0);
+    expect(Object.values(h.state.sessions).filter((session) => session.owner?.kind === "bot-direct")).toHaveLength(0);
+    expect(h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })).toBeUndefined();
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toBeUndefined();
+
+    failing = false;
+    await h.service.cancelTopicSwitchIntent(h.conversation.id, h.topic.id, pending.revision);
+    await h.send(h.topic.id, "retry original", "first-fail-2");
+    expect(h.runner.calls.length).toBeGreaterThan(0);
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls.at(-1)!.sessionAlias)?.agent).toBe("codex");
+  } finally {
+    h.store.close();
+  }
+});
+
 test("an unreachable Direct target keeps the pending intent and writes no boundary", async () => {
   const h = await harness({ verifyDirectEngine: async () => { throw new Error("target offline"); } });
   try {

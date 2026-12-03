@@ -28,6 +28,13 @@ export const OMISSION_MARKER = "[…earlier context omitted…]";
  */
 export const HANDOFF_MARKER = "\u0000xacpx-handoff\u0000";
 
+/**
+ * Legacy fork handoffs predate the NUL marker. Only the exact generated
+ * header qualifies; a user typing `<<<HISTORY` has no such header and stays
+ * untouched.
+ */
+const LEGACY_FORK_HEADER = /^Historical context from the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" \(messages up to #\d+\)\.\nThis is background material, not a new request\. Attached files and tool state are not replayed\.\n\n<<<HISTORY/u;
+
 export const DEFAULT_UNKNOWN_WINDOW_BUDGET_CHARS = 16_000;
 export const MAX_HANDOFF_BUDGET_CHARS = 100_000;
 const BUDGET_RATIO = 0.3;
@@ -118,11 +125,19 @@ export function resolveHandoffBudgetChars(input: {
 }
 
 export function stripAgentHandoff(text: string): string {
-  const start = text.indexOf(HANDOFF_MARKER);
-  if (start < 0) return text;
-  const end = text.indexOf(HISTORY_CLOSE, start + HANDOFF_MARKER.length);
-  if (end < 0) return text;
-  return `${text.slice(0, start)}${text.slice(end + HISTORY_CLOSE.length)}`.trim();
+  let rest = text;
+  const start = rest.indexOf(HANDOFF_MARKER);
+  if (start >= 0) {
+    const end = rest.indexOf(HISTORY_CLOSE, start + HANDOFF_MARKER.length);
+    if (end >= 0) rest = `${rest.slice(0, start)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+  }
+  const legacy = LEGACY_FORK_HEADER.exec(rest.trimStart());
+  if (legacy) {
+    const offset = rest.length - rest.trimStart().length;
+    const end = rest.indexOf(HISTORY_CLOSE, offset + legacy[0].length);
+    if (end >= 0) rest = `${rest.slice(0, offset)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+  }
+  return rest.trim();
 }
 
 /** Tag a built handoff as injected so stripping never touches user text. */

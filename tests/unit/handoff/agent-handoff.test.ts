@@ -47,6 +47,30 @@ test("stripAgentHandoff removes only the marked provider injection", () => {
   expect(stripAgentHandoff(pasted)).toBe(pasted);
 });
 
+test("legacy generated fork handoffs are stripped without touching user lookalikes", () => {
+  const generated = [
+    'Historical context from the Direct Topic "Release" (messages up to #3).',
+    "This is background material, not a new request. Attached files and tool state are not replayed.",
+    "",
+    "<<<HISTORY",
+    "Human #1: private old context",
+    ">>>END HISTORY",
+    "",
+    "visible user text",
+  ].join("\n");
+  expect(stripAgentHandoff(generated)).toBe("visible user text");
+
+  const lookalike = [
+    'Historical context from the Direct Topic "Release" (messages up to #3).',
+    "",
+    "<<<HISTORY",
+    "user-authored body",
+    ">>>END HISTORY",
+    "keep me",
+  ].join("\n");
+  expect(stripAgentHandoff(lookalike)).toBe(lookalike);
+});
+
 describe("agent-handoff budget", () => {
   test("derives 30% of the window, capped at 100k, defaulting to 16k", () => {
     expect(resolveHandoffBudgetChars({ targetContextWindow: 200_000 })).toBe(60_000);

@@ -270,7 +270,7 @@ test("rolls back to previous snapshot when ensureTransportSession fails", async 
   expect(ctx.rollbackSessionRecord).toHaveBeenCalledWith("review", expect.objectContaining({
     alias: "review",
     logical_session_id: "prev-id",
-  }));
+  }), { restoreIntentState: true });
   expect(ctx.useSession).not.toHaveBeenCalled();
   // Best-effort cleanup targets ONLY the fresh incarnation, never previous.
   expect(ctx.removeSession).toHaveBeenCalledTimes(1);

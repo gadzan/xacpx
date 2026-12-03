@@ -1209,6 +1209,23 @@ test("reply reaches ensureTransportSession via /session reset", async () => {
   expect(replies.some((m) => m.includes("正在启动"))).toBe(true);
 });
 
+test("a failed /session reset restores the original pending switch and clear epoch", async () => {
+  const { router, transport, sessions } = buildRouter();
+  await router.handle("wx:user", "/session new api-fix --agent codex --ws backend");
+  const before = structuredClone(sessions.getLogicalSessionRecord("api-fix")!);
+  const pending = await sessions.registerSessionSwitchIntent("api-fix", { agent: "claude" });
+  const withPending = structuredClone(sessions.getLogicalSessionRecord("api-fix")!);
+  (transport.ensureSession as ReturnType<typeof mock>).mockImplementation(async () => { throw new Error("No acpx session found"); });
+
+  await router.handle("wx:user", "/session reset");
+
+  const after = sessions.getLogicalSessionRecord("api-fix")!;
+  expect(after.pending_switch).toEqual(withPending.pending_switch);
+  expect(after.pending_switch?.revision).toBe(pending.revision);
+  expect(after.clear_epoch).toBe(before.clear_epoch);
+  expect(after.transport_session).toBe(before.transport_session);
+});
+
 test("weixin prompts pass reply quota context to the transport", async () => {
   const { sessions, transport } = buildRouter();
   const router = new CommandRouter(sessions, transport, undefined, undefined, undefined, undefined, undefined, new QuotaManager());

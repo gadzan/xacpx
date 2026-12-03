@@ -108,6 +108,7 @@ export class RemoteSessionClient {
     effort?: string;
     agentSessionId?: string;
     workspaceCwd?: string;
+    permissionMode?: RemoteSessionOpenPayload["permissionMode"];
   }): Promise<{ leaseId: string; sessionId: string; mirrorRoot: string }> {
     const workspaceCwd = input.workspaceCwd ?? this.options.workspaceCwd;
     const snapshot = await collectProjectInstructionSnapshot(workspaceCwd);
@@ -126,6 +127,7 @@ export class RemoteSessionClient {
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.agentSessionId ? { agentSessionId: input.agentSessionId } : {}),
+      ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
       handoff,
     };
     const opened = await this.options.transport.request<RemoteSessionOpenResult & { mirrorRoot: string }>(
@@ -159,13 +161,18 @@ export class RemoteSessionClient {
     return session;
   }
 
-  async prompt(leaseId: string, text: string): Promise<RemotePromptTurn> {
+  async prompt(leaseId: string, text: string, options: {
+    interactionId?: string;
+    permissionMode?: RemoteSessionPromptPayload["permissionMode"];
+  } = {}): Promise<RemotePromptTurn> {
     const session = this.session(leaseId);
     const payload: RemoteSessionPromptPayload = {
       leaseId,
       targetInstanceId: session.targetInstanceId,
       sessionId: session.sessionId,
       text,
+      ...(options.interactionId ? { interactionId: options.interactionId } : {}),
+      ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
     };
     const accepted = await this.options.transport.request<RemoteSessionPromptResult>(MSG.remoteSessionPrompt, payload);
     const result = Promise.withResolvers<XacpxTurnResult>();

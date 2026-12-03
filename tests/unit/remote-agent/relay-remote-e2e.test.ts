@@ -53,7 +53,7 @@ async function handle(message) {
   }
   const { id, method, params } = message;
   if (method === "initialize") return respond(id, { protocolVersion: 1, agentCapabilities: { fs: true, terminal: true } });
-  if (method === "session/new") return respond(id, { sessionId: "mock-session", configOptions: configOptions() });
+  if (method === "session/new") return respond(id, { sessionId: "mock-session-" + process.pid, configOptions: configOptions() });
   if (method === "session/set_model") { model = params.modelId; return respond(id, { configOptions: configOptions() }); }
   if (method === "session/set_config_option") {
     if (params.configId === "effort") effort = params.value;
@@ -68,6 +68,28 @@ async function handle(message) {
     const sessionId = params.sessionId;
     const promptText = params.prompt.map((part) => part.text ?? "").join("");
     if (promptText === "wait") { pendingPrompt = { id, sessionId }; return; }
+    if (promptText === "permission") {
+      const permission = await request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "perm-1", title: "Edit hello", kind: "edit", rawInput: { path: "hello.txt" } },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "permission:" + JSON.stringify(permission.result) } });
+      return respond(id, { stopReason: "end_turn" });
+    }
+    if (promptText === "elicit") {
+      const elicitation = await request("elicitation/create", {
+        sessionId,
+        mode: "form",
+        message: "Need an answer from the operator",
+        requestedSchema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] },
+      });
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "elicitation:" + JSON.stringify(elicitation.result) } });
+      return respond(id, { stopReason: "end_turn" });
+    }
     const read = await request("fs/read_text_file", { sessionId, path: "hello.txt" });
     await request("fs/write_text_file", { sessionId, path: "from-agent.txt", content: "written-over-relay" });
     const terminal = await request("terminal/create", {
@@ -286,7 +308,7 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
     const stack = await makeStack();
     stacks.push(stack);
     const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
-    expect(opened.sessionId).toBe("mock-session");
+    expect(opened.sessionId).toMatch(/^mock-session/);
     expect(JSON.stringify(stack.forwardedOpenPayloads)).not.toContain(stack.workspaceA);
     expect(JSON.stringify(stack.forwardedOpenPayloads)).toContain("AGENTS.md");
     expect((await readdir(path.join(opened.mirrorRoot, "fs"))).sort()).toEqual(["AGENTS.md"]);
@@ -322,6 +344,80 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
     await stack.client.closeSession(opened.leaseId);
     expect(stack.client.activeLeases()).toBe(0);
     expect(stack.host.activeLeases()).toBe(0);
+  });
+
+  test("B permission and elicitation requests round-trip through the Hub to A and resume execution", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const opened = await stack.client.openSession({
+      targetInstanceId: stack.b.id,
+      agent: "mock",
+      permissionMode: "approve-reads",
+    });
+    const interactions: Array<{ method: string; params: Record<string, unknown> }> = [];
+    stack.client.setInteractionHandler(async (request) => {
+      interactions.push({ method: request.method, params: request.params });
+      if (request.method === "resolvePermissionRequest") return { outcome: "allow_once" };
+      if (request.method === "resolveElicitationRequest") return { action: "accept", content: { answer: "approved" } };
+      return { action: "cancel" };
+    });
+
+    const permissionTurn = await stack.client.prompt(opened.leaseId, "permission", { interactionId: "turn-permission" });
+    const permissionEvents = await collect(permissionTurn.events);
+    expect(await permissionTurn.result).toMatchObject({ status: "completed" });
+    expect(permissionEvents.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
+      .toContain('permission:{"outcome":{"outcome":"selected","optionId":"allow"}}');
+
+    const elicitationTurn = await stack.client.prompt(opened.leaseId, "elicit", { interactionId: "turn-elicit" });
+    const elicitationEvents = await collect(elicitationTurn.events);
+    expect(await elicitationTurn.result).toMatchObject({ status: "completed" });
+    expect(elicitationEvents.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
+      .toContain('elicitation:{"action":"accept","content":{"answer":"approved"}}');
+
+    expect(interactions.map((entry) => entry.method)).toEqual(["resolvePermissionRequest", "resolveElicitationRequest"]);
+    expect(interactions[0]!.params).toMatchObject({ interactionId: "turn-permission", kind: "edit", availableOutcomes: ["allow_once", "reject_once"] });
+    expect(interactions[1]!.params).toMatchObject({ interactionId: "turn-elicit", agentName: "mock" });
+    expect(JSON.stringify(interactions)).not.toContain(stack.workspaceA);
+
+    await stack.client.closeSession(opened.leaseId);
+  });
+
+  test("B enforces A's approve-all and deny-all modes without a human route", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const interactions: string[] = [];
+    stack.client.setInteractionHandler(async (request) => {
+      interactions.push(request.method);
+      return { outcome: "reject_once" };
+    });
+
+    const approved = await stack.client.openSession({
+      targetInstanceId: stack.b.id,
+      agent: "mock",
+      permissionMode: "approve-all",
+    });
+    const allowedTurn = await stack.client.prompt(approved.leaseId, "permission");
+    const allowedEvents = await collect(allowedTurn.events);
+    expect(await allowedTurn.result).toMatchObject({ status: "completed" });
+    expect(allowedEvents.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
+      .toContain('permission:{"outcome":{"outcome":"selected","optionId":"allow"}}');
+
+    const denied = await stack.client.openSession({
+      targetInstanceId: stack.b.id,
+      agent: "mock",
+      permissionMode: "deny-all",
+    });
+    expect(stack.forwardedOpenPayloads.at(-1)).toMatchObject({ permissionMode: "deny-all" });
+    expect(denied.sessionId).not.toBe(approved.sessionId);
+    const deniedTurn = await stack.client.prompt(denied.leaseId, "permission");
+    const deniedEvents = await collect(deniedTurn.events);
+    expect(await deniedTurn.result).toMatchObject({ status: "completed" });
+    expect(deniedEvents.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
+      .toContain('permission:{"outcome":{"outcome":"selected","optionId":"reject"}}');
+    expect(interactions).toEqual([]);
+
+    await stack.client.closeSession(approved.leaseId);
+    await stack.client.closeSession(denied.leaseId);
   });
 
   test("the same remote lease completes three consecutive turns without stalling", async () => {

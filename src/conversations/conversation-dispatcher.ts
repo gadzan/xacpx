@@ -1596,7 +1596,7 @@ export class ConversationDispatcher {
     const switchSnapshot = existing ? this.runtime.captureDirectBinding(existing.id) : undefined;
     const rollbackRebuild = async (): Promise<void> => {
       if (!switchSnapshot) {
-        await this.runtime.releaseDirectWorkerForScope(work.memberTurn.botId, work.run.conversationId, work.run.topicId);
+        await this.runtime.discardDirectWorkerForScope(work.memberTurn.botId, work.run.conversationId, work.run.topicId);
         return;
       }
       await this.runtime.releaseDirectWorkerForAlias(switchSnapshot.binding.sessionAlias);
@@ -1901,7 +1901,7 @@ export class ConversationDispatcher {
         if (!switchSettled && directSwitch) {
           if (directSwitch.switchRollback) await directSwitch.switchRollback();
           else if (directSwitch.freshTransportSession) {
-            await this.runtime.releaseDirectWorkerForScope(work.memberTurn.botId, work.run.conversationId, work.run.topicId);
+            await this.runtime.discardDirectWorkerForScope(work.memberTurn.botId, work.run.conversationId, work.run.topicId);
           }
         }
         throw error;

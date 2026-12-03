@@ -32,49 +32,55 @@ export async function handleSessionResetCommand(
   try {
     const previousRecord = context.sessions.getLogicalSessionRecord(previous.alias);
     const previousSnapshot = previousRecord ? structuredClone(previousRecord) : null;
-    // Ordinary-session switch intents and native anchors belong to the old context.
-    await context.sessions.advanceSessionClearEpoch?.(previous.alias);
     const wasNative = previous.source === "agent-side";
 
     const stableTransportSession = stableCoordinatorSession(previous.transportSession);
     const freshTransportSession = context.sessions.buildFreshTransportSession(stableTransportSession);
 
     const releaseTransportReservation = await ops.reserveTransportSession(stableTransportSession);
+    // Ordinary-session switch intents and native anchors belong to the old
+    // context, but only after the transport slot is reserved: a failure here
+    // must leave the previous intent state untouched.
+    await context.sessions.advanceSessionClearEpoch?.(previous.alias);
     let persistedSession: ResolvedSession;
     try {
-      if (wasNative) {
-        persistedSession = await context.sessions.attachNativeSession({
-          alias: previous.alias,
-          agent: previous.agent,
-          workspace: previous.workspace,
-          transportSession: freshTransportSession,
-          ...(previous.agentCommand ? { transportAgentCommand: previous.agentCommand } : {}),
-          ...(previous.acpxAgent ? { transportAcpxAgent: previous.acpxAgent } : {}),
-          ...(previous.agentArgv ? { transportAgentArgv: previous.agentArgv } : {}),
-          updatedAt: new Date(ops.now()).toISOString(),
-        });
-      } else {
-        persistedSession = await context.sessions.attachSession(
-          previous.alias,
-          previous.agent,
-          previous.workspace,
-          freshTransportSession,
-          previous.agentCommand,
-          previous.acpxAgent,
-          previous.agentArgv,
-        );
+      try {
+        if (wasNative) {
+          persistedSession = await context.sessions.attachNativeSession({
+            alias: previous.alias,
+            agent: previous.agent,
+            workspace: previous.workspace,
+            transportSession: freshTransportSession,
+            ...(previous.agentCommand ? { transportAgentCommand: previous.agentCommand } : {}),
+            ...(previous.acpxAgent ? { transportAcpxAgent: previous.acpxAgent } : {}),
+            ...(previous.agentArgv ? { transportAgentArgv: previous.agentArgv } : {}),
+            updatedAt: new Date(ops.now()).toISOString(),
+          });
+        } else {
+          persistedSession = await context.sessions.attachSession(
+            previous.alias,
+            previous.agent,
+            previous.workspace,
+            freshTransportSession,
+            previous.agentCommand,
+            previous.acpxAgent,
+            previous.agentArgv,
+          );
+        }
+      } catch (error) {
+        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
+        throw error;
       }
-
       try {
         await ops.ensureTransportSession(persistedSession);
         const exists = await ops.checkTransportSession(persistedSession);
         if (!exists) {
-          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot);
+          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
           await cleanupFreshIncarnation(context, persistedSession);
           return { text: t().misc.sessionResetFailed(previous.alias) };
         }
       } catch (error) {
-        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot);
+        await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
         await cleanupFreshIncarnation(context, persistedSession);
         return renderTransportError(persistedSession, error);
       }
@@ -135,7 +141,7 @@ export async function handleSessionResetCommand(
       // fresh-ensure failure.
       if (previous.transportEngine === "runtime") {
         if (!context.transport.releaseLogicalSession) {
-          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot);
+          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
           await cleanupFreshIncarnation(context, persistedSession);
           await context.logger.info(
             "session.reset.release_unsupported",
@@ -147,7 +153,7 @@ export async function handleSessionResetCommand(
         try {
           await context.transport.releaseLogicalSession(previous);
         } catch (error) {
-          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot);
+          await context.sessions.rollbackSessionRecord(previous.alias, previousSnapshot, { restoreIntentState: true });
           await cleanupFreshIncarnation(context, persistedSession);
           await context.logger.info(
             "session.reset.release_previous_failed",
