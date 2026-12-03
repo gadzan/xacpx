@@ -110,6 +110,43 @@ test("legacy generated fork handoffs are stripped without touching user lookalik
   }
 });
 
+test("an empty legacy delta block is stripped before its boundary and before later blocks", () => {
+  const emptyDelta = buildAgentHandoff({
+    sourceTitle: "Release",
+    surface: "Direct Topic",
+    reason: "switch model",
+    mode: "delta",
+    history: [],
+  }).text;
+  expect(emptyDelta).toEndWith(`${HISTORY_OPEN}\n${HISTORY_CLOSE}`);
+
+  const laterSwitch = buildAgentHandoff({
+    sourceTitle: "Release",
+    surface: "Direct Topic",
+    reason: "switch model",
+    history: [textMessage("user", "private old context")],
+  }).text;
+  const laterFork = [
+    'Historical context from the Direct Topic "Release" (messages up to #3).',
+    "This is background material, not a new request. Attached files and tool state are not replayed.",
+    "",
+    HISTORY_OPEN,
+    "Human #1: private old context",
+    HISTORY_CLOSE,
+  ].join("\n");
+  const profile = { name: "Reviewer", instructions: "Be concise." };
+  const userText = "Ship it.  \n";
+  const expected = composeBotTurnPrompt(profile, userText);
+  for (const historicalContext of [
+    emptyDelta,
+    `${emptyDelta}\n\n${laterSwitch}`,
+    `${emptyDelta}\n\n${laterFork}`,
+  ]) {
+    const composed = composeBotTurnPrompt(profile, userText, undefined, undefined, historicalContext);
+    expect(stripAgentHandoff(composed)).toBe(expected);
+  }
+});
+
 describe("agent-handoff budget", () => {
   test("derives 30% of the window, capped at 100k, defaulting to 16k", () => {
     expect(resolveHandoffBudgetChars({ targetContextWindow: 200_000 })).toBe(60_000);
