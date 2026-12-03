@@ -31,10 +31,7 @@ export const config: ConfigMessages = {
   languageInvalid: "language 只支持：en、zh",
 
   // applySupportedConfigUpdate — transport.type
-  transportTypeInvalid: "transport.type 只支持：acpx-cli、acpx-bridge",
-
-  // applySupportedConfigUpdate — transport.command
-  transportCommandEmpty: "transport.command 不能为空。",
+  transportTypeInvalid: "transport.type 只支持：acpx-bridge",
 
   // applySupportedConfigUpdate — transport.permissionMode
   transportPermissionModeInvalid: "transport.permissionMode 只支持：approve-all、approve-reads、deny-all",

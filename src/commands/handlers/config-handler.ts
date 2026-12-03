@@ -18,7 +18,6 @@ import {
 const SUPPORTED_CONFIG_PATHS = [
   "language",
   "transport.type",
-  "transport.command",
   "transport.sessionInitTimeoutMs",
   "transport.permissionMode",
   "transport.nonInteractivePermissions",
@@ -118,7 +117,7 @@ export async function handleConfigSet(
         throw error;
       }
     }
-    if (path === "transport.type" || path === "transport.command") {
+    if (path === "transport.type") {
       // Scheme A: persist the file edit but do NOT hot-apply it to the live
       // config — the live transport object cannot be rebuilt in place, and a
       // split-brain affinity selector would persist Runtime bindings the
@@ -148,13 +147,10 @@ function planSupportedConfigUpdate(
       return { rawPath: ["language"], value: rawValue, renderedValue: rawValue };
     }
     case "transport.type": {
-      const parsed = parseEnum(rawValue, ["acpx-cli", "acpx-bridge"]);
+      const parsed = parseEnum(rawValue, ["acpx-bridge"]);
       if (!parsed) return { error: c.transportTypeInvalid };
       return { rawPath: ["transport", "type"], value: parsed, renderedValue: parsed };
     }
-    case "transport.command":
-      if (!rawValue.trim()) return { error: c.transportCommandEmpty };
-      return { rawPath: ["transport", "command"], value: rawValue, renderedValue: rawValue };
     case "transport.sessionInitTimeoutMs": {
       const parsed = parsePositiveNumber(rawValue, "transport.sessionInitTimeoutMs");
       if ("error" in parsed) return parsed;

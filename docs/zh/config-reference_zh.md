@@ -544,7 +544,7 @@ xacpx channel add <channel-type>
 
 #### xacpx 托管启动 alias
 
-结构化启动（托管 Codex/Claude pin、hermes 与 antigravity shim、本地 fallback、用户 `argv`）使用内容寻址 identity（`xacpx-managed-<driver>-<sha256-prefix>`）标记。这个标签属于 xacpx 自己：它用作会话记录的 key，因此修改 argv 会开始一个新会话，而旧记录仍可继续使用。xacpx 不会为它们写 agent 配置 —— 不会向 agent home 合并任何内容，不会原地修改 `agents` 节点，也不会自动清理 alias。升级绝不会删除或关闭已有会话。
+结构化启动（托管 Codex/Claude pin、hermes shim、本地 fallback、用户 `argv`）使用内容寻址 identity（`xacpx-managed-<driver>-<sha256-prefix>`）标记。这个标签属于 xacpx 自己：它用作会话记录的 key，因此修改 argv 会开始一个新会话，而旧记录仍可继续使用。xacpx 不会为它们写 agent 配置 —— 不会向 agent home 合并任何内容，不会原地修改 `agents` 节点，也不会自动清理 alias。升级绝不会删除或关闭已有会话。
 
 ### Claude 第三方 provider 设置
 
@@ -627,7 +627,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 | `reasonix` | `"reasonix"` | 无（使用 `reasonix acp`；`reasonix` 是 xacpx 本地 fallback，不在内置表中） |
 | `trae` | `"trae"` | 无（使用内置启动表） |
 | `zeroclaw` | `"zeroclaw"` | 无（使用内置启动表） |
-| `antigravity` | `"antigravity"` | 无（通过 xacpx 内置 ACP shim 启动，见下方）。需要在 PATH 上安装独立的 Antigravity ACP runtime（Windows 上为 `agy_acp_server.par`/`.exe`），并在 `GEMINI_HOME` 下有已登录 profile；`xacpx doctor` 会报告缺少哪一半 |
+| `antigravity` | `"antigravity"` | 无（使用内置启动表，见下方）。需要在 PATH 上安装独立的 Antigravity ACP runtime（Windows 上为 `agy_acp_server.par`/`.exe`），并在 `GEMINI_HOME` 下有已登录 profile；`xacpx doctor` 会报告缺少哪一半 |
 | `devin` | `"devin"` | 无（使用内置启动表） |
 | `fast-agent` | `"fast-agent"` | 无（使用内置启动表；通过 `uvx` 启动，因此 PATH 上需要有 `uvx`） |
 | `fx` | `"fx"` | 无（使用内置启动表） |
@@ -635,7 +635,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 
 `hermes` 不在 xacpx 复制的内置启动表中，因此 xacpx 会在 spawn 时提供其启动命令：一个随包分发的 stdio shim（`dist/adapters/hermes-acp-shim.js`），它运行 `hermes acp`，并从 initialize 响应中剥离 advertise 的 `sessionCapabilities.resume`。这绕过了 hermes-agent 每次 `session/resume` 都重放完整 transcript 的缺陷（[NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)），让受能力门控的 attach 回退到带重放保护的 `session/load`，而不是 `session/resume`；shim 命令在运行时解析，绝不写入 `config.json`。它需要本机安装 [Hermes Agent](https://hermes-agent.nousresearch.com/) 及其 ACP 额外组件（`uv pip install -e '.[acp]'`），并在 `~/.hermes/` 下配置好 provider 凭据。显式设置 `agents.<name>.command`（字面值 `hermes acp` 除外，它被视为模板默认值）会绕过 shim。注意 shim 命令内嵌了 node 可执行文件和 xacpx 安装路径，因此升级 node 或移动安装位置会改变会话记录所用的命令字符串 —— 此时 xacpx 会为 hermes 新建会话，而不是复用旧会话。
 
-`antigravity` 通过一个随包分发的 stdio shim（`dist/adapters/antigravity-acp-shim.js`）启动，它会 spawn Antigravity ACP runtime，并且只改写 initialize 响应中的一个字段（`agentInfo.name`，`antigravity-acp` → `antigravity`）。这项改写沿袭自旧引擎；旧引擎用这个自报名称拒绝 agent 的固定选项问题，而 xacpx 自己的处理不读取它 —— 交互问题按 `interaction_` tool-call id 识别，通过正常 elicitation 流程渲染为表单，所选答案再映射回精确的 `optionId`。其余内容均原样透传。shim 命令在运行时解析，绝不写入 `config.json`；由于启动 argv 是会话 identity 的一部分，通过 shim 添加 antigravity 会为它新建会话记录。显式设置 `agents.<name>.command` 或 `argv` 会绕过 shim。
+`antigravity` 直接使用内置启动表，不涉及随包 shim 或 agent 名称改写。交互问题按 `interaction_` tool-call id 识别，通过正常 elicitation 流程渲染为表单，所选答案再映射回精确的 `optionId`。显式设置 `agents.<name>.command` 或 `argv` 仍会覆盖内置启动方式。
 
 Antigravity 还需要两项 xacpx 无法创建的东西，`xacpx doctor` 会报告这两项：PATH 上的 ACP runtime 可执行文件（需单独下载，不来自 Antigravity IDE/CLI），以及 `GEMINI_HOME`（默认 `~/.gemini`）下已登录、选择了可无人值守启动的认证类型（`oauth-personal`、API key 或缓存 token）的 profile。首次登录必须通过交互式 ACP 客户端完成一次。
 

@@ -577,8 +577,8 @@ value that cannot spawn fails closed instead of being silently replaced. No
 
 #### xacpx-managed launch aliases
 
-Structured launches (managed Codex/Claude pins, the hermes and antigravity shims,
-local fallbacks, and user `argv`) are labelled with content-addressed identities
+Structured launches (managed Codex/Claude pins, the hermes shim, local fallbacks,
+and user `argv`) are labelled with content-addressed identities
 (`xacpx-managed-<driver>-<sha256-prefix>`). The label is xacpx's own: it keys the
 session record, so changing the argv starts a new session while old records keep
 working. xacpx writes no agent configuration for them — nothing is merged into an
@@ -682,7 +682,7 @@ The following built-in templates are used when you send `/agent add <name>` via 
 | `reasonix` | `"reasonix"` | None (uses `reasonix acp`; `reasonix` is an xacpx-local fallback, not in the built-in table) |
 | `trae` | `"trae"` | None (uses the built-in launch table) |
 | `zeroclaw` | `"zeroclaw"` | None (uses the built-in launch table) |
-| `antigravity` | `"antigravity"` | None (launched through xacpx's bundled ACP shim, see below). Needs the separate Antigravity ACP runtime (`agy_acp_server.par`, `.exe` on Windows) on PATH and a signed-in profile under `GEMINI_HOME`; `xacpx doctor` reports whichever half is missing. |
+| `antigravity` | `"antigravity"` | None (uses the built-in launch table, see below). Needs the separate Antigravity ACP runtime (`agy_acp_server.par`, `.exe` on Windows) on PATH and a signed-in profile under `GEMINI_HOME`; `xacpx doctor` reports whichever half is missing. |
 | `devin` | `"devin"` | None (uses the built-in launch table) |
 | `fast-agent` | `"fast-agent"` | None (uses the built-in launch table; launched via `uvx`, so needs `uvx` on PATH) |
 | `fx` | `"fx"` | None (uses the built-in launch table) |
@@ -690,7 +690,7 @@ The following built-in templates are used when you send `/agent add <name>` via 
 
 `hermes` is not in the built-in launch table xacpx copies, so xacpx supplies its launch command at spawn time: a bundled stdio shim (`dist/adapters/hermes-acp-shim.js`) that runs `hermes acp` and strips the advertised `sessionCapabilities.resume` from the initialize response. This works around hermes-agent replaying the full transcript on every `session/resume` ([NousResearch/hermes-agent#32201](https://github.com/NousResearch/hermes-agent/issues/32201)) by making the capability-gated attach fall back to `session/load` — the replay-guarded path — instead of `session/resume`; the shim command is resolved at runtime and never written into `config.json`. It requires [Hermes Agent](https://hermes-agent.nousresearch.com/) installed locally with its ACP extra (`uv pip install -e '.[acp]'`) and provider credentials configured under `~/.hermes/`. Setting an explicit `agents.<name>.command` (other than the literal `hermes acp`, which is treated as the template default) bypasses the shim. Note that the shim command embeds the node executable and xacpx install paths, so upgrading node or relocating the install changes the command string the session record is keyed by — xacpx then starts a fresh session for hermes instead of reusing the old one.
 
-`antigravity` is launched through a bundled stdio shim (`dist/adapters/antigravity-acp-shim.js`) that spawns the Antigravity ACP runtime and rewrites exactly one field of the initialize response (`agentInfo.name`, `antigravity-acp` → `antigravity`). The rewrite is a carry-over from the previous engine, which used that self-reported name to refuse the agent's fixed-choice questions; xacpx's own handling does not consult it — interaction questions are recognised by their `interaction_` tool-call id, rendered as a form through the normal elicitation pipeline, and the chosen answer is mapped back onto the exact `optionId`. Everything else is raw passthrough. The shim command is resolved at runtime and never written into `config.json`, and because the launch argv is part of the session identity, adding antigravity through the shim starts a fresh session record for it. Setting an explicit `agents.<name>.command` or `argv` bypasses the shim.
+`antigravity` uses the built-in launch table directly; no bundled shim or agent-name rewrite is involved. Interaction questions are recognised by their `interaction_` tool-call id, rendered as a form through the normal elicitation pipeline, and the chosen answer is mapped back onto the exact `optionId`. An explicit `agents.<name>.command` or `argv` still overrides the built-in launch.
 
 Antigravity also needs two things xacpx cannot create, both reported by `xacpx doctor`: the ACP runtime executable on `PATH` (a separate download from the Antigravity IDE/CLI), and a signed-in profile under `GEMINI_HOME` (default `~/.gemini`) selecting an auth type that can start unattended (`oauth-personal`, an API key, or a cached token). The first sign-in must be completed once through an interactive ACP client.
 

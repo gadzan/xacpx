@@ -184,7 +184,7 @@ packages/channel-<name>/
 
 | Script | 作用 |
 | --- | --- |
-| `bun run build` | 主包：`bun build` 出 `dist/cli.js`、`dist/bridge/bridge-main.js`、`dist/bridge/engine/runtime/runtime-worker-main.js`、adapter 守卫（`dist/adapters/hermes-acp-shim.js`、`antigravity-acp-shim.js`、`acp-output-guard-main.js`、`acp-read-only-guard-main.js`）、`dist/conversations/default-router-main.js` 与 `dist/plugin-api.js` + `tsc -p tsconfig.plugin-api.json` 出 `dist/plugin-api.d.ts` |
+| `bun run build` | 主包：`bun build` 出 `dist/cli.js`、`dist/bridge/bridge-main.js`、`dist/bridge/engine/runtime/runtime-worker-main.js`、adapter shim 和守卫（`dist/adapters/hermes-acp-shim.js`、`acp-output-guard-main.js`、`acp-read-only-guard-main.js`）、`dist/conversations/default-router-main.js` 与 `dist/plugin-api.js` + `tsc -p tsconfig.plugin-api.json` 出 `dist/plugin-api.d.ts` |
 | `bun run build:plugin-api` | 单独刷新 `dist/plugin-api.d.ts`（写新公共类型时用） |
 | `bun run build:channel-feishu` | 主包 + feishu 插件 |
 | `bun run build:channel-yuanbao` | 主包 + yuanbao 插件 |

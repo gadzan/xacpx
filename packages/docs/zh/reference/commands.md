@@ -198,7 +198,6 @@
 
 **固定字段：**
 - `transport.type`
-- `transport.command`（已退役；为兼容仍会写入，但不再读取）
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`

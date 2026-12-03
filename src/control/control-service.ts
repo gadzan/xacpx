@@ -130,11 +130,10 @@ import {
 } from "./turn-support";
 import type { PeerInterruptEvent } from "./turn-queue";
 import type { UploadStore } from "./upload-store.js";
-import { dedupeStreamedSuffix, SessionTurnRunner } from "./session-turn-runner";
+import { dedupeStreamedSuffix, SessionTurnRunner, type SessionTurnRunnerDeps, type TurnRequest } from "./session-turn-runner";
 import { TurnQueue } from "./turn-queue";
 import {
   BRIDGE_REQUEST_TIMEOUT_GRACE_MS,
-  DEFAULT_MANAGEMENT_COMMAND_TIMEOUT_MS,
   DEFAULT_SESSION_INIT_TIMEOUT_MS,
   isCommandTimeoutError,
 } from "../transport/command-timeouts";
@@ -157,6 +156,10 @@ import type {
 import { resolveGroupDefaultRouting } from "../conversations/conversation-types";
 import { assertOrdinarySessionAddressable } from "../sessions/ordinary-session-guard";
 import { isHiddenProductSessionOwner } from "../state/types";
+import { classifySwitchPlan, PendingHandoffRegistry, type SwitchIntentRecord, type SwitchTarget } from "../handoff/switch-intent";
+import { buildAgentHandoff } from "../handoff/agent-handoff";
+import { parkedEngineKeyOf, type ParkedEngineAnchor } from "../handoff/parked-engines";
+import { stableCoordinatorSession } from "../orchestration/coordinator-identity";
 import {
   toBotDetail,
   toBotSummary,
@@ -186,9 +189,6 @@ import {
   type RunAbandonRequestDto,
   type RunControlRequestDto,
 } from "./conversation-control-dtos";
-
-const MODEL_SET_SETTLE_BUDGET_MS =
-  2 * (DEFAULT_MANAGEMENT_COMMAND_TIMEOUT_MS + BRIDGE_REQUEST_TIMEOUT_GRACE_MS);
 
 /** Re-read cadence for a pending catalog, backing off to the ceiling; past the
  *  budget the wait ends and the next read starts a new one. */
@@ -228,6 +228,13 @@ export interface ModelSetRequestOptions {
   deadlineAt?: number;
 }
 
+export interface SessionSwitchState {
+  current: { agent: string; model?: string; effort?: string };
+  pending?: SwitchIntentRecord;
+  parkedEngines: Record<string, ParkedEngineAnchor>;
+  clearEpoch: number;
+}
+
 export interface ControlSessionInfo {
   alias: string;
   agent: string;
@@ -258,6 +265,8 @@ export interface ControlSessionInfo {
   agentCommand?: string;
   /** Cosmetic relay-web display label; omitted when unset so the wire stays minimal. */
   displayName?: string;
+  /** Selection waiting for the next send boundary; never mutates the live turn. */
+  pendingSwitch?: SwitchIntentRecord;
 }
 
 export interface ControlAgentInfo {
@@ -311,12 +320,25 @@ export interface ControlServiceDeps {
     | "removeSession"
     | "useSession"
     | "resolveAliasForChat"
+    | "hasPendingSessionSwitch"
     | "getSession"
     | "getResolvedSessionByInternalAlias"
     | "setSessionModel"
     | "setSessionEffort"
     | "setDisplayName"
     | "getLogicalSessionRecord"
+    | "registerSessionSwitchIntent"
+    | "claimSessionSwitchIntent"
+    | "cancelSessionSwitchIntent"
+    | "consumeSessionSwitchIntent"
+    | "parkSessionEngine"
+    | "evictParkedSessionEngine"
+    | "replaceSessionSwitchBinding"
+    | "recordSessionNativeIdentity"
+    | "rollbackSessionRecord"
+    | "resolveSession"
+    | "buildFreshTransportSession"
+    | "tryReserveSessionAliasOperation"
   > & {
     listCapabilityTargets?(agent: string, workspace: string): ReturnType<SessionService["listCapabilityTargets"]>;
   };
@@ -325,6 +347,7 @@ export interface ControlServiceDeps {
   transport: Pick<
     SessionTransport,
     "prepareSessionCommands" | "setModel" | "getSessionModel" | "setSessionEffort" | "getSessionEffort" | "probeAgentCapabilities"
+    | "ensureSession" | "hasSession" | "resumeAgentSession" | "releaseLogicalSession" | "freeWarmProcess" | "getAgentSessionId"
   >;
   // Full-lifecycle session creator (resolve → ensure acpx session → bind),
   // wired to CommandRouter.createSessionWithTransport in main.ts. Replaces the
@@ -384,6 +407,8 @@ export interface ControlServiceDeps {
   /** Durable ordinary-session fork records + handoff text. Absent makes the
    *  `session.fork.handoff.v1` probe fail closed. */
   sessionForks?: SessionForkStore;
+  /** Local instance identity used to reject cross-machine native resume. */
+  instanceId?: string;
   /** Test seam for the acpx-record history read; production uses the canonical scan. */
   readSessionForkHistory?: typeof readTransportSessionHistory;
   /**
@@ -747,12 +772,14 @@ export class ControlService {
   private readonly completionResults = new Map<string, ConversationCompletions["commands"]>();
   private readonly completionPreparations = new Map<string, Promise<ConversationCompletions["commands"]>>();
   private readonly runner: SessionTurnRunner;
+  private readonly sessionRunnerDeps: SessionTurnRunnerDeps;
   private readonly turnQueue: TurnQueue;
   /** Per-request-id fork serialization: overlapping same-id forks wait here so
    *  the second hits the replay path instead of racing target creation. */
   private readonly forkCreationTails = new Map<string, Promise<void>>();
   private readonly workspaceGit: WorkspaceGit;
   private readonly sessionConfigSetTails = new Map<string, Promise<void>>();
+  private readonly pendingHandoffs = new PendingHandoffRegistry();
   /** Monotonic per-session model-selection generation; background reconciliation only
    *  persists while it still owns the newest user selection. */
   private readonly modelMutationGenerations = new Map<string, number>();
@@ -800,7 +827,7 @@ export class ControlService {
           return null;
         }
       : undefined;
-    this.runner = new SessionTurnRunner({
+    this.sessionRunnerDeps = {
       agent: deps.agent,
       sessions: deps.sessions,
       events: deps.events,
@@ -809,10 +836,17 @@ export class ControlService {
       ...(deps.sessionForks ? { sessionForks: deps.sessionForks } : {}),
       ...(deps.agentMessaging ? { agentMessaging: deps.agentMessaging } : {}),
       ...(resolveAgentTarget ? { resolveAgentTarget } : {}),
-    });
+    };
+    this.runner = new SessionTurnRunner(this.sessionRunnerDeps);
     this.turnQueue = new TurnQueue({
-      runTurn: (req, signal, onActivity) =>
-        this.runner.run(req, signal, onActivity),
+      runTurn: (req, signal, onActivity) => {
+        const switchAlias = req.boundSessionAlias ?? req.sessionAlias;
+        const hasPendingSwitch = this.deps.sessions.hasPendingSessionSwitch?.(req.chatKey, req.sessionAlias)
+          ?? this.deps.sessions.getLogicalSessionRecord?.(switchAlias)?.pending_switch !== undefined;
+        return hasPendingSwitch
+          ? this.runSessionSwitchTurn(req, signal, onActivity)
+          : this.runner.run(req, signal, onActivity);
+      },
       ...(this.deps.turnIdleTimeoutMs
         ? { turnIdleTimeoutMs: this.deps.turnIdleTimeoutMs }
         : {}),
@@ -1136,7 +1170,7 @@ export class ControlService {
     };
   }
 
-  /** Switch a session's model (acpx validates the id) and persist the override. */
+  /** Register a model selection for the next send; live turns are never mutated. */
   async setSessionModel(
     chatKey: string,
     alias: string,
@@ -1145,46 +1179,101 @@ export class ControlService {
   ): Promise<{ current?: string; applied: boolean; pending?: boolean }> {
     const session = await this.resolveControlSession(chatKey, alias);
     if (!session) throw new Error("session not found");
-    const setModel = this.deps.transport.setModel?.bind(this.deps.transport);
-    if (!setModel)
-      throw new Error("the active transport does not support switching models");
-    return await this.runSessionConfigSetExclusive(session.alias, async () => {
-      if (
-        typeof options.deadlineAt === "number" &&
-        Number.isFinite(options.deadlineAt) &&
-        (this.deps.now?.() ?? Date.now()) + MODEL_SET_SETTLE_BUDGET_MS >
-          options.deadlineAt
-      ) {
-        throw new Error(
-          "model switch deadline is too close to safely start the queued operation",
-        );
-      }
-      const mutationGeneration = this.nextModelMutationGeneration(
-        session.alias,
-      );
-      try {
-        await setModel(session, modelId);
-      } catch (error) {
-        // A process timeout is ambiguous: acpx may have applied the model before it
-        // stopped responding. Reconciling inline would spend a second full timeout
-        // budget on an already-slow request, so report the ambiguity immediately and
-        // adopt the authoritative transport state in the background.
-        if (
-          !isCommandTimeoutError(error) ||
-          !this.deps.transport.getSessionModel
-        )
-          throw error;
-        this.scheduleModelTimeoutReconcile(
-          session,
-          modelId,
-          mutationGeneration,
-          error,
-        );
-        return { current: undefined, applied: false, pending: true };
-      }
-      await this.deps.sessions.setSessionModel(session.alias, modelId);
-      return { current: modelId, applied: true };
+    if (
+      typeof options.deadlineAt === "number" &&
+      Number.isFinite(options.deadlineAt) &&
+      (this.deps.now?.() ?? Date.now()) > options.deadlineAt
+    ) {
+      throw new Error("model switch deadline has expired");
+    }
+    const previous = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch?.target;
+    await this.deps.sessions.registerSessionSwitchIntent(session.alias, {
+      ...(previous?.instanceId !== undefined ? { instanceId: previous.instanceId } : {}),
+      agent: previous?.agent ?? session.agent,
+      model: modelId.trim(),
+      ...(previous?.effort !== undefined
+        ? { effort: previous.effort }
+        : previous && previous.agent !== session.agent
+          ? {}
+          : session.effort !== undefined ? { effort: session.effort } : {}),
     });
+    this.deps.events.emit({ type: "sessions-changed" });
+    return { current: session.model, applied: false, pending: true };
+  }
+
+  /** Register a complete ordinary-session switch selection for the next send. */
+  async setSessionSwitchIntent(
+    chatKey: string,
+    alias: string,
+    target: SwitchTarget,
+    reason?: string,
+  ): Promise<{ pending: SessionSwitchState["pending"] }> {
+    const session = await this.resolveControlSession(chatKey, alias);
+    if (!session) throw new Error("session not found");
+    const normalized = { ...target, agent: target.agent.trim() };
+    if (!this.deps.agents.list().some((entry) => entry.name === normalized.agent)) {
+      throw new Error(`agent "${target.agent}" is not registered`);
+    }
+    const pending = await this.deps.sessions.registerSessionSwitchIntent(session.alias, normalized, reason);
+    this.deps.events.emit({ type: "sessions-changed" });
+    return { pending };
+  }
+
+  /** Register an agent selection, retaining any pending model/effort choice. */
+  async setSessionAgentIntent(
+    chatKey: string,
+    alias: string,
+    agent: string,
+    reason?: string,
+  ): Promise<{ current: string; applied: false; pending: SessionSwitchState["pending"] }> {
+    const session = await this.resolveControlSession(chatKey, alias);
+    if (!session) throw new Error("session not found");
+    if (!this.deps.agents.list().some((entry) => entry.name === agent.trim())) {
+      throw new Error(`agent "${agent}" is not registered`);
+    }
+    const previous = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch?.target;
+    const pending = await this.deps.sessions.registerSessionSwitchIntent(session.alias, {
+      ...(previous?.instanceId !== undefined ? { instanceId: previous.instanceId } : {}),
+      agent: agent.trim(),
+      ...(previous?.model !== undefined
+        ? { model: previous.model }
+        : agent.trim() === session.agent && session.model !== undefined ? { model: session.model } : {}),
+      ...(previous?.effort !== undefined
+        ? { effort: previous.effort }
+        : agent.trim() === session.agent && session.effort !== undefined ? { effort: session.effort } : {}),
+    }, reason);
+    this.deps.events.emit({ type: "sessions-changed" });
+    return { current: session.agent, applied: false, pending };
+  }
+
+  /** Cancel only the observed selection revision; a newer reselection survives. */
+  async cancelSessionSwitchIntent(
+    chatKey: string,
+    alias: string,
+    expectedRevision?: number,
+  ): Promise<{ cancelled: boolean; pending?: SessionSwitchState["pending"] }> {
+    const session = await this.resolveControlSession(chatKey, alias);
+    if (!session) throw new Error("session not found");
+    const cancelled = await this.deps.sessions.cancelSessionSwitchIntent(session.alias, expectedRevision);
+    if (cancelled) this.deps.events.emit({ type: "sessions-changed" });
+    const pending = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch;
+    return { cancelled, ...(pending ? { pending: structuredClone(pending) } : {}) };
+  }
+
+  async getSessionSwitchState(chatKey: string, alias: string): Promise<SessionSwitchState> {
+    const session = await this.resolveControlSession(chatKey, alias);
+    if (!session) throw new Error("session not found");
+    const record = this.deps.sessions.getLogicalSessionRecord?.(session.alias);
+    return {
+      current: {
+        agent: session.agent,
+        ...(session.model !== undefined ? { model: session.model } : {}),
+        ...(session.effort !== undefined ? { effort: session.effort } : {}),
+      },
+      ...(record?.pending_switch ? { pending: structuredClone(record.pending_switch) } : {}),
+      parkedEngines: structuredClone(record?.parked_engines ?? {}),
+      clearEpoch: record?.clear_epoch ?? 0,
+    };
   }
 
   /** Read the reasoning-effort values advertised by the session's adapter. */
@@ -1228,63 +1317,262 @@ export class ControlService {
     );
   }
 
-  /** Set the adapter-advertised reasoning effort for a session. */
+  /** Register an effort selection for the next send; live turns are never mutated. */
   async setSessionEffort(
     chatKey: string,
     alias: string,
     effort: string,
-  ): Promise<{ current?: string; applied: boolean }> {
+  ): Promise<{ current?: string; applied: boolean; pending?: boolean }> {
     const session = await this.resolveControlSession(chatKey, alias);
     if (!session) throw new Error("session not found");
-    const setEffort = this.deps.transport.setSessionEffort?.bind(
-      this.deps.transport,
-    );
-    if (!setEffort)
-      throw new Error(
-        "the active transport does not support setting reasoning effort",
-      );
-    return await this.runSessionConfigSetExclusive(session.alias, async () => {
-      try {
-        await setEffort(session, effort);
-      } catch (error) {
-        const getEffort = this.deps.transport.getSessionEffort?.bind(
-          this.deps.transport,
-        );
-        if (!isCommandTimeoutError(error) || !getEffort) throw error;
-        let observed: { current?: string; available: string[] };
-        try {
-          observed = await getEffort(session);
-        } catch {
-          // Preserve the original timeout when authoritative reconciliation fails.
-          throw error;
-        }
-        const observedCurrent = normalizeAdvertisedEffortCurrent(observed);
-        await this.deps.sessions.setSessionEffort(
-          session.alias,
-          observedCurrent,
-        );
-        try {
-          await this.deps.logger?.error(
-            "control.session.effort.timeout_reconciled",
-            "Effort switch timed out; adopted authoritative transport state",
-            {
-              sessionAlias: session.alias,
-              requestedEffort: effort,
-              observedEffort: observedCurrent ?? null,
-              timeout: error instanceof Error ? error.message : String(error),
-            },
-          );
-        } catch {
-          // Logging is diagnostic only; reconciliation already succeeded.
-        }
-        return {
-          current: observedCurrent,
-          applied: observedCurrent === effort,
-        };
-      }
-      await this.deps.sessions.setSessionEffort(session.alias, effort);
-      return { current: effort, applied: true };
+    const previous = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch?.target;
+    await this.deps.sessions.registerSessionSwitchIntent(session.alias, {
+      ...(previous?.instanceId !== undefined ? { instanceId: previous.instanceId } : {}),
+      agent: previous?.agent ?? session.agent,
+      ...(previous?.model !== undefined
+        ? { model: previous.model }
+        : previous && previous.agent !== session.agent
+          ? {}
+          : session.model !== undefined ? { model: session.model } : {}),
+      effort: effort.trim(),
     });
+    this.deps.events.emit({ type: "sessions-changed" });
+    return { current: session.effort, applied: false, pending: true };
+  }
+
+  /**
+   * TurnQueue calls this after acquiring the session lane and before the runner.
+   * Only the provider-facing request copy receives a handoff; req.text remains
+   * the original human input used by persistence and fork identity.
+   */
+  private async runSessionSwitchTurn(
+    req: TurnRequest,
+    signal: AbortSignal,
+    onActivity: () => void,
+  ): Promise<Awaited<ReturnType<SessionTurnRunner["run"]>>> {
+    const prepared = await this.prepareSessionSwitch(req);
+    if (signal.aborted) return { ok: false, cancelled: true };
+    const runner = prepared.providerText === undefined
+      ? this.runner
+      : new SessionTurnRunner({
+        ...this.sessionRunnerDeps,
+        agent: {
+          chat: (request) => this.deps.agent.chat({ ...request, text: prepared.providerText! }),
+        },
+      });
+    const result = await runner.run(req, signal, onActivity);
+    if (result.ok && prepared.consumed) {
+      this.pendingHandoffs.markConsumed(prepared.consumed.alias, prepared.consumed.clearEpoch);
+      await this.deps.sessions.consumeSessionSwitchIntent?.(
+        prepared.consumed.alias,
+        prepared.consumed.revision,
+        prepared.consumed.clearEpoch,
+      );
+    }
+    return result;
+  }
+
+  private async prepareSessionSwitch(req: TurnRequest): Promise<{
+    providerText?: string;
+    consumed?: { alias: string; revision: number; clearEpoch: number };
+  }> {
+    if (!this.deps.sessions.claimSessionSwitchIntent) return {};
+    const alias = req.boundSessionAlias
+      ?? await this.deps.sessions.resolveAliasForChat(req.chatKey, req.sessionAlias);
+    const observed = this.deps.sessions.getLogicalSessionRecord?.(alias)?.pending_switch;
+    if (!observed) return {};
+    const clearEpoch = this.deps.sessions.getLogicalSessionRecord?.(alias)?.clear_epoch ?? 0;
+    const intent = await this.deps.sessions.claimSessionSwitchIntent(alias, observed.revision, clearEpoch);
+    if (!intent) return {};
+    const current = await this.deps.sessions.getSession(alias);
+    if (!current) return {};
+    const consumed = { alias, revision: intent.revision, clearEpoch: intent.clearEpoch };
+    const instanceId = this.deps.instanceId ?? "local";
+    const target = intent.target;
+    const sameMachine = target.instanceId === undefined || target.instanceId === instanceId;
+    const hotModelSwitch = Boolean(this.deps.transport.setModel && this.deps.transport.setSessionEffort)
+      && !(target.model === undefined && current.model !== undefined)
+      && !(target.effort === undefined && current.effort !== undefined);
+    let plan = classifySwitchPlan({
+      instanceId,
+      agent: current.agent,
+      ...(current.model !== undefined ? { model: current.model } : {}),
+      ...(current.effort !== undefined ? { effort: current.effort } : {}),
+    }, target, {
+      hotModelSwitch,
+      resumable: Boolean(this.deps.transport.resumeAgentSession),
+    });
+
+    if (plan.kind === "noop") {
+      if (!this.pendingHandoffs.peek(alias, clearEpoch)) {
+        await this.deps.sessions.consumeSessionSwitchIntent?.(alias, intent.revision, intent.clearEpoch);
+        return {};
+      }
+      return {
+        providerText: this.pendingHandoffs.prependHandoffToUserMessage(alias, req.text, clearEpoch),
+        consumed,
+      };
+    }
+
+    if (plan.kind === "hot") {
+      const changes = plan.changes;
+      try {
+        const applied = await this.runSessionConfigSetExclusive(alias, () => this.applyHotSwitch(current, target, changes));
+        return applied ? { consumed } : {};
+      } catch {
+        plan = { kind: "rebuild", reason: "hot-switch-unsupported", fallback: "full-handoff" };
+      }
+    }
+
+    const targetLaunch = sameMachine && this.deps.transport.resumeAgentSession
+      ? this.deps.sessions.resolveSession(alias, target.agent, current.workspace, current.transportSession)
+      : undefined;
+    const targetKey = targetLaunch ? parkedEngineKeyOf({
+      instanceId,
+      agent: targetLaunch.agent,
+      agentLaunchKey: targetLaunch.agentCommand ?? targetLaunch.agent,
+      cwd: targetLaunch.cwd,
+    }) : undefined;
+    const parked = targetKey
+      ? this.deps.sessions.getLogicalSessionRecord?.(alias)?.parked_engines?.[targetKey]
+      : undefined;
+    const releaseAlias = this.deps.sessions.tryReserveSessionAliasOperation?.(alias);
+    if (!releaseAlias) throw new Error(`session "${alias}" has another lifecycle operation in progress`);
+    const observedRecord = this.deps.sessions.getLogicalSessionRecord?.(alias);
+    const snapshot = observedRecord ? structuredClone(observedRecord) : null;
+    let fresh: ResolvedSession | undefined;
+    let committed = false;
+    try {
+      if (!snapshot) throw new Error(`session "${alias}" does not exist`);
+      if (!this.deps.transport.releaseLogicalSession && !this.deps.transport.freeWarmProcess) {
+        throw new Error("the active transport cannot release the previous session worker");
+      }
+      const history = await (this.deps.readSessionHistory ?? readTransportSessionHistory)({
+        transportSession: current.transportSession,
+        cwd: current.cwd,
+        ...(current.agentCommand ? { agentCommand: current.agentCommand } : {}),
+      });
+      const handoff = buildAgentHandoff({
+        sourceTitle: current.alias,
+        reason: intent.reason,
+        workspaceCwd: current.cwd,
+        history,
+      });
+      let nativeId = current.agentSessionId;
+      if (!nativeId && this.deps.transport.getAgentSessionId) {
+        try { nativeId = await this.deps.transport.getAgentSessionId(current); } catch { /* optional native identity */ }
+      }
+      if (nativeId) {
+        await this.deps.sessions.parkSessionEngine(alias, {
+          instanceId,
+          agent: current.agent,
+          agentLaunchKey: current.agentCommand ?? current.agent,
+          cwd: current.cwd,
+          agentSessionId: nativeId,
+          transportSession: current.transportSession,
+          anchorSeq: history.length,
+          parkedAt: new Date().toISOString(),
+        });
+      }
+      const freshName = this.deps.sessions.buildFreshTransportSession(stableCoordinatorSession(current.transportSession));
+      const candidate = this.deps.sessions.resolveSession(alias, target.agent, current.workspace, freshName, { guardAcpOutput: true });
+      const resumeAnchor = parked ? { agentSessionId: parked.agentSessionId, transportSession: parked.transportSession } : undefined;
+      fresh = await this.deps.sessions.replaceSessionSwitchBinding(alias, candidate, target);
+      let resumed = false;
+      if (resumeAnchor && this.deps.transport.resumeAgentSession) {
+        try {
+          await this.deps.transport.resumeAgentSession(fresh, resumeAnchor.agentSessionId);
+          resumed = true;
+        } catch (error) {
+          if (targetKey) await this.deps.sessions.evictParkedSessionEngine(alias, targetKey);
+          await this.deps.logger?.debug("control.session.switch.resume_failed", "Native resume failed; using deterministic handoff", {
+            sessionAlias: alias,
+            targetAgent: target.agent,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      if (!resumed) await this.deps.transport.ensureSession(fresh);
+      if (!await this.deps.transport.hasSession(fresh)) {
+        throw new Error(`transport session "${fresh.transportSession}" could not be verified`);
+      }
+      await this.releaseSwitchWorker(current, alias);
+      committed = true;
+      if (resumed) {
+        const nativeId = this.deps.transport.getAgentSessionId
+          ? await this.deps.transport.getAgentSessionId(fresh).catch(() => resumeAnchor?.agentSessionId)
+          : resumeAnchor?.agentSessionId;
+        if (nativeId) await this.deps.sessions.recordSessionNativeIdentity?.(alias, nativeId);
+        this.deps.events.emit({ type: "sessions-changed" });
+        return { consumed };
+      }
+      this.pendingHandoffs.setPendingHandoff(alias, {
+        text: handoff.text,
+        clearEpoch,
+        revision: intent.revision,
+      });
+      this.deps.events.emit({ type: "sessions-changed" });
+      return {
+        providerText: this.pendingHandoffs.prependHandoffToUserMessage(alias, req.text, clearEpoch),
+        consumed,
+      };
+    } catch (error) {
+      if (!committed) {
+        await this.deps.sessions.rollbackSessionRecord(alias, snapshot);
+        if (fresh) await this.releaseSwitchWorker(fresh, alias).catch(() => {});
+      }
+      throw error;
+    } finally {
+      releaseAlias();
+    }
+  }
+
+  private async applyHotSwitch(
+    session: ResolvedSession,
+    target: SwitchTarget,
+    changes: Array<"model" | "effort">,
+  ): Promise<boolean> {
+    let applied = true;
+    if (changes.includes("model") && target.model !== undefined) {
+      const setModel = this.deps.transport.setModel!.bind(this.deps.transport);
+      const mutationGeneration = this.nextModelMutationGeneration(session.alias);
+      try {
+        await setModel(session, target.model);
+        await this.deps.sessions.setSessionModel(session.alias, target.model);
+      } catch (error) {
+        if (!isCommandTimeoutError(error) || !this.deps.transport.getSessionModel) throw error;
+        this.scheduleModelTimeoutReconcile(session, target.model, mutationGeneration, error);
+        applied = false;
+      }
+    }
+    if (changes.includes("effort") && target.effort !== undefined) {
+      const setEffort = this.deps.transport.setSessionEffort!.bind(this.deps.transport);
+      try {
+        await setEffort(session, target.effort);
+        await this.deps.sessions.setSessionEffort(session.alias, target.effort);
+      } catch (error) {
+        const getEffort = this.deps.transport.getSessionEffort?.bind(this.deps.transport);
+        if (!isCommandTimeoutError(error) || !getEffort) throw error;
+        const observed = normalizeAdvertisedEffortCurrent(await getEffort(session));
+        await this.deps.sessions.setSessionEffort(session.alias, observed);
+        applied = observed === target.effort;
+      }
+    }
+    return applied;
+  }
+
+  private async releaseSwitchWorker(session: ResolvedSession, alias: string): Promise<void> {
+    try {
+      if (this.deps.transport.releaseLogicalSession) await this.deps.transport.releaseLogicalSession(session);
+      else await this.deps.transport.freeWarmProcess?.(session);
+    } catch (error) {
+      await this.deps.logger?.error("control.session.switch.release_failed", "Failed to release switched session worker", {
+        sessionAlias: alias,
+        transportSession: session.transportSession,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
   }
 
   /** Serialize adapter configuration mutations per logical session so stale operations cannot win last. */
@@ -2400,6 +2688,9 @@ export class ControlService {
       ...(session.archivedAt ? { archivedAt: session.archivedAt } : {}),
       ...(session.agentCommand ? { agentCommand: session.agentCommand } : {}),
       ...(session.displayName ? { displayName: session.displayName } : {}),
+      ...(this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch
+        ? { pendingSwitch: structuredClone(this.deps.sessions.getLogicalSessionRecord(session.alias)!.pending_switch!) }
+        : {}),
     };
   }
 
@@ -3114,7 +3405,12 @@ export class ControlService {
         throw error;
       }
     }
-    return toTopicSummary(topic, { defaultDirect });
+    return toTopicSummary(topic, {
+      defaultDirect,
+      ...(this.conversationRuntime?.store.getPendingTopicSwitch(topic.id)
+        ? { pendingSwitch: this.conversationRuntime.store.getPendingTopicSwitch(topic.id) }
+        : {}),
+    });
   }
 
   private requireConversations(): ConversationRuntime {
@@ -4267,6 +4563,14 @@ export class ControlService {
 
   listTopics(conversationId: string) {
     return this.requireConversations().runs.listTopics(conversationId).map((topic) => this.topicSummary(topic));
+  }
+
+  async setTopicSwitchIntent(conversationId: string, topicId: string | undefined, target: SwitchTarget, reason?: string) {
+    return this.runConversationMutation((runtime) => runtime.runs.setTopicSwitchIntent(conversationId, topicId, target, reason));
+  }
+
+  async cancelTopicSwitchIntent(conversationId: string, topicId: string | undefined, expectedRevision?: number) {
+    return this.runConversationMutation((runtime) => runtime.runs.cancelTopicSwitchIntent(conversationId, topicId, expectedRevision));
   }
 
   async createTopic(conversationId: string, title: string, options?: TopicSchedulingOptions) {

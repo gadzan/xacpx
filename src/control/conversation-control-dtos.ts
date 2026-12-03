@@ -19,6 +19,7 @@ import {
   type MemberTurnRecord,
 } from "../conversations/conversation-types";
 import type { ConversationTimeline } from "../conversations/conversation-timeline";
+import type { PendingTopicSwitch } from "../conversations/conversation-store";
 
 /** Exact join from a live turn event onto ConversationRun / MemberTurn. */
 export interface ConversationTurnCorrelation {
@@ -189,6 +190,8 @@ export interface ExecutionTargetDto {
 
 export interface TopicSummaryDto {
   maxConcurrentMemberTurns?: number;
+  /** Selection waiting for this Topic's next send boundary. */
+  pendingSwitch?: PendingTopicSwitch;
   id: string;
   conversationId: string;
   title: string;
@@ -263,6 +266,8 @@ export interface ConversationDetailDto extends ConversationSummaryDto {
 
 export interface ConversationMessageDto {
   handoff?: ConversationMessage["handoff"];
+  /** Durable model/agent switch boundary metadata. */
+  agentSwitch?: ConversationMessage["agentSwitch"];
   id: string;
   conversationId: string;
   topicId: string;
@@ -544,10 +549,11 @@ export function toBotDetail(bot: BotProfile, hasRuntime?: boolean): BotDetailDto
 
 export function toTopicSummary(
   topic: ConversationTopic,
-  options?: { defaultDirect?: boolean },
+  options?: { defaultDirect?: boolean; pendingSwitch?: PendingTopicSwitch },
 ): TopicSummaryDto {
   const contextGeneration = topic.contextGeneration ?? 1;
   return {
+    ...(options?.pendingSwitch ? { pendingSwitch: { ...options.pendingSwitch, target: { ...options.pendingSwitch.target } } } : {}),
     ...(topic.maxConcurrentMemberTurns !== undefined ? { maxConcurrentMemberTurns: topic.maxConcurrentMemberTurns } : {}),
     id: topic.id,
     conversationId: topic.conversationId,
@@ -641,6 +647,7 @@ export function toConversationMessage(message: ConversationMessage): Conversatio
     role: peer ? "system" : message.role,
     content: message.content,
     ...(message.handoff ? { handoff: { ...message.handoff } } : {}),
+    ...(message.agentSwitch ? { agentSwitch: { ...message.agentSwitch, fromTarget: { ...message.agentSwitch.fromTarget }, toTarget: { ...message.agentSwitch.toTarget } } } : {}),
     createdAt: message.createdAt,
     ...(message.forkedFromMessageId ? { forkedFromMessageId: message.forkedFromMessageId } : {}),
     ...(message.senderBotId ? { senderBotId: message.senderBotId } : {}),

@@ -152,6 +152,8 @@ xacpx ws rm backend
 | `xacpx agent add <name>` | Add an agent from a built-in template, e.g. `kimi`, `opencode` |
 | `xacpx agent rm <name>` | Remove an agent |
 
+Most templates only set `driver`. `hermes` uses a bundled ACP shim; `antigravity` launches its built-in runtime directly, without a shim.
+
 ## Scheduled tasks — `xacpx later`
 
 `xacpx later` (alias `lt`) lists and cancels this machine's pending scheduled tasks from the terminal. The CLI only **lists and cancels** — scheduled tasks are created from chat with `/later` (see [Scheduled Tasks](/guide/scheduled-tasks)).

@@ -5,30 +5,26 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 
 import { afterAll, expect, test } from "bun:test";
-import {
-  antigravityAcpShimArgv,
-  resolveAntigravityAcpShimEntry,
-} from "../../../src/adapters/antigravity-shim";
 import { hermesAcpShimArgv, resolveHermesAcpShimEntry } from "../../../src/adapters/hermes-shim";
 
 /**
  * The shim entries the launchers hand to acpx must exist under the layout the
  * build actually emits.
  *
- * Both shims are spawned as separate processes by acpx, so a wrong path is not
+ * The launcher hands this entry to acpx as a separate process, so a wrong path is not
  * a type error or a bundling warning — it is a spawn failure at session start,
  * on a machine that has no dev tree.
  *
  * The layout is flat (`<dist>/adapters/<name>-acp-shim.js`) because
  * `bun build --outdir ./dist --root ./src` pins it, and that flatness is
- * load-bearing far beyond these two files: `package.json`'s `bin`,
+ * load-bearing far beyond this file: `package.json`'s `bin`,
  * `scripts/verify-publish.mjs`'s required-file list, the runtime-worker path in
  * `src/sessions/session-service.ts`, and the Windows packaged-CLI smoke all name
  * `dist/cli.js` and friends literally. Without `--root`, bun infers a common
- * root from the entrypoint set, and adding one entrypoint (antigravity-acp-shim)
+ * root from the entrypoint set, and adding one entrypoint
  * silently re-nested every output under `dist/src/`.
  *
- * The guard builds the shims into a scratch dist with the real flags and
+ * The guard builds the shim into a scratch dist with the real flags and
  * resolves against THAT, so it never depends on the repo's own dist/ state —
  * `npm test` runs before CI's build step, where dist/ may hold unrelated
  * artifacts or none of ours.
@@ -57,7 +53,6 @@ function buildScratchDist(): string | null {
     [
       "build",
       "./src/adapters/hermes-acp-shim.ts",
-      "./src/adapters/antigravity-acp-shim.ts",
       "--outdir",
       out,
       "--root",
@@ -85,7 +80,6 @@ function entries(): Array<{ name: string; entry: string }> {
   if (scratchDist === null) return [];
   const moduleUrl = bundledModuleUrl(scratchDist);
   return [
-    { name: "antigravity", entry: resolveAntigravityAcpShimEntry(moduleUrl) },
     { name: "hermes", entry: resolveHermesAcpShimEntry(moduleUrl) },
   ];
 }
@@ -105,14 +99,11 @@ test("each shim entry resolves to a .js file directly under dist/adapters", () =
   }
 });
 
-test("the launchers' argv points at the same entry the resolver computes", () => {
+test("the hermes launcher's argv points at the same entry the resolver computes", () => {
   if (scratchDist === null) return;
   const moduleUrl = bundledModuleUrl(scratchDist);
   // Guards against the argv helper and the entry resolver drifting apart, which
   // would spawn a process that does not exist.
-  expect(antigravityAcpShimArgv(process.execPath, resolveAntigravityAcpShimEntry(moduleUrl))[1]).toBe(
-    resolveAntigravityAcpShimEntry(moduleUrl),
-  );
   expect(hermesAcpShimArgv(process.execPath, resolveHermesAcpShimEntry(moduleUrl))[1]).toBe(
     resolveHermesAcpShimEntry(moduleUrl),
   );

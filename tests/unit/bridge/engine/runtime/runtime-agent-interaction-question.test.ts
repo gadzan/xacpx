@@ -4,19 +4,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { RuntimeEngine } from "../../../../../src/bridge/engine/runtime-engine";
-import { antigravityAcpShimArgv } from "../../../../../src/adapters/antigravity-shim";
 
 /**
  * End-to-end proof that an Antigravity interaction QUESTION is answered through
  * the form-Elicitation pipeline instead of the permission resolver.
  *
- * The mock agent reports `agentInfo.name = "antigravity-acp"` — the name acpx's
- * refusal is keyed on — and asks a fixed-choice question as
+ * The mock agent reports `agentInfo.name = "antigravity-acp"` and asks a fixed-choice question as
  * `session/request_permission` with an `interaction_` tool-call id. It is
- * launched through xacpx's own ACP shim, which is what makes the request reach
- * the host at all. Under `approve-all` a permission resolver would answer that
- * question with an approval, so the assertion is the opposite: the question must
- * arrive as an ELICITATION whose answer maps back onto the exact optionId.
+ * launched directly, with no name-rewriting shim. Under `approve-all` a permission
+ * resolver would answer that question with an approval, so the assertion is the
+ * opposite: the question must arrive as an ELICITATION whose answer maps back
+ * onto the exact optionId.
  *
  * The worker is spawned as a plain Node child and resolves `acpx/runtime` from
  * its own location, so the project's node_modules is linked into the temp dir
@@ -47,7 +45,7 @@ rl.on("line", (line) => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
   if (msg.method === "initialize") respond(msg.id, {
     protocolVersion: 1, authMethods: [],
-    // The self-reported name acpx refuses to answer questions for.
+    // Antigravity's real self-reported identity, without a rewriting shim.
     agentInfo: { name: "antigravity-acp", version: "1.0.0" },
     agentCapabilities: { loadSession: true, promptCapabilities: {}, sessionCapabilities: { new:{}, load:{}, resume:{}, close:{}, cancel:{} } }
   });
@@ -86,8 +84,7 @@ test("E2E: an Antigravity interaction question is answered as a form elicitation
 
   const base = {
     agent: "mock",
-    // The shim is what gets the question past acpx's antigravity refusal.
-    agentArgv: [...antigravityAcpShimArgv(), agentFile],
+    agentArgv: [process.execPath, agentFile],
     cwd: "/tmp",
     name: "interaction-question",
     logicalSessionId: "interaction-question-1",
@@ -143,13 +140,10 @@ test("E2E: an Antigravity interaction question is answered as a form elicitation
 }, 120_000);
 
 /**
- * The native ACP base has no agent-name gate: an interaction question from an
- * agent launched WITHOUT the shim reaches the host exactly the same way. The
- * shim only existed to defeat acpx's antigravity refusal, so it must stay a
- * no-op for capability purposes — and no future rewrite may reintroduce a
- * name-based gate.
+ * The native ACP base has no agent-name gate: interaction questions reach the
+ * host directly, regardless of the agent's self-reported name.
  */
-test("E2E: the same question WITHOUT the shim is still a form elicitation", async () => {
+test("E2E: an interaction question from a renamed agent is still a form elicitation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rt-interaction-noshim-"));
   const stateDir = join(dir, "state", "sessions");
   const queueDir = join(dir, "queue");
@@ -166,7 +160,13 @@ test("E2E: the same question WITHOUT the shim is still a form elicitation", asyn
   await linkProjectModules(dir);
 
   const agentFile = join(dir, "mock-antigravity-agent.mjs");
-  await writeFile(agentFile, ANTIGRAVITY_AGENT_SOURCE);
+  await writeFile(
+    agentFile,
+    ANTIGRAVITY_AGENT_SOURCE.replace(
+      'agentInfo: { name: "antigravity-acp", version: "1.0.0" }',
+      'agentInfo: { name: "some-other-agent", version: "1.0.0" }',
+    ),
+  );
   await chmod(agentFile, 0o755);
 
   const base = {
@@ -234,7 +234,7 @@ test("E2E: a route-less turn's question carries no route identity", async () => 
 
   const base = {
     agent: "mock",
-    agentArgv: [...antigravityAcpShimArgv(), agentFile],
+    agentArgv: [process.execPath, agentFile],
     cwd: "/tmp",
     name: "interaction-noroute",
     logicalSessionId: "interaction-noroute-1",
@@ -270,9 +270,9 @@ test("E2E: a route-less turn's question carries no route identity", async () => 
 }, 120_000);
 
 /**
- * The permission path stays exactly as it was for ordinary approvals: an agent
- * that does not report the gated name gets its tool approvals resolved by the
- * resolver, never turned into a form.
+ * The permission path stays exactly as it was for ordinary approvals: a request
+ * with an ordinary tool-call id gets resolved by the resolver, never turned
+ * into a form.
  */
 test("E2E: an ordinary tool approval still reaches the permission resolver", async () => {
   const dir = await mkdtemp(join(tmpdir(), "rt-interaction-ordinary-"));
@@ -294,7 +294,7 @@ test("E2E: an ordinary tool approval still reaches the permission resolver", asy
   await writeFile(
     agentFile,
     ANTIGRAVITY_AGENT_SOURCE
-      // NOT the gated identity, and an ordinary tool-call id.
+      // An ordinary tool-call id, not an interaction question.
       .replace('agentInfo: { name: "antigravity-acp", version: "1.0.0" }', 'agentInfo: { name: "some-other-agent", version: "1.0.0" }')
       .replace('toolCallId: "interaction_deploy_target", title: "Which deployment target should I use?"', 'toolCallId: "t1", title: "edit file: npm run test"')
       .replace(
@@ -313,9 +313,7 @@ test("E2E: an ordinary tool approval still reaches the permission resolver", asy
 
   const base = {
     agent: "mock",
-    // The shim is inert here: it only rewrites the gated name, which this agent
-    // never reports, so the ordinary path must be unaffected by its presence.
-    agentArgv: [...antigravityAcpShimArgv(), agentFile],
+    agentArgv: [process.execPath, agentFile],
     cwd: "/tmp",
     name: "interaction-ordinary",
     logicalSessionId: "interaction-ordinary-1",

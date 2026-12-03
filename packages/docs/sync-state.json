@@ -1,78 +1,78 @@
 {
   "docs/channel-management.md": {
     "hash": "4801481f1a71e78519f745477199d46dde5493aa9daeb655b708345474c9f64d",
-    "reconciledAt": "2026-12-02T20:48:21.783Z"
+    "reconciledAt": "2026-12-03T02:05:28.520Z"
   },
   "docs/cli-reference.md": {
-    "hash": "1c8dbe4112a1b83453db0c4a5ae366181b8dcdf281cba0fdc817de3c8c48d184",
-    "reconciledAt": "2026-12-02T20:48:21.776Z"
+    "hash": "ef8bfab7e7ea4d89774dafa9a168f68f9dc8c0a6b7b856cc0b25915ce2bae739",
+    "reconciledAt": "2026-12-03T02:05:28.466Z"
   },
   "docs/code-wiki.md": {
     "hash": "dd9718ff2082276bba78657f976bceb0e69cb40c3eb48ff39d7007d2dcb077a7",
-    "reconciledAt": "2026-12-02T20:48:21.785Z"
+    "reconciledAt": "2026-12-03T02:05:28.555Z"
   },
   "docs/commands-module.md": {
     "hash": "029d4f8e411bf12a868f93ca71350515494ed455c0a4b38ac5d3429888ae62b2",
-    "reconciledAt": "2026-12-02T20:48:21.785Z"
+    "reconciledAt": "2026-12-03T02:05:28.565Z"
   },
   "docs/commands.md": {
-    "hash": "42562556edc605ba0b96831baaf57a85fd690b3a8ba728c442fcec77660336fd",
-    "reconciledAt": "2026-12-02T20:48:21.780Z"
+    "hash": "68c0dcbfe3989408fe10c44c2ee5a172b3ae3ce462a6c29c4fd755f0a91eb594",
+    "reconciledAt": "2026-12-03T02:05:28.472Z"
   },
   "docs/config-command.md": {
-    "hash": "0a0b18a103ee7c9c0454871ef504f25d7e12038c9b4450f488c0940855fdd35f",
-    "reconciledAt": "2026-12-02T20:48:21.781Z"
+    "hash": "3ed573d5996c9be8332576bb34dbc6a8feed5f5e01bc1f5e9c8b537dc8839973",
+    "reconciledAt": "2026-12-03T02:05:28.473Z"
   },
   "docs/config-reference.md": {
-    "hash": "e44d978013246921094dc2d2fd2e5fac013cdd21c105381b7519aa1f06c3c67e",
-    "reconciledAt": "2026-12-02T20:48:21.781Z"
+    "hash": "fe6ced57f62c67cfcc05a576cc2b870bd05c37b477491c2dfda805478c806e31",
+    "reconciledAt": "2026-12-03T02:05:28.473Z"
   },
   "docs/daemon-module.md": {
     "hash": "e9759fd926222f74810826d52d73a4b2639db4a20f186e33e09c8c9394c3693b",
-    "reconciledAt": "2026-12-02T20:48:21.786Z"
+    "reconciledAt": "2026-12-03T02:05:28.576Z"
   },
   "docs/developments.md": {
-    "hash": "d7e836d343fa4efa13b172897a3aee7574171122af47bd31be6761deb51cbc9f",
-    "reconciledAt": "2026-12-02T20:48:21.786Z"
+    "hash": "90e24398f9a861259f1d7c25a7dc8ade4e4120d060fd373264a903956d0b3ee0",
+    "reconciledAt": "2026-12-03T02:05:28.577Z"
   },
   "docs/external-mcp.md": {
     "hash": "cb51847ddebfc502a28eda656eb0d03a20b4465918214d01a61d4d934761c688",
-    "reconciledAt": "2026-12-02T20:48:21.782Z"
+    "reconciledAt": "2026-12-03T02:05:28.488Z"
   },
   "docs/later-command.md": {
     "hash": "20f4a1c434f9b31095965b9bf042fbdc9655fb5934ffb3b30d99d5a1620131e2",
-    "reconciledAt": "2026-12-02T20:48:21.786Z"
+    "reconciledAt": "2026-12-03T02:05:28.587Z"
   },
   "docs/native-sessions.md": {
     "hash": "73e98a2a45676aa1316b69394acbe77a21b78d32f8751bba8ca97080dae6e107",
-    "reconciledAt": "2026-12-02T20:48:21.783Z"
+    "reconciledAt": "2026-12-03T02:05:28.531Z"
   },
   "docs/plugin-development.md": {
     "hash": "7705fa622c5863a1c911e75f65a0298d66a63b535fc6f966b8c16a43e5015606",
-    "reconciledAt": "2026-12-02T20:48:21.783Z"
+    "reconciledAt": "2026-12-03T02:05:28.507Z"
   },
   "docs/testing.md": {
     "hash": "fed9717837b68e235c219b2933c9bd6e9d875f5f60f8b4548580a86754ad487b",
-    "reconciledAt": "2026-12-02T20:48:21.784Z"
+    "reconciledAt": "2026-12-03T02:05:28.545Z"
   },
   "docs/xacpx-group-usage-guide.md": {
     "hash": "f11974a5ecef52535722da63f6aa73141cfc5863b42e91561ac077a9dcf83aba",
-    "reconciledAt": "2026-12-02T20:48:21.787Z"
+    "reconciledAt": "2026-12-03T02:05:28.596Z"
   },
   "packages/channel-discord/README.md": {
     "hash": "9e0f7ce27bbe23cb50eb1c91422af5b494be9687e082838383d05d0158d93bb9",
-    "reconciledAt": "2026-12-02T20:48:21.788Z"
+    "reconciledAt": "2026-12-03T02:05:28.625Z"
   },
   "packages/channel-feishu/README.md": {
     "hash": "166e610efd9a375f64266969440fe9a5a6f4dd06af1d4913a7d36dccf2c140fd",
-    "reconciledAt": "2026-12-02T20:48:21.787Z"
+    "reconciledAt": "2026-12-03T02:05:28.606Z"
   },
   "packages/channel-yuanbao/README.md": {
     "hash": "32cb84e985783de7268f441e0ec503d478e7bac0ab5587d53c81b53a8b1c8170",
-    "reconciledAt": "2026-12-02T20:48:21.787Z"
+    "reconciledAt": "2026-12-03T02:05:28.614Z"
   },
   "README.md": {
     "hash": "487b68cef69ca3a985a26ff54c0a090734b62951330a17bf55508b56cb42e249",
-    "reconciledAt": "2026-12-02T20:48:21.788Z"
+    "reconciledAt": "2026-12-03T02:05:28.638Z"
   }
 }

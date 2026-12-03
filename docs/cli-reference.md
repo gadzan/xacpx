@@ -127,7 +127,7 @@ xacpx agents list
 xacpx agent rm kimi
 ```
 
-The current built-in templates cover every driver xacpx knows how to launch (plus `hermes` and `antigravity`, launched via xacpx-bundled ACP shims):
+The current built-in templates cover every driver xacpx knows how to launch (plus `hermes`, launched via xacpx's bundled ACP shim):
 
 ```text
 codex, claude, ante, pi, openclaw, gemini, cursor, copilot, droid,

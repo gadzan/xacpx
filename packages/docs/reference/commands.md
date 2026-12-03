@@ -198,7 +198,6 @@ Currently supported paths:
 
 **Fixed fields:**
 - `transport.type`
-- `transport.command` (retired; written for compatibility, no longer read)
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`

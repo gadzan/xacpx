@@ -615,11 +615,8 @@ test("update agent racing first materialization is totally ordered by the lifecy
   resume.resolve();
   const [runtimeResult, updateResult] = await Promise.allSettled([materialize, update]);
   expect(runtimeResult.status).toBe("fulfilled");
-  expect(updateResult.status).toBe("rejected");
-  expect(updateResult.status === "rejected" ? updateResult.reason : undefined).toMatchObject({
-    code: "runtime_identity_locked",
-  });
-  expect(bots.getBot(BOT_ID).agent).toBe("codex");
+  expect(updateResult.status).toBe("fulfilled");
+  expect(bots.getBot(BOT_ID).agent).toBe("claude");
   expect(bots.getBot(BOT_ID).workspace).toBe("backend");
   const owned = ownedSessions(state);
   expect(owned).toHaveLength(1);

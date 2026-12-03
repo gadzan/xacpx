@@ -3,6 +3,8 @@ import type { BotProfile, BotRuntimeBinding } from "../bots/bot-types";
 import type { ConversationRecord, ConversationTopic } from "../conversations/conversation-types";
 import { createEmptyOrchestrationState, type OrchestrationState } from "../orchestration/orchestration-types";
 import type { ScheduledTaskRecord } from "../scheduled/scheduled-types";
+import type { SwitchIntentRecord } from "../handoff/switch-intent";
+import type { ParkedEngineAnchor } from "../handoff/parked-engines";
 
 export type SessionTransportEngine = "cli" | "runtime";
 export type LogicalSessionSource = "xacpx" | "agent-side";
@@ -117,6 +119,12 @@ export interface LogicalSession {
   model?: string;
   /** Per-session reasoning-effort preference advertised by the active ACP adapter. */
   effort?: string;
+  /** Selection waiting for the next send boundary; never mutates a live turn. */
+  pending_switch?: SwitchIntentRecord;
+  /** Native resume anchors retained across ordinary-session engine switches. */
+  parked_engines?: Record<string, ParkedEngineAnchor>;
+  /** Advanced by /clear so stale intents and parked anchors cannot be reused. */
+  clear_epoch?: number;
   /** Persisted bridge-engine affinity for this session ("cli" | "runtime").
    *  Missing on legacy records => migrated once at load time to "cli" (fail-safe:
    *  existing sessions are never auto-upgraded onto the Runtime). */

@@ -1,5 +1,41 @@
 import type { BotAvatarConfig } from "./bot-avatar.js";
 import type { AttachmentMetadata } from "./web-dtos.js";
+/** Structural wire mirror of src/handoff/switch-intent.ts `SwitchTarget`. */
+export interface SwitchTargetDto {
+    /** Omitted or equal to the current instance: same machine. */
+    instanceId?: string;
+    agent: string;
+    model?: string;
+    effort?: string;
+}
+/** Structural wire mirror of src/handoff/switch-intent.ts `SwitchIntentRecord`. */
+export interface SwitchIntentDto {
+    target: SwitchTargetDto;
+    /** Monotonic per registration; every reselection bumps it. */
+    revision: number;
+    /** `/clear` generation the intent belongs to; a newer epoch voids it. */
+    clearEpoch: number;
+    createdAt: string;
+    reason?: string;
+}
+/** Structural wire mirror of `PendingTopicSwitch` in conversation-store.ts. */
+export interface PendingTopicSwitchDto {
+    topicId: string;
+    target: SwitchTargetDto;
+    revision: number;
+    clearEpoch: number;
+    requestedAt: string;
+    reason?: string;
+}
+/** Structural wire mirror of `ConversationAgentSwitchMetadata` in conversation-types.ts. */
+export interface ConversationAgentSwitchDto {
+    switchId: string;
+    fromTarget: SwitchTargetDto;
+    toTarget: SwitchTargetDto;
+    handoffMode: "full" | "delta";
+    clearEpoch: number;
+    resumeUsed: boolean;
+}
 /** Wire mirror of the core control session listing. */
 export interface SessionDto {
     alias: string;
@@ -33,6 +69,8 @@ export interface SessionDto {
     /** Cosmetic display label set from relay-web. When present, the web shows this instead of
      *  `alias`. Identity stays `alias`. Omitted when unset. */
     displayName?: string;
+    /** Durable switch intent committed at the next send boundary. Absent on older cores. */
+    pendingSwitch?: SwitchIntentDto;
 }
 /** Wire DTO for a configured agent on an instance. */
 export interface AgentDto {
@@ -445,6 +483,8 @@ export interface TopicSummaryDto {
     forkedFrom?: TopicForkDto;
     /** Present only for the Direct default topic. */
     defaultDirect?: true;
+    /** Durable switch intent committed at the next send boundary. Absent on older cores. */
+    pendingSwitch?: PendingTopicSwitchDto;
 }
 export interface TopicImpactDto {
     topic: TopicSummaryDto;
@@ -566,6 +606,8 @@ export interface ConversationMessageDto {
     peerReceipt?: DirectPeerReceiptDto;
     /** Safe display metadata only; never carries daemon filePath. Omitted when the message has no attachments. */
     attachments?: AttachmentMetadata[];
+    /** Immutable agent/model switch boundary; full handoff text stays server-side. */
+    agentSwitch?: ConversationAgentSwitchDto;
 }
 export type ConversationRunStateDto = "queued" | "running" | "waiting-human" | "paused" | "completed" | "failed" | "cancelled" | "indeterminate";
 export interface ConversationRunDto {

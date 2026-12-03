@@ -18,7 +18,6 @@ import {
   type ClaudeSettingsPolicy,
   type ResolveClaudeSpawnEnvironmentOptions,
 } from "../adapters/claude-settings-policy";
-import { antigravityAcpShimArgv } from "../adapters/antigravity-shim";
 import { hermesAcpShimArgv, hermesAcpShimCommand, isDefaultHermesCommand } from "../adapters/hermes-shim";
 import { wrapAcpOutputGuardArgv } from "../adapters/acp-output-guard";
 import { deriveAgentAlias, renderAgentArgvIdentity, type AgentLaunchSpec } from "./agent-launch";
@@ -213,7 +212,6 @@ export function structuredAgentArgv(
   );
   if (managed) return managed;
   if (agent.driver === "hermes") return hermesAcpShimArgv();
-  if (agent.driver === "antigravity") return antigravityAcpShimArgv();
   if (transport?.preferLocalAgents !== false) {
     const local = resolveLocalAgentArgv(agent.driver);
     if (local) return local;

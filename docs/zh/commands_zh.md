@@ -275,7 +275,6 @@ OMP 模型恢复：如果 native 会话报告确切的 `Could not restore model 
 
 - `language`
 - `transport.type`
-- `transport.command`（已退役；为兼容仍会写入，但不再读取）
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`

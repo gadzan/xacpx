@@ -368,9 +368,10 @@ export interface ConversationMessage {
    *  Topic that executed the delivery stays hidden and is never injected into
    *  human history. Never carries hidden runtime aliases. */
   peerReceipt?: DirectPeerReceipt;
-  /** Immutable agent/model switch boundary. Timeline projection renders this as
-   *  a system separator and never as Bot speech. Full handoff text lives in
-   *  `topic_agent_switches`, not in this public message row. */
+  /** Durable agent/model switch boundary. Identity is immutable; resume and
+   *  handoff mode are finalized when the rebuild outcome is known. Timeline
+   *  projection renders this as a system separator and never as Bot speech.
+   *  Full handoff text lives in `topic_agent_switches`, not in this public row. */
   agentSwitch?: ConversationAgentSwitchMetadata;
 }
 

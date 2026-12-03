@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ConfigStore } from "../../../../src/config/config-store";
 import { AsyncMutex } from "../../../../src/orchestration/async-mutex";
 import { handleConfigSet } from "../../../../src/commands/handlers/config-handler";
-import { setLocale } from "../../../../src/i18n";
+import { setLocale, t } from "../../../../src/i18n";
 
 beforeEach(() => setLocale("zh"));
 
@@ -62,6 +62,35 @@ test("/config set rejects an invalid replyMode value", async () => {
     const result = await handleConfigSet(context, "channels.feishu.replyMode", "loud");
     expect(result.text).toContain("stream");
     expect(await readFile(configPath, "utf8")).toBe(before);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("/config set rejects the retired transport.command path", async () => {
+  const { context, configPath, cleanup } = await makeContext();
+  try {
+    const before = await readFile(configPath, "utf8");
+    const result = await handleConfigSet(context, "transport.command", "acpx");
+    expect(result.text).toBe(t().config.pathNotSupported("transport.command"));
+    expect(await readFile(configPath, "utf8")).toBe(before);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("/config set transport.type rejects acpx-cli and accepts acpx-bridge with restart required", async () => {
+  const { context, configPath, replaced, cleanup } = await makeContext();
+  try {
+    const before = await readFile(configPath, "utf8");
+    const invalid = await handleConfigSet(context, "transport.type", "acpx-cli");
+    expect(invalid.text).toBe(t().config.transportTypeInvalid);
+    expect(await readFile(configPath, "utf8")).toBe(before);
+
+    const valid = await handleConfigSet(context, "transport.type", "acpx-bridge");
+    expect(valid.text).toBe(t().config.restartRequired("transport.type", "acpx-bridge"));
+    expect(replaced).toEqual([]);
+    expect(JSON.parse(await readFile(configPath, "utf8")).transport.type).toBe("acpx-bridge");
   } finally {
     await cleanup();
   }

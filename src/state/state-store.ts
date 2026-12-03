@@ -680,6 +680,33 @@ function isSessionSource(value: unknown): value is AppState["sessions"][string][
   return value === undefined || value === "weacpx" || value === "xacpx" || value === "agent-side";
 }
 
+function isSwitchIntentRecord(value: unknown): value is NonNullable<LogicalSession["pending_switch"]> {
+  if (!isRecord(value) || !isRecord(value.target)) return false;
+  const target = value.target;
+  return (
+    isString(target.agent) && target.agent.length > 0
+    && isOptionalString(target.instanceId)
+    && isOptionalString(target.model)
+    && isOptionalString(target.effort)
+    && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1
+    && Number.isSafeInteger(value.clearEpoch) && (value.clearEpoch as number) >= 0
+    && isString(value.createdAt)
+    && isOptionalString(value.reason)
+  );
+}
+
+function isParkedEngineAnchor(value: unknown): value is NonNullable<LogicalSession["parked_engines"]>[string] {
+  return isRecord(value)
+    && isString(value.instanceId)
+    && isString(value.agent)
+    && isString(value.agentLaunchKey)
+    && isString(value.cwd)
+    && isString(value.agentSessionId) && value.agentSessionId.length > 0
+    && isOptionalString(value.transportSession)
+    && Number.isSafeInteger(value.anchorSeq) && (value.anchorSeq as number) >= 0
+    && isString(value.parkedAt);
+}
+
 /** A parsed session record: legacy files may genuinely lack logical_session_id. */
 type MaybeLegacySession = Omit<LogicalSession, "logical_session_id"> & { logical_session_id?: string };
 
@@ -710,7 +737,12 @@ function isSessionRecord(value: unknown): value is MaybeLegacySession {
       && Number.isSafeInteger(value.execution_worktree.generation) && (value.execution_worktree.generation as number) >= 1
       && isRecord(value.owner) && value.owner.kind === "group-member")) &&
     isOptionalString(value.mode_id) &&
+    isOptionalString(value.model) &&
     isOptionalString(value.effort) &&
+    (value.pending_switch === undefined || isSwitchIntentRecord(value.pending_switch)) &&
+    (value.parked_engines === undefined || (isRecord(value.parked_engines)
+      && Object.values(value.parked_engines).every(isParkedEngineAnchor))) &&
+    (value.clear_epoch === undefined || (Number.isSafeInteger(value.clear_epoch) && (value.clear_epoch as number) >= 0)) &&
     (value.reply_mode === undefined || isReplyMode(value.reply_mode)) &&
     isString(value.created_at) &&
     isString(value.last_used_at) &&
@@ -783,6 +815,8 @@ function parseSessions(
       ...value,
       logical_session_id: value.logical_session_id ?? randomUUID(),
       transport_engine: "runtime",
+      parked_engines: value.parked_engines ?? {},
+      clear_epoch: value.clear_epoch ?? 0,
     };
   }
   return sessions;

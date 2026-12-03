@@ -6,6 +6,7 @@
     "sessions.getCurrentSession(\"wx:user\")",
     "sessions.tryReserveSessionAliasOperation(\"demo\")",
     "sessions.getLogicalSessionRecord(\"demo\")",
+    "sessions.advanceSessionClearEpoch(\"demo\")",
     "sessions.buildFreshTransportSession(\"backend:demo\")",
     "orchestration.reserveLogicalTransportSession(\"backend:demo\")",
     "sessions.attachSession(\"demo\", \"codex\", \"backend\", \"backend:demo:reset-<n>\", \"npx -y --registry=https://registry.npmjs…\", \"xacpx-managed-codex-3cf7475b4e53\", {…})",

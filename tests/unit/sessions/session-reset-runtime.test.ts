@@ -177,7 +177,17 @@ test("warm Runtime session -> /clear -> new LID, old LID released, prompt works 
   expect(prompt1.text).toBe("reply:initial prompt");
   expect(calls).toContain(`prompt:backend:main:${initialLid}:initial prompt`);
 
-  // 2. /clear
+  // 2. /clear invalidates ordinary-session switch state before replacing the row.
+  const beforeClear = sessions.getLogicalSessionRecord("main")!;
+  beforeClear.pending_switch = {
+    target: { agent: "codex", model: "model-b" }, revision: 1, clearEpoch: 0, createdAt: new Date().toISOString(),
+  };
+  beforeClear.parked_engines = {
+    anchor: {
+      instanceId: "local", agent: "codex", agentLaunchKey: "codex", cwd: "/tmp/backend",
+      agentSessionId: "native-old", anchorSeq: 1, parkedAt: new Date().toISOString(),
+    },
+  };
   const clearReply = await commandRouter.handle("wx:user", "/clear");
   expect(clearReply.text).toBe(t().misc.sessionResetSuccess("main"));
 
@@ -188,6 +198,9 @@ test("warm Runtime session -> /clear -> new LID, old LID released, prompt works 
   expect(afterReset!.logicalSessionId).not.toBe(initialLid);
   expect(afterReset!.transportEngine).toBe("runtime");
   expect(afterReset!.transportSession).toMatch(/^backend:main:reset-/);
+  expect(sessions.getLogicalSessionRecord("main")?.clear_epoch).toBe(1);
+  expect(sessions.getLogicalSessionRecord("main")?.pending_switch).toBeUndefined();
+  expect(sessions.getLogicalSessionRecord("main")?.parked_engines).toEqual({});
   // The retired incarnation is released, not left running under a "reset" alias.
   expect(calls).toContain(`releaseLogicalSession:backend:main:${initialLid}`);
 

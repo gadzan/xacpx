@@ -104,6 +104,8 @@ import {
   type SessionsForkPayload,
   type SessionsRenamePayload,
   type SessionsUnarchivePayload,
+  type SessionSwitchSetPayload,
+  type SessionSwitchCancelPayload,
   type TerminalAttachPayload,
   type TerminalCreatePayload,
   type TerminalDetachPayload,
@@ -128,6 +130,8 @@ import {
   type TopicsRestorePayload,
   type TopicsTeardownPayload,
   type TopicsUpdatePayload,
+  type TopicsSwitchSetPayload,
+  type TopicsSwitchCancelPayload,
   type UploadPayload,
   type WorkspacesCreatePayload,
   type WorkspacesRemovePayload,
@@ -250,6 +254,33 @@ const validateSessionsFork: Validator<SessionsForkPayload> = (p) => {
   }
   if (o.targetAgent !== undefined && !isStr(o.targetAgent)) return null;
   return o as unknown as SessionsForkPayload;
+};
+const switchRevision = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const validSwitchTarget = (v: unknown): boolean => {
+  if (!isObj(v) || isArr(v) || !hasOnlyKeys(v, { instanceId: true, agent: true, model: true, effort: true })) {
+    return false;
+  }
+  return isStr(v.agent) && optStr(v.instanceId) && optStr(v.model) && optStr(v.effort);
+};
+const validateSessionSwitchSet: Validator<SessionSwitchSetPayload> = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, reason: true })) {
+    return null;
+  }
+  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason)
+    && validSwitchTarget(o.target)
+    ? (o as unknown as SessionSwitchSetPayload) : null;
+};
+const validateSessionSwitchCancel: Validator<SessionSwitchCancelPayload> = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, controlRevision: true, expectedRevision: true })) {
+    return null;
+  }
+  return isStr(o.chatKey) && isStr(o.sessionAlias)
+    && (o.controlRevision === undefined || switchRevision(o.controlRevision))
+    && (o.expectedRevision === undefined || switchRevision(o.expectedRevision))
+    ? (o as unknown as SessionSwitchCancelPayload) : null;
 };
 const validateWorkspacesCreate: Validator<WorkspacesCreatePayload> = (p) => {
   const o = fields(p);
@@ -691,6 +722,25 @@ const validateTopicsClear: Validator<TopicsClearPayload> = (p) => {
 const validateTopicsPreview: Validator<TopicsPreviewPayload> = (p) => {
   const o = fields(p);
   return validateTopicRef(o) ? (o as unknown as TopicsPreviewPayload) : null;
+};
+const validateTopicsSwitchSet: Validator<TopicsSwitchSetPayload> = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, reason: true })) {
+    return null;
+  }
+  return validateTopicRef(o) && optStr(o.reason)
+    && validSwitchTarget(o.target)
+    ? (o as unknown as TopicsSwitchSetPayload) : null;
+};
+const validateTopicsSwitchCancel: Validator<TopicsSwitchCancelPayload> = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, controlRevision: true, expectedRevision: true })) {
+    return null;
+  }
+  return validateTopicRef(o)
+    && (o.controlRevision === undefined || switchRevision(o.controlRevision))
+    && (o.expectedRevision === undefined || switchRevision(o.expectedRevision))
+    ? (o as unknown as TopicsSwitchCancelPayload) : null;
 };
 const validMemberConcurrency = (v: unknown): boolean => v === undefined ||
   (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 64);
@@ -1280,7 +1330,9 @@ export type ControlRpcType =
   | typeof MSG.sessionsList | typeof MSG.sessionsCreate | typeof MSG.sessionsNativeList | typeof MSG.sessionsHistory
   | typeof MSG.sessionsRemove | typeof MSG.sessionsArchive | typeof MSG.sessionsUnarchive
   | typeof MSG.sessionsClear
-  | typeof MSG.sessionsRename | typeof MSG.sessionsFork | typeof MSG.workspacesCreate | typeof MSG.agentsCreate
+  | typeof MSG.sessionsRename | typeof MSG.sessionsFork
+  | typeof MSG.sessionSwitchSet | typeof MSG.sessionSwitchCancel
+  | typeof MSG.workspacesCreate | typeof MSG.agentsCreate
   | typeof MSG.agentsRemove | typeof MSG.workspacesRemove | typeof MSG.prompt
   | typeof MSG.promptCancel | typeof MSG.queueCancel | typeof MSG.commandExecute
   | typeof MSG.scheduledList | typeof MSG.scheduledCreate | typeof MSG.scheduledCancel
@@ -1315,6 +1367,7 @@ export type ControlRpcType =
   | typeof MSG.topicsList | typeof MSG.topicsCreate
   | typeof MSG.topicsUpdate | typeof MSG.topicsArchive | typeof MSG.topicsRestore
   | typeof MSG.topicsTeardown | typeof MSG.topicsClear | typeof MSG.topicsPreview
+  | typeof MSG.topicsSwitchSet | typeof MSG.topicsSwitchCancel
   | typeof MSG.groupsCreate | typeof MSG.groupsUpdate | typeof MSG.groupsDelete | typeof MSG.groupsGet
   | typeof MSG.groupsList
   | typeof MSG.groupTopicsCreate | typeof MSG.groupTopicsSetIsolation
@@ -1340,6 +1393,8 @@ export const CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.sessionsHistory]: validateSessionsHistory,
   [MSG.sessionsRemove]: validateSessionsRemove,
   [MSG.sessionsClear]: validateSessionsClear,
+  [MSG.sessionSwitchSet]: validateSessionSwitchSet,
+  [MSG.sessionSwitchCancel]: validateSessionSwitchCancel,
   [MSG.sessionsArchive]: validateSessionsArchive,
   [MSG.sessionsUnarchive]: validateSessionsUnarchive,
   [MSG.sessionsRename]: validateSessionsRename,
@@ -1420,6 +1475,8 @@ export const CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.topicsTeardown]: validateTopicsTeardown,
   [MSG.topicsClear]: validateTopicsClear,
   [MSG.topicsPreview]: validateTopicsPreview,
+  [MSG.topicsSwitchSet]: validateTopicsSwitchSet,
+  [MSG.topicsSwitchCancel]: validateTopicsSwitchCancel,
   [MSG.groupsCreate]: validateGroupsCreate,
   [MSG.groupsUpdate]: validateGroupsUpdate,
   [MSG.groupsDelete]: validateGroupsDelete,
@@ -1649,6 +1706,10 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ?
 
 type _fsWriteBound = Expect<Equal<PayloadFor<typeof MSG.fsWrite>, FsWritePayload>>;
 type _promptBound = Expect<Equal<PayloadFor<typeof MSG.prompt>, PromptPayload>>;
+type _sessionSwitchSetBound = Expect<Equal<PayloadFor<typeof MSG.sessionSwitchSet>, SessionSwitchSetPayload>>;
+type _sessionSwitchCancelBound = Expect<Equal<PayloadFor<typeof MSG.sessionSwitchCancel>, SessionSwitchCancelPayload>>;
+type _topicsSwitchSetBound = Expect<Equal<PayloadFor<typeof MSG.topicsSwitchSet>, TopicsSwitchSetPayload>>;
+type _topicsSwitchCancelBound = Expect<Equal<PayloadFor<typeof MSG.topicsSwitchCancel>, TopicsSwitchCancelPayload>>;
 type _fsReadBound = Expect<Equal<PayloadFor<typeof MSG.fsRead>, FsReadPayload>>;
 type _uploadBound = Expect<Equal<PayloadFor<typeof MSG.upload>, UploadPayload>>;
 type _gitCheckoutBound = Expect<Equal<PayloadFor<typeof MSG.gitCheckout>, GitCheckoutPayload>>;

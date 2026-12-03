@@ -32,6 +32,8 @@ export async function handleSessionResetCommand(
   try {
     const previousRecord = context.sessions.getLogicalSessionRecord(previous.alias);
     const previousSnapshot = previousRecord ? structuredClone(previousRecord) : null;
+    // Ordinary-session switch intents and native anchors belong to the old context.
+    await context.sessions.advanceSessionClearEpoch?.(previous.alias);
     const wasNative = previous.source === "agent-side";
 
     const stableTransportSession = stableCoordinatorSession(previous.transportSession);

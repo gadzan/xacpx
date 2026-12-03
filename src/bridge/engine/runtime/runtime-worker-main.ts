@@ -394,8 +394,7 @@ async function initializeRuntime(params: RuntimeWorkerEnsureParams): Promise<voi
         // An agent interaction QUESTION is not a tool approval: the offered
         // options are answers, so the resolver below must never see it (under
         // `approve-all` it would answer the question with an approval). The
-        // antigravity ACP shim is what makes these reach a host at all, so the
-        // marker below is sufficient to identify one.
+        // `interaction_` marker below is sufficient to identify one.
         if (isAgentInteractionQuestion(req.raw)) {
           return await answerInteractionQuestion(req, ctx);
         }

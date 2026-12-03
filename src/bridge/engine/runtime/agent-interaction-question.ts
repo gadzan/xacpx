@@ -9,10 +9,9 @@
  * and no allow/reject decision can pick one — answering with `allow_once` would
  * approve a tool the user never saw, and cancelling strands the turn.
  *
- * acpx refuses to guess and cancels those requests outright, so the antigravity
- * ACP shim (adapters/antigravity-shim.ts) renames the agent's self-reported
- * identity to get them delivered here at all. Everything below is what answers
- * them once they arrive.
+ * These requests are handled by the native ACP runtime, which forwards them to
+ * the host without an agent-name gate. Everything below answers them once
+ * they arrive.
  *
  * WHAT IT DOES
  *
@@ -23,8 +22,7 @@
  * failure path returns a reason instead of guessing, and the caller cancels.
  *
  * The `interaction_` tool-call id is the protocol marker, and it is the ONLY
- * discriminator used here: acpx delivers nothing else to a shimmed agent that
- * isn't an ordinary tool approval.
+ * discriminator used here: every other request is an ordinary tool approval.
  */
 
 /** ACP `PermissionOption` fields this module reads. `kind` is deliberately unused. */

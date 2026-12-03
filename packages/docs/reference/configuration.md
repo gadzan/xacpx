@@ -159,6 +159,8 @@ Built-in templates (use `driver` only; xacpx supplies the launch):
 
 Add templates via chat with `/agent add <name>` or from the terminal with `xacpx agent add <name>`. Adding an agent that already has the same configuration is idempotent; a name conflict with different settings prompts you to delete first.
 
+`hermes` uses xacpx's bundled ACP shim; `antigravity` uses its built-in runtime launch directly, with interaction questions handled by the normal elicitation pipeline.
+
 ```json
 {
   "agents": {

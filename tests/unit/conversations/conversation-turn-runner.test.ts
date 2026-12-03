@@ -343,6 +343,7 @@ function makeControlWithConfigTail() {
   let configTailHeld = false;
   const events = createControlEventBus();
   const session = { alias: "alias", agent: "claude", workspace: "/ws" };
+  let pending: { target: { agent: string; model?: string; effort?: string }; revision: number; clearEpoch: number; createdAt: string } | undefined;
   const control = new ControlService({
     agent: {
       chat: async () => {
@@ -363,12 +364,22 @@ function makeControlWithConfigTail() {
       getResolvedSessionByInternalAlias: (alias: string) =>
         alias === "alias" ? session : undefined,
       setSessionModel: async () => {},
+      getLogicalSessionRecord: () => pending ? { pending_switch: pending } : null,
+      registerSessionSwitchIntent: async (_alias: string, target: { agent: string; model?: string; effort?: string }) => {
+        pending = { target, revision: 1, clearEpoch: 0, createdAt: new Date().toISOString() };
+        return pending;
+      },
+      claimSessionSwitchIntent: async () => pending ?? null,
+      consumeSessionSwitchIntent: async () => { pending = undefined; return true; },
+      hasPendingSessionSwitch: () => pending !== undefined,
+      setSessionEffort: async () => {},
     },
     transport: {
       setModel: async () => {
         configTailHeld = true;
         await configTail.promise;
       },
+      setSessionEffort: async () => {},
     },
     activeTurns: { isActiveAnywhere: () => false },
     scheduled: {} as never,
@@ -396,13 +407,12 @@ async function waitUntil(cond: () => boolean, timeoutMs = 1000): Promise<void> {
 test("cancel during config-tail wait never admits the Conversation turn", async () => {
   const { control, configTail, chatCount, isConfigTailHeld } = makeControlWithConfigTail();
   const chatKey = directConversationChatKey(input.conversationId, input.topicId);
-  const modelSet = control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
-  await waitUntil(isConfigTailHeld);
+  await control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
   const runner = new ControlConversationTurnRunner(conversationKernel(control));
   const running = runner.run(input);
-  await waitUntil(() => runner.hasTrackedExecution(input.promptRequestId));
-  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("absent");
-  expect(control.isBusy(chatKey, input.sessionAlias)).toBe(false);
+  await waitUntil(isConfigTailHeld);
+  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("in-flight");
+  expect(control.isBusy(chatKey, input.sessionAlias)).toBe(true);
   expect(control.queueLength(chatKey, input.sessionAlias)).toBe(0);
   expect(chatCount()).toBe(0);
 
@@ -413,27 +423,24 @@ test("cancel during config-tail wait never admits the Conversation turn", async 
     promptRequestId: input.promptRequestId,
   });
   configTail.resolve();
-  await modelSet;
   expect(await running).toMatchObject({ status: "cancelled" });
   expect(await cancelling).toEqual({ outcome: "cancelled" });
   expect(chatCount()).toBe(0);
   expect(control.queueLength(chatKey, input.sessionAlias)).toBe(0);
   expect(control.isBusy(chatKey, input.sessionAlias)).toBe(false);
-  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("absent");
+  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("settled");
 });
 
 test("a non-cancelled config-tail wait still submits exactly once after the tail settles", async () => {
   const { control, configTail, chatCount, isConfigTailHeld } = makeControlWithConfigTail();
   const chatKey = directConversationChatKey(input.conversationId, input.topicId);
-  const modelSet = control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
-  await waitUntil(isConfigTailHeld);
+  await control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
   const runner = new ControlConversationTurnRunner(conversationKernel(control));
   const running = runner.run(input);
-  await waitUntil(() => runner.hasTrackedExecution(input.promptRequestId));
-  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("absent");
+  await waitUntil(isConfigTailHeld);
+  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("in-flight");
   expect(chatCount()).toBe(0);
   configTail.resolve();
-  await modelSet;
   expect(await running).toMatchObject({ status: "completed", text: "done" });
   expect(chatCount()).toBe(1);
   expect(control.queueLength(chatKey, input.sessionAlias)).toBe(0);

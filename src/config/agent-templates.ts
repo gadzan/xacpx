@@ -23,10 +23,9 @@ const TEMPLATES: Record<string, AgentConfig> = {
   junie: {
     driver: "junie",
   },
-  // acpx 0.17.1 builtin: command-free so the default command (the platform-specific
-  // `agy_acp_server` launch) comes from acpx's own registry. Its fixed-choice
-  // questions need an interactive client, so acpx cancels them even under
-  // `--approve-all`; continue those conversations in an interactive client.
+  // Builtin: command-free so the default command (the platform-specific
+  // `agy_acp_server` launch) comes from xacpx's own agent registry. Interaction
+  // questions are handled by the runtime's `interaction_` elicitation path.
   antigravity: {
     driver: "antigravity",
   },

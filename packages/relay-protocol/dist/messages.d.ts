@@ -1,6 +1,6 @@
 import type { BotAvatarConfig } from "./bot-avatar.js";
 import type { AgentMention } from "./agent-mentions.js";
-import type { AgentAddressDto, AgentCatalogEntryDto, AgentCommandDto, AgentDto, AgentMessageCompletionMode, AgentMessageCompletionStatus, ControlEventDto, FsDiffFileDto, FsEntryDto, FsSearchHitDto, InteractionRequestDto, InteractionResponseDto, InteractionWithdrawDto, OrchestrationTaskDto, PublishedAgentEndpointDto, ScheduledOriginDto, ScheduledTaskDto, SessionDto, ToolStepDto, TurnPartDto, UsageBreakdownDto, UsageCostDto, WorkspaceDto, BotDetailDto, BotRemovalPreviewDto, BotSummaryDto, LifecycleOperationDto, ConversationDetailDto, ConversationHistoryResponseDto, ConversationPromptResponseDto, ConversationTargetDto, ConversationRunDetailDto, ConversationRunHistoryDetailDto, ConversationRunTraceDto, ConversationRunDto, ConversationSummaryDto, ConversationTimelineDto, ConversationTurnCorrelationDto, GroupDetailDto, GroupSummaryDto, GroupTopicCreateTargetDto, TopicImpactDto, TopicSummaryDto } from "./dtos.js";
+import type { AgentAddressDto, AgentCatalogEntryDto, AgentCommandDto, AgentDto, AgentMessageCompletionMode, AgentMessageCompletionStatus, ControlEventDto, FsDiffFileDto, FsEntryDto, FsSearchHitDto, InteractionRequestDto, InteractionResponseDto, InteractionWithdrawDto, OrchestrationTaskDto, PublishedAgentEndpointDto, ScheduledOriginDto, ScheduledTaskDto, SessionDto, SwitchIntentDto, SwitchTargetDto, PendingTopicSwitchDto, ToolStepDto, TurnPartDto, UsageBreakdownDto, UsageCostDto, WorkspaceDto, BotDetailDto, BotRemovalPreviewDto, BotSummaryDto, LifecycleOperationDto, ConversationDetailDto, ConversationHistoryResponseDto, ConversationPromptResponseDto, ConversationTargetDto, ConversationRunDetailDto, ConversationRunHistoryDetailDto, ConversationRunTraceDto, ConversationRunDto, ConversationSummaryDto, ConversationTimelineDto, ConversationTurnCorrelationDto, GroupDetailDto, GroupSummaryDto, GroupTopicCreateTargetDto, TopicImpactDto, TopicSummaryDto } from "./dtos.js";
 import type { JevSettingsDto, JevTestResult } from "./jev-settings.js";
 export declare const MSG: {
     readonly instanceRegister: "instance.register";
@@ -75,6 +75,8 @@ export declare const MSG: {
     readonly gitWorktreeCreate: "control.git.worktree.create";
     readonly upload: "control.upload";
     readonly sessionModelGet: "control.session.model.get";
+    readonly sessionSwitchSet: "control.session.switch.set";
+    readonly sessionSwitchCancel: "control.session.switch.cancel";
     readonly agentsCapabilitiesGet: "control.agents.capabilities.get";
     readonly conversationRouterGet: "control.conversations.router.get";
     readonly conversationRouterSet: "control.conversations.router.set";
@@ -131,6 +133,8 @@ export declare const MSG: {
     readonly topicsTeardown: "control.topics.teardown";
     readonly topicsClear: "control.topics.clear";
     readonly topicsPreview: "control.topics.preview";
+    readonly topicsSwitchSet: "control.topics.switch.set";
+    readonly topicsSwitchCancel: "control.topics.switch.cancel";
     readonly groupsCreate: "control.groups.create";
     readonly groupsUpdate: "control.groups.update";
     readonly groupsDelete: "control.groups.delete";
@@ -618,6 +622,32 @@ export interface SessionsForkPayload {
     targetAgent?: string;
 }
 export type SessionsForkResult = SessionDto;
+/** Register or replace a Session switch intent without interrupting its active turn. */
+export interface SessionSwitchSetPayload {
+    /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
+    chatKey: string;
+    sessionAlias: string;
+    /** Complete target for the next send boundary. */
+    target: SwitchTargetDto;
+    reason?: string;
+}
+export interface SessionSwitchSetResult {
+    pending?: SwitchIntentDto;
+}
+/** Cancel a Session switch intent, optionally only if its revision is unchanged. */
+export interface SessionSwitchCancelPayload {
+    /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
+    chatKey: string;
+    sessionAlias: string;
+    /** CAS token for the pending intent. */
+    controlRevision?: number;
+    /** Alternative CAS token name accepted on the wire. */
+    expectedRevision?: number;
+}
+export interface SessionSwitchCancelResult {
+    cancelled: boolean;
+    pending?: SwitchIntentDto;
+}
 export interface AgentsListResult {
     agents: AgentDto[];
 }
@@ -793,6 +823,33 @@ export interface TopicsPreviewPayload {
 }
 export interface TopicsPreviewResult {
     impact: TopicImpactDto;
+}
+/** Register or replace a Conversation Topic switch intent without interrupting its active turn. */
+export interface TopicsSwitchSetPayload {
+    conversationId: string;
+    topicId: string;
+    /** Omitted targets are rejected by dispatch; kept optional at the wire-shape boundary. */
+    /** Complete target for the next send boundary. */
+    target: SwitchTargetDto;
+    reason?: string;
+}
+export type TopicsSwitchSetResult = PendingTopicSwitchDto;
+export interface TopicsSwitchCancelResult {
+    cancelled: boolean;
+    pending?: PendingTopicSwitchDto;
+}
+/** Cancel a Conversation Topic switch intent, optionally only if its revision is unchanged. */
+export interface TopicsSwitchCancelPayload {
+    conversationId: string;
+    topicId: string;
+    /** CAS token for the pending intent. */
+    controlRevision?: number;
+    /** Alternative CAS token name accepted on the wire. */
+    expectedRevision?: number;
+}
+export interface TopicsSwitchCancelResult {
+    cancelled: boolean;
+    pending?: PendingTopicSwitchDto;
 }
 export interface GroupsCreatePayload {
     title: string;
