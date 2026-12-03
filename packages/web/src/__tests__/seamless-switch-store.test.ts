@@ -172,13 +172,61 @@ describe("seamless session switch store", () => {
     let resolveFirst!: (value: unknown) => void;
     rpc.mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }));
     const loading = store.loadSessions("i1");
-    const localTarget = { agent: "codex", model: "gpt-5", effort: "high" };
+    const localTarget = { agent: "claude", model: "sonnet-5", effort: "high" };
     store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 3, effectiveTarget: localTarget });
     const base = { alias: "backend", agent: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false };
-    resolveFirst({ sessions: [{ ...base, effectiveTarget: { instanceId: "i2", agent: "claude", model: "sonnet" }, executionInstanceId: "i2" }], hasMore: false });
+    resolveFirst({ sessions: [{ ...base, effectiveTarget: { instanceId: "i2", agent: "codex", model: "gpt-5" }, executionInstanceId: "i2" }], hasMore: false });
     await loading;
+    expect(store.findSessionRow("i1", "backend")?.agent).toBe("claude");
     expect(store.findSessionRow("i1", "backend")?.effectiveTarget).toEqual(localTarget);
     expect(store.findSessionRow("i1", "backend")?.executionInstanceId).toBeUndefined();
+  });
+
+  it("discards a stale archived sessions.list snapshot and keeps the newer Agent with its target", async () => {
+    const store = useInstancesStore();
+    const localTarget = { agent: "claude", model: "sonnet-5", effort: "high" };
+    let resolveOld!: (value: unknown) => void;
+    let resolveFresh!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
+    const loading = store.loadArchivedSessions("i1");
+    store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 3, effectiveTarget: localTarget });
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveFresh = resolve; }));
+    const oldRow = { alias: "backend", agent: "codex", workspace: "repo", transportSession: "t1", running: false, archived: true, effectiveTarget: { instanceId: "i2", agent: "codex", model: "gpt-5" }, executionInstanceId: "i2" };
+    resolveOld({ sessions: [oldRow], hasMore: false });
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    expect(store.findSessionRow("i1", "backend")?.agent).toBe("claude");
+    expect(store.findSessionRow("i1", "backend")?.effectiveTarget).toEqual(localTarget);
+    resolveFresh({ sessions: [{ ...oldRow, agent: "claude", effectiveTarget: localTarget, executionInstanceId: undefined }], hasMore: false });
+    await loading;
+    expect(store.findSessionRow("i1", "backend")?.agent).toBe("claude");
+    expect(store.findSessionRow("i1", "backend")?.effectiveTarget).toEqual(localTarget);
+  });
+
+  it("discards a stale grouped sessions.list snapshot before publishing old rows", async () => {
+    const store = useInstancesStore();
+    const inst = store.byId("i1")!;
+    const targetB = { agent: "claude", model: "sonnet-5", effort: "high" };
+    inst.groupArchived = {
+      "agent:claude": {
+        loaded: true, hasMore: false, nextOffset: 1,
+        sessions: [{ alias: "sleeping", agent: "claude", workspace: "repo", transportSession: "t9", running: false, archived: true, effectiveTarget: targetB }],
+      },
+    };
+    let resolveOld!: (value: unknown) => void;
+    let resolveFresh!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }));
+    const loading = store.loadGroupArchivedSessions("i1", "agent", "claude");
+    store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 3, effectiveTarget: targetB });
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveFresh = resolve; }));
+    const oldRow = { alias: "sleeping", agent: "codex", workspace: "repo", transportSession: "t9", running: false, archived: true, effectiveTarget: { agent: "codex", model: "gpt-5" } };
+    resolveOld({ sessions: [oldRow], hasMore: false });
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    expect(inst.groupArchived["agent:claude"].sessions[0]?.agent).toBe("claude");
+    expect(inst.groupArchived["agent:claude"].sessions[0]?.effectiveTarget).toEqual(targetB);
+    resolveFresh({ sessions: [{ ...oldRow, agent: "claude", effectiveTarget: targetB }], hasMore: false });
+    await loading;
+    expect(inst.groupArchived["agent:claude"].sessions[0]?.agent).toBe("claude");
+    expect(inst.groupArchived["agent:claude"].sessions[0]?.effectiveTarget).toEqual(targetB);
   });
 
   it("allows engine r2 to settle after a newer pending r4 was registered", () => {
@@ -405,6 +453,38 @@ describe("seamless Direct Bot topic switch store", () => {
     resolveList({ topics: [{ id: "topic-1", conversationId: "conv-1", title: "Old title", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:01.000Z", contextGeneration: 1, effectiveTarget: { agent: "codex", model: "old" } }] });
     await loading;
     expect(store.topicsByConversation["i1:conv-1"]?.[0]).toMatchObject(latest);
+  });
+
+  it("uses latestSwitchSeq and contextGeneration to reject replayed Topic boundaries", async () => {
+    const store = useDirectBotsStore();
+    const targetB = { instanceId: "i2", agent: "claude", model: "sonnet", effort: "high" };
+    rpc.mockResolvedValueOnce({ topics: [{
+      id: "topic-1", conversationId: "conv-1", title: "T", status: "active",
+      createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:20.000Z",
+      contextGeneration: 2, latestSwitchSeq: 5,
+      effectiveTarget: targetB, executionInstanceId: "i2",
+    }] });
+    await store.loadTopics("i1", "conv-1");
+    const boundary = (id: string, seq: number, generation: number, createdAt: string, to: SwitchTargetDto): ConversationMessageDto => ({
+      id, conversationId: "conv-1", topicId: "topic-1", seq, role: "system", content: "private", createdAt,
+      agentSwitch: { switchId: id, fromTarget: { agent: "claude" }, toTarget: to, handoffMode: "full", clearEpoch: generation, resumeUsed: false },
+    });
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: {
+      type: "conversation-message",
+      message: boundary("old-same-generation", 3, 2, "2026-12-03T00:00:30.000Z", { agent: "codex", model: "gpt-5" }),
+    } } as WebServerEvent);
+    expect(store.topicEffectiveTarget("i1", "conv-1", "topic-1", { instanceId: "i1", agent: "codex" })).toMatchObject(targetB);
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: {
+      type: "conversation-message",
+      message: boundary("old-generation", 99, 1, "2026-12-03T00:00:40.000Z", { agent: "codex", model: "gpt-5" }),
+    } } as WebServerEvent);
+    expect(store.topicEffectiveTarget("i1", "conv-1", "topic-1", { instanceId: "i1", agent: "codex" })).toMatchObject(targetB);
+    expect(store.topicsByConversation["i1:conv-1"]?.[0]?.effectiveTarget).toEqual(targetB);
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: {
+      type: "conversation-message",
+      message: boundary("new-boundary", 6, 2, "2026-12-03T00:00:50.000Z", { agent: "codex", model: "gpt-5" }),
+    } } as WebServerEvent);
+    expect(store.topicEffectiveTarget("i1", "conv-1", "topic-1", { instanceId: "i1", agent: "claude" })).toMatchObject({ agent: "codex", model: "gpt-5" });
   });
 
   it("does not let an old A boundary replay overwrite a newer loaded B Topic snapshot", async () => {
