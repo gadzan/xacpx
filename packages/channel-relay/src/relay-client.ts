@@ -87,6 +87,17 @@ const ALLOWED_UPWARD_REQUEST_TYPES: ReadonlySet<string> = new Set([
   // And the only side that can withdraw one — the turn going away is the
   // connector's news to tell, since it is the turn's owner.
   MSG.interactionWithdraw,
+  // Same-account remote execution: B dials A for fs/terminal calls; the
+  // control side dials B for session lifecycle RPCs.
+  MSG.remoteExecCall,
+  MSG.remoteSessionOpen,
+  MSG.remoteSessionPrompt,
+  MSG.remoteSessionCancel,
+  MSG.remoteSessionClose,
+  MSG.remoteSessionSetModel,
+  MSG.remoteSessionSetEffort,
+  MSG.remoteModelCatalogRead,
+  MSG.remoteSessionNativeHistory,
 ]);
 
 /**
