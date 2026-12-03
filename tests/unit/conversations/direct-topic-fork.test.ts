@@ -812,6 +812,34 @@ test("a concurrent reselection during a hot Direct switch rolls back the old mod
   }
 });
 
+test("a prepare failure preserves an already healthy Direct session", async () => {
+  const h = await harness();
+  try {
+    const binding = await h.runtime.getOrCreateDirectSession({
+      botId: BOT_ID,
+      conversationId: h.conversation.id,
+      topicId: h.topic.id,
+    });
+    const session = h.sessions.getLogicalSessionRecord(binding.sessionAlias)!;
+    // A plain healthy Direct session does not have to carry an enforced
+    // execution policy; it must not be treated as disposable materialization.
+    delete session.execution_policy;
+    const beforeSession = structuredClone(session);
+    const beforePhysical = { ...h.physical };
+
+    await expect(h.runtime.prepareDirectSession(
+      { botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id },
+      async () => { throw new Error("command discovery rejected"); },
+    )).rejects.toThrow("command discovery rejected");
+
+    expect(h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })).toEqual(binding);
+    expect(h.sessions.getLogicalSessionRecord(binding.sessionAlias)).toEqual(beforeSession);
+    expect(h.physical).toEqual(beforePhysical);
+  } finally {
+    h.store.close();
+  }
+});
+
 test("a prepare failure after first materialization removes the provisional Direct runtime", async () => {
   const h = await harness();
   try {
@@ -947,6 +975,36 @@ test("a rejected hot switch falls back to one rebuilt session with full history"
     expect(h.sessions.getLogicalSessionRecord(oldAlias)?.transport_session).not.toBe(oldTransport);
     expect(h.runner.calls[1]!.text).toContain("history before failed hot switch");
     expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full", resumeUsed: false });
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a remote model rejection during the hot apply rebuilds instead of committing the stale engine", async () => {
+  let h: Awaited<ReturnType<typeof harness>>;
+  let hotRejections = 0;
+  h = await harness({
+    switchCapabilities: () => ({ hotModelSwitch: true, resumable: false }),
+    verifyDirectEngine: async (binding) => {
+      const session = h.sessions.getLogicalSessionRecord(binding.sessionAlias);
+      if (session?.model === "remote-hot" && hotRejections === 0) {
+        hotRejections += 1;
+        throw new Error("remote lease rejected model");
+      }
+    },
+  });
+  try {
+    await h.send(h.topic.id, "history before remote rejection", "remote-hot-1");
+    const oldAlias = h.runner.calls[0]!.sessionAlias;
+    const oldTransport = h.sessions.getLogicalSessionRecord(oldAlias)!.transport_session;
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "remote-hot" });
+    await h.send(h.topic.id, "continue", "remote-hot-2");
+
+    expect(hotRejections).toBe(1);
+    expect(h.sessions.getLogicalSessionRecord(oldAlias)?.model).toBe("remote-hot");
+    expect(h.sessions.getLogicalSessionRecord(oldAlias)?.transport_session).not.toBe(oldTransport);
+    expect(h.runner.calls[1]!.text).toContain("history before remote rejection");
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full" });
   } finally {
     h.store.close();
   }

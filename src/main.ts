@@ -94,6 +94,10 @@ import { createBackgroundFollowupTransport } from "./transport/background-follow
 import type { ResolvedSession, SessionTransport } from "./transport/types";
 import { RemoteHostService } from "./remote-agent/remote-host-service";
 import { RemoteExecutionRouter } from "./remote-agent/remote-execution-router";
+import {
+  resolveRemoteElicitationRequest,
+  resolveRemotePermissionRequest,
+} from "./remote-agent/remote-interaction-authority";
 import type { RemoteSessionTransport } from "./remote-agent/remote-agent-contract";
 import type {
   MessageChannelRuntime,
@@ -864,35 +868,31 @@ export async function buildApp(
     localTransport: baseTransport,
     getRemoteTransport: () => remoteExecutionState.transport,
     getLocalInstanceId: () => remoteExecutionState.instanceId ?? "local",
-    permissionPolicy: {
-      permissionMode: config.transport.permissionMode,
-      nonInteractivePermissions: config.transport.nonInteractivePermissions,
-      ...(config.transport.permissionPolicy ? { permissionPolicy: config.transport.permissionPolicy } : {}),
-    },
     onRemoteInteraction: async ({ method, params }) => {
       if (method === "resolvePermissionRequest") {
-        try {
-          const result = await permissionBroker.requestPermission(
-            params as unknown as RuntimePermissionInteractionRequest,
-          );
-          return { outcome: result.outcome };
-        } catch {
-          return { outcome: "reject_once" };
-        }
+        return await resolveRemotePermissionRequest({
+          config: {
+            permissionMode: config.transport.permissionMode,
+            nonInteractivePermissions: config.transport.nonInteractivePermissions,
+            ...(config.transport.permissionPolicy !== undefined
+              ? { permissionPolicy: config.transport.permissionPolicy }
+              : {}),
+          },
+          broker: permissionBroker,
+          request: params as unknown as RuntimePermissionInteractionRequest,
+        });
       }
       if (method === "resolveElicitationRequest") {
-        if (!elicitationBroker) return { action: "cancel" };
-        try {
-          return await elicitationBroker.resolveElicitation({
+        return await resolveRemoteElicitationRequest({
+          ...(elicitationBroker ? { broker: elicitationBroker } : {}),
+          request: {
             promptRequestId: params.promptRequestId as string,
             elicitationRequestId: params.elicitationRequestId as string,
             ...(typeof params.interactionId === "string" ? { interactionId: params.interactionId } : {}),
             ...(typeof params.agentName === "string" ? { agentName: params.agentName } : {}),
             request: params.request,
-          }, new AbortController().signal);
-        } catch {
-          return { action: "cancel" };
-        }
+          },
+        });
       }
       return { action: "cancel" };
     },

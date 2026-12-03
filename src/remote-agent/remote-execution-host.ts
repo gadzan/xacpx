@@ -16,7 +16,6 @@ import type {
   RemoteSessionPromptResult,
   RemoteSessionSetEffortPayload,
   RemoteSessionSetModelPayload,
-  RemotePermissionMode,
 } from "@ganglion/xacpx-relay-protocol";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
 
@@ -34,6 +33,11 @@ import type {
   XacpxElicitationRequest,
   XacpxElicitationResponse,
 } from "../bridge/engine/runtime/runtime-adapter";
+import {
+  readOfferedPermissionOptions,
+  toUpstreamPermissionDecision,
+  type RuntimePermissionOutcome,
+} from "../bridge/engine/runtime/runtime-permission-decision";
 import type {
   XacpxRuntimeEvent,
   XacpxRuntimeSessionHandle,
@@ -105,7 +109,6 @@ interface HostSession {
   turn?: NativeAcpTurnHandle;
   seq: number;
   eventTail: Promise<void>;
-  permissionMode: RemotePermissionMode;
   activeInteractionId?: string;
 }
 
@@ -168,29 +171,22 @@ export class RemoteExecutionHost {
 
   private permissionResponse(
     request: RequestPermissionRequest,
-    outcome: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel",
+    outcome: RuntimePermissionOutcome,
   ): RequestPermissionResponse {
-    if (outcome === "cancel") return { outcome: { outcome: "cancelled" } };
-    const option = request.options.find((entry) => entry.kind === outcome);
-    return option
-      ? { outcome: { outcome: "selected", optionId: option.optionId } }
+    const decision = toUpstreamPermissionDecision(outcome, readOfferedPermissionOptions(request));
+    return decision.outcome === "selected"
+      ? { outcome: { outcome: "selected", optionId: decision.optionId } }
       : { outcome: { outcome: "cancelled" } };
   }
 
   /**
-   * B-side permission routing. Auto modes resolve locally; every interactive
-   * decision goes back over the lease to A's exact turn route. No route means
-   * a refusal, never an implicit approval.
+   * B-side permission transport only. A owns policy: every request goes back
+   * over the lease so `autoDeny` / `escalate` / `defaultAction` and the exact
+   * human route see the same decision a local session would.
    */
   private async handlePermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     const session = this.sessionForAgentSession(request.sessionId);
     if (!session) return this.permissionResponse(request, "reject_once");
-    const autoAllow = session.permissionMode === "approve-all"
-      || (session.permissionMode === "approve-reads" && request.toolCall?.kind === "read");
-    if (autoAllow) return this.permissionResponse(request, request.options.some((entry) => entry.kind === "allow_once") ? "allow_once" : "allow_always");
-    if (session.permissionMode === "deny-all" || !session.activeInteractionId) {
-      return this.permissionResponse(request, request.options.some((entry) => entry.kind === "reject_once") ? "reject_once" : "reject_always");
-    }
     const availableOutcomes = [...new Set(request.options.map((entry) => entry.kind))]
       .filter((kind): kind is "allow_once" | "allow_always" | "reject_once" | "reject_always" =>
         kind === "allow_once" || kind === "allow_always" || kind === "reject_once" || kind === "reject_always");
@@ -211,7 +207,7 @@ export class RemoteExecutionHost {
           ...(request.toolCall?.rawInput !== undefined ? { rawInput: request.toolCall.rawInput } : {}),
           policyGeneration: 0,
           workerGeneration: "remote",
-          interactionId: session.activeInteractionId,
+          ...(session.activeInteractionId ? { interactionId: session.activeInteractionId } : {}),
           availableOutcomes,
         },
       }) as { outcome?: unknown } | undefined;
@@ -233,7 +229,6 @@ export class RemoteExecutionHost {
     request: XacpxElicitationRequest,
     context: XacpxElicitationContext,
   ): Promise<XacpxElicitationResponse> {
-    if (!session.activeInteractionId || session.permissionMode === "deny-all") return { action: "cancel" };
     try {
       const result = await session.transport.sendCall({
         leaseId: session.leaseId,
@@ -244,7 +239,7 @@ export class RemoteExecutionHost {
           sessionKey: session.sessionKey,
           promptRequestId: session.runId ?? "remote",
           elicitationRequestId: `elicit-${randomUUID()}`,
-          interactionId: session.activeInteractionId,
+          ...(session.activeInteractionId ? { interactionId: session.activeInteractionId } : {}),
           agentName: session.agent,
           acpRequestId: context.requestId,
           request,
@@ -347,7 +342,6 @@ export class RemoteExecutionHost {
       abort: new AbortController(),
       seq: 0,
       eventTail: Promise.resolve(),
-      permissionMode: payload.permissionMode ?? "deny-all",
     };
     this.sessions.set(payload.leaseId, session);
     try {
@@ -383,7 +377,6 @@ export class RemoteExecutionHost {
   async handlePrompt(payload: RemoteSessionPromptPayload): Promise<RemoteSessionPromptResult> {
     const session = this.requireSession(payload.leaseId);
     if (session.turn) throw new RemoteExecutionError("REMOTE_TURN_BUSY", "A remote turn is already running for this lease");
-    if (payload.permissionMode) session.permissionMode = payload.permissionMode;
     if (payload.interactionId) session.activeInteractionId = payload.interactionId;
     else delete session.activeInteractionId;
     const runId = `run-${randomUUID()}`;

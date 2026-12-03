@@ -344,8 +344,6 @@ export interface RemoteLeaseIdentity {
   sourceInstanceId?: string;
 }
 
-export type RemotePermissionMode = "approve-all" | "approve-reads" | "deny-all";
-
 export interface RemoteSessionOpenPayload extends RemoteLeaseIdentity {
   agent: string;
   model?: string;
@@ -353,7 +351,6 @@ export interface RemoteSessionOpenPayload extends RemoteLeaseIdentity {
   workspace?: string;
   agentSessionId?: string;
   handoff?: string;
-  permissionMode?: RemotePermissionMode;
 }
 
 export interface RemoteSessionPromptPayload extends RemoteLeaseIdentity {
@@ -362,7 +359,6 @@ export interface RemoteSessionPromptPayload extends RemoteLeaseIdentity {
   attachments?: Array<{ name: string; mediaType?: string; size?: number }>;
   /** Exact human turn whose permission/elicitation route owns this turn. */
   interactionId?: string;
-  permissionMode?: RemotePermissionMode;
 }
 
 export interface RemoteSessionCancelPayload extends RemoteLeaseIdentity {

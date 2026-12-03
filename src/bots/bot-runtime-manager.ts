@@ -166,6 +166,10 @@ export class BotRuntimeManager {
       assertStillDispatchable?.();
       await this.alignSessionRuntime(binding, target);
       assertStillDispatchable?.();
+      // Apply the live change before the turn commits. A remote lease that
+      // cannot take the new model/effort throws here, letting the switch fall
+      // back to a rebuild instead of succeeding with a stale engine.
+      await this.verifyDirectEngine?.(binding, assertStillDispatchable);
       return binding;
     });
   }
@@ -379,12 +383,13 @@ export class BotRuntimeManager {
       const reusable = existing && this.sessions.getLogicalSessionRecord(existing.sessionAlias)?.execution_policy
         ? existing
         : undefined;
+      let created = false;
       try {
         if (reusable) return await prepare(reusable);
-        const binding = await this.materializeDirectSession(input);
+        const binding = await this.materializeDirectSession(input, () => { created = true; });
         return await prepare(binding);
       } catch (error) {
-        if (!reusable) {
+        if (created) {
           await this.discardDirectWorkerForScopeInternal(input.botId, input.conversationId, input.topicId).catch(() => {});
         }
         throw error;
@@ -618,7 +623,7 @@ export class BotRuntimeManager {
     assertStillDispatchable?: () => void;
     freshTransportSession?: boolean;
     switchTarget?: SwitchTarget;
-  }): Promise<BotRuntimeBinding> {
+  }, onFreshRuntime?: () => void): Promise<BotRuntimeBinding> {
     input.assertStillDispatchable?.();
     const bot = this.requireEnabledBot(input.botId);
     // Ownership first: a caller-supplied execution override must not land
@@ -667,6 +672,7 @@ export class BotRuntimeManager {
       }
     }
     await this.afterDirectSnapshot?.(bot);
+    onFreshRuntime?.();
     const session = await this.ensureOwnedSession(bot, scopedId, scope, input.execution, input.executionPolicy, freshTransportSession, input.switchTarget);
     return await this.publishDirectRuntime(bot, session, scopedId, scope);
   }

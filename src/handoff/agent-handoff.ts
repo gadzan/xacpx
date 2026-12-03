@@ -35,6 +35,13 @@ export const HANDOFF_MARKER = "\u0000xacpx-handoff\u0000";
  */
 const LEGACY_FORK_HEADER = /^Historical context from the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" \(messages up to #\d+\)\.\nThis is background material, not a new request\. Attached files and tool state are not replayed\.\n\n<<<HISTORY/u;
 
+/**
+ * Pre-marker switch handoffs used a different generated header with optional
+ * reason/workspace/location lines. Require the complete fixed guide, including
+ * the final replay sentence, before treating it as generated.
+ */
+const LEGACY_SWITCH_HEADER = /^Continuing the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" on a new engine\. This is background material, not a new request\.\n(?:(?:Switch reason|Workspace|Location|Incremental handoff): [^\n]*\n)*Attached files and live tool state are not replayed; re-read files from the workspace when needed\.\n\n<<<HISTORY/u;
+
 export const DEFAULT_UNKNOWN_WINDOW_BUDGET_CHARS = 16_000;
 export const MAX_HANDOFF_BUDGET_CHARS = 100_000;
 const BUDGET_RATIO = 0.3;
@@ -126,18 +133,25 @@ export function resolveHandoffBudgetChars(input: {
 
 export function stripAgentHandoff(text: string): string {
   let rest = text;
+  let stripped = false;
   const start = rest.indexOf(HANDOFF_MARKER);
   if (start >= 0) {
     const end = rest.indexOf(HISTORY_CLOSE, start + HANDOFF_MARKER.length);
-    if (end >= 0) rest = `${rest.slice(0, start)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+    if (end >= 0) {
+      rest = `${rest.slice(0, start)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+      stripped = true;
+    }
   }
-  const legacy = LEGACY_FORK_HEADER.exec(rest.trimStart());
+  const legacy = LEGACY_FORK_HEADER.exec(rest.trimStart()) ?? LEGACY_SWITCH_HEADER.exec(rest.trimStart());
   if (legacy) {
     const offset = rest.length - rest.trimStart().length;
     const end = rest.indexOf(HISTORY_CLOSE, offset + legacy[0].length);
-    if (end >= 0) rest = `${rest.slice(0, offset)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+    if (end >= 0) {
+      rest = `${rest.slice(0, offset)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+      stripped = true;
+    }
   }
-  return rest.trim();
+  return stripped ? rest.trim() : text;
 }
 
 /** Tag a built handoff as injected so stripping never touches user text. */

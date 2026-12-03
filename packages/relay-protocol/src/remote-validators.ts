@@ -41,8 +41,8 @@ export type RemoteSessionRequestType =
 export type RemoteReverseType = typeof MSG.remoteExecCall | typeof MSG.remoteSessionEvent;
 
 const LEASE_KEYS = { leaseId: true, targetInstanceId: true, sourceInstanceId: true } as const;
-const OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true, permissionMode: true } as const;
-const PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true, interactionId: true, permissionMode: true } as const;
+const OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true } as const;
+const PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true, interactionId: true } as const;
 const CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true } as const;
 const CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true, release: true } as const;
 const SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true } as const;
@@ -103,16 +103,12 @@ function validAttachments(value: unknown): boolean {
   }));
 }
 
-const optionalPermissionMode = (value: unknown): boolean => value === undefined
-  || value === "approve-all" || value === "approve-reads" || value === "deny-all";
-
 const validateOpen: (value: unknown) => RemoteSessionOpenPayload | null = (value) => {
   const o = isObj(value) ? value : null;
   return o && hasOnlyKeys(o, OPEN_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH)
     && optionalBounded(o.model, MAX_REMOTE_MODEL_LENGTH) && optionalBounded(o.effort, 128)
     && optionalText(o.workspace, 4096) && optionalText(o.agentSessionId, MAX_REMOTE_SESSION_ID_LENGTH)
     && optionalText(o.handoff, MAX_REMOTE_HANDOFF_CHARS)
-    && optionalPermissionMode(o.permissionMode)
     ? o as unknown as RemoteSessionOpenPayload : null;
 };
 
@@ -122,7 +118,6 @@ const validatePrompt: (value: unknown) => RemoteSessionPromptPayload | null = (v
     && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH)
     && typeof o.text === "string" && o.text.length <= MAX_REMOTE_PROMPT_CHARS && validAttachments(o.attachments)
     && optionalBounded(o.interactionId, MAX_REMOTE_ID_LENGTH)
-    && optionalPermissionMode(o.permissionMode)
     ? o as unknown as RemoteSessionPromptPayload : null;
 };
 

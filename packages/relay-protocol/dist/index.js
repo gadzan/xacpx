@@ -2727,8 +2727,8 @@ function parseDesktopEventPayload(type, payload) {
 }
 // packages/relay-protocol/src/remote-validators.ts
 var LEASE_KEYS = { leaseId: true, targetInstanceId: true, sourceInstanceId: true };
-var OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true, permissionMode: true };
-var PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true, interactionId: true, permissionMode: true };
+var OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true };
+var PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true, interactionId: true };
 var CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true };
 var CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true, release: true };
 var SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true };
@@ -2795,14 +2795,13 @@ function validAttachments(value) {
     return isBoundedStr(entry.name, 1024) && optionalBounded(entry.mediaType, 256) && (entry.size === undefined || isNonNegInt(entry.size) && entry.size <= 100 * 1024 * 1024);
   });
 }
-var optionalPermissionMode = (value) => value === undefined || value === "approve-all" || value === "approve-reads" || value === "deny-all";
 var validateOpen = (value) => {
   const o = isObj(value) ? value : null;
-  return o && hasOnlyKeys(o, OPEN_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH) && optionalBounded(o.model, MAX_REMOTE_MODEL_LENGTH) && optionalBounded(o.effort, 128) && optionalText(o.workspace, 4096) && optionalText(o.agentSessionId, MAX_REMOTE_SESSION_ID_LENGTH) && optionalText(o.handoff, MAX_REMOTE_HANDOFF_CHARS) && optionalPermissionMode(o.permissionMode) ? o : null;
+  return o && hasOnlyKeys(o, OPEN_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH) && optionalBounded(o.model, MAX_REMOTE_MODEL_LENGTH) && optionalBounded(o.effort, 128) && optionalText(o.workspace, 4096) && optionalText(o.agentSessionId, MAX_REMOTE_SESSION_ID_LENGTH) && optionalText(o.handoff, MAX_REMOTE_HANDOFF_CHARS) ? o : null;
 };
 var validatePrompt2 = (value) => {
   const o = isObj(value) ? value : null;
-  return o && hasOnlyKeys(o, PROMPT_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && typeof o.text === "string" && o.text.length <= MAX_REMOTE_PROMPT_CHARS && validAttachments(o.attachments) && optionalBounded(o.interactionId, MAX_REMOTE_ID_LENGTH) && optionalPermissionMode(o.permissionMode) ? o : null;
+  return o && hasOnlyKeys(o, PROMPT_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && typeof o.text === "string" && o.text.length <= MAX_REMOTE_PROMPT_CHARS && validAttachments(o.attachments) && optionalBounded(o.interactionId, MAX_REMOTE_ID_LENGTH) ? o : null;
 };
 var validateCancel = (value) => {
   const o = isObj(value) ? value : null;

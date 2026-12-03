@@ -11,7 +11,6 @@ import type {
   ResolvedSession,
   SessionEffortState,
   SessionModelState,
-  PermissionPolicy,
   SessionTransport,
 } from "../transport/types";
 import { RemoteSessionClient } from "./remote-session-client";
@@ -28,8 +27,6 @@ export interface RemoteSessionTransportAdapterOptions {
     method: string;
     params: Record<string, unknown>;
   }) => Promise<unknown>;
-  /** A's live session policy, forwarded so B never invents an approval. */
-  permissionPolicy?: PermissionPolicy;
 }
 
 interface TransportSession {
@@ -72,10 +69,8 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   private readonly sessions = new Map<string, TransportSession>();
   private readonly activeRuns = new Map<string, { leaseId: string; runId: string }>();
   private readonly resumeAnchors = new Map<string, string>();
-  private permissionPolicy?: PermissionPolicy;
 
   constructor(private readonly options: RemoteSessionTransportAdapterOptions) {
-    this.permissionPolicy = options.permissionPolicy;
     if (options.onRemoteInteraction) options.client.setInteractionHandler(options.onRemoteInteraction);
   }
 
@@ -92,7 +87,17 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     const key = sessionKey(session);
     if (this.sessions.has(key)) {
       const existing = this.sessions.get(key)!;
-      if (this.options.client.hasLease(existing.leaseId)) return;
+      if (this.options.client.hasLease(existing.leaseId)) {
+        if (session.model !== undefined && session.model !== existing.model) {
+          await this.options.client.setModel(existing.leaseId, session.model);
+          existing.model = session.model;
+        }
+        if (session.effort !== undefined && session.effort !== existing.effort) {
+          await this.options.client.setEffort(existing.leaseId, session.effort);
+          existing.effort = session.effort;
+        }
+        return;
+      }
       this.sessions.delete(key);
       this.activeRuns.delete(key);
       this.resumeAnchors.delete(key);
@@ -104,7 +109,6 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
       ...(session.model ? { model: session.model } : {}),
       ...(session.effort ? { effort: session.effort } : {}),
       ...(this.resumeAnchors.get(key) ? { agentSessionId: this.resumeAnchors.get(key)! } : {}),
-      ...(this.permissionPolicy?.permissionMode ? { permissionMode: this.permissionPolicy.permissionMode } : {}),
       workspaceCwd: session.cwd,
     });
     this.resumeAnchors.delete(key);
@@ -138,7 +142,6 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     const entry = this.require(session);
     const turn = await this.options.client.prompt(entry.leaseId, text, {
       ...(options.interactionId ? { interactionId: options.interactionId } : {}),
-      ...(this.permissionPolicy?.permissionMode ? { permissionMode: this.permissionPolicy.permissionMode } : {}),
     });
     const key = sessionKey(session);
     this.activeRuns.set(key, { leaseId: entry.leaseId, runId: turn.runId });
@@ -239,10 +242,6 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     await this.ensureSession(session);
     const catalog = await this.readModelCatalog(session);
     return { current: this.require(session).effort ?? catalog.currentEffort, available: catalog.efforts ?? [] };
-  }
-
-  async updatePermissionPolicy(policy: PermissionPolicy): Promise<void> {
-    this.permissionPolicy = { ...policy };
   }
 
   async getSessionCapabilities(session: ResolvedSession): Promise<RemoteSessionCapabilities> {
