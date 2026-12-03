@@ -25,7 +25,9 @@ describe("remote session protocol", () => {
     expect(MSG.remoteSessionEvent).toBe("instance.remote-session.event");
 
     expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, agent: "codex", model: "gpt-5" })).toMatchObject({ agent: "codex" });
+    expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, agent: "codex", permissionMode: "approve-reads" })).toMatchObject({ permissionMode: "approve-reads" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionPrompt, { ...lease, sessionId: "s", text: "hello" })).toMatchObject({ text: "hello" });
+    expect(parseRemoteSessionPayload(MSG.remoteSessionPrompt, { ...lease, sessionId: "s", text: "hello", interactionId: "turn-1", permissionMode: "deny-all" })).toMatchObject({ interactionId: "turn-1", permissionMode: "deny-all" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionCancel, { ...lease, sessionId: "s", runId: "r" })).toMatchObject({ runId: "r" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionClose, { ...lease, sessionId: "s", release: true })).toMatchObject({ release: true });
     expect(parseRemoteSessionPayload(MSG.remoteSessionSetModel, { ...lease, sessionId: "s", model: "gpt-5" })).toMatchObject({ model: "gpt-5" });
@@ -40,6 +42,7 @@ describe("remote session protocol", () => {
     expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, agent: "" })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionOpen, { ...lease, leaseId: "x".repeat(MAX_REMOTE_ID_LENGTH + 1), agent: "codex" })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionPrompt, { ...lease, sessionId: "s", text: 1 })).toBeNull();
+    expect(parseRemoteSessionPayload(MSG.remoteSessionPrompt, { ...lease, sessionId: "s", text: "x", permissionMode: "allow" })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionClose, { ...lease, sessionId: "s", release: false })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionNativeHistory, { ...lease, sessionId: "s", limit: 0 })).toBeNull();
     expect(parseRemoteSessionPayload(MSG.remoteSessionNativeHistory, { ...lease, sessionId: "s", limit: 1.5 })).toBeNull();

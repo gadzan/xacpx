@@ -1765,13 +1765,13 @@ export class SessionService {
    * Durably roll back a session record to a previous logical session snapshot
    * (e.g. when ensure/check fails during session reset/replacement).
    */
-  async rollbackSessionRecord(alias: string, snapshot: LogicalSession | null): Promise<void> {
+  async rollbackSessionRecord(alias: string, snapshot: LogicalSession | null, options?: { restoreIntentState?: boolean }): Promise<void> {
     await this.mutate(async () => {
       const nextState = structuredClone(this.state);
       if (snapshot) {
         const current = this.state.sessions[alias];
         const restored = structuredClone(snapshot);
-        if (current) {
+        if (current && !options?.restoreIntentState) {
           const switchRevisions = [snapshot.switch_revision, current.switch_revision]
             .filter((value): value is number => value !== undefined);
           if (switchRevisions.length > 0) restored.switch_revision = Math.max(...switchRevisions);

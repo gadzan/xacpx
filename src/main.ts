@@ -864,6 +864,11 @@ export async function buildApp(
     localTransport: baseTransport,
     getRemoteTransport: () => remoteExecutionState.transport,
     getLocalInstanceId: () => remoteExecutionState.instanceId ?? "local",
+    permissionPolicy: {
+      permissionMode: config.transport.permissionMode,
+      nonInteractivePermissions: config.transport.nonInteractivePermissions,
+      ...(config.transport.permissionPolicy ? { permissionPolicy: config.transport.permissionPolicy } : {}),
+    },
     onRemoteInteraction: async ({ method, params }) => {
       if (method === "resolvePermissionRequest") {
         try {

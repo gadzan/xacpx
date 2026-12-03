@@ -216,6 +216,36 @@ export class BotRuntimeManager {
     await this.releaseDirectWorkerForAlias(ownedDirectSessionAlias(bindingId));
   }
 
+  /**
+   * Full teardown for a Direct runtime that never became usable. Unlike a
+   * switch release, nothing here is worth resuming: the failed logical
+   * session, its binding, and any worker must all disappear so the next
+   * retry cannot adopt a session pointed at the wrong target.
+   */
+  async discardDirectWorkerForScope(botId: string, conversationId: string, topicId: string): Promise<void> {
+    await this.bots.runLifecycle(botId, () => this.discardDirectWorkerForScopeInternal(botId, conversationId, topicId));
+  }
+
+  private async discardDirectWorkerForScopeInternal(botId: string, conversationId: string, topicId: string): Promise<void> {
+    const bindingId = createScopedDirectBindingId(conversationId, topicId, botId);
+    const binding = this.state.bot_runtime_bindings[bindingId];
+    if (binding?.scope === "bot-direct") {
+      await this.releaseDirectBindingInternal(binding, binding.id);
+      return;
+    }
+    const alias = ownedDirectSessionAlias(bindingId);
+    const session = this.sessions.getLogicalSessionRecord(alias);
+    if (
+      session?.owner?.kind === "bot-direct"
+      && session.owner.bindingId === bindingId
+      && session.owner.botId === botId
+      && session.owner.conversationId === conversationId
+      && session.owner.topicId === topicId
+    ) {
+      await this.releaseOwnedSession(alias);
+    }
+  }
+
   async releaseDirectWorkerForAlias(sessionAlias: string, assertStillDispatchable?: () => void): Promise<void> {
     const binding = Object.values(this.state.bot_runtime_bindings).find((candidate) =>
       candidate.scope === "bot-direct" && candidate.sessionAlias === sessionAlias);
@@ -346,9 +376,19 @@ export class BotRuntimeManager {
   async prepareDirectSession<T>(input: {botId:string;conversationId:string;topicId:string}, prepare:(binding:BotRuntimeBinding)=>Promise<T>): Promise<T> {
     return this.bots.runLifecycle(input.botId, async () => {
       const existing = this.findScopedBinding(input.conversationId,input.topicId,input.botId);
-      if (existing && this.sessions.getLogicalSessionRecord(existing.sessionAlias)?.execution_policy) return prepare(existing);
-      const binding = await this.materializeDirectSession(input);
-      return prepare(binding);
+      const reusable = existing && this.sessions.getLogicalSessionRecord(existing.sessionAlias)?.execution_policy
+        ? existing
+        : undefined;
+      try {
+        if (reusable) return await prepare(reusable);
+        const binding = await this.materializeDirectSession(input);
+        return await prepare(binding);
+      } catch (error) {
+        if (!reusable) {
+          await this.discardDirectWorkerForScopeInternal(input.botId, input.conversationId, input.topicId).catch(() => {});
+        }
+        throw error;
+      }
     });
   }
 
