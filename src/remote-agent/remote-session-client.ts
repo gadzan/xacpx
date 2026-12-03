@@ -40,6 +40,13 @@ export interface RemoteSessionClientOptions {
   gatePolicy?: ExecutorGatePolicy;
   /** Optional local environment overlay for A-side terminal calls. */
   agentProcessEnv?: Record<string, string>;
+  /** Permission/interaction reverse calls that are not filesystem/terminal RPCs. */
+  onRemoteInteraction?: (request: {
+    leaseId: string;
+    targetInstanceId: string;
+    method: string;
+    params: Record<string, unknown>;
+  }) => Promise<unknown>;
 }
 
 export interface RemotePromptTurn {
@@ -69,16 +76,28 @@ interface ClientSession {
   runs: Map<string, RunState>;
 }
 
+const REMOTE_EXECUTOR_METHODS = new Set([
+  "fs/read_text_file", "fs/write_text_file", "terminal/create", "terminal/output",
+  "terminal/wait_for_exit", "terminal/kill", "terminal/release",
+]);
+
 /** A-side remote session client owning the real workspace executor. */
 export class RemoteSessionClient {
   private readonly options: RemoteSessionClientOptions;
   private readonly sessions = new Map<string, ClientSession>();
   private readonly unsubscribers: Array<() => void> = [];
+  private interactionHandler: RemoteSessionClientOptions["onRemoteInteraction"];
 
   constructor(options: RemoteSessionClientOptions) {
     this.options = options;
+    this.interactionHandler = options.onRemoteInteraction;
     this.unsubscribers.push(options.transport.onEvent((payload) => this.onEvent(payload)));
     this.unsubscribers.push(options.transport.onReverseCall((payload) => this.onReverseCall(payload)));
+  }
+
+  /** Transport adapters own the permission UI, so they can rebind it after construction. */
+  setInteractionHandler(handler: RemoteSessionClientOptions["onRemoteInteraction"]): void {
+    this.interactionHandler = handler;
   }
 
   async openSession(input: {
@@ -207,6 +226,17 @@ export class RemoteSessionClient {
     if (!parsed) return { error: { code: "invalid-payload", message: "Malformed remote exec call" } };
     const session = this.sessions.get(parsed.leaseId);
     if (!session) return { error: { code: "DELIVERY_DENIED", message: "Unknown remote lease" } };
+    if (!REMOTE_EXECUTOR_METHODS.has(parsed.method)) {
+      if (!this.interactionHandler) {
+        return { error: { code: "REMOTE_INTERACTION_UNSUPPORTED", message: `No local handler for ${parsed.method}` } };
+      }
+      return await this.interactionHandler({
+        leaseId: parsed.leaseId,
+        targetInstanceId: session.targetInstanceId,
+        method: parsed.method,
+        params: parsed.params,
+      });
+    }
     let cached = this.dispatchers.get(session.leaseId);
     if (!cached) {
       cached = createRelayExecutorDispatcher(

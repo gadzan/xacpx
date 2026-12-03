@@ -77,6 +77,7 @@ import {
   type ResolvedRmuxBinaries,
 } from "./terminal/resolve-rmux-binaries.js";
 import { redactPathForDoctor } from "./terminal/terminal-diagnostics.js";
+import { RemoteAgentBridge, type RemoteAgentHost } from "./remote-agent-bridge.js";
 
 type OrchestrationTaskRecord = Parameters<
   MessageChannelRuntime["notifyTaskCompletion"]
@@ -138,6 +139,10 @@ export interface RelayChannelDeps {
    * `createProductionTerminalDriver` — never falls back to InMemory.
    */
   createTerminalDriver?: () => RmuxTerminalDriver;
+  /** Optional B-side remote execution host. Absent = fail-closed disabled. */
+  remoteAgentHost?: RemoteAgentHost;
+  /** Test/custom transport injection; production builds the frame bridge below. */
+  remoteAgentBridge?: RemoteAgentBridge;
 }
 
 /**
@@ -553,6 +558,7 @@ export class RelayChannel implements MessageChannelRuntime {
   private readonly pendingRetirements = new Set<Promise<void>>();
   private endpointSyncTimer: ReturnType<typeof setTimeout> | null = null;
   private desktop: DesktopTunnelRuntime | null = null;
+  private remoteAgentBridge: RemoteAgentBridge | null = null;
 
   constructor(
     options: Record<string, unknown> | undefined,
@@ -698,6 +704,7 @@ export class RelayChannel implements MessageChannelRuntime {
       envelope: RelayEnvelope,
       respond: (payload: unknown) => void,
     ) => {
+      if (this.remoteAgentBridge?.handleRequest(envelope, respond)) return;
       if (this.desktop && envelope.type === MSG.desktopPrepare) {
         void this.desktop.handlePrepare(envelope, respond);
         return;
@@ -732,6 +739,7 @@ export class RelayChannel implements MessageChannelRuntime {
       capabilities,
       onRequest,
       onEvent: (envelope) => {
+        if (this.remoteAgentBridge?.handleEvent(envelope)) return;
         if (this.desktop?.handleCancel(envelope)) return;
         if (envelope.type === MSG.instanceRecoveryAck) {
           const ids = (
@@ -775,6 +783,7 @@ export class RelayChannel implements MessageChannelRuntime {
         dispatchControlEvent(control, envelope);
       },
       onDisconnected: () => {
+        void this.remoteAgentBridge?.handleDisconnected().catch(() => {});
         this.terminal?.detachAllAttachments();
         this.desktop?.closeAll("control-disconnected");
       },
@@ -819,7 +828,13 @@ export class RelayChannel implements MessageChannelRuntime {
     });
 
     const mirror = createStateMirror({ logger: input.logger });
+    this.remoteAgentBridge = this.deps.remoteAgentBridge ?? new RemoteAgentBridge({ host: this.deps.remoteAgentHost });
     this.client = client;
+    this.remoteAgentBridge.bindSender({
+      sendRequest: <T = unknown,>(type: string, payload: unknown, options?: { timeoutMs?: number }) =>
+        client.sendRequest!<T>(type, payload, options),
+      sendEvent: (type, payload, onFlush) => client.sendEvent(type, payload, onFlush),
+    });
 
     if (this.terminal) {
       // Rebind publisher now that client exists.
@@ -892,6 +907,8 @@ export class RelayChannel implements MessageChannelRuntime {
     | null = null;
 
   async stop(reason: ChannelStopReason = "shutdown"): Promise<void> {
+    await this.remoteAgentBridge?.dispose().catch(() => {});
+    this.remoteAgentBridge = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     if (this.endpointSyncTimer) {
