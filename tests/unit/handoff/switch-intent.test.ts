@@ -6,6 +6,7 @@ import {
   PendingHandoffRegistry,
   registerSwitchIntent,
 } from "../../../src/handoff/switch-intent";
+import { HANDOFF_MARKER } from "../../../src/handoff/agent-handoff";
 
 describe("switch intents", () => {
   test("registration bumps monotonic revisions and preserves the epoch", () => {
@@ -107,9 +108,9 @@ describe("PendingHandoffRegistry", () => {
     registry.setPendingHandoff("s1", { text: "HANDOFF", clearEpoch: 1, revision: 2 });
     expect(registry.peek("s1", 1)?.text).toBe("HANDOFF");
     // Prepending never mutates the stored user message: it only builds dispatch text.
-    expect(registry.prependHandoffToUserMessage("s1", "hello", 1)).toBe("HANDOFF\n\nhello");
+    expect(registry.prependHandoffToUserMessage("s1", "hello", 1)).toBe(`${HANDOFF_MARKER}HANDOFF\n\nhello`);
     expect(registry.peek("s1", 1)?.text).toBe("HANDOFF");
-    expect(registry.prependHandoffToUserMessage("s1", "", 1)).toBe("HANDOFF");
+    expect(registry.prependHandoffToUserMessage("s1", "", 1)).toBe(`${HANDOFF_MARKER}HANDOFF`);
     // Only an accepted dispatch consumes.
     expect(registry.markConsumed("s1", 1)).toBe(true);
     expect(registry.peek("s1", 1)).toBeUndefined();

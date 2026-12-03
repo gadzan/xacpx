@@ -81,7 +81,7 @@ export class SessionControlService {
         agent,
         workspace,
         this.sessions.buildFreshTransportSession(stableTransportSession),
-        { guardAcpOutput: true },
+        { guardAcpOutput: true, ...(executionInstanceId ? { executionInstanceId } : {}) },
       );
       const normalizedModel = model?.trim();
       // R1 + coordinator TOCTOU: reserve BEFORE any logical row appears.

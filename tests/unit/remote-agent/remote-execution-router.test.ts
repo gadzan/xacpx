@@ -53,6 +53,7 @@ class FakeRelayTransport implements RemoteSessionTransport {
 
   private async drive(): Promise<void> {
     const read = await this.call("fs/read_text_file", { sessionId: "remote-session", path: "hello.txt" });
+    await this.call("permission/request", { sessionId: "remote-session" });
     await this.call("fs/write_text_file", { sessionId: "remote-session", path: "from-remote.txt", content: "written-on-A" });
     const emit = (event: Parameters<typeof encodeRemoteSessionEvent>[3], seq: number): void => {
       const payload = encodeRemoteSessionEvent(this.leaseId, "run-1", seq, event);
@@ -90,6 +91,34 @@ test("remote sessions reject enforced execution policies before any RPC", async 
     expect(relay.requests).toEqual([]);
   } finally {
     await router.dispose();
+  }
+});
+
+test("agent discovery reuses a client that keeps remote interaction callbacks bound", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "xacpx-remote-router-interaction-"));
+  await writeFile(join(dir, "AGENTS.md"), "# A instructions\n");
+  await writeFile(join(dir, "hello.txt"), "hello-from-A\n");
+  const relay = new FakeRelayTransport();
+  const interactions: unknown[] = [];
+  const router = new RemoteExecutionRouter({
+    localTransport: localTransport([]),
+    getRemoteTransport: () => relay,
+    getLocalInstanceId: () => "instance-a",
+    onRemoteInteraction: async (request) => { interactions.push(request); return { decision: "allow_once" }; },
+  });
+  const remote: ResolvedSession = {
+    alias: "relay:work", agent: "codex", workspace: "backend", transportSession: "remote-transport",
+    cwd: dir, executionInstanceId: "instance-b",
+  };
+  try {
+    await router.listRemoteAgents("instance-b");
+    await router.ensureSession(remote);
+    await router.prompt(remote, "hello");
+    expect(interactions).toHaveLength(1);
+    expect(interactions[0]).toMatchObject({ method: "permission/request" });
+  } finally {
+    await router.dispose();
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

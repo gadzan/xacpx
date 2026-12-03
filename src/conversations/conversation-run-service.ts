@@ -418,7 +418,9 @@ export class ConversationRunService {
         snapshot.execution = {
           agent: committed.toTarget.agent,
           workspace: snapshot.execution.workspace,
-          ...(committed.toTarget.instanceId ? { executionInstanceId: committed.toTarget.instanceId } : {}),
+          ...(committed.toTarget.instanceId && committed.toTarget.instanceId !== this.runtime.instanceId
+            ? { executionInstanceId: committed.toTarget.instanceId }
+            : {}),
           ...(committed.toTarget.model !== undefined ? { model: committed.toTarget.model } : {}),
           ...(committed.toTarget.effort !== undefined ? { effort: committed.toTarget.effort } : {}),
         };
@@ -1136,14 +1138,14 @@ export class ConversationRunService {
       }
       const instanceId = target.instanceId?.trim();
       const normalized: SwitchTarget = {
-        ...(instanceId && instanceId !== this.runtime.instanceId ? { instanceId } : {}),
+        ...(instanceId ? { instanceId } : {}),
         agent: target.agent.trim(),
         ...(target.model !== undefined ? { model: target.model.trim() } : {}),
         ...(target.effort !== undefined ? { effort: target.effort.trim() } : {}),
         ...(target.resetModel ? { resetModel: true } : {}),
         ...(target.resetEffort ? { resetEffort: true } : {}),
       };
-      if (normalized.instanceId) await this.runtime.validateDirectSwitchTarget(normalized, bot.workspace);
+      if (normalized.instanceId && normalized.instanceId !== this.runtime.instanceId) await this.runtime.validateDirectSwitchTarget(normalized, bot.workspace);
       else this.bots.assertAgentRegistered(normalized.agent);
       const pending = this.store.setPendingTopicSwitch({
         conversationId,
@@ -1176,7 +1178,7 @@ export class ConversationRunService {
       if (!pending || (expectedRevision !== undefined && pending.revision !== expectedRevision)) {
         return { cancelled: false, ...(pending ? { pending } : {}) };
       }
-      this.store.clearPendingTopicSwitch(resolvedTopicId);
+      this.store.clearPendingTopicSwitchCas(resolvedTopicId, pending.revision);
       emitConversationProductEvent(this.onProductEvent, { type: "conversations-changed" });
       const topic = this.listTopics(conversationId).find((item) => item.id === resolvedTopicId);
       if (topic) emitConversationProductEvent(this.onProductEvent, { type: "conversation-topic-changed", topic });

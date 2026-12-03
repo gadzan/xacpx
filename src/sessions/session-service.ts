@@ -104,6 +104,8 @@ interface SessionServiceOptions {
 export interface ResolveSessionOptions {
   /** Guard a newly-created structured launch before it reaches official acpx. Defaults to true. */
   guardAcpOutput?: boolean;
+  /** Remote target identity; allows agents that exist only on that instance. */
+  executionInstanceId?: string;
 }
 
 export interface SessionStateWriter extends Pick<StateStore, "save"> {
@@ -410,7 +412,7 @@ export class SessionService {
     transportSession: string,
     options: ResolveSessionOptions = {},
   ): ResolvedSession {
-    this.validateSession(alias, agent, workspace);
+    this.validateSession(alias, agent, workspace, undefined, options.executionInstanceId);
     const existing = this.state.sessions[alias];
     const sameAgentExisting = existing && existing.agent === agent ? existing : undefined;
     return this.toResolvedSession({
@@ -429,7 +431,9 @@ export class SessionService {
       transport_agent_argv: sameAgentExisting?.transport_agent_argv,
       // same model that gets persisted (keeps acpx and state in agreement).
       model: sameAgentExisting?.model,
+      model_reset: sameAgentExisting?.model_reset,
       effort: sameAgentExisting?.effort,
+      execution_instance_id: options.executionInstanceId ?? sameAgentExisting?.execution_instance_id,
       created_at: existing?.created_at ?? new Date().toISOString(),
       last_used_at: new Date().toISOString(),
     }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
@@ -973,6 +977,7 @@ export class SessionService {
     alias: string,
     candidate: ResolvedSession,
     target: SwitchTarget,
+    localInstanceId = "local",
   ): Promise<ResolvedSession> {
     return await this.mutate(async () => {
       const existing = this.state.sessions[alias];
@@ -980,7 +985,9 @@ export class SessionService {
       const nextState = structuredClone(this.state);
       const next = nextState.sessions[alias]!;
       next.agent = candidate.agent;
-      next.execution_instance_id = target.instanceId ?? existing.execution_instance_id;
+      next.execution_instance_id = target.instanceId === localInstanceId
+        ? undefined
+        : target.instanceId ?? existing.execution_instance_id;
       next.workspace = candidate.workspace;
       next.transport_session = candidate.transportSession;
       next.transport_agent_command = candidate.agentCommand;
@@ -998,6 +1005,11 @@ export class SessionService {
         : Object.hasOwn(target, "model")
           ? target.model
           : existing.agent === candidate.agent ? existing.model : undefined;
+      next.model_reset = target.resetModel
+        ? true
+        : target.model !== undefined || existing.agent !== candidate.agent
+          ? undefined
+          : existing.model_reset;
       next.effort = target.resetEffort
         ? undefined
         : Object.hasOwn(target, "effort")
@@ -1411,7 +1423,9 @@ export class SessionService {
   }
 
   private toResolvedSession(session: LogicalSession, options: ResolveSessionOptions = {}): ResolvedSession {
-    const agentConfig = this.config.agents[session.agent];
+    const localAgentConfig = this.config.agents[session.agent];
+    const remoteOnly = !localAgentConfig && session.execution_instance_id !== undefined;
+    const agentConfig = localAgentConfig ?? (remoteOnly ? { driver: session.agent } as AgentConfig : undefined);
     if (!agentConfig) {
       throw new Error(
         `session "${session.alias}" references agent "${session.agent}", but that agent is no longer registered`,
@@ -1452,7 +1466,9 @@ export class SessionService {
     const effectiveReplyMode = channelId === "relay" || isHiddenProductSessionOwner(session.owner)
       ? "stream"
       : undefined;
-    const launch = this.resolveLaunchSpec(session, agentConfig, this.platform, options);
+    const launch = remoteOnly
+      ? { agentCommand: session.agent, acpxAgent: session.agent, rawCommand: session.agent, agentArgv: undefined }
+      : this.resolveLaunchSpec(session, agentConfig, this.platform, options);
 
     return {
       alias: session.alias,
@@ -1463,8 +1479,8 @@ export class SessionService {
       acpxAgent: launch.acpxAgent,
       rawCommand: launch.rawCommand,
       agentArgv: launch.agentArgv,
-      // Session-level model wins; otherwise fall back to the agent config default.
-      model: session.model ?? agentConfig.model,
+      // Session-level model wins; an explicit reset suppresses the config default.
+      model: session.model_reset ? undefined : session.model ?? agentConfig.model,
       effort: session.effort,
       displayName: session.display_name,
       executionInstanceId: session.execution_instance_id,
@@ -1606,8 +1622,10 @@ export class SessionService {
       const normalized = modelId?.trim();
       if (normalized) {
         session.model = normalized;
+        delete session.model_reset;
       } else {
         delete session.model;
+        delete session.model_reset;
       }
 
       session.last_used_at = new Date(this.now()).toISOString();
@@ -1751,7 +1769,22 @@ export class SessionService {
     await this.mutate(async () => {
       const nextState = structuredClone(this.state);
       if (snapshot) {
-        nextState.sessions[alias] = structuredClone(snapshot);
+        const current = this.state.sessions[alias];
+        const restored = structuredClone(snapshot);
+        if (current) {
+          const switchRevisions = [snapshot.switch_revision, current.switch_revision]
+            .filter((value): value is number => value !== undefined);
+          if (switchRevisions.length > 0) restored.switch_revision = Math.max(...switchRevisions);
+          else delete restored.switch_revision;
+          const consumedRevisions = [snapshot.consumed_switch_revision, current.consumed_switch_revision]
+            .filter((value): value is number => value !== undefined);
+          if (consumedRevisions.length > 0) restored.consumed_switch_revision = Math.max(...consumedRevisions);
+          else delete restored.consumed_switch_revision;
+          restored.clear_epoch = Math.max(snapshot.clear_epoch ?? 0, current.clear_epoch ?? 0);
+          if (current.pending_switch) restored.pending_switch = structuredClone(current.pending_switch);
+          else delete restored.pending_switch;
+        }
+        nextState.sessions[alias] = restored;
       } else {
         delete nextState.sessions[alias];
       }
@@ -1823,7 +1856,7 @@ export class SessionService {
     transportSession: string,
     options: ResolveSessionOptions = {},
   ): ResolvedSession {
-    this.validateSession(alias, agent, workspace);
+    this.validateSession(alias, agent, workspace, undefined, options.executionInstanceId);
     const existing = this.state.sessions[alias];
     const sameAgentExisting = existing && existing.agent === agent ? existing : undefined;
     const now = new Date().toISOString();
@@ -1838,8 +1871,9 @@ export class SessionService {
       transport_acpx_agent: sameAgentExisting?.transport_acpx_agent,
       transport_agent_argv: sameAgentExisting?.transport_agent_argv,
       model: sameAgentExisting?.model,
+      model_reset: sameAgentExisting?.model_reset,
       effort: sameAgentExisting?.effort,
-      execution_instance_id: sameAgentExisting?.execution_instance_id,
+      execution_instance_id: options.executionInstanceId ?? sameAgentExisting?.execution_instance_id,
       created_at: existing?.created_at ?? now,
       last_used_at: now,
     }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
@@ -1863,7 +1897,7 @@ export class SessionService {
     extras?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; executionInstanceId?: string },
   ): Promise<ResolvedSession> {
     return await this.mutate(async () => {
-      this.validateSession(alias, agent, workspace, extras?.owner);
+      this.validateSession(alias, agent, workspace, extras?.owner, extras?.executionInstanceId);
       if (extras?.executionPolicy !== undefined && (extras.executionPolicy !== CLAUDE_READ_ONLY_POLICY
         || !isHiddenProductSessionOwner(extras.owner) || !this.supportsConversationReadOnly(agent))) {
         throw new ConversationError("runtime_revision_mismatch", "restricted execution requires a supported owned runtime");
@@ -1886,7 +1920,9 @@ export class SessionService {
       const session: LogicalSession = {
         ...(extras?.executionWorktree ? { execution_worktree: extras.executionWorktree } : {}),
         ...(extras?.executionPolicy ? { execution_policy: extras.executionPolicy } : {}),
-        ...(extras?.executionInstanceId ? { execution_instance_id: extras.executionInstanceId } : {}),
+        ...((extras?.executionInstanceId ?? existingSession?.execution_instance_id)
+          ? { execution_instance_id: extras?.executionInstanceId ?? existingSession!.execution_instance_id }
+          : {}),
         alias,
         agent,
         workspace,
@@ -1917,9 +1953,12 @@ export class SessionService {
             : {}),
         mode_id: sameAgentExisting?.mode_id,
         model: extras?.model ?? sameAgentExisting?.model,
+        model_reset: extras?.model !== undefined || !sameAgentExisting?.model_reset ? undefined : true,
         effort: extras?.effort ?? sameAgentExisting?.effort,
         parked_engines: {},
         clear_epoch: existingSession?.clear_epoch ?? 0,
+        switch_revision: existingSession?.switch_revision,
+        consumed_switch_revision: existingSession?.consumed_switch_revision,
         reply_mode: sameAgentExisting?.reply_mode,
         display_name: sameAgentExisting?.display_name,
         // One engine, one binding: persisted for identity comparisons with
@@ -1954,7 +1993,7 @@ export class SessionService {
     await this.stateStore.save(this.state);
   }
 
-  private validateSession(alias: string, agent: string, workspace: string, owner?: LogicalSessionOwner): void {
+  private validateSession(alias: string, agent: string, workspace: string, owner?: LogicalSessionOwner, executionInstanceId?: string): void {
     if (alias.trim().length === 0) {
       throw new Error("session alias must be a non-empty string");
     }
@@ -1975,7 +2014,7 @@ export class SessionService {
       throw new Error(t().misc.workspaceDedicated(workspace));
     }
 
-    if (!this.config.agents[agent]) {
+    if (!this.config.agents[agent] && !executionInstanceId) {
       throw new Error(t().misc.agentNotRegistered(agent));
     }
   }

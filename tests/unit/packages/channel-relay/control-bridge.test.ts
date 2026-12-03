@@ -1075,6 +1075,14 @@ test("returns bad-request for an invalid executeAt on scheduled.create", async (
   expect(calls.createScheduledTask).toBeUndefined(); // never forwarded to the control service
 });
 
+test("explicit remote agent discovery never falls back to the local agent list", async () => {
+  const { control } = makeFakeControl();
+  const bridge = createControlBridge(control as never);
+  expect(await dispatch(bridge, req(MSG.agentsList, { instanceId: "instance-b" }))).toEqual({
+    error: { code: "unsupported-rpc", message: "remote agent discovery is unavailable" },
+  });
+});
+
 test("agents.list / workspaces.list / workspaces.create dispatch and shape results", async () => {
   const { control, calls } = makeFakeControl();
   const bridge = createControlBridge(control as never);

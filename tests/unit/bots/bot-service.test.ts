@@ -79,6 +79,14 @@ test("Bot execution instance is persisted, updated, and cleared explicitly", asy
   expect((await service.updateBot(bot.id, { executionInstanceId: null })).executionInstanceId).toBeUndefined();
 });
 
+test("a remote Bot may name an agent that exists only on the target instance", async () => {
+  const { service, state } = createService();
+  const bot = await service.createBot({ name: "Remote", agent: "b-only", workspace: "backend", executionInstanceId: "instance-b" });
+  expect(bot.agent).toBe("b-only");
+  expect(state.bots[bot.id]?.executionInstanceId).toBe("instance-b");
+  expect((await service.updateBot(bot.id, { name: "Renamed" })).agent).toBe("b-only");
+});
+
 test("avatar writes own their values and omitted updates preserve them while null clears", async () => {
   const { service, state, store } = createService();
   const avatar: CharacterAvatarConfig = {

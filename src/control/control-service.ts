@@ -1257,7 +1257,7 @@ export class ControlService {
     if ((target.resetModel && target.model !== undefined) || (target.resetEffort && target.effort !== undefined)) {
       throw new Error("a switch cannot both set and reset the same field");
     }
-    const instanceId = this.normalizeInstanceId(inheritedInstanceId);
+    const instanceId = inheritedInstanceId?.trim();
     const normalized: SwitchTarget = {
       agent: target.agent.trim(),
       ...(instanceId ? { instanceId } : {}),
@@ -1269,7 +1269,7 @@ export class ControlService {
     if ((target.resetModel && target.model !== undefined) || (target.resetEffort && target.effort !== undefined)) {
       throw new Error("a switch cannot both set and reset the same field");
     }
-    if (instanceId) await this.assertRemoteAgentTarget(instanceId, normalized.agent, session.workspace, normalized.model, normalized.effort);
+    if (instanceId && instanceId !== this.localInstanceId()) await this.assertRemoteAgentTarget(instanceId, normalized.agent, session.workspace, normalized.model, normalized.effort);
     else if (!this.deps.agents.list().some((entry) => entry.name === normalized.agent)) {
       throw new Error(`agent "${target.agent}" is not registered`);
     }
@@ -1521,9 +1521,23 @@ export class ControlService {
     const current = await this.deps.sessions.getSession(alias);
     if (!current) return {};
     const consumed = { alias, revision: intent.revision, clearEpoch: intent.clearEpoch };
-    const instanceId = current.executionInstanceId ?? (typeof this.deps.instanceId === "function" ? this.deps.instanceId() : this.deps.instanceId) ?? "local";
+    const localInstanceId = (typeof this.deps.instanceId === "function" ? this.deps.instanceId() : this.deps.instanceId) ?? "local";
+    const instanceId = current.executionInstanceId ?? localInstanceId;
     const target = intent.target;
-    const sameMachine = target.instanceId === undefined || target.instanceId === instanceId;
+    const targetInstanceId = target.instanceId ?? instanceId;
+    const localTarget = targetInstanceId === localInstanceId;
+    const targetLaunch = localTarget && this.deps.transport.resumeAgentSession
+      ? this.deps.sessions.resolveSession(alias, target.agent, current.workspace, current.transportSession)
+      : undefined;
+    const targetKey = targetLaunch ? parkedEngineKeyOf({
+      instanceId: localInstanceId,
+      agent: targetLaunch.agent,
+      agentLaunchKey: targetLaunch.agentCommand ?? targetLaunch.agent,
+      cwd: targetLaunch.cwd,
+    }) : undefined;
+    const parked = targetKey
+      ? this.deps.sessions.getLogicalSessionRecord?.(alias)?.parked_engines?.[targetKey]
+      : undefined;
     const hotModelSwitch = Boolean(this.deps.transport.setModel && this.deps.transport.setSessionEffort);
     let plan = classifySwitchPlan({
       instanceId,
@@ -1533,7 +1547,7 @@ export class ControlService {
     }, target, {
       hotModelSwitch,
       resumable: Boolean(this.deps.transport.resumeAgentSession),
-    });
+    }, parked ? { agentSessionId: parked.agentSessionId, ...(parked.transportSession !== undefined ? { transportSession: parked.transportSession } : {}) } : undefined, localInstanceId);
 
     if (plan.kind === "noop") {
       if (!this.pendingHandoffs.peek(alias, clearEpoch)) return { consumed };
@@ -1553,18 +1567,6 @@ export class ControlService {
       }
     }
 
-    const targetLaunch = sameMachine && this.deps.transport.resumeAgentSession
-      ? this.deps.sessions.resolveSession(alias, target.agent, current.workspace, current.transportSession)
-      : undefined;
-    const targetKey = targetLaunch ? parkedEngineKeyOf({
-      instanceId,
-      agent: targetLaunch.agent,
-      agentLaunchKey: targetLaunch.agentCommand ?? targetLaunch.agent,
-      cwd: targetLaunch.cwd,
-    }) : undefined;
-    const parked = targetKey
-      ? this.deps.sessions.getLogicalSessionRecord?.(alias)?.parked_engines?.[targetKey]
-      : undefined;
     const releaseAlias = this.deps.sessions.tryReserveSessionAliasOperation?.(alias);
     if (!releaseAlias) throw new Error(`session "${alias}" has another lifecycle operation in progress`);
     const observedRecord = this.deps.sessions.getLogicalSessionRecord?.(alias);
@@ -1581,8 +1583,8 @@ export class ControlService {
         sourceTitle: current.alias,
         reason: intent.reason,
         workspaceCwd: current.cwd,
-        ...(target.instanceId !== undefined && target.instanceId !== instanceId
-          ? { locationNote: `Execution location changes from "${instanceId}" to "${target.instanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
+        ...(targetInstanceId !== instanceId
+          ? { locationNote: `Execution location changes from "${instanceId}" to "${targetInstanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
           : {}),
         history,
       });
@@ -1590,7 +1592,7 @@ export class ControlService {
       if (!nativeId && this.deps.transport.getAgentSessionId) {
         try { nativeId = await this.deps.transport.getAgentSessionId(current); } catch { /* optional native identity */ }
       }
-      if (nativeId) {
+      if (nativeId && instanceId === localInstanceId) {
         await this.deps.sessions.parkSessionEngine(alias, {
           instanceId,
           agent: current.agent,
@@ -1603,9 +1605,9 @@ export class ControlService {
         });
       }
       const freshName = this.deps.sessions.buildFreshTransportSession(stableCoordinatorSession(current.transportSession));
-      const candidate = this.deps.sessions.resolveSession(alias, target.agent, current.workspace, freshName, { guardAcpOutput: true });
+      const candidate = this.deps.sessions.resolveSession(alias, target.agent, current.workspace, freshName, { guardAcpOutput: true, ...(target.instanceId ? { executionInstanceId: target.instanceId } : {}) });
       const resumeAnchor = parked && !target.resetModel && !target.resetEffort ? { agentSessionId: parked.agentSessionId, transportSession: parked.transportSession } : undefined;
-      fresh = await this.deps.sessions.replaceSessionSwitchBinding(alias, candidate, target);
+      fresh = await this.deps.sessions.replaceSessionSwitchBinding(alias, candidate, target, localInstanceId);
       let resumed = false;
       if (resumeAnchor && this.deps.transport.resumeAgentSession) {
         try {
@@ -1626,7 +1628,7 @@ export class ControlService {
       }
       await this.releaseSwitchWorker(current, alias);
       committed = true;
-      const toTarget: SwitchTarget = { ...target, instanceId: target.instanceId ?? instanceId };
+      const toTarget: SwitchTarget = { ...target, instanceId: targetInstanceId };
       const switchBoundary = {
         sessionAlias: alias,
         text: `Session engine switched from "${current.agent}" to "${target.agent}".`,
@@ -2217,6 +2219,9 @@ export class ControlService {
     executionInstanceId?: string,
   ): Promise<ControlSessionInfo> {
     executionInstanceId = this.normalizeInstanceId(executionInstanceId);
+    if (executionInstanceId) {
+      await this.assertRemoteAgentTarget(executionInstanceId, agent, workspace, model, undefined);
+    }
     const internalAlias = await this.deps.sessions.resolveAliasForChat(
       chatKey,
       alias,
@@ -2980,6 +2985,14 @@ export class ControlService {
     return instanceId;
   }
 
+  /** The local machine is the default destination and is never shown as an id. */
+  private forDisplaySwitchTarget(target: SwitchTarget): SwitchTarget {
+    const instanceId = this.normalizeInstanceId(target.instanceId);
+    if (instanceId) return { ...target, instanceId };
+    const { instanceId: _local, ...rest } = target;
+    return rest;
+  }
+
   private currentSwitchTarget(session: ResolvedSession): SwitchTarget {
     return {
       agent: session.agent,
@@ -2992,10 +3005,10 @@ export class ControlService {
   async listAgentsForInstance(instanceId?: string): Promise<ControlAgentInfo[]> {
     const target = this.normalizeInstanceId(instanceId);
     if (!target) return this.deps.agents.list();
-    const list = this.deps.transport.listRemoteAgents;
+    const list = this.deps.transport?.listRemoteAgents;
     if (!list) throw new Error("remote agent discovery is unavailable");
     const remote = await list.call(this.deps.transport, target);
-    const local = new Map(this.deps.agents.list().map((agent) => [agent.name, agent]));
+    const local = new Map((this.deps.agents?.list?.() ?? []).map((agent) => [agent.name, agent]));
     return remote.map((agent) => local.get(agent.name) ?? { name: agent.name, driver: agent.driver ?? agent.name });
   }
 
@@ -3005,7 +3018,7 @@ export class ControlService {
     if (model === undefined && effort === undefined) return;
     const probe = this.deps.transport.probeAgentCapabilities;
     if (!probe) throw new Error("remote model discovery is unavailable");
-    const cwd = this.deps.workspaces.list().find((entry) => entry.name === workspace)?.cwd ?? workspace;
+    const cwd = this.deps.workspaces?.list?.().find((entry) => entry.name === workspace)?.cwd ?? workspace;
     const result = await probe.call(this.deps.transport, { agent, cwd, executionInstanceId: instanceId });
     if (!result.ok) throw new Error(result.message);
     if (model !== undefined && !result.models.some((entry) => entry.modelId === model)) {
@@ -3617,7 +3630,9 @@ export class ControlService {
       }
     }
     const latestSwitch = this.conversationRuntime?.store.getLatestTopicAgentSwitch(topic.id);
-    let effectiveTarget: SwitchTarget | undefined = latestSwitch?.toTarget;
+    let effectiveTarget: SwitchTarget | undefined = latestSwitch
+      ? this.forDisplaySwitchTarget(latestSwitch.toTarget)
+      : undefined;
     if (!effectiveTarget && this.conversationRuntime) {
       try {
         const conversation = this.conversationRuntime.runs.getConversation(topic.conversationId);
@@ -4297,6 +4312,10 @@ export class ControlService {
   async createBot(input: BotCreateRequestDto) {
     const executionInstanceId = this.normalizeInstanceId(input.executionInstanceId);
     const normalized = { ...input, ...(executionInstanceId ? { executionInstanceId } : { executionInstanceId: undefined }) };
+    if (executionInstanceId) {
+      const workspace = input.workspace ?? this.deps.workspaces.list()[0]?.name ?? "";
+      await this.assertRemoteAgentTarget(executionInstanceId, input.agent, workspace, input.model, input.effort);
+    }
     return this.runConversationMutation(async (runtime) => {
       const bot = normalized.workspace !== undefined
         ? await runtime.bots.createBot({ ...normalized, workspace: normalized.workspace })
@@ -4539,6 +4558,19 @@ export class ControlService {
       : this.normalizeInstanceId(patch.executionInstanceId);
     const normalized = { ...patch, ...(patch.executionInstanceId !== undefined ? { executionInstanceId } : {}) };
     return this.runConversationMutation(async (runtime) => {
+      const existing = runtime.bots.getBot(id);
+      const targetInstanceId = normalized.executionInstanceId === null
+        ? undefined
+        : normalized.executionInstanceId ?? existing.executionInstanceId;
+      if (targetInstanceId) {
+        await this.assertRemoteAgentTarget(
+          targetInstanceId,
+          normalized.agent ?? existing.agent,
+          normalized.workspace ?? existing.workspace,
+          normalized.model ?? undefined,
+          normalized.effort ?? undefined,
+        );
+      }
       const { dedicatedWorkspace, ...profile } = normalized;
       const bot = dedicatedWorkspace === true
         ? await this.updateBotWithDefaultWorkspace(runtime, id, profile)

@@ -20,6 +20,14 @@ export const HISTORY_OPEN = "<<<HISTORY";
 export const HISTORY_CLOSE = ">>>END HISTORY";
 export const OMISSION_MARKER = "[…earlier context omitted…]";
 
+/**
+ * Private prefix for the provider-only history injection. A NUL-delimited
+ * marker cannot be typed or pasted through any channel, so user text that
+ * merely contains the public fence stays untouched when the transcript strips
+ * the injection.
+ */
+export const HANDOFF_MARKER = "\u0000xacpx-handoff\u0000";
+
 export const DEFAULT_UNKNOWN_WINDOW_BUDGET_CHARS = 16_000;
 export const MAX_HANDOFF_BUDGET_CHARS = 100_000;
 const BUDGET_RATIO = 0.3;
@@ -110,11 +118,16 @@ export function resolveHandoffBudgetChars(input: {
 }
 
 export function stripAgentHandoff(text: string): string {
-  const start = text.indexOf(HISTORY_OPEN);
+  const start = text.indexOf(HANDOFF_MARKER);
   if (start < 0) return text;
-  const end = text.indexOf(HISTORY_CLOSE, start);
+  const end = text.indexOf(HISTORY_CLOSE, start + HANDOFF_MARKER.length);
   if (end < 0) return text;
-  return text.slice(end + HISTORY_CLOSE.length).trim();
+  return `${text.slice(0, start)}${text.slice(end + HISTORY_CLOSE.length)}`.trim();
+}
+
+/** Tag a built handoff as injected so stripping never touches user text. */
+export function wrapAgentHandoff(handoff: string): string {
+  return `${HANDOFF_MARKER}${handoff}`;
 }
 
 /** Neutralize fence markers inside untrusted row text (mirrors the fork seam). */

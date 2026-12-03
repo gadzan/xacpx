@@ -337,6 +337,8 @@ interface PendingSwitchRow {
   target_agent: string;
   target_model: string | null;
   target_effort: string | null;
+  target_reset_model: number;
+  target_reset_effort: number;
   revision: number;
   clear_epoch: number;
   requested_at: string;
@@ -425,6 +427,8 @@ CREATE TABLE IF NOT EXISTS topic_pending_switches (
   target_agent TEXT NOT NULL,
   target_model TEXT,
   target_effort TEXT,
+  target_reset_model INTEGER NOT NULL DEFAULT 0,
+  target_reset_effort INTEGER NOT NULL DEFAULT 0,
   revision INTEGER NOT NULL,
   clear_epoch INTEGER NOT NULL,
   requested_at TEXT NOT NULL,
@@ -1115,6 +1119,7 @@ export class SqliteConversationStore implements ConversationStore {
     this.handoffMemoryMode = options?.handoffMemoryMode;
     this.onPublicMemoryOrphans = options?.onPublicMemoryOrphans;
     this.sqlite.exec(SCHEMA);
+    this.ensurePendingSwitchResetColumns();
     this.worktrees = new ConversationWorktreeStore(this.sqlite);
     this.ensureDispatchAuthorityEpochColumn();
     this.ensureDispatchHumanIngressColumn();
@@ -1146,6 +1151,16 @@ export class SqliteConversationStore implements ConversationStore {
     this.ensureBindingRevision();
     this.traces = new SqliteMemberTurnTraceStore(this.sqlite);
     this.reportPublicMemoryOrphans();
+  }
+
+  private ensurePendingSwitchResetColumns(): void {
+    const columns = this.sqlite.all<{ name: string }>("PRAGMA table_info(topic_pending_switches)");
+    if (!columns.some((column) => column.name === "target_reset_model")) {
+      this.sqlite.exec("ALTER TABLE topic_pending_switches ADD COLUMN target_reset_model INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!columns.some((column) => column.name === "target_reset_effort")) {
+      this.sqlite.exec("ALTER TABLE topic_pending_switches ADD COLUMN target_reset_effort INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   private ensureAgentSwitchColumn(): void {
@@ -4841,6 +4856,8 @@ export class SqliteConversationStore implements ConversationStore {
         agent: row.target_agent,
         ...(row.target_model ? { model: row.target_model } : {}),
         ...(row.target_effort ? { effort: row.target_effort } : {}),
+        ...(row.target_reset_model === 1 ? { resetModel: true } : {}),
+        ...(row.target_reset_effort === 1 ? { resetEffort: true } : {}),
       },
       revision: Number(row.revision),
       clearEpoch: Number(row.clear_epoch),
@@ -4903,20 +4920,23 @@ export class SqliteConversationStore implements ConversationStore {
       );
       this.sqlite.run(
         `INSERT INTO topic_pending_switches
-          (topic_id, conversation_id, target_instance_id, target_agent, target_model, target_effort, revision, clear_epoch, requested_at, reason)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (topic_id, conversation_id, target_instance_id, target_agent, target_model, target_effort, target_reset_model, target_reset_effort, revision, clear_epoch, requested_at, reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(topic_id) DO UPDATE SET
            conversation_id = excluded.conversation_id,
            target_instance_id = excluded.target_instance_id,
            target_agent = excluded.target_agent,
            target_model = excluded.target_model,
            target_effort = excluded.target_effort,
+           target_reset_model = excluded.target_reset_model,
+           target_reset_effort = excluded.target_reset_effort,
            revision = excluded.revision,
            clear_epoch = excluded.clear_epoch,
            requested_at = excluded.requested_at,
            reason = excluded.reason`,
         [record.topicId, input.conversationId ?? this.messageConversationId(input.topicId), record.target.instanceId ?? null, record.target.agent, record.target.model ?? null,
-          record.target.effort ?? null, record.revision, record.clearEpoch, record.requestedAt, record.reason ?? null],
+          record.target.effort ?? null, record.target.resetModel ? 1 : 0, record.target.resetEffort ? 1 : 0,
+          record.revision, record.clearEpoch, record.requestedAt, record.reason ?? null],
       );
       return record;
     }, "immediate");
@@ -4946,6 +4966,14 @@ export class SqliteConversationStore implements ConversationStore {
   clearPendingTopicSwitch(topicId: string): void {
     this.rememberTopicSwitchRevision(topicId);
     this.sqlite.run("DELETE FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
+  }
+
+  clearPendingTopicSwitchCas(topicId: string, expectedRevision: number): void {
+    this.sqlite.transaction(() => {
+      this.requirePendingSwitchRevision(topicId, expectedRevision);
+      this.rememberTopicSwitchRevision(topicId);
+      this.sqlite.run("DELETE FROM topic_pending_switches WHERE topic_id = ? AND revision = ?", [topicId, expectedRevision]);
+    }, "immediate");
   }
 
   /** Preserve the revision high-water mark even when no pending row survives. */

@@ -30,6 +30,10 @@ function makeDeps() {
   };
   const deps = {
     agent: { chat: async () => ({ text: "" }) },
+    transport: {
+      listRemoteAgents: async () => [{ name: "codex", driver: "codex" }],
+      probeAgentCapabilities: async () => ({ ok: true as const, models: [{ modelId: "gpt-5.2[high]", name: "GPT" }], efforts: [] }),
+    },
     sessions: {
       listAllResolvedSessions: () => [session],
       removeSession: async (_alias: string) => ({ wasActive: true }),

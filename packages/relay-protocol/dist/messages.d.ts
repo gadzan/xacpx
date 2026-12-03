@@ -332,6 +332,8 @@ export interface RemoteModelCatalogResult {
         id: string;
         name?: string;
     }>;
+    efforts?: string[];
+    currentEffort?: string;
 }
 export interface RemoteSessionNativeHistoryResult {
     messages: Array<{

@@ -742,6 +742,7 @@ function isSessionRecord(value: unknown): value is MaybeLegacySession {
       && isRecord(value.owner) && value.owner.kind === "group-member")) &&
     isOptionalString(value.mode_id) &&
     isOptionalString(value.model) &&
+    (value.model_reset === undefined || value.model_reset === true) &&
     isOptionalString(value.effort) &&
     (value.pending_switch === undefined || isSwitchIntentRecord(value.pending_switch)) &&
     (value.parked_engines === undefined || (isRecord(value.parked_engines)

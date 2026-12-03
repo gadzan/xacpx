@@ -2698,7 +2698,7 @@ export async function buildApp(
       if (target.model === undefined && target.effort === undefined) return;
       const probe = transport.probeAgentCapabilities;
       if (!probe) throw new Error("remote model discovery is unavailable");
-      const launch = sessions.resolveSession("remote-discovery", target.agent, workspace, "remote-discovery", { guardAcpOutput: true });
+      const launch = sessions.resolveSession("remote-discovery", target.agent, workspace, "remote-discovery", { guardAcpOutput: true, ...(target.instanceId ? { executionInstanceId: target.instanceId } : {}) });
       const result = await probe.call(transport, { agent: target.agent, cwd: launch.cwd, executionInstanceId: instanceId });
       if (!result.ok) throw new Error(result.message);
       if (target.model !== undefined && !result.models.some((model) => model.modelId === target.model)) {
@@ -2713,6 +2713,8 @@ export async function buildApp(
       const session = sessions.getResolvedSessionByInternalAlias(binding.sessionAlias);
       if (!session) throw new Error("direct session is not materialized");
       await transport.ensureSession(session);
+      const nativeId = await transport.getAgentSessionId?.(session).catch(() => undefined);
+      if (nativeId) await sessions.recordSessionNativeIdentity(session.alias, nativeId);
       if (!await transport.hasSession(session)) throw new Error(`direct session "${session.alias}" could not be verified`);
     },
     resumeDirectEngine: async ({ binding, anchor, target, execution, executionPolicy, assertStillDispatchable }) => {
@@ -2721,10 +2723,10 @@ export async function buildApp(
       if (!previous || !transport.resumeAgentSession) return false;
       const snapshot = structuredClone(previous);
       const freshName = sessions.buildFreshTransportSession(previous.transport_session);
-      const candidate = sessions.resolveSession(binding.sessionAlias, target.agent, execution.workspace, freshName, { guardAcpOutput: true });
+      const candidate = sessions.resolveSession(binding.sessionAlias, target.agent, execution.workspace, freshName, { guardAcpOutput: true, ...(target.instanceId ? { executionInstanceId: target.instanceId } : {}) });
       let fresh: ResolvedSession | undefined;
       try {
-        fresh = await sessions.replaceSessionSwitchBinding(binding.sessionAlias, candidate, target);
+        fresh = await sessions.replaceSessionSwitchBinding(binding.sessionAlias, candidate, target, remoteExecutionState.instanceId ?? "local");
         await transport.resumeAgentSession(fresh, anchor.agentSessionId);
         if (!await transport.hasSession(fresh)) throw new Error(`resumed transport session "${fresh.transportSession}" could not be verified`);
       } catch {
