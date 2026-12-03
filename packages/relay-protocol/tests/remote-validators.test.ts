@@ -72,6 +72,7 @@ describe("remote session protocol", () => {
         subject: "danger",
         description: "danger",
         inferredKind: "edit",
+        agentName: "codex",
       },
     };
     expect(parseRemoteExecCallPayload(permission)).toMatchObject({ params: permission.params });

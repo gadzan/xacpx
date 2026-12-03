@@ -7,6 +7,11 @@ import {
   configFromRaw,
   readToolInputFromReq,
 } from "../bridge/engine/runtime/runtime-permission-resolver";
+import {
+  buildInteractionElicitationRequest,
+  isAgentInteractionQuestion,
+  readInteractionAnswerOptionId,
+} from "../bridge/engine/runtime/agent-interaction-question";
 import type { ElicitationInteractionBroker, ElicitationResult, RuntimeElicitationRequest } from "../interactions/elicitation-interaction-broker";
 import type { PermissionInteractionBroker } from "../permissions/permission-interaction-broker";
 import type { PermissionOutcome, RuntimePermissionInteractionRequest } from "../permissions/permission-types";
@@ -18,6 +23,11 @@ export interface RemotePermissionPolicyConfig {
   permissionPolicy?: string;
 }
 
+/** A tool decision, or the exact answer chosen for an interaction question. */
+export type RemotePermissionResolution =
+  | { outcome: PermissionOutcome }
+  | { outcome: "selected"; optionId: string };
+
 function runtimePermissionRequest(request: RuntimePermissionInteractionRequest): RuntimePermissionRequest {
   return {
     sessionId: request.sessionKey ?? request.logicalSessionId ?? "",
@@ -27,6 +37,7 @@ function runtimePermissionRequest(request: RuntimePermissionInteractionRequest):
     // input/content/subject/description carriers.
     raw: request.raw ?? {
       toolCall: {
+        toolCallId: request.toolCallId,
         title: request.title,
         kind: request.kind,
         input: request.input ?? request.rawInput,
@@ -34,6 +45,7 @@ function runtimePermissionRequest(request: RuntimePermissionInteractionRequest):
       },
       subject: request.subject,
       description: request.description,
+      inferredKind: request.inferredKind,
     },
   };
 }
@@ -72,10 +84,34 @@ export function evaluateRemotePermission(
 export async function resolveRemotePermissionRequest(input: {
   config: RemotePermissionPolicyConfig;
   broker: PermissionInteractionBroker;
+  elicitationBroker?: ElicitationInteractionBroker;
   request: RuntimePermissionInteractionRequest;
-}): Promise<{ outcome: PermissionOutcome }> {
-  let decision: EvaluatedPermissionDecision;
+}): Promise<RemotePermissionResolution> {
   const request = normalizeRemotePermissionRequest(input.request);
+  // A question is not a tool approval: its offered options are answers, so
+  // the tool policy must never see it (approve-all would pick an answer and
+  // deny-all would reject the question). Reuse the local question bridge,
+  // which renders the agent's options as a form and maps the chosen id back.
+  if (isAgentInteractionQuestion(request.raw)) {
+    if (!input.elicitationBroker) return { outcome: "cancel" };
+    const synthesized = buildInteractionElicitationRequest(request.raw);
+    if (!synthesized.ok) return { outcome: "cancel" };
+    try {
+      const result = await input.elicitationBroker.resolveElicitation({
+        promptRequestId: request.requestId,
+        elicitationRequestId: `question-${request.requestId}`,
+        ...(request.interactionId ? { interactionId: request.interactionId } : {}),
+        ...(request.agentName ? { agentName: request.agentName } : {}),
+        request: synthesized.request,
+      });
+      if (result.action !== "accept") return { outcome: "cancel" };
+      const optionId = readInteractionAnswerOptionId(result.content);
+      return optionId === undefined ? { outcome: "cancel" } : { outcome: "selected", optionId };
+    } catch {
+      return { outcome: "cancel" };
+    }
+  }
+  let decision: EvaluatedPermissionDecision;
   try {
     decision = evaluateRemotePermission(input.config, request);
   } catch {

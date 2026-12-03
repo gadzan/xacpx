@@ -133,28 +133,31 @@ export function resolveHandoffBudgetChars(input: {
 
 export function stripAgentHandoff(text: string): string {
   let rest = text;
-  let stripped = false;
   const start = rest.indexOf(HANDOFF_MARKER);
   if (start >= 0) {
     const end = rest.indexOf(HISTORY_CLOSE, start + HANDOFF_MARKER.length);
     if (end >= 0) {
-      rest = `${rest.slice(0, start)}${rest.slice(end + HISTORY_CLOSE.length)}`;
-      stripped = true;
+      const after = end + HISTORY_CLOSE.length;
+      const separator = rest.startsWith("\n\n", after) ? 2 : 0;
+      rest = `${rest.slice(0, start)}${rest.slice(after + separator)}`;
     }
   }
-  const legacy = LEGACY_FORK_HEADER.exec(rest) ?? LEGACY_SWITCH_HEADER.exec(rest);
-  if (legacy) {
+  // Dispatcher history can concatenate both legacy handoffs without a NUL
+  // marker. Strip every generated block at a boundary, not just the first.
+  while (true) {
+    const legacy = LEGACY_FORK_HEADER.exec(rest) ?? LEGACY_SWITCH_HEADER.exec(rest);
+    if (!legacy) break;
     const prefixLength = legacy[0].startsWith("\n\n") ? 2 : 0;
     const start = legacy.index + prefixLength;
     const end = rest.indexOf(HISTORY_CLOSE, start + legacy[0].length);
-    if (end >= 0) {
-      const after = end + HISTORY_CLOSE.length;
-      const trailingSeparator = rest.startsWith("\n\n", after) ? 2 : 0;
-      rest = `${rest.slice(0, start)}${rest.slice(after + trailingSeparator)}`;
-      stripped = true;
-    }
+    if (end < 0) break;
+    const after = end + HISTORY_CLOSE.length;
+    const trailingSeparator = rest.startsWith("\n\n", after) ? 2 : 0;
+    rest = `${rest.slice(0, start)}${rest.slice(after + trailingSeparator)}`;
   }
-  return stripped ? rest.trim() : text;
+  // Never trim the surviving text: generated separators were removed above,
+  // and the rest is the user's real message, including trailing whitespace.
+  return rest;
 }
 
 /** Tag a built handoff as injected so stripping never touches user text. */

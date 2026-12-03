@@ -64,6 +64,7 @@ const REMOTE_PERMISSION_PARAM_KEYS = {
   subject: true,
   description: true,
   inferredKind: true,
+  agentName: true,
   policyGeneration: true,
   workerGeneration: true,
   interactionId: true,

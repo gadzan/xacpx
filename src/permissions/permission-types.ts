@@ -70,4 +70,6 @@ export interface RuntimePermissionInteractionRequest {
   subject?: unknown;
   description?: string;
   inferredKind?: string;
+  /** Agent driving the remote turn, required by the elicitation broker. */
+  agentName?: string;
 }

@@ -85,6 +85,7 @@ function permissionChannel(
 
 function elicitationChannel(
   seen: ChannelElicitationRequest[] = [],
+  answer = "approved",
 ): MessageChannelRuntime {
   return {
     id: "fake",
@@ -98,7 +99,7 @@ function elicitationChannel(
     elicitationModes: ["form"],
     requestElicitation: async (input) => {
       seen.push(input);
-      return { action: "accept", responderId: "user-A", content: { answer: "approved" } } as ChannelElicitationDecision;
+      return { action: "accept", responderId: "user-A", content: { answer } } as ChannelElicitationDecision;
     },
   } as unknown as MessageChannelRuntime;
 }
@@ -265,6 +266,80 @@ describe("remote permission authority", () => {
     } finally {
       dispose();
       broker.shutdown();
+    }
+  });
+
+  for (const permissionMode of ["approve-all", "deny-all"] as const) {
+    test(`a remote interaction question bypasses ${permissionMode} and returns the chosen option`, async () => {
+      const h = permissionHarness();
+      const route = turn();
+      const elicitations: ChannelElicitationRequest[] = [];
+      const elicitationBroker = new ElicitationInteractionBroker({
+        getChannelByChatKey: (chatKey) =>
+          chatKey === route.chatKey ? elicitationChannel(elicitations, "option-b") : null,
+      });
+      const dispose = elicitationBroker.bindTurn(route);
+      try {
+        const result = await resolveRemotePermissionRequest({
+          config: policy({ permissionMode }),
+          broker: h.broker,
+          elicitationBroker,
+          request: request({
+            interactionId: route.interactionId,
+            agentName: "codex",
+            raw: {
+              sessionId: "acp-1",
+              toolCall: {
+                toolCallId: "interaction_question_1",
+                title: "Pick a release channel",
+                kind: "other",
+              },
+              options: [
+                { optionId: "option-a", name: "Stable", kind: "allow_once" },
+                { optionId: "option-b", name: "Canary", kind: "allow_once" },
+              ],
+            },
+          }),
+        });
+        expect(result).toEqual({ outcome: "selected", optionId: "option-b" });
+        expect(h.seen).toHaveLength(0);
+        expect(elicitations).toHaveLength(1);
+        expect(elicitations[0]!.message).toBe("Pick a release channel");
+        expect(elicitations[0]!.agent.name).toBe("codex");
+      } finally {
+        dispose();
+        elicitationBroker.shutdown();
+        h.dispose();
+        h.broker.shutdown();
+      }
+    });
+  }
+
+  test("an interaction question without a human route cancels instead of approving a tool", async () => {
+    const h = permissionHarness();
+    const elicitationBroker = new ElicitationInteractionBroker({
+      getChannelByChatKey: () => null,
+    });
+    try {
+      const result = await resolveRemotePermissionRequest({
+        config: policy({ permissionMode: "approve-all" }),
+        broker: h.broker,
+        elicitationBroker,
+        request: request({
+          agentName: "codex",
+          raw: {
+            sessionId: "acp-1",
+            toolCall: { toolCallId: "interaction_question_2", title: "Pick", kind: "other" },
+            options: [{ optionId: "option-a", name: "A", kind: "allow_once" }],
+          },
+        }),
+      });
+      expect(result).toEqual({ outcome: "cancel" });
+      expect(h.seen).toHaveLength(0);
+    } finally {
+      elicitationBroker.shutdown();
+      h.dispose();
+      h.broker.shutdown();
     }
   });
 });
