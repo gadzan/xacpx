@@ -757,10 +757,29 @@ export const useInstancesStore = defineStore("instances", () => {
   const sessionEffectiveEngineRevisions = new Map<string, number>();
   const sessionSwitchEpochs = new Map<string, number>();
   const sessionsListEpochs = new Map<string, number>();
+  const sessionsListRequestEpochs = new Map<string, number>();
   const sessionSwitchKey = (instanceId: string, alias: string): string => `${instanceId}\u0000${alias}`;
+  const sessionsListScopeKey = (instanceId: string, scope: string): string => `${instanceId}\u0000${scope}`;
+  interface SessionsListEpoch {
+    mutation: number;
+    request: number;
+    scope: string;
+  }
 
   function bumpSessionsListEpoch(instanceId: string): void {
     sessionsListEpochs.set(instanceId, (sessionsListEpochs.get(instanceId) ?? 0) + 1);
+  }
+
+  function beginSessionsListRequest(instanceId: string, scope: string): SessionsListEpoch {
+    const scopeKey = sessionsListScopeKey(instanceId, scope);
+    const request = (sessionsListRequestEpochs.get(scopeKey) ?? 0) + 1;
+    sessionsListRequestEpochs.set(scopeKey, request);
+    return { mutation: sessionsListEpochs.get(instanceId) ?? 0, request, scope };
+  }
+
+  function sessionsListEpochCurrent(instanceId: string, epoch: SessionsListEpoch): boolean {
+    return (sessionsListEpochs.get(instanceId) ?? 0) === epoch.mutation
+      && (sessionsListRequestEpochs.get(sessionsListScopeKey(instanceId, epoch.scope)) ?? 0) === epoch.request;
   }
 
   function writeSessionPendingSwitch(
@@ -795,6 +814,7 @@ export const useInstancesStore = defineStore("instances", () => {
     sessionEffectiveEngineRevisions.clear();
     sessionSwitchEpochs.clear();
     sessionsListEpochs.clear();
+    sessionsListRequestEpochs.clear();
   }
 
   /** Apply one authoritative switch snapshot from `sessions-changed`, a finish
@@ -851,13 +871,14 @@ export const useInstancesStore = defineStore("instances", () => {
     session: SessionDto,
     epochAtRequest: number,
     allowEffectiveTarget = true,
+    previousRow?: SessionRow,
   ): SessionDto {
     const alias = session.alias;
     const key = sessionSwitchKey(instanceId, alias);
     const highWater = sessionSwitchRevisions.get(key) ?? 0;
     const tombstone = sessionSwitchTombstones.get(key) ?? 0;
     const engineHighWater = sessionEffectiveEngineRevisions.get(key) ?? 0;
-    const previous = byId(instanceId)?.sessions.find((row) => row.alias === alias);
+    const previous = previousRow ?? byId(instanceId)?.sessions.find((row) => row.alias === alias);
     const localChanged = (sessionSwitchEpochs.get(instanceId) ?? 0) !== epochAtRequest;
     let pending = session.pendingSwitch;
     if (session.consumedRevision !== undefined) {
@@ -882,14 +903,26 @@ export const useInstancesStore = defineStore("instances", () => {
       delete next.effectiveTarget;
       if (previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
     }
-    if (next.effectiveTarget?.instanceId !== undefined) next.executionInstanceId = next.effectiveTarget.instanceId;
-    else if (session.effectiveTarget) delete next.executionInstanceId;
-    if (localChanged && !session.effectiveTarget && previous?.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
+    if (next.effectiveTarget) {
+      next.agent = next.effectiveTarget.agent;
+      if (next.effectiveTarget.instanceId !== undefined) next.executionInstanceId = next.effectiveTarget.instanceId;
+      else delete next.executionInstanceId;
+      if (previous?.agent === next.agent && previous.driver) next.driver = previous.driver;
+    } else if (previous && (!allowEffectiveTarget || localChanged)) {
+      // An older row was rejected: keep the Agent-derived presentation fields
+      // atomically with the effective target instead of flashing the old Agent.
+      next.agent = previous.agent;
+      if (previous.driver) next.driver = previous.driver;
+      else delete next.driver;
+      if (localChanged && previous.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
+    } else if (localChanged && previous?.executionInstanceId !== undefined) {
+      next.executionInstanceId = previous.executionInstanceId;
+    }
     return next;
   }
 
   async function loadSessions(instanceId: string): Promise<void> {
-    bumpSessionsListEpoch(instanceId);
+    beginSessionsListRequest(instanceId, "active");
     const inst = byId(instanceId);
     if (inst?.sessionsLoading) {
       pendingSessionRefreshes.add(instanceId);
@@ -918,6 +951,7 @@ export const useInstancesStore = defineStore("instances", () => {
 
   /** Load the full session set only when the user asks to recover sleeping sessions. */
   async function loadArchivedSessions(instanceId: string): Promise<void> {
+    beginSessionsListRequest(instanceId, "archived");
     const inst = byId(instanceId);
     if (inst?.archivedSessionsLoading) {
       pendingArchivedRefreshes.add(instanceId);
@@ -930,6 +964,7 @@ export const useInstancesStore = defineStore("instances", () => {
         let offset = 0;
         const all: SessionDto[] = [];
         const switchEpochAtRequest = sessionSwitchEpochs.get(instanceId) ?? 0;
+        const sessionsListEpochAtRequest = beginSessionsListRequest(instanceId, "archived");
         let hasMore = true;
         while (hasMore) {
           const page = await api.rpc<{ sessions: SessionDto[]; hasMore?: boolean; nextOffset?: number }>(instanceId, "control.sessions.list", { offset, limit: 20, includeArchived: true });
@@ -945,6 +980,10 @@ export const useInstancesStore = defineStore("instances", () => {
         // If an event arrived while this snapshot was in flight, discard it and
         // immediately fetch a fresh authoritative snapshot before publishing.
         if (pendingArchivedRefreshes.has(instanceId)) return;
+        if (!sessionsListEpochCurrent(instanceId, sessionsListEpochAtRequest)) {
+          pendingArchivedRefreshes.add(instanceId);
+          return;
+        }
         const current = byId(instanceId);
         if (current) {
           // The full response is authoritative. Keep only local transient rows that
@@ -991,6 +1030,7 @@ export const useInstancesStore = defineStore("instances", () => {
 
   async function loadGroupArchivedSessions(instanceId: string, mode: GroupArchivedMode, groupKey: string, append = false): Promise<void> {
     const pk = groupArchivedPendingKey(instanceId, mode, groupKey);
+    beginSessionsListRequest(instanceId, `group-archived:${mode}:${groupKey}`);
     const state = groupArchivedStateFor(instanceId, mode, groupKey);
     if (state?.loading) {
       if (!append) pendingGroupArchivedRefreshes.add(pk);
@@ -1013,6 +1053,8 @@ export const useInstancesStore = defineStore("instances", () => {
 
   async function fetchGroupArchivedPage(instanceId: string, mode: GroupArchivedMode, groupKey: string, offset: number, limit: number, append: boolean): Promise<void> {
     if (groupArchivedStateFor(instanceId, mode, groupKey)?.loading) return;
+    const scope = `group-archived:${mode}:${groupKey}`;
+    const sessionsListEpochAtRequest = beginSessionsListRequest(instanceId, scope);
     patchGroupArchivedState(instanceId, mode, groupKey, { loading: true });
     const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
     try {
@@ -1023,6 +1065,10 @@ export const useInstancesStore = defineStore("instances", () => {
       // A hand-off (or event) that landed while this page was in flight marked the
       // pending key — discard the stale response; the drain re-runs and refetches.
       const pk = groupArchivedPendingKey(instanceId, mode, groupKey);
+      if (!pendingGroupArchivedRefreshes.has(pk) && !sessionsListEpochCurrent(instanceId, sessionsListEpochAtRequest)) {
+        pendingGroupArchivedRefreshes.add(pk);
+        return;
+      }
       if (!pendingGroupArchivedRefreshes.has(pk)) {
         const inst = byId(instanceId);
         if (inst) {
@@ -1070,6 +1116,8 @@ export const useInstancesStore = defineStore("instances", () => {
       if (!pendingGroupArchivedRefreshes.has(pk)) return;
     }
     const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
+    const scope = `group-archived:${mode}:${groupKey}`;
+    const sessionsListEpochAtRequest = beginSessionsListRequest(instanceId, scope);
     patchGroupArchivedState(instanceId, mode, groupKey, { loading: true });
     try {
       await drainPendingRefresh(pendingGroupArchivedRefreshes, pk, async () => {
@@ -1090,6 +1138,10 @@ export const useInstancesStore = defineStore("instances", () => {
           offset = nextOffset;
         }
         if (pendingGroupArchivedRefreshes.has(pk)) return;
+        if (!sessionsListEpochCurrent(instanceId, sessionsListEpochAtRequest)) {
+          pendingGroupArchivedRefreshes.add(pk);
+          return;
+        }
         patchGroupArchivedState(instanceId, mode, groupKey, { sessions: all, loaded: true, hasMore, nextOffset });
       });
     } finally {
@@ -1103,7 +1155,7 @@ export const useInstancesStore = defineStore("instances", () => {
     if (instBefore) instBefore.sessionsLoading = true;
     const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
     const switchEpochAtRequest = sessionSwitchEpochs.get(instanceId) ?? 0;
-    const sessionsListEpochAtRequest = sessionsListEpochs.get(instanceId) ?? 0;
+    const sessionsListEpochAtRequest = beginSessionsListRequest(instanceId, "active");
     // Pull the configured agents alongside the session list (once) so the sidebar and chat
     // can map each session's agent NAME → driver for the brand icon. Agents otherwise only
     // load when a create/manage dialog opens (loadFormOptions), so in the normal
@@ -1119,7 +1171,7 @@ export const useInstancesStore = defineStore("instances", () => {
           : Promise.resolve(null),
       ]);
       const inst = byId(instanceId);
-      const sessionsListCurrent = !inst || sessionsListEpochs.get(instanceId) === sessionsListEpochAtRequest;
+      const sessionsListCurrent = sessionsListEpochCurrent(instanceId, sessionsListEpochAtRequest);
       if (inst) {
         const rows = sessions.map((session) => {
           const row = overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest);

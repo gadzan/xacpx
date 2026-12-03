@@ -549,7 +549,11 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   const topicSwitchRevisions: Record<string, number> = {};
   const topicSwitchTombstones: Record<string, number> = {};
   const topicSwitchEpochs: Record<string, number> = {};
-  const effectiveTopicTargets = new Map<string, { target: EffectiveExecutionTarget; wireTarget: SwitchTargetDto; at: number; seq?: number }>();
+  const effectiveTopicTargets = new Map<string, { target: EffectiveExecutionTarget; wireTarget: SwitchTargetDto; at: number; seq?: number; generation: number }>();
+  // Server-owned Topic switch watermark. `contextGeneration` fences a cleared
+  // Topic; `latestSwitchSeq` fences an already-committed boundary replayed
+  // from history.
+  const topicSwitchWatermarks = new Map<string, { generation: number; latestSwitchSeq?: number }>();
   const topicSwitchKey = (instanceId: string, conversationId: string, topicId: string): string => `${instanceId}:${conversationId}:${topicId}`;
   // Messages / History state for active conversation & topic
   const messages = ref<ConversationMessageDto[]>([]);
@@ -2068,16 +2072,46 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   }
 
   function rememberTopicEffectiveSnapshot(instanceId: string, topic: TopicSummaryDto): void {
-    if (!topic.effectiveTarget?.agent) return;
     const key = topicSwitchKey(instanceId, topic.conversationId, topic.id);
+    const generation = topic.contextGeneration ?? 1;
+    const latestSwitchSeq = topic.latestSwitchSeq;
+    const existing = topicSwitchWatermarks.get(key);
+    if (existing) {
+      if (generation < existing.generation) return;
+      // A snapshot behind the known committed boundary must not roll the target
+      // back, even if its Topic.updatedAt moved for an unrelated reason.
+      if (
+        generation === existing.generation
+        && existing.latestSwitchSeq !== undefined
+        && (latestSwitchSeq === undefined || latestSwitchSeq < existing.latestSwitchSeq)
+      ) return;
+    }
+    topicSwitchWatermarks.set(key, {
+      generation: Math.max(generation, existing?.generation ?? 1),
+      latestSwitchSeq: generation === existing?.generation
+        ? (latestSwitchSeq !== undefined
+            ? Math.max(existing?.latestSwitchSeq ?? 0, latestSwitchSeq)
+            : existing?.latestSwitchSeq)
+        : latestSwitchSeq,
+    });
+    if (!topic.effectiveTarget?.agent) return;
     const current = effectiveTopicTargets.get(key);
     const parsed = Date.parse(topic.updatedAt);
     const at = Number.isFinite(parsed) ? parsed : 0;
-    if (current && (at < current.at || (at === current.at && current.seq !== undefined))) return;
+    if (current && generation < current.generation) return;
+    if (
+      current
+      && generation === current.generation
+      && current.seq !== undefined
+      && latestSwitchSeq !== undefined
+      && latestSwitchSeq < current.seq
+    ) return;
     effectiveTopicTargets.set(key, {
       target: normalizedTopicTarget(instanceId, topic),
       wireTarget: { ...topic.effectiveTarget },
       at,
+      ...(latestSwitchSeq !== undefined ? { seq: latestSwitchSeq } : {}),
+      generation,
     });
   }
 
@@ -5066,14 +5100,21 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       if (!boundary) return;
       const key = topicSwitchKey(event.instanceId, msg.conversationId, msg.topicId);
       const at = Date.parse(msg.createdAt);
+      const generation = boundary.clearEpoch > 0 ? boundary.clearEpoch : 1;
       const effective = effectiveTopicTargets.get(key);
+      const watermark = topicSwitchWatermarks.get(key);
       const topic = topicsByConversation.value[`${event.instanceId}:${msg.conversationId}`]?.find((row) => row.id === msg.topicId);
       const mergedTarget = mergeEffectiveTarget(effective?.wireTarget ?? topic?.effectiveTarget, boundary.toTarget);
       const candidateSeq = msg.seq;
-      const newer = !effective
-        || (effective.seq !== undefined && candidateSeq !== undefined
-          ? candidateSeq > effective.seq
-          : at >= effective.at);
+      const knownSeq = watermark?.generation === generation
+        ? watermark.latestSwitchSeq
+        : effective?.generation === generation ? effective.seq : undefined;
+      const generationRegressed = (watermark !== undefined && generation < watermark.generation)
+        || (effective !== undefined && generation < effective.generation);
+      const sameGeneration = effective?.generation === generation;
+      const newer = !generationRegressed
+        && !(knownSeq !== undefined && candidateSeq <= knownSeq)
+        && !(knownSeq === undefined && sameGeneration && effective?.seq === undefined && at < effective.at);
       if (newer) {
         const target: EffectiveExecutionTarget = {
           instanceId: normalizeExecutionInstanceId(mergedTarget.instanceId, event.instanceId),
@@ -5081,13 +5122,18 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           model: mergedTarget.resetModel ? undefined : mergedTarget.model,
           effort: mergedTarget.resetEffort ? undefined : mergedTarget.effort,
         };
-        effectiveTopicTargets.set(key, { target, wireTarget: mergedTarget, at, seq: candidateSeq });
+        effectiveTopicTargets.set(key, { target, wireTarget: mergedTarget, at, seq: candidateSeq, generation });
+        const nextLatest = watermark?.generation === generation
+          ? Math.max(watermark.latestSwitchSeq ?? 0, candidateSeq)
+          : candidateSeq;
+        topicSwitchWatermarks.set(key, { generation, latestSwitchSeq: nextLatest });
         if (topic) {
           topic.effectiveTarget = mergedTarget;
           if (mergedTarget.instanceId !== undefined) topic.executionInstanceId = mergedTarget.instanceId;
           else delete topic.executionInstanceId;
         }
       }
+      if (!newer) return;
       const pending = topicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId);
       if (pending) {
         const pendingTarget: EffectiveExecutionTarget = {
