@@ -1,5 +1,5 @@
 import { type RelayEnvelope } from "./envelope.js";
-import type { AgentCommandDto, ControlEventDto, ConversationTurnCorrelationDto, InteractionSnapshotDto, PeerMessageHistoryEntry, PlanEntryDto, PublishedAgentEndpointDto, ScheduledOriginDto, ToolStepDto, TurnPartDto, UsageBreakdownDto, UsageCostDto } from "./dtos.js";
+import type { AgentCommandDto, ControlEventDto, ConversationAgentSwitchDto, ConversationTurnCorrelationDto, InteractionSnapshotDto, PeerMessageHistoryEntry, PlanEntryDto, PublishedAgentEndpointDto, ScheduledOriginDto, ToolStepDto, TurnPartDto, UsageBreakdownDto, UsageCostDto } from "./dtos.js";
 import type { RunsDetailsBatchResult, RunsTraceGetResult } from "./messages.js";
 import { type DesktopCredential, type DesktopSecurityKind, type InstanceNoticePayload, type TerminalRole } from "./messages.js";
 /** Envelope `type` for every relay→web push. */
@@ -51,6 +51,8 @@ export interface MessageRecordDto {
      * `out` rows, optimistic rows, and rows a pre-node-fork core produced.
      */
     nodeId?: string;
+    /** Durable Session/Direct engine switch boundary; never carries handoff text. */
+    agentSwitch?: ConversationAgentSwitchDto;
     /** Present on completed `out` turns (`toolSteps`/`reasoning`/`parts`), and on an
      *  `in` row produced by a fired scheduled task (`scheduled`, so the badge + "View"
      *  jump survive a history reload). `parts` is the ordered transcript; `toolSteps`/
@@ -67,6 +69,7 @@ export interface MessageRecordDto {
         truncated?: boolean;
         compact?: boolean;
         agentMessage?: PeerMessageHistoryEntry;
+        agentSwitch?: ConversationAgentSwitchDto;
         /** Terminal status of the assistant turn, stamped by the hub at persist time so
          *  failure/cancel survive history convergence and page reload (the web-local
          *  `failed`/`status` flags live only on optimistic rows). Collapsing policies key

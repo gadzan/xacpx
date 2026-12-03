@@ -689,6 +689,27 @@ test("a degraded model switch rebuilds once, parks native state, and never pollu
   }
 });
 
+test("an effective noop consumes the intent without writing a fake switch boundary", async () => {
+  const h = await harness();
+  try {
+    await h.send(h.topic.id, "before switch", "noop-1");
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
+    await h.send(h.topic.id, "switch now", "noop-2");
+    const committed = h.store.getLatestTopicAgentSwitch(h.topic.id);
+    const boundaries = () => h.store.listMessages({ conversationId: h.conversation.id, topicId: h.topic.id, limit: 50 })
+      .filter((message) => message.agentSwitch !== undefined);
+    expect(boundaries()).toHaveLength(1);
+
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
+    await h.send(h.topic.id, "same target", "noop-3");
+    expect(h.store.getPendingTopicSwitch(h.topic.id)).toBeUndefined();
+    expect(boundaries()).toHaveLength(1);
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)?.switchId).toBe(committed?.switchId);
+  } finally {
+    h.store.close();
+  }
+});
+
 test("a rejected hot switch falls back to one rebuilt session with full history", async () => {
   const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: true, resumable: false }) });
   try {
@@ -701,6 +722,45 @@ test("a rejected hot switch falls back to one rebuilt session with full history"
     expect(h.sessions.getLogicalSessionRecord(oldAlias)?.transport_session).not.toBe(oldTransport);
     expect(h.runner.calls[1]!.text).toContain("history before failed hot switch");
     expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full", resumeUsed: false });
+  } finally {
+    h.store.close();
+  }
+});
+
+test("the local instance identity follows the Relay instance when it attaches later", async () => {
+  let instanceId = "local";
+  const h = await harness({ instanceId: () => instanceId });
+  try {
+    await h.send(h.topic.id, "before identity", "identity-1");
+    instanceId = "instance-a";
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "instance-a", agent: "claude" });
+    await h.send(h.topic.id, "after identity", "identity-2");
+    expect(h.runner.calls[1]!.text).not.toContain("Execution location changes");
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.execution_instance_id).toBe("instance-a");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a cross-machine Direct switch never resumes a parked engine and carries a location note", async () => {
+  let resumeCalls = 0;
+  const h = await harness({
+    instanceId: "local",
+    switchCapabilities: () => ({ hotModelSwitch: true, resumable: true }),
+    resumeDirectEngine: async () => { resumeCalls += 1; return false; },
+  });
+  try {
+    await h.send(h.topic.id, "local history", "remote-1");
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "remote", agent: "claude" });
+    await h.send(h.topic.id, "continue remotely", "remote-2");
+    expect(resumeCalls).toBe(0);
+    expect(h.runner.calls[1]!.text).toContain("local history");
+    expect(h.runner.calls[1]!.text).toContain('Execution location changes from "local" to "remote"');
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.execution_instance_id).toBe("remote");
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full", resumeUsed: false });
+    const later = await h.send(h.topic.id, "still remote", "remote-3");
+    expect(later.run.state).not.toBe("failed");
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[2]!.sessionAlias)?.execution_instance_id).toBe("remote");
   } finally {
     h.store.close();
   }
@@ -770,6 +830,7 @@ test("a successful eager resume is audited without replaying full history", asyn
         topicId: input.binding.topicId,
         execution: input.execution,
         allowAgentSwitch: true,
+        freshTransportSession: true,
         assertStillDispatchable: input.assertStillDispatchable,
       });
     },

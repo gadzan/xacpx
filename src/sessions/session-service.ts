@@ -69,6 +69,7 @@ interface NativeSessionAttachmentInput {
   transportAcpxAgent?: string;
   transportAgentArgv?: string[];
   agentSessionId?: string;
+  executionInstanceId?: string;
   title?: string | null;
   updatedAt?: string;
 }
@@ -203,7 +204,7 @@ export class SessionService {
     alias: string,
     agent: string,
     workspace: string,
-    options?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; transportSession?: string },
+    options?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; transportSession?: string; executionInstanceId?: string },
   ): Promise<ResolvedSession> {
     // One engine means one eligibility rule: a permission tuple the Runtime
     // cannot honour refuses creation here, before anything is persisted.
@@ -442,6 +443,7 @@ export class SessionService {
     transportAgentCommand?: string,
     transportAcpxAgent?: string,
     transportAgentArgv?: string[],
+    executionInstanceId?: string,
   ): Promise<ResolvedSession> {
     return await this.createLogicalSession(
       alias,
@@ -452,6 +454,7 @@ export class SessionService {
       undefined,
       transportAcpxAgent,
       transportAgentArgv,
+      { ...(executionInstanceId ? { executionInstanceId } : {}) },
     );
   }
 
@@ -470,6 +473,7 @@ export class SessionService {
       },
       input.transportAcpxAgent,
       input.transportAgentArgv,
+      { ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}) },
     );
   }
 
@@ -975,6 +979,7 @@ export class SessionService {
       const nextState = structuredClone(this.state);
       const next = nextState.sessions[alias]!;
       next.agent = candidate.agent;
+      next.execution_instance_id = target.instanceId ?? existing.execution_instance_id;
       next.workspace = candidate.workspace;
       next.transport_session = candidate.transportSession;
       next.transport_agent_command = candidate.agentCommand;
@@ -1457,6 +1462,7 @@ export class SessionService {
       model: session.model ?? agentConfig.model,
       effort: session.effort,
       displayName: session.display_name,
+      executionInstanceId: session.execution_instance_id,
       workspace: session.workspace,
       transportSession: session.transport_session,
       source: session.source,
@@ -1827,6 +1833,7 @@ export class SessionService {
       transport_agent_argv: sameAgentExisting?.transport_agent_argv,
       model: sameAgentExisting?.model,
       effort: sameAgentExisting?.effort,
+      execution_instance_id: sameAgentExisting?.execution_instance_id,
       created_at: existing?.created_at ?? now,
       last_used_at: now,
     }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
@@ -1847,7 +1854,7 @@ export class SessionService {
     },
     transportAcpxAgent?: string,
     transportAgentArgv?: string[],
-    extras?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"] },
+    extras?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; executionInstanceId?: string },
   ): Promise<ResolvedSession> {
     return await this.mutate(async () => {
       this.validateSession(alias, agent, workspace, extras?.owner);
@@ -1873,6 +1880,7 @@ export class SessionService {
       const session: LogicalSession = {
         ...(extras?.executionWorktree ? { execution_worktree: extras.executionWorktree } : {}),
         ...(extras?.executionPolicy ? { execution_policy: extras.executionPolicy } : {}),
+        ...(extras?.executionInstanceId ? { execution_instance_id: extras.executionInstanceId } : {}),
         alias,
         agent,
         workspace,

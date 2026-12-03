@@ -10,22 +10,9 @@ import {
   type RelayEnvelope,
 } from "@ganglion/xacpx-relay-protocol";
 
-/** Structural host contract: channel-relay never imports core src/ relatively. */
-export interface RemoteAgentHost {
-  setSender?(sender: RemoteAgentSender): void;
-  handleRequest(request: {
-    type: string;
-    payload: unknown;
-    sourceInstanceId: string;
-  }): Promise<unknown>;
-  onDisconnected?(): Promise<void> | void;
-  dispose?(): Promise<void> | void;
-}
+import type { RemoteAgentHost, RemoteAgentSender } from "xacpx/plugin-api";
 
-export interface RemoteAgentSender {
-  sendRequest<T = unknown>(type: string, payload: unknown, options?: { timeoutMs?: number }): Promise<T>;
-  sendEvent(type: string, payload: unknown, onFlush?: (error?: Error) => void): void;
-}
+export type { RemoteAgentHost, RemoteAgentSender } from "xacpx/plugin-api";
 
 export interface RemoteAgentBridgeOptions {
   host?: RemoteAgentHost;

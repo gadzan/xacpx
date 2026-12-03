@@ -130,6 +130,9 @@ export function sessionLaunchProbeRequest(
     ...(session.acpxAgent !== undefined ? { acpxAgent: session.acpxAgent } : {}),
     ...(session.rawCommand !== undefined ? { rawCommand: session.rawCommand } : {}),
     ...(session.agentArgv !== undefined ? { agentArgv: session.agentArgv } : {}),
+    ...(session.executionInstanceId !== undefined
+      ? { executionInstanceId: session.executionInstanceId }
+      : {}),
   };
 }
 

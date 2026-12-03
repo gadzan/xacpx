@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { MSG } from "../../../../packages/relay-protocol/src/index";
+import { MSG, parseControlPayload } from "../../../../packages/relay-protocol/src/index";
 import { createSqlDriver, initSchema } from "../../../../packages/relay/src/db";
 import { AccountStore } from "../../../../packages/relay/src/stores/accounts";
 import { InstanceStore } from "../../../../packages/relay/src/stores/instances";
@@ -417,6 +417,36 @@ test("session clear/history RPCs are chat-scoped (chatKey stamped, client-forged
     const stamped = rpcCalls[0]?.payload as { chatKey?: string };
     expect(stamped.chatKey).toBe(`relay:${redeemed.accountId}`);
   }
+});
+
+test("session switch intents cross HTTP with only the trusted chatKey stamp", async () => {
+  const parsed: unknown[] = [];
+  const { app, instances, loginToken, login } = await makeApp({
+    sendRequest: async (_instanceId, type, payload) => {
+      parsed.push(parseControlPayload(type, payload));
+      return {};
+    },
+  });
+  const { cookie } = await login(loginToken);
+  const tokenRes = await app.request("/api/instances/pairing-token", {
+    method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "pc" }),
+  });
+  const { token } = (await tokenRes.json()) as { token: string };
+  const redeemed = instances.redeemPairingToken(token)!;
+  for (const { type, payload } of [
+    { type: MSG.sessionSwitchSet, payload: { chatKey: "weixin:victim", sessionAlias: "s", target: { agent: "claude" } } },
+    { type: MSG.sessionSwitchCancel, payload: { chatKey: "weixin:victim", sessionAlias: "s", expectedRevision: 2 } },
+  ]) {
+    const res = await app.request(`/api/instances/${redeemed.instanceId}/rpc`, {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ type, payload }),
+    });
+    expect(res.status).toBe(200);
+  }
+  expect(parsed).toEqual([
+    { chatKey: `relay:${redeemed.accountId}`, sessionAlias: "s", target: { agent: "claude" } },
+    { chatKey: `relay:${redeemed.accountId}`, sessionAlias: "s", expectedRevision: 2 },
+  ]);
 });
 
 test("session archive/unarchive RPCs are chat-scoped (chatKey stamped, else the connector crashes)", async () => {

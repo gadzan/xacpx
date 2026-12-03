@@ -83,6 +83,7 @@ export interface MemoryMessagePage {
 const keyOf = (instanceId: string, sessionAlias: string): string => `${instanceId}\0${sessionAlias}`;
 
 function toDto(r: MemoryRow): MessageRecordDto {
+  const structured = r.structured ? JSON.parse(r.structured) as StructuredTurn : undefined;
   return {
     id: r.id,
     instanceId: r.instanceId,
@@ -95,7 +96,8 @@ function toDto(r: MemoryRow): MessageRecordDto {
     ...(typeof r.startedAt === "number" ? { startedAt: r.startedAt } : {}),
     ...(typeof r.slotAfterId === "number" ? { slotAfterId: r.slotAfterId } : {}),
     ...(typeof r.startedAfterSeq === "number" ? { startedAfterSeq: r.startedAfterSeq } : {}),
-    ...(r.structured ? { structured: JSON.parse(r.structured) as StructuredTurn } : {}),
+    ...(structured ? { structured } : {}),
+    ...(structured?.agentSwitch ? { agentSwitch: structured.agentSwitch } : {}),
     ...(r.attachments ? { attachments: JSON.parse(r.attachments) as AttachmentMetadata[] } : {}),
   };
 }

@@ -35,6 +35,7 @@
   "agents": { ... },
   "workspaces": { ... },
   "orchestration": { ... },
+  "remoteExecution": { ... },
   "later": { ... }
 }
 ```
@@ -49,6 +50,17 @@
   "orchestration": {}
 }
 ```
+
+## 远程执行托管
+
+`remoteExecution` 允许本 daemon 为同账号的另一实例托管 Relay 远程会话。默认关闭，空白允许列表会拒绝所有 agent。模型凭据保留在执行实例上；远程 agent 的文件系统和终端调用会代理回原始工作区。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `enabled` | `boolean` | 否 | 是否把本 daemon 暴露为远程执行宿主，默认 `false`。 |
+| `allowedAgents` | `string[]` | 否 | 允许为对端执行的 agent 名称，默认 `[]`（全部拒绝）。 |
+
+Session 和 Bot 可以设置 `executionInstanceId`；省略表示本机。切换实例时始终执行完整交接，绝不复用跨机停泊的 native session。
 
 ## 语言
 

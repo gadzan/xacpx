@@ -1,4 +1,4 @@
-import type { AppRuntime, RuntimePaths } from "./main";
+import type { AppRuntime, RemoteExecutionState, RuntimePaths } from "./main";
 import {
   ActiveConsumerLockError,
   type ChannelStartInput,
@@ -49,7 +49,7 @@ export interface ElicitationReadiness {
 type ChannelStartupPolicy = "require-one" | "best-effort";
 
 interface RunConsoleDeps {
-  buildApp: (paths: RuntimePaths) => Promise<AppRuntime>;
+  buildApp: (paths: RuntimePaths, deps?: { remoteExecutionState?: RemoteExecutionState }) => Promise<AppRuntime>;
   afterBuild?: (runtime: AppRuntime) => Promise<void>;
   /**
    * Activates durable process-owned state after the required consumer lock is
@@ -114,7 +114,8 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
   addProcessListener("SIGTERM", signalHandler);
 
   try {
-    runtime = await deps.buildApp(paths);
+    const remoteExecutionState: RemoteExecutionState = {};
+    runtime = await deps.buildApp(paths, { remoteExecutionState });
     if (deps.afterBuild) {
       await deps.afterBuild(runtime);
     }
@@ -314,6 +315,11 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
       coreVersion: XACPX_CORE_VERSION,
       locale: getLocale(),
       control: asPublicControl(controlService),
+      remoteAgentHost: runtime.remoteAgentHost,
+      remoteAgentTransportReady: ({ transport, instanceId }) => {
+        remoteExecutionState.transport = transport;
+        remoteExecutionState.instanceId = instanceId;
+      },
       trustedConversationPrompt: controlService
         ? (input, ingress) =>
           conversationKernel(controlService).promptConversationFromHumanIngress(input, ingress)

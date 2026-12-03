@@ -744,6 +744,7 @@ function isSessionRecord(value: unknown): value is MaybeLegacySession {
       && Object.values(value.parked_engines).every(isParkedEngineAnchor))) &&
     (value.clear_epoch === undefined || (Number.isSafeInteger(value.clear_epoch) && (value.clear_epoch as number) >= 0)) &&
     (value.switch_revision === undefined || (Number.isSafeInteger(value.switch_revision) && (value.switch_revision as number) >= 0)) &&
+    (value.execution_instance_id === undefined || isOptionalString(value.execution_instance_id)) &&
     (value.reply_mode === undefined || isReplyMode(value.reply_mode)) &&
     isString(value.created_at) &&
     isString(value.last_used_at) &&
@@ -992,6 +993,7 @@ function isBotProfile(value: unknown): value is Omit<BotProfile, "avatar"> & { a
     isOptionalString(value.cwd) &&
     isOptionalString(value.model) &&
     isOptionalString(value.effort) &&
+    isOptionalString(value.executionInstanceId) &&
     typeof value.enabled === "boolean" &&
     (value.profileRevision === undefined
       || (typeof value.profileRevision === "number" && Number.isInteger(value.profileRevision) && value.profileRevision >= 1)) &&

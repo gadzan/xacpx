@@ -1,78 +1,78 @@
 {
   "docs/channel-management.md": {
     "hash": "4801481f1a71e78519f745477199d46dde5493aa9daeb655b708345474c9f64d",
-    "reconciledAt": "2026-12-03T02:05:28.520Z"
+    "reconciledAt": "2026-12-03T07:57:53.658Z"
   },
   "docs/cli-reference.md": {
     "hash": "ef8bfab7e7ea4d89774dafa9a168f68f9dc8c0a6b7b856cc0b25915ce2bae739",
-    "reconciledAt": "2026-12-03T02:05:28.466Z"
+    "reconciledAt": "2026-12-03T07:57:53.600Z"
   },
   "docs/code-wiki.md": {
     "hash": "dd9718ff2082276bba78657f976bceb0e69cb40c3eb48ff39d7007d2dcb077a7",
-    "reconciledAt": "2026-12-03T02:05:28.555Z"
+    "reconciledAt": "2026-12-03T07:57:53.683Z"
   },
   "docs/commands-module.md": {
     "hash": "029d4f8e411bf12a868f93ca71350515494ed455c0a4b38ac5d3429888ae62b2",
-    "reconciledAt": "2026-12-03T02:05:28.565Z"
+    "reconciledAt": "2026-12-03T07:57:53.693Z"
   },
   "docs/commands.md": {
     "hash": "68c0dcbfe3989408fe10c44c2ee5a172b3ae3ce462a6c29c4fd755f0a91eb594",
-    "reconciledAt": "2026-12-03T02:05:28.472Z"
+    "reconciledAt": "2026-12-03T07:57:53.612Z"
   },
   "docs/config-command.md": {
     "hash": "3ed573d5996c9be8332576bb34dbc6a8feed5f5e01bc1f5e9c8b537dc8839973",
-    "reconciledAt": "2026-12-03T02:05:28.473Z"
+    "reconciledAt": "2026-12-03T07:57:53.616Z"
   },
   "docs/config-reference.md": {
-    "hash": "fe6ced57f62c67cfcc05a576cc2b870bd05c37b477491c2dfda805478c806e31",
-    "reconciledAt": "2026-12-03T02:05:28.473Z"
+    "hash": "6a5bcf8960a6942a419bc678b098a089248145d17e0bf83be577dd2578eacd85",
+    "reconciledAt": "2026-12-03T07:57:53.613Z"
   },
   "docs/daemon-module.md": {
     "hash": "e9759fd926222f74810826d52d73a4b2639db4a20f186e33e09c8c9394c3693b",
-    "reconciledAt": "2026-12-03T02:05:28.576Z"
+    "reconciledAt": "2026-12-03T07:57:53.702Z"
   },
   "docs/developments.md": {
     "hash": "90e24398f9a861259f1d7c25a7dc8ade4e4120d060fd373264a903956d0b3ee0",
-    "reconciledAt": "2026-12-03T02:05:28.577Z"
+    "reconciledAt": "2026-12-03T07:57:53.711Z"
   },
   "docs/external-mcp.md": {
     "hash": "cb51847ddebfc502a28eda656eb0d03a20b4465918214d01a61d4d934761c688",
-    "reconciledAt": "2026-12-03T02:05:28.488Z"
+    "reconciledAt": "2026-12-03T07:57:53.630Z"
   },
   "docs/later-command.md": {
     "hash": "20f4a1c434f9b31095965b9bf042fbdc9655fb5934ffb3b30d99d5a1620131e2",
-    "reconciledAt": "2026-12-03T02:05:28.587Z"
+    "reconciledAt": "2026-12-03T07:57:53.720Z"
   },
   "docs/native-sessions.md": {
     "hash": "73e98a2a45676aa1316b69394acbe77a21b78d32f8751bba8ca97080dae6e107",
-    "reconciledAt": "2026-12-03T02:05:28.531Z"
+    "reconciledAt": "2026-12-03T07:57:53.666Z"
   },
   "docs/plugin-development.md": {
     "hash": "7705fa622c5863a1c911e75f65a0298d66a63b535fc6f966b8c16a43e5015606",
-    "reconciledAt": "2026-12-03T02:05:28.507Z"
+    "reconciledAt": "2026-12-03T07:57:53.649Z"
   },
   "docs/testing.md": {
     "hash": "fed9717837b68e235c219b2933c9bd6e9d875f5f60f8b4548580a86754ad487b",
-    "reconciledAt": "2026-12-03T02:05:28.545Z"
+    "reconciledAt": "2026-12-03T07:57:53.674Z"
   },
   "docs/xacpx-group-usage-guide.md": {
     "hash": "f11974a5ecef52535722da63f6aa73141cfc5863b42e91561ac077a9dcf83aba",
-    "reconciledAt": "2026-12-03T02:05:28.596Z"
+    "reconciledAt": "2026-12-03T07:57:53.727Z"
   },
   "packages/channel-discord/README.md": {
     "hash": "9e0f7ce27bbe23cb50eb1c91422af5b494be9687e082838383d05d0158d93bb9",
-    "reconciledAt": "2026-12-03T02:05:28.625Z"
+    "reconciledAt": "2026-12-03T07:57:53.754Z"
   },
   "packages/channel-feishu/README.md": {
     "hash": "166e610efd9a375f64266969440fe9a5a6f4dd06af1d4913a7d36dccf2c140fd",
-    "reconciledAt": "2026-12-03T02:05:28.606Z"
+    "reconciledAt": "2026-12-03T07:57:53.736Z"
   },
   "packages/channel-yuanbao/README.md": {
     "hash": "32cb84e985783de7268f441e0ec503d478e7bac0ab5587d53c81b53a8b1c8170",
-    "reconciledAt": "2026-12-03T02:05:28.614Z"
+    "reconciledAt": "2026-12-03T07:57:53.744Z"
   },
   "README.md": {
     "hash": "487b68cef69ca3a985a26ff54c0a090734b62951330a17bf55508b56cb42e249",
-    "reconciledAt": "2026-12-03T02:05:28.638Z"
+    "reconciledAt": "2026-12-03T07:57:53.765Z"
   }
 }

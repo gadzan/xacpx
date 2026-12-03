@@ -27,12 +27,9 @@ import {
 } from "./relay-tunnel-adapter";
 import { ExecutorGate, RemoteWorkspaceExecutor, type ExecutorGatePolicy } from "./workspace-executor";
 import { createTaskCredentials, type RemoteMethod, type TaskCredentials } from "./tunnel-protocol";
+import type { RemoteSessionTransport } from "./remote-agent-contract";
 
-export interface RemoteSessionTransport {
-  request<T>(type: string, payload: unknown): Promise<T>;
-  onEvent(listener: (payload: RemoteSessionEventPayload) => void): () => void;
-  onReverseCall(listener: (payload: RemoteExecCallPayload) => Promise<unknown>): () => void;
-}
+export type { RemoteSessionTransport } from "./remote-agent-contract";
 
 export interface RemoteSessionClientOptions {
   workspaceCwd: string;
@@ -105,8 +102,11 @@ export class RemoteSessionClient {
     agent: string;
     model?: string;
     effort?: string;
+    agentSessionId?: string;
+    workspaceCwd?: string;
   }): Promise<{ leaseId: string; sessionId: string; mirrorRoot: string }> {
-    const snapshot = await collectProjectInstructionSnapshot(this.options.workspaceCwd);
+    const workspaceCwd = input.workspaceCwd ?? this.options.workspaceCwd;
+    const snapshot = await collectProjectInstructionSnapshot(workspaceCwd);
     const credentials = createTaskCredentials();
     // Only lightweight instruction files + the task credential cross the wire.
     // The real workspace path, environment, and Hub credentials never do.
@@ -121,15 +121,16 @@ export class RemoteSessionClient {
       agent: input.agent,
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.agentSessionId ? { agentSessionId: input.agentSessionId } : {}),
       handoff,
     };
     const opened = await this.options.transport.request<RemoteSessionOpenResult & { mirrorRoot: string }>(
       MSG.remoteSessionOpen,
       payload,
     );
-    const projector = new WorkspacePathProjector(this.options.workspaceCwd, opened.mirrorRoot);
+    const projector = new WorkspacePathProjector(workspaceCwd, opened.mirrorRoot);
     const executor = new RemoteWorkspaceExecutor({
-      workspaceCwd: this.options.workspaceCwd,
+      workspaceCwd,
       projector,
       ...(this.options.gatePolicy ? { gate: new ExecutorGate(this.options.gatePolicy) } : {}),
       ...(this.options.agentProcessEnv ? { agentProcessEnv: this.options.agentProcessEnv } : {}),
@@ -297,6 +298,15 @@ export class RemoteSessionClient {
     });
   }
 
+  /** Lease-free catalog probe routed to a target host; no agent session opens. */
+  async readModelCatalogForTarget(targetInstanceId: string, agent: string): Promise<RemoteModelCatalogResult> {
+    return await this.options.transport.request(MSG.remoteModelCatalogRead, {
+      leaseId: `probe-${randomUUID()}`,
+      targetInstanceId,
+      agent,
+    });
+  }
+
   async readNativeHistory(leaseId: string, limit = 100): Promise<RemoteSessionNativeHistoryResult> {
     const session = this.session(leaseId);
     return await this.options.transport.request(MSG.remoteSessionNativeHistory, {
@@ -314,6 +324,21 @@ export class RemoteSessionClient {
     };
     try {
       await this.options.transport.request(MSG.remoteSessionClose, payload);
+    } finally {
+      this.cleanup(leaseId);
+    }
+  }
+
+  async releaseSession(leaseId: string): Promise<void> {
+    const session = this.sessions.get(leaseId);
+    if (!session) return;
+    try {
+      await this.options.transport.request(MSG.remoteSessionClose, {
+        leaseId,
+        targetInstanceId: session.targetInstanceId,
+        sessionId: session.sessionId,
+        release: true,
+      });
     } finally {
       this.cleanup(leaseId);
     }

@@ -160,7 +160,7 @@ test("cross-agent switch eagerly resumes a parked native anchor and preserves LI
 });
 
 test("cross-machine targets never resume a local parked anchor", async () => {
-  const { control, sessions, calls, created, prompts } = await fixture();
+  const { control, sessions, calls, created, prompts, events } = await fixture();
   const claude = sessions.resolveSession(created.alias, "claude", "backend", "fresh");
   await sessions.parkSessionEngine(created.alias, {
     instanceId: "local", agent: "claude", agentLaunchKey: claude.agentCommand ?? "claude", cwd: "/tmp/backend",
@@ -170,7 +170,21 @@ test("cross-machine targets never resume a local parked anchor", async () => {
   await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "continue", senderId: "user" })).resolves.toMatchObject({ ok: true });
   expect(calls.some((call) => call.startsWith("resume:"))).toBe(false);
   expect(calls.some((call) => call.startsWith("ensure:"))).toBe(true);
+  expect(sessions.getLogicalSessionRecord(created.alias)?.execution_instance_id).toBe("remote");
   expect(prompts[0]).toContain("<<<HISTORY");
+  expect(prompts[0]).toContain('Execution location changes from "local" to "remote"');
+  const boundary = events.find((event) => event.type === "session-agent-switch");
+  expect(boundary).toMatchObject({
+    chatKey: "relay:acct",
+    sessionAlias: "relay:backend",
+    agentSwitch: {
+      fromTarget: { instanceId: "local", agent: "codex" },
+      toTarget: { instanceId: "remote", agent: "claude" },
+      handoffMode: "full",
+      resumeUsed: false,
+    },
+  });
+  expect(events.indexOf(boundary!)).toBeGreaterThan(events.findLastIndex((event) => event.type === "turn-finished"));
 });
 
 test("a failed send keeps the handoff pending and retries it with the original human text", async () => {
@@ -178,6 +192,7 @@ test("a failed send keeps the handoff pending and retries it with the original h
   await control.setSessionAgentIntent("relay:acct", "backend", "claude");
   await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "first", senderId: "user" })).resolves.toMatchObject({ ok: false });
   expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeDefined();
+  expect(events.filter((event) => event.type === "session-agent-switch")).toHaveLength(1);
   expect(prompts[0]).toContain("<<<HISTORY");
 
   await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "second", senderId: "user" })).resolves.toMatchObject({ ok: true });

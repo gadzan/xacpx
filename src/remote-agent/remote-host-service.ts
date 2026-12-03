@@ -1,4 +1,5 @@
-import { MSG, type RemoteExecCallPayload, type RemoteSessionEventPayload } from "@ganglion/xacpx-relay-protocol";
+import { MSG } from "@ganglion/xacpx-relay-protocol";
+import type { RemoteAgentSender } from "./remote-agent-contract";
 
 import {
   RemoteExecutionHost,
@@ -7,10 +8,7 @@ import {
   type RemoteHostTransportContext,
 } from "./remote-execution-host";
 
-export interface RemoteHostSender {
-  sendCall(payload: RemoteExecCallPayload): Promise<unknown>;
-  sendEvent(payload: RemoteSessionEventPayload): void | Promise<void>;
-}
+export type RemoteHostSender = RemoteAgentSender;
 
 export interface RemoteHostServiceOptions extends Omit<RemoteExecutionHostOptions, "allowRemoteExecution" | "transportFactory"> {
   /** Secure default: no local agent is exposed until explicitly allowlisted. */
@@ -49,14 +47,14 @@ export class RemoteHostService {
     });
   }
 
-  private transportFor(context: RemoteHostTransportContext): RemoteHostSender {
+  private transportFor(context: RemoteHostTransportContext): ReturnType<RemoteExecutionHostOptions["transportFactory"]> {
     const requireSender = (): RemoteHostSender => {
       if (!this.sender) throw new RemoteExecutionError("REMOTE_TRANSPORT_OFFLINE", "Remote host sender is not attached");
       return this.sender;
     };
     return {
-      sendCall: (call) => requireSender().sendCall(call),
-      sendEvent: (event) => requireSender().sendEvent(event),
+      sendCall: (call) => requireSender().sendRequest(MSG.remoteExecCall, call),
+      sendEvent: (event) => requireSender().sendEvent(MSG.remoteSessionEvent, event),
     };
   }
 

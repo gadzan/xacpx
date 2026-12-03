@@ -819,6 +819,26 @@ File tree operations configuration for relay-web file browser.
 }
 ```
 
+## `remoteExecution`
+
+Controlled B-side hosting for same-account Relay remote sessions. Disabled by default; an empty `allowedAgents` list denies every agent even when enabled. Model credentials and agent environments stay on the executing instance. A-side workspaces keep ownership of their files: remote filesystem and terminal calls are proxied back to the originating workspace.
+
+| Field | Type | Required | Description |
+|------|------|------|------|
+| `enabled` | `boolean` | No | Expose this daemon as a remote execution host. Defaults to `false`. |
+| `allowedAgents` | `string[]` | No | Explicit agent names this daemon may execute for peers. Defaults to `[]` (deny all). |
+
+```json
+{
+  "remoteExecution": {
+    "enabled": true,
+    "allowedAgents": ["codex", "claude"]
+  }
+}
+```
+
+Sessions and Bots may set an optional `executionInstanceId`. Omitting it keeps execution on the local instance. A switch to a different instance always performs a full handoff and never reuses a parked native session.
+
 ## `conversations.followupRedispatch`
 
 Multi-round Group handoff, on by default. A followup wake may dispatch new assignments, a Run's work window renews by `max(8, shortage)` (audited once per `budgetEpoch`) instead of failing on budget, the sender's returning wake is reserved when it dispatches, and an explicit Run completes only when the whole-Run waiting graph owes nothing. Set `false` to restore the pre-V2 batch-scoped behavior byte for byte.

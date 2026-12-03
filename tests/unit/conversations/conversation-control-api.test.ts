@@ -426,6 +426,24 @@ test("Bot CRUD is a BotService DTO wrapper and rename keeps product IDs", async 
   expect(accepted.memberTurn.botId).toBe(created.id);
 });
 
+test("Direct Topic summaries expose the sticky effective execution target", async () => {
+  const { control, runtime } = await wire();
+  try {
+    const bot = await control.createBot({ name: "Reviewer", agent: "codex", workspace: "backend", executionInstanceId: "remote" });
+    const conversationId = createDirectConversationId(bot.id);
+    const topicId = createDirectTopicId(bot.id);
+    expect(control.listTopics(conversationId)[0]?.effectiveTarget).toEqual({ instanceId: "remote", agent: "codex" });
+
+    await control.setTopicSwitchIntent(conversationId, topicId, { instanceId: "local", agent: "claude" });
+    const accepted = await control.promptConversation({ conversationId, topicId, requestId: "effective-target", text: "switch" });
+    expect(accepted.run.id).toBeTruthy();
+    await waitUntil(() => control.listTopics(conversationId)[0]?.effectiveTarget?.agent === "claude");
+    expect(control.listTopics(conversationId)[0]?.effectiveTarget).toEqual({ instanceId: "local", agent: "claude" });
+  } finally {
+    await runtime.shutdown();
+  }
+});
+
 test("public requestId retry returns the same Run even after disable and deleting", async () => {
   const { control, runtime } = await wire({ autoKick: false });
   const bot = await control.createBot({ name: "Reviewer", agent: "codex", workspace: "backend" });
@@ -1322,6 +1340,7 @@ test("Direct Conversation presentation matches whether or not runtime materializ
     createdAt,
     updatedAt: createdAt,
     defaultDirect: true,
+    effectiveTarget: { instanceId: "local", agent: "codex" },
   });
   expect(defaultTopicA).toEqual(expectedDefault(conversationIdA, topicIdA, botA.createdAt));
   expect(defaultTopicB).toEqual(expectedDefault(conversationIdB, topicIdB, botB.createdAt));
@@ -1374,6 +1393,7 @@ test("PR3 persisted default Topic clocks overlay to Bot createdAt after upgrade"
     createdAt: t0,
     updatedAt: t0,
     defaultDirect: true,
+    effectiveTarget: { instanceId: "local", agent: "codex" },
   });
   expect(fromGet).toEqual(listed);
   expect(listed?.createdAt).not.toBe(t1);

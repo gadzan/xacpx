@@ -189,6 +189,24 @@ test("getOrCreateDirectSession creates a Bot-owned session distinct from ordinar
   expect(state.conversations[binding.conversationId]?.kind).toBe("bot");
 });
 
+test("Direct Bot sessions persist and rebuild their remote execution target", async () => {
+  const { bots, runtime, sessions } = createHarness();
+  await bots.createBot({ name: "Reviewer", agent: "codex", workspace: "backend", executionInstanceId: "instance-b" });
+  const first = await runtime.getOrCreateDirectSession({ botId: BOT_ID });
+  const firstSession = sessions.getLogicalSessionRecord(first.sessionAlias)!;
+  expect(firstSession.execution_instance_id).toBe("instance-b");
+
+  const second = await runtime.getOrCreateDirectSession({
+    botId: BOT_ID,
+    execution: { agent: "codex", workspace: "backend", executionInstanceId: "instance-c" },
+    allowAgentSwitch: true,
+  });
+  const secondSession = sessions.getLogicalSessionRecord(second.sessionAlias)!;
+  expect(secondSession.execution_instance_id).toBe("instance-c");
+  expect(secondSession.transport_session).not.toBe(firstSession.transport_session);
+  expect(sessionMatchesExecution(secondSession, { agent: "codex", workspace: "backend", executionInstanceId: "instance-c" })).toBe(true);
+});
+
 test("getOrCreateDirectSession reuses the binding across Bot rename", async () => {
   const { bots, runtime } = createHarness();
   await bots.createBot({ name: "Reviewer", agent: "codex", workspace: "backend" });

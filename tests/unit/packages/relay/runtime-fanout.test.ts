@@ -1511,6 +1511,40 @@ test("a peer turn stamps its trigger message id on the out row (card stays above
   runtime.close();
 });
 
+test("an ordinary Session switch boundary persists after its peer reply without splitting adjacency", async () => {
+  const runtime = await seeded();
+  const fire = (event: unknown) => runtime.gateway["deps"].onEvent!("i1", "a1", {
+    protocolVersion: RELAY_PROTOCOL_VERSION, kind: "event", type: MSG.instanceEvent, payload: { event },
+  });
+  const peerOrigin = {
+    requestMessageId: "msg_peer_switch",
+    completion: "none",
+    source: { nodeId: "n1", endpointId: "sender" },
+    target: { nodeId: "n1", endpointId: "target" },
+  };
+  fire({ type: "turn-started", chatKey: "relay:agent-message:backend", sessionAlias: "backend", promptRequestId: "msg_peer_switch", peerOrigin });
+  fire({ type: "agent-message", chatKey: "relay:agent-message:backend", sessionAlias: "backend", message: {
+    kind: "agent_message", direction: "received", messageId: "msg_peer_switch", conversationId: "conv_peer",
+    peer: { handle: "agent:n1:sender", displayName: "Sender", agent: "codex" }, content: "switch please", createdAt: 1_000, status: "delivered",
+  } });
+  fire({ type: "turn-output", chatKey: "relay:agent-message:backend", sessionAlias: "backend", chunk: "switched reply" });
+  fire({ type: "turn-finished", chatKey: "relay:agent-message:backend", sessionAlias: "backend", ok: true });
+  fire({ type: "session-agent-switch", chatKey: "relay:agent-message:backend", sessionAlias: "backend", text: "Session engine switched", agentSwitch: {
+    switchId: "switch-1", fromTarget: { instanceId: "a", agent: "codex" }, toTarget: { instanceId: "b", agent: "claude" },
+    handoffMode: "full", clearEpoch: 0, resumeUsed: false,
+  } });
+
+  const rows = runtime.messages.listBySession("a1", "i1", "backend").messages;
+  expect(rows.map((row) => [row.direction, row.text])).toEqual([
+    ["in", "switch please"],
+    ["out", "switched reply"],
+    ["out", "Session engine switched"],
+  ]);
+  expect(rows[1]!.structured?.peerTriggerMessageId).toBe("msg_peer_switch");
+  expect(rows[2]!.agentSwitch).toMatchObject({ switchId: "switch-1", toTarget: { agent: "claude" } });
+  runtime.close();
+});
+
 test("a peer finish with no buffer still stamps the trigger id from turn-finished", async () => {
   const runtime = await seeded();
   const fire = (event: unknown) => runtime.gateway["deps"].onEvent!("i1", "a1", {

@@ -1,5 +1,5 @@
 import { RELAY_PROTOCOL_VERSION, type RelayEnvelope } from "./envelope.js";
-import type { AgentAddressDto, AgentCommandDto, ControlEventDto, ConversationRunHistoryDetailDto, ConversationTurnCorrelationDto, InteractionRequestDto, InteractionSnapshotDto, MemberTurnSummaryDto, PeerMessageHistoryEntry, PeerTurnOriginDto, PlanEntryDto, PublishedAgentEndpointDto, ScheduledOriginDto, ToolStepDto, ToolStepKind, ToolStepStatus, TurnPartDto, UsageBreakdownDto, UsageCostDto } from "./dtos.js";
+import type { AgentAddressDto, AgentCommandDto, ControlEventDto, ConversationAgentSwitchDto, ConversationRunHistoryDetailDto, ConversationTurnCorrelationDto, InteractionRequestDto, InteractionSnapshotDto, MemberTurnSummaryDto, PeerMessageHistoryEntry, PeerTurnOriginDto, PlanEntryDto, PublishedAgentEndpointDto, ScheduledOriginDto, ToolStepDto, ToolStepKind, ToolStepStatus, TurnPartDto, UsageBreakdownDto, UsageCostDto } from "./dtos.js";
 import type { RunsDetailsBatchResult, RunsTraceGetResult } from "./messages.js";
 import { isBotAvatarConfig } from "./bot-avatar.js";
 import {
@@ -82,6 +82,8 @@ export interface MessageRecordDto {
    * `out` rows, optimistic rows, and rows a pre-node-fork core produced.
    */
   nodeId?: string;
+  /** Durable Session/Direct engine switch boundary; never carries handoff text. */
+  agentSwitch?: ConversationAgentSwitchDto;
   /** Present on completed `out` turns (`toolSteps`/`reasoning`/`parts`), and on an
    *  `in` row produced by a fired scheduled task (`scheduled`, so the badge + "View"
    *  jump survive a history reload). `parts` is the ordered transcript; `toolSteps`/
@@ -90,7 +92,7 @@ export interface MessageRecordDto {
    *  STATE_SYNC_TEXT_CAP — the persisted text is a prefix, not the full reply.
    *  `compact` is set by `GET .../messages?view=compact`: bulky tool details were
    *  omitted (collapsed cards still render); `GET .../messages/:id` returns the full row. */
-  structured?: { toolSteps?: ToolStepDto[]; reasoning?: string; parts?: TurnPartDto[]; scheduled?: ScheduledOriginDto; truncated?: boolean; compact?: boolean; agentMessage?: PeerMessageHistoryEntry;
+  structured?: { toolSteps?: ToolStepDto[]; reasoning?: string; parts?: TurnPartDto[]; scheduled?: ScheduledOriginDto; truncated?: boolean; compact?: boolean; agentMessage?: PeerMessageHistoryEntry; agentSwitch?: ConversationAgentSwitchDto;
     /** Terminal status of the assistant turn, stamped by the hub at persist time so
      *  failure/cancel survive history convergence and page reload (the web-local
      *  `failed`/`status` flags live only on optimistic rows). Collapsing policies key
@@ -363,6 +365,7 @@ const CONTROL_EVENT_TYPE_MAP = {
   "conversation-router-changed": true,
   "scheduled-changed": true,
   "session-history": true,
+  "session-agent-switch": true,
   "orchestration-changed": true,
   "terminal-output": true,
   "terminal-exit": true,
@@ -675,6 +678,8 @@ function validTopicSummary(value: unknown): boolean {
       && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1))
     && validTopicFork(c.forkedFrom)
     && (c.defaultDirect === undefined || c.defaultDirect === true)
+    && optStr(c.executionInstanceId)
+    && (c.effectiveTarget === undefined || validSwitchTarget(c.effectiveTarget))
     && (c.pendingSwitch === undefined || validPendingTopicSwitch(c.pendingSwitch));
 }
 
@@ -1195,6 +1200,9 @@ export function validControlEvent(e: unknown): boolean {
         && c.messages.every((m) => m !== null && typeof m === "object"
           && ((m as { direction?: unknown }).direction === "in" || (m as { direction?: unknown }).direction === "out")
           && typeof (m as { text?: unknown }).text === "string");
+    case "session-agent-switch":
+      return typeof c.chatKey === "string" && typeof c.sessionAlias === "string"
+        && typeof c.text === "string" && validConversationAgentSwitch(c.agentSwitch);
     case "tool-event":
       return typeof c.chatKey === "string" && typeof c.sessionAlias === "string" && validToolStep(c.step)
         && validConversationCorrelation(c.conversation);

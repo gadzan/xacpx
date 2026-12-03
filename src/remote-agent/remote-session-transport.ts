@@ -1,7 +1,10 @@
-import type { RemoteModelCatalogResult, RemoteSessionNativeHistoryResult } from "@ganglion/xacpx-relay-protocol";
+import type { RemoteModelCatalogResult } from "@ganglion/xacpx-relay-protocol";
 
 import type { PlanEntry, ToolUseEvent, ToolUseKind, ToolUseStatus } from "../channels/types";
+import type { NativeHistoryMessage } from "../transport/native-session-history";
 import type {
+  AgentCapabilityProbeRequest,
+  AgentCapabilityProbeResult,
   AgentCommand,
   EnsureSessionProgress,
   PromptOptions,
@@ -65,6 +68,7 @@ function toolStatus(value: string | undefined): ToolUseStatus {
 export class RemoteSessionTransportAdapter implements SessionTransport {
   private readonly sessions = new Map<string, TransportSession>();
   private readonly activeRuns = new Map<string, { leaseId: string; runId: string }>();
+  private readonly resumeAnchors = new Map<string, string>();
 
   constructor(private readonly options: RemoteSessionTransportAdapterOptions) {
     if (options.onRemoteInteraction) options.client.setInteractionHandler(options.onRemoteInteraction);
@@ -88,7 +92,10 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
       agent: session.agent,
       ...(session.model ? { model: session.model } : {}),
       ...(session.effort ? { effort: session.effort } : {}),
+      ...(this.resumeAnchors.get(key) ? { agentSessionId: this.resumeAnchors.get(key)! } : {}),
+      workspaceCwd: session.cwd,
     });
+    this.resumeAnchors.delete(key);
     this.sessions.set(key, {
       leaseId: opened.leaseId,
       sessionId: opened.sessionId,
@@ -102,6 +109,7 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   }
 
   async tailSessionHistory(session: ResolvedSession, lines: number): Promise<{ text: string }> {
+    await this.ensureSession(session);
     const entry = this.require(session);
     const history = await this.options.client.readNativeHistory(entry.leaseId, lines);
     return { text: history.messages.map((message) => `${message.role}: ${message.text}`).join("\n") };
@@ -191,6 +199,7 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   }
 
   async setModel(session: ResolvedSession, modelId: string): Promise<void> {
+    await this.ensureSession(session);
     const entry = this.require(session);
     await this.options.client.setModel(entry.leaseId, modelId);
     entry.model = modelId;
@@ -198,18 +207,21 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
 
   async getSessionModel(session: ResolvedSession, options?: { refresh?: boolean }): Promise<SessionModelState> {
     void options;
+    await this.ensureSession(session);
     const entry = this.require(session);
     const catalog = await this.readModelCatalog(session);
     return { current: entry.model, available: catalog.models.map((model) => model.id) };
   }
 
   async setSessionEffort(session: ResolvedSession, effort: string): Promise<void> {
+    await this.ensureSession(session);
     const entry = this.require(session);
     await this.options.client.setEffort(entry.leaseId, effort);
     entry.effort = effort;
   }
 
   async getSessionEffort(session: ResolvedSession): Promise<SessionEffortState> {
+    await this.ensureSession(session);
     return { current: this.require(session).effort, available: [] };
   }
 
@@ -219,13 +231,72 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   }
 
   async readModelCatalog(session: ResolvedSession): Promise<RemoteModelCatalogResult> {
+    await this.ensureSession(session);
     const entry = this.require(session);
     return await this.options.client.readModelCatalog(entry.leaseId, entry.agent);
   }
 
-  async readNativeHistory(session: ResolvedSession, limit = 100): Promise<RemoteSessionNativeHistoryResult> {
+  async probeAgentCapabilities(input: AgentCapabilityProbeRequest): Promise<AgentCapabilityProbeResult> {
+    const catalog = await this.options.client.readModelCatalogForTarget(this.target({
+      alias: input.agent,
+      agent: input.agent,
+      workspace: input.cwd,
+      transportSession: input.agent,
+      cwd: input.cwd,
+    }), input.agent);
+    return {
+      ok: true,
+      models: catalog.models.map((model) => ({ modelId: model.id, name: model.name ?? model.id })),
+      efforts: [],
+    };
+  }
+
+  async readNativeHistory(session: ResolvedSession, limit = 100): Promise<{ messages: NativeHistoryMessage[] }> {
+    await this.ensureSession(session);
     const entry = this.require(session);
-    return await this.options.client.readNativeHistory(entry.leaseId, limit);
+    const history = await this.options.client.readNativeHistory(entry.leaseId, limit);
+    return {
+      messages: history.messages.map((message) => ({
+        role: message.role,
+        text: message.text,
+        ...(message.parts ? { parts: message.parts as NativeHistoryMessage["parts"] } : {}),
+      })),
+    };
+  }
+
+  async resumeAgentSession(session: ResolvedSession, agentSessionId: string): Promise<void> {
+    this.resumeAnchors.set(sessionKey(session), agentSessionId);
+    await this.ensureSession(session);
+  }
+
+  async releaseLogicalSession(session: ResolvedSession): Promise<void> {
+    await this.release(session);
+  }
+
+  async freeWarmProcess(session: ResolvedSession): Promise<void> {
+    await this.release(session);
+  }
+
+  private async release(session: ResolvedSession): Promise<void> {
+    const key = sessionKey(session);
+    const entry = this.sessions.get(key);
+    if (!entry) return;
+    await this.options.client.releaseSession(entry.leaseId);
+    this.sessions.delete(key);
+    this.activeRuns.delete(key);
+    this.resumeAnchors.delete(key);
+  }
+
+  async removeSession(session: ResolvedSession): Promise<void> {
+    await this.close(session);
+  }
+
+  async deleteSession(session: ResolvedSession): Promise<void> {
+    await this.close(session);
+  }
+
+  async isSessionWarm(session: ResolvedSession): Promise<boolean> {
+    return this.sessions.has(sessionKey(session));
   }
 
   async cancel(session: ResolvedSession): Promise<{ cancelled: boolean; message: string }> {
@@ -255,6 +326,7 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     await this.options.client.closeSession(entry.leaseId);
     this.sessions.delete(key);
     this.activeRuns.delete(key);
+    this.resumeAnchors.delete(key);
   }
 
   async dispose(): Promise<void> {
@@ -263,6 +335,7 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     }
     this.sessions.clear();
     this.activeRuns.clear();
+    this.resumeAnchors.clear();
     this.options.client.dispose();
   }
 

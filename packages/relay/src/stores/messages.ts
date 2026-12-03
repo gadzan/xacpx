@@ -30,6 +30,7 @@ export interface MessagePage {
 }
 
 function toDto(r: MessageRow): MessageRecordDto {
+  const structured = r.structured ? JSON.parse(r.structured) as StructuredTurn : undefined;
   return {
     id: r.id,
     instanceId: r.instance_id,
@@ -42,7 +43,8 @@ function toDto(r: MessageRow): MessageRecordDto {
     ...(typeof r.started_at === "number" ? { startedAt: r.started_at } : {}),
     ...(typeof r.slot_after_id === "number" ? { slotAfterId: r.slot_after_id } : {}),
     ...(typeof r.started_after_seq === "number" ? { startedAfterSeq: r.started_after_seq } : {}),
-    ...(r.structured ? { structured: JSON.parse(r.structured) as StructuredTurn } : {}),
+    ...(structured ? { structured } : {}),
+    ...(structured?.agentSwitch ? { agentSwitch: structured.agentSwitch } : {}),
     ...(r.attachments ? { attachments: JSON.parse(r.attachments) as AttachmentMetadata[] } : {}),
   };
 }

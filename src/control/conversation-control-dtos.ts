@@ -19,7 +19,8 @@ import {
   type MemberTurnRecord,
 } from "../conversations/conversation-types";
 import type { ConversationTimeline } from "../conversations/conversation-timeline";
-import type { PendingTopicSwitch } from "../conversations/conversation-store";
+import type { AgentSwitchRecord, PendingTopicSwitch } from "../conversations/conversation-store";
+import type { SwitchTarget } from "../handoff/switch-intent";
 
 /** Exact join from a live turn event onto ConversationRun / MemberTurn. */
 export interface ConversationTurnCorrelation {
@@ -41,6 +42,8 @@ export interface BotSummaryDto {
   workspace: string;
   model?: string;
   effort?: string;
+  /** Omitted means this instance's machine. */
+  executionInstanceId?: string;
   enabled: boolean;
   updatedAt: string;
   /** Monotonic per-Bot revision, bumped on every update. Lets the Web order
@@ -84,6 +87,7 @@ export interface BotCreateRequestDto {
   workspace?: string;
   model?: string;
   effort?: string;
+  executionInstanceId?: string;
   enabled?: boolean;
   /** Provenance for bot-spawned bots (Milestone 1 split). Absent = human-created root. */
   createdByBotId?: string;
@@ -179,6 +183,7 @@ export interface BotUpdateRequestDto {
   dedicatedWorkspace?: boolean;
   model?: string | null;
   effort?: string | null;
+  executionInstanceId?: string | null;
   enabled?: boolean | null;
 }
 
@@ -190,6 +195,10 @@ export interface ExecutionTargetDto {
 
 export interface TopicSummaryDto {
   maxConcurrentMemberTurns?: number;
+  /** Latest committed remote execution target, when this Topic has switched. */
+  executionInstanceId?: string;
+  /** Current sticky Direct Topic execution target, including Agent/model/effort. */
+  effectiveTarget?: SwitchTarget;
   /** Selection waiting for this Topic's next send boundary. */
   pendingSwitch?: PendingTopicSwitch;
   id: string;
@@ -533,6 +542,7 @@ export function toBotSummary(bot: BotProfile, hasRuntime?: boolean): BotSummaryD
     ...(bot.role ? { role: bot.role } : {}),
     ...(bot.model ? { model: bot.model } : {}),
     ...(bot.effort ? { effort: bot.effort } : {}),
+    ...(bot.executionInstanceId ? { executionInstanceId: bot.executionInstanceId } : {}),
     ...(dedicatedWorkspace ? { dedicatedWorkspace } : {}),
     ...(hasRuntime ? { hasRuntime: true as const } : {}),
   };
@@ -549,11 +559,13 @@ export function toBotDetail(bot: BotProfile, hasRuntime?: boolean): BotDetailDto
 
 export function toTopicSummary(
   topic: ConversationTopic,
-  options?: { defaultDirect?: boolean; pendingSwitch?: PendingTopicSwitch },
+  options?: { defaultDirect?: boolean; pendingSwitch?: PendingTopicSwitch; latestSwitch?: AgentSwitchRecord; effectiveTarget?: SwitchTarget },
 ): TopicSummaryDto {
   const contextGeneration = topic.contextGeneration ?? 1;
   return {
     ...(options?.pendingSwitch ? { pendingSwitch: { ...options.pendingSwitch, target: { ...options.pendingSwitch.target } } } : {}),
+    ...(options?.latestSwitch?.toTarget.instanceId ? { executionInstanceId: options.latestSwitch.toTarget.instanceId } : {}),
+    ...(options?.effectiveTarget ? { effectiveTarget: { ...options.effectiveTarget } } : {}),
     ...(topic.maxConcurrentMemberTurns !== undefined ? { maxConcurrentMemberTurns: topic.maxConcurrentMemberTurns } : {}),
     id: topic.id,
     conversationId: topic.conversationId,

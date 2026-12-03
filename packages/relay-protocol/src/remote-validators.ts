@@ -42,7 +42,7 @@ const LEASE_KEYS = { leaseId: true, targetInstanceId: true, sourceInstanceId: tr
 const OPEN_KEYS = { ...LEASE_KEYS, agent: true, model: true, effort: true, workspace: true, agentSessionId: true, handoff: true } as const;
 const PROMPT_KEYS = { ...LEASE_KEYS, sessionId: true, text: true, attachments: true } as const;
 const CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true } as const;
-const CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true } as const;
+const CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true, release: true } as const;
 const SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true } as const;
 const SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true } as const;
 const CATALOG_KEYS = { ...LEASE_KEYS, agent: true } as const;
@@ -127,6 +127,7 @@ const validateCancel: (value: unknown) => RemoteSessionCancelPayload | null = (v
 const validateClose: (value: unknown) => RemoteSessionClosePayload | null = (value) => {
   const o = isObj(value) ? value : null;
   return o && hasOnlyKeys(o, CLOSE_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH)
+    && (o.release === undefined || o.release === true)
     ? o as unknown as RemoteSessionClosePayload : null;
 };
 

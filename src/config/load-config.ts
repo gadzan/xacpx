@@ -29,6 +29,7 @@ import type {
   PermissionMode,
   PluginConfig,
   ReplyMode,
+  RemoteExecutionConfig,
   WorkspaceConfig,
 } from "./types";
 
@@ -391,6 +392,7 @@ export function parseConfig(
   const orchestrationConfig = parseOrchestrationConfig(orchestration);
   const laterConfig = parseLaterConfig(raw.later);
   const plugins = parsePlugins(raw.plugins);
+  const remoteExecution = parseRemoteExecution(raw.remoteExecution);
   const language = isLocale(raw.language) ? raw.language : undefined;
 
   return {
@@ -451,6 +453,7 @@ export function parseConfig(
     orchestration: orchestrationConfig,
     later: laterConfig,
     ...(conversations ? { conversations } : {}),
+    ...(remoteExecution ? { remoteExecution } : {}),
     ...(language ? { language } : {}),
     ...(raw.terminal && typeof raw.terminal === "object"
       ? {
@@ -514,6 +517,25 @@ function parsePluginConfig(raw: unknown, index: number): PluginConfig {
     name,
     ...(typeof raw.version === "string" ? { version: raw.version } : {}),
     enabled: raw.enabled !== false,
+  };
+}
+
+function parseRemoteExecution(raw: unknown): RemoteExecutionConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new Error("remoteExecution must be an object");
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    throw new Error("remoteExecution.enabled must be a boolean");
+  }
+  if (raw.allowedAgents !== undefined && !Array.isArray(raw.allowedAgents)) {
+    throw new Error("remoteExecution.allowedAgents must be an array of agent names");
+  }
+  const allowedAgents = (raw.allowedAgents ?? []) as unknown[];
+  if (allowedAgents.some((agent) => typeof agent !== "string" || !agent.trim())) {
+    throw new Error("remoteExecution.allowedAgents must contain non-empty agent names");
+  }
+  return {
+    enabled: raw.enabled === true,
+    allowedAgents: [...new Set(allowedAgents.map((agent) => (agent as string).trim()))],
   };
 }
 
