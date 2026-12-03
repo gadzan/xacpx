@@ -120,6 +120,9 @@ const switchSession = computed(() => props.instanceId && props.sessionAlias
   ? instancesStore.findSessionRow(props.instanceId, props.sessionAlias)
   : undefined);
 const pendingSwitch = computed(() => controls.sessionPendingSwitch(props.instanceId ?? null, props.sessionAlias ?? null));
+const effectiveSwitchTarget = computed(() => props.instanceId && props.sessionAlias && controls.hasControlSnapshots(props.instanceId, props.sessionAlias)
+  ? controls.sessionEffectiveTarget(props.instanceId, props.sessionAlias)
+  : undefined);
 const modelUnavailable = computed(() => !controls.modelAvailable.length
   || !!controls.modelError
   || (!!controls.modelCurrent && !controls.modelAvailable.includes(controls.modelCurrent)));
@@ -199,6 +202,9 @@ async function pickEffort(effort: string) {
 }
 async function applySessionSwitch(target: SwitchTargetDto): Promise<void> {
   if (props.instanceId && props.sessionAlias) await controls.setSessionSwitch(props.instanceId, props.sessionAlias, target);
+}
+async function cancelSessionSwitch(revision: number): Promise<void> {
+  if (props.instanceId && props.sessionAlias) await controls.cancelSessionSwitch(props.instanceId, props.sessionAlias, revision);
 }
 const text = ref(loadDraft(props.draftKey ?? ""));
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -1042,12 +1048,13 @@ function onKeydown(e: KeyboardEvent) {
           <SeamlessSwitchControl
             v-if="switchSession"
             :instance-id="props.instanceId ?? null"
-            :agent="switchSession.agent"
+            :agent="effectiveSwitchTarget?.agent ?? switchSession.agent"
             :workspace="switchSession.workspace"
-            :model="controls.modelCurrent"
-            :effort="controls.effortCurrent"
+            :effective-target="effectiveSwitchTarget"
             :pending="pendingSwitch"
+            :disabled="!effectiveSwitchTarget"
             @apply="applySessionSwitch"
+            @cancel="cancelSessionSwitch"
           />
           <!-- context-usage meter: click to open the cost / token-breakdown popover -->
           <button

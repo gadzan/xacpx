@@ -1,17 +1,20 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PendingTopicSwitchDto, SwitchIntentDto, SwitchTargetDto, WebServerEvent } from "@ganglion/xacpx-relay-protocol";
+import type { ConversationMessageDto, PendingTopicSwitchDto, SwitchIntentDto, SwitchTargetDto, WebServerEvent } from "@ganglion/xacpx-relay-protocol";
 
 const rpc = vi.fn();
 const apiGet = vi.fn();
 vi.mock("../api/client", () => ({
-  ApiError: class extends Error {},
+  ApiError: class ApiError extends Error {
+    constructor(public code: string, message = code) { super(message); }
+  },
   api: {
     rpc: (instanceId: string, type: string, payload?: unknown) => rpc(instanceId, type, payload),
     get: (path: string) => apiGet(path),
   },
 }));
 
+import { ApiError } from "../api/client";
 import { useInstancesStore } from "../stores/instances";
 import { useSessionControlsStore } from "../stores/session-controls";
 import { useDirectBotsStore } from "../stores/direct-bots";
@@ -19,7 +22,20 @@ import { dismissToast, useToasts } from "../lib/use-toasts";
 
 const target: SwitchTargetDto = { agent: "claude", model: "sonnet", effort: "high" };
 const pending: SwitchIntentDto = { target, revision: 2, clearEpoch: 0, createdAt: "2026-12-03T00:00:00.000Z" };
+const pending3: SwitchIntentDto = { ...pending, revision: 3, target: { agent: "codex", model: "gpt-5.2" } };
 const topicPending: PendingTopicSwitchDto = { topicId: "topic-1", target, revision: 2, clearEpoch: 0, requestedAt: "2026-12-03T00:00:00.000Z" };
+const topicPending3: PendingTopicSwitchDto = { ...topicPending, revision: 3, target: { agent: "codex", model: "gpt-5.2" } };
+
+function seedInstances(): void {
+  useInstancesStore().instances = [{
+    id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true,
+    agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }], workspaces: [], agentCatalog: [],
+    sessions: [
+      { alias: "backend", agent: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false },
+      { alias: "other", agent: "codex", workspace: "repo", transportSession: "t2", running: true, archived: false },
+    ],
+  }] as never;
+}
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -27,11 +43,7 @@ beforeEach(() => {
   apiGet.mockReset();
   apiGet.mockRejectedValue(new Error("not configured"));
   for (const toast of [...useToasts().value]) dismissToast(toast.id);
-  useInstancesStore().instances = [{
-    id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true,
-    agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }], workspaces: [], agentCatalog: [],
-    sessions: [{ alias: "backend", agent: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false }],
-  }] as never;
+  seedInstances();
 });
 
 describe("seamless session switch store", () => {
@@ -48,8 +60,7 @@ describe("seamless session switch store", () => {
   });
 
   it("cancels with the observed revision and clears only that intent", async () => {
-    const row = useInstancesStore().findSessionRow("i1", "backend")!;
-    row.pendingSwitch = pending;
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
     rpc.mockResolvedValueOnce({ cancelled: true });
     const controls = useSessionControlsStore();
     await expect(controls.cancelSessionSwitch("i1", "backend", 2)).resolves.toBe(true);
@@ -58,16 +69,61 @@ describe("seamless session switch store", () => {
   });
 
   it("a stale cancel adopts the newer pending revision instead of erasing it", async () => {
-    const row = useInstancesStore().findSessionRow("i1", "backend")!;
-    row.pendingSwitch = pending;
-    const newer = { ...pending, revision: 3, target: { agent: "codex", model: "gpt-5.2" } };
-    rpc.mockResolvedValueOnce({ cancelled: false, pending: newer });
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
+    rpc.mockResolvedValueOnce({ cancelled: false, pending: pending3 });
     const controls = useSessionControlsStore();
     await expect(controls.cancelSessionSwitch("i1", "backend", 2)).resolves.toBe(false);
-    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(newer);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending3);
   });
 
-  it("falls back to legacy model/effort RPCs on an older core", async () => {
+  it("ignores an older Set response that arrives after revision 3", async () => {
+    let resolveSet!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveSet = resolve; }));
+    const controls = useSessionControlsStore();
+    const setting = controls.setSessionSwitch("i1", "backend", target);
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending3);
+    resolveSet({ pending });
+    await expect(setting).resolves.toBe(false);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending3);
+  });
+
+  it("ignores an older successful Cancel response after a newer Set", async () => {
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
+    let resolveCancel!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveCancel = resolve; }));
+    const controls = useSessionControlsStore();
+    const cancelling = controls.cancelSessionSwitch("i1", "backend", 2);
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending3);
+    resolveCancel({ cancelled: true });
+    await expect(cancelling).resolves.toBe(false);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending3);
+  });
+
+  it("does not let an older sessions list snapshot erase a newer local intent", async () => {
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = useInstancesStore().loadSessions("i1");
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending3);
+    resolveList({ sessions: [{ alias: "backend", agent: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false }], hasMore: false });
+    await loading;
+    expect(useInstancesStore().findSessionRow("i1", "backend")?.pendingSwitch).toEqual(pending3);
+  });
+
+  it("does not resurrect a cancelled revision from a list snapshot taken before the cancel", async () => {
+    const store = useInstancesStore();
+    store.writeSessionPendingSwitch("i1", "backend", pending);
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = store.loadSessions("i1");
+    rpc.mockResolvedValueOnce({ cancelled: true });
+    const controls = useSessionControlsStore();
+    await expect(controls.cancelSessionSwitch("i1", "backend", 2)).resolves.toBe(true);
+    resolveList({ sessions: [{ alias: "backend", agent: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false, pendingSwitch: pending }], hasMore: false });
+    await loading;
+    expect(store.findSessionRow("i1", "backend")?.pendingSwitch).toBeUndefined();
+  });
+
+  it("falls back to legacy model/effort RPCs on HTTP 200 unsupported-rpc", async () => {
     rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
     rpc.mockResolvedValueOnce({ ok: true, current: "sonnet" });
     rpc.mockResolvedValueOnce({ ok: true, current: "high" });
@@ -82,6 +138,16 @@ describe("seamless session switch store", () => {
     ]);
   });
 
+  it("also falls back when ApiError rejects with unsupported-rpc", async () => {
+    rpc.mockRejectedValueOnce(new ApiError("unsupported-rpc", 400));
+    rpc.mockResolvedValueOnce({ ok: true, current: "sonnet" });
+    const controls = useSessionControlsStore();
+    controls.modelCurrent = "gpt-5";
+    controls.modelAvailable = ["gpt-5", "sonnet"];
+    await expect(controls.setSessionSwitch("i1", "backend", { agent: "codex", model: "sonnet" })).resolves.toBe(true);
+    expect(rpc.mock.calls.map((call) => call[1])).toEqual(["control.session.switch.set", "control.session.model.set"]);
+  });
+
   it("does not pretend an Agent change worked on an older core", async () => {
     rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
     const controls = useSessionControlsStore();
@@ -89,22 +155,63 @@ describe("seamless session switch store", () => {
     expect(rpc).toHaveBeenCalledTimes(1);
   });
 
-  it("turn-started retires the consumed pending badge", async () => {
-    const row = useInstancesStore().findSessionRow("i1", "backend")!;
-    row.pendingSwitch = pending;
+  it("reports Default reset as unsupported instead of skipping the RPC and faking success", async () => {
     const controls = useSessionControlsStore();
-    await controls.applyLiveEvent({
-      kind: "control-event", instanceId: "i1",
-      event: { type: "turn-started", chatKey: "relay:a", sessionAlias: "backend" },
-    } as WebServerEvent);
+    rpc.mockResolvedValueOnce({ current: "gpt-5", available: ["gpt-5"] });
+    await controls.loadModel("i1", "backend");
+    rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
+    await expect(controls.setSessionSwitch("i1", "backend", { agent: "codex", model: "" })).resolves.toBe(false);
+    expect(rpc.mock.calls.map((call) => call[1])).toEqual(["control.session.model.get", "control.session.switch.set"]);
+  });
+
+  it("never degrades a cross-machine target into a local model switch", async () => {
+    rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
+    const controls = useSessionControlsStore();
+    await expect(controls.setSessionSwitch("i1", "backend", { ...target, instanceId: "i2" })).resolves.toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("compares against the addressed split pane, not the globally selected model", async () => {
+    const controls = useSessionControlsStore();
+    rpc.mockResolvedValueOnce({ current: "other-model", available: ["other-model"] });
+    await controls.loadModel("i1", "other");
+    controls.modelCurrent = "gpt-5";
+    rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
+    await expect(controls.setSessionSwitch("i1", "other", { agent: "codex", model: "other-model" })).resolves.toBe(true);
+    expect(rpc.mock.calls.map((call) => call[1])).toEqual(["control.session.model.get", "control.session.switch.set"]);
+  });
+
+  it("keeps pending at turn start and failed finish, then consumes only the matching successful turn", async () => {
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
+    const controls = useSessionControlsStore();
+    const started = { kind: "control-event", instanceId: "i1", event: { type: "turn-started", chatKey: "relay:a", sessionAlias: "backend" } } as WebServerEvent;
+    await controls.applyLiveEvent(started);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending);
+    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: false } } as WebServerEvent);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending);
+    await controls.applyLiveEvent(started);
+    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: true } } as WebServerEvent);
     expect(controls.sessionPendingSwitch("i1", "backend")).toBeUndefined();
+    expect(controls.sessionEffectiveTarget("i1", "backend")).toMatchObject(target);
+  });
+
+  it("does not consume a selection registered mid-turn when the older turn finishes", async () => {
+    const controls = useSessionControlsStore();
+    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-started", chatKey: "relay:a", sessionAlias: "backend" } } as WebServerEvent);
+    useInstancesStore().writeSessionPendingSwitch("i1", "backend", pending);
+    await controls.applyLiveEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a", sessionAlias: "backend", ok: true } } as WebServerEvent);
+    expect(controls.sessionPendingSwitch("i1", "backend")).toEqual(pending);
   });
 });
 
 describe("seamless Direct Bot topic switch store", () => {
+  function seedTopic(pendingSwitch?: PendingTopicSwitchDto): void {
+    useDirectBotsStore().topicsByConversation["i1:conv-1"] = [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z", ...(pendingSwitch ? { pendingSwitch } : {}) }];
+  }
+
   it("sets and cancels a topic intent with revision CAS", async () => {
     const store = useDirectBotsStore();
-    store.topicsByConversation["i1:conv-1"] = [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "now", updatedAt: "now" }];
+    seedTopic();
     rpc.mockResolvedValueOnce(topicPending);
     await expect(store.setTopicSwitch("i1", "conv-1", "topic-1", target)).resolves.toBe(true);
     expect(rpc).toHaveBeenCalledWith("i1", "control.topics.switch.set", { conversationId: "conv-1", topicId: "topic-1", target });
@@ -117,10 +224,91 @@ describe("seamless Direct Bot topic switch store", () => {
 
   it("keeps a newer topic selection when a stale cancel loses", async () => {
     const store = useDirectBotsStore();
-    store.topicsByConversation["i1:conv-1"] = [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "now", updatedAt: "now", pendingSwitch: topicPending }];
-    const newer = { ...topicPending, revision: 3 };
-    rpc.mockResolvedValueOnce({ cancelled: false, pending: newer });
+    seedTopic(topicPending);
+    rpc.mockResolvedValueOnce({ cancelled: false, pending: topicPending3 });
     await expect(store.cancelTopicSwitch("i1", "conv-1", "topic-1", 2)).resolves.toBe(false);
-    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(newer);
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(topicPending3);
+  });
+
+  it("ignores an older topic Set response after revision 3", async () => {
+    const store = useDirectBotsStore();
+    seedTopic();
+    let resolveSet!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveSet = resolve; }));
+    rpc.mockResolvedValueOnce(topicPending3);
+    const older = store.setTopicSwitch("i1", "conv-1", "topic-1", target);
+    await expect(store.setTopicSwitch("i1", "conv-1", "topic-1", topicPending3.target)).resolves.toBe(true);
+    resolveSet(topicPending);
+    await expect(older).resolves.toBe(false);
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(topicPending3);
+  });
+
+  it("ignores an older successful topic Cancel after a newer Set", async () => {
+    const store = useDirectBotsStore();
+    seedTopic(topicPending);
+    let resolveCancel!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveCancel = resolve; }));
+    const cancelling = store.cancelTopicSwitch("i1", "conv-1", "topic-1", 2);
+    rpc.mockResolvedValueOnce(topicPending3);
+    await store.setTopicSwitch("i1", "conv-1", "topic-1", topicPending3.target);
+    resolveCancel({ cancelled: true });
+    await expect(cancelling).resolves.toBe(false);
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(topicPending3);
+  });
+
+  it("does not let an older topics list erase a newer local intent", async () => {
+    const store = useDirectBotsStore();
+    seedTopic();
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = store.loadTopics("i1", "conv-1");
+    rpc.mockResolvedValueOnce(topicPending3);
+    await store.setTopicSwitch("i1", "conv-1", "topic-1", topicPending3.target);
+    resolveList({ topics: [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z" }] });
+    await loading;
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(topicPending3);
+  });
+
+  it("does not resurrect a cancelled topic revision from an older list snapshot", async () => {
+    const store = useDirectBotsStore();
+    seedTopic(topicPending);
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = store.loadTopics("i1", "conv-1");
+    rpc.mockResolvedValueOnce({ cancelled: true });
+    await expect(store.cancelTopicSwitch("i1", "conv-1", "topic-1", 2)).resolves.toBe(true);
+    resolveList({ topics: [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z", pendingSwitch: topicPending }] });
+    await loading;
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toBeUndefined();
+  });
+
+  it("updates topic switch state for a non-selected instance so split columns converge", () => {
+    const store = useDirectBotsStore();
+    store.instanceId = "i1";
+    store.applyEvent({ kind: "control-event", instanceId: "i2", event: { type: "conversation-topic-changed", topic: { id: "topic-2", conversationId: "conv-2", title: "Other", status: "active", createdAt: "now", updatedAt: "now", pendingSwitch: { ...topicPending3, topicId: "topic-2" } } } } as WebServerEvent);
+    expect(store.topicPendingSwitch("i2", "conv-2", "topic-2")?.revision).toBe(3);
+  });
+
+  it("an old replayed agent_switch message cannot erase a newer live intent", () => {
+    const store = useDirectBotsStore();
+    seedTopic({ ...topicPending3, requestedAt: "2026-12-03T00:00:10.000Z" });
+    const message: ConversationMessageDto = {
+      id: "old-boundary", conversationId: "conv-1", topicId: "topic-1", seq: 1, role: "system", content: "private handoff", createdAt: "2026-12-03T00:00:00.000Z",
+      agentSwitch: { switchId: "old", fromTarget: { agent: "codex" }, toTarget: topicPending3.target, handoffMode: "full", clearEpoch: 0, resumeUsed: false },
+    };
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "conversation-message", message } } as WebServerEvent);
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")?.revision).toBe(3);
+  });
+
+  it("a matching boundary consumes the intent and becomes the effective Direct target", () => {
+    const store = useDirectBotsStore();
+    seedTopic(topicPending3);
+    const message: ConversationMessageDto = {
+      id: "boundary", conversationId: "conv-1", topicId: "topic-1", seq: 2, role: "system", content: "private handoff", createdAt: "2026-12-03T00:00:20.000Z",
+      agentSwitch: { switchId: "new", fromTarget: { agent: "codex" }, toTarget: topicPending3.target, handoffMode: "full", clearEpoch: 0, resumeUsed: false },
+    };
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "conversation-message", message } } as WebServerEvent);
+    expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toBeUndefined();
+    expect(store.topicEffectiveTarget("i1", "conv-1", "topic-1", { instanceId: "i1", agent: "codex", model: "old" })).toMatchObject(topicPending3.target);
   });
 });

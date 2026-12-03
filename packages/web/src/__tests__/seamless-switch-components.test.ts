@@ -1,13 +1,21 @@
 import { createPinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { readyCapability } from "@ganglion/xacpx-relay-protocol";
 import { i18n } from "../i18n";
 import { useInstancesStore } from "../stores/instances";
 import SeamlessSwitchControl from "../components/SeamlessSwitchControl.vue";
 import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
+import { completeExecutionTarget, executionTargetKey, sameExecutionTarget } from "../lib/execution-target";
 
 beforeEach(() => setActivePinia(createPinia()));
+afterEach(() => { document.body.innerHTML = ""; });
+
+function byTest(id: string): HTMLElement {
+  const element = document.querySelector<HTMLElement>(`[data-test="${id}"]`);
+  if (!element) throw new Error(`missing ${id}`);
+  return element;
+}
 
 describe("SeamlessSwitchControl", () => {
   it("refreshes the model list when Agent changes and emits a complete target", async () => {
@@ -25,18 +33,90 @@ describe("SeamlessSwitchControl", () => {
         efforts: { status: "known", options: [{ id: "high", name: "High", source: "adapter" }] },
       }));
     const wrapper = mount(SeamlessSwitchControl, {
+      attachTo: document.body,
       props: { instanceId: "i1", agent: "codex", workspace: "repo", model: "gpt-5", effort: "low" },
       global: { plugins: [i18n] },
     });
     await wrapper.get('[data-test="seamless-switch-button"]').trigger("click");
     await flushPromises();
     expect(capabilities).toHaveBeenCalledWith("i1", { agent: "codex", workspace: "repo" });
-    await wrapper.get('[data-test="seamless-switch-agent"]').setValue("claude");
+    const agent = byTest("seamless-switch-agent") as HTMLSelectElement;
+    agent.value = "claude";
+    agent.dispatchEvent(new Event("change", { bubbles: true }));
     await flushPromises();
     expect(capabilities).toHaveBeenCalledWith("i1", { agent: "claude", workspace: "repo" });
-    expect((wrapper.get('[data-test="seamless-switch-model"]').element as HTMLInputElement).value).toBe("sonnet");
-    await wrapper.get('[data-test="apply-seamless-switch"]').trigger("click");
-    expect(wrapper.emitted("apply")?.[0]).toEqual([{ agent: "claude", model: "sonnet" }]);
+    expect((byTest("seamless-switch-model") as HTMLInputElement).value).toBe("sonnet");
+    byTest("apply-seamless-switch").click();
+    expect(wrapper.emitted("apply")?.[0]).toEqual([{ instanceId: "i1", agent: "claude", model: "sonnet", effort: "" }]);
+    wrapper.unmount();
+  });
+
+  it("preserves an explicit Default seed instead of refilling the old model", async () => {
+    const instances = useInstancesStore();
+    instances.instances = [{
+      id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true,
+      agents: [{ name: "codex", driver: "codex" }], workspaces: [], agentCatalog: [], sessions: [],
+    }] as never;
+    vi.spyOn(instances, "getAgentCapabilities").mockResolvedValue(readyCapability("runtime", [{ modelId: "gpt-5", name: "GPT-5" }], { fetchedAt: "now", appliedModelId: "gpt-5" }));
+    const wrapper = mount(SeamlessSwitchControl, {
+      attachTo: document.body,
+      props: {
+        instanceId: "i1", agent: "codex", workspace: "repo", model: "gpt-5", effort: "high",
+        pending: { target: { agent: "codex", model: "", effort: "" }, revision: 4, clearEpoch: 0, createdAt: "now" },
+      },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get('[data-test="seamless-switch-button"]').trigger("click");
+    await flushPromises();
+    expect((byTest("seamless-switch-model") as HTMLInputElement).value).toBe("");
+    expect((byTest("model-picker-effort") as HTMLInputElement).value).toBe("");
+    wrapper.unmount();
+  });
+
+  it("cancels the pending intent when the form is returned to the effective target", async () => {
+    const instances = useInstancesStore();
+    instances.instances = [{
+      id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true,
+      agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }], workspaces: [], agentCatalog: [], sessions: [],
+    }] as never;
+    vi.spyOn(instances, "getAgentCapabilities").mockResolvedValue(readyCapability("runtime", [{ modelId: "gpt-5", name: "GPT-5" }], { fetchedAt: "now", appliedModelId: "gpt-5" }));
+    const wrapper = mount(SeamlessSwitchControl, {
+      attachTo: document.body,
+      props: {
+        instanceId: "i1", agent: "codex", workspace: "repo", model: "gpt-5", effort: "low",
+        pending: { target: { agent: "claude", model: "sonnet" }, revision: 7, clearEpoch: 0, createdAt: "now" },
+      },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get('[data-test="seamless-switch-button"]').trigger("click");
+    await flushPromises();
+    const agent = byTest("seamless-switch-agent") as HTMLSelectElement;
+    agent.value = "codex";
+    agent.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushPromises();
+    const model = byTest("seamless-switch-model") as HTMLInputElement;
+    model.value = "gpt-5";
+    model.dispatchEvent(new Event("input", { bubbles: true }));
+    const effort = byTest("model-picker-effort") as HTMLInputElement;
+    effort.value = "low";
+    effort.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushPromises();
+    byTest("apply-seamless-switch").click();
+    expect(wrapper.emitted("cancel")).toEqual([[7]]);
+    expect(wrapper.emitted("apply")).toBeUndefined();
+    wrapper.unmount();
+  });
+});
+
+describe("execution identity", () => {
+  it("compares instance, agent, model and effort and keeps distinct cache keys", () => {
+    const current = { instanceId: "i1", agent: "codex", model: "gpt-5", effort: "high" };
+    expect(sameExecutionTarget(current, { ...current })).toBe(true);
+    expect(sameExecutionTarget(current, { ...current, instanceId: "i2" })).toBe(false);
+    expect(sameExecutionTarget(current, { ...current, model: "gpt-5-mini" })).toBe(false);
+    expect(executionTargetKey(current)).not.toBe(executionTargetKey({ ...current, instanceId: "i2" }));
+    expect(completeExecutionTarget({ instanceId: "i2", agent: "codex", model: "", effort: "" }, current))
+      .toEqual({ instanceId: "i2", agent: "codex", model: "", effort: "" });
   });
 });
 

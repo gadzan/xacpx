@@ -221,6 +221,15 @@ function keepRicherStructured(incoming: MessageRecordDto[], previous: ChatMessag
   });
 }
 
+/** A switch boundary event can arrive after the history snapshot was taken but
+ *  before that response is applied. Keep the live boundary until its durable row
+ *  replaces it, using the backend switch id as the stable identity. */
+function keepLiveSwitchBoundaries(incoming: MessageRecordDto[], previous: ChatMessage[]): MessageRecordDto[] {
+  const persisted = new Set(incoming.map((row) => row.agentSwitch?.switchId).filter((id): id is string => !!id));
+  const live = previous.filter((row) => row.id === undefined && row.agentSwitch && !persisted.has(row.agentSwitch.switchId));
+  return live.length > 0 ? [...incoming, ...live] : incoming;
+}
+
 export interface SessionPaneState {
   messages: ChatMessage[];
   hasMoreOlder: boolean;
@@ -903,7 +912,8 @@ export const useChatStore = defineStore("chat", () => {
         : null;
       const union = unionRows(cached?.rows ?? [], rows);
       const shown = union.slice(-TRANSCRIPT_SHOW);
-      messages.value = placeTurnsInSlots(keepRicherStructured(shown, messages.value).map(rawStructured));
+      const withBoundaries = keepLiveSwitchBoundaries(shown, messages.value);
+      messages.value = placeTurnsInSlots(keepRicherStructured(withBoundaries, messages.value).map(rawStructured));
       // Server-authoritative pending snapshot wins over the send()-time fallback
       // chip (local clock/preview); a live queue-updated later replaces again.
       queues.value[historyKey] = pending.items;
@@ -1396,6 +1406,25 @@ export const useChatStore = defineStore("chat", () => {
       } else if (sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)]) {
         void loadHistoryFor(event.instanceId, e.sessionAlias).catch(() => {});
       }
+    } else if (e.type === "session-agent-switch") {
+      const selected = event.instanceId === instanceId.value && e.sessionAlias === sessionAlias.value;
+      const target = selected
+        ? messages.value
+        : sessionsByKey.value[sessionKeyFor(event.instanceId, e.sessionAlias)]?.messages;
+      if (!target) return;
+      const existing = target.findIndex((message) => message.agentSwitch?.switchId === e.agentSwitch.switchId);
+      if (existing >= 0) target[existing] = { ...target[existing], agentSwitch: e.agentSwitch };
+      else target.push({
+        instanceId: event.instanceId,
+        sessionAlias: e.sessionAlias,
+        direction: "out",
+        // The durable text is a safe label, but the divider is the only renderer.
+        // Keep handoff content out of the optimistic row entirely.
+        text: "",
+        createdAt: new Date().toISOString(),
+        agentSwitch: e.agentSwitch,
+      });
+      touchTranscript();
     } else if (e.type === "turn-finished") {
       const status: TurnStatus = e.cancelled ? "cancelled" : e.ok ? "done" : "error";
       const selected = event.instanceId === instanceId.value && e.sessionAlias === sessionAlias.value;
@@ -1856,7 +1885,8 @@ export const useChatStore = defineStore("chat", () => {
       if (historySeqByPane.get(paneKey) !== seq) return;
       const union = unionRows(cached?.rows ?? [], rows);
       const shown = union.slice(-TRANSCRIPT_SHOW);
-      pane.messages = placeTurnsInSlots(keepRicherStructured(shown, pane.messages).map(rawStructured));
+      const withBoundaries = keepLiveSwitchBoundaries(shown, pane.messages);
+      pane.messages = placeTurnsInSlots(keepRicherStructured(withBoundaries, pane.messages).map(rawStructured));
       queues.value[historyKey] = pending.items;
       pane.hasMoreOlder = (hasMore ?? false) || (cached?.hasMore ?? false) || union.length > shown.length;
       if (cached) setHistoryCappedFor(id, alias, cached.total, cached.droppedTotal);

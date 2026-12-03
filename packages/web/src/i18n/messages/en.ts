@@ -214,6 +214,8 @@ export default {
     cancelStale: "A newer selection won. The latest pending switch is now shown.",
     boundary: "Switched: {from} → {to}",
     agentUnsupported: "This instance does not support in-conversation Agent switching yet.",
+    crossMachineUnsupported: "This older instance cannot switch execution to another machine.",
+    defaultUnsupported: "This older instance cannot reset model or effort to Default. Choose an explicit value or upgrade it.",
     failed: "Could not update the switch. Try again.",
   },
   chat: {

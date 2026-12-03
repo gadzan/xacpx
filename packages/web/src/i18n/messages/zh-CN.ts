@@ -209,6 +209,8 @@ export default {
     cancelStale: "已有更新的选择，已为你同步为最新待切换状态。",
     boundary: "已切换：{from} → {to}",
     agentUnsupported: "此实例暂不支持会话内切换 Agent。",
+    crossMachineUnsupported: "此旧版实例暂不支持把执行切换到另一台机器。",
+    defaultUnsupported: "此旧版实例暂不支持把模型或推理强度恢复为默认值，请选择明确值或升级实例。",
     failed: "无法更新切换设置，请重试。",
   },
   chat: {

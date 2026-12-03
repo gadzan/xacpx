@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, ChevronDown, SlidersHorizontal } from "lucide-vue-next";
 import type { AgentCapabilityState, AgentDto, PendingTopicSwitchDto, SwitchIntentDto, SwitchTargetDto } from "@ganglion/xacpx-relay-protocol";
-import { useDropdown, useIsMobile } from "../lib/use-dropdown";
+import { useIsMobile } from "../lib/use-dropdown";
 import { useInstancesStore } from "../stores/instances";
+import { completeExecutionTarget, sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
 import MobileSheet from "./MobileSheet.vue";
 import SeamlessSwitchFields from "./SeamlessSwitchFields.vue";
 
@@ -14,6 +15,7 @@ const props = defineProps<{
   workspace: string;
   model?: string;
   effort?: string;
+  effectiveTarget?: EffectiveExecutionTarget;
   botId?: string;
   pending?: SwitchIntentDto | PendingTopicSwitchDto;
   compact?: boolean;
@@ -21,15 +23,19 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   apply: [target: SwitchTargetDto];
+  cancel: [revision: number];
   fetched: [];
 }>();
 const { t } = useI18n();
 const instances = useInstancesStore();
-const dd = useDropdown();
 const mobile = useIsMobile();
+const open = ref(false);
+const trigger = ref<HTMLElement | null>(null);
+const panel = ref<HTMLElement | null>(null);
+const panelStyle = ref<CSSProperties>({ visibility: "hidden" });
 const selectedAgent = ref(props.agent);
-const selectedModel = ref(props.pending?.target.model ?? props.model ?? "");
-const selectedEffort = ref(props.pending?.target.effort ?? props.effort ?? "");
+const selectedModel = ref("");
+const selectedEffort = ref("");
 const capability = ref<{ status: "loading" } | AgentCapabilityState>({ status: "loading" });
 const loading = ref(false);
 let capabilityRevision = 0;
@@ -37,12 +43,27 @@ let loadedScope = "";
 let loadingScope = "";
 
 const agents = computed<AgentDto[]>(() => instances.byId(props.instanceId ?? "")?.agents ?? []);
-const changed = computed(() => selectedAgent.value !== props.agent
-  || selectedModel.value !== (props.pending?.target.model ?? props.model ?? "")
-  || selectedEffort.value !== (props.pending?.target.effort ?? props.effort ?? ""));
+const currentTarget = computed<EffectiveExecutionTarget>(() => props.effectiveTarget ?? {
+  instanceId: props.instanceId ?? undefined,
+  agent: props.agent,
+  model: props.model,
+  effort: props.effort,
+});
+const selectedTarget = computed<EffectiveExecutionTarget>(() => ({
+  instanceId: currentTarget.value.instanceId,
+  agent: selectedAgent.value,
+  model: selectedModel.value,
+  effort: selectedEffort.value,
+}));
+const changed = computed(() => !sameExecutionTarget(selectedTarget.value, currentTarget.value));
+const actionLabel = computed(() => props.pending && !changed.value ? t("switch.cancel") : t("switch.apply"));
+
+function scopeFor(agent: string): string {
+  return `${props.instanceId ?? ""}\u0000${props.workspace}\u0000${props.botId ?? ""}\u0000${agent}`;
+}
 
 async function loadCapabilities(agent: string, resetForAgent: boolean): Promise<void> {
-  const scope = `${props.instanceId ?? ""}\u0000${props.workspace}\u0000${props.botId ?? ""}\u0000${agent}`;
+  const scope = scopeFor(agent);
   if (!props.instanceId || !props.workspace || !agent || loadingScope === scope) return;
   const revision = ++capabilityRevision;
   loadingScope = scope;
@@ -65,62 +86,141 @@ async function loadCapabilities(agent: string, resetForAgent: boolean): Promise<
 }
 
 function seed(): void {
-  selectedAgent.value = props.pending?.target.agent ?? props.agent;
-  selectedModel.value = props.pending?.target.model ?? props.model ?? "";
-  selectedEffort.value = props.pending?.target.effort ?? props.effort ?? "";
+  const source = props.pending?.target ?? currentTarget.value;
+  selectedAgent.value = source.agent;
+  // Explicit Default is `""`; only an omitted field inherits the effective value.
+  selectedModel.value = source.model !== undefined ? source.model : currentTarget.value.model ?? "";
+  selectedEffort.value = source.effort !== undefined ? source.effort : currentTarget.value.effort ?? "";
 }
 
-async function open(): Promise<void> {
-  if (mobile.value) {
-    seed();
-    dd.openMenu();
-    await loadCapabilities(selectedAgent.value, false);
+function closePanel(restoreFocus = false): void {
+  if (!open.value) return;
+  open.value = false;
+  if (restoreFocus) void nextTick(() => trigger.value?.focus());
+}
+
+async function openPanel(): Promise<void> {
+  if (open.value) {
+    closePanel(true);
     return;
   }
-  if (!dd.open) seed();
-  dd.openMenu();
+  seed();
+  open.value = true;
   await nextTick();
-  if (loadedScope !== `${props.instanceId ?? ""}\u0000${props.workspace}\u0000${props.botId ?? ""}\u0000${selectedAgent.value}` || capability.value.status === "loading") {
-    await loadCapabilities(selectedAgent.value, false);
+  if (loadedScope !== scopeFor(selectedAgent.value) || capability.value.status === "loading") {
+    void loadCapabilities(selectedAgent.value, false);
+  }
+  if (!mobile.value) {
+    await positionPanel();
+    const first = panel.value?.querySelector<HTMLElement>("select, input, button");
+    first?.focus();
   }
 }
 
-watch(selectedAgent, (agent, previous) => {
-  if (agent !== previous) void loadCapabilities(agent, true);
-});
+function onAgentChange(agent: string): void {
+  selectedAgent.value = agent;
+  void loadCapabilities(agent, true);
+}
 
 function apply(): void {
-  if (!changed.value || loading.value) return;
-  emit("apply", {
-    agent: selectedAgent.value,
-    ...(selectedModel.value ? { model: selectedModel.value } : {}),
-    ...(selectedEffort.value ? { effort: selectedEffort.value } : {}),
-  });
-  dd.closeMenu();
+  if (loading.value) return;
+  if (!changed.value) {
+    if (props.pending) emit("cancel", props.pending.revision);
+    closePanel(true);
+    return;
+  }
+  emit("apply", completeExecutionTarget(selectedTarget.value, currentTarget.value));
+  closePanel(true);
 }
+
+async function positionPanel(): Promise<void> {
+  if (!open.value || mobile.value || !trigger.value || !panel.value) return;
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const width = Math.min(384, viewportWidth - 16);
+  panelStyle.value = { left: "8px", top: "8px", width: `${width}px`, maxHeight: `${viewportHeight - 16}px`, visibility: "hidden" };
+  await nextTick();
+  const triggerRect = trigger.value.getBoundingClientRect();
+  const height = panel.value.getBoundingClientRect().height;
+  const gap = 8;
+  const below = triggerRect.bottom + gap;
+  const above = Math.max(8, triggerRect.top - gap - height);
+  const fitsBelow = below + height <= viewportHeight - 8;
+  const fitsAbove = triggerRect.top - gap - height >= 8;
+  const top = fitsBelow || (!fitsAbove && below < viewportHeight - 8) ? below : above;
+  const maxHeight = Math.max(120, (fitsBelow || (!fitsAbove && below < viewportHeight - 8) ? viewportHeight - below - 8 : triggerRect.top - gap - 8));
+  const preferredLeft = triggerRect.right - width;
+  const left = Math.max(8, Math.min(preferredLeft, viewportWidth - width - 8));
+  panelStyle.value = { left: `${left}px`, top: `${top}px`, width: `${width}px`, maxHeight: `${maxHeight}px`, visibility: "visible" };
+}
+
+function ownsTarget(target: Element | null): boolean {
+  return !!target && (!!trigger.value?.contains(target) || !!panel.value?.contains(target) || !!target.closest?.("[data-dd-panel]"));
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!open.value || mobile.value || ownsTarget(event.target as Element | null)) return;
+  closePanel();
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!open.value || mobile.value || event.key !== "Escape") return;
+  // Child ModelPicker/SelectMenu dropdowns consume Escape in capture phase, so
+  // this bubble handler only runs after the innermost layer has closed.
+  event.preventDefault();
+  closePanel(true);
+}
+
+function onFocusIn(event: FocusEvent): void {
+  if (!open.value || mobile.value || ownsTarget(event.target as Element | null)) return;
+  closePanel();
+}
+
+function onViewportChange(): void {
+  void positionPanel();
+}
+
+watch(() => [props.instanceId, props.agent, props.workspace, props.botId, props.pending?.revision], () => {
+  if (open.value) closePanel();
+});
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("keydown", onKeydown);
+  document.addEventListener("focusin", onFocusIn, true);
+  window.addEventListener("resize", onViewportChange);
+  document.addEventListener("scroll", onViewportChange, true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onPointerDown, true);
+  document.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("focusin", onFocusIn, true);
+  window.removeEventListener("resize", onViewportChange);
+  document.removeEventListener("scroll", onViewportChange, true);
+});
 </script>
 
 <template>
   <div class="relative shrink-0">
     <button
+      ref="trigger"
       type="button"
-      :ref="(el) => (dd.trigger = el as HTMLElement | null)"
       data-test="seamless-switch-button"
       :aria-haspopup="true"
-      :aria-expanded="dd.open"
+      :aria-expanded="open"
       :title="t('switch.title')"
       :aria-label="t('switch.title')"
       class="flex items-center gap-1.5 rounded-md border border-hairline bg-raised/70 font-medium text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg disabled:opacity-50 dark:bg-white/[0.04]"
       :class="compact ? 'h-6 px-1.5 text-[11px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:justify-center' : 'px-2 py-0.5 text-xs'"
       :disabled="disabled || !instanceId || !agent || !workspace"
-      @click="open"
+      @click="openPanel"
     >
       <SlidersHorizontal :size="compact ? 13 : 14" class="text-accent" aria-hidden="true" />
       <span v-if="!compact">{{ t("switch.short") }}</span>
-      <ChevronDown :size="12" class="shrink-0 transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="dd.open ? 'rotate-180' : ''" aria-hidden="true" />
+      <ChevronDown :size="12" class="shrink-0 transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="open ? 'rotate-180' : ''" aria-hidden="true" />
     </button>
 
-    <MobileSheet v-if="mobile && dd.open" :title="t('switch.title')" test-id="seamless-switch-panel" dd-panel @close="dd.closeMenu()">
+    <MobileSheet v-if="mobile && open" :title="t('switch.title')" test-id="seamless-switch-panel" @close="closePanel()">
       <SeamlessSwitchFields
         :agents="agents"
         :agent="selectedAgent"
@@ -129,7 +229,7 @@ function apply(): void {
         :state="capability"
         :loading="loading"
         test-prefix="seamless-switch"
-        @update:agent="selectedAgent = $event"
+        @update:agent="onAgentChange"
         @update:model="selectedModel = $event"
         @update:effort="selectedEffort = $event"
         @fetch="loadCapabilities(selectedAgent, false)"
@@ -138,49 +238,54 @@ function apply(): void {
         type="button"
         data-test="apply-seamless-switch"
         class="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-contrast transition-colors hover:bg-accent-hover disabled:opacity-50"
-        :disabled="!changed || loading"
+        :disabled="loading || (!changed && !pending)"
         @click="apply"
       >
         <Check :size="15" aria-hidden="true" />
-        {{ t("switch.apply") }}
+        {{ actionLabel }}
       </button>
     </MobileSheet>
 
-    <div
-      v-else-if="dd.open"
-      data-test="seamless-switch-panel"
-      data-dd-panel
-      class="absolute bottom-full right-0 z-40 mb-2 max-h-[min(34rem,70vh)] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-hairline bg-glass-strong p-3 shadow-glass-float thin-scroll backdrop-blur-glass backdrop-saturate-glass"
-    >
-      <div class="mb-3 flex items-center justify-between gap-2">
-        <p class="text-sm font-semibold text-fg">{{ t("switch.title") }}</p>
-        <button type="button" class="grid h-8 w-8 place-items-center rounded-md text-fg-muted hover:bg-fill-hover hover:text-fg" :aria-label="t('common.close')" @click="dd.closeMenu()">
-          <span aria-hidden="true" class="text-lg leading-none">×</span>
+    <Teleport v-else-if="open" to="body">
+      <div
+        ref="panel"
+        data-test="seamless-switch-panel"
+        role="dialog"
+        aria-modal="false"
+        :aria-label="t('switch.title')"
+        class="fixed z-[80] overflow-y-auto rounded-lg border border-hairline bg-glass-strong p-3 shadow-glass-float thin-scroll backdrop-blur-glass backdrop-saturate-glass"
+        :style="panelStyle"
+      >
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <p class="text-sm font-semibold text-fg">{{ t("switch.title") }}</p>
+          <button type="button" class="grid h-8 w-8 place-items-center rounded-md text-fg-muted hover:bg-fill-hover hover:text-fg" :aria-label="t('common.close')" @click="closePanel(true)">
+            <span aria-hidden="true" class="text-lg leading-none">×</span>
+          </button>
+        </div>
+        <SeamlessSwitchFields
+          :agents="agents"
+          :agent="selectedAgent"
+          :model="selectedModel"
+          :effort="selectedEffort"
+          :state="capability"
+          :loading="loading"
+          test-prefix="seamless-switch"
+          @update:agent="onAgentChange"
+          @update:model="selectedModel = $event"
+          @update:effort="selectedEffort = $event"
+          @fetch="loadCapabilities(selectedAgent, false)"
+        />
+        <button
+          type="button"
+          data-test="apply-seamless-switch"
+          class="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-contrast transition-colors hover:bg-accent-hover disabled:opacity-50"
+          :disabled="loading || (!changed && !pending)"
+          @click="apply"
+        >
+          <Check :size="15" aria-hidden="true" />
+          {{ actionLabel }}
         </button>
       </div>
-      <SeamlessSwitchFields
-        :agents="agents"
-        :agent="selectedAgent"
-        :model="selectedModel"
-        :effort="selectedEffort"
-        :state="capability"
-        :loading="loading"
-        test-prefix="seamless-switch"
-        @update:agent="selectedAgent = $event"
-        @update:model="selectedModel = $event"
-        @update:effort="selectedEffort = $event"
-        @fetch="loadCapabilities(selectedAgent, false)"
-      />
-      <button
-        type="button"
-        data-test="apply-seamless-switch"
-        class="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-contrast transition-colors hover:bg-accent-hover disabled:opacity-50"
-        :disabled="!changed || loading"
-        @click="apply"
-      >
-        <Check :size="15" aria-hidden="true" />
-        {{ t("switch.apply") }}
-      </button>
-    </div>
+    </Teleport>
   </div>
 </template>

@@ -799,6 +799,18 @@ const pendingTopicSwitch = computed(() => {
     ? directBotsStore.topicPendingSwitch(iId, conversationId, topicId)
     : undefined;
 });
+const effectiveTopicTarget = computed(() => {
+  const iId = viewInstanceId.value;
+  const conversationId = viewConversationId.value;
+  const topicId = viewActiveTopicId.value;
+  if (!iId || !conversationId || !topicId || !bot.value) return undefined;
+  return directBotsStore.topicEffectiveTarget(iId, conversationId, topicId, {
+    instanceId: iId,
+    agent: bot.value.agent,
+    model: bot.value.model ?? undefined,
+    effort: bot.value.effort ?? undefined,
+  });
+});
 async function applyTopicSwitch(target: SwitchTargetDto): Promise<void> {
   const iId = viewInstanceId.value;
   const conversationId = viewConversationId.value;
@@ -1003,14 +1015,14 @@ const paneScrollKey = computed(() => {
           v-if="bot && viewActiveTopicId"
           compact
           :instance-id="viewInstanceId"
-          :agent="bot.agent"
+          :agent="effectiveTopicTarget?.agent ?? bot.agent"
           :workspace="bot.workspace"
-          :model="bot.model ?? undefined"
-          :effort="bot.effort ?? undefined"
+          :effective-target="effectiveTopicTarget"
           :bot-id="bot.id"
           :pending="pendingTopicSwitch"
           :disabled="!timelineSupported || !viewTopicReady || bot.retired === true || viewTopic?.status !== 'active'"
           @apply="applyTopicSwitch"
+          @cancel="cancelTopicPendingSwitch"
         />
         <MobileSplitPagesButton v-if="pagerContext && pagerContext.total > 1" :primary="pagerContext.primary" />
         <button type="button" data-test="mobile-bot-more" :aria-label='$t("common.more")'
@@ -1109,14 +1121,14 @@ const paneScrollKey = computed(() => {
         <SeamlessSwitchControl
           v-if="bot && viewActiveTopicId"
           :instance-id="viewInstanceId"
-          :agent="bot.agent"
+          :agent="effectiveTopicTarget?.agent ?? bot.agent"
           :workspace="bot.workspace"
-          :model="bot.model ?? undefined"
-          :effort="bot.effort ?? undefined"
+          :effective-target="effectiveTopicTarget"
           :bot-id="bot.id"
           :pending="pendingTopicSwitch"
           :disabled="!timelineSupported || !viewTopicReady || bot.retired === true || viewTopic?.status !== 'active'"
           @apply="applyTopicSwitch"
+          @cancel="cancelTopicPendingSwitch"
         />
         <BotHeaderActions
           :rows="dispatchedSessions"
@@ -1173,14 +1185,14 @@ const paneScrollKey = computed(() => {
           v-if="bot && viewActiveTopicId"
           compact
           :instance-id="viewInstanceId"
-          :agent="bot.agent"
+          :agent="effectiveTopicTarget?.agent ?? bot.agent"
           :workspace="bot.workspace"
-          :model="bot.model ?? undefined"
-          :effort="bot.effort ?? undefined"
+          :effective-target="effectiveTopicTarget"
           :bot-id="bot.id"
           :pending="pendingTopicSwitch"
           :disabled="!timelineSupported || !viewTopicReady || bot.retired === true || viewTopic?.status !== 'active'"
           @apply="applyTopicSwitch"
+          @cancel="cancelTopicPendingSwitch"
         />
         <BotHeaderActions
           compact

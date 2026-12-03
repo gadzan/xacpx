@@ -1,7 +1,7 @@
 // packages/relay-web/src/__tests__/chat.test.ts
 import { setActivePinia, createPinia } from "pinia";
 import { beforeEach, expect, it, test, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick, watch } from "vue";
 
 const rpc = vi.fn();
@@ -41,6 +41,60 @@ test("streaming turn output accumulates then commits on finish", () => {
   store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a1", sessionAlias: "backend", ok: true } });
   expect(store.streaming).toBe("");
   expect(store.messages.at(-1)).toMatchObject({ direction: "out", text: "hello" });
+});
+
+const switchBoundary = {
+  switchId: "switch-1",
+  fromTarget: { agent: "codex", model: "gpt-5", effort: "low" },
+  toTarget: { agent: "claude", model: "sonnet", effort: "high" },
+  handoffMode: "full" as const,
+  clearEpoch: 0,
+  resumeUsed: false,
+};
+
+test("a late session-agent-switch boundary appears after turn-finished history without a manual refresh", async () => {
+  let resolveHistory!: (response: Response) => void;
+  const transcript = new Promise<Response>((resolve) => { resolveHistory = resolve; });
+  vi.stubGlobal("fetch", vi.fn((path: string) => path.includes("view=pending")
+    ? Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }))
+    : transcript));
+  const store = useChatStore();
+  store.select("i1", "backend");
+  store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-output", chatKey: "relay:a1", sessionAlias: "backend", chunk: "reply" } });
+  store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "turn-finished", chatKey: "relay:a1", sessionAlias: "backend", ok: true } });
+  await flushPromises();
+  resolveHistory(new Response(JSON.stringify({ messages: [{ id: 1, instanceId: "i1", sessionAlias: "backend", direction: "out", text: "reply", createdAt: "t1" }] }), { status: 200 }));
+  await flushPromises();
+  expect(store.messages.some((message) => message.agentSwitch)).toBe(false);
+
+  const event = { kind: "control-event" as const, instanceId: "i1", event: { type: "session-agent-switch" as const, chatKey: "relay:a1", sessionAlias: "backend", text: "PRIVATE HANDOFF", agentSwitch: switchBoundary } };
+  store.applyEvent(event);
+  expect(store.messages.at(-1)).toMatchObject({ direction: "out", text: "", agentSwitch: switchBoundary });
+  store.applyEvent(event);
+  expect(store.messages.filter((message) => message.agentSwitch?.switchId === "switch-1")).toHaveLength(1);
+});
+
+test("a boundary event during a stale history response converges to one durable divider", async () => {
+  let resolveFirst!: (response: Response) => void;
+  const first = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+  let transcriptCalls = 0;
+  const durable = { id: 2, instanceId: "i1", sessionAlias: "backend", direction: "out", text: "Session engine switched", createdAt: "t2", agentSwitch: switchBoundary };
+  vi.stubGlobal("fetch", vi.fn((path: string) => {
+    if (path.includes("view=pending")) return Promise.resolve(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    transcriptCalls += 1;
+    return transcriptCalls === 1 ? first : Promise.resolve(new Response(JSON.stringify({ messages: [durable] }), { status: 200 }));
+  }));
+  const store = useChatStore();
+  store.select("i1", "backend");
+  const loading = store.loadHistory();
+  await flushPromises();
+  store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "session-agent-switch", chatKey: "relay:a1", sessionAlias: "backend", text: "PRIVATE HANDOFF", agentSwitch: switchBoundary } });
+  resolveFirst(new Response(JSON.stringify({ messages: [{ id: 1, instanceId: "i1", sessionAlias: "backend", direction: "out", text: "reply", createdAt: "t1" }] }), { status: 200 }));
+  await loading;
+  await flushPromises();
+  expect(transcriptCalls).toBe(2);
+  expect(store.messages.filter((message) => message.agentSwitch?.switchId === "switch-1")).toHaveLength(1);
+  expect(store.messages.at(-1)).toMatchObject({ id: 2, agentSwitch: switchBoundary });
 });
 
 test("clearSelection drops the active session, transcript and persisted selection", () => {
