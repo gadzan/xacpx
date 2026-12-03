@@ -149,7 +149,10 @@ export function stripAgentHandoff(text: string): string {
     if (!legacy) break;
     const prefixLength = legacy[0].startsWith("\n\n") ? 2 : 0;
     const start = legacy.index + prefixLength;
-    const end = rest.indexOf(HISTORY_CLOSE, start + legacy[0].length);
+    // `legacy[0]` includes the optional boundary prefix. Search from its real
+    // end: using `start + length` would double-count that prefix and skip an
+    // empty body whose close marker sits immediately after one newline.
+    const end = rest.indexOf(HISTORY_CLOSE, legacy.index + legacy[0].length);
     if (end < 0) break;
     const after = end + HISTORY_CLOSE.length;
     const trailingSeparator = rest.startsWith("\n\n", after) ? 2 : 0;
