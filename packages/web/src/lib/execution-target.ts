@@ -40,3 +40,27 @@ export function completeExecutionTarget(target: EffectiveExecutionTarget, curren
   else if (sameAgent && current.effort !== undefined) result.resetEffort = true;
   return result;
 }
+
+/** Merge a sparse authoritative effective target with the last known one.
+ *  Omitted model/effort preserve only for the same agent; an omitted machine
+ *  is the authoritative local machine and therefore clears a remote id. */
+export function mergeEffectiveTarget(current: SwitchTargetDto | undefined, incoming: SwitchTargetDto): SwitchTargetDto {
+  const sameAgent = current?.agent === incoming.agent;
+  const merged: SwitchTargetDto = { ...current, agent: incoming.agent };
+  if (!sameAgent) {
+    delete merged.model;
+    delete merged.effort;
+    delete merged.resetModel;
+    delete merged.resetEffort;
+  }
+  Object.assign(merged, incoming);
+  delete merged.instanceId;
+  if (incoming.instanceId !== undefined) merged.instanceId = incoming.instanceId;
+  if (incoming.model === undefined && !incoming.resetModel && sameAgent && current?.model !== undefined) merged.model = current.model;
+  if (incoming.resetModel === true) delete merged.model;
+  else if (incoming.model !== undefined) delete merged.resetModel;
+  if (incoming.effort === undefined && !incoming.resetEffort && sameAgent && current?.effort !== undefined) merged.effort = current.effort;
+  if (incoming.resetEffort === true) delete merged.effort;
+  else if (incoming.effort !== undefined) delete merged.resetEffort;
+  return merged;
+}

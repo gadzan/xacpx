@@ -39,6 +39,7 @@ const options = computed(() => {
         {{ t("execution.machine") }}
       </label>
       <ExecutionMachineSelect
+        :id="`${testPrefix ?? 'switch'}-machine`"
         :model-value="executionInstanceId ?? ''"
         :owner-instance-id="ownerInstanceId"
         :test-id="testPrefix ? `${testPrefix}-machine` : 'switch-machine'"

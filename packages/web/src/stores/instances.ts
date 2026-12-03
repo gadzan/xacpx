@@ -39,6 +39,7 @@ import { useRuntimeStore } from "./runtime";
 import { dropSession as dropSessionViewSnapshots } from "../lib/view-snapshot-cache";
 import { loadGroupMode, saveGroupMode, type SidebarGroupMode } from "../lib/sidebar-group-mode";
 import { randomUuid } from "../lib/random-id";
+import { mergeEffectiveTarget } from "../lib/execution-target";
 
 // An instance-side RPC error comes back as a 200 with an `{error:{code,message}}`
 // payload (the gateway resolves, it does not reject), so api.rpc won't throw.
@@ -796,6 +797,7 @@ export const useInstancesStore = defineStore("instances", () => {
   ): void {
     const key = sessionSwitchKey(instanceId, alias);
     const row = byId(instanceId)?.sessions.find((session) => session.alias === alias);
+    const effectiveGuard = Math.max(sessionSwitchRevisions.get(key) ?? 0, sessionSwitchTombstones.get(key) ?? 0);
     let changed = false;
     if (snapshot.consumedRevision !== undefined) {
       sessionSwitchRevisions.set(key, Math.max(sessionSwitchRevisions.get(key) ?? 0, snapshot.consumedRevision));
@@ -807,18 +809,23 @@ export const useInstancesStore = defineStore("instances", () => {
       changed = true;
     }
     if (snapshot.pendingSwitch) {
-      const tombstone = sessionSwitchTombstones.get(key) ?? 0;
-      if (snapshot.pendingSwitch.revision > tombstone) {
+      const monotonicGuard = Math.max(sessionSwitchRevisions.get(key) ?? 0, sessionSwitchTombstones.get(key) ?? 0);
+      if (snapshot.pendingSwitch.revision > monotonicGuard) {
         sessionSwitchRevisions.set(key, Math.max(sessionSwitchRevisions.get(key) ?? 0, snapshot.pendingSwitch.revision));
         if (row) row.pendingSwitch = snapshot.pendingSwitch;
         changed = true;
       }
     }
     if (snapshot.effectiveTarget && row) {
-      row.effectiveTarget = snapshot.effectiveTarget;
-      row.agent = snapshot.effectiveTarget.agent;
-      if (snapshot.effectiveTarget.instanceId) row.executionInstanceId = snapshot.effectiveTarget.instanceId;
-      changed = true;
+      const effectiveRevision = snapshot.consumedRevision ?? snapshot.pendingSwitch?.revision;
+      if (effectiveRevision === undefined || effectiveRevision >= effectiveGuard) {
+        const merged = mergeEffectiveTarget(row.effectiveTarget, snapshot.effectiveTarget);
+        row.effectiveTarget = merged;
+        row.agent = merged.agent;
+        if (merged.instanceId !== undefined) row.executionInstanceId = merged.instanceId;
+        else delete row.executionInstanceId;
+        changed = true;
+      }
     }
     if (changed) sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
   }
@@ -848,8 +855,11 @@ export const useInstancesStore = defineStore("instances", () => {
     const next: SessionDto = { ...session };
     if (pending) next.pendingSwitch = pending;
     else delete next.pendingSwitch;
-    if (localChanged && previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
-    if (localChanged && previous?.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
+    if (session.effectiveTarget) next.effectiveTarget = mergeEffectiveTarget(previous?.effectiveTarget, session.effectiveTarget);
+    else if (localChanged && previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
+    if (next.effectiveTarget?.instanceId !== undefined) next.executionInstanceId = next.effectiveTarget.instanceId;
+    else if (session.effectiveTarget) delete next.executionInstanceId;
+    if (localChanged && !session.effectiveTarget && previous?.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
     return next;
   }
 

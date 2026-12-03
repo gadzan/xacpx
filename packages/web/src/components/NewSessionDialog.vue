@@ -449,7 +449,7 @@ async function submit(): Promise<void> {
           </div>
 
           <div class="block">
-            <span class="mb-1 block text-xs font-medium text-fg-muted">{{ $t("execution.machine") }}</span>
+            <label for="ns-execution-machine" class="mb-1 block text-xs font-medium text-fg-muted">{{ $t("execution.machine") }}</label>
             <ExecutionMachineSelect v-model="executionInstanceId" :owner-instance-id="instanceId" test-id="ns-execution-machine" :disabled="sessionSource === 'native' || loading" />
             <p v-if="executionAgentsError" data-test="ns-execution-agents-error" class="mt-1 text-xs text-danger-overlay">{{ executionAgentsError }}</p>
             <p v-else-if="executionAgentsLoading" class="mt-1 text-xs text-fg-muted">{{ $t("execution.loadingAgents") }}</p>
