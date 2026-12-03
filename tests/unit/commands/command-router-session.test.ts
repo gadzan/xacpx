@@ -1870,6 +1870,21 @@ test("attachNativeSessionWithTransport resumes the agent session and records a n
   expect(stored?.agentArgv).toEqual(session.agentArgv);
 });
 
+test("remote native attach does not apply the local ownership scan to B's session ids", async () => {
+  const { router, sessions } = buildRouter();
+  await sessions.createSession("brt_bot", "codex", "backend", {
+    owner: createBotDirectOwner({
+      bindingId: "bind_bot", botId: "bot_reviewer", conversationId: "conversation_bot", topicId: "topic_bot",
+    }),
+  });
+  await sessions.updateNativeAgentSessionId("brt_bot", "N1");
+  const attached = await router.attachNativeSessionWithTransport(
+    "relay:remote-native", "codex", "backend", "N1", undefined, "instance-b",
+  );
+  expect(attached.executionInstanceId).toBe("instance-b");
+  expect(attached.agentSessionId).toBe("N1");
+});
+
 test("attachNativeSessionWithTransport auto-derives a free alias when the desired alias collides", async () => {
   const { router } = buildRouter();
   await router.attachNativeSessionWithTransport("relay:dup", "codex", "backend", "ses_1");

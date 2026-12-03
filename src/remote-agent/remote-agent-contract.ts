@@ -22,6 +22,7 @@ export interface RemoteAgentHost {
     sourceInstanceId: string;
   }): Promise<unknown>;
   onDisconnected?(): Promise<void> | void;
+  onSourceDisconnected?(identity: { leaseId?: string; sourceInstanceId: string }): Promise<void> | void;
   dispose?(): Promise<void> | void;
 }
 
@@ -30,4 +31,6 @@ export interface RemoteSessionTransport {
   request<T>(type: string, payload: unknown): Promise<T>;
   onEvent(listener: (payload: RemoteSessionEventPayload) => void): () => void;
   onReverseCall(listener: (payload: RemoteExecCallPayload) => Promise<unknown>): () => void;
+  /** Socket lifecycle notification; clients drop cached leases and may reconnect. */
+  onDisconnect?(listener: () => void): () => void;
 }

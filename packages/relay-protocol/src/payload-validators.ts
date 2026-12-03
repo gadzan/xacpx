@@ -84,6 +84,7 @@ import {
   type ScheduledCreatePayload,
   type ScheduledListPayload,
   type AgentsCapabilitiesGetPayload,
+  type AgentsListPayload,
   type ConversationRouterGetPayload,
   type ConversationRouterSetPayload,
   type ConversationRouterUpdatePayload,
@@ -258,17 +259,27 @@ const validateSessionsFork: Validator<SessionsForkPayload> = (p) => {
 const switchRevision = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const validSwitchTarget = (v: unknown): boolean => {
-  if (!isObj(v) || isArr(v) || !hasOnlyKeys(v, { instanceId: true, agent: true, model: true, effort: true })) {
+  if (!isObj(v) || isArr(v) || !hasOnlyKeys(v, { instanceId: true, agent: true, model: true, effort: true, resetModel: true, resetEffort: true })) {
     return false;
   }
-  return isStr(v.agent) && optStr(v.instanceId) && optStr(v.model) && optStr(v.effort);
+  return isStr(v.agent) && optStr(v.instanceId) && optStr(v.model) && optStr(v.effort)
+    && (v.resetModel === undefined || v.resetModel === true)
+    && (v.resetEffort === undefined || v.resetEffort === true)
+    && !(v.resetModel === true && v.model !== undefined)
+    && !(v.resetEffort === true && v.effort !== undefined);
 };
+const consistentTargetInstance = (o: Record<string, unknown>): boolean =>
+  o.targetInstanceId === undefined
+  || !isObj(o.target)
+  || o.target.instanceId === undefined
+  || o.target.instanceId === o.targetInstanceId;
 const validateSessionSwitchSet: Validator<SessionSwitchSetPayload> = (p) => {
   const o = fields(p);
   if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
   return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && optStr(o.targetInstanceId)
+    && consistentTargetInstance(o)
     && validSwitchTarget(o.target)
     ? (o as unknown as SessionSwitchSetPayload) : null;
 };
@@ -513,17 +524,24 @@ const validateFilesSettingsUpdate: Validator<FilesSettingsUpdatePayload> = (p) =
   if (!o || Object.keys(o).length !== 1 || typeof o.enabled !== "boolean") return null;
   return { enabled: o.enabled };
 };
+const validateAgentsList: Validator<AgentsListPayload> = (p) => {
+  const o = fields(p);
+  if (!o || (o.instanceId !== undefined && !isBoundedStr(o.instanceId, 256))) return null;
+  return o.instanceId === undefined ? {} : { instanceId: o.instanceId };
+};
 const validateAgentsCapabilitiesGet: Validator<AgentsCapabilitiesGetPayload> = (p) => {
   const o = fields(p);
   if (!o || !isBoundedStr(o.agent, 128) || !isBoundedStr(o.workspace, 256)) return null;
   if (o.botId !== undefined && !isBoundedStr(o.botId, 128)) return null;
   if (o.probe !== undefined && typeof o.probe !== "boolean") return null;
+  if (o.instanceId !== undefined && !isBoundedStr(o.instanceId, 256)) return null;
   if ("sessionAlias" in o || "alias" in o || "transportSession" in o) return null;
   return {
     agent: o.agent,
     workspace: o.workspace,
     ...(o.botId !== undefined ? { botId: o.botId } : {}),
     ...(o.probe !== undefined ? { probe: o.probe } : {}),
+    ...(o.instanceId !== undefined ? { instanceId: o.instanceId } : {}),
   };
 };
 const validateSessionModelGet: Validator<SessionModelGetPayload> = (p) => {
@@ -729,6 +747,7 @@ const validateTopicsSwitchSet: Validator<TopicsSwitchSetPayload> = (p) => {
     return null;
   }
   return validateTopicRef(o) && optStr(o.reason) && optStr(o.targetInstanceId)
+    && consistentTargetInstance(o)
     && validSwitchTarget(o.target)
     ? (o as unknown as TopicsSwitchSetPayload) : null;
 };
@@ -1342,6 +1361,7 @@ export type ControlRpcType =
   | typeof MSG.fsRename | typeof MSG.fsDelete | typeof MSG.fsCopy | typeof MSG.fsDownload
   | typeof MSG.fsWrite | typeof MSG.sessionModelGet | typeof MSG.sessionModelSet
   | typeof MSG.agentsCapabilitiesGet
+  | typeof MSG.agentsList
   | typeof MSG.conversationCompletionsGet
   | typeof MSG.conversationRouterGet
   | typeof MSG.conversationRouterSet
@@ -1435,6 +1455,7 @@ export const CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.gitCheckout]: validateGitCheckout,
   [MSG.gitWorktreeCreate]: validateGitWorktreeCreate,
   [MSG.sessionModelGet]: validateSessionModelGet,
+  [MSG.agentsList]: validateAgentsList,
   [MSG.agentsCapabilitiesGet]: validateAgentsCapabilitiesGet,
   [MSG.conversationCompletionsGet]: validateConversationCompletionsGet,
   [MSG.conversationRouterGet]: validateConversationRouterGet,

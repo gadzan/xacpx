@@ -109,6 +109,14 @@ export function resolveHandoffBudgetChars(input: {
   return Math.min(Math.floor(window * BUDGET_RATIO), MAX_HANDOFF_BUDGET_CHARS);
 }
 
+export function stripAgentHandoff(text: string): string {
+  const start = text.indexOf(HISTORY_OPEN);
+  if (start < 0) return text;
+  const end = text.indexOf(HISTORY_CLOSE, start);
+  if (end < 0) return text;
+  return text.slice(end + HISTORY_CLOSE.length).trim();
+}
+
 /** Neutralize fence markers inside untrusted row text (mirrors the fork seam). */
 export function neutralizeFences(text: string): string {
   return text

@@ -30,7 +30,8 @@ describe("remote session protocol", () => {
     expect(parseRemoteSessionPayload(MSG.remoteSessionClose, { ...lease, sessionId: "s", release: true })).toMatchObject({ release: true });
     expect(parseRemoteSessionPayload(MSG.remoteSessionSetModel, { ...lease, sessionId: "s", model: "gpt-5" })).toMatchObject({ model: "gpt-5" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionSetEffort, { ...lease, sessionId: "s", effort: "high" })).toMatchObject({ effort: "high" });
-    expect(parseRemoteSessionPayload(MSG.remoteModelCatalogRead, { ...lease, agent: "codex" })).toMatchObject({ agent: "codex" });
+    expect(parseRemoteSessionPayload(MSG.remoteModelCatalogRead, { ...lease, agent: "codex", probe: true })).toMatchObject({ probe: true });
+    expect(parseRemoteSessionPayload(MSG.remoteAgentsList, { targetInstanceId: "b" })).toEqual({ targetInstanceId: "b" });
     expect(parseRemoteSessionPayload(MSG.remoteSessionNativeHistory, { ...lease, sessionId: "s", limit: 20 })).toMatchObject({ limit: 20 });
   });
 

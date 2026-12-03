@@ -97,6 +97,7 @@ const ALLOWED_UPWARD_REQUEST_TYPES: ReadonlySet<string> = new Set([
   MSG.remoteSessionSetModel,
   MSG.remoteSessionSetEffort,
   MSG.remoteModelCatalogRead,
+  MSG.remoteAgentsList,
   MSG.remoteSessionNativeHistory,
 ]);
 

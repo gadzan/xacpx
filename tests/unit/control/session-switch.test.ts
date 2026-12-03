@@ -33,16 +33,20 @@ class MemoryStore implements Pick<StateStore, "save" | "saveNow"> {
   async saveNow(state: AppState) { this.states.push(structuredClone(state)); }
 }
 
-async function fixture(options: { failPromptOnce?: boolean; failRelease?: boolean; timeoutModel?: boolean; timeoutEffort?: boolean; rejectModel?: boolean } = {}) {
+async function fixture(options: { failPromptOnce?: boolean; failRelease?: boolean; timeoutModel?: boolean; timeoutEffort?: boolean; rejectModel?: boolean; failFreshEnsure?: boolean; onPrompt?: () => void | Promise<void> } = {}) {
   const state = createEmptyState();
   const sessions = new SessionService(config(), new MemoryStore(), state, { now: () => 1_000 });
   const created = await sessions.createSession("relay:backend", "codex", "backend", { model: "model-a", effort: "medium" });
   const calls: string[] = [];
   const prompts: string[] = [];
+  const probes: Array<{ agent: string; executionInstanceId?: string }> = [];
   const events: Array<{ type: string; [key: string]: unknown }> = [];
   let promptCount = 0;
   const transport = {
-    ensureSession: async (session: { transportSession: string }) => { calls.push(`ensure:${session.transportSession}`); },
+    ensureSession: async (session: { transportSession: string }) => {
+      calls.push(`ensure:${session.transportSession}`);
+      if (options.failFreshEnsure && session.transportSession !== created.transportSession) throw new Error("target offline");
+    },
     hasSession: async () => true,
     setModel: async (session: { alias: string }, model: string) => {
       calls.push(`model:${session.alias}:${model}`);
@@ -56,6 +60,11 @@ async function fixture(options: { failPromptOnce?: boolean; failRelease?: boolea
     },
     getSessionEffort: async () => ({ current: "high", available: ["medium", "high"] }),
     getAgentSessionId: async (session: { agent: string }) => `${session.agent}-native`,
+    listRemoteAgents: async () => [{ name: "claude" }],
+    probeAgentCapabilities: async (input: { agent: string; executionInstanceId?: string }) => {
+      probes.push({ agent: input.agent, ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}) });
+      return { ok: true as const, models: [{ modelId: "remote-model", name: "Remote" }], efforts: ["high"] };
+    },
     resumeAgentSession: async (session: { agent: string }, nativeId: string) => { calls.push(`resume:${session.agent}:${nativeId}`); },
     releaseLogicalSession: async (session: { transportSession: string }) => {
       calls.push(`release:${session.transportSession}`);
@@ -70,6 +79,7 @@ async function fixture(options: { failPromptOnce?: boolean; failRelease?: boolea
       chat: async (request: { text: string }) => {
         prompts.push(request.text);
         promptCount += 1;
+        await options.onPrompt?.();
         if (options.failPromptOnce && promptCount === 1) throw new Error("provider rejected");
         return { text: "ok" };
       },
@@ -85,8 +95,48 @@ async function fixture(options: { failPromptOnce?: boolean; failRelease?: boolea
     resetSessionContext: async () => "cleared",
   };
   const control = new ControlService(deps as never);
-  return { control, sessions, state, calls, prompts, events, created, transport };
+  return { control, sessions, state, calls, prompts, events, created, transport, probes };
 }
+
+test("remote switch intents validate the target catalog and normalize the local instance", async () => {
+  const { control, probes } = await fixture();
+  const remote = await control.setSessionSwitchIntent("relay:acct", "backend", { instanceId: "remote", agent: "claude", model: "remote-model", effort: "high" });
+  expect(remote.pending?.target).toEqual({ instanceId: "remote", agent: "claude", model: "remote-model", effort: "high" });
+  expect(probes).toEqual([{ agent: "claude", executionInstanceId: "remote" }]);
+  await expect(control.setSessionSwitchIntent("relay:acct", "backend", { instanceId: "remote", agent: "codex" })).rejects.toThrow("not allowed");
+  const local = await control.setSessionSwitchIntent("relay:acct", "backend", { instanceId: "local", agent: "codex" });
+  expect(local.pending?.target.instanceId).toBeUndefined();
+});
+
+test("ordinary switch targets distinguish omitted values from explicit default resets", async () => {
+  const { control } = await fixture();
+  const omitted = await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex" });
+  expect(omitted.pending?.target).toEqual({ agent: "codex" });
+  await control.cancelSessionSwitchIntent("relay:acct", "backend", omitted.pending?.revision);
+  const reset = await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", resetModel: true });
+  expect(reset.pending?.target).toEqual({ agent: "codex", resetModel: true });
+  await expect(control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "" })).rejects.toThrow("non-empty");
+  await expect(control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "gpt-5", resetModel: true })).rejects.toThrow("both set and reset");
+});
+
+test("omitted model and effort preserve the live same-agent selection", async () => {
+  const { control, sessions, calls, created } = await fixture();
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex" });
+  await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
+  expect(calls).toEqual([]);
+  expect(await sessions.getSession(created.alias)).toMatchObject({ model: "model-a", effort: "medium", transportSession: created.transportSession });
+});
+
+test("an explicit model reset rebuilds on the adapter default", async () => {
+  const { control, sessions, calls, created } = await fixture();
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", resetModel: true });
+  await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
+  const after = await sessions.getSession(created.alias);
+  expect(after?.model).toBeUndefined();
+  expect(after?.effort).toBe("medium");
+  expect(after?.transportSession).not.toBe(created.transportSession);
+  expect(calls).toContain(`release:${created.transportSession}`);
+});
 
 test("a rejected hot switch rebuilds on a fresh transport session with the full handoff", async () => {
   const { control, sessions, created, prompts, calls } = await fixture({ rejectModel: true });
@@ -112,7 +162,7 @@ test("legacy model and effort RPCs still apply immediately without registering a
 });
 
 test("a complete switch intent applies both model and effort at the send boundary", async () => {
-  const { control, sessions, calls, prompts, created } = await fixture();
+  const { control, sessions, calls, prompts, events, created } = await fixture();
   await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-b", effort: "high" });
   expect(calls).toEqual([]);
   expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch?.revision).toBe(1);
@@ -121,7 +171,41 @@ test("a complete switch intent applies both model and effort at the send boundar
   expect(calls).toEqual([`model:${created.alias}:model-b`, `effort:${created.alias}:high`]);
   expect(prompts).toEqual(["hello"]);
   expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeUndefined();
+  expect(sessions.getLogicalSessionRecord(created.alias)?.consumed_switch_revision).toBe(1);
+  expect(events.find((event) => event.type === "sessions-changed" && event.consumedRevision === 1)).toMatchObject({
+    sessionAlias: "backend", effectiveTarget: { agent: "codex", model: "model-b", effort: "high" },
+  });
+  expect(control.listSessions("relay:acct")[0]).toMatchObject({
+    consumedRevision: 1, effectiveTarget: { agent: "codex", model: "model-b", effort: "high" },
+  });
   await expect(sessions.getSession(created.alias)).resolves.toMatchObject({ model: "model-b", effort: "high" });
+});
+
+test("a noop selection still reports the authoritative consumed revision", async () => {
+  const { control, sessions, events, created } = await fixture();
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex" });
+  await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
+  expect(sessions.getLogicalSessionRecord(created.alias)?.consumed_switch_revision).toBe(1);
+  expect(events.some((event) => event.type === "sessions-changed" && event.consumedRevision === 1)).toBe(true);
+  expect(events.some((event) => event.type === "session-agent-switch")).toBe(false);
+});
+
+test("a newer reselection survives an older claimed turn and is never reported consumed", async () => {
+  let control: ControlService;
+  const fixtureResult = await fixture({
+    onPrompt: async () => {
+      await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-a" });
+    },
+  });
+  control = fixtureResult.control;
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-b" });
+  await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
+  const record = fixtureResult.sessions.getLogicalSessionRecord(fixtureResult.created.alias)!;
+  expect(record.pending_switch?.revision).toBe(2);
+  expect(record.consumed_switch_revision).toBeUndefined();
+  const stateEvent = fixtureResult.events.find((event) => event.type === "sessions-changed" && event.pendingSwitch);
+  expect(stateEvent).toMatchObject({ pendingSwitch: { revision: 2 } });
+  expect(stateEvent?.consumedRevision).toBeUndefined();
 });
 
 test("degraded hot switch rebuilds, releases only the worker, and keeps handoff out of human turn metadata", async () => {
@@ -185,6 +269,15 @@ test("cross-machine targets never resume a local parked anchor", async () => {
     },
   });
   expect(events.indexOf(boundary!)).toBeGreaterThan(events.findLastIndex((event) => event.type === "turn-finished"));
+});
+
+test("an offline switch target rolls back without writing a boundary or losing the pending intent", async () => {
+  const { control, sessions, events, created } = await fixture({ failFreshEnsure: true });
+  await control.setSessionAgentIntent("relay:acct", "backend", "claude");
+  const before = structuredClone(sessions.getLogicalSessionRecord(created.alias));
+  await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: false });
+  expect(sessions.getLogicalSessionRecord(created.alias)).toEqual(before);
+  expect(events.some((event) => event.type === "session-agent-switch")).toBe(false);
 });
 
 test("a failed send keeps the handoff pending and retries it with the original human text", async () => {

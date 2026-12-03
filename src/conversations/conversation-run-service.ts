@@ -418,6 +418,7 @@ export class ConversationRunService {
         snapshot.execution = {
           agent: committed.toTarget.agent,
           workspace: snapshot.execution.workspace,
+          ...(committed.toTarget.instanceId ? { executionInstanceId: committed.toTarget.instanceId } : {}),
           ...(committed.toTarget.model !== undefined ? { model: committed.toTarget.model } : {}),
           ...(committed.toTarget.effort !== undefined ? { effort: committed.toTarget.effort } : {}),
         };
@@ -1130,13 +1131,20 @@ export class ConversationRunService {
           throw new ConversationError("invalid_switch_target", `switch ${field} must be a non-empty string`);
         }
       }
+      if ((target.resetModel && target.model !== undefined) || (target.resetEffort && target.effort !== undefined)) {
+        throw new ConversationError("invalid_switch_target", "a switch cannot both set and reset the same field");
+      }
+      const instanceId = target.instanceId?.trim();
       const normalized: SwitchTarget = {
-        ...(target.instanceId !== undefined ? { instanceId: target.instanceId.trim() } : {}),
+        ...(instanceId && instanceId !== this.runtime.instanceId ? { instanceId } : {}),
         agent: target.agent.trim(),
         ...(target.model !== undefined ? { model: target.model.trim() } : {}),
         ...(target.effort !== undefined ? { effort: target.effort.trim() } : {}),
+        ...(target.resetModel ? { resetModel: true } : {}),
+        ...(target.resetEffort ? { resetEffort: true } : {}),
       };
-      this.bots.assertAgentRegistered(normalized.agent);
+      if (normalized.instanceId) await this.runtime.validateDirectSwitchTarget(normalized, bot.workspace);
+      else this.bots.assertAgentRegistered(normalized.agent);
       const pending = this.store.setPendingTopicSwitch({
         conversationId,
         topicId: resolvedTopicId,

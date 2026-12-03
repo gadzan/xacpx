@@ -638,9 +638,13 @@ function validTopicFork(value: unknown): boolean {
 function validSwitchTarget(value: unknown): boolean {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const target = value as Record<string, unknown>;
-  return Object.keys(target).every((key) => ["instanceId", "agent", "model", "effort"].includes(key))
+  return Object.keys(target).every((key) => ["instanceId", "agent", "model", "effort", "resetModel", "resetEffort"].includes(key))
     && typeof target.agent === "string"
-    && optStr(target.instanceId) && optStr(target.model) && optStr(target.effort);
+    && optStr(target.instanceId) && optStr(target.model) && optStr(target.effort)
+    && (target.resetModel === undefined || target.resetModel === true)
+    && (target.resetEffort === undefined || target.resetEffort === true)
+    && !(target.resetModel === true && target.model !== undefined)
+    && !(target.resetEffort === true && target.effort !== undefined);
 }
 
 function validPendingTopicSwitch(value: unknown): boolean {

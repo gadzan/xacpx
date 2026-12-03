@@ -39,6 +39,7 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
     readNativeHistory: async (...args: unknown[]) => { calls.push(["history", args]); return { messages: [{ role: "user", text: "old" }] }; },
     cancel: async (...args: unknown[]) => { calls.push(["cancel", args]); return { ok: true }; },
     closeSession: async (...args: unknown[]) => { calls.push(["close", args]); },
+    hasLease: () => true,
     dispose: () => { calls.push(["dispose", []]); },
     ...overrides,
   };
@@ -78,6 +79,18 @@ describe("RemoteSessionTransportAdapter", () => {
     expect(await transport.getSessionEffort(session)).toEqual({ current: "high", available: [] });
     expect((await transport.readNativeHistory(session)).messages[0]?.text).toBe("old");
     await transport.close(session);
+    expect(await transport.hasSession(session)).toBe(false);
+  });
+
+  test("a closed lease is reopened on the next ensure instead of staying warm", async () => {
+    let active = true;
+    const { client, calls } = fakeClient({ hasLease: () => active });
+    const transport = new RemoteSessionTransportAdapter({ client, targetInstanceId: "b" });
+    await transport.ensureSession(session);
+    active = false;
+    expect(await transport.hasSession(session)).toBe(false);
+    await transport.ensureSession(session);
+    expect(calls.filter(([name]) => name === "open")).toHaveLength(2);
     expect(await transport.hasSession(session)).toBe(false);
   });
 

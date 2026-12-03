@@ -2,7 +2,7 @@ import { sep } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { createChannelConsumerLocks } from "../../src/cli";
+import { createChannelConsumerLocks, createCliBuildAppAdapter } from "../../src/cli";
 import type { ConsumerLock, ConsumerLockOptions } from "../../src/channels/types";
 
 // Lives in its own file because `tests/unit/cli.test.ts` dies mid-run: its
@@ -14,6 +14,18 @@ import type { ConsumerLock, ConsumerLockOptions } from "../../src/channels/types
 // had a cross-process fence. Registration order is not a contract, so the wiring
 // must produce one fence per channel and keep each channel's own id on its
 // diagnostics.
+test("the CLI buildApp adapter forwards the authoritative remote execution slot", async () => {
+  const state = {};
+  let seen: unknown;
+  const build = async (_paths: unknown, deps: unknown) => {
+    seen = deps;
+    return {} as never;
+  };
+  const adapter = createCliBuildAppAdapter({}, build as never);
+  await adapter({ configPath: "/cfg", statePath: "/state" }, { remoteExecutionState: state });
+  expect(seen).toEqual({ remoteExecutionState: state });
+});
+
 test("the runtime consumer lock gets one fence per lock-capable channel", async () => {
   const seen: ConsumerLockOptions[] = [];
   const logs: string[] = [];

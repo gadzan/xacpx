@@ -29,11 +29,13 @@ export interface RemoteHostRequest {
  */
 export class RemoteHostService {
   private readonly host: RemoteExecutionHost;
+  private readonly allowedAgents: ReadonlySet<string>;
   private sender: RemoteHostSender | undefined;
   private readonly allow: (agent: string) => boolean;
 
   constructor(options: RemoteHostServiceOptions) {
     const allowed = new Set(options.allowedAgents ?? []);
+    this.allowedAgents = allowed;
     this.allow = options.allowRemoteExecution ?? ((agent) => allowed.has(agent));
     this.host = new RemoteExecutionHost({
       stateDir: options.stateDir,
@@ -82,6 +84,8 @@ export class RemoteHostService {
         return await this.host.handleSetModel(payload as unknown as Parameters<RemoteExecutionHost["handleSetModel"]>[0]);
       case MSG.remoteSessionSetEffort:
         return await this.host.handleSetEffort(payload as unknown as Parameters<RemoteExecutionHost["handleSetEffort"]>[0]);
+      case MSG.remoteAgentsList:
+        return { agents: [...this.allowedAgents].map((name) => ({ name })) };
       case MSG.remoteModelCatalogRead:
         return await this.host.handleReadModelCatalog(payload as unknown as Parameters<RemoteExecutionHost["handleReadModelCatalog"]>[0]);
       case MSG.remoteSessionNativeHistory:

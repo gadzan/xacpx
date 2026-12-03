@@ -1104,6 +1104,14 @@ export function createChannelConsumerLocks(
     }));
 }
 
+export function createCliBuildAppAdapter(
+  deps: Omit<import("./main").RuntimeDeps, "remoteExecutionState">,
+  build: typeof import("./main").buildApp,
+) {
+  return (paths: Parameters<typeof build>[0], runtimeDeps?: { remoteExecutionState?: import("./main").RemoteExecutionState }) =>
+    build(paths, { ...runtimeDeps, ...deps });
+}
+
 export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRunOnboardingPlan } = {}): Promise<void> {
   const [{ buildApp, resolveRuntimePaths, prepareChannelMedia }, { runConsole }] = await Promise.all([
     import("./main"),
@@ -1148,15 +1156,14 @@ export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRun
 
   const firstRunOnboarding = options.firstRunOnboarding ?? decodeFirstRunOnboarding(coreEnv("FIRST_RUN_ONBOARDING"));
   await runConsole(runtimePaths, {
-    buildApp: (paths) =>
-      buildApp(paths, {
-        defaultLoggingLevel: resolveCliEntryPath().includes(`${sep}src${sep}`) ? "debug" : "info",
-        channel: channelRegistry,
-        // Only the console that won the consumer lock may sweep the durable
-        // orphan registry; every other process (a one-shot CLI run) must not.
-        canReapQueueOwners: () => ownsRuntime,
-        ...windowsDaemonRuntimeDeps,
-      }),
+    buildApp: createCliBuildAppAdapter({
+      defaultLoggingLevel: resolveCliEntryPath().includes(`${sep}src${sep}`) ? "debug" : "info",
+      channel: channelRegistry,
+      // Only the console that won the consumer lock may sweep the durable
+      // orphan registry; every other process (a one-shot CLI run) must not.
+      canReapQueueOwners: () => ownsRuntime,
+      ...windowsDaemonRuntimeDeps,
+    }, buildApp),
     afterConsumerLockAcquired: async () => {
       await publishGeneration?.();
       ownsRuntime = true;

@@ -13,8 +13,14 @@ export interface SwitchTarget {
   /** Omitted or equal to the current instance: same machine. */
   instanceId?: string;
   agent: string;
+  /** Omitted: preserve on the same agent, use the new agent default after an agent change. */
   model?: string;
+  /** Explicitly clear a forced model and rebuild on the adapter default. */
+  resetModel?: true;
+  /** Omitted: preserve on the same agent, use the new agent default after an agent change. */
   effort?: string;
+  /** Explicitly clear a forced effort and rebuild on the adapter default. */
+  resetEffort?: true;
 }
 
 export interface SwitchIntentRecord {
@@ -142,9 +148,12 @@ export function classifySwitchPlan(
     };
   }
   const changes: Array<"model" | "effort"> = [];
-  if (!sameText(target.model, current.model)) changes.push("model");
-  if (!sameText(target.effort, current.effort)) changes.push("effort");
+  if (target.resetModel ? current.model !== undefined : target.model !== undefined && !sameText(target.model, current.model)) changes.push("model");
+  if (target.resetEffort ? current.effort !== undefined : target.effort !== undefined && !sameText(target.effort, current.effort)) changes.push("effort");
   if (changes.length === 0) return { kind: "noop" };
+  if (target.resetModel || target.resetEffort) {
+    return { kind: "rebuild", reason: "hot-switch-unsupported", fallback: "full-handoff" };
+  }
   if (!capabilities.hotModelSwitch) {
     return { kind: "rebuild", reason: "hot-switch-unsupported", fallback: "full-handoff" };
   }

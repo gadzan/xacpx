@@ -2686,6 +2686,35 @@ export async function buildApp(
       if (transport.releaseLogicalSession) await transport.releaseLogicalSession(session);
       else await transport.freeWarmProcess?.(session);
     },
+    validateDirectTarget: async (target, workspace) => {
+      const instanceId = target.instanceId;
+      if (!instanceId || instanceId === (remoteExecutionState.instanceId ?? "local")) return;
+      const list = transport.listRemoteAgents;
+      if (!list) throw new Error("remote agent discovery is unavailable");
+      const agents = await list.call(transport, instanceId);
+      if (!agents.some((agent) => agent.name === target.agent)) {
+        throw new Error(`agent "${target.agent}" is not allowed on the selected instance`);
+      }
+      if (target.model === undefined && target.effort === undefined) return;
+      const probe = transport.probeAgentCapabilities;
+      if (!probe) throw new Error("remote model discovery is unavailable");
+      const launch = sessions.resolveSession("remote-discovery", target.agent, workspace, "remote-discovery", { guardAcpOutput: true });
+      const result = await probe.call(transport, { agent: target.agent, cwd: launch.cwd, executionInstanceId: instanceId });
+      if (!result.ok) throw new Error(result.message);
+      if (target.model !== undefined && !result.models.some((model) => model.modelId === target.model)) {
+        throw new Error(`model "${target.model}" is not available on the selected instance`);
+      }
+      if (target.effort !== undefined && !result.efforts.includes(target.effort)) {
+        throw new Error(`effort "${target.effort}" is not available on the selected instance`);
+      }
+    },
+    verifyDirectEngine: async (binding, assertStillDispatchable) => {
+      assertStillDispatchable?.();
+      const session = sessions.getResolvedSessionByInternalAlias(binding.sessionAlias);
+      if (!session) throw new Error("direct session is not materialized");
+      await transport.ensureSession(session);
+      if (!await transport.hasSession(session)) throw new Error(`direct session "${session.alias}" could not be verified`);
+    },
     resumeDirectEngine: async ({ binding, anchor, target, execution, executionPolicy, assertStillDispatchable }) => {
       assertStillDispatchable?.();
       const previous = sessions.getLogicalSessionRecord(binding.sessionAlias);
@@ -2693,17 +2722,23 @@ export async function buildApp(
       const snapshot = structuredClone(previous);
       const freshName = sessions.buildFreshTransportSession(previous.transport_session);
       const candidate = sessions.resolveSession(binding.sessionAlias, target.agent, execution.workspace, freshName, { guardAcpOutput: true });
-      let fresh: ResolvedSession;
+      let fresh: ResolvedSession | undefined;
       try {
         fresh = await sessions.replaceSessionSwitchBinding(binding.sessionAlias, candidate, target);
         await transport.resumeAgentSession(fresh, anchor.agentSessionId);
         if (!await transport.hasSession(fresh)) throw new Error(`resumed transport session "${fresh.transportSession}" could not be verified`);
       } catch {
+        if (fresh) await transport.releaseLogicalSession?.(fresh).catch(() => {});
         await sessions.rollbackSessionRecord(binding.sessionAlias, snapshot);
         return false;
       }
+      if (!fresh) return false;
       const runtime = conversationRuntimeRef;
-      if (!runtime) return false;
+      if (!runtime) {
+        await transport.releaseLogicalSession?.(fresh).catch(() => {});
+        await sessions.rollbackSessionRecord(binding.sessionAlias, snapshot);
+        return false;
+      }
       try {
         const resumedBinding = await runtime.botRuntime.getOrCreateDirectSession({
           botId: binding.botId,
@@ -2716,6 +2751,7 @@ export async function buildApp(
         });
         return resumedBinding.scope === "bot-direct" ? resumedBinding : false;
       } catch {
+        if (fresh) await transport.releaseLogicalSession?.(fresh).catch(() => {});
         await sessions.rollbackSessionRecord(binding.sessionAlias, snapshot);
         return false;
       }

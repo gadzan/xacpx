@@ -16,6 +16,7 @@ import {
   REMOTE_SESSION_MAX_LEASES,
   type RemoteSessionEventPayload,
   type RemoteSessionRequestPayload,
+  type RemoteModelCatalogReadPayload,
   type RemoteSessionRequestType,
   validateInteractionRequest,
   validateInteractionWithdraw,
@@ -1110,9 +1111,10 @@ export class InstanceGateway {
 
     // Never trust a sourceInstanceId supplied in the frame.
     const forwarded = { ...parsed, sourceInstanceId: authed.instanceId } as RemoteSessionRequestPayload;
+    const leaseParsed = parsed as Extract<RemoteSessionRequestPayload, { leaseId: string }>;
     if (type === MSG.remoteSessionOpen) {
       this.pruneRemoteLeases();
-      const existing = this.remoteSessionLeases.get(parsed.leaseId);
+      const existing = this.remoteSessionLeases.get(leaseParsed.leaseId);
       if (existing && (existing.sourceInstanceId !== authed.instanceId
         || existing.targetInstanceId !== parsed.targetInstanceId
         || existing.accountId !== authed.accountId)) {
@@ -1126,7 +1128,7 @@ export class InstanceGateway {
       // Pre-reserve the binding BEFORE forwarding. B may emit its first event
       // (or reverse exec call) before the open response reaches A; the lease
       // must already exist so that first frame is routed rather than dropped.
-      this.remoteSessionLeases.set(parsed.leaseId, {
+      this.remoteSessionLeases.set(leaseParsed.leaseId, {
         sourceInstanceId: authed.instanceId,
         targetInstanceId: parsed.targetInstanceId,
         accountId: authed.accountId,
@@ -1135,7 +1137,7 @@ export class InstanceGateway {
       const createdHere = !existing;
       this.sendRequest(parsed.targetInstanceId, type, forwarded)
         .then((result) => {
-          if (createdHere && isErrorPayload(result)) this.remoteSessionLeases.delete(parsed.leaseId);
+          if (createdHere && isErrorPayload(result)) this.remoteSessionLeases.delete(leaseParsed.leaseId);
           respond(result);
         })
         .catch((error) => {
@@ -1151,7 +1153,18 @@ export class InstanceGateway {
       return true;
     }
 
-    const lease = this.authorizedRemoteLease(authed, parsed.leaseId, "source");
+    if (type === MSG.remoteAgentsList
+      || (type === MSG.remoteModelCatalogRead && (parsed as RemoteModelCatalogReadPayload).probe === true)) {
+      this.sendRequest(parsed.targetInstanceId, type, forwarded)
+        .then(respond)
+        .catch((error) => respond(errorPayload(
+          (error as Error & { code?: string }).code ?? "DELIVERY_FAILED",
+          error instanceof Error ? error.message : String(error),
+        )));
+      return true;
+    }
+
+    const lease = this.authorizedRemoteLease(authed, leaseParsed.leaseId, "source");
     if (!lease || lease.targetInstanceId !== parsed.targetInstanceId) {
       respond(errorPayload("DELIVERY_DENIED", "No remote session lease matches this source and target"));
       return true;
@@ -1164,7 +1177,7 @@ export class InstanceGateway {
       .then((result) => {
         if (type === MSG.remoteSessionClose && !isErrorPayload(result)
           && (result as { ok?: unknown } | null)?.ok === true) {
-          this.remoteSessionLeases.delete(parsed.leaseId);
+          this.remoteSessionLeases.delete(leaseParsed.leaseId);
         }
         respond(result);
       })

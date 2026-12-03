@@ -33,6 +33,7 @@ import type {
   XacpxTurnResult,
 } from "../bridge/engine/runtime/runtime-contract";
 import { machineToolNameOf } from "../transport/machine-tool-name";
+import { stripAgentHandoff } from "../handoff/agent-handoff";
 import {
   materializeShadowWorkspace,
   type ProjectInstructionSnapshot,
@@ -371,6 +372,8 @@ export class RemoteExecutionHost {
       agentCommand: argv,
       cwd,
       ...(this.options.agentProcessEnv ? { agentProcessEnv: this.options.agentProcessEnv } : {}),
+      ...(this.options.agentProcessEnvAllow ? { agentProcessEnvAllow: this.options.agentProcessEnvAllow } : {}),
+      ...(this.options.agentProcessEnvBlock ? { agentProcessEnvBlock: this.options.agentProcessEnvBlock } : {}),
     });
     if (!result.ok) {
       throw new RemoteExecutionError("REMOTE_MODEL_CATALOG_FAILED", result.message ?? "Model catalog is unavailable");
@@ -388,8 +391,10 @@ export class RemoteExecutionHost {
     return {
       messages: messages.map((message) => ({
         role: message.role,
-        text: message.parts.filter((part) => part.type === "text").map((part) => String(part.text ?? "")).join("\n"),
-        parts: message.parts.map((part) => ({ ...part, kind: part.type })),
+        text: stripAgentHandoff(message.parts.filter((part) => part.type === "text").map((part) => String(part.text ?? "")).join("\n")),
+        parts: message.parts.map((part) => ({ ...part, kind: part.type,
+          ...(part.type === "text" && typeof part.text === "string" ? { text: stripAgentHandoff(part.text) } : {}),
+        })),
       })),
     };
   }

@@ -1,6 +1,7 @@
 import type { NonInteractivePermissions, PermissionMode } from "../config/types";
 import type { SessionTransportEngine } from "../state/types";
 import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
+import type { EnforcedExecutionPolicy } from "../adapters/conversation-effect-policy";
 import type { NativeHistoryMessage } from "./native-session-history";
 import type { QuotaManager } from "../weixin/messaging/quota-manager.js";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
@@ -100,6 +101,8 @@ export interface ResolvedSession {
   displayName?: string;
   /** Optional remote execution target; omitted means this daemon's machine. */
   executionInstanceId?: string;
+  /** Enforced executor constraint; remote execution currently fails closed. */
+  executionPolicy?: EnforcedExecutionPolicy;
   workspace: string;
   transportSession: string;
   source?: "xacpx" | "agent-side";
@@ -253,6 +256,8 @@ export interface SessionTransport {
   tailSessionHistory(session: ResolvedSession, lines: number): Promise<{ text: string }>;
   /** Target-aware native history read used by remote execution. */
   readNativeHistory?(session: ResolvedSession, limit?: number): Promise<{ messages: NativeHistoryMessage[] }>;
+  /** Discover agents explicitly exposed by a remote instance. */
+  listRemoteAgents?(instanceId: string): Promise<Array<{ name: string; driver?: string }>>;
   prompt(
     session: ResolvedSession,
     text: string,

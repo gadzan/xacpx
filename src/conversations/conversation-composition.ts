@@ -11,7 +11,7 @@ import type { BotConversationWork } from "../bots/bot-service";
 import type { AppConfig } from "../config/types";
 import { ConversationError } from "./conversation-error";
 import type { ConversationExecutionPort } from "./conversation-execution-port";
-import type { ConversationProductEventSink } from "./conversation-product-events";
+import { emitConversationProductEvent, type ConversationProductEventSink } from "./conversation-product-events";
 import type { ControlEventBus } from "../control/control-event-bus";
 import { MemberTurnTraceRecorder } from "./member-turn-trace-recorder";
 import { resolveRuntimeDirFromConfigPath } from "../daemon/daemon-files";
@@ -108,6 +108,8 @@ export interface CreateConversationRuntimeInput {
   switchCapabilities?: BotRuntimeManagerOptions["switchCapabilities"];
   /** Production eager native resume seam for Direct Topic switches. */
   resumeDirectEngine?: BotRuntimeManagerOptions["resumeDirectEngine"];
+  validateDirectTarget?: BotRuntimeManagerOptions["validateDirectTarget"];
+  verifyDirectEngine?: BotRuntimeManagerOptions["verifyDirectEngine"];
   onProductEvent?: ConversationProductEventSink;
   controlEvents?: ControlEventBus;
   onTraceError?: (error: unknown) => void;
@@ -204,6 +206,8 @@ export async function createConversationRuntime(
     ...(input.instanceId ? { instanceId: input.instanceId } : {}),
     ...(input.switchCapabilities ? { switchCapabilities: input.switchCapabilities } : {}),
     ...(input.resumeDirectEngine ? { resumeDirectEngine: input.resumeDirectEngine } : {}),
+    ...(input.validateDirectTarget ? { validateDirectTarget: input.validateDirectTarget } : {}),
+    ...(input.verifyDirectEngine ? { verifyDirectEngine: input.verifyDirectEngine } : {}),
     forkHandoffs: {
       getTopicForkHandoff: (topicId: string) => store.getTopicForkHandoff(topicId),
     },
@@ -263,6 +267,10 @@ export async function createConversationRuntime(
     authorityEpoch: input.authorityEpoch ?? randomUUID(),
     ...(input.ownerId ? { ownerId: input.ownerId } : {}),
     ...(input.onProductEvent ? { onProductEvent: input.onProductEvent } : {}),
+    onTopicChanged: (topicId) => {
+      const topic = input.state.conversation_topics[topicId];
+      if (topic) emitConversationProductEvent(input.onProductEvent, { type: "conversation-topic-changed", topic });
+    },
     ...(input.now ? { now: input.now } : {}),
     ...(input.leaseMs !== undefined ? { leaseMs: input.leaseMs } : {}),
     ...(input.leaseScheduler ? { leaseScheduler: input.leaseScheduler } : {}),
