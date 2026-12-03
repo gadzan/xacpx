@@ -1830,6 +1830,8 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   ): TopicSummaryDto {
     const conversationKey = `${instanceId}:${incoming.conversationId}`;
     const key = topicSwitchKey(instanceId, incoming.conversationId, incoming.id);
+    const currentGeneration = current?.contextGeneration ?? topicSwitchWatermarks.get(key)?.generation ?? 1;
+    if (current && (incoming.contextGeneration ?? 1) < currentGeneration) return current;
     const highWater = topicSwitchRevisions[key] ?? 0;
     const tombstone = topicSwitchTombstones[key] ?? 0;
     const localChanged = (topicSwitchEpochs[conversationKey] ?? 0) !== epochAtRequest;
@@ -1961,11 +1963,14 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   function upsertTopic(targetInstanceId: string, topic: TopicSummaryDto): void {
     const key = `${targetInstanceId}:${topic.conversationId}`;
     if (retiredTopicIds[key]?.has(topic.id)) return;
-    topicsSeq[key] = (topicsSeq[key] ?? 0) + 1;
     const currentList = topicsByConversation.value[key] ?? [];
     const previous = currentList.find((item) => item.id === topic.id);
     const idx = currentList.findIndex((item) => item.id === topic.id);
     const switchKey = topicSwitchKey(targetInstanceId, topic.conversationId, topic.id);
+    const generation = topic.contextGeneration ?? 1;
+    const knownGeneration = Math.max(previous?.contextGeneration ?? 1, topicSwitchWatermarks.get(switchKey)?.generation ?? 1);
+    if (generation < knownGeneration) return;
+    topicsSeq[key] = (topicsSeq[key] ?? 0) + 1;
     const highWater = topicSwitchRevisions[switchKey] ?? 0;
     const tombstone = topicSwitchTombstones[switchKey] ?? 0;
     let nextTopic = topic;
@@ -5133,23 +5138,24 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           else delete topic.executionInstanceId;
         }
       }
-      if (!newer) return;
-      const pending = topicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId);
-      if (pending) {
-        const pendingTarget: EffectiveExecutionTarget = {
-          instanceId: normalizeExecutionInstanceId(pending.target.instanceId, event.instanceId),
-          agent: pending.target.agent,
-          model: pending.target.resetModel ? undefined : pending.target.model,
-          effort: pending.target.resetEffort ? undefined : pending.target.effort,
-        };
-        const boundaryTarget: EffectiveExecutionTarget = {
-          instanceId: normalizeExecutionInstanceId(mergedTarget.instanceId, event.instanceId),
-          agent: mergedTarget.agent,
-          model: mergedTarget.resetModel ? undefined : mergedTarget.model,
-          effort: mergedTarget.resetEffort ? undefined : mergedTarget.effort,
-        };
-        if (sameExecutionTarget(pendingTarget, boundaryTarget) && at >= Date.parse(pending.requestedAt)) {
-          writeTopicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId, undefined, pending.revision);
+      if (newer) {
+        const pending = topicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId);
+        if (pending) {
+          const pendingTarget: EffectiveExecutionTarget = {
+            instanceId: normalizeExecutionInstanceId(pending.target.instanceId, event.instanceId),
+            agent: pending.target.agent,
+            model: pending.target.resetModel ? undefined : pending.target.model,
+            effort: pending.target.resetEffort ? undefined : pending.target.effort,
+          };
+          const boundaryTarget: EffectiveExecutionTarget = {
+            instanceId: normalizeExecutionInstanceId(mergedTarget.instanceId, event.instanceId),
+            agent: mergedTarget.agent,
+            model: mergedTarget.resetModel ? undefined : mergedTarget.model,
+            effort: mergedTarget.resetEffort ? undefined : mergedTarget.effort,
+          };
+          if (sameExecutionTarget(pendingTarget, boundaryTarget) && at >= Date.parse(pending.requestedAt)) {
+            writeTopicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId, undefined, pending.revision);
+          }
         }
       }
     }

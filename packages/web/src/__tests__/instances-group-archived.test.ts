@@ -134,6 +134,35 @@ test("refresh refetches at least one page for an empty loaded group so new archi
   vi.restoreAllMocks();
 });
 
+test("group refresh re-captures its epoch after a mid-flight switch and converges once", async () => {
+  const store = seed();
+  const { api } = await import("../api/client");
+  const rpc = vi.spyOn(api, "rpc");
+  rpc.mockResolvedValueOnce({ sessions: [sleeping("s1")], hasMore: false });
+  await store.loadGroupArchivedSessions("i1", "workspace", "backend");
+  rpc.mockClear();
+
+  let resolveStale!: (value: unknown) => void;
+  rpc.mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }) as never);
+  rpc.mockResolvedValue({ sessions: [sleeping("fresh")], hasMore: false });
+  store.refreshLoadedGroupArchivedSessions("i1");
+  const state = store.byId("i1")!.groupArchived![groupArchivedKey("workspace", "backend")]!;
+  await vi.waitFor(() => expect(state.loading).toBe(true));
+
+  // A different pane committed a switch while this grouped page was hanging.
+  store.applySessionSwitchSnapshot("i1", "active", {
+    consumedRevision: 3,
+    effectiveTarget: { agent: "claude", model: "sonnet" },
+  });
+  resolveStale({ sessions: [sleeping("stale")], hasMore: false });
+
+  await vi.waitFor(() => expect(store.byId("i1")!.groupArchived![groupArchivedKey("workspace", "backend")]!.loading).toBe(false));
+  const archivedCalls = rpc.mock.calls.filter((call) => (call[2] as { archivedOnly?: boolean })?.archivedOnly);
+  expect(archivedCalls).toHaveLength(2);
+  expect(store.byId("i1")!.groupArchived![groupArchivedKey("workspace", "backend")]!.sessions.map((session) => session.alias)).toEqual(["fresh"]);
+  vi.restoreAllMocks();
+});
+
 test("replays sessions-changed during an in-flight append page and discards the stale result", async () => {
   vi.useFakeTimers();
   try {

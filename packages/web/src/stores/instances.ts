@@ -855,6 +855,9 @@ export const useInstancesStore = defineStore("instances", () => {
         const merged = mergeEffectiveTarget(row.effectiveTarget, snapshot.effectiveTarget);
         row.effectiveTarget = merged;
         row.agent = merged.agent;
+        const driver = byId(instanceId)?.agents.find((agent) => agent.name === merged.agent)?.driver;
+        if (driver) row.driver = driver;
+        else delete row.driver;
         if (merged.instanceId !== undefined) row.executionInstanceId = merged.instanceId;
         else delete row.executionInstanceId;
         changed = true;
@@ -908,11 +911,17 @@ export const useInstancesStore = defineStore("instances", () => {
       if (next.effectiveTarget.instanceId !== undefined) next.executionInstanceId = next.effectiveTarget.instanceId;
       else delete next.executionInstanceId;
       if (previous?.agent === next.agent && previous.driver) next.driver = previous.driver;
+      else if (previous) {
+        const driver = byId(instanceId)?.agents.find((agent) => agent.name === next.agent)?.driver;
+        if (driver) next.driver = driver;
+        else delete next.driver;
+      }
     } else if (previous && (!allowEffectiveTarget || localChanged)) {
       // An older row was rejected: keep the Agent-derived presentation fields
       // atomically with the effective target instead of flashing the old Agent.
       next.agent = previous.agent;
-      if (previous.driver) next.driver = previous.driver;
+      const driver = previous.driver ?? byId(instanceId)?.agents.find((agent) => agent.name === previous.agent)?.driver;
+      if (driver) next.driver = driver;
       else delete next.driver;
       if (localChanged && previous.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
     } else if (localChanged && previous?.executionInstanceId !== undefined) {
@@ -1115,12 +1124,12 @@ export const useInstancesStore = defineStore("instances", () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
       if (!pendingGroupArchivedRefreshes.has(pk)) return;
     }
-    const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
     const scope = `group-archived:${mode}:${groupKey}`;
-    const sessionsListEpochAtRequest = beginSessionsListRequest(instanceId, scope);
     patchGroupArchivedState(instanceId, mode, groupKey, { loading: true });
     try {
       await drainPendingRefresh(pendingGroupArchivedRefreshes, pk, async () => {
+        const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
+        const sessionsListEpochAtRequest = beginSessionsListRequest(instanceId, scope);
         const target = Math.max(GROUP_ARCHIVED_PAGE, loadedCount);
         let offset = 0;
         const all: SessionRow[] = [];
