@@ -135,6 +135,37 @@ describe("seamless session switch store", () => {
     expect(store.findSessionRow("i1", "backend")?.pendingSwitch).toBeUndefined();
   });
 
+  it("does not let an authoritative event overwrite a newer local revision or effective target", () => {
+    const store = useInstancesStore();
+    const row = store.findSessionRow("i1", "backend")!;
+    const pending4 = { ...pending3, revision: 4, target: { agent: "claude", model: "sonnet-4" } };
+    const effective4 = { agent: "claude", model: "sonnet-4", effort: "high" };
+    store.writeSessionPendingSwitch("i1", "backend", pending4);
+    row.effectiveTarget = effective4;
+    row.executionInstanceId = "i2";
+    store.applySessionSwitchSnapshot("i1", "backend", {
+      consumedRevision: 2,
+      pendingSwitch: pending3,
+      effectiveTarget: pending3.target,
+    });
+    expect(row.pendingSwitch).toEqual(pending4);
+    expect(row.effectiveTarget).toEqual(effective4);
+    expect(row.executionInstanceId).toBe("i2");
+  });
+
+  it("merges a sparse authoritative local target and clears the old remote execution id", () => {
+    const store = useInstancesStore();
+    const row = store.findSessionRow("i1", "backend")!;
+    row.effectiveTarget = { agent: "codex", model: "gpt-5", effort: "high" };
+    row.executionInstanceId = "i2";
+    store.applySessionSwitchSnapshot("i1", "backend", {
+      consumedRevision: 1,
+      effectiveTarget: { agent: "codex" },
+    });
+    expect(row.effectiveTarget).toEqual({ agent: "codex", model: "gpt-5", effort: "high" });
+    expect(row.executionInstanceId).toBeUndefined();
+  });
+
   it("falls back to legacy model/effort RPCs on HTTP 200 unsupported-rpc", async () => {
     rpc.mockResolvedValueOnce({ error: { code: "unsupported-rpc", message: "old core" } });
     rpc.mockResolvedValueOnce({ ok: true, current: "sonnet" });
@@ -314,6 +345,39 @@ describe("seamless Direct Bot topic switch store", () => {
     resolveList({ topics: [{ id: "topic-1", conversationId: "conv-1", title: "T", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z", pendingSwitch: topicPending }] });
     await loading;
     expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toBeUndefined();
+  });
+
+  it("applies a real-time boundary to the reactive Topic effective target immediately", () => {
+    const store = useDirectBotsStore();
+    store.topicsByConversation["i1:conv-1"] = [{
+      id: "topic-1", conversationId: "conv-1", title: "T", status: "active",
+      createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z",
+      effectiveTarget: { agent: "codex", model: "old", effort: "low" },
+    }];
+    const message: ConversationMessageDto = {
+      id: "boundary-reactive", conversationId: "conv-1", topicId: "topic-1", seq: 2, role: "system", content: "private", createdAt: "2026-12-03T00:00:20.000Z",
+      agentSwitch: { switchId: "new-reactive", fromTarget: { agent: "codex" }, toTarget: { agent: "claude", model: "sonnet" }, handoffMode: "full", clearEpoch: 0, resumeUsed: false },
+    };
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "conversation-message", message } } as WebServerEvent);
+    expect(store.topicsByConversation["i1:conv-1"]?.[0]?.effectiveTarget).toMatchObject({ agent: "claude", model: "sonnet" });
+    expect(store.topicEffectiveTarget("i1", "conv-1", "topic-1", { instanceId: "i1", agent: "codex" })).toMatchObject({ agent: "claude", model: "sonnet" });
+  });
+
+  it("keeps the complete newer Topic row when an older list response lands", async () => {
+    const store = useDirectBotsStore();
+    seedTopic();
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = store.loadTopics("i1", "conv-1");
+    const latest = {
+      id: "topic-1", conversationId: "conv-1", title: "Latest title", status: "archived" as const,
+      createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:20.000Z",
+      contextGeneration: 3, effectiveTarget: { agent: "claude", model: "sonnet" }, executionInstanceId: "i2",
+    };
+    store.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "conversation-topic-changed", topic: latest } } as WebServerEvent);
+    resolveList({ topics: [{ id: "topic-1", conversationId: "conv-1", title: "Old title", status: "active", createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:01.000Z", contextGeneration: 1, effectiveTarget: { agent: "codex", model: "old" } }] });
+    await loading;
+    expect(store.topicsByConversation["i1:conv-1"]?.[0]).toMatchObject(latest);
   });
 
   it("updates topic switch state for a non-selected instance so split columns converge", () => {

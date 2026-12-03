@@ -182,6 +182,7 @@ test.describe("seamless in-conversation switch", () => {
     const panel = page.getByTestId("seamless-switch-panel");
     await expect(panel).toBeVisible();
     const machine = page.getByTestId("seamless-switch-machine");
+    await expect(machine.locator("option")).toHaveCount(2);
     await expect(machine.locator("option")).toContainText(["This machine · e2e-pc", "e2e-mac"]);
     await machine.selectOption("i2");
     await expect(page.getByTestId("seamless-switch-agent")).toHaveValue("remote-claude");
@@ -200,6 +201,7 @@ test.describe("seamless in-conversation switch", () => {
     await page.getByTestId("seamless-switch-button").click();
     await page.getByTestId("seamless-switch-machine").selectOption("");
     await expect(page.getByTestId("seamless-switch-agent")).toHaveValue("codex");
+    await page.getByTestId("seamless-switch-model").fill("gpt-5.2");
     await page.getByTestId("apply-seamless-switch").click();
     await expect.poll(() => harness.switchRequests.length).toBe(2);
     expect(harness.switchRequests[1]?.target).toMatchObject({ instanceId: "i1", agent: "codex" });

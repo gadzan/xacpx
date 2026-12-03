@@ -6,6 +6,7 @@ import { i18n } from "../i18n";
 import { useInstancesStore } from "../stores/instances";
 import SeamlessSwitchControl from "../components/SeamlessSwitchControl.vue";
 import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
+import ExecutionMachineSelect from "../components/ExecutionMachineSelect.vue";
 import { completeExecutionTarget, executionTargetKey, sameExecutionTarget } from "../lib/execution-target";
 
 beforeEach(() => setActivePinia(createPinia()));
@@ -145,6 +146,36 @@ describe("SeamlessSwitchControl", () => {
     expect((byTest("seamless-switch-agent") as HTMLSelectElement).value).toBe("codex");
     wrapper.unmount();
   });
+  it("restores the effective model and effort when switching back to the current machine and Agent", async () => {
+    const instances = useInstancesStore();
+    instances.instances = [
+      { id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [{ name: "codex", driver: "codex" }], workspaces: [], agentCatalog: [], sessions: [] },
+      { id: "i2", name: "mac", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [{ name: "claude", driver: "claude" }], workspaces: [], agentCatalog: [], sessions: [] },
+    ] as never;
+    vi.spyOn(instances, "loadExecutionAgents").mockImplementation(async (_owner, target) => target === "i2" ? [{ name: "claude", driver: "claude" }] : [{ name: "codex", driver: "codex" }]);
+    vi.spyOn(instances, "getAgentCapabilities").mockResolvedValue(readyCapability("runtime", [{ modelId: "catalog-default" }], { fetchedAt: "now", appliedModelId: "catalog-default" }));
+    const wrapper = mount(SeamlessSwitchControl, {
+      attachTo: document.body,
+      props: {
+        instanceId: "i1", agent: "codex", workspace: "repo",
+        effectiveTarget: { instanceId: "i1", agent: "codex", model: "gpt-5", effort: "high" },
+        pending: { target: { instanceId: "i2", agent: "claude", model: "sonnet" }, revision: 7, clearEpoch: 0, createdAt: "now" },
+      },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get('[data-test="seamless-switch-button"]').trigger("click");
+    await flushPromises();
+    const machine = byTest("seamless-switch-machine") as HTMLSelectElement;
+    machine.value = "";
+    machine.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushPromises();
+    expect((byTest("seamless-switch-model") as HTMLInputElement).value).toBe("gpt-5");
+    expect((byTest("model-picker-effort") as HTMLInputElement).value).toBe("high");
+    byTest("apply-seamless-switch").click();
+    expect(wrapper.emitted("cancel")).toEqual([[7]]);
+    expect(wrapper.emitted("apply")).toBeUndefined();
+    wrapper.unmount();
+  });
 });
 
 describe("execution identity", () => {
@@ -156,6 +187,22 @@ describe("execution identity", () => {
     expect(executionTargetKey(current)).not.toBe(executionTargetKey({ ...current, instanceId: "i2" }));
     expect(completeExecutionTarget({ instanceId: "i2", agent: "codex" }, current))
       .toEqual({ instanceId: "i2", agent: "codex", resetModel: true, resetEffort: true });
+  });
+});
+
+describe("ExecutionMachineSelect", () => {
+  it("renders one canonical owner option and binds the select id", () => {
+    useInstancesStore().instances = [
+      { id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [], workspaces: [], agentCatalog: [], sessions: [] },
+      { id: "i2", name: "mac", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [], workspaces: [], agentCatalog: [], sessions: [] },
+    ] as never;
+    const wrapper = mount(ExecutionMachineSelect, {
+      props: { modelValue: "i1", ownerInstanceId: "i1", id: "machine-select", testId: "machine-select" },
+      global: { plugins: [i18n] },
+    });
+    expect(wrapper.findAll("option").map((option) => option.attributes("value"))).toEqual(["", "i2"]);
+    expect(wrapper.get("select").attributes("id")).toBe("machine-select");
+    expect((wrapper.get("select").element as HTMLSelectElement).value).toBe("");
   });
 });
 

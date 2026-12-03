@@ -150,20 +150,30 @@ async function openPanel(): Promise<void> {
 
 function onAgentChange(agent: string): void {
   selectedAgent.value = agent;
-  selectedModel.value = undefined;
-  selectedEffort.value = undefined;
-  void loadCapabilities(agent, true);
+  const returningToEffective = selectedExecutionInstanceId.value === currentTarget.value.instanceId
+    && agent === currentTarget.value.agent;
+  selectedModel.value = returningToEffective ? currentTarget.value.model : undefined;
+  selectedEffort.value = returningToEffective ? currentTarget.value.effort : undefined;
+  void loadCapabilities(agent, !returningToEffective);
 }
 
 async function onMachineChange(executionInstanceId: string): Promise<void> {
   const target = normalizeExecutionInstanceId(executionInstanceId, props.instanceId ?? "");
   if (target === selectedExecutionInstanceId.value) return;
   selectedExecutionInstanceId.value = target;
-  selectedModel.value = undefined;
-  selectedEffort.value = undefined;
+  const returningToEffective = target === currentTarget.value.instanceId
+    && selectedAgent.value === currentTarget.value.agent;
+  selectedModel.value = returningToEffective ? currentTarget.value.model : undefined;
+  selectedEffort.value = returningToEffective ? currentTarget.value.effort : undefined;
   capability.value = { status: "loading" };
   await loadAgentsFor(target, selectedAgent.value);
-  if (selectedAgent.value) await loadCapabilities(selectedAgent.value, true);
+  const sameEffectiveAgent = target === currentTarget.value.instanceId
+    && selectedAgent.value === currentTarget.value.agent;
+  if (sameEffectiveAgent) {
+    selectedModel.value = currentTarget.value.model;
+    selectedEffort.value = currentTarget.value.effort;
+  }
+  if (selectedAgent.value) await loadCapabilities(selectedAgent.value, !sameEffectiveAgent);
 }
 
 function apply(): void {

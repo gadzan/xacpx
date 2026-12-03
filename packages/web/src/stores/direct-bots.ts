@@ -47,7 +47,7 @@ import { useConversationCommandsStore } from "./conversation-commands";
 import { useDirectComposerStore } from "./direct-composer";
 import { pushToast } from "../lib/use-toasts";
 import { isActiveRunState, probeExecutingTopics, sortTopicsNewestFirst } from "../lib/topic-order";
-import { normalizeExecutionInstanceId, sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
+import { mergeEffectiveTarget, normalizeExecutionInstanceId, sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
 
 export interface DirectCancelScope {
   kind: "direct";
@@ -1888,16 +1888,13 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       for (const topic of incoming) {
         const mergedPending = mergeTopicSwitchSnapshot(targetInstanceId, currentById.get(topic.id), topic, switchEpochAtRequest);
         const latest = currentById.get(topic.id);
-        merged[topic.id] = latest
-          ? {
-            ...mergedPending,
-            contextGeneration: latest.contextGeneration,
-            status: latest.status,
-            effectiveTarget: latest.effectiveTarget,
-            executionInstanceId: latest.executionInstanceId,
-            executionTarget: latest.executionTarget,
-          }
-          : mergedPending;
+        if (latest) {
+          merged[topic.id] = { ...latest };
+          if (mergedPending.pendingSwitch) merged[topic.id]!.pendingSwitch = mergedPending.pendingSwitch;
+          else delete merged[topic.id]!.pendingSwitch;
+        } else {
+          merged[topic.id] = mergedPending;
+        }
       }
       for (const topic of currentList) merged[topic.id] = merged[topic.id] ?? topic;
       const next = Object.values(merged);
@@ -5043,14 +5040,21 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       const key = topicSwitchKey(event.instanceId, msg.conversationId, msg.topicId);
       const at = Date.parse(msg.createdAt);
       const effective = effectiveTopicTargets.get(key);
+      const topic = topicsByConversation.value[`${event.instanceId}:${msg.conversationId}`]?.find((row) => row.id === msg.topicId);
+      const mergedTarget = mergeEffectiveTarget(topic?.effectiveTarget, boundary.toTarget);
       if (!effective || at >= effective.at) {
         const target: EffectiveExecutionTarget = {
-          instanceId: normalizeExecutionInstanceId(boundary.toTarget.instanceId, event.instanceId),
-          agent: boundary.toTarget.agent,
-          model: boundary.toTarget.resetModel ? undefined : boundary.toTarget.model,
-          effort: boundary.toTarget.resetEffort ? undefined : boundary.toTarget.effort,
+          instanceId: normalizeExecutionInstanceId(mergedTarget.instanceId, event.instanceId),
+          agent: mergedTarget.agent,
+          model: mergedTarget.resetModel ? undefined : mergedTarget.model,
+          effort: mergedTarget.resetEffort ? undefined : mergedTarget.effort,
         };
         effectiveTopicTargets.set(key, { target, at });
+        if (topic) {
+          topic.effectiveTarget = mergedTarget;
+          if (mergedTarget.instanceId !== undefined) topic.executionInstanceId = mergedTarget.instanceId;
+          else delete topic.executionInstanceId;
+        }
       }
       const pending = topicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId);
       if (pending) {
@@ -5061,10 +5065,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
           effort: pending.target.resetEffort ? undefined : pending.target.effort,
         };
         const boundaryTarget: EffectiveExecutionTarget = {
-          instanceId: normalizeExecutionInstanceId(boundary.toTarget.instanceId, event.instanceId),
-          agent: boundary.toTarget.agent,
-          model: boundary.toTarget.resetModel ? undefined : boundary.toTarget.model,
-          effort: boundary.toTarget.resetEffort ? undefined : boundary.toTarget.effort,
+          instanceId: normalizeExecutionInstanceId(mergedTarget.instanceId, event.instanceId),
+          agent: mergedTarget.agent,
+          model: mergedTarget.resetModel ? undefined : mergedTarget.model,
+          effort: mergedTarget.resetEffort ? undefined : mergedTarget.effort,
         };
         if (sameExecutionTarget(pendingTarget, boundaryTarget) && at >= Date.parse(pending.requestedAt)) {
           writeTopicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId, undefined, pending.revision);
