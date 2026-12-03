@@ -6,6 +6,10 @@ import {
   type SessionEffortSetResult,
   type SessionModelResult,
   type SessionModelSetResult,
+  type SessionSwitchCancelResult,
+  type SessionSwitchSetResult,
+  type SwitchIntentDto,
+  type SwitchTargetDto,
   type WebServerEvent,
 } from "@ganglion/xacpx-relay-protocol";
 import { api } from "../api/client";
@@ -90,6 +94,79 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
   function dismissModelError(): void {
     modelError.value = "";
     modelErrorSource.value = "";
+  }
+
+  function writePendingSwitch(instanceId: string, alias: string, pending: SwitchIntentDto | undefined): void {
+    const row = useInstancesStore().findSessionRow(instanceId, alias);
+    if (!row) return;
+    if (pending) row.pendingSwitch = pending;
+    else delete row.pendingSwitch;
+  }
+
+  function sessionPendingSwitch(instanceId: string | null, alias: string | null): SwitchIntentDto | undefined {
+    if (!instanceId || !alias) return undefined;
+    return useInstancesStore().findSessionRow(instanceId, alias)?.pendingSwitch;
+  }
+
+  /** Register the complete next-send target. The active turn is untouched. */
+  async function setSessionSwitch(
+    instanceId: string,
+    alias: string,
+    target: SwitchTargetDto,
+    reason?: string,
+  ): Promise<boolean> {
+    const row = useInstancesStore().findSessionRow(instanceId, alias);
+    const result = await api.rpc<SessionSwitchSetResult>(instanceId, "control.session.switch.set", {
+      sessionAlias: alias,
+      target,
+      ...(reason ? { reason } : {}),
+    }).catch(() => {
+      pushToast("error", "switch.failed");
+      return null;
+    });
+    if (!result) return false;
+    if (!isErrorPayload(result)) {
+      if (result.pending) writePendingSwitch(instanceId, alias, result.pending);
+      else void useInstancesStore().loadSessions(instanceId);
+      return true;
+    }
+    if (["unsupported-rpc", "unknown-type"].includes(result.error.code)) {
+      // Older cores still expose the immediate model/effort controls. Agent
+      // changes have no equivalent, so fail softly instead of pretending one.
+      if (row && target.agent !== row.agent) {
+        pushToast("info", "switch.agentUnsupported");
+        return false;
+      }
+      let applied = true;
+      if (target.model !== undefined && target.model !== modelCurrent.value) {
+        applied = await setModel(instanceId, alias, target.model, { optimistic: false }) && applied;
+      }
+      if (target.effort !== undefined && target.effort !== effortCurrent.value) {
+        applied = await setEffort(instanceId, alias, target.effort) && applied;
+      }
+      return applied;
+    }
+    pushToast("error", "switch.failed");
+    return false;
+  }
+
+  /** CAS cancel: a stale revision synchronizes the newer intent and is never erased. */
+  async function cancelSessionSwitch(instanceId: string, alias: string, revision: number): Promise<boolean> {
+    const result = await api.rpc<SessionSwitchCancelResult>(instanceId, "control.session.switch.cancel", {
+      sessionAlias: alias,
+      controlRevision: revision,
+    }).catch(() => {
+      pushToast("error", "switch.failed");
+      return null;
+    });
+    if (!result) return false;
+    if (isErrorPayload(result)) {
+      pushToast("error", "switch.failed");
+      return false;
+    }
+    writePendingSwitch(instanceId, alias, result.pending);
+    if (!result.cancelled) pushToast("info", "switch.cancelStale");
+    return result.cancelled;
   }
 
   function clearEffortState(): void {
@@ -532,6 +609,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     }
     if (!("sessionAlias" in e) || typeof e.sessionAlias !== "string") return;
     const context = contextKey(event.instanceId, e.sessionAlias);
+    if (e.type === "turn-started") writePendingSwitch(event.instanceId, e.sessionAlias, undefined);
     if (!isSelectedContext(context)) return;
 
     if (e.type === "turn-started") {
@@ -559,7 +637,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
 
   return {
     modelCurrent, modelAvailable, modelLoading, modelError, modelErrorSource, dismissModelError,
-    reset, loadModel, setModel,
+    reset, loadModel, setModel, setSessionSwitch, cancelSessionSwitch, sessionPendingSwitch,
     effortCurrent, effortAvailable, effortLoading, loadEffort, setEffort, waitForEffortSet,
     applyLiveEvent,
   };

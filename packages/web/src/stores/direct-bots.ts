@@ -30,6 +30,10 @@ import {
   type ConversationRunTraceDto,
   type ConversationRunTraceEventDto,
   type PlanEntryDto,
+  type PendingTopicSwitchDto,
+  type SwitchTargetDto,
+  type TopicsSwitchCancelResult,
+  type TopicsSwitchSetResult,
   type ToolStepDto,
   type TopicImpactDto,
   type TopicSummaryDto,
@@ -1976,6 +1980,65 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     }));
     upsertTopic(targetInstanceId, res.topic);
     return res.topic;
+  }
+
+  function topicPendingSwitch(instanceId: string, conversationId: string, topicId: string): PendingTopicSwitchDto | undefined {
+    return topicsByConversation.value[`${instanceId}:${conversationId}`]?.find((topic) => topic.id === topicId)?.pendingSwitch;
+  }
+
+  function writeTopicPendingSwitch(instanceId: string, conversationId: string, topicId: string, pending: PendingTopicSwitchDto | undefined): void {
+    const key = `${instanceId}:${conversationId}`;
+    const rows = topicsByConversation.value[key];
+    if (!rows) return;
+    topicsByConversation.value = {
+      ...topicsByConversation.value,
+      [key]: rows.map((topic) => {
+        if (topic.id !== topicId) return topic;
+        if (pending) return { ...topic, pendingSwitch: pending };
+        const next = { ...topic };
+        delete next.pendingSwitch;
+        return next;
+      }),
+    };
+  }
+
+  async function setTopicSwitch(
+    targetInstanceId: string,
+    conversationId: string,
+    topicId: string,
+    target: SwitchTargetDto,
+    reason?: string,
+  ): Promise<boolean> {
+    try {
+      const pending = unwrapRpc(await api.rpc<TopicsSwitchSetResult>(targetInstanceId, MSG.topicsSwitchSet, {
+        conversationId,
+        topicId,
+        target,
+        ...(reason ? { reason } : {}),
+      }));
+      writeTopicPendingSwitch(targetInstanceId, conversationId, topicId, pending);
+      return true;
+    } catch (error) {
+      pushToast(error instanceof DirectBotRpcError && ["unsupported-rpc", "unknown-type"].includes(error.code) ? "info" : "error",
+        error instanceof DirectBotRpcError && ["unsupported-rpc", "unknown-type"].includes(error.code) ? "switch.agentUnsupported" : "switch.failed");
+      return false;
+    }
+  }
+
+  async function cancelTopicSwitch(targetInstanceId: string, conversationId: string, topicId: string, revision: number): Promise<boolean> {
+    try {
+      const result = unwrapRpc(await api.rpc<TopicsSwitchCancelResult>(targetInstanceId, MSG.topicsSwitchCancel, {
+        conversationId,
+        topicId,
+        controlRevision: revision,
+      }));
+      writeTopicPendingSwitch(targetInstanceId, conversationId, topicId, result.pending);
+      if (!result.cancelled) pushToast("info", "switch.cancelStale");
+      return result.cancelled;
+    } catch (error) {
+      pushToast("error", "switch.failed");
+      return false;
+    }
   }
 
   /**
@@ -4874,6 +4937,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
 
     if (e.type === "conversation-message") {
       const msg = e.message;
+      if (msg.agentSwitch) writeTopicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId, undefined);
       if (msg.conversationId === activeConversationId.value && msg.topicId === activeTopicId.value) {
         const existing = messages.value.find((m) => m.id === msg.id);
         if (!existing) {
@@ -5369,6 +5433,9 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     updateTopic,
     archiveTopic,
     forkDirectTopic,
+    setTopicSwitch,
+    cancelTopicSwitch,
+    topicPendingSwitch,
     restoreTopic,
     previewTopic,
     teardownTopic,

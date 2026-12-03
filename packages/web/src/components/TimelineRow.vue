@@ -4,6 +4,7 @@ import { AlertCircle, Clock, GitFork, ListTree, MessageSquare } from "lucide-vue
 import type { ConversationMessageDto, PeerMessageHistoryEntry } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "./TranscriptRow.vue";
 import AgentMessageCard from "./AgentMessageCard.vue";
+import AgentSwitchDivider from "./AgentSwitchDivider.vue";
 import PeerChipGroup from "./PeerChipGroup.vue";
 import ConversationBubble from "./ConversationBubble.vue";
 import ConversationMeta from "./ConversationMeta.vue";
@@ -191,9 +192,12 @@ const noticeToneClass = computed(() => {
 </script>
 
 <template>
+  <!-- Immutable Agent/model switch boundary: safe metadata only, never handoff text. -->
+  <AgentSwitchDivider v-if="row.kind === 'message' && message?.agentSwitch" :agent-switch="message.agentSwitch" compact />
+
   <!-- Human message: the reader's own bubble. -->
   <TranscriptRow
-    v-if="row.kind === 'message' && message?.role === 'human'"
+    v-else-if="row.kind === 'message' && message?.role === 'human'"
     own
     :row-id="message.id"
   >

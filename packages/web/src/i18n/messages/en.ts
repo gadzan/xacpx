@@ -203,6 +203,19 @@ export default {
   },
   copy: { copy: "Copy", copied: "Copied" },
   palette: { placeholder: "Jump to a session…", noMatches: "no matches" },
+  switch: {
+    short: "Switch",
+    title: "Switch Agent / model",
+    agent: "Agent",
+    apply: "Use from the next message",
+    pending: "Takes effect on the next message: {target}",
+    pendingHint: "The current reply keeps running.",
+    cancel: "Cancel pending switch",
+    cancelStale: "A newer selection won. The latest pending switch is now shown.",
+    boundary: "Switched: {from} → {to}",
+    agentUnsupported: "This instance does not support in-conversation Agent switching yet.",
+    failed: "Could not update the switch. Try again.",
+  },
   chat: {
     emptyStateTitle: "Continue where you left off",
     bento: {
