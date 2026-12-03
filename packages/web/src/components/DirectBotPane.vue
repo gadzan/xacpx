@@ -162,11 +162,6 @@ const instance = computed(() => {
   return id ? instancesStore.byId(id) : undefined;
 });
 
-const botDriver = computed(() => {
-  if (!bot.value || !instance.value) return undefined;
-  return instance.value.agents.find((a) => a.name === bot.value?.agent)?.driver;
-});
-
 const avatarState = computed(() => botAvatarState({
   retired: bot.value?.retired,
   online: instance.value?.online,
@@ -810,6 +805,15 @@ const effectiveTopicTarget = computed(() => {
     model: bot.value.model ?? undefined,
     effort: bot.value.effort ?? undefined,
   });
+});
+const botDriver = computed(() => {
+  const iId = viewInstanceId.value;
+  if (!iId || !bot.value) return undefined;
+  const target = effectiveTopicTarget.value ?? {
+    instanceId: bot.value.executionInstanceId || iId,
+    agent: bot.value.agent,
+  };
+  return instancesStore.executionDriver(iId, target.instanceId, target.agent);
 });
 async function applyTopicSwitch(target: SwitchTargetDto): Promise<void> {
   const iId = viewInstanceId.value;

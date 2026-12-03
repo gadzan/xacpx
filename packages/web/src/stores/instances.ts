@@ -771,16 +771,46 @@ export const useInstancesStore = defineStore("instances", () => {
     sessionsListEpochs.set(instanceId, (sessionsListEpochs.get(instanceId) ?? 0) + 1);
   }
 
+  function executionAgentDriver(instanceId: string, executionInstanceId: string, agent: string): string | undefined {
+    const directory = executionInstanceId === instanceId
+      ? byId(instanceId)?.agents
+      : remoteExecutionAgents.get(executionInstanceId) ?? byId(executionInstanceId)?.agents;
+    return directory?.find((entry) => entry.name === agent)?.driver;
+  }
+
+  /** Resolve a driver for display without ever crossing from a remote target
+   *  back to the owner's same-name Agent. A row/driver supplied by the target
+   *  is authoritative; otherwise only that execution machine's directory is
+   *  consulted. */
+  function executionDriver(
+    instanceId: string,
+    executionInstanceId: string | undefined,
+    agent: string | undefined,
+    driver?: string,
+  ): string | undefined {
+    if (!agent) return undefined;
+    const targetInstanceId = normalizeExecutionInstanceId(executionInstanceId, instanceId);
+    return driver || executionAgentDriver(instanceId, targetInstanceId, agent);
+  }
+
+  function sessionDriver(
+    instanceId: string,
+    row: Pick<SessionDto, "agent" | "driver" | "effectiveTarget" | "executionInstanceId"> | undefined,
+  ): string | undefined {
+    if (!row) return undefined;
+    // An explicit effective target with no instanceId is authoritatively local;
+    // do not let a stale row.executionInstanceId pull it back to the owner map.
+    const executionInstanceId = row.effectiveTarget ? row.effectiveTarget.instanceId : row.executionInstanceId;
+    return executionDriver(instanceId, executionInstanceId, row.agent, row.driver);
+  }
+
   function resolveSessionDriver(
     instanceId: string,
     target: { instanceId?: string; agent: string },
     previous?: SessionRow,
   ): string | undefined {
     const executionInstanceId = normalizeExecutionInstanceId(target.instanceId, instanceId);
-    const directory = executionInstanceId === instanceId
-      ? byId(instanceId)?.agents
-      : remoteExecutionAgents.get(executionInstanceId) ?? byId(executionInstanceId)?.agents;
-    const trusted = directory?.find((agent) => agent.name === target.agent)?.driver;
+    const trusted = executionAgentDriver(instanceId, executionInstanceId, target.agent);
     if (trusted) return trusted;
     // A remote driver is trustworthy only when that execution machine's open
     // Agent directory confirmed it. Never fall back to the owner's same-name
@@ -2211,7 +2241,7 @@ export const useInstancesStore = defineStore("instances", () => {
     return undefined;
   }
 
-  return { agentDirectory, loadAgentDirectory, instances, groupModes, groupModeFor, setGroupMode, loadInstances, loadSessions, loadMoreSessions, loadSessionsForOnlineInstances, loadArchivedSessions, loadGroupArchivedSessions, refreshLoadedGroupArchivedSessions, loadWorkspaces, loadFormOptions, loadAgentCatalog, loadExecutionAgents, createWorkspace, createAgent, removeAgent, removeWorkspace, createSession, beginSessionCreation, cancelSessionCreation, listNativeSessions, getAgentCapabilities, capabilityEpochFor, routerAvailabilityById, routerAvailabilityFor, loadRouterAvailability, routerPanelFor, loadRouterPanel, saveRouterPanel, setRouterSaveState, setRouterEnabled, jevPanelById, jevPanelFor, loadJevSettings, saveJevSettings, setJevSaveState, setJevTestState, testJevConnection, terminalSettingsFor, loadTerminalSettings, updateTerminalSettings, filesSettingsFor, loadFilesSettings, updateFilesSettings, removeSession, archiveSession, unarchiveSession, renameSession, forkSession, forkSessionAtNode, forkSessionAtAgent, renameInstance, applyEvent, byId, findSessionRow, writeSessionPendingSwitch, resetSessionSwitches, applySessionSwitchSnapshot };
+  return { agentDirectory, loadAgentDirectory, instances, groupModes, groupModeFor, setGroupMode, loadInstances, loadSessions, loadMoreSessions, loadSessionsForOnlineInstances, loadArchivedSessions, loadGroupArchivedSessions, refreshLoadedGroupArchivedSessions, loadWorkspaces, loadFormOptions, loadAgentCatalog, loadExecutionAgents, executionDriver, sessionDriver, createWorkspace, createAgent, removeAgent, removeWorkspace, createSession, beginSessionCreation, cancelSessionCreation, listNativeSessions, getAgentCapabilities, capabilityEpochFor, routerAvailabilityById, routerAvailabilityFor, loadRouterAvailability, routerPanelFor, loadRouterPanel, saveRouterPanel, setRouterSaveState, setRouterEnabled, jevPanelById, jevPanelFor, loadJevSettings, saveJevSettings, setJevSaveState, setJevTestState, testJevConnection, terminalSettingsFor, loadTerminalSettings, updateTerminalSettings, filesSettingsFor, loadFilesSettings, updateFilesSettings, removeSession, archiveSession, unarchiveSession, renameSession, forkSession, forkSessionAtNode, forkSessionAtAgent, renameInstance, applyEvent, byId, findSessionRow, writeSessionPendingSwitch, resetSessionSwitches, applySessionSwitchSnapshot };
 });
 
 /** The instances store's public shape, named for consumers (tests, helpers). */

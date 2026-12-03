@@ -32,14 +32,25 @@ export function splitTargetSub(target: SplitPaneTarget): string {
 export function splitTargetDriver(target: SplitPaneTarget): string | null | undefined {
   if (target.kind !== "session") return undefined;
   const instances = useInstancesStore();
-  const row = instances.findSessionRow(target.instanceId, target.sessionAlias);
-  return row?.driver ?? instances.byId(target.instanceId)?.agents.find((agent) => agent.name === row?.agent)?.driver;
+  return instances.sessionDriver(target.instanceId, instances.findSessionRow(target.instanceId, target.sessionAlias));
 }
 
-/** A Bot's own driver, for its avatar glyph. */
-export function splitBotDriver(target: SplitPaneTarget, botAgent: string | null | undefined): string | null | undefined {
-  if (!botAgent) return undefined;
-  return useInstancesStore().byId(target.instanceId)?.agents.find((agent) => agent.name === botAgent)?.driver;
+/** A Bot's own driver, for its avatar glyph. When the split pane already has a
+ *  Direct Topic scope, its sticky Topic target wins over the Bot default. */
+export function splitBotDriver(
+  target: SplitPaneTarget,
+  botAgent: string | null | undefined,
+  executionInstanceId?: string,
+): string | null | undefined {
+  if (target.kind !== "bot" || !botAgent) return undefined;
+  const instances = useInstancesStore();
+  const directBots = useDirectBotsStore();
+  const pane = directBots.getBotPaneState(target.instanceId, target.botId);
+  const fallback = { instanceId: executionInstanceId || target.instanceId, agent: botAgent };
+  const effective = pane.conversationId && pane.topicId
+    ? directBots.topicEffectiveTarget(target.instanceId, pane.conversationId, pane.topicId, fallback)
+    : fallback;
+  return instances.executionDriver(target.instanceId, effective.instanceId, effective.agent);
 }
 
 /** A session pane's branch, shown on its mobile page bar. */

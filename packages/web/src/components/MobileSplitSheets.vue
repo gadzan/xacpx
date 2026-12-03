@@ -62,7 +62,7 @@ function pageBot(column: SplitColumn) {
 }
 function pageBotDriver(column: SplitColumn): string | null | undefined {
   const bot = pageBot(column);
-  return bot ? splitBotDriver(column.target, bot.agent) : undefined;
+  return bot ? splitBotDriver(column.target, bot.agent, bot.executionInstanceId) : undefined;
 }
 function pageBusy(column: SplitColumn): boolean {
   return splitColumnBusy(column.target);

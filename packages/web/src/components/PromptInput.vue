@@ -113,7 +113,7 @@ const modelApplyToken = ref(0);
 const sessionDriver = computed(() => {
   if (!props.instanceId || !props.sessionAlias) return undefined;
   const row = instancesStore.findSessionRow(props.instanceId, props.sessionAlias);
-  return row?.driver ?? instancesStore.byId(props.instanceId)?.agents.find((agent) => agent.name === row?.agent)?.driver;
+  return instancesStore.sessionDriver(props.instanceId, row);
 });
 const modelRecovery = computed(() => isOmpModelRestoreFailure(sessionDriver.value, chat.error));
 const switchSession = computed(() => props.instanceId && props.sessionAlias

@@ -44,15 +44,19 @@ const directBotsStore = useDirectBotsStore();
 const groupsStore = useGroupsStore();
 const { t } = useI18n();
 
-// A session row carries the agent NAME; the brand glyph keys on its driver. Prefer the
-// driver carried on the row itself (server-resolved; sleeping rows live outside the
-// active list, so the agents map below is only a fallback for old instances).
-function driverFor(inst: InstanceView, s: Pick<InstanceView["sessions"][number], "agent" | "driver">): string | undefined {
-  return s.driver ?? inst.agents.find((a) => a.name === s.agent)?.driver;
+// A session row carries the agent NAME; the brand glyph keys on its driver. The
+// store resolves the driver on the session's execution machine, so a remote row
+// can never borrow the owner's same-name adapter.
+function driverFor(inst: InstanceView, s: Pick<InstanceView["sessions"][number], "agent" | "driver" | "effectiveTarget" | "executionInstanceId">): string | undefined {
+  return store.sessionDriver(inst.id, s);
 }
-// Agent-mode group headers key on the agent NAME (no row) — agents map only.
-function driverForAgentName(inst: InstanceView, agentName: string): string | undefined {
-  return inst.agents.find((a) => a.name === agentName)?.driver;
+function driverForBot(inst: InstanceView, bot: Pick<BotSummaryDto, "agent" | "executionInstanceId">): string | undefined {
+  return store.executionDriver(inst.id, bot.executionInstanceId, bot.agent);
+}
+function driverForAgentGroup(inst: InstanceView, rows: InstanceView["sessions"]): string | undefined {
+  const drivers = new Set(rows.map((row) => driverFor(inst, row)));
+  if (drivers.size !== 1) return undefined;
+  return [...drivers][0];
 }
 const emit = defineEmits<{
   select: [instanceId: string, alias: string];
@@ -745,7 +749,7 @@ function menuGroups(
           ? [{
               value: "switch-agent-source",
               label: t("instance.switchAgentCurrent", { agent: s.agent }),
-              hint: s.driver ?? driverForAgentName(inst, s.agent),
+              hint: driverFor(inst, { ...s, agent: s.agent }),
               disabled: true,
               testId: "action-switch-agent-source",
             }]
@@ -1269,7 +1273,7 @@ const rowSwipes = computed(() => {
                 class="flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 pr-1.5 text-left"
                 @click="(e) => onBotTap(inst.id, entry.bot.id, e)"
               >
-                <BotAvatar :avatar="entry.bot.avatar" :driver="driverForAgentName(inst, entry.bot.agent)" :name="entry.bot.name" :size="40" crop :blink-key="`${inst.id}:${entry.bot.id}`"
+                <BotAvatar :avatar="entry.bot.avatar" :driver="driverForBot(inst, entry.bot)" :name="entry.bot.name" :size="40" crop :blink-key="`${inst.id}:${entry.bot.id}`"
                            :disabled="!entry.bot.enabled" :retired="entry.bot.retired" :state="inst.online ? 'idle' : 'offline'"
                            :class="!entry.bot.enabled ? 'opacity-50' : ''" />
                 <span class="flex min-w-0 flex-1 flex-col">
@@ -1436,7 +1440,7 @@ const rowSwipes = computed(() => {
                     @click="toggleGroup(inst, grp.key)">
               <ChevronRight :size="11" class="shrink-0 text-fg-muted transition-transform duration-150 ease-ui motion-reduce:transition-none" :class="isGroupCollapsed(inst, grp.key) ? '' : 'rotate-90'" />
               <Folder v-if="groupModeOf(inst) === 'workspace'" :size="12" class="shrink-0 text-fg-muted" />
-              <AgentIcon v-else :driver="driverForAgentName(inst, grp.key)" :title="grp.key" :size="13" />
+              <AgentIcon v-else :driver="driverForAgentGroup(inst, grp.sessions)" :title="grp.key" :size="13" />
               <span data-test="group-name" class="min-w-0 truncate text-xs font-semibold text-fg-muted">{{ grp.key }}</span>
               <span data-test="group-count" class="shrink-0 font-mono text-xs tabular-nums text-fg-muted">{{ grp.sessions.length }}</span>
             </button>

@@ -93,11 +93,11 @@ const filteredGroups = computed(() => {
   return groupRows.value.filter((g) => matches(g.title, q));
 });
 
-function driverForAgent(agentName: string): string | undefined {
-  return instance.value?.agents.find((a) => a.name === agentName)?.driver;
+function driverForSession(s: { agent: string; driver?: string; effectiveTarget?: { instanceId?: string; agent: string }; executionInstanceId?: string }): string | undefined {
+  return instances.sessionDriver(props.instanceId, s);
 }
-function driverForSession(s: { agent: string; driver?: string }): string | undefined {
-  return s.driver ?? driverForAgent(s.agent);
+function driverForBot(bot: { agent: string; executionInstanceId?: string }): string | undefined {
+  return instances.executionDriver(props.instanceId, bot.executionInstanceId, bot.agent);
 }
 /** The name the sidebar shows for this row: the same presentation helper, so a
  *  grouped sidebar's deduped names read identically here. */
@@ -190,7 +190,7 @@ function pickGroup(groupId: string): void {
               class="flex min-h-[46px] w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left transition-colors hover:bg-fill-hover"
               :class="isBotSelected(b.id) ? 'bg-accent-soft text-fg' : 'text-fg'"
               @click="pickBot(b.id)">
-        <BotAvatar :avatar="b.avatar" :driver="driverForAgent(b.agent)" :name="b.name" :size="24"
+        <BotAvatar :avatar="b.avatar" :driver="driverForBot(b)" :name="b.name" :size="24"
                    :static="true" :disabled="!b.enabled" :class="!b.enabled ? 'opacity-50' : ''" />
         <span class="flex min-w-0 flex-1 flex-col">
           <span data-test="quick-switch-bot-name" class="min-w-0 truncate text-sm font-medium"

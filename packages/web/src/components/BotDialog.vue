@@ -256,7 +256,7 @@ watch(executionInstanceId, (target) => {
   effort.value = "";
   void loadExecutionAgents(target, agent.value);
 });
-const avatarDriver = computed(() => availableAgents.value.find((option) => option.name === agent.value)?.driver ?? agent.value);
+const avatarDriver = computed(() => availableAgents.value.find((option) => option.name === agent.value)?.driver);
 
 const agentGroups = computed<SelectGroup[]>(() => [
   {

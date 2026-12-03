@@ -303,6 +303,21 @@ describe("seamless session switch store", () => {
     expect(store.findSessionRow("i1", "backend")?.driver).toBeUndefined();
   });
 
+  it("resolves session drivers by execution machine instead of the owner same-name Agent", async () => {
+    const store = useInstancesStore();
+    store.byId("i1")!.agents.push({ name: "shared", driver: "omp" });
+    const row = store.findSessionRow("i1", "backend")!;
+    row.agent = "shared";
+    row.executionInstanceId = "i2";
+    row.effectiveTarget = { instanceId: "i2", agent: "shared" };
+    expect(store.sessionDriver("i1", row)).toBeUndefined();
+    rpc.mockResolvedValueOnce({ agents: [{ name: "shared", driver: "codex" }] });
+    await store.loadExecutionAgents("i1", "i2");
+    expect(store.sessionDriver("i1", row)).toBe("codex");
+    row.effectiveTarget = { agent: "shared" };
+    expect(store.sessionDriver("i1", row)).toBe("omp");
+  });
+
   it("allows engine r2 to settle after a newer pending r4 was registered", () => {
     const store = useInstancesStore();
     const pending4 = { ...pending3, revision: 4, target: { instanceId: "i1", agent: "codex", model: "gpt-5.4" } };
