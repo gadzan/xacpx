@@ -134,6 +134,7 @@ import { dedupeStreamedSuffix, SessionTurnRunner, type SessionTurnRunnerDeps, ty
 import { TurnQueue } from "./turn-queue";
 import {
   BRIDGE_REQUEST_TIMEOUT_GRACE_MS,
+  DEFAULT_MANAGEMENT_COMMAND_TIMEOUT_MS,
   DEFAULT_SESSION_INIT_TIMEOUT_MS,
   isCommandTimeoutError,
 } from "../transport/command-timeouts";
@@ -198,6 +199,7 @@ const SESSION_CONTROLS_READY_MAX_POLL_MS = 4_000;
  *  session init; the wait must outlive both so a slow-but-successful refresh is
  *  still announced. */
 const SESSION_CONTROLS_READY_BUDGET_MS = 2 * DEFAULT_SESSION_INIT_TIMEOUT_MS;
+const MODEL_SET_SETTLE_BUDGET_MS = 2 * (DEFAULT_MANAGEMENT_COMMAND_TIMEOUT_MS + BRIDGE_REQUEST_TIMEOUT_GRACE_MS);
 
 function sleepMs(ms: number, signal: AbortSignal): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -1170,7 +1172,7 @@ export class ControlService {
     };
   }
 
-  /** Register a model selection for the next send; live turns are never mutated. */
+  /** Switch a session's model (the adapter validates the id) and persist the override. */
   async setSessionModel(
     chatKey: string,
     alias: string,
@@ -1179,26 +1181,46 @@ export class ControlService {
   ): Promise<{ current?: string; applied: boolean; pending?: boolean }> {
     const session = await this.resolveControlSession(chatKey, alias);
     if (!session) throw new Error("session not found");
-    if (
-      typeof options.deadlineAt === "number" &&
-      Number.isFinite(options.deadlineAt) &&
-      (this.deps.now?.() ?? Date.now()) > options.deadlineAt
-    ) {
-      throw new Error("model switch deadline has expired");
-    }
-    const previous = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch?.target;
-    await this.deps.sessions.registerSessionSwitchIntent(session.alias, {
-      ...(previous?.instanceId !== undefined ? { instanceId: previous.instanceId } : {}),
-      agent: previous?.agent ?? session.agent,
-      model: modelId.trim(),
-      ...(previous?.effort !== undefined
-        ? { effort: previous.effort }
-        : previous && previous.agent !== session.agent
-          ? {}
-          : session.effort !== undefined ? { effort: session.effort } : {}),
+    const setModel = this.deps.transport.setModel?.bind(this.deps.transport);
+    if (!setModel)
+      throw new Error("the active transport does not support switching models");
+    return await this.runSessionConfigSetExclusive(session.alias, async () => {
+      if (
+        typeof options.deadlineAt === "number" &&
+        Number.isFinite(options.deadlineAt) &&
+        (this.deps.now?.() ?? Date.now()) + MODEL_SET_SETTLE_BUDGET_MS >
+          options.deadlineAt
+      ) {
+        throw new Error(
+          "model switch deadline is too close to safely start the queued operation",
+        );
+      }
+      const mutationGeneration = this.nextModelMutationGeneration(
+        session.alias,
+      );
+      try {
+        await setModel(session, modelId);
+      } catch (error) {
+        // A process timeout is ambiguous: acpx may have applied the model before it
+        // stopped responding. Reconciling inline would spend a second full timeout
+        // budget on an already-slow request, so report the ambiguity immediately and
+        // adopt the authoritative transport state in the background.
+        if (
+          !isCommandTimeoutError(error) ||
+          !this.deps.transport.getSessionModel
+        )
+          throw error;
+        this.scheduleModelTimeoutReconcile(
+          session,
+          modelId,
+          mutationGeneration,
+          error,
+        );
+        return { current: undefined, applied: false, pending: true };
+      }
+      await this.deps.sessions.setSessionModel(session.alias, modelId);
+      return { current: modelId, applied: true };
     });
-    this.deps.events.emit({ type: "sessions-changed" });
-    return { current: session.model, applied: false, pending: true };
   }
 
   /** Register a complete ordinary-session switch selection for the next send. */
@@ -1317,27 +1339,63 @@ export class ControlService {
     );
   }
 
-  /** Register an effort selection for the next send; live turns are never mutated. */
+  /** Set the adapter-advertised reasoning effort for a session. */
   async setSessionEffort(
     chatKey: string,
     alias: string,
     effort: string,
-  ): Promise<{ current?: string; applied: boolean; pending?: boolean }> {
+  ): Promise<{ current?: string; applied: boolean }> {
     const session = await this.resolveControlSession(chatKey, alias);
     if (!session) throw new Error("session not found");
-    const previous = this.deps.sessions.getLogicalSessionRecord?.(session.alias)?.pending_switch?.target;
-    await this.deps.sessions.registerSessionSwitchIntent(session.alias, {
-      ...(previous?.instanceId !== undefined ? { instanceId: previous.instanceId } : {}),
-      agent: previous?.agent ?? session.agent,
-      ...(previous?.model !== undefined
-        ? { model: previous.model }
-        : previous && previous.agent !== session.agent
-          ? {}
-          : session.model !== undefined ? { model: session.model } : {}),
-      effort: effort.trim(),
+    const setEffort = this.deps.transport.setSessionEffort?.bind(
+      this.deps.transport,
+    );
+    if (!setEffort)
+      throw new Error(
+        "the active transport does not support setting reasoning effort",
+      );
+    return await this.runSessionConfigSetExclusive(session.alias, async () => {
+      try {
+        await setEffort(session, effort);
+      } catch (error) {
+        const getEffort = this.deps.transport.getSessionEffort?.bind(
+          this.deps.transport,
+        );
+        if (!isCommandTimeoutError(error) || !getEffort) throw error;
+        let observed: { current?: string; available: string[] };
+        try {
+          observed = await getEffort(session);
+        } catch {
+          // Preserve the original timeout when authoritative reconciliation fails.
+          throw error;
+        }
+        const observedCurrent = normalizeAdvertisedEffortCurrent(observed);
+        await this.deps.sessions.setSessionEffort(
+          session.alias,
+          observedCurrent,
+        );
+        try {
+          await this.deps.logger?.error(
+            "control.session.effort.timeout_reconciled",
+            "Effort switch timed out; adopted authoritative transport state",
+            {
+              sessionAlias: session.alias,
+              requestedEffort: effort,
+              observedEffort: observedCurrent ?? null,
+              timeout: error instanceof Error ? error.message : String(error),
+            },
+          );
+        } catch {
+          // Logging is diagnostic only; reconciliation already succeeded.
+        }
+        return {
+          current: observedCurrent,
+          applied: observedCurrent === effort,
+        };
+      }
+      await this.deps.sessions.setSessionEffort(session.alias, effort);
+      return { current: effort, applied: true };
     });
-    this.deps.events.emit({ type: "sessions-changed" });
-    return { current: session.effort, applied: false, pending: true };
   }
 
   /**
@@ -1555,7 +1613,7 @@ export class ControlService {
         if (!isCommandTimeoutError(error) || !getEffort) throw error;
         const observed = normalizeAdvertisedEffortCurrent(await getEffort(session));
         await this.deps.sessions.setSessionEffort(session.alias, observed);
-        applied = observed === target.effort;
+        if (observed !== target.effort) applied = false;
       }
     }
     return applied;

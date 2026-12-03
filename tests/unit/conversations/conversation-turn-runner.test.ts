@@ -407,13 +407,11 @@ async function waitUntil(cond: () => boolean, timeoutMs = 1000): Promise<void> {
 test("cancel during config-tail wait never admits the Conversation turn", async () => {
   const { control, configTail, chatCount, isConfigTailHeld } = makeControlWithConfigTail();
   const chatKey = directConversationChatKey(input.conversationId, input.topicId);
-  await control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
+  const setting = control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
+  await waitUntil(isConfigTailHeld);
   const runner = new ControlConversationTurnRunner(conversationKernel(control));
   const running = runner.run(input);
-  await waitUntil(isConfigTailHeld);
-  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("in-flight");
-  expect(control.isBusy(chatKey, input.sessionAlias)).toBe(true);
-  expect(control.queueLength(chatKey, input.sessionAlias)).toBe(0);
+  await tick();
   expect(chatCount()).toBe(0);
 
   const cancelling = runner.cancel({
@@ -423,24 +421,26 @@ test("cancel during config-tail wait never admits the Conversation turn", async 
     promptRequestId: input.promptRequestId,
   });
   configTail.resolve();
+  expect(await setting).toMatchObject({ applied: true });
   expect(await running).toMatchObject({ status: "cancelled" });
   expect(await cancelling).toEqual({ outcome: "cancelled" });
   expect(chatCount()).toBe(0);
   expect(control.queueLength(chatKey, input.sessionAlias)).toBe(0);
   expect(control.isBusy(chatKey, input.sessionAlias)).toBe(false);
-  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("settled");
+  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("absent");
 });
 
 test("a non-cancelled config-tail wait still submits exactly once after the tail settles", async () => {
   const { control, configTail, chatCount, isConfigTailHeld } = makeControlWithConfigTail();
   const chatKey = directConversationChatKey(input.conversationId, input.topicId);
-  await control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
+  const setting = control.setSessionModel(chatKey, input.sessionAlias, "gpt-x");
+  await waitUntil(isConfigTailHeld);
   const runner = new ControlConversationTurnRunner(conversationKernel(control));
   const running = runner.run(input);
-  await waitUntil(isConfigTailHeld);
-  expect(conversationKernel(control).inspectPromptRequest(chatKey, input.sessionAlias, input.promptRequestId)).toBe("in-flight");
+  await tick();
   expect(chatCount()).toBe(0);
   configTail.resolve();
+  expect(await setting).toMatchObject({ applied: true });
   expect(await running).toMatchObject({ status: "completed", text: "done" });
   expect(chatCount()).toBe(1);
   expect(control.queueLength(chatKey, input.sessionAlias)).toBe(0);

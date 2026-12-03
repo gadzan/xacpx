@@ -125,6 +125,8 @@ export interface LogicalSession {
   parked_engines?: Record<string, ParkedEngineAnchor>;
   /** Advanced by /clear so stale intents and parked anchors cannot be reused. */
   clear_epoch?: number;
+  /** Persistent high-water switch revision; cancellation never rewinds it. */
+  switch_revision?: number;
   /** Persisted bridge-engine affinity for this session ("cli" | "runtime").
    *  Missing on legacy records => migrated once at load time to "cli" (fail-safe:
    *  existing sessions are never auto-upgraded onto the Runtime). */
