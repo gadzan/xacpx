@@ -65,6 +65,14 @@ test("a cancelled revision is never reused by the next selection", async () => {
   expect(sessions.getLogicalSessionRecord("relay:backend")?.pending_switch?.revision).toBe(2);
 });
 
+test("remote sessions may use an agent that exists only on the target instance", async () => {
+  const state = createEmptyState();
+  const sessions = new SessionService(config(), new MemoryStore(), state);
+  const remote = await sessions.createSession("relay:b-only", "b-only", "backend", { executionInstanceId: "instance-b" });
+  expect(remote).toMatchObject({ agent: "b-only", driver: "b-only", agentCommand: "b-only", executionInstanceId: "instance-b" });
+  expect(sessions.getLogicalSessionRecord(remote.alias)?.execution_instance_id).toBe("instance-b");
+});
+
 test("session creation and switch rebinding carry the execution instance", async () => {
   const { sessions } = await fixture();
   const remote = await sessions.createSession("relay:remote", "codex", "backend", { executionInstanceId: "instance-b" });
@@ -106,6 +114,40 @@ test("clear epoch advance invalidates pending intents and parked anchors", async
   expect(record?.pending_switch).toBeUndefined();
   expect(record?.parked_engines).toEqual({});
   expect(record?.clear_epoch).toBe(1);
+});
+
+test("an explicit model reset suppresses the configured agent default until a concrete model is set", async () => {
+  const cfg = config();
+  cfg.agents.codex.model = "configured-default";
+  const state = createEmptyState();
+  const sessions = new SessionService(cfg, new MemoryStore(), state);
+  const created = await sessions.createSession("relay:backend", "codex", "backend", { model: "model-a" });
+  const candidate = sessions.resolveSession(created.alias, "codex", "backend", "reset-transport");
+  const reset = await sessions.replaceSessionSwitchBinding(created.alias, candidate, { agent: "codex", resetModel: true });
+  expect(reset.model).toBeUndefined();
+  expect(sessions.getLogicalSessionRecord(created.alias)?.model_reset).toBe(true);
+  await sessions.setSessionModel(created.alias, "model-b");
+  expect((await sessions.getSession(created.alias))?.model).toBe("model-b");
+  expect(sessions.getLogicalSessionRecord(created.alias)?.model_reset).toBeUndefined();
+});
+
+test("clear incarnation inherits revision high-water, consumed revision, and execution machine", async () => {
+  const { sessions, created } = await fixture();
+  await sessions.registerSessionSwitchIntent(created.alias, { agent: "codex", model: "model-b" });
+  const second = await sessions.registerSessionSwitchIntent(created.alias, { agent: "codex", model: "model-c" });
+  expect(await sessions.consumeSessionSwitchIntent(created.alias, second.revision, second.clearEpoch)).toBe(true);
+  const candidate = sessions.resolveSession(created.alias, "codex", "backend", "remote-incarnation");
+  await sessions.replaceSessionSwitchBinding(created.alias, candidate, { agent: "codex", instanceId: "instance-b" });
+  await sessions.advanceSessionClearEpoch(created.alias);
+  const cleared = await sessions.attachSession(created.alias, "codex", "backend", "cleared-transport");
+  expect(cleared.executionInstanceId).toBe("instance-b");
+  const record = sessions.getLogicalSessionRecord(created.alias)!;
+  expect(record.switch_revision).toBe(2);
+  expect(record.consumed_switch_revision).toBe(2);
+  expect(record.clear_epoch).toBe(1);
+  expect(await sessions.cancelSessionSwitchIntent(created.alias, 1)).toBe(false);
+  const third = await sessions.registerSessionSwitchIntent(created.alias, { agent: "claude" });
+  expect(third.revision).toBe(3);
 });
 
 test("engine rebinding preserves alias, LID, ownership and presentation", async () => {

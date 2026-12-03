@@ -415,6 +415,8 @@ export interface RemoteSessionPromptResult {
 
 export interface RemoteModelCatalogResult {
   models: Array<{ id: string; name?: string }>;
+  efforts?: string[];
+  currentEffort?: string;
 }
 
 export interface RemoteSessionNativeHistoryResult {

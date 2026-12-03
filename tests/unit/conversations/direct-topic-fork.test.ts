@@ -698,6 +698,21 @@ test("a degraded model switch rebuilds once, parks native state, and never pollu
   }
 });
 
+test("the first same-target selection is a noop and writes no switch boundary", async () => {
+  const h = await harness();
+  try {
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex" });
+    await h.send(h.topic.id, "first turn", "first-noop");
+    expect(h.store.getPendingTopicSwitch(h.topic.id)).toBeUndefined();
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toBeUndefined();
+    expect(h.store.listMessages({ conversationId: h.conversation.id, topicId: h.topic.id, limit: 20 })
+      .some((message) => message.agentSwitch !== undefined)).toBe(false);
+    expect(h.runner.calls).toHaveLength(1);
+  } finally {
+    h.store.close();
+  }
+});
+
 test("an effective noop consumes the intent without writing a fake switch boundary", async () => {
   const h = await harness();
   try {
@@ -721,6 +736,82 @@ test("an effective noop consumes the intent without writing a fake switch bounda
   }
 });
 
+test("a concurrent reselection during Direct ensure rolls back the fresh worker and preserves r2", async () => {
+  let releaseEnsure!: () => void;
+  let markEnsureStarted!: () => void;
+  let verifyCalls = 0;
+  const ensureStarted = new Promise<void>((resolve) => { markEnsureStarted = resolve; });
+  const ensureGate = new Promise<void>((resolve) => { releaseEnsure = resolve; });
+  const h = await harness({
+    verifyDirectEngine: async () => {
+      verifyCalls += 1;
+      if (verifyCalls === 1) return;
+      markEnsureStarted();
+      await ensureGate;
+      throw new Error("target offline after ensure");
+    },
+  });
+  try {
+    await h.send(h.topic.id, "original local turn", "race-1");
+    const oldBinding = h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })!;
+    const oldSession = structuredClone(h.sessions.getLogicalSessionRecord(oldBinding.sessionAlias)!);
+    const releasesBefore = h.physical.workerReleaseCalls;
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "b", agent: "claude" });
+    const sending = h.send(h.topic.id, "switch attempt", "race-2");
+    await ensureStarted;
+    const r2 = await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "b", agent: "claude", model: "newer" });
+    releaseEnsure();
+    await sending;
+    expect(h.store.getPendingTopicSwitch(h.topic.id)?.revision).toBe(r2.revision);
+    expect(h.store.getPendingTopicSwitch(h.topic.id)?.target.model).toBe("newer");
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toBeUndefined();
+    expect(h.sessions.getLogicalSessionRecord(oldBinding.sessionAlias)).toEqual(oldSession);
+    expect(h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })).toEqual(oldBinding);
+    expect(h.physical.workerReleaseCalls).toBe(releasesBefore + 2);
+  } finally {
+    releaseEnsure();
+    h.store.close();
+  }
+});
+
+test("a concurrent reselection during a hot Direct switch rolls back the old model", async () => {
+  let releaseHot!: () => void;
+  let markHotStarted!: () => void;
+  let hotCalls = 0;
+  const hotStarted = new Promise<void>((resolve) => { markHotStarted = resolve; });
+  const hotGate = new Promise<void>((resolve) => { releaseHot = resolve; });
+  const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: true, resumable: true }) });
+  try {
+    await h.send(h.topic.id, "original model", "hot-race-1");
+    const alias = h.runner.calls[0]!.sessionAlias;
+    await h.sessions.setSessionModel(alias, "model-a");
+    const oldBinding = h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })!;
+    const original = h.runtime.setDirectSessionModelEffort.bind(h.runtime);
+    h.runtime.setDirectSessionModelEffort = async (binding, target, assertStillDispatchable) => {
+      hotCalls += 1;
+      if (hotCalls === 1) {
+        markHotStarted();
+        await hotGate;
+      }
+      return original(binding, target, assertStillDispatchable);
+    };
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "model-b" });
+    const sending = h.send(h.topic.id, "hot switch", "hot-race-2");
+    await hotStarted;
+    const r2 = await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "model-c" });
+    releaseHot();
+    await sending;
+    expect(h.sessions.getLogicalSessionRecord(alias)?.model).toBe("model-a");
+    expect(h.store.getPendingTopicSwitch(h.topic.id)?.revision).toBe(r2.revision);
+    expect(h.store.getPendingTopicSwitch(h.topic.id)?.target.model).toBe("model-c");
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toBeUndefined();
+    expect(h.runtime.getDirectBinding({ botId: BOT_ID, conversationId: h.conversation.id, topicId: h.topic.id })).toEqual(oldBinding);
+  } finally {
+    releaseHot();
+    h.store.close();
+  }
+});
+
 test("an unreachable Direct target keeps the pending intent and writes no boundary", async () => {
   const h = await harness({ verifyDirectEngine: async () => { throw new Error("target offline"); } });
   try {
@@ -737,7 +828,26 @@ test("an unreachable Direct target keeps the pending intent and writes no bounda
 });
 
 test("A to B to A preserves the real local native parking anchor", async () => {
-  const h = await harness();
+  let runtime!: BotRuntimeManager;
+  const resumeInputs: any[] = [];
+  const h = await harness({
+    instanceId: "local",
+    switchCapabilities: () => ({ hotModelSwitch: true, resumable: true }),
+    resumeDirectEngine: async (input) => {
+      resumeInputs.push(input);
+      return runtime.getOrCreateDirectSession({
+        botId: input.binding.botId,
+        conversationId: input.binding.conversationId,
+        topicId: input.binding.topicId,
+        execution: input.execution,
+        allowAgentSwitch: true,
+        freshTransportSession: true,
+        switchTarget: input.target,
+        assertStillDispatchable: input.assertStillDispatchable,
+      });
+    },
+  });
+  runtime = h.runtime;
   try {
     await h.send(h.topic.id, "local history", "parking-1");
     const localAlias = h.runner.calls[0]!.sessionAlias;
@@ -749,9 +859,33 @@ test("A to B to A preserves the real local native parking anchor", async () => {
     }));
     await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "local", agent: "codex" });
     await h.send(h.topic.id, "back on a", "parking-3");
-    expect(h.store.listTopicParkedEngines(h.topic.id)).toContainEqual(expect.objectContaining({
-      instanceId: "local", agent: "codex", agentSessionId: "native-local-codex",
-    }));
+    expect(resumeInputs).toHaveLength(1);
+    expect(resumeInputs[0].anchor).toMatchObject({ instanceId: "local", agentSessionId: "native-local-codex" });
+    expect(resumeInputs[0].execution.executionInstanceId).toBeUndefined();
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[2]!.sessionAlias)).toMatchObject({
+      agent: "codex", execution_instance_id: undefined,
+    });
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ resumeUsed: true });
+  } finally {
+    h.store.close();
+  }
+});
+
+test("Direct default resets reach the rebuilt session and committed boundary", async () => {
+  const h = await harness();
+  try {
+    await h.send(h.topic.id, "before reset", "reset-1");
+    const alias = h.runner.calls[0]!.sessionAlias;
+    await h.sessions.setSessionModel(alias, "model-a");
+    await h.sessions.setSessionEffort(alias, "medium");
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", resetModel: true, resetEffort: true });
+    await h.send(h.topic.id, "reset now", "reset-2");
+    expect(h.sessions.getLogicalSessionRecord(alias)).toMatchObject({
+      model: undefined, model_reset: true, effort: undefined,
+    });
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)?.toTarget).toEqual({
+      agent: "codex", resetModel: true, resetEffort: true,
+    });
   } finally {
     h.store.close();
   }

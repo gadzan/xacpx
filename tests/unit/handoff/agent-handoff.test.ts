@@ -6,6 +6,7 @@ import {
   neutralizeFences,
   resolveHandoffBudgetChars,
   stripAgentHandoff,
+  wrapAgentHandoff,
   OMISSION_MARKER,
   HISTORY_CLOSE,
   HISTORY_OPEN,
@@ -37,10 +38,13 @@ function countFences(text: string): { open: number; close: number } {
   return { open, close };
 }
 
-test("stripAgentHandoff removes only the internal provider fence", () => {
-  const handoff = buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [textMessage("user", "secret history")] }).text;
+test("stripAgentHandoff removes only the marked provider injection", () => {
+  const handoff = wrapAgentHandoff(buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [textMessage("user", "secret history")] }).text);
   expect(stripAgentHandoff(`${handoff}\n\nvisible user text`)).toBe("visible user text");
   expect(stripAgentHandoff("plain user text")).toBe("plain user text");
+  // A user pasting the public fence is ordinary text, not an injection.
+  const pasted = "<<<HISTORY\nmy own notes\n>>>END HISTORY\nwhat changed?";
+  expect(stripAgentHandoff(pasted)).toBe(pasted);
 });
 
 describe("agent-handoff budget", () => {

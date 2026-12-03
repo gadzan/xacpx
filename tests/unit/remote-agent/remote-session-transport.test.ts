@@ -35,7 +35,7 @@ function fakeClient(overrides: Record<string, unknown> = {}) {
     ]); },
     setModel: async (...args: unknown[]) => { calls.push(["setModel", args]); return { ok: true }; },
     setEffort: async (...args: unknown[]) => { calls.push(["setEffort", args]); return { ok: true }; },
-    readModelCatalog: async (...args: unknown[]) => { calls.push(["catalog", args]); return { models: [{ id: "a", name: "A" }] }; },
+    readModelCatalog: async (...args: unknown[]) => { calls.push(["catalog", args]); return { models: [{ id: "a", name: "A" }], efforts: ["low", "high"], currentEffort: "low" }; },
     readNativeHistory: async (...args: unknown[]) => { calls.push(["history", args]); return { messages: [{ role: "user", text: "old" }] }; },
     cancel: async (...args: unknown[]) => { calls.push(["cancel", args]); return { ok: true }; },
     closeSession: async (...args: unknown[]) => { calls.push(["close", args]); },
@@ -76,7 +76,7 @@ describe("RemoteSessionTransportAdapter", () => {
     await transport.setModel(session, "b");
     await transport.setSessionEffort(session, "high");
     expect(await transport.getSessionModel(session)).toEqual({ current: "b", available: ["a"] });
-    expect(await transport.getSessionEffort(session)).toEqual({ current: "high", available: [] });
+    expect(await transport.getSessionEffort(session)).toEqual({ current: "high", available: ["low", "high"] });
     expect((await transport.readNativeHistory(session)).messages[0]?.text).toBe("old");
     await transport.close(session);
     expect(await transport.hasSession(session)).toBe(false);

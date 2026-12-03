@@ -117,6 +117,8 @@ export interface LogicalSession {
   mode_id?: string;
   /** Per-session LLM model override (e.g. `gpt-5.2[high]`); falls back to the agent config default. */
   model?: string;
+  /** Explicit reset: suppress agentConfig.model and use the adapter default. */
+  model_reset?: true;
   /** Per-session reasoning-effort preference advertised by the active ACP adapter. */
   effort?: string;
   /** Selection waiting for the next send boundary; never mutates a live turn. */

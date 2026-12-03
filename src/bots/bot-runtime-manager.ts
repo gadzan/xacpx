@@ -84,6 +84,11 @@ export interface ResumeDirectEngineInput {
   assertStillDispatchable?: () => void;
 }
 
+export interface DirectBindingSnapshot {
+  binding: DirectBotRuntimeBinding;
+  session: LogicalSession;
+}
+
 /** The durable reads the injection window needs, and nothing else. */
 export interface ForkHandoffReader {
   getTopicForkHandoff(topicId: string): { conversationId: string; text: string; consumedAt?: string } | undefined;
@@ -109,7 +114,7 @@ export class BotRuntimeManager {
     private readonly bots: BotService,
     private readonly sessions: Pick<
       SessionService,
-      "createSession" | "getLogicalSessionRecord" | "getLogicalSessionById" | "setSessionModel" | "setSessionEffort" | "removeSession"
+      "createSession" | "getLogicalSessionRecord" | "getLogicalSessionById" | "setSessionModel" | "setSessionEffort" | "removeSession" | "rollbackSessionRecord"
     > & Partial<Pick<SessionService, "supportsConversationReadOnly" | "buildFreshTransportSession" | "resolveSession" | "replaceSessionSwitchBinding">>,
     private readonly state: AppState,
     private readonly stateStore: SessionWriter,
@@ -186,6 +191,58 @@ export class BotRuntimeManager {
     await this.bots.runLifecycle(snapshot.botId, async () => {
       assertStillDispatchable?.();
       await this.releaseDirectBindingForSwitchInternal(snapshot, bindingId, assertStillDispatchable);
+    });
+  }
+
+  captureDirectBinding(bindingId: string): DirectBindingSnapshot | undefined {
+    const binding = this.state.bot_runtime_bindings[bindingId];
+    if (binding?.scope !== "bot-direct") return undefined;
+    const session = this.sessions.getLogicalSessionRecord(binding.sessionAlias);
+    return session ? { binding: structuredClone(binding), session: structuredClone(session) } : undefined;
+  }
+
+  async restoreDirectBinding(snapshot: DirectBindingSnapshot): Promise<void> {
+    await this.bots.runLifecycle(snapshot.binding.botId, async () => {
+      await this.sessions.rollbackSessionRecord(snapshot.binding.sessionAlias, snapshot.session);
+      await this.stateMutex.run(async () => {
+        this.state.bot_runtime_bindings[snapshot.binding.id] = structuredClone(snapshot.binding);
+        await this.stateStore.save(this.state);
+      });
+    });
+  }
+
+  async releaseDirectWorkerForScope(botId: string, conversationId: string, topicId: string): Promise<void> {
+    const bindingId = createScopedDirectBindingId(conversationId, topicId, botId);
+    await this.releaseDirectWorkerForAlias(ownedDirectSessionAlias(bindingId));
+  }
+
+  async releaseDirectWorkerForAlias(sessionAlias: string, assertStillDispatchable?: () => void): Promise<void> {
+    const binding = Object.values(this.state.bot_runtime_bindings).find((candidate) =>
+      candidate.scope === "bot-direct" && candidate.sessionAlias === sessionAlias);
+    if (binding?.scope === "bot-direct") {
+      await this.releaseDirectBindingForSwitch(binding.id, assertStillDispatchable);
+      return;
+    }
+    const session = this.sessions.getLogicalSessionRecord(sessionAlias);
+    const owner = session?.owner;
+    if (!session || owner?.kind !== "bot-direct") return;
+    await this.bots.runLifecycle(owner.botId!, async () => {
+      assertStillDispatchable?.();
+      if (!this.releaseDirectWorker) {
+        await this.sessions.removeSession(sessionAlias);
+        return;
+      }
+      await this.releaseDirectWorker({
+        id: owner.bindingId,
+        botId: owner.botId!,
+        conversationId: owner.conversationId!,
+        topicId: owner.topicId!,
+        sessionAlias,
+        logicalSessionId: session.logical_session_id,
+        createdAt: session.created_at,
+        updatedAt: session.last_used_at,
+        scope: "bot-direct",
+      }, assertStillDispatchable);
     });
   }
 
@@ -304,6 +361,8 @@ export class BotRuntimeManager {
     allowAgentSwitch?: boolean;
     /** Rebuild must open a new native session instead of resuming the parked one. */
     freshTransportSession?: boolean;
+    /** Complete resolved switch target, including explicit local/default-reset intent. */
+    switchTarget?: SwitchTarget;
     executionPolicy?: EnforcedExecutionPolicy;
     /** Runs inside the Bot lifecycle gate before any Session/AppState mutation. */
     assertStillDispatchable?: () => void;
@@ -518,6 +577,7 @@ export class BotRuntimeManager {
     executionPolicy?: EnforcedExecutionPolicy;
     assertStillDispatchable?: () => void;
     freshTransportSession?: boolean;
+    switchTarget?: SwitchTarget;
   }): Promise<BotRuntimeBinding> {
     input.assertStillDispatchable?.();
     const bot = this.requireEnabledBot(input.botId);
@@ -567,7 +627,7 @@ export class BotRuntimeManager {
       }
     }
     await this.afterDirectSnapshot?.(bot);
-    const session = await this.ensureOwnedSession(bot, scopedId, scope, input.execution, input.executionPolicy, freshTransportSession);
+    const session = await this.ensureOwnedSession(bot, scopedId, scope, input.execution, input.executionPolicy, freshTransportSession, input.switchTarget);
     return await this.publishDirectRuntime(bot, session, scopedId, scope);
   }
 
@@ -819,6 +879,7 @@ export class BotRuntimeManager {
     execution?: BotProfileExecution,
     executionPolicy?: EnforcedExecutionPolicy,
     freshTransportSession = false,
+    switchTarget?: SwitchTarget,
   ): Promise<LogicalSession> {
     const alias = ownedDirectSessionAlias(bindingId);
     const current = this.findOwnedSession(bindingId, bot.id, scope.conversationId);
@@ -840,14 +901,19 @@ export class BotRuntimeManager {
       if (this.sessions.resolveSession && this.sessions.replaceSessionSwitchBinding) {
         const stable = `${current.workspace}:${current.alias}`;
         const freshName = this.sessions.buildFreshTransportSession?.(stable) ?? `${stable}:switch-${Date.now()}`;
-        const target = execution ?? bot;
-        const candidate = this.sessions.resolveSession(current.alias, target.agent, target.workspace, freshName, { guardAcpOutput: true });
+        const profileTarget = execution ?? bot;
+        const candidate = this.sessions.resolveSession(current.alias, profileTarget.agent, profileTarget.workspace, freshName, { guardAcpOutput: true, ...(profileTarget.executionInstanceId ? { executionInstanceId: profileTarget.executionInstanceId } : {}) });
+        const target: SwitchTarget = switchTarget ?? {
+          agent: profileTarget.agent,
+          ...(profileTarget.executionInstanceId ? { instanceId: profileTarget.executionInstanceId } : {}),
+          ...(profileTarget.model !== undefined ? { model: profileTarget.model } : {}),
+          ...(profileTarget.effort !== undefined ? { effort: profileTarget.effort } : {}),
+        };
+        const targetInstanceId = target.instanceId ?? profileTarget.executionInstanceId ?? current.execution_instance_id;
         await this.sessions.replaceSessionSwitchBinding(current.alias, candidate, {
-          agent: target.agent,
-          ...(target.executionInstanceId ? { instanceId: target.executionInstanceId } : {}),
-          ...(target.model !== undefined ? { model: target.model } : {}),
-          ...(target.effort !== undefined ? { effort: target.effort } : {}),
-        });
+          ...target,
+          ...(targetInstanceId ? { instanceId: targetInstanceId } : {}),
+        }, this.instanceId);
         return this.findOwnedSession(bindingId, bot.id, scope.conversationId)!;
       }
       await this.sessions.removeSession(current.alias);

@@ -74,7 +74,11 @@ export class RemoteExecutionRouter implements SessionTransport {
     if (!client) {
       const relay = this.options.getRemoteTransport();
       if (!relay) throw new Error("REMOTE_AGENT_DISABLED: Relay remote transport is not connected");
-      client = new RemoteSessionClient({ workspaceCwd: process.cwd(), transport: relay });
+      client = new RemoteSessionClient({
+        workspaceCwd: process.cwd(),
+        transport: relay,
+        ...(this.options.onRemoteInteraction ? { onRemoteInteraction: this.options.onRemoteInteraction } : {}),
+      });
       this.remoteClients.set(instanceId, client);
       this.remote.set(instanceId, new RemoteSessionTransportAdapter({ client, targetInstanceId: instanceId }));
     }

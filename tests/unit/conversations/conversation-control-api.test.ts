@@ -128,6 +128,7 @@ async function wire(options?: {
     },
     uploadStore: { root: join(dir, "uploads"), save: async () => ({ id: "u", path: "/tmp/u", filename: "f", mimeType: "text/plain", size: 1 }) },
     transport: {
+      listRemoteAgents: async () => [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }],
       ...(options?.prepareCommands ? {prepareSessionCommands:options.prepareCommands} : {}),
       setModel: async () => {
         ordinaryTransportMutations.push("setModel");

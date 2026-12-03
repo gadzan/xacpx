@@ -43,7 +43,7 @@ import type {
 } from "./conversation-turn-runner";
 import { TERMINAL_MEMBER_STATES, TERMINAL_RUN_STATES, type ConversationMessage, type ConversationRun, type MemberTurnRecord, type PendingDispatch } from "./conversation-types";
 import { renderPeerPrefix } from "./direct-input-metadata";
-import { buildAgentHandoff, type HandoffHistoryMessage } from "../handoff/agent-handoff";
+import { buildAgentHandoff, wrapAgentHandoff, type HandoffHistoryMessage } from "../handoff/agent-handoff";
 import { parkedEngineKeyOf, type ParkedEngineAnchor } from "../handoff/parked-engines";
 import { classifySwitchPlan, type CurrentEngine, type SwitchTarget } from "../handoff/switch-intent";
 
@@ -1490,6 +1490,9 @@ export class ConversationDispatcher {
     execution: BotProfileExecution;
     allowAgentSwitch: boolean;
     freshTransportSession?: boolean;
+    switchTarget?: SwitchTarget;
+    clearPendingRevision?: number;
+    switchRollback?: () => Promise<void>;
     switchBoundary?: {
       switchId: string;
       expectedRevision: number;
@@ -1531,16 +1534,13 @@ export class ConversationDispatcher {
       ...(snapshot.execution.model !== undefined ? { model: snapshot.execution.model } : {}),
       ...(snapshot.execution.effort !== undefined ? { effort: snapshot.execution.effort } : {}),
     };
+    const resolvedTargetInstanceId = target.instanceId ?? current.instanceId;
     const execution: BotProfileExecution = {
       agent: target.agent,
       workspace: snapshot.execution.workspace,
-      ...(target.instanceId !== undefined
-        ? { executionInstanceId: target.instanceId }
-        : current.instanceId !== this.runtime.instanceId
-          ? { executionInstanceId: current.instanceId }
-          : snapshot.execution.executionInstanceId
-            ? { executionInstanceId: snapshot.execution.executionInstanceId }
-            : {}),
+      ...(resolvedTargetInstanceId !== this.runtime.instanceId
+        ? { executionInstanceId: resolvedTargetInstanceId }
+        : {}),
       ...(target.model !== undefined ? { model: target.model } : {}),
       ...(target.effort !== undefined ? { effort: target.effort } : {}),
     };
@@ -1555,21 +1555,23 @@ export class ConversationDispatcher {
         if (parked) this.store.parkTopicEngine({ topicId: work.run.topicId, anchor: parked });
         await this.runtime.releaseDirectBindingForSwitch(existing.id, assertStillDispatchable);
       }
-      return { execution, allowAgentSwitch: true, freshTransportSession: true };
+      return { execution, allowAgentSwitch: true, freshTransportSession: true, switchTarget: target };
     }
 
     assertStillDispatchable();
     await this.runtime.validateDirectSwitchTarget(target, snapshot.execution.workspace);
+    assertStillDispatchable();
+    this.store.commitPendingTopicSwitchCas(work.run.topicId, pending.revision);
     assertStillDispatchable();
     const targetLaunch = this.sessions.resolveSession(
       session?.alias ?? work.memberTurn.botId,
       target.agent,
       snapshot.execution.workspace,
       "switch-target-probe",
-      { guardAcpOutput: true },
+      { guardAcpOutput: true, ...(target.instanceId ? { executionInstanceId: target.instanceId } : {}) },
     );
-    const targetInstanceId = target.instanceId ?? this.runtime.instanceId;
-    const parked = session ? this.store.listTopicParkedEngines(work.run.topicId).find((anchor) =>
+    const targetInstanceId = resolvedTargetInstanceId;
+    const parked = session && targetInstanceId === this.runtime.instanceId ? this.store.listTopicParkedEngines(work.run.topicId).find((anchor) =>
       anchor.instanceId === targetInstanceId
       && anchor.agent === target.agent
       && anchor.agentLaunchKey === (targetLaunch.agentCommand ?? targetLaunch.agent)
@@ -1580,17 +1582,26 @@ export class ConversationDispatcher {
       target,
       capabilities,
       parked ? { agentSessionId: parked.agentSessionId, ...(parked.transportSession !== undefined ? { transportSession: parked.transportSession } : {}) } : undefined,
+      this.runtime.instanceId,
     );
     if (plan.kind === "hot" && !existing) {
       plan = { kind: "rebuild", reason: "resume-anchor-missing", fallback: "full-handoff" };
     }
-    const crossInstance = target.instanceId !== undefined && target.instanceId !== current.instanceId;
-    if (plan.kind === "noop" && latest) {
+    const crossInstance = targetInstanceId !== current.instanceId;
+    if (plan.kind === "noop") {
       assertStillDispatchable();
-      this.store.clearPendingTopicSwitch(work.run.topicId);
-      this.onTopicChanged?.(work.run.topicId);
-      return { binding: existing, execution, allowAgentSwitch: true };
+      if (existing) return { binding: existing, execution, allowAgentSwitch: true, clearPendingRevision: pending.revision };
+      return { execution, allowAgentSwitch: true, freshTransportSession: true, switchTarget: target, clearPendingRevision: pending.revision };
     }
+    const switchSnapshot = existing ? this.runtime.captureDirectBinding(existing.id) : undefined;
+    const rollbackRebuild = async (): Promise<void> => {
+      if (!switchSnapshot) {
+        await this.runtime.releaseDirectWorkerForScope(work.memberTurn.botId, work.run.conversationId, work.run.topicId);
+        return;
+      }
+      await this.runtime.releaseDirectWorkerForAlias(switchSnapshot.binding.sessionAlias);
+      await this.runtime.restoreDirectBinding(switchSnapshot);
+    };
     let history = plan.kind === "rebuild" ? this.directSwitchHistory(work, requestSeq) : [];
     const buildFullHandoff = (): string => buildAgentHandoff({
       sourceTitle: bot.name,
@@ -1600,12 +1611,12 @@ export class ConversationDispatcher {
         ? this.sessions.getResolvedSessionByInternalAlias(session.alias)?.cwd ?? session.workspace
         : bot.workspace,
       ...(crossInstance
-        ? { locationNote: `Execution location changes from "${current.instanceId}" to "${target.instanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
+        ? { locationNote: `Execution location changes from "${current.instanceId}" to "${targetInstanceId}". Workspace files remain owned by the originating xacpx workspace; do not assume the new engine's local filesystem.` }
         : {}),
       history,
       mode: "full",
     }).text;
-    const eagerResume = !crossInstance && !target.resetModel && !target.resetEffort
+    const eagerResume = targetInstanceId === this.runtime.instanceId && !target.resetModel && !target.resetEffort
       && plan.kind === "rebuild" && existing !== undefined && parked !== undefined
       && plan.resumeAnchor !== undefined && this.runtime.canResumeDirectEngine(target.agent);
     let handoffMode: "full" | "delta" = eagerResume ? "delta" : "full";
@@ -1630,13 +1641,19 @@ export class ConversationDispatcher {
     const switchBoundary = { switchId, expectedRevision: pending.revision, fromTarget: current, toTarget: target, handoffText, handoffMode, resumeUsed: false };
 
     if (plan.kind === "hot") {
-      if (!existing) throw new Error("hot switch requires a live Direct session");
+      if (!existing || !switchSnapshot) throw new Error("hot switch requires a live Direct session");
+      const oldTarget = { agent: switchSnapshot.session.agent, ...(switchSnapshot.session.model !== undefined ? { model: switchSnapshot.session.model } : {}), ...(switchSnapshot.session.effort !== undefined ? { effort: switchSnapshot.session.effort } : {}) };
       try {
         return {
           binding: await this.runtime.setDirectSessionModelEffort(existing, target, assertStillDispatchable),
           execution,
           allowAgentSwitch: true,
           switchBoundary,
+          switchTarget: target,
+          switchRollback: async () => {
+            await this.runtime.setDirectSessionModelEffort(existing, oldTarget);
+            await this.runtime.restoreDirectBinding(switchSnapshot);
+          },
         };
       } catch (error) {
         if (!session) throw error;
@@ -1670,7 +1687,7 @@ export class ConversationDispatcher {
       }
       if (resumed) {
         switchBoundary.resumeUsed = true;
-        return { binding: resumed, execution, allowAgentSwitch: true, switchBoundary };
+        return { binding: resumed, execution, allowAgentSwitch: true, switchBoundary, switchTarget: target, switchRollback: rollbackRebuild };
       }
       this.store.evictTopicParkedEngine(work.run.topicId, parkedEngineKeyOf(parked));
       handoffMode = "full";
@@ -1678,10 +1695,7 @@ export class ConversationDispatcher {
       switchBoundary.handoffMode = handoffMode;
       switchBoundary.handoffText = handoffText;
     }
-    if (plan.kind === "noop" && existing) {
-      return { binding: existing, execution, allowAgentSwitch: true, switchBoundary };
-    }
-    return { execution, allowAgentSwitch: true, freshTransportSession: true, switchBoundary };
+    return { execution, allowAgentSwitch: true, freshTransportSession: true, switchBoundary, switchTarget: target, switchRollback: rollbackRebuild };
   }
 
   private directSwitchHistory(work: ClaimedWork, requestSeq: number): HandoffHistoryMessage[] {
@@ -1700,11 +1714,12 @@ export class ConversationDispatcher {
     // Cross-machine anchors cannot be resumed by this daemon and A does not
     // know B's launch identity. Never persist a logical id as a native anchor.
     if (instanceId !== this.runtime.instanceId || !session.agent_session_id) return undefined;
+    const launch = this.sessions.resolveSession(session.alias, session.agent, session.workspace, session.transport_session, { guardAcpOutput: true });
     return {
       instanceId,
       agent: session.agent,
-      agentLaunchKey: session.transport_agent_command || session.transport_agent_argv?.join(" ") || session.agent,
-      cwd: this.sessions.getResolvedSessionByInternalAlias(session.alias)?.cwd ?? session.workspace,
+      agentLaunchKey: launch.agentCommand ?? launch.agent,
+      cwd: launch.cwd,
       agentSessionId: session.agent_session_id,
       ...(session.transport_session ? { transportSession: session.transport_session } : {}),
       anchorSeq: Math.max(0, requestSeq - 1),
@@ -1816,60 +1831,84 @@ export class ConversationDispatcher {
           now: this.now().toISOString(),
         });
       };
-      const directSwitch = !isGroup
-        ? await this.commitDirectSwitch(work, snapshot, request?.seq ?? 0, assertStillDispatchable)
-        : undefined;
+      let directSwitch: Awaited<ReturnType<ConversationDispatcher["commitDirectSwitch"]>> | undefined;
+      let binding: BotRuntimeBinding;
+      let switchSettled = false;
+      try {
+        directSwitch = !isGroup
+          ? await this.commitDirectSwitch(work, snapshot, request?.seq ?? 0, assertStillDispatchable)
+          : undefined;
+        const execution = directSwitch?.execution ?? snapshot.execution;
+        const executionPolicy = this.runtime.executionPolicyFor(work.memberTurn, execution.agent);
+        if (isGroup && this.runtime.groupTopicIsolation(work.run.conversationId, work.run.topicId) === "worktree-per-member") {
+          if (!this.worktrees) throw new ConversationError("worktree_unprovisioned", "worktree manager unavailable");
+          try { worktreeRef = await this.worktrees.prepare(work.run.id, work.memberTurn.botId, assertStillDispatchable); }
+          catch (e) { assertStillDispatchable(); throw new ConversationError("worktree_prepare_failed", e instanceof Error ? e.message : String(e)); }
+          assertStillDispatchable();
+        }
+        binding = isGroup
+          ? await this.runtime.getOrCreateGroupMemberSession({
+            botId: work.memberTurn.botId,
+            conversationId: work.run.conversationId,
+            topicId: work.run.topicId,
+            execution,
+            executionPolicy,
+            assertStillDispatchable,
+            ...(worktreeRef ? { executionWorktree: worktreeRef } : {}),
+          })
+          : directSwitch?.binding ?? await this.runtime.getOrCreateDirectSession({
+            botId: work.memberTurn.botId,
+            conversationId: work.run.conversationId,
+            topicId: work.run.topicId,
+            execution,
+            allowAgentSwitch: directSwitch?.allowAgentSwitch,
+            freshTransportSession: directSwitch?.freshTransportSession,
+            switchTarget: directSwitch?.switchTarget,
+            executionPolicy,
+            assertStillDispatchable,
+          });
+        const session = this.sessions.getLogicalSessionRecord(binding.sessionAlias);
+        if (!session || !sessionMatchesExecution(session, execution)) {
+          this.failOwnClaimBeforeStart(work, "runtime_revision_mismatch");
+          throw new ConversationError("runtime_revision_mismatch", "materialized session does not match the accepted execution target");
+        }
+        if (directSwitch) {
+          if (binding.scope !== "bot-direct") throw new ConversationError("runtime_revision_mismatch", "Direct switch produced a non-Direct binding");
+          await this.runtime.verifyDirectBinding(binding, assertStillDispatchable);
+          assertStillDispatchable();
+        }
+        if (directSwitch?.switchBoundary) {
+          const committed = this.store.recordAgentSwitchCommit({
+            switchId: directSwitch.switchBoundary.switchId,
+            topicId: work.run.topicId,
+            fromTarget: directSwitch.switchBoundary.fromTarget,
+            toTarget: directSwitch.switchBoundary.toTarget,
+            handoffText: directSwitch.switchBoundary.handoffText,
+            handoffMode: directSwitch.switchBoundary.handoffMode,
+            expectedRevision: directSwitch.switchBoundary.expectedRevision,
+            now: this.now().toISOString(),
+          });
+          switchSettled = true;
+          if (directSwitch.switchBoundary.resumeUsed) this.store.markAgentSwitchResumeUsed(directSwitch.switchBoundary.switchId);
+          this.emitProduct({ type: "conversation-message", message: committed });
+          this.onTopicChanged?.(work.run.topicId);
+        } else if (directSwitch?.clearPendingRevision !== undefined) {
+          this.store.clearPendingTopicSwitchCas(work.run.topicId, directSwitch.clearPendingRevision);
+          switchSettled = true;
+          this.onTopicChanged?.(work.run.topicId);
+        }
+      } catch (error) {
+        if (!switchSettled && directSwitch) {
+          if (directSwitch.switchRollback) await directSwitch.switchRollback();
+          else if (directSwitch.freshTransportSession) {
+            await this.runtime.releaseDirectWorkerForScope(work.memberTurn.botId, work.run.conversationId, work.run.topicId);
+          }
+        }
+        throw error;
+      }
       const execution = directSwitch?.execution ?? snapshot.execution;
-      const executionPolicy = this.runtime.executionPolicyFor(work.memberTurn, execution.agent);
-      if (isGroup && this.runtime.groupTopicIsolation(work.run.conversationId, work.run.topicId) === "worktree-per-member") {
-        if (!this.worktrees) throw new ConversationError("worktree_unprovisioned", "worktree manager unavailable");
-        try { worktreeRef = await this.worktrees.prepare(work.run.id, work.memberTurn.botId, assertStillDispatchable); }
-        catch (e) { assertStillDispatchable(); throw new ConversationError("worktree_prepare_failed", e instanceof Error ? e.message : String(e)); }
-        assertStillDispatchable();
-      }
-      const binding = isGroup
-        ? await this.runtime.getOrCreateGroupMemberSession({
-          botId: work.memberTurn.botId,
-          conversationId: work.run.conversationId,
-          topicId: work.run.topicId,
-          execution,
-          executionPolicy,
-          assertStillDispatchable,
-          ...(worktreeRef ? { executionWorktree: worktreeRef } : {}),
-        })
-        : directSwitch?.binding ?? await this.runtime.getOrCreateDirectSession({
-          botId: work.memberTurn.botId,
-          conversationId: work.run.conversationId,
-          topicId: work.run.topicId,
-          execution,
-          allowAgentSwitch: directSwitch?.allowAgentSwitch,
-          freshTransportSession: directSwitch?.freshTransportSession,
-          executionPolicy,
-          assertStillDispatchable,
-        });
       const session = this.sessions.getLogicalSessionRecord(binding.sessionAlias);
-      if (!session || !sessionMatchesExecution(session, execution)) {
-        this.failOwnClaimBeforeStart(work, "runtime_revision_mismatch");
-        return;
-      }
-      if (directSwitch?.switchBoundary) {
-        if (binding.scope !== "bot-direct") throw new ConversationError("runtime_revision_mismatch", "Direct switch produced a non-Direct binding");
-        await this.runtime.verifyDirectBinding(binding, assertStillDispatchable);
-        assertStillDispatchable();
-        const committed = this.store.recordAgentSwitchCommit({
-          switchId: directSwitch.switchBoundary.switchId,
-          topicId: work.run.topicId,
-          fromTarget: directSwitch.switchBoundary.fromTarget,
-          toTarget: directSwitch.switchBoundary.toTarget,
-          handoffText: directSwitch.switchBoundary.handoffText,
-          handoffMode: directSwitch.switchBoundary.handoffMode,
-          expectedRevision: directSwitch.switchBoundary.expectedRevision,
-          now: this.now().toISOString(),
-        });
-        if (directSwitch.switchBoundary.resumeUsed) this.store.markAgentSwitchResumeUsed(directSwitch.switchBoundary.switchId);
-        this.emitProduct({ type: "conversation-message", message: committed });
-        this.onTopicChanged?.(work.run.topicId);
-      }
+      if (!session) throw new ConversationError("runtime_revision_mismatch", "materialized session disappeared");
       await this.hooks?.beforeExecutionStart?.(work);
       // Scoped cancellation may land inside the hook above: the durable
       // member intent is the authority, so re-read it before any physical
@@ -2017,7 +2056,7 @@ export class ConversationDispatcher {
       const sharedGroupContext = isGroup ? undefined : this.sharedGroupContext(work);
       const forkHandoff = isGroup ? undefined : this.directForkHandoff(work, commandIdentity);
       const switchHandoff = isGroup ? undefined : this.directSwitchHandoff(work, commandIdentity);
-      const historicalContext = [forkHandoff, switchHandoff?.handoffText]
+      const historicalContext = [forkHandoff, switchHandoff ? wrapAgentHandoff(switchHandoff.handoffText) : undefined]
         .filter((text): text is string => Boolean(text?.trim()))
         .join("\n\n") || undefined;
       const wrapped = isGroup

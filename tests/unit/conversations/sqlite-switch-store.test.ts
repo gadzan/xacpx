@@ -53,6 +53,28 @@ describe("topic switch persistence", () => {
     }
   });
 
+  test("explicit default-reset flags survive pending and committed switch reloads", async () => {
+    const path = tempDb();
+    const { store } = await acceptedStore(path);
+    const target = { agent: "codex", resetModel: true, resetEffort: true } as const;
+    store.setPendingTopicSwitch({ topicId: TOPIC, target });
+    store.close();
+    const reopened = await SqliteConversationStore.open(path);
+    try {
+      const pending = reopened.getPendingTopicSwitch(TOPIC)!;
+      expect(pending.target).toEqual(target);
+      reopened.recordAgentSwitchCommit({ switchId: "switch-reset", topicId: TOPIC, fromTarget: from, toTarget: target, handoffText: "H", handoffMode: "full", expectedRevision: pending.revision, now: NOW });
+      reopened.close();
+      const reloaded = await SqliteConversationStore.open(path);
+      try {
+        expect(reloaded.getLatestTopicAgentSwitch(TOPIC)?.toTarget).toEqual(target);
+      } finally { reloaded.close(); }
+    } finally {
+      reopened.close();
+      rmSync(dirname(path), { recursive: true, force: true });
+    }
+  });
+
   test("pending reselection is monotonic and send-boundary CAS rejects stale revisions", async () => {
     const { store } = await acceptedStore();
     try {

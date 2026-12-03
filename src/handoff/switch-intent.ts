@@ -9,6 +9,8 @@
  * forced through a full handoff and parked sessions are never reused.
  */
 
+import { wrapAgentHandoff } from "./agent-handoff";
+
 export interface SwitchTarget {
   /** Omitted or equal to the current instance: same machine. */
   instanceId?: string;
@@ -129,11 +131,15 @@ export function classifySwitchPlan(
   target: SwitchTarget,
   capabilities: SwitchCapabilities,
   resumeAnchor?: { agentSessionId: string; transportSession?: string },
+  localInstanceId?: string,
 ): SwitchPlan {
   const sameMachine = target.instanceId === undefined || target.instanceId === current.instanceId;
   if (!sameMachine) {
     // Parked sessions are keyed per machine and resume is unreliable across
-    // the wire: never reuse them, always rebuild with a full handoff.
+    // the wire: never reuse them, except a verified return to this daemon.
+    if (target.instanceId === localInstanceId && resumeAnchor && capabilities.resumable) {
+      return { kind: "rebuild", reason: "cross-machine", resumeAnchor, fallback: "full-handoff" };
+    }
     return { kind: "rebuild", reason: "cross-machine", fallback: "full-handoff" };
   }
   if (target.agent !== current.agent) {
@@ -214,8 +220,8 @@ export class PendingHandoffRegistry {
   prependHandoffToUserMessage(key: string, userText: string, currentClearEpoch: number): string {
     const pending = this.peek(key, currentClearEpoch);
     if (!pending || !pending.text) return userText;
-    if (!userText) return pending.text;
-    return `${pending.text}\n\n${userText}`;
+    if (!userText) return wrapAgentHandoff(pending.text);
+    return `${wrapAgentHandoff(pending.text)}\n\n${userText}`;
   }
 
   /** Consume only after the dispatch was accepted; failed sends must not call this. */

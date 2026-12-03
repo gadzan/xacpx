@@ -76,6 +76,34 @@ test("buildApp omits the remote host when remote execution is disabled", async (
   }
 });
 
+test("production Direct turns persist the real native agent session identity", async () => {
+  const p = await paths();
+  const fake = fakeTransport();
+  try {
+    const runtime = await buildApp(p, {
+      createBridgeTransport: async () => fake.transport,
+      remoteExecutionState: { instanceId: "instance-a" },
+    });
+    const bot = await runtime.conversations.bots.createBot({ name: "Reviewer", agent: "codex", workspace: "backend" });
+    const conversationId = createDirectConversationId(bot.id);
+    const topicId = createDirectTopicId(bot.id);
+    const accepted = await runtime.control.promptConversation({ conversationId, topicId, requestId: "native-id", text: "hello" });
+    await runtime.conversations.kick();
+    const deadline = Date.now() + 3000;
+    while (runtime.control.getRun(accepted.run.id).state !== "completed" && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(runtime.control.getRun(accepted.run.id).state).toBe("completed");
+    const binding = runtime.conversations.botRuntime.getDirectBinding({ botId: bot.id, conversationId, topicId });
+    expect(binding).toBeDefined();
+    const record = runtime.sessions.getLogicalSessionRecord(binding!.sessionAlias)!;
+    expect(record.agent_session_id).toBe(`native:${record.transport_session}`);
+    await runtime.dispose();
+  } finally {
+    await rmTemp(p.dir);
+  }
+});
+
 test("buildApp wires production Direct eager resume and rolls back on failure", async () => {
   const p = await paths();
   const fake = fakeTransport();

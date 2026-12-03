@@ -228,7 +228,8 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
 
   async getSessionEffort(session: ResolvedSession): Promise<SessionEffortState> {
     await this.ensureSession(session);
-    return { current: this.require(session).effort, available: [] };
+    const catalog = await this.readModelCatalog(session);
+    return { current: this.require(session).effort ?? catalog.currentEffort, available: catalog.efforts ?? [] };
   }
 
   async getSessionCapabilities(session: ResolvedSession): Promise<RemoteSessionCapabilities> {
@@ -253,7 +254,8 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     return {
       ok: true,
       models: catalog.models.map((model) => ({ modelId: model.id, name: model.name ?? model.id })),
-      efforts: [],
+      efforts: catalog.efforts ?? [],
+      ...(catalog.currentEffort !== undefined ? { currentEffort: catalog.currentEffort } : {}),
     };
   }
 

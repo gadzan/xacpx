@@ -502,7 +502,7 @@ export class BotService {
       const dedicatedWorkspace = this.validatedMarker(options?.dedicatedWorkspace);
       const bot: BotProfile = {
         id,
-        ...this.requireIdentity(input, options?.claimsDedicatedWorkspace === true),
+        ...this.requireIdentity(input, options?.claimsDedicatedWorkspace === true, input.executionInstanceId !== undefined),
         ...this.optionalFields(input),
         ...(dedicatedWorkspace ? { dedicatedWorkspace } : {}),
         ...(input.createdByBotId !== undefined ? { createdByBotId: input.createdByBotId } : {}),
@@ -558,7 +558,7 @@ export class BotService {
           name: this.requirePatchString(patch.name, existing.name, "name"),
           agent: this.requirePatchString(patch.agent, existing.agent, "agent"),
           workspace: resolvedWorkspace,
-        }, targetsOwnWorkspace || options?.claimsDedicatedWorkspace === true);
+        }, targetsOwnWorkspace || options?.claimsDedicatedWorkspace === true, (patch.executionInstanceId ?? existing.executionInstanceId) !== undefined);
         this.assertAcceptsWork(id);
         // A dedicated-workspace marker claims a directory this daemon
         // allocated for the Bot. Pointing the Bot at another workspace
@@ -1070,7 +1070,7 @@ export class BotService {
     }
   }
 
-  private requireIdentity(input: Pick<CreateBotInput, "name" | "agent" | "workspace">, claimsDedicatedWorkspace = false): Pick<BotProfile, "name" | "agent" | "workspace"> {
+  private requireIdentity(input: Pick<CreateBotInput, "name" | "agent" | "workspace">, claimsDedicatedWorkspace = false, allowRemoteAgent = false): Pick<BotProfile, "name" | "agent" | "workspace"> {
     const name = input.name.trim();
     if (!name) {
       throw new BotError("name_required", "bot name must be a non-empty string");
@@ -1078,7 +1078,7 @@ export class BotService {
     if (name.length > NAME_MAX) {
       throw new BotError("name_too_long", `bot name must be at most ${NAME_MAX} characters`);
     }
-    this.assertAgentRegistered(input.agent);
+    if (!allowRemoteAgent) this.assertAgentRegistered(input.agent);
     if (!this.config.workspaces[input.workspace]) {
       throw new BotError("workspace_not_registered", `workspace "${input.workspace}" is not registered`);
     }

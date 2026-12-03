@@ -655,7 +655,8 @@ export interface ConversationStore {
   getPendingTopicSwitch(topicId: string): PendingTopicSwitch | undefined;
   /** Validate the send-boundary revision; stale writers fail closed. */
   commitPendingTopicSwitchCas(topicId: string, expectedRevision: number): PendingTopicSwitch;
-  clearPendingTopicSwitch(topicId: string): void;
+  /** Clear only the revision this send boundary actually observed. */
+  clearPendingTopicSwitchCas(topicId: string, expectedRevision: number): void;
   /** Atomically write the switch audit row + system timeline boundary and
    *  consume the matching pending intent. */
   recordAgentSwitchCommit(input: AgentSwitchCommitInput): ConversationMessage;

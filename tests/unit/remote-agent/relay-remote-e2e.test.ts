@@ -308,6 +308,8 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
 
     expect(await stack.client.readModelCatalog(opened.leaseId, "mock")).toEqual({
       models: [{ id: "model-a", name: "A" }, { id: "model-b", name: "B" }],
+      efforts: ["low", "high"],
+      currentEffort: "medium",
     });
     expect(await stack.client.setModel(opened.leaseId, "model-b")).toEqual({ ok: true });
     expect(await stack.client.setEffort(opened.leaseId, "high")).toEqual({ ok: true });
@@ -320,6 +322,18 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
     await stack.client.closeSession(opened.leaseId);
     expect(stack.client.activeLeases()).toBe(0);
     expect(stack.host.activeLeases()).toBe(0);
+  });
+
+  test("the same remote lease completes three consecutive turns without stalling", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
+    for (let turn = 1; turn <= 3; turn += 1) {
+      const pending = await stack.client.prompt(opened.leaseId, `turn-${turn}`);
+      const events = await collect(pending.events);
+      expect(await pending.result).toMatchObject({ status: "completed" });
+      expect(events.some((event) => event.type === "text_delta")).toBe(true);
+    }
   });
 
   test("cross-account and unauthorized agents fail closed", async () => {

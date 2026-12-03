@@ -462,6 +462,9 @@ async function dispatchControlRequest(
     case MSG.agentsList: {
       const input = parseControlPayload(MSG.agentsList, payload);
       if (!input) return errorPayload("invalid-payload", `${MSG.agentsList}: malformed payload`);
+      if (input.instanceId && typeof control.listAgentsForInstance !== "function") {
+        return errorPayload("unsupported-rpc", "remote agent discovery is unavailable");
+      }
       const agents = typeof control.listAgentsForInstance === "function"
         ? await control.listAgentsForInstance(input.instanceId)
         : control.listAgents();

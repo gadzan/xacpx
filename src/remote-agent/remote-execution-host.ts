@@ -275,6 +275,7 @@ export class RemoteExecutionHost {
     if (session.turn) throw new RemoteExecutionError("REMOTE_TURN_BUSY", "A remote turn is already running for this lease");
     const runId = `run-${randomUUID()}`;
     session.runId = runId;
+    session.seq = 0;
     session.abort = new AbortController();
     const turn = this.runtime.startTurn({
       handle: session.handle!,
@@ -381,7 +382,11 @@ export class RemoteExecutionHost {
     if (!result.models) {
       throw new RemoteExecutionError("REMOTE_MODEL_CATALOG_FAILED", "Model catalog is unavailable");
     }
-    return { models: result.models.map((model) => ({ id: model.modelId, name: model.name })) };
+    return {
+      models: result.models.map((model) => ({ id: model.modelId, name: model.name })),
+      efforts: result.efforts,
+      ...(result.currentEffort !== undefined ? { currentEffort: result.currentEffort } : {}),
+    };
   }
 
   async handleReadNativeHistory(payload: RemoteSessionNativeHistoryPayload): Promise<RemoteSessionNativeHistoryResult> {
