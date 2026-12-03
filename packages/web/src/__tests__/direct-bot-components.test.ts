@@ -118,6 +118,29 @@ describe("Direct Bot Components", () => {
       expect(values).not.toContain("max");
     });
 
+    it("creates a Bot on another online machine with that machine's open Agent and model catalog", async () => {
+      const instances = useInstancesStore();
+      instances.instances = [
+        { id: "i1", name: "Local", online: true, lastSeenAt: null, sessions: [], agents: [{ name: "reviewer", driver: "codex" }], workspaces: [{ name: "repo", cwd: "/repo" }] },
+        { id: "i2", name: "Mac", online: true, lastSeenAt: null, sessions: [], agents: [], workspaces: [], agentCatalog: [] },
+      ] as never;
+      vi.spyOn(instances, "loadExecutionAgents").mockResolvedValue([{ name: "remote-claude", driver: "claude" }]);
+      vi.mocked(instances.getAgentCapabilities).mockResolvedValue(readyCapability("runtime", [{ modelId: "sonnet" }], {
+        fetchedAt: "now", appliedModelId: "sonnet",
+      }));
+      const createBot = vi.spyOn(useDirectBotsStore(), "createBot").mockResolvedValue({ id: "b1", profileRevision: 1 } as never);
+      const wrapper = mount(BotDialog, { props: { instanceId: "i1", instanceName: "Local" }, global: { plugins: [i18n] } });
+      await flushPromises();
+      await wrapper.find("#bot-name").setValue("Remote Bot");
+      await wrapper.get('[data-test="bot-execution-machine"]').setValue("i2");
+      await flushPromises();
+      expect(instances.getAgentCapabilities).toHaveBeenCalledWith("i1", expect.objectContaining({ agent: "remote-claude", instanceId: "i2" }));
+      const createButton = wrapper.findAll("button").find((button) => button.text() === i18n.global.t("common.create"))!;
+      await createButton.trigger("click");
+      await flushPromises();
+      expect(createBot).toHaveBeenCalledWith("i1", expect.objectContaining({ agent: "remote-claude", executionInstanceId: "i2" }));
+    });
+
     it("re-reads silently when the picked model changes and scopes efforts to it", async () => {
       const instances = useInstancesStore();
       instances.instances = [

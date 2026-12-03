@@ -15,8 +15,17 @@ interface SwitchHarness {
   releaseFirstSet?: () => void;
 }
 
-async function installSwitchRoutes(page: Page, options: { deferFirstSet?: boolean } = {}): Promise<SwitchHarness> {
+async function installSwitchRoutes(page: Page, options: { deferFirstSet?: boolean; remoteMachine?: boolean } = {}): Promise<SwitchHarness> {
   const harness: SwitchHarness = { promptRequests: [], cancelRequests: [], switchRequests: [], pending: undefined, nextRevision: 1 };
+  if (options.remoteMachine) {
+    await page.route("**/api/instances", async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ instances: [
+        { id: "i1", name: "e2e-pc", online: true, lastSeenAt: null, capabilities: [] },
+        { id: "i2", name: "e2e-mac", online: true, lastSeenAt: null, capabilities: [] },
+      ] }) });
+    });
+  }
   await page.route("**/api/instances/i1/rpc", async (route) => {
     const body = route.request().postDataJSON() as { type?: string; payload?: Record<string, unknown> };
     const type = body.type ?? "";
@@ -27,11 +36,13 @@ async function installSwitchRoutes(page: Page, options: { deferFirstSet?: boolea
       return;
     }
     if (type === "control.agents.list") {
-      await result({ agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] });
+      await result({ agents: payload.instanceId === "i2"
+        ? [{ name: "remote-claude", driver: "claude" }]
+        : [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] });
       return;
     }
     if (type === "control.agents.capabilities.get") {
-      const agent = payload.agent === "claude" ? "claude" : "codex";
+      const agent = payload.agent === "claude" || payload.agent === "remote-claude" ? "claude" : "codex";
       await result({
         status: "ready",
         models: [{ modelId: agent === "claude" ? "sonnet" : "gpt-5", name: agent === "claude" ? "Sonnet" : "GPT-5", source: "adapter" }],
@@ -67,6 +78,7 @@ async function installSwitchRoutes(page: Page, options: { deferFirstSet?: boolea
       const revision = payload.controlRevision;
       if (revision === 1) {
         harness.pending = { target: { agent: "codex", model: "gpt-5.2" }, revision: 2, clearEpoch: 0, createdAt: new Date().toISOString() };
+        harness.nextRevision = 3;
         await result({ cancelled: false, pending: harness.pending });
       } else {
         harness.pending = undefined;
@@ -163,6 +175,36 @@ async function registerClaudeSwitch(page: Page): Promise<void> {
 }
 
 test.describe("seamless in-conversation switch", () => {
+  test("selects a remote execution machine, loads its open Agents, and returns to the owner explicitly", async ({ page }) => {
+    const harness = await installSwitchRoutes(page, { remoteMachine: true });
+    await openSession(page);
+    await page.getByTestId("seamless-switch-button").click();
+    const panel = page.getByTestId("seamless-switch-panel");
+    await expect(panel).toBeVisible();
+    const machine = page.getByTestId("seamless-switch-machine");
+    await expect(machine.locator("option")).toContainText(["This machine · e2e-pc", "e2e-mac"]);
+    await machine.selectOption("i2");
+    await expect(page.getByTestId("seamless-switch-agent")).toHaveValue("remote-claude");
+    await expect(page.getByTestId("seamless-switch-model")).toHaveValue("sonnet");
+    await expect.poll(() => panel.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const apply = el.querySelector('[data-test="apply-seamless-switch"]')!.getBoundingClientRect();
+      return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1
+        && apply.top >= 0 && apply.bottom <= window.innerHeight + 1;
+    })).toBe(true);
+    await page.getByTestId("apply-seamless-switch").click();
+    await expect.poll(() => harness.switchRequests.length).toBe(1);
+    expect(harness.switchRequests[0]?.target).toMatchObject({ instanceId: "i2", agent: "remote-claude", model: "sonnet" });
+    await expect(page.getByTestId("pending-switch")).toContainText("e2e-mac");
+
+    await page.getByTestId("seamless-switch-button").click();
+    await page.getByTestId("seamless-switch-machine").selectOption("");
+    await expect(page.getByTestId("seamless-switch-agent")).toHaveValue("codex");
+    await page.getByTestId("apply-seamless-switch").click();
+    await expect.poll(() => harness.switchRequests.length).toBe(2);
+    expect(harness.switchRequests[1]?.target).toMatchObject({ instanceId: "i1", agent: "codex" });
+  });
+
   test("an out-of-order older Set response cannot roll back the newer revision", async ({ page }) => {
     const harness = await installSwitchRoutes(page, { deferFirstSet: true });
     await openSession(page);
@@ -235,6 +277,7 @@ test.describe("seamless in-conversation switch", () => {
     expect(harness.cancelRequests[1]?.controlRevision).toBe(2);
 
     await registerClaudeSwitch(page);
+    await expect.poll(() => harness.switchRequests.length).toBe(2);
     await expect(page.getByTestId("pending-switch")).toBeVisible();
     await page.getByTestId("composer-send").click();
     await expect.poll(() => harness.promptRequests.length).toBe(1);
@@ -243,7 +286,7 @@ test.describe("seamless in-conversation switch", () => {
     // stays visible/cancellable until the matching successful finish.
     await expect(page.getByTestId("pending-switch")).toBeVisible();
     hub.send({ kind: "control-event", instanceId, event: { type: "turn-output", chatKey: "relay:e2e", sessionAlias: alias, chunk: "second reply" } });
-    hub.send({ kind: "control-event", instanceId, event: { type: "turn-finished", chatKey: "relay:e2e", sessionAlias: alias, ok: true, text: "second reply" } });
+    hub.send({ kind: "control-event", instanceId, event: { type: "turn-finished", chatKey: "relay:e2e", sessionAlias: alias, ok: true, text: "second reply", consumedRevision: harness.pending?.revision, effectiveTarget: target } });
     await expect(page.getByTestId("pending-switch")).toHaveCount(0);
     await expect(page.getByTestId("msg-agent-switch")).toContainText("codex · gpt-5");
     await expect(page.getByTestId("msg-agent-switch")).toContainText("claude · sonnet · high");

@@ -27,6 +27,7 @@ import {
   type PublishedAgentEndpointDto,
   type SessionDto,
   type SwitchIntentDto,
+  type SwitchTargetDto,
   type WebAgentDirectoryEndpointDto,
   type WebServerEvent,
   type WorkspaceDto,
@@ -747,6 +748,9 @@ export const useInstancesStore = defineStore("instances", () => {
   // Switch intents have their own monotonic server revision. A late RPC/list
   // response must never rewrite a newer local selection (or its cancellation).
   const sessionSwitchRevisions = new Map<string, number>();
+  // A cancellation/consumption at revision N is a tombstone: a slower Set or
+  // list snapshot carrying the same N must not resurrect it.
+  const sessionSwitchTombstones = new Map<string, number>();
   const sessionSwitchEpochs = new Map<string, number>();
   const sessionSwitchKey = (instanceId: string, alias: string): string => `${instanceId}\u0000${alias}`;
 
@@ -758,9 +762,13 @@ export const useInstancesStore = defineStore("instances", () => {
   ): boolean {
     const key = sessionSwitchKey(instanceId, alias);
     const highWater = sessionSwitchRevisions.get(key) ?? 0;
+    const tombstone = sessionSwitchTombstones.get(key) ?? 0;
+    if (pending && pending.revision <= tombstone) return false;
     if (pending && pending.revision < highWater) return false;
+    if (!pending && revision !== undefined && revision <= tombstone) return false;
     if (!pending && revision !== undefined && revision < highWater) return false;
     const nextRevision = Math.max(highWater, pending?.revision ?? revision ?? 0);
+    if (!pending && revision !== undefined) sessionSwitchTombstones.set(key, Math.max(tombstone, revision));
     sessionSwitchRevisions.set(key, nextRevision);
     sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
     const row = byId(instanceId)?.sessions.find((session) => session.alias === alias);
@@ -773,27 +781,76 @@ export const useInstancesStore = defineStore("instances", () => {
 
   function resetSessionSwitches(): void {
     sessionSwitchRevisions.clear();
+    sessionSwitchTombstones.clear();
     sessionSwitchEpochs.clear();
+  }
+
+  /** Apply one authoritative switch snapshot from `sessions-changed`, a finish
+   *  event, or a boundary. Field presence is authoritative; an absent
+   *  `pendingSwitch` only clears revisions retired by `consumedRevision`.
+   */
+  function applySessionSwitchSnapshot(
+    instanceId: string,
+    alias: string,
+    snapshot: { consumedRevision?: number; pendingSwitch?: SwitchIntentDto; effectiveTarget?: SwitchTargetDto },
+  ): void {
+    const key = sessionSwitchKey(instanceId, alias);
+    const row = byId(instanceId)?.sessions.find((session) => session.alias === alias);
+    let changed = false;
+    if (snapshot.consumedRevision !== undefined) {
+      sessionSwitchRevisions.set(key, Math.max(sessionSwitchRevisions.get(key) ?? 0, snapshot.consumedRevision));
+      sessionSwitchTombstones.set(key, Math.max(sessionSwitchTombstones.get(key) ?? 0, snapshot.consumedRevision));
+      const tombstone = sessionSwitchTombstones.get(key) ?? 0;
+      if (row?.pendingSwitch && row.pendingSwitch.revision <= tombstone) {
+        delete row.pendingSwitch;
+      }
+      changed = true;
+    }
+    if (snapshot.pendingSwitch) {
+      const tombstone = sessionSwitchTombstones.get(key) ?? 0;
+      if (snapshot.pendingSwitch.revision > tombstone) {
+        sessionSwitchRevisions.set(key, Math.max(sessionSwitchRevisions.get(key) ?? 0, snapshot.pendingSwitch.revision));
+        if (row) row.pendingSwitch = snapshot.pendingSwitch;
+        changed = true;
+      }
+    }
+    if (snapshot.effectiveTarget && row) {
+      row.effectiveTarget = snapshot.effectiveTarget;
+      row.agent = snapshot.effectiveTarget.agent;
+      if (snapshot.effectiveTarget.instanceId) row.executionInstanceId = snapshot.effectiveTarget.instanceId;
+      changed = true;
+    }
+    if (changed) sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
   }
 
   function mergeSessionPendingSwitch(
     instanceId: string,
-    alias: string,
-    incoming: SwitchIntentDto | undefined,
+    session: SessionDto,
     epochAtRequest: number,
-  ): SwitchIntentDto | undefined {
+  ): SessionDto {
+    const alias = session.alias;
     const key = sessionSwitchKey(instanceId, alias);
     const highWater = sessionSwitchRevisions.get(key) ?? 0;
-    const previous = byId(instanceId)?.sessions.find((session) => session.alias === alias)?.pendingSwitch;
+    const tombstone = sessionSwitchTombstones.get(key) ?? 0;
+    const previous = byId(instanceId)?.sessions.find((row) => row.alias === alias);
     const localChanged = (sessionSwitchEpochs.get(instanceId) ?? 0) !== epochAtRequest;
-    if (incoming && incoming.revision < highWater) return previous;
-    if (localChanged && !previous && incoming && incoming.revision <= highWater) return undefined;
-    if (!incoming && localChanged && previous) return previous;
-    if (incoming) {
-      sessionSwitchRevisions.set(key, Math.max(highWater, incoming.revision));
-      return incoming;
+    let pending = session.pendingSwitch;
+    if (session.consumedRevision !== undefined) {
+      sessionSwitchRevisions.set(key, Math.max(highWater, session.consumedRevision));
+      sessionSwitchTombstones.set(key, Math.max(tombstone, session.consumedRevision));
     }
-    return undefined;
+    const retired = sessionSwitchTombstones.get(key) ?? 0;
+    if (pending && pending.revision <= retired) pending = undefined;
+    if (pending && pending.revision < highWater && previous?.pendingSwitch) pending = previous.pendingSwitch;
+    if (localChanged && !previous?.pendingSwitch && pending && pending.revision <= highWater) pending = undefined;
+    if (!pending && localChanged && previous?.pendingSwitch && previous.pendingSwitch.revision > retired) pending = previous.pendingSwitch;
+    if (pending) sessionSwitchRevisions.set(key, Math.max(sessionSwitchRevisions.get(key) ?? 0, pending.revision));
+    const next: SessionDto = { ...session };
+    if (pending) next.pendingSwitch = pending;
+    else delete next.pendingSwitch;
+    if (localChanged && previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
+    if (localChanged && previous?.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
+    return next;
   }
 
   async function loadSessions(instanceId: string): Promise<void> {
@@ -842,10 +899,7 @@ export const useInstancesStore = defineStore("instances", () => {
           const page = await api.rpc<{ sessions: SessionDto[]; hasMore?: boolean; nextOffset?: number }>(instanceId, "control.sessions.list", { offset, limit: 20, includeArchived: true });
           all.push(...page.sessions.map((session) => {
             const row = overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest);
-            const pending = mergeSessionPendingSwitch(instanceId, session.alias, session.pendingSwitch, switchEpochAtRequest);
-            if (pending) row.pendingSwitch = pending;
-            else delete row.pendingSwitch;
-            return row;
+            return mergeSessionPendingSwitch(instanceId, row, switchEpochAtRequest);
           }));
           hasMore = page.hasMore === true;
           const nextOffset = page.nextOffset ?? offset + page.sessions.length;
@@ -1031,10 +1085,7 @@ export const useInstancesStore = defineStore("instances", () => {
       if (inst) {
         const rows = sessions.map((session) => {
           const row = overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest);
-          const pending = mergeSessionPendingSwitch(instanceId, session.alias, session.pendingSwitch, switchEpochAtRequest);
-          if (pending) row.pendingSwitch = pending;
-          else delete row.pendingSwitch;
-          return row;
+          return mergeSessionPendingSwitch(instanceId, row, switchEpochAtRequest);
         });
         const archived = replace && inst.archivedSessionsLoaded ? inst.sessions.filter((session) => session.archived) : [];
         if (replace) {
@@ -1145,6 +1196,14 @@ export const useInstancesStore = defineStore("instances", () => {
     if (inst) inst.agentCatalog = agents;
   }
 
+  /** Configured agents as seen by an execution machine. The owner routes the
+   *  read; a remote target only exposes its published allowlist. */
+  async function loadExecutionAgents(instanceId: string, executionInstanceId?: string): Promise<AgentDto[]> {
+    if (!executionInstanceId || executionInstanceId === instanceId) return byId(instanceId)?.agents ?? [];
+    const result = unwrap(await api.rpc<{ agents: AgentDto[] }>(instanceId, "control.agents.list", { instanceId: executionInstanceId }));
+    return Array.isArray(result.agents) ? result.agents : [];
+  }
+
   // loadFormOptions already refreshes agents + workspaces + catalog in one shot,
   // so we don't also call loadAgentCatalog here (it would race a duplicate write).
   async function createAgent(instanceId: string, name: string, driver: string): Promise<void> {
@@ -1183,14 +1242,14 @@ export const useInstancesStore = defineStore("instances", () => {
   // session, boot state cleared) BEFORE the list reload, and when the alias changed
   // the chat selection follows it — so `loadSessions` matches the real row against
   // the corrected one and the user never lands on a stale name.
-  async function createSession(instanceId: string, alias: string, agent: string, workspace: string, agentSessionId?: string, model?: string): Promise<{ pending: boolean }> {
+  async function createSession(instanceId: string, alias: string, agent: string, workspace: string, agentSessionId?: string, model?: string, executionInstanceId?: string): Promise<{ pending: boolean }> {
     let result: SessionDto | undefined;
     try {
       // agentSessionId, when set, resumes an existing agent-native session instead of
       // creating a fresh transport session (the web "attach native session" option).
       // model, when set, overrides the agent's default model for the new session
       // (empty/"default" is omitted so the agent default is used).
-      result = unwrap(await api.rpc<SessionDto>(instanceId, "control.sessions.create", { alias, agent, workspace, ...(agentSessionId ? { agentSessionId } : {}), ...(model ? { model } : {}) }));
+      result = unwrap(await api.rpc<SessionDto>(instanceId, "control.sessions.create", { alias, agent, workspace, ...(agentSessionId ? { agentSessionId } : {}), ...(model ? { model } : {}), ...(executionInstanceId && executionInstanceId !== instanceId ? { executionInstanceId } : {}) }));
     } catch (e) {
       if (e instanceof ApiError && (e.status === 504 || e.code === "timeout")) return { pending: true };
       throw e;
@@ -1353,7 +1412,7 @@ export const useInstancesStore = defineStore("instances", () => {
   // duplicate, and that rejection would land on the pre-existing row (creating=false)
   // and be swallowed — leaving the user no failure signal. The caller surfaces the
   // false return as a duplicate-alias error instead.
-  function beginSessionCreation(instanceId: string, alias: string, agent: string, workspace: string, agentSessionId?: string, model?: string): boolean {
+  function beginSessionCreation(instanceId: string, alias: string, agent: string, workspace: string, agentSessionId?: string, model?: string, executionInstanceId?: string): boolean {
     const inst = byId(instanceId);
     if (!inst || inst.sessions.some((s) => s.alias === alias && !s.archived)) return false;
     const active = inst.sessions.filter((s) => !s.archived);
@@ -1368,9 +1427,10 @@ export const useInstancesStore = defineStore("instances", () => {
       creating: true,
       creatingSince: Date.now(),
       ...(agentSessionId ? { native: true } : {}),
+      ...(executionInstanceId && executionInstanceId !== instanceId ? { executionInstanceId } : {}),
     };
     inst.sessions = [...active, optimisticRow, ...archived];
-    void createSession(instanceId, alias, agent, workspace, agentSessionId, model).catch((e) => {
+    void createSession(instanceId, alias, agent, workspace, agentSessionId, model, executionInstanceId).catch((e) => {
       const row = byId(instanceId)?.sessions.find((s) => s.alias === alias);
       if (row?.creating) {
         row.creating = false;
@@ -1668,8 +1728,8 @@ export const useInstancesStore = defineStore("instances", () => {
 
   /** Re-read generation for one capability scope. Dialogs watch this and
    *  re-read when an invalidation touches exactly their scope. */
-  function capabilityEpochFor(instanceId: string, agent: string, workspace: string, botId?: string): number {
-    return capabilityEpochs.value[capabilityKey(instanceId, { agent, workspace, botId })] ?? 0;
+  function capabilityEpochFor(instanceId: string, agent: string, workspace: string, botId?: string, executionInstanceId?: string): number {
+    return capabilityEpochs.value[capabilityKey(instanceId, { agent, workspace, botId, ...(executionInstanceId ? { instanceId: executionInstanceId } : {}) })] ?? 0;
   }
 
   /**
@@ -1702,11 +1762,12 @@ export const useInstancesStore = defineStore("instances", () => {
     agent: string;
     workspace: string;
     botId?: string;
-  }): string => JSON.stringify([instanceId, input.agent, input.workspace, input.botId ?? null]);
+    instanceId?: string;
+  }): string => JSON.stringify([instanceId, input.agent, input.workspace, input.botId ?? null, input.instanceId ?? null]);
 
   async function getAgentCapabilities(
     instanceId: string,
-    input: { agent: string; workspace: string; botId?: string; probe?: boolean },
+    input: { agent: string; workspace: string; botId?: string; probe?: boolean; instanceId?: string },
   ): Promise<AgentCapabilityState> {
     const key = capabilityKey(instanceId, input);
     // Every read scope owns a generation from birth, so a later invalidation
@@ -1741,7 +1802,7 @@ export const useInstancesStore = defineStore("instances", () => {
 
   async function fetchAgentCapabilities(
     instanceId: string,
-    input: { agent: string; workspace: string; botId?: string; probe?: boolean },
+    input: { agent: string; workspace: string; botId?: string; probe?: boolean; instanceId?: string },
   ): Promise<AgentCapabilityState> {
     const fetchedAt = new Date().toISOString();
     try {
@@ -1750,6 +1811,7 @@ export const useInstancesStore = defineStore("instances", () => {
         workspace: input.workspace,
         ...(input.botId ? { botId: input.botId } : {}),
         ...(input.probe ? { probe: true } : {}),
+        ...(input.instanceId && input.instanceId !== instanceId ? { instanceId: input.instanceId } : {}),
       }));
       return parseAgentCapabilityState(raw);
     } catch (error) {
@@ -1950,11 +2012,22 @@ export const useInstancesStore = defineStore("instances", () => {
           if (filesSettingsById.value[event.instanceId]) void loadFilesSettings(event.instanceId, { force: true }).catch(() => {});
         }
       }
-    } else if (event.kind === "control-event" && event.event.type === "sessions-changed") {
-      const inst = byId(event.instanceId);
-      if (inst?.sessionsLoaded) void loadSessions(event.instanceId).catch(() => {});
-      if (inst?.archivedSessionsLoaded) void loadArchivedSessions(event.instanceId).catch(() => {});
-      if (inst) refreshLoadedGroupArchivedSessions(event.instanceId);
+    } else if (event.kind === "control-event" && (event.event.type === "sessions-changed" || event.event.type === "turn-finished" || event.event.type === "session-agent-switch")) {
+      const e = event.event;
+      if ("sessionAlias" in e && typeof e.sessionAlias === "string") {
+        applySessionSwitchSnapshot(event.instanceId, e.sessionAlias, {
+          ...(e.consumedRevision !== undefined ? { consumedRevision: e.consumedRevision } : {}),
+          ...("pendingSwitch" in e && e.pendingSwitch ? { pendingSwitch: e.pendingSwitch } : {}),
+          ...("effectiveTarget" in e && e.effectiveTarget ? { effectiveTarget: e.effectiveTarget } : {}),
+          ...(e.type === "session-agent-switch" ? { effectiveTarget: e.agentSwitch.toTarget } : {}),
+        });
+      }
+      if (e.type === "sessions-changed") {
+        const inst = byId(event.instanceId);
+        if (inst?.sessionsLoaded) void loadSessions(event.instanceId).catch(() => {});
+        if (inst?.archivedSessionsLoaded) void loadArchivedSessions(event.instanceId).catch(() => {});
+        if (inst) refreshLoadedGroupArchivedSessions(event.instanceId);
+      }
     } else if (event.kind === "control-event" && event.event.type === "workspaces-changed") {
       invalidateAgentCapabilities(event.instanceId);
       // A workspace was added/removed/edited on the instance (e.g. `xacpx workspace add`
@@ -2012,7 +2085,7 @@ export const useInstancesStore = defineStore("instances", () => {
     return undefined;
   }
 
-  return { agentDirectory, loadAgentDirectory, instances, groupModes, groupModeFor, setGroupMode, loadInstances, loadSessions, loadMoreSessions, loadSessionsForOnlineInstances, loadArchivedSessions, loadGroupArchivedSessions, refreshLoadedGroupArchivedSessions, loadWorkspaces, loadFormOptions, loadAgentCatalog, createWorkspace, createAgent, removeAgent, removeWorkspace, createSession, beginSessionCreation, cancelSessionCreation, listNativeSessions, getAgentCapabilities, capabilityEpochFor, routerAvailabilityById, routerAvailabilityFor, loadRouterAvailability, routerPanelFor, loadRouterPanel, saveRouterPanel, setRouterSaveState, setRouterEnabled, jevPanelById, jevPanelFor, loadJevSettings, saveJevSettings, setJevSaveState, setJevTestState, testJevConnection, terminalSettingsFor, loadTerminalSettings, updateTerminalSettings, filesSettingsFor, loadFilesSettings, updateFilesSettings, removeSession, archiveSession, unarchiveSession, renameSession, forkSession, forkSessionAtNode, forkSessionAtAgent, renameInstance, applyEvent, byId, findSessionRow, writeSessionPendingSwitch, resetSessionSwitches };
+  return { agentDirectory, loadAgentDirectory, instances, groupModes, groupModeFor, setGroupMode, loadInstances, loadSessions, loadMoreSessions, loadSessionsForOnlineInstances, loadArchivedSessions, loadGroupArchivedSessions, refreshLoadedGroupArchivedSessions, loadWorkspaces, loadFormOptions, loadAgentCatalog, loadExecutionAgents, createWorkspace, createAgent, removeAgent, removeWorkspace, createSession, beginSessionCreation, cancelSessionCreation, listNativeSessions, getAgentCapabilities, capabilityEpochFor, routerAvailabilityById, routerAvailabilityFor, loadRouterAvailability, routerPanelFor, loadRouterPanel, saveRouterPanel, setRouterSaveState, setRouterEnabled, jevPanelById, jevPanelFor, loadJevSettings, saveJevSettings, setJevSaveState, setJevTestState, testJevConnection, terminalSettingsFor, loadTerminalSettings, updateTerminalSettings, filesSettingsFor, loadFilesSettings, updateFilesSettings, removeSession, archiveSession, unarchiveSession, renameSession, forkSession, forkSessionAtNode, forkSessionAtAgent, renameInstance, applyEvent, byId, findSessionRow, writeSessionPendingSwitch, resetSessionSwitches, applySessionSwitchSnapshot };
 });
 
 /** The instances store's public shape, named for consumers (tests, helpers). */

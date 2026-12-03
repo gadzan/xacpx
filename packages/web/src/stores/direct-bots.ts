@@ -47,7 +47,7 @@ import { useConversationCommandsStore } from "./conversation-commands";
 import { useDirectComposerStore } from "./direct-composer";
 import { pushToast } from "../lib/use-toasts";
 import { isActiveRunState, probeExecutingTopics, sortTopicsNewestFirst } from "../lib/topic-order";
-import { sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
+import { normalizeExecutionInstanceId, sameExecutionTarget, type EffectiveExecutionTarget } from "../lib/execution-target";
 
 export interface DirectCancelScope {
   kind: "direct";
@@ -547,6 +547,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   const topicsSeq: Record<string, number> = {};
   const retiredTopicIds: Record<string, Set<string>> = {};
   const topicSwitchRevisions: Record<string, number> = {};
+  const topicSwitchTombstones: Record<string, number> = {};
   const topicSwitchEpochs: Record<string, number> = {};
   const effectiveTopicTargets = new Map<string, { target: EffectiveExecutionTarget; at: number }>();
   const topicSwitchKey = (instanceId: string, conversationId: string, topicId: string): string => `${instanceId}:${conversationId}:${topicId}`;
@@ -1655,6 +1656,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       instructions?: string;
       model?: string;
       effort?: string;
+      executionInstanceId?: string;
       enabled?: boolean;
     },
   ): Promise<BotDetailDto> {
@@ -1704,6 +1706,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       dedicatedWorkspace?: boolean;
       model?: string | null;
       effort?: string | null;
+      executionInstanceId?: string | null;
       enabled?: boolean | null;
     },
   ): Promise<BotDetailDto> {
@@ -1824,9 +1827,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     const conversationKey = `${instanceId}:${incoming.conversationId}`;
     const key = topicSwitchKey(instanceId, incoming.conversationId, incoming.id);
     const highWater = topicSwitchRevisions[key] ?? 0;
+    const tombstone = topicSwitchTombstones[key] ?? 0;
     const localChanged = (topicSwitchEpochs[conversationKey] ?? 0) !== epochAtRequest;
-    if (incoming.pendingSwitch && incoming.pendingSwitch.revision < highWater) {
-      if (current?.pendingSwitch) return { ...incoming, pendingSwitch: current.pendingSwitch };
+    if (incoming.pendingSwitch && (incoming.pendingSwitch.revision < highWater || incoming.pendingSwitch.revision <= tombstone)) {
+      if (current?.pendingSwitch && current.pendingSwitch.revision > tombstone) return { ...incoming, pendingSwitch: current.pendingSwitch };
       const next = { ...incoming };
       delete next.pendingSwitch;
       return next;
@@ -1881,7 +1885,20 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       const currentList = withoutRetiredTopics(key, topicsByConversation.value[key] ?? []);
       const currentById = new Map(currentList.map((topic) => [topic.id, topic]));
       const merged: Record<string, TopicSummaryDto> = {};
-      for (const topic of incoming) merged[topic.id] = mergeTopicSwitchSnapshot(targetInstanceId, currentById.get(topic.id), topic, switchEpochAtRequest);
+      for (const topic of incoming) {
+        const mergedPending = mergeTopicSwitchSnapshot(targetInstanceId, currentById.get(topic.id), topic, switchEpochAtRequest);
+        const latest = currentById.get(topic.id);
+        merged[topic.id] = latest
+          ? {
+            ...mergedPending,
+            contextGeneration: latest.contextGeneration,
+            status: latest.status,
+            effectiveTarget: latest.effectiveTarget,
+            executionInstanceId: latest.executionInstanceId,
+            executionTarget: latest.executionTarget,
+          }
+          : mergedPending;
+      }
       for (const topic of currentList) merged[topic.id] = merged[topic.id] ?? topic;
       const next = Object.values(merged);
       topicsByConversation.value = { ...topicsByConversation.value, [key]: next };
@@ -1947,9 +1964,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     const idx = currentList.findIndex((item) => item.id === topic.id);
     const switchKey = topicSwitchKey(targetInstanceId, topic.conversationId, topic.id);
     const highWater = topicSwitchRevisions[switchKey] ?? 0;
+    const tombstone = topicSwitchTombstones[switchKey] ?? 0;
     let nextTopic = topic;
-    if (topic.pendingSwitch && topic.pendingSwitch.revision < highWater) {
-      if (previous?.pendingSwitch) nextTopic = { ...topic, pendingSwitch: previous.pendingSwitch };
+    if (topic.pendingSwitch && (topic.pendingSwitch.revision < highWater || topic.pendingSwitch.revision <= tombstone)) {
+      if (previous?.pendingSwitch && previous.pendingSwitch.revision > tombstone) nextTopic = { ...topic, pendingSwitch: previous.pendingSwitch };
       else {
         nextTopic = { ...topic };
         delete nextTopic.pendingSwitch;
@@ -2046,8 +2064,10 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   function writeTopicPendingSwitch(instanceId: string, conversationId: string, topicId: string, pending: PendingTopicSwitchDto | undefined, revision?: number): boolean {
     const key = topicSwitchKey(instanceId, conversationId, topicId);
     const highWater = topicSwitchRevisions[key] ?? 0;
-    if (pending && pending.revision < highWater) return false;
-    if (!pending && revision !== undefined && revision < highWater) return false;
+    const tombstone = topicSwitchTombstones[key] ?? 0;
+    if (pending && (pending.revision < highWater || pending.revision <= tombstone)) return false;
+    if (!pending && revision !== undefined && (revision < highWater || revision <= tombstone)) return false;
+    if (!pending && revision !== undefined) topicSwitchTombstones[key] = Math.max(tombstone, revision);
     topicSwitchRevisions[key] = Math.max(highWater, pending?.revision ?? revision ?? 0);
     const conversationKey = `${instanceId}:${conversationId}`;
     topicSwitchEpochs[conversationKey] = (topicSwitchEpochs[conversationKey] ?? 0) + 1;
@@ -2068,11 +2088,21 @@ export const useDirectBotsStore = defineStore("directBots", () => {
 
   function topicEffectiveTarget(instanceId: string, conversationId: string, topicId: string, fallback: EffectiveExecutionTarget): EffectiveExecutionTarget {
     const topic = topicsByConversation.value[`${instanceId}:${conversationId}`]?.find((row) => row.id === topicId) as
-      | (TopicSummaryDto & { effectiveTarget?: EffectiveExecutionTarget; execution?: EffectiveExecutionTarget })
+      | (TopicSummaryDto & { effectiveTarget?: SwitchTargetDto; execution?: SwitchTargetDto })
       | undefined;
     const advertised = topic?.effectiveTarget ?? topic?.execution;
-    if (advertised && typeof advertised.agent === "string" && advertised.agent) return advertised;
-    return effectiveTopicTargets.get(topicSwitchKey(instanceId, conversationId, topicId))?.target ?? fallback;
+    if (advertised && typeof advertised.agent === "string" && advertised.agent) {
+      return {
+        instanceId: advertised.instanceId ?? topic?.executionInstanceId ?? instanceId,
+        agent: advertised.agent,
+        model: advertised.resetModel ? undefined : advertised.model,
+        effort: advertised.resetEffort ? undefined : advertised.effort,
+      };
+    }
+    const cached = effectiveTopicTargets.get(topicSwitchKey(instanceId, conversationId, topicId))?.target;
+    if (cached) return cached;
+    if (topic?.executionInstanceId) return { ...fallback, instanceId: topic.executionInstanceId };
+    return fallback;
   }
 
   async function setTopicSwitch(
@@ -5014,11 +5044,31 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       const at = Date.parse(msg.createdAt);
       const effective = effectiveTopicTargets.get(key);
       if (!effective || at >= effective.at) {
-        effectiveTopicTargets.set(key, { target: boundary.toTarget, at });
+        const target: EffectiveExecutionTarget = {
+          instanceId: normalizeExecutionInstanceId(boundary.toTarget.instanceId, event.instanceId),
+          agent: boundary.toTarget.agent,
+          model: boundary.toTarget.resetModel ? undefined : boundary.toTarget.model,
+          effort: boundary.toTarget.resetEffort ? undefined : boundary.toTarget.effort,
+        };
+        effectiveTopicTargets.set(key, { target, at });
       }
       const pending = topicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId);
-      if (pending && sameExecutionTarget(pending.target, boundary.toTarget) && at >= Date.parse(pending.requestedAt)) {
-        writeTopicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId, undefined, pending.revision);
+      if (pending) {
+        const pendingTarget: EffectiveExecutionTarget = {
+          instanceId: normalizeExecutionInstanceId(pending.target.instanceId, event.instanceId),
+          agent: pending.target.agent,
+          model: pending.target.resetModel ? undefined : pending.target.model,
+          effort: pending.target.resetEffort ? undefined : pending.target.effort,
+        };
+        const boundaryTarget: EffectiveExecutionTarget = {
+          instanceId: normalizeExecutionInstanceId(boundary.toTarget.instanceId, event.instanceId),
+          agent: boundary.toTarget.agent,
+          model: boundary.toTarget.resetModel ? undefined : boundary.toTarget.model,
+          effort: boundary.toTarget.resetEffort ? undefined : boundary.toTarget.effort,
+        };
+        if (sameExecutionTarget(pendingTarget, boundaryTarget) && at >= Date.parse(pending.requestedAt)) {
+          writeTopicPendingSwitch(event.instanceId, msg.conversationId, msg.topicId, undefined, pending.revision);
+        }
       }
     }
 

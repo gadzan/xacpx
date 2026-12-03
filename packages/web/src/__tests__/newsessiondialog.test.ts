@@ -353,6 +353,29 @@ describe("NewSessionDialog", () => {
     expect(store.beginSessionCreation).toHaveBeenCalledWith("i1", "backend-codex", "codex", "backend", undefined, undefined);
   });
 
+  it("targets another online machine, loads its open Agents and models, and keeps the owner workspace", async () => {
+    const { wrapper, store } = mountDialog({
+      agents: [{ name: "codex", driver: "codex" }],
+      workspaces: [{ name: "home", cwd: "/Users/me" }],
+    });
+    store.instances = [
+      ...store.instances,
+      { id: "i2", name: "mac", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [], workspaces: [], agentCatalog: [], sessions: [] },
+    ] as never;
+    const loadAgents = vi.spyOn(store, "loadExecutionAgents").mockResolvedValue([{ name: "claude", driver: "claude" }]);
+    const capabilities = vi.mocked(store.getAgentCapabilities);
+    capabilities.mockResolvedValue(readyCapability("runtime", [{ modelId: "sonnet", name: "Sonnet" }], { fetchedAt: "now", appliedModelId: "sonnet" }));
+    await flushPromises();
+    await wrapper.get('[data-test="ns-execution-machine"]').setValue("i2");
+    await flushPromises();
+    expect(loadAgents).toHaveBeenCalledWith("i1", "i2");
+    expect(capabilities).toHaveBeenCalledWith("i1", { agent: "claude", workspace: "home", instanceId: "i2" });
+    expect((wrapper.get('[data-test="ns-agent"]').element as HTMLButtonElement).textContent).toContain("claude");
+    await wrapper.get("[data-test=ns-create]").trigger("click");
+    await flushPromises();
+    expect(store.beginSessionCreation).toHaveBeenCalledWith("i1", "home-claude", "claude", "home", undefined, undefined, "i2");
+  });
+
   it("native source lists the agent's rollouts and attaches the chosen one by agentSessionId", async () => {
     const { wrapper, store } = mountDialog({
       agents: [{ name: "codex", driver: "codex" }],

@@ -3,12 +3,19 @@ import { computed } from "vue";
 import { Clock3, X } from "lucide-vue-next";
 import type { PendingTopicSwitchDto, SwitchIntentDto } from "@ganglion/xacpx-relay-protocol";
 import { switchTargetLabel } from "../lib/switch-target";
+import { useInstancesStore } from "../stores/instances";
 
 const props = defineProps<{
   pending: SwitchIntentDto | PendingTopicSwitchDto;
+  ownerInstanceId?: string;
 }>();
 const emit = defineEmits<{ cancel: [revision: number] }>();
-const target = computed(() => switchTargetLabel(props.pending.target));
+const instances = useInstancesStore();
+const target = computed(() => switchTargetLabel(props.pending.target, {
+  ownerInstanceId: props.ownerInstanceId,
+  includeMachine: true,
+  machineName: (id) => instances.byId(id)?.name ?? id,
+}));
 </script>
 
 <template>

@@ -805,7 +805,7 @@ const effectiveTopicTarget = computed(() => {
   const topicId = viewActiveTopicId.value;
   if (!iId || !conversationId || !topicId || !bot.value) return undefined;
   return directBotsStore.topicEffectiveTarget(iId, conversationId, topicId, {
-    instanceId: iId,
+    instanceId: viewTopic.value?.executionInstanceId ?? iId,
     agent: bot.value.agent,
     model: bot.value.model ?? undefined,
     effort: bot.value.effort ?? undefined,
@@ -1363,7 +1363,7 @@ const paneScrollKey = computed(() => {
          and Stop now lives in the composer. The Group pane keeps its bar: there the
          round/speaker progress is real information. -->
 
-    <PendingSwitchStrip v-if="pendingTopicSwitch" :pending="pendingTopicSwitch" @cancel="cancelTopicPendingSwitch" />
+    <PendingSwitchStrip v-if="pendingTopicSwitch" :pending="pendingTopicSwitch" :owner-instance-id="viewInstanceId ?? undefined" @cancel="cancelTopicPendingSwitch" />
     <ConversationPromptInput
       ref="composerRef"
       :disabled="!timelineSupported || bot?.retired === true || !viewTopicReady || (!!viewActiveTopicId && viewTopic?.status !== 'active')"

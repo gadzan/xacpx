@@ -47,7 +47,7 @@ describe("SeamlessSwitchControl", () => {
     expect(capabilities).toHaveBeenCalledWith("i1", { agent: "claude", workspace: "repo" });
     expect((byTest("seamless-switch-model") as HTMLInputElement).value).toBe("sonnet");
     byTest("apply-seamless-switch").click();
-    expect(wrapper.emitted("apply")?.[0]).toEqual([{ instanceId: "i1", agent: "claude", model: "sonnet", effort: "" }]);
+    expect(wrapper.emitted("apply")?.[0]).toEqual([{ instanceId: "i1", agent: "claude", model: "sonnet" }]);
     wrapper.unmount();
   });
 
@@ -106,6 +106,45 @@ describe("SeamlessSwitchControl", () => {
     expect(wrapper.emitted("apply")).toBeUndefined();
     wrapper.unmount();
   });
+  it("switches machine, reloads that machine's open Agents, and sends an explicit owner id when returning home", async () => {
+    const instances = useInstancesStore();
+    instances.instances = [
+      { id: "i1", name: "pc", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [{ name: "codex", driver: "codex" }], workspaces: [], agentCatalog: [], sessions: [] },
+      { id: "i2", name: "mac", online: true, lastSeenAt: null, capabilities: [], sessionsLoaded: true, agents: [{ name: "claude", driver: "claude" }], workspaces: [], agentCatalog: [], sessions: [] },
+    ] as never;
+    vi.spyOn(instances, "loadExecutionAgents").mockImplementation(async (_owner, target) => target === "i2" ? [{ name: "claude", driver: "claude" }] : [{ name: "codex", driver: "codex" }]);
+    const capabilities = vi.spyOn(instances, "getAgentCapabilities").mockImplementation(async (_id, input) => readyCapability("runtime",
+      input.agent === "claude" ? [{ modelId: "sonnet", name: "Sonnet" }] : [{ modelId: "gpt-5", name: "GPT-5" }], {
+        fetchedAt: "now", appliedModelId: input.agent === "claude" ? "sonnet" : "gpt-5",
+      }));
+    const wrapper = mount(SeamlessSwitchControl, {
+      attachTo: document.body,
+      props: {
+        instanceId: "i1", agent: "codex", workspace: "repo", model: "gpt-5",
+        effectiveTarget: { instanceId: "i1", agent: "codex", model: "gpt-5" },
+      },
+      global: { plugins: [i18n] },
+    });
+    await wrapper.get('[data-test="seamless-switch-button"]').trigger("click");
+    await flushPromises();
+    const machine = byTest("seamless-switch-machine") as HTMLSelectElement;
+    machine.value = "i2";
+    machine.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushPromises();
+    expect(capabilities).toHaveBeenCalledWith("i1", { agent: "claude", workspace: "repo", instanceId: "i2" });
+    expect((byTest("seamless-switch-agent") as HTMLSelectElement).value).toBe("claude");
+    byTest("apply-seamless-switch").click();
+    expect(wrapper.emitted("apply")?.[0]).toEqual([{ instanceId: "i2", agent: "claude", model: "sonnet" }]);
+
+    await wrapper.get('[data-test="seamless-switch-button"]').trigger("click");
+    await flushPromises();
+    const back = byTest("seamless-switch-machine") as HTMLSelectElement;
+    back.value = "i1";
+    back.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushPromises();
+    expect((byTest("seamless-switch-agent") as HTMLSelectElement).value).toBe("codex");
+    wrapper.unmount();
+  });
 });
 
 describe("execution identity", () => {
@@ -115,8 +154,8 @@ describe("execution identity", () => {
     expect(sameExecutionTarget(current, { ...current, instanceId: "i2" })).toBe(false);
     expect(sameExecutionTarget(current, { ...current, model: "gpt-5-mini" })).toBe(false);
     expect(executionTargetKey(current)).not.toBe(executionTargetKey({ ...current, instanceId: "i2" }));
-    expect(completeExecutionTarget({ instanceId: "i2", agent: "codex", model: "", effort: "" }, current))
-      .toEqual({ instanceId: "i2", agent: "codex", model: "", effort: "" });
+    expect(completeExecutionTarget({ instanceId: "i2", agent: "codex" }, current))
+      .toEqual({ instanceId: "i2", agent: "codex", resetModel: true, resetEffort: true });
   });
 });
 
