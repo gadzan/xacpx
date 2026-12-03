@@ -12,12 +12,13 @@ import {
   type SwitchTargetDto,
   type WebServerEvent,
 } from "@ganglion/xacpx-relay-protocol";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { subscribeWebEvents } from "../api/events";
 import { pushToast } from "../lib/use-toasts";
 import * as viewCache from "../lib/view-snapshot-cache";
 import { useAuthStore } from "./auth";
-import { useInstancesStore } from "./instances";
+import { useInstancesStore, type SessionRow } from "./instances";
+import type { EffectiveExecutionTarget } from "../lib/execution-target";
 
 type ControlSnapshot = { current?: string; available: string[] };
 
@@ -50,6 +51,12 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
   let effortRevision = 0;
   const pendingEffortSets = new Map<string, Promise<void>>();
   const authoritativeEfforts = new Map<string, { revision: number; current: string | undefined }>();
+  const modelSnapshots = ref<Record<string, ControlSnapshot>>({});
+  const effortSnapshots = ref<Record<string, ControlSnapshot>>({});
+  const effectiveSessionTargets = new Map<string, EffectiveExecutionTarget>();
+  // A pending intent is consumed only by the send boundary that started WITH
+  // that revision. A selection made mid-turn belongs to the following send.
+  const pendingAtTurnStart = new Map<string, number>();
   let accountGeneration = 0;
   // The web store intentionally holds controls for only the selected session. When that
   // session starts a turn, refresh model+effort on its FIRST real-time activity event so
@@ -96,16 +103,74 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     modelErrorSource.value = "";
   }
 
-  function writePendingSwitch(instanceId: string, alias: string, pending: SwitchIntentDto | undefined): void {
-    const row = useInstancesStore().findSessionRow(instanceId, alias);
-    if (!row) return;
-    if (pending) row.pendingSwitch = pending;
-    else delete row.pendingSwitch;
+  function writePendingSwitch(instanceId: string, alias: string, pending: SwitchIntentDto | undefined, revision?: number): boolean {
+    return useInstancesStore().writeSessionPendingSwitch(instanceId, alias, pending, revision);
   }
 
   function sessionPendingSwitch(instanceId: string | null, alias: string | null): SwitchIntentDto | undefined {
     if (!instanceId || !alias) return undefined;
     return useInstancesStore().findSessionRow(instanceId, alias)?.pendingSwitch;
+  }
+
+  function modelStateFor(instanceId: string, alias: string): ControlSnapshot {
+    return modelSnapshots.value[contextKey(instanceId, alias)] ?? { current: undefined, available: [] };
+  }
+
+  function effortStateFor(instanceId: string, alias: string): ControlSnapshot {
+    return effortSnapshots.value[contextKey(instanceId, alias)] ?? { current: undefined, available: [] };
+  }
+
+  function hasControlSnapshots(instanceId: string, alias: string): boolean {
+    const key = contextKey(instanceId, alias);
+    return key in modelSnapshots.value && key in effortSnapshots.value;
+  }
+
+  function sessionEffectiveTarget(instanceId: string, alias: string): EffectiveExecutionTarget {
+    const context = contextKey(instanceId, alias);
+    const stored = effectiveSessionTargets.get(context);
+    if (stored) return stored;
+    const row = useInstancesStore().findSessionRow(instanceId, alias);
+    return {
+      instanceId,
+      agent: row?.agent ?? "",
+      model: modelStateFor(instanceId, alias).current,
+      effort: effortStateFor(instanceId, alias).current,
+    };
+  }
+
+  function isUnsupportedRpcError(error: unknown): boolean {
+    const code = error instanceof ApiError
+      ? error.code
+      : error && typeof error === "object" && "code" in error ? String(error.code) : "";
+    return code === "unsupported-rpc" || code === "unknown-type";
+  }
+
+  async function legacySwitchFallback(instanceId: string, alias: string, target: SwitchTargetDto, row: SessionRow | undefined): Promise<boolean> {
+    // A remote move can never be approximated by a local model mutation.
+    if (target.instanceId !== undefined && target.instanceId !== instanceId) {
+      pushToast("info", "switch.crossMachineUnsupported");
+      return false;
+    }
+    if (row && target.agent !== row.agent) {
+      pushToast("info", "switch.agentUnsupported");
+      return false;
+    }
+    const currentModel = modelStateFor(instanceId, alias).current;
+    const currentEffort = effortStateFor(instanceId, alias).current;
+    // Native ACP treats an empty model as a no-op, and an empty effort is not a
+    // valid config value. Never report a requested Default reset as applied.
+    if ((target.model === "" && currentModel) || (target.effort === "" && currentEffort)) {
+      pushToast("info", "switch.defaultUnsupported");
+      return false;
+    }
+    let applied = true;
+    if (target.model !== undefined && target.model !== currentModel) {
+      applied = await setModel(instanceId, alias, target.model, { optimistic: false }) && applied;
+    }
+    if (target.effort !== undefined && target.effort !== currentEffort) {
+      applied = await setEffort(instanceId, alias, target.effort) && applied;
+    }
+    return applied;
   }
 
   /** Register the complete next-send target. The active turn is untouched. */
@@ -116,35 +181,25 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     reason?: string,
   ): Promise<boolean> {
     const row = useInstancesStore().findSessionRow(instanceId, alias);
-    const result = await api.rpc<SessionSwitchSetResult>(instanceId, "control.session.switch.set", {
-      sessionAlias: alias,
-      target,
-      ...(reason ? { reason } : {}),
-    }).catch(() => {
+    let result: SessionSwitchSetResult | { error: { code: string; message: string } };
+    try {
+      result = await api.rpc<SessionSwitchSetResult>(instanceId, "control.session.switch.set", {
+        sessionAlias: alias,
+        target,
+        ...(reason ? { reason } : {}),
+      });
+    } catch (error) {
+      if (isUnsupportedRpcError(error)) return await legacySwitchFallback(instanceId, alias, target, row);
       pushToast("error", "switch.failed");
-      return null;
-    });
-    if (!result) return false;
+      return false;
+    }
     if (!isErrorPayload(result)) {
-      if (result.pending) writePendingSwitch(instanceId, alias, result.pending);
-      else void useInstancesStore().loadSessions(instanceId);
+      if (result.pending) return writePendingSwitch(instanceId, alias, result.pending);
+      void useInstancesStore().loadSessions(instanceId);
       return true;
     }
     if (["unsupported-rpc", "unknown-type"].includes(result.error.code)) {
-      // Older cores still expose the immediate model/effort controls. Agent
-      // changes have no equivalent, so fail softly instead of pretending one.
-      if (row && target.agent !== row.agent) {
-        pushToast("info", "switch.agentUnsupported");
-        return false;
-      }
-      let applied = true;
-      if (target.model !== undefined && target.model !== modelCurrent.value) {
-        applied = await setModel(instanceId, alias, target.model, { optimistic: false }) && applied;
-      }
-      if (target.effort !== undefined && target.effort !== effortCurrent.value) {
-        applied = await setEffort(instanceId, alias, target.effort) && applied;
-      }
-      return applied;
+      return await legacySwitchFallback(instanceId, alias, target, row);
     }
     pushToast("error", "switch.failed");
     return false;
@@ -152,21 +207,23 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
 
   /** CAS cancel: a stale revision synchronizes the newer intent and is never erased. */
   async function cancelSessionSwitch(instanceId: string, alias: string, revision: number): Promise<boolean> {
-    const result = await api.rpc<SessionSwitchCancelResult>(instanceId, "control.session.switch.cancel", {
-      sessionAlias: alias,
-      controlRevision: revision,
-    }).catch(() => {
+    let result: SessionSwitchCancelResult | { error: { code: string; message: string } };
+    try {
+      result = await api.rpc<SessionSwitchCancelResult>(instanceId, "control.session.switch.cancel", {
+        sessionAlias: alias,
+        controlRevision: revision,
+      });
+    } catch {
       pushToast("error", "switch.failed");
-      return null;
-    });
-    if (!result) return false;
+      return false;
+    }
     if (isErrorPayload(result)) {
       pushToast("error", "switch.failed");
       return false;
     }
-    writePendingSwitch(instanceId, alias, result.pending);
+    const applied = writePendingSwitch(instanceId, alias, result.pending, result.cancelled ? revision : undefined);
     if (!result.cancelled) pushToast("info", "switch.cancelStale");
-    return result.cancelled;
+    return result.cancelled && applied;
   }
 
   function clearEffortState(): void {
@@ -189,6 +246,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     snapshot: ControlSnapshot,
     token: viewCache.SnapshotGenerationToken | null,
   ): void {
+    modelSnapshots.value[contextKey(instanceId, alias)] = snapshot;
     if (user && token && cacheUser() === user) {
       void viewCache.write(user, "session-model", instanceId, alias, snapshot, token);
     }
@@ -200,6 +258,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     snapshot: ControlSnapshot,
     token: viewCache.SnapshotGenerationToken | null,
   ): void {
+    effortSnapshots.value[contextKey(instanceId, alias)] = snapshot;
     if (user && token && cacheUser() === user) {
       void viewCache.write(user, "session-effort", instanceId, alias, snapshot, token);
     }
@@ -224,6 +283,11 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     authoritativeModels.clear();
     pendingEffortSets.clear();
     authoritativeEfforts.clear();
+    modelSnapshots.value = {};
+    effortSnapshots.value = {};
+    effectiveSessionTargets.clear();
+    pendingAtTurnStart.clear();
+    useInstancesStore().resetSessionSwitches();
   }
 
   async function loadModel(instanceId: string | null, alias: string | null, isValid?: () => boolean, options?: { refresh?: boolean }): Promise<boolean> {
@@ -258,6 +322,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         if (!isCurrentRequest(context, revision) || cacheUser() !== user || (isValid && !isValid())) return false;
         if (snapshot) {
           applyModelSnapshot(snapshot);
+          modelSnapshots.value[context] = snapshot;
           seeded = true;
         }
       }
@@ -368,6 +433,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         if (isCurrentRequest(context, revision)) {
           modelCurrent.value = observed;
         }
+        effectiveSessionTargets.delete(context);
         return true;
       } catch (e) {
         if (isCurrentRequest(context, revision)) {
@@ -425,12 +491,14 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         if (effortActiveContext !== context || effortRevision !== revision || cacheUser() !== user || (isValid && !isValid())) return false;
         if (snapshot) {
           applyEffortSnapshot(snapshot);
+          effortSnapshots.value[context] = snapshot;
           seeded = true;
         }
       }
       const effortResult = await api.rpc<SessionEffortResult>(instanceId, "control.session.effort.get", { sessionAlias: alias });
       if (effortActiveContext !== context || effortRevision !== revision || (isValid && !isValid())) return false;
       if (isErrorPayload(effortResult)) {
+        effortSnapshots.value[context] = { current: undefined, available: [] };
         if (!seeded) clearEffortState();
         return false;
       }
@@ -440,6 +508,9 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
       cacheEffort(cacheOwner, instanceId, alias, { current: effortCurrent.value, available: effortAvailable.value }, cacheToken);
       return true;
     } catch {
+      if (effortActiveContext === context && effortRevision === revision) {
+        effortSnapshots.value[context] = { current: undefined, available: [] };
+      }
       if (effortActiveContext !== context || effortRevision !== revision || (isValid && !isValid())) return false;
       if (!seeded) clearEffortState();
       return false;
@@ -489,6 +560,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
         }
         cacheEffort(cacheOwner, instanceId, alias, { current: observed, available: availableAtSet }, cacheToken);
         if (effortActiveContext === context && effortRevision === revision) effortCurrent.value = observed;
+        effectiveSessionTargets.delete(context);
         return true;
       } catch (error) {
         if (effortActiveContext === context && effortRevision === revision) {
@@ -609,19 +681,38 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
     }
     if (!("sessionAlias" in e) || typeof e.sessionAlias !== "string") return;
     const context = contextKey(event.instanceId, e.sessionAlias);
-    if (e.type === "turn-started") writePendingSwitch(event.instanceId, e.sessionAlias, undefined);
-    if (!isSelectedContext(context)) return;
+    const selected = isSelectedContext(context);
 
     if (e.type === "turn-started") {
-      awaitingFirstActivityFor = context;
+      const pending = sessionPendingSwitch(event.instanceId, e.sessionAlias);
+      if (pending) pendingAtTurnStart.set(context, pending.revision);
+      else pendingAtTurnStart.delete(context);
+      if (selected) awaitingFirstActivityFor = context;
       return;
     }
 
     if (e.type === "turn-finished") {
-      if (awaitingFirstActivityFor === context) awaitingFirstActivityFor = null;
-      await refreshLiveControls(event.instanceId, e.sessionAlias);
+      const expectedRevision = pendingAtTurnStart.get(context);
+      pendingAtTurnStart.delete(context);
+      const pending = sessionPendingSwitch(event.instanceId, e.sessionAlias);
+      if (e.ok === true && expectedRevision !== undefined && pending?.revision === expectedRevision) {
+        const applied = writePendingSwitch(event.instanceId, e.sessionAlias, undefined, expectedRevision);
+        if (applied) {
+          effectiveSessionTargets.set(context, {
+            instanceId: pending.target.instanceId ?? event.instanceId,
+            agent: pending.target.agent,
+            model: pending.target.model,
+            effort: pending.target.effort,
+          });
+        }
+      }
+      if (selected) {
+        if (awaitingFirstActivityFor === context) awaitingFirstActivityFor = null;
+        await refreshLiveControls(event.instanceId, e.sessionAlias);
+      }
       return;
     }
+    if (!selected) return;
 
     if (LIVE_CONTROL_ACTIVITY_TYPES.has(e.type) && awaitingFirstActivityFor === context) {
       awaitingFirstActivityFor = null;
@@ -638,6 +729,7 @@ export const useSessionControlsStore = defineStore("session-controls", () => {
   return {
     modelCurrent, modelAvailable, modelLoading, modelError, modelErrorSource, dismissModelError,
     reset, loadModel, setModel, setSessionSwitch, cancelSessionSwitch, sessionPendingSwitch,
+    modelStateFor, effortStateFor, sessionEffectiveTarget, hasControlSnapshots,
     effortCurrent, effortAvailable, effortLoading, loadEffort, setEffort, waitForEffortSet,
     applyLiveEvent,
   };

@@ -26,6 +26,7 @@ import {
   type NativeSessionDto,
   type PublishedAgentEndpointDto,
   type SessionDto,
+  type SwitchIntentDto,
   type WebAgentDirectoryEndpointDto,
   type WebServerEvent,
   type WorkspaceDto,
@@ -743,6 +744,57 @@ export const useInstancesStore = defineStore("instances", () => {
 
   const pendingSessionRefreshes = new Set<string>();
   const pendingArchivedRefreshes = new Set<string>();
+  // Switch intents have their own monotonic server revision. A late RPC/list
+  // response must never rewrite a newer local selection (or its cancellation).
+  const sessionSwitchRevisions = new Map<string, number>();
+  const sessionSwitchEpochs = new Map<string, number>();
+  const sessionSwitchKey = (instanceId: string, alias: string): string => `${instanceId}\u0000${alias}`;
+
+  function writeSessionPendingSwitch(
+    instanceId: string,
+    alias: string,
+    pending: SwitchIntentDto | undefined,
+    revision?: number,
+  ): boolean {
+    const key = sessionSwitchKey(instanceId, alias);
+    const highWater = sessionSwitchRevisions.get(key) ?? 0;
+    if (pending && pending.revision < highWater) return false;
+    if (!pending && revision !== undefined && revision < highWater) return false;
+    const nextRevision = Math.max(highWater, pending?.revision ?? revision ?? 0);
+    sessionSwitchRevisions.set(key, nextRevision);
+    sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
+    const row = byId(instanceId)?.sessions.find((session) => session.alias === alias);
+    if (row) {
+      if (pending) row.pendingSwitch = pending;
+      else delete row.pendingSwitch;
+    }
+    return true;
+  }
+
+  function resetSessionSwitches(): void {
+    sessionSwitchRevisions.clear();
+    sessionSwitchEpochs.clear();
+  }
+
+  function mergeSessionPendingSwitch(
+    instanceId: string,
+    alias: string,
+    incoming: SwitchIntentDto | undefined,
+    epochAtRequest: number,
+  ): SwitchIntentDto | undefined {
+    const key = sessionSwitchKey(instanceId, alias);
+    const highWater = sessionSwitchRevisions.get(key) ?? 0;
+    const previous = byId(instanceId)?.sessions.find((session) => session.alias === alias)?.pendingSwitch;
+    const localChanged = (sessionSwitchEpochs.get(instanceId) ?? 0) !== epochAtRequest;
+    if (incoming && incoming.revision < highWater) return previous;
+    if (localChanged && !previous && incoming && incoming.revision <= highWater) return undefined;
+    if (!incoming && localChanged && previous) return previous;
+    if (incoming) {
+      sessionSwitchRevisions.set(key, Math.max(highWater, incoming.revision));
+      return incoming;
+    }
+    return undefined;
+  }
 
   async function loadSessions(instanceId: string): Promise<void> {
     const inst = byId(instanceId);
@@ -784,10 +836,17 @@ export const useInstancesStore = defineStore("instances", () => {
         const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
         let offset = 0;
         const all: SessionDto[] = [];
+        const switchEpochAtRequest = sessionSwitchEpochs.get(instanceId) ?? 0;
         let hasMore = true;
         while (hasMore) {
           const page = await api.rpc<{ sessions: SessionDto[]; hasMore?: boolean; nextOffset?: number }>(instanceId, "control.sessions.list", { offset, limit: 20, includeArchived: true });
-          all.push(...page.sessions.map((session) => overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest)));
+          all.push(...page.sessions.map((session) => {
+            const row = overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest);
+            const pending = mergeSessionPendingSwitch(instanceId, session.alias, session.pendingSwitch, switchEpochAtRequest);
+            if (pending) row.pendingSwitch = pending;
+            else delete row.pendingSwitch;
+            return row;
+          }));
           hasMore = page.hasMore === true;
           const nextOffset = page.nextOffset ?? offset + page.sessions.length;
           if (hasMore && nextOffset <= offset) break;
@@ -953,6 +1012,7 @@ export const useInstancesStore = defineStore("instances", () => {
     if (instBefore?.sessionsLoading) return;
     if (instBefore) instBefore.sessionsLoading = true;
     const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
+    const switchEpochAtRequest = sessionSwitchEpochs.get(instanceId) ?? 0;
     // Pull the configured agents alongside the session list (once) so the sidebar and chat
     // can map each session's agent NAME → driver for the brand icon. Agents otherwise only
     // load when a create/manage dialog opens (loadFormOptions), so in the normal
@@ -969,7 +1029,13 @@ export const useInstancesStore = defineStore("instances", () => {
       ]);
       const inst = byId(instanceId);
       if (inst) {
-        const rows = sessions.map((session) => overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest));
+        const rows = sessions.map((session) => {
+          const row = overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest);
+          const pending = mergeSessionPendingSwitch(instanceId, session.alias, session.pendingSwitch, switchEpochAtRequest);
+          if (pending) row.pendingSwitch = pending;
+          else delete row.pendingSwitch;
+          return row;
+        });
         const archived = replace && inst.archivedSessionsLoaded ? inst.sessions.filter((session) => session.archived) : [];
         if (replace) {
           // A replace snapshot is authoritative for the rows it contains, but these
@@ -1946,7 +2012,7 @@ export const useInstancesStore = defineStore("instances", () => {
     return undefined;
   }
 
-  return { agentDirectory, loadAgentDirectory, instances, groupModes, groupModeFor, setGroupMode, loadInstances, loadSessions, loadMoreSessions, loadSessionsForOnlineInstances, loadArchivedSessions, loadGroupArchivedSessions, refreshLoadedGroupArchivedSessions, loadWorkspaces, loadFormOptions, loadAgentCatalog, createWorkspace, createAgent, removeAgent, removeWorkspace, createSession, beginSessionCreation, cancelSessionCreation, listNativeSessions, getAgentCapabilities, capabilityEpochFor, routerAvailabilityById, routerAvailabilityFor, loadRouterAvailability, routerPanelFor, loadRouterPanel, saveRouterPanel, setRouterSaveState, setRouterEnabled, jevPanelById, jevPanelFor, loadJevSettings, saveJevSettings, setJevSaveState, setJevTestState, testJevConnection, terminalSettingsFor, loadTerminalSettings, updateTerminalSettings, filesSettingsFor, loadFilesSettings, updateFilesSettings, removeSession, archiveSession, unarchiveSession, renameSession, forkSession, forkSessionAtNode, forkSessionAtAgent, renameInstance, applyEvent, byId, findSessionRow };
+  return { agentDirectory, loadAgentDirectory, instances, groupModes, groupModeFor, setGroupMode, loadInstances, loadSessions, loadMoreSessions, loadSessionsForOnlineInstances, loadArchivedSessions, loadGroupArchivedSessions, refreshLoadedGroupArchivedSessions, loadWorkspaces, loadFormOptions, loadAgentCatalog, createWorkspace, createAgent, removeAgent, removeWorkspace, createSession, beginSessionCreation, cancelSessionCreation, listNativeSessions, getAgentCapabilities, capabilityEpochFor, routerAvailabilityById, routerAvailabilityFor, loadRouterAvailability, routerPanelFor, loadRouterPanel, saveRouterPanel, setRouterSaveState, setRouterEnabled, jevPanelById, jevPanelFor, loadJevSettings, saveJevSettings, setJevSaveState, setJevTestState, testJevConnection, terminalSettingsFor, loadTerminalSettings, updateTerminalSettings, filesSettingsFor, loadFilesSettings, updateFilesSettings, removeSession, archiveSession, unarchiveSession, renameSession, forkSession, forkSessionAtNode, forkSessionAtAgent, renameInstance, applyEvent, byId, findSessionRow, writeSessionPendingSwitch, resetSessionSwitches };
 });
 
 /** The instances store's public shape, named for consumers (tests, helpers). */

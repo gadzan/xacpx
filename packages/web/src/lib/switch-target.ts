@@ -3,7 +3,7 @@ import type { PendingTopicSwitchDto, SwitchIntentDto, SwitchTargetDto } from "@g
 export type PendingSwitch = SwitchIntentDto | PendingTopicSwitchDto;
 
 export function switchTargetParts(target: SwitchTargetDto): string[] {
-  return [target.agent, target.model, target.effort].filter((part): part is string => !!part);
+  return [...(target.instanceId ? [`@${target.instanceId}`] : []), target.agent, target.model, target.effort].filter((part): part is string => !!part);
 }
 
 export function switchTargetLabel(target: SwitchTargetDto): string {

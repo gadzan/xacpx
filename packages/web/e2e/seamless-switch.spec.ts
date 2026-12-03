@@ -12,9 +12,10 @@ interface SwitchHarness {
   switchRequests: Array<Record<string, unknown>>;
   pending: SwitchIntentDto | undefined;
   nextRevision: number;
+  releaseFirstSet?: () => void;
 }
 
-async function installSwitchRoutes(page: Page): Promise<SwitchHarness> {
+async function installSwitchRoutes(page: Page, options: { deferFirstSet?: boolean } = {}): Promise<SwitchHarness> {
   const harness: SwitchHarness = { promptRequests: [], cancelRequests: [], switchRequests: [], pending: undefined, nextRevision: 1 };
   await page.route("**/api/instances/i1/rpc", async (route) => {
     const body = route.request().postDataJSON() as { type?: string; payload?: Record<string, unknown> };
@@ -49,8 +50,16 @@ async function installSwitchRoutes(page: Page): Promise<SwitchHarness> {
     }
     if (type === "control.session.switch.set") {
       harness.switchRequests.push(payload);
-      harness.pending = { target: payload.target as SwitchTargetDto, revision: harness.nextRevision++, clearEpoch: 0, createdAt: new Date().toISOString() };
-      await result({ pending: harness.pending });
+      const revision = harness.nextRevision++;
+      const pending = { target: payload.target as SwitchTargetDto, revision, clearEpoch: 0, createdAt: new Date().toISOString() };
+      harness.pending = pending;
+      if (options.deferFirstSet && harness.switchRequests.length === 1) {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        harness.releaseFirstSet = release;
+        await gate;
+      }
+      await result({ pending });
       return;
     }
     if (type === "control.session.switch.cancel") {
@@ -126,14 +135,84 @@ async function openSession(page: Page): Promise<void> {
 
 async function registerClaudeSwitch(page: Page): Promise<void> {
   await page.getByTestId("seamless-switch-button").click();
+  const panel = page.getByTestId("seamless-switch-panel");
+  await expect(panel).toBeVisible();
+  await expect.poll(() => panel.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1;
+  })).toBe(true);
+  const agent = page.getByTestId("seamless-switch-agent");
+  await agent.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(agent).toHaveValue("claude");
+  const model = page.getByTestId("seamless-switch-model");
+  await expect(model).toHaveValue("sonnet");
+  await agent.focus();
+  await page.keyboard.press("Tab");
+  await expect(model).toBeFocused();
+  await model.click();
+  await page.getByTestId("model-picker-search").fill("sonnet");
+  await page.getByTestId("model-option").click();
+  // Escape closes the nested model list first, never the owned switch form.
+  await model.click();
+  await page.keyboard.press("Escape");
   await expect(page.getByTestId("seamless-switch-panel")).toBeVisible();
-  await page.getByTestId("seamless-switch-agent").selectOption("claude");
-  await expect(page.getByTestId("seamless-switch-model")).toHaveValue("sonnet");
+  await expect(page.getByTestId("seamless-switch-model-list")).toHaveCount(0);
   await page.getByTestId("model-picker-effort").fill("high");
   await page.getByTestId("apply-seamless-switch").click();
 }
 
 test.describe("seamless in-conversation switch", () => {
+  test("an out-of-order older Set response cannot roll back the newer revision", async ({ page }) => {
+    const harness = await installSwitchRoutes(page, { deferFirstSet: true });
+    await openSession(page);
+    await registerClaudeSwitch(page);
+    await registerClaudeSwitch(page);
+    await expect(page.getByTestId("pending-switch")).toBeVisible();
+    harness.releaseFirstSet?.();
+    await page.waitForTimeout(300);
+    await expect.poll(() => harness.switchRequests.length).toBe(2);
+    await page.getByTestId("cancel-pending-switch").click();
+    await expect.poll(() => harness.cancelRequests.length).toBe(1);
+    expect(harness.cancelRequests[0]?.controlRevision).toBe(2);
+  });
+
+  test("a Direct Bot header trigger opens a viewport-safe, hit-testable panel at the top edge", async ({ page }) => {
+    const bot = { id: "b1", name: "Direct Bot", agent: "codex", workspace: "repo", enabled: true, profileRevision: 1, createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:00.000Z" };
+    await page.addInitScript(() => localStorage.setItem("relay-locale", "en"));
+    await page.route("**/api/instances/i1/rpc", async (route) => {
+      const { type } = route.request().postDataJSON();
+      let result: unknown;
+      switch (type) {
+        case "control.bots.list": result = { bots: [bot] }; break;
+        case "control.bots.get": result = { bot }; break;
+        case "control.agents.list": result = { agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }; break;
+        case "control.agents.capabilities.get": result = { status: "ready", models: [{ modelId: "gpt-5", name: "GPT-5", source: "adapter" }], suggestions: [], efforts: { status: "unavailable" }, effect: { kind: "default" }, source: "runtime", appliedModelId: "gpt-5", fetchedAt: new Date().toISOString() }; break;
+        case "control.conversations.list": result = { conversations: [{ id: "c1", kind: "bot", title: bot.name, botIds: [bot.id], defaultTopicId: "t1", createdAt: bot.createdAt, updatedAt: bot.updatedAt }] }; break;
+        case "control.topics.list": result = { topics: [{ id: "t1", conversationId: "c1", title: "Default", status: "active", defaultDirect: true, createdAt: bot.createdAt, updatedAt: bot.updatedAt }] }; break;
+        case "control.conversation.history": result = { conversationId: "c1", topicId: "t1", messages: [], hasMoreBefore: false, hasMoreAfter: false }; break;
+        case "control.conversation.timeline": result = { conversationId: "c1", topicId: "t1", entries: [], oldestSeq: 0, newestSeq: 0, hasMoreBefore: false, hasMoreAfter: false }; break;
+        case "control.runs.list": result = { runs: [] }; break;
+        default: return route.fallback();
+      }
+      await route.fulfill({ json: { result } });
+    });
+    await loginAndShowInstances(page);
+    await page.getByTestId("instance-nav-bots").click();
+    await page.getByTestId("bot-row").first().getByRole("button").first().click();
+    await expect(page.locator('textarea[role="combobox"]')).toBeEnabled();
+    await page.locator('[data-test="seamless-switch-button"]:visible').first().click();
+    const panel = page.getByTestId("seamless-switch-panel");
+    await expect(panel).toBeVisible();
+    await expect.poll(() => panel.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + Math.min(rect.height / 2, 24));
+      return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight + 1 && rect.right <= window.innerWidth + 1 && !!hit && (hit === el || el.contains(hit));
+    })).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+  });
+
   test("registers without interrupting streaming, CAS-cancels safely, then draws the switch boundary", async ({ page, hub }) => {
     const harness = await installSwitchRoutes(page);
     await openSession(page);
@@ -160,9 +239,12 @@ test.describe("seamless in-conversation switch", () => {
     await page.getByTestId("composer-send").click();
     await expect.poll(() => harness.promptRequests.length).toBe(1);
     hub.send({ kind: "control-event", instanceId, event: { type: "turn-started", chatKey: "relay:e2e", sessionAlias: alias, startedAt: Date.now() } });
-    await expect(page.getByTestId("pending-switch")).toHaveCount(0);
+    // Starting the consuming turn does not itself prove settlement. The intent
+    // stays visible/cancellable until the matching successful finish.
+    await expect(page.getByTestId("pending-switch")).toBeVisible();
     hub.send({ kind: "control-event", instanceId, event: { type: "turn-output", chatKey: "relay:e2e", sessionAlias: alias, chunk: "second reply" } });
     hub.send({ kind: "control-event", instanceId, event: { type: "turn-finished", chatKey: "relay:e2e", sessionAlias: alias, ok: true, text: "second reply" } });
+    await expect(page.getByTestId("pending-switch")).toHaveCount(0);
     await expect(page.getByTestId("msg-agent-switch")).toContainText("codex · gpt-5");
     await expect(page.getByTestId("msg-agent-switch")).toContainText("claude · sonnet · high");
     await expect(page.locator("body")).not.toContainText("INTERNAL HANDOFF");
