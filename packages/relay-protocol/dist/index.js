@@ -260,6 +260,7 @@ var MSG = {
   remoteSessionSetModel: "instance.remote-session.set-model",
   remoteSessionSetEffort: "instance.remote-session.set-effort",
   remoteModelCatalogRead: "instance.remote-model-catalog.read",
+  remoteAgentsList: "instance.remote-agents.list",
   remoteSessionNativeHistory: "instance.remote-session.native-history",
   remoteExecCall: "instance.remote-exec.call",
   remoteSessionEvent: "instance.remote-session.event"
@@ -755,7 +756,7 @@ function validSwitchTarget(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return false;
   const target = value;
-  return Object.keys(target).every((key) => ["instanceId", "agent", "model", "effort"].includes(key)) && typeof target.agent === "string" && optStr(target.instanceId) && optStr(target.model) && optStr(target.effort);
+  return Object.keys(target).every((key) => ["instanceId", "agent", "model", "effort", "resetModel", "resetEffort"].includes(key)) && typeof target.agent === "string" && optStr(target.instanceId) && optStr(target.model) && optStr(target.effort) && (target.resetModel === undefined || target.resetModel === true) && (target.resetEffort === undefined || target.resetEffort === true) && !(target.resetModel === true && target.model !== undefined) && !(target.resetEffort === true && target.effort !== undefined);
 }
 function validPendingTopicSwitch(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -1640,17 +1641,18 @@ var validateSessionsFork = (p) => {
 };
 var switchRevision = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 var validSwitchTarget2 = (v) => {
-  if (!isObj(v) || isArr(v) || !hasOnlyKeys(v, { instanceId: true, agent: true, model: true, effort: true })) {
+  if (!isObj(v) || isArr(v) || !hasOnlyKeys(v, { instanceId: true, agent: true, model: true, effort: true, resetModel: true, resetEffort: true })) {
     return false;
   }
-  return isStr(v.agent) && optStr(v.instanceId) && optStr(v.model) && optStr(v.effort);
+  return isStr(v.agent) && optStr(v.instanceId) && optStr(v.model) && optStr(v.effort) && (v.resetModel === undefined || v.resetModel === true) && (v.resetEffort === undefined || v.resetEffort === true) && !(v.resetModel === true && v.model !== undefined) && !(v.resetEffort === true && v.effort !== undefined);
 };
+var consistentTargetInstance = (o) => o.targetInstanceId === undefined || !isObj(o.target) || o.target.instanceId === undefined || o.target.instanceId === o.targetInstanceId;
 var validateSessionSwitchSet = (p) => {
   const o = fields(p);
   if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
-  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && optStr(o.targetInstanceId) && validSwitchTarget2(o.target) ? o : null;
+  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && optStr(o.targetInstanceId) && consistentTargetInstance(o) && validSwitchTarget2(o.target) ? o : null;
 };
 var validateSessionSwitchCancel = (p) => {
   const o = fields(p);
@@ -1867,6 +1869,12 @@ var validateFilesSettingsUpdate = (p) => {
     return null;
   return { enabled: o.enabled };
 };
+var validateAgentsList = (p) => {
+  const o = fields(p);
+  if (!o || o.instanceId !== undefined && !isBoundedStr(o.instanceId, 256))
+    return null;
+  return o.instanceId === undefined ? {} : { instanceId: o.instanceId };
+};
 var validateAgentsCapabilitiesGet = (p) => {
   const o = fields(p);
   if (!o || !isBoundedStr(o.agent, 128) || !isBoundedStr(o.workspace, 256))
@@ -1875,13 +1883,16 @@ var validateAgentsCapabilitiesGet = (p) => {
     return null;
   if (o.probe !== undefined && typeof o.probe !== "boolean")
     return null;
+  if (o.instanceId !== undefined && !isBoundedStr(o.instanceId, 256))
+    return null;
   if ("sessionAlias" in o || "alias" in o || "transportSession" in o)
     return null;
   return {
     agent: o.agent,
     workspace: o.workspace,
     ...o.botId !== undefined ? { botId: o.botId } : {},
-    ...o.probe !== undefined ? { probe: o.probe } : {}
+    ...o.probe !== undefined ? { probe: o.probe } : {},
+    ...o.instanceId !== undefined ? { instanceId: o.instanceId } : {}
   };
 };
 var validateSessionModelGet = (p) => {
@@ -2032,7 +2043,7 @@ var validateTopicsSwitchSet = (p) => {
   if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, targetInstanceId: true, reason: true })) {
     return null;
   }
-  return validateTopicRef(o) && optStr(o.reason) && optStr(o.targetInstanceId) && validSwitchTarget2(o.target) ? o : null;
+  return validateTopicRef(o) && optStr(o.reason) && optStr(o.targetInstanceId) && consistentTargetInstance(o) && validSwitchTarget2(o.target) ? o : null;
 };
 var validateTopicsSwitchCancel = (p) => {
   const o = fields(p);
@@ -2562,6 +2573,7 @@ var CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.gitCheckout]: validateGitCheckout,
   [MSG.gitWorktreeCreate]: validateGitWorktreeCreate,
   [MSG.sessionModelGet]: validateSessionModelGet,
+  [MSG.agentsList]: validateAgentsList,
   [MSG.agentsCapabilitiesGet]: validateAgentsCapabilitiesGet,
   [MSG.conversationCompletionsGet]: validateConversationCompletionsGet,
   [MSG.conversationRouterGet]: validateConversationRouterGet,
@@ -2721,7 +2733,8 @@ var CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true };
 var CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true, release: true };
 var SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true };
 var SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true };
-var CATALOG_KEYS = { ...LEASE_KEYS, agent: true };
+var CATALOG_KEYS = { ...LEASE_KEYS, agent: true, probe: true };
+var AGENTS_LIST_KEYS = { targetInstanceId: true, sourceInstanceId: true };
 var HISTORY_KEYS = { ...LEASE_KEYS, sessionId: true, limit: true };
 var EVENT_KEYS = {
   type: true,
@@ -2808,7 +2821,11 @@ var validateSetEffort = (value) => {
 };
 var validateCatalog = (value) => {
   const o = isObj(value) ? value : null;
-  return o && hasOnlyKeys(o, CATALOG_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH) ? o : null;
+  return o && hasOnlyKeys(o, CATALOG_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH) && (o.probe === undefined || o.probe === true) ? o : null;
+};
+var validateAgentsList2 = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, AGENTS_LIST_KEYS) && isBoundedStr(o.targetInstanceId, MAX_REMOTE_ID_LENGTH) && optionalBounded(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH) ? o : null;
 };
 var validateHistory = (value) => {
   const o = isObj(value) ? value : null;
@@ -2822,6 +2839,7 @@ var REMOTE_SESSION_VALIDATORS = {
   [MSG.remoteSessionSetModel]: validateSetModel,
   [MSG.remoteSessionSetEffort]: validateSetEffort,
   [MSG.remoteModelCatalogRead]: validateCatalog,
+  [MSG.remoteAgentsList]: validateAgentsList2,
   [MSG.remoteSessionNativeHistory]: validateHistory
 };
 function parseRemoteSessionPayload(type, payload) {

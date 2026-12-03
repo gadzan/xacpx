@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   MSG,
   type RemoteExecCallPayload,
+  type RemoteAgentsListResult,
   type RemoteModelCatalogResult,
   type RemoteSessionClosePayload,
   type RemoteSessionEventPayload,
@@ -90,6 +91,9 @@ export class RemoteSessionClient {
     this.interactionHandler = options.onRemoteInteraction;
     this.unsubscribers.push(options.transport.onEvent((payload) => this.onEvent(payload)));
     this.unsubscribers.push(options.transport.onReverseCall((payload) => this.onReverseCall(payload)));
+    if (options.transport.onDisconnect) {
+      this.unsubscribers.push(options.transport.onDisconnect(() => this.clearSessions()));
+    }
   }
 
   /** Transport adapters own the permission UI, so they can rebind it after construction. */
@@ -192,9 +196,9 @@ export class RemoteSessionClient {
     }
   }
 
-  private onEvent(payload: RemoteSessionEventPayload): void {
+  private onEvent(payload: RemoteSessionEventPayload): boolean {
     const session = this.sessions.get(payload.leaseId);
-    if (!session) return;
+    if (!session) return false;
     session.orderer.project(payload, (event) => {
       if (event.event.type === "closed") {
         for (const active of session.runs.values()) this.applyEvent(session, active, event);
@@ -206,6 +210,7 @@ export class RemoteSessionClient {
       else session.pending.push(event);
       if (session.pending.length > 512) session.pending.shift();
     });
+    return true;
   }
 
   private applyEvent(session: ClientSession, run: RunState, event: ProjectedRemoteEvent): void {
@@ -224,9 +229,9 @@ export class RemoteSessionClient {
 
   private async onReverseCall(payload: RemoteExecCallPayload): Promise<unknown> {
     const parsed = parseRemoteExecCall(payload);
-    if (!parsed) return { error: { code: "invalid-payload", message: "Malformed remote exec call" } };
+    if (!parsed) return undefined;
     const session = this.sessions.get(parsed.leaseId);
-    if (!session) return { error: { code: "DELIVERY_DENIED", message: "Unknown remote lease" } };
+    if (!session) return undefined;
     if (!REMOTE_EXECUTOR_METHODS.has(parsed.method)) {
       if (!this.interactionHandler) {
         return { error: { code: "REMOTE_INTERACTION_UNSUPPORTED", message: `No local handler for ${parsed.method}` } };
@@ -304,7 +309,12 @@ export class RemoteSessionClient {
       leaseId: `probe-${randomUUID()}`,
       targetInstanceId,
       agent,
+      probe: true,
     });
+  }
+
+  async listAgents(targetInstanceId: string): Promise<RemoteAgentsListResult> {
+    return await this.options.transport.request(MSG.remoteAgentsList, { targetInstanceId });
   }
 
   async readNativeHistory(leaseId: string, limit = 100): Promise<RemoteSessionNativeHistoryResult> {
@@ -364,8 +374,16 @@ export class RemoteSessionClient {
     return this.sessions.size;
   }
 
+  hasLease(leaseId: string): boolean {
+    return this.sessions.has(leaseId);
+  }
+
   dispose(): void {
-    for (const leaseId of [...this.sessions.keys()]) this.cleanup(leaseId);
+    this.clearSessions();
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
+  }
+
+  private clearSessions(): void {
+    for (const leaseId of [...this.sessions.keys()]) this.cleanup(leaseId);
   }
 }

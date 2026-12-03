@@ -459,8 +459,14 @@ async function dispatchControlRequest(
         input.expectedRevision ?? input.controlRevision,
       );
     }
-    case MSG.agentsList:
-      return { agents: control.listAgents() };
+    case MSG.agentsList: {
+      const input = parseControlPayload(MSG.agentsList, payload);
+      if (!input) return errorPayload("invalid-payload", `${MSG.agentsList}: malformed payload`);
+      const agents = typeof control.listAgentsForInstance === "function"
+        ? await control.listAgentsForInstance(input.instanceId)
+        : control.listAgents();
+      return { agents };
+    }
     case MSG.workspacesList:
       return { workspaces: control.listWorkspaces() };
     case MSG.workspacesCreate: {
@@ -1017,6 +1023,7 @@ async function dispatchControlRequest(
         workspace: input.workspace,
         ...(input.botId !== undefined ? { botId: input.botId } : {}),
         ...(input.probe !== undefined ? { probe: input.probe } : {}),
+        ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
       });
     }
     case MSG.sessionModelGet: {

@@ -115,6 +115,7 @@ test("buildApp wires production Direct eager resume and rolls back on failure", 
     expect(after.agent).toBe("claude");
 
     fake.failResume(true);
+    const releasesBeforeFailure = fake.calls.filter((call) => call.startsWith("release:")).length;
     const failed = await runtime.conversations.botRuntime.resumeDirectBinding({
       ...input,
       binding: resumed!,
@@ -122,6 +123,7 @@ test("buildApp wires production Direct eager resume and rolls back on failure", 
       execution: { agent: "codex", workspace: "backend" },
     });
     expect(failed).toBe(false);
+    expect(fake.calls.filter((call) => call.startsWith("release:")).length).toBe(releasesBeforeFailure + 1);
     expect(runtime.sessions.getLogicalSessionRecord(binding.sessionAlias)?.agent).toBe("claude");
     await runtime.dispose();
   } finally {

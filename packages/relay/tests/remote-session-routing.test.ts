@@ -173,6 +173,32 @@ describe("Relay same-account remote execution routing", () => {
     expect(afterClose.error.code).toBe("DELIVERY_DENIED");
   });
 
+  test("lease-free agent and catalog discovery is same-account and target-allowlisted", async () => {
+    const harness = await makeHarness();
+    activeHarnesses.push(harness);
+    const a = await harness.connect("account-a");
+    const b = await harness.connect("account-a");
+    const foreign = await harness.connect("account-b");
+    const seen: any[] = [];
+    b.socket.on("message", (data) => {
+      const decoded = decodeEnvelope(String(data));
+      if (!decoded.ok || decoded.envelope.kind !== "req") return;
+      seen.push(decoded.envelope.payload);
+      b.socket.send(encodeEnvelope({
+        protocolVersion: RELAY_PROTOCOL_VERSION, kind: "res", id: decoded.envelope.id, type: decoded.envelope.type,
+        payload: decoded.envelope.type === MSG.remoteAgentsList
+          ? { agents: [{ name: "codex" }] }
+          : { models: [{ id: "gpt-5", name: "GPT-5" }] },
+      }));
+    });
+    expect(await harness.rpc(a, MSG.remoteAgentsList, { targetInstanceId: b.id })).toEqual({ agents: [{ name: "codex" }] });
+    expect(await harness.rpc(a, MSG.remoteModelCatalogRead, {
+      leaseId: "probe-1", targetInstanceId: b.id, agent: "codex", probe: true,
+    })).toEqual({ models: [{ id: "gpt-5", name: "GPT-5" }] });
+    expect(seen[0]).toEqual({ targetInstanceId: b.id, sourceInstanceId: a.id });
+    expect((await harness.rpc(foreign, MSG.remoteAgentsList, { targetInstanceId: b.id }) as any).error.code).toBe("DELIVERY_DENIED");
+  });
+
   test("B -> Hub -> A reverse exec call and event are lease-bound", async () => {
     const harness = await makeHarness();
     activeHarnesses.push(harness);

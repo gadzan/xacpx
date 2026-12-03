@@ -438,7 +438,22 @@ test("Direct Topic summaries expose the sticky effective execution target", asyn
     const accepted = await control.promptConversation({ conversationId, topicId, requestId: "effective-target", text: "switch" });
     expect(accepted.run.id).toBeTruthy();
     await waitUntil(() => control.listTopics(conversationId)[0]?.effectiveTarget?.agent === "claude");
-    expect(control.listTopics(conversationId)[0]?.effectiveTarget).toEqual({ instanceId: "local", agent: "claude" });
+    expect(control.listTopics(conversationId)[0]?.effectiveTarget).toEqual({ agent: "claude" });
+
+    await control.setTopicSwitchIntent(conversationId, topicId, { instanceId: "remote-b", agent: "claude" });
+    const remote = await control.promptConversation({ conversationId, topicId, requestId: "effective-remote", text: "remote" });
+    await waitUntil(() => control.listTopics(conversationId)[0]?.effectiveTarget?.instanceId === "remote-b");
+    const next = await control.promptConversation({ conversationId, topicId, requestId: "effective-remote-next", text: "still remote" });
+    expect(control.getRun(next.run.id).profileSnapshot.execution.executionInstanceId).toBe("remote-b");
+    expect(remote.run.id).toBeTruthy();
+
+    const omitted = await control.setTopicSwitchIntent(conversationId, topicId, { agent: "codex" });
+    expect(omitted.target).toEqual({ agent: "codex" });
+    await control.cancelTopicSwitchIntent(conversationId, topicId, omitted.revision);
+    await expect(control.setTopicSwitchIntent(conversationId, topicId, { agent: "codex", model: "" })).rejects.toThrow("non-empty");
+    const reset = await control.setTopicSwitchIntent(conversationId, topicId, { agent: "codex", resetModel: true });
+    expect(reset.target).toEqual({ agent: "codex", resetModel: true });
+    await expect(control.setTopicSwitchIntent(conversationId, topicId, { agent: "codex", model: "gpt-5", resetModel: true })).rejects.toThrow("both set and reset");
   } finally {
     await runtime.shutdown();
   }

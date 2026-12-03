@@ -921,6 +921,7 @@ export class SessionService {
         || session.pending_switch.clearEpoch !== expectedClearEpoch
         || (session.clear_epoch ?? 0) !== expectedClearEpoch) return false;
       delete session.pending_switch;
+      session.consumed_switch_revision = Math.max(session.consumed_switch_revision ?? 0, expectedRevision);
       await this.persist();
       return true;
     });
@@ -992,12 +993,16 @@ export class SessionService {
       next.agent_session_updated_at = undefined;
       next.attached_at = undefined;
       if (existing.agent !== candidate.agent) delete next.mode_id;
-      next.model = Object.hasOwn(target, "model")
-        ? target.model
-        : existing.agent === candidate.agent ? existing.model : undefined;
-      next.effort = Object.hasOwn(target, "effort")
-        ? target.effort
-        : existing.agent === candidate.agent ? existing.effort : undefined;
+      next.model = target.resetModel
+        ? undefined
+        : Object.hasOwn(target, "model")
+          ? target.model
+          : existing.agent === candidate.agent ? existing.model : undefined;
+      next.effort = target.resetEffort
+        ? undefined
+        : Object.hasOwn(target, "effort")
+          ? target.effort
+          : existing.agent === candidate.agent ? existing.effort : undefined;
       next.parked_engines ??= {};
       next.clear_epoch ??= 0;
       next.last_used_at = new Date(this.now()).toISOString();
@@ -1463,6 +1468,7 @@ export class SessionService {
       effort: session.effort,
       displayName: session.display_name,
       executionInstanceId: session.execution_instance_id,
+      executionPolicy: session.execution_policy,
       workspace: session.workspace,
       transportSession: session.transport_session,
       source: session.source,

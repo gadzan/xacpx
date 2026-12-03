@@ -688,6 +688,10 @@ function isSwitchIntentRecord(value: unknown): value is NonNullable<LogicalSessi
     && isOptionalString(target.instanceId)
     && isOptionalString(target.model)
     && isOptionalString(target.effort)
+    && (target.resetModel === undefined || target.resetModel === true)
+    && (target.resetEffort === undefined || target.resetEffort === true)
+    && !(target.resetModel === true && target.model !== undefined)
+    && !(target.resetEffort === true && target.effort !== undefined)
     && Number.isSafeInteger(value.revision) && (value.revision as number) >= 1
     && Number.isSafeInteger(value.clearEpoch) && (value.clearEpoch as number) >= 0
     && isString(value.createdAt)
@@ -744,6 +748,7 @@ function isSessionRecord(value: unknown): value is MaybeLegacySession {
       && Object.values(value.parked_engines).every(isParkedEngineAnchor))) &&
     (value.clear_epoch === undefined || (Number.isSafeInteger(value.clear_epoch) && (value.clear_epoch as number) >= 0)) &&
     (value.switch_revision === undefined || (Number.isSafeInteger(value.switch_revision) && (value.switch_revision as number) >= 0)) &&
+    (value.consumed_switch_revision === undefined || (Number.isSafeInteger(value.consumed_switch_revision) && (value.consumed_switch_revision as number) >= 0)) &&
     (value.execution_instance_id === undefined || isOptionalString(value.execution_instance_id)) &&
     (value.reply_mode === undefined || isReplyMode(value.reply_mode)) &&
     isString(value.created_at) &&

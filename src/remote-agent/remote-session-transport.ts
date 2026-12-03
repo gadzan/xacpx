@@ -85,7 +85,13 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
     onProgress?: (progress: EnsureSessionProgress) => void,
   ): Promise<void> {
     const key = sessionKey(session);
-    if (this.sessions.has(key)) return;
+    if (this.sessions.has(key)) {
+      const existing = this.sessions.get(key)!;
+      if (this.options.client.hasLease(existing.leaseId)) return;
+      this.sessions.delete(key);
+      this.activeRuns.delete(key);
+      this.resumeAnchors.delete(key);
+    }
     onProgress?.("spawn");
     const opened = await this.options.client.openSession({
       targetInstanceId: this.target(session),
@@ -296,7 +302,7 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   }
 
   async isSessionWarm(session: ResolvedSession): Promise<boolean> {
-    return this.sessions.has(sessionKey(session));
+    return await this.hasSession(session);
   }
 
   async cancel(session: ResolvedSession): Promise<{ cancelled: boolean; message: string }> {
@@ -308,7 +314,8 @@ export class RemoteSessionTransportAdapter implements SessionTransport {
   }
 
   async hasSession(session: ResolvedSession): Promise<boolean> {
-    return this.sessions.has(sessionKey(session));
+    const entry = this.sessions.get(sessionKey(session));
+    return entry !== undefined && this.options.client.hasLease(entry.leaseId);
   }
 
   async getAgentSessionId(session: ResolvedSession): Promise<string | undefined> {

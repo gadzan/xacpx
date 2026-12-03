@@ -20,7 +20,7 @@ export interface RemoteAgentBridgeOptions {
   requestTimeoutMs?: number;
 }
 
-export type RemoteEventListener = (payload: RemoteSessionEventPayload) => void;
+export type RemoteEventListener = (payload: RemoteSessionEventPayload) => boolean | void;
 export type RemoteReverseCallListener = (payload: RemoteExecCallPayload) => Promise<unknown>;
 
 /**
@@ -31,8 +31,10 @@ export type RemoteReverseCallListener = (payload: RemoteExecCallPayload) => Prom
 export class RemoteAgentBridge {
   private readonly options: RemoteAgentBridgeOptions;
   private readonly leases = new Set<string>();
+  private readonly leaseSources = new Map<string, string>();
   private readonly eventListeners = new Set<RemoteEventListener>();
   private readonly reverseListeners = new Set<RemoteReverseCallListener>();
+  private readonly disconnectListeners = new Set<() => void>();
   private boundSender: RemoteAgentSender | null = null;
 
   constructor(options: RemoteAgentBridgeOptions) {
@@ -61,8 +63,14 @@ export class RemoteAgentBridge {
       void (async () => {
         try {
           let result: unknown;
-          for (const listener of this.reverseListeners) result = await listener(parsed);
-          respond(result);
+          for (const listener of this.reverseListeners) {
+            result = await listener(parsed);
+            if (result !== undefined) {
+              respond(result);
+              return;
+            }
+          }
+          respond(errorPayload("DELIVERY_DENIED", "No control-side remote handler owns this lease"));
         } catch (error) {
           respond(errorPayload("REMOTE_EXEC_FAILED", error instanceof Error ? error.message : String(error)));
         }
@@ -82,14 +90,24 @@ export class RemoteAgentBridge {
     }
     const sender = this.requireSender();
     host.setSender?.(sender);
-    this.leases.add(parsed.leaseId);
+    const leaseId = "leaseId" in parsed ? parsed.leaseId : undefined;
+    if (leaseId) this.leases.add(leaseId);
+    if (leaseId && parsed.sourceInstanceId) this.leaseSources.set(leaseId, parsed.sourceInstanceId);
     void (async () => {
       try {
-        respond(await host.handleRequest({
+        const result = await host.handleRequest({
           type: envelope.type,
           payload: parsed,
           sourceInstanceId: parsed.sourceInstanceId ?? "",
-        }));
+        });
+        if (envelope.type === MSG.remoteSessionClose
+          && result && typeof result === "object" && (result as { ok?: unknown }).ok === true) {
+          if (leaseId) {
+            this.leases.delete(leaseId);
+            this.leaseSources.delete(leaseId);
+          }
+        }
+        respond(result);
       } catch (error) {
         const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
           ? error.code
@@ -104,7 +122,15 @@ export class RemoteAgentBridge {
     if (envelope.type !== MSG.remoteSessionEvent) return false;
     const payload = envelope.payload as RemoteSessionEventPayload | undefined;
     if (!payload || typeof payload.leaseId !== "string") return true;
-    for (const listener of this.eventListeners) listener(payload);
+    for (const listener of this.eventListeners) {
+      if (listener(payload) !== false) break;
+    }
+    if (payload.event.type === "closed" && payload.event.reason === "peer-offline") {
+      const sourceInstanceId = this.leaseSources.get(payload.leaseId);
+      if (sourceInstanceId) {
+        void this.options.host?.onSourceDisconnected?.({ leaseId: payload.leaseId, sourceInstanceId });
+      }
+    }
     return true;
   }
 
@@ -142,18 +168,25 @@ export class RemoteAgentBridge {
     return () => this.reverseListeners.delete(listener);
   }
 
+  onDisconnect(listener: () => void): () => void {
+    this.disconnectListeners.add(listener);
+    return () => this.disconnectListeners.delete(listener);
+  }
+
   /** Socket reconnect/stop: notify local runs, then reclaim every host lease. */
   async handleDisconnected(): Promise<void> {
+    for (const listener of [...this.disconnectListeners]) listener();
     for (const leaseId of [...this.leases]) {
       const event: RemoteSessionEventPayload = {
         leaseId,
         runId: "hub",
-        seq: 0,
+        seq: Number.MAX_SAFE_INTEGER,
         event: { type: "closed", reason: "peer-offline" },
       };
       for (const listener of this.eventListeners) listener(event);
     }
     this.leases.clear();
+    this.leaseSources.clear();
     await this.options.host?.onDisconnected?.();
   }
 
@@ -161,6 +194,7 @@ export class RemoteAgentBridge {
     await this.handleDisconnected();
     this.eventListeners.clear();
     this.reverseListeners.clear();
+    this.disconnectListeners.clear();
     await this.options.host?.dispose?.();
   }
 

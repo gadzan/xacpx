@@ -285,6 +285,7 @@ export const MSG = {
   remoteSessionSetModel: "instance.remote-session.set-model",
   remoteSessionSetEffort: "instance.remote-session.set-effort",
   remoteModelCatalogRead: "instance.remote-model-catalog.read",
+  remoteAgentsList: "instance.remote-agents.list",
   remoteSessionNativeHistory: "instance.remote-session.native-history",
   remoteExecCall: "instance.remote-exec.call",
   remoteSessionEvent: "instance.remote-session.event",
@@ -379,7 +380,19 @@ export interface RemoteSessionSetEffortPayload extends RemoteLeaseIdentity {
   effort: string;
 }
 
+export interface RemoteAgentsListPayload {
+  targetInstanceId: string;
+  /** Hub-stamped authenticated source; callers must not rely on their own value. */
+  sourceInstanceId?: string;
+}
+
+export interface RemoteAgentsListResult {
+  agents: Array<{ name: string; driver?: string }>;
+}
+
 export interface RemoteModelCatalogReadPayload extends RemoteLeaseIdentity {
+  /** Lease-free discovery probe; the target still enforces its agent allowlist. */
+  probe?: true;
   agent: string;
 }
 
@@ -455,6 +468,7 @@ export type RemoteSessionRequestPayload =
   | RemoteSessionSetModelPayload
   | RemoteSessionSetEffortPayload
   | RemoteModelCatalogReadPayload
+  | RemoteAgentsListPayload
   | RemoteSessionNativeHistoryPayload;
 
 import { MAX_CAPABILITIES, MAX_CAPABILITY_LENGTH } from "./limits.js";
@@ -1603,6 +1617,13 @@ export interface AgentsCapabilitiesGetPayload {
   workspace: string;
   botId?: string;
   probe?: boolean;
+  /** Optional remote instance whose catalog should be probed. */
+  instanceId?: string;
+}
+
+export interface AgentsListPayload {
+  /** Optional remote instance to query for its public agent allowlist. */
+  instanceId?: string;
 }
 
 /** Empty read. The instance returns its startup router availability. */

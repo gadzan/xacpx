@@ -53,6 +53,10 @@ export interface BotRuntimeManagerOptions {
   /** Optional eager native resume seam. Returning false or throwing falls back
    *  to a fresh session plus the persisted full handoff. */
   resumeDirectEngine?: (input: ResumeDirectEngineInput) => Promise<DirectBotRuntimeBinding | false>;
+  /** Validate a resolved switch target before committing a Topic boundary. */
+  validateDirectTarget?: (target: SwitchTarget, workspace: string) => Promise<void>;
+  /** Open/verify the materialized Direct worker before committing a boundary. */
+  verifyDirectEngine?: (binding: DirectBotRuntimeBinding, assertStillDispatchable?: () => void) => Promise<void>;
   afterDirectSnapshot?: (bot: BotProfile) => Promise<void>;
   /** Verified physical+logical release. Required; never LogicalSession-only. */
   releaseOwnedSession: ReleaseOwnedSession;
@@ -98,6 +102,8 @@ export class BotRuntimeManager {
   private readonly instanceIdProvider?: () => string;
   private readonly switchCapabilities?: (agent: string) => SwitchCapabilities;
   private readonly resumeDirectEngine?: (input: ResumeDirectEngineInput) => Promise<DirectBotRuntimeBinding | false>;
+  private readonly validateDirectTarget?: BotRuntimeManagerOptions["validateDirectTarget"];
+  private readonly verifyDirectEngine?: BotRuntimeManagerOptions["verifyDirectEngine"];
 
   constructor(
     private readonly bots: BotService,
@@ -122,6 +128,8 @@ export class BotRuntimeManager {
       : providedInstanceId ? () => providedInstanceId : undefined;
     this.switchCapabilities = options.switchCapabilities;
     this.resumeDirectEngine = options.resumeDirectEngine;
+    this.validateDirectTarget = options.validateDirectTarget;
+    this.verifyDirectEngine = options.verifyDirectEngine;
   }
 
   get instanceId(): string {
@@ -160,6 +168,14 @@ export class BotRuntimeManager {
   async resumeDirectBinding(input: ResumeDirectEngineInput): Promise<DirectBotRuntimeBinding | false> {
     if (!this.resumeDirectEngine) return false;
     return this.resumeDirectEngine(input);
+  }
+
+  async validateDirectSwitchTarget(target: SwitchTarget, workspace: string): Promise<void> {
+    await this.validateDirectTarget?.(target, workspace);
+  }
+
+  async verifyDirectBinding(binding: DirectBotRuntimeBinding, assertStillDispatchable?: () => void): Promise<void> {
+    await this.verifyDirectEngine?.(binding, assertStillDispatchable);
   }
 
   /** Release only the logical owner during an engine switch. The caller parks

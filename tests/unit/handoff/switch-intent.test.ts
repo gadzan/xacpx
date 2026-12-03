@@ -50,6 +50,17 @@ describe("classifySwitchPlan", () => {
     ).toEqual({ kind: "noop" });
   });
 
+  test("omitted model and effort preserve the current same-agent selection", () => {
+    expect(classifySwitchPlan(current, { agent: "codex" }, { hotModelSwitch: true, resumable: true })).toEqual({ kind: "noop" });
+    expect(classifySwitchPlan(current, { agent: "codex", effort: "high" }, { hotModelSwitch: true, resumable: true })).toEqual({ kind: "hot", changes: ["effort"] });
+  });
+
+  test("explicit reset flags rebuild on adapter defaults", () => {
+    expect(classifySwitchPlan(current, { agent: "codex", resetModel: true }, { hotModelSwitch: true, resumable: true })).toEqual({
+      kind: "rebuild", reason: "hot-switch-unsupported", fallback: "full-handoff",
+    });
+  });
+
   test("model-only change with hot support stays live", () => {
     expect(
       classifySwitchPlan(current, { agent: "codex", model: "gpt-6", effort: "medium" }, { hotModelSwitch: true, resumable: true }),

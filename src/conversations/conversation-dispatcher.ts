@@ -104,6 +104,7 @@ export interface ConversationDispatcherOptions {
   authorityEpoch?: string;
   hooks?: ConversationDispatcherHooks;
   onProductEvent?: ConversationProductEventSink;
+  onTopicChanged?: (topicId: string) => void;
   /** Defaults to an unref'd timer. Tests pass a manual clock. */
   leaseScheduler?: LeaseScheduler;
   /** PR C: ceiling on concurrently executing member turns across all Runs.
@@ -233,6 +234,7 @@ export class ConversationDispatcher {
    *  hot-loop. */
   private readonly deferredTopicIds = new Set<string>();
   private readonly onProductEvent?: ConversationProductEventSink;
+  private readonly onTopicChanged?: (topicId: string) => void;
   /** PR8 automatic continuation. Set by the composition/runtime (not the
    *  constructor) because the routing service owns the dispatcher, mirroring
    *  the runner's late-result handler wiring. */
@@ -284,7 +286,7 @@ export class ConversationDispatcher {
     private readonly store: ConversationStore,
     private readonly runtime: BotRuntimeManager,
     private readonly runner: ConversationTurnRunner,
-    private readonly sessions: Pick<SessionService, "getLogicalSessionRecord" | "getResolvedSessionByInternalAlias">,
+    private readonly sessions: Pick<SessionService, "getLogicalSessionRecord" | "getResolvedSessionByInternalAlias" | "resolveSession">,
     options?: ConversationDispatcherOptions,
   ) {
     this.now = options?.now ?? (() => new Date());
@@ -293,6 +295,7 @@ export class ConversationDispatcher {
     this.authorityEpoch = options?.authorityEpoch ?? randomUUID();
     this.hooks = options?.hooks;
     this.onProductEvent = options?.onProductEvent;
+    this.onTopicChanged = options?.onTopicChanged;
     this.leaseScheduler = options?.leaseScheduler ?? defaultLeaseScheduler();
     this.maxConcurrentRunExecutions = resolveMaxConcurrentRunExecutions({
       ...(options?.maxConcurrentRunExecutions !== undefined ? { maxConcurrentRunExecutions: options.maxConcurrentRunExecutions } : {}),
@@ -1482,7 +1485,21 @@ export class ConversationDispatcher {
     snapshot: BotProfileSnapshot,
     requestSeq: number,
     assertStillDispatchable: () => void,
-  ): Promise<{ binding?: DirectBotRuntimeBinding; execution: BotProfileExecution; allowAgentSwitch: boolean; freshTransportSession?: boolean }> {
+  ): Promise<{
+    binding?: DirectBotRuntimeBinding;
+    execution: BotProfileExecution;
+    allowAgentSwitch: boolean;
+    freshTransportSession?: boolean;
+    switchBoundary?: {
+      switchId: string;
+      expectedRevision: number;
+      fromTarget: CurrentEngine;
+      toTarget: SwitchTarget;
+      handoffText: string;
+      handoffMode: "full" | "delta";
+      resumeUsed: boolean;
+    };
+  }> {
     const bot = this.runtime.getBot(work.memberTurn.botId);
     const latest = this.store.getLatestTopicAgentSwitch(work.run.topicId);
     const pending = this.store.getPendingTopicSwitch(work.run.topicId);
@@ -1542,20 +1559,36 @@ export class ConversationDispatcher {
     }
 
     assertStillDispatchable();
+    await this.runtime.validateDirectSwitchTarget(target, snapshot.execution.workspace);
+    assertStillDispatchable();
+    const targetLaunch = this.sessions.resolveSession(
+      session?.alias ?? work.memberTurn.botId,
+      target.agent,
+      snapshot.execution.workspace,
+      "switch-target-probe",
+      { guardAcpOutput: true },
+    );
+    const targetInstanceId = target.instanceId ?? this.runtime.instanceId;
     const parked = session ? this.store.listTopicParkedEngines(work.run.topicId).find((anchor) =>
-      anchor.instanceId === this.runtime.instanceId
-      && anchor.agent === current.agent
-      && (!session || anchor.transportSession === session.transport_session || anchor.agentSessionId === session.agent_session_id)) : undefined;
+      anchor.instanceId === targetInstanceId
+      && anchor.agent === target.agent
+      && anchor.agentLaunchKey === (targetLaunch.agentCommand ?? targetLaunch.agent)
+      && anchor.cwd === targetLaunch.cwd) : undefined;
+    const capabilities = this.runtime.switchCapabilitiesFor(target.agent);
     let plan = classifySwitchPlan(
       current,
       target,
-      this.runtime.switchCapabilitiesFor(target.agent),
+      capabilities,
       parked ? { agentSessionId: parked.agentSessionId, ...(parked.transportSession !== undefined ? { transportSession: parked.transportSession } : {}) } : undefined,
     );
+    if (plan.kind === "hot" && !existing) {
+      plan = { kind: "rebuild", reason: "resume-anchor-missing", fallback: "full-handoff" };
+    }
     const crossInstance = target.instanceId !== undefined && target.instanceId !== current.instanceId;
-    if (plan.kind === "noop") {
+    if (plan.kind === "noop" && latest) {
       assertStillDispatchable();
       this.store.clearPendingTopicSwitch(work.run.topicId);
+      this.onTopicChanged?.(work.run.topicId);
       return { binding: existing, execution, allowAgentSwitch: true };
     }
     let history = plan.kind === "rebuild" ? this.directSwitchHistory(work, requestSeq) : [];
@@ -1572,9 +1605,11 @@ export class ConversationDispatcher {
       history,
       mode: "full",
     }).text;
-    const eagerResume = !crossInstance && plan.kind === "rebuild" && existing !== undefined && parked !== undefined
+    const eagerResume = !crossInstance && !target.resetModel && !target.resetEffort
+      && plan.kind === "rebuild" && existing !== undefined && parked !== undefined
       && plan.resumeAnchor !== undefined && this.runtime.canResumeDirectEngine(target.agent);
-    const handoffText = plan.kind === "rebuild"
+    let handoffMode: "full" | "delta" = eagerResume ? "delta" : "full";
+    let handoffText = plan.kind === "rebuild"
       ? eagerResume
         ? buildAgentHandoff({
             sourceTitle: bot.name,
@@ -1592,31 +1627,24 @@ export class ConversationDispatcher {
         : buildFullHandoff()
       : "";
     const switchId = `switch_${randomUUID()}`;
-    const boundary = this.store.recordAgentSwitchCommit({
-      switchId,
-      topicId: work.run.topicId,
-      fromTarget: current,
-      toTarget: target,
-      handoffText,
-      handoffMode: eagerResume ? "delta" : "full",
-      expectedRevision: pending.revision,
-      now: this.now().toISOString(),
-    });
-    this.emitProduct({ type: "conversation-message", message: boundary });
-    assertStillDispatchable();
+    const switchBoundary = { switchId, expectedRevision: pending.revision, fromTarget: current, toTarget: target, handoffText, handoffMode, resumeUsed: false };
 
     if (plan.kind === "hot") {
-      if (!existing) return { execution, allowAgentSwitch: true };
+      if (!existing) throw new Error("hot switch requires a live Direct session");
       try {
         return {
           binding: await this.runtime.setDirectSessionModelEffort(existing, target, assertStillDispatchable),
           execution,
           allowAgentSwitch: true,
+          switchBoundary,
         };
       } catch (error) {
         if (!session) throw error;
         history = this.directSwitchHistory(work, requestSeq);
-        this.store.updateAgentSwitchHandoff(switchId, buildFullHandoff(), "full");
+        handoffMode = "full";
+        handoffText = buildFullHandoff();
+        switchBoundary.handoffMode = handoffMode;
+        switchBoundary.handoffText = handoffText;
         plan = { kind: "rebuild", reason: "hot-switch-unsupported", fallback: "full-handoff" };
       }
     }
@@ -1626,7 +1654,7 @@ export class ConversationDispatcher {
       if (anchor) this.store.parkTopicEngine({ topicId: work.run.topicId, anchor });
       await this.runtime.releaseDirectBindingForSwitch(existing.id, assertStillDispatchable);
     }
-    if (existing && parked && plan.resumeAnchor && eagerResume) {
+    if (existing && parked && plan.kind === "rebuild" && plan.resumeAnchor && eagerResume) {
       let resumed: BotRuntimeBinding | false;
       try {
         resumed = await this.runtime.resumeDirectBinding({
@@ -1641,13 +1669,19 @@ export class ConversationDispatcher {
         resumed = false;
       }
       if (resumed) {
-        this.store.markAgentSwitchResumeUsed(switchId);
-        return { binding: resumed, execution, allowAgentSwitch: true };
+        switchBoundary.resumeUsed = true;
+        return { binding: resumed, execution, allowAgentSwitch: true, switchBoundary };
       }
       this.store.evictTopicParkedEngine(work.run.topicId, parkedEngineKeyOf(parked));
-      this.store.updateAgentSwitchHandoff(switchId, buildFullHandoff(), "full");
+      handoffMode = "full";
+      handoffText = buildFullHandoff();
+      switchBoundary.handoffMode = handoffMode;
+      switchBoundary.handoffText = handoffText;
     }
-    return { execution, allowAgentSwitch: true, freshTransportSession: true };
+    if (plan.kind === "noop" && existing) {
+      return { binding: existing, execution, allowAgentSwitch: true, switchBoundary };
+    }
+    return { execution, allowAgentSwitch: true, freshTransportSession: true, switchBoundary };
   }
 
   private directSwitchHistory(work: ClaimedWork, requestSeq: number): HandoffHistoryMessage[] {
@@ -1662,14 +1696,16 @@ export class ConversationDispatcher {
   }
 
   private directEngineAnchor(work: ClaimedWork, session: LogicalSession, requestSeq: number): ParkedEngineAnchor | undefined {
-    const agentSessionId = session.agent_session_id ?? session.logical_session_id;
-    if (!agentSessionId) return undefined;
+    const instanceId = session.execution_instance_id ?? this.runtime.instanceId;
+    // Cross-machine anchors cannot be resumed by this daemon and A does not
+    // know B's launch identity. Never persist a logical id as a native anchor.
+    if (instanceId !== this.runtime.instanceId || !session.agent_session_id) return undefined;
     return {
-      instanceId: this.runtime.instanceId,
+      instanceId,
       agent: session.agent,
       agentLaunchKey: session.transport_agent_command || session.transport_agent_argv?.join(" ") || session.agent,
       cwd: this.sessions.getResolvedSessionByInternalAlias(session.alias)?.cwd ?? session.workspace,
-      agentSessionId,
+      agentSessionId: session.agent_session_id,
       ...(session.transport_session ? { transportSession: session.transport_session } : {}),
       anchorSeq: Math.max(0, requestSeq - 1),
       parkedAt: this.now().toISOString(),
@@ -1815,6 +1851,24 @@ export class ConversationDispatcher {
       if (!session || !sessionMatchesExecution(session, execution)) {
         this.failOwnClaimBeforeStart(work, "runtime_revision_mismatch");
         return;
+      }
+      if (directSwitch?.switchBoundary) {
+        if (binding.scope !== "bot-direct") throw new ConversationError("runtime_revision_mismatch", "Direct switch produced a non-Direct binding");
+        await this.runtime.verifyDirectBinding(binding, assertStillDispatchable);
+        assertStillDispatchable();
+        const committed = this.store.recordAgentSwitchCommit({
+          switchId: directSwitch.switchBoundary.switchId,
+          topicId: work.run.topicId,
+          fromTarget: directSwitch.switchBoundary.fromTarget,
+          toTarget: directSwitch.switchBoundary.toTarget,
+          handoffText: directSwitch.switchBoundary.handoffText,
+          handoffMode: directSwitch.switchBoundary.handoffMode,
+          expectedRevision: directSwitch.switchBoundary.expectedRevision,
+          now: this.now().toISOString(),
+        });
+        if (directSwitch.switchBoundary.resumeUsed) this.store.markAgentSwitchResumeUsed(directSwitch.switchBoundary.switchId);
+        this.emitProduct({ type: "conversation-message", message: committed });
+        this.onTopicChanged?.(work.run.topicId);
       }
       await this.hooks?.beforeExecutionStart?.(work);
       // Scoped cancellation may land inside the hook above: the durable

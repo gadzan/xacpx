@@ -220,6 +220,7 @@ export declare const MSG: {
     readonly remoteSessionSetModel: "instance.remote-session.set-model";
     readonly remoteSessionSetEffort: "instance.remote-session.set-effort";
     readonly remoteModelCatalogRead: "instance.remote-model-catalog.read";
+    readonly remoteAgentsList: "instance.remote-agents.list";
     readonly remoteSessionNativeHistory: "instance.remote-session.native-history";
     readonly remoteExecCall: "instance.remote-exec.call";
     readonly remoteSessionEvent: "instance.remote-session.event";
@@ -296,7 +297,20 @@ export interface RemoteSessionSetEffortPayload extends RemoteLeaseIdentity {
     sessionId: string;
     effort: string;
 }
+export interface RemoteAgentsListPayload {
+    targetInstanceId: string;
+    /** Hub-stamped authenticated source; callers must not rely on their own value. */
+    sourceInstanceId?: string;
+}
+export interface RemoteAgentsListResult {
+    agents: Array<{
+        name: string;
+        driver?: string;
+    }>;
+}
 export interface RemoteModelCatalogReadPayload extends RemoteLeaseIdentity {
+    /** Lease-free discovery probe; the target still enforces its agent allowlist. */
+    probe?: true;
     agent: string;
 }
 export interface RemoteSessionNativeHistoryPayload extends RemoteLeaseIdentity {
@@ -358,7 +372,7 @@ export interface RemoteExecCallPayload {
     method: string;
     params: Record<string, unknown>;
 }
-export type RemoteSessionRequestPayload = RemoteSessionOpenPayload | RemoteSessionPromptPayload | RemoteSessionCancelPayload | RemoteSessionClosePayload | RemoteSessionSetModelPayload | RemoteSessionSetEffortPayload | RemoteModelCatalogReadPayload | RemoteSessionNativeHistoryPayload;
+export type RemoteSessionRequestPayload = RemoteSessionOpenPayload | RemoteSessionPromptPayload | RemoteSessionCancelPayload | RemoteSessionClosePayload | RemoteSessionSetModelPayload | RemoteSessionSetEffortPayload | RemoteModelCatalogReadPayload | RemoteAgentsListPayload | RemoteSessionNativeHistoryPayload;
 /**
  * Normalize a connector-advertised capability list for persistence and dashboard DTO.
  * Missing/invalid → []; drops empty/overlong; dedupes (order-preserving); caps count.
@@ -1482,6 +1496,12 @@ export interface AgentsCapabilitiesGetPayload {
     workspace: string;
     botId?: string;
     probe?: boolean;
+    /** Optional remote instance whose catalog should be probed. */
+    instanceId?: string;
+}
+export interface AgentsListPayload {
+    /** Optional remote instance to query for its public agent allowlist. */
+    instanceId?: string;
 }
 /** Empty read. The instance returns its startup router availability. */
 export interface ConversationRouterGetPayload {

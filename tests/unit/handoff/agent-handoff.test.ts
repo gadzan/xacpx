@@ -5,6 +5,7 @@ import {
   condenseReplay,
   neutralizeFences,
   resolveHandoffBudgetChars,
+  stripAgentHandoff,
   OMISSION_MARKER,
   HISTORY_CLOSE,
   HISTORY_OPEN,
@@ -35,6 +36,12 @@ function countFences(text: string): { open: number; close: number } {
   const close = text.split(HISTORY_CLOSE).length - 1;
   return { open, close };
 }
+
+test("stripAgentHandoff removes only the internal provider fence", () => {
+  const handoff = buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [textMessage("user", "secret history")] }).text;
+  expect(stripAgentHandoff(`${handoff}\n\nvisible user text`)).toBe("visible user text");
+  expect(stripAgentHandoff("plain user text")).toBe("plain user text");
+});
 
 describe("agent-handoff budget", () => {
   test("derives 30% of the window, capped at 100k, defaulting to 16k", () => {

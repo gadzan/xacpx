@@ -12,6 +12,7 @@ import {
 import { RemoteAgentBridge, type RemoteAgentHost, type RemoteAgentSender } from "../../../packages/channel-relay/src/remote-agent-bridge";
 import { RelayClient } from "../../../packages/channel-relay/src/relay-client";
 import { RelayChannel } from "../../../packages/channel-relay/src/channel";
+import { RemoteSessionClient } from "../../../src/remote-agent/remote-session-client";
 
 const openPayload = { leaseId: "lease-1", targetInstanceId: "b", sourceInstanceId: "a", agent: "codex" };
 const envelope = (type: string, payload: unknown, kind: "req" | "event" = "req"): RelayEnvelope => ({
@@ -56,6 +57,81 @@ describe("RemoteAgentBridge", () => {
     expect(called).toBe(false);
   });
 
+  test("reverse calls are routed to the listener that owns the lease", async () => {
+    const bridge = new RemoteAgentBridge({ getSender: () => null });
+    bridge.onReverseCall(async (payload) => payload.leaseId === "lease-1" ? { owner: "one" } : undefined);
+    bridge.onReverseCall(async (payload) => payload.leaseId === "lease-2" ? { owner: "two" } : undefined);
+    let response: unknown;
+    bridge.handleRequest(envelope(MSG.remoteExecCall, { leaseId: "lease-1", callId: "call-1", method: "fs/read_text_file", params: {} }), (payload) => { response = payload; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(response).toEqual({ owner: "one" });
+  });
+
+  test("parallel clients keep reverse calls and disconnect events bound to their own leases", async () => {
+    const host: RemoteAgentHost = {
+      handleRequest: async (request) => {
+        const payload = request.payload as { leaseId: string; agent: string };
+        return { ok: true, leaseId: payload.leaseId, sessionId: `session-${payload.agent}`, mirrorRoot: "/mirror" };
+      },
+    };
+    let bridge: RemoteAgentBridge;
+    const sender: RemoteAgentSender = {
+      sendRequest: async <T = unknown,>(type: string, payload: unknown) => await new Promise<T>((resolve) => {
+        bridge.handleRequest(envelope(type, payload), resolve as (value: unknown) => void);
+      }),
+      sendEvent: () => {},
+    };
+    bridge = new RemoteAgentBridge({ host, getSender: () => sender });
+    const first = new RemoteSessionClient({
+      workspaceCwd: process.cwd(), transport: bridge,
+      onRemoteInteraction: async () => ({ owner: "first" }),
+    });
+    const second = new RemoteSessionClient({
+      workspaceCwd: process.cwd(), transport: bridge,
+      onRemoteInteraction: async () => ({ owner: "second" }),
+    });
+    try {
+      const [a, b] = await Promise.all([
+        first.openSession({ targetInstanceId: "b", agent: "codex" }),
+        second.openSession({ targetInstanceId: "b", agent: "claude" }),
+      ]);
+      const call = (leaseId: string) => new Promise<unknown>((resolve) => {
+        bridge.handleRequest(envelope(MSG.remoteExecCall, {
+          leaseId, callId: `call-${leaseId}`, method: "permission/request", params: { path: "a.txt" },
+        }), resolve);
+      });
+      expect(await call(a.leaseId)).toEqual({ owner: "first" });
+      expect(await call(b.leaseId)).toEqual({ owner: "second" });
+      bridge.handleEvent(envelope(MSG.remoteSessionEvent, {
+        leaseId: a.leaseId, runId: "hub", seq: 0, event: { type: "closed", reason: "peer-offline" },
+      }, "event"));
+      expect(first.hasLease(a.leaseId)).toBe(false);
+      expect(second.hasLease(b.leaseId)).toBe(true);
+      await bridge.handleDisconnected();
+      expect(second.hasLease(b.leaseId)).toBe(false);
+    } finally {
+      first.dispose();
+      second.dispose();
+      await bridge.dispose();
+    }
+  });
+
+  test("peer-offline reclaims the B host lease for the authenticated source", async () => {
+    const reclaimed: unknown[] = [];
+    const host: RemoteAgentHost = {
+      handleRequest: async () => ({ ok: true }),
+      onSourceDisconnected: async (identity) => { reclaimed.push(identity); },
+    };
+    const bridge = new RemoteAgentBridge({ host, getSender: () => ({ sendRequest: async () => ({}), sendEvent: () => {} }) });
+    bridge.handleRequest(envelope(MSG.remoteSessionOpen, openPayload), () => {});
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    bridge.handleEvent(envelope(MSG.remoteSessionEvent, {
+      leaseId: "lease-1", runId: "hub", seq: 0, event: { type: "closed", reason: "peer-offline" },
+    }, "event"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reclaimed).toEqual([{ leaseId: "lease-1", sourceInstanceId: "a" }]);
+  });
+
   test("reverse calls and events reach control listeners; disconnect closes leases and host", async () => {
     let disconnected = false;
     const host: RemoteAgentHost = { handleRequest: async () => ({}), onDisconnected: async () => { disconnected = true; } };
@@ -87,8 +163,10 @@ describe("RemoteAgentBridge", () => {
       onDisconnected: async () => { disconnected += 1; },
     };
     let options: any;
+    const order: string[] = [];
+    let readyCalls = 0;
     const fakeClient = {
-      start: () => {}, stop: () => {}, sendEvent: () => {}, sendRequest: async () => ({}), isReady: () => true,
+      start: () => { order.push("start"); }, stop: () => {}, sendEvent: () => {}, sendRequest: async () => ({}), isReady: () => true,
     };
     const channel = new RelayChannel({ url: "ws://h:1", pairingToken: "t" }, {
       credentialStore: new MemoryCredentials(), remoteAgentHost: host,
@@ -99,9 +177,12 @@ describe("RemoteAgentBridge", () => {
       agent: { chat: async () => ({ text: "" }) }, abortSignal: controller.signal, quota: {} as never,
       logger: { info: async () => {}, error: async () => {}, debug: async () => {} },
       control: { events: { subscribe: () => () => {} }, listSessions: () => [] }, coreVersion: "0.11.0",
+      remoteAgentTransportReady: ({ instanceId }: { instanceId?: string }) => { readyCalls += 1; order.push(`ready:${instanceId}`); },
     } as never);
     const deadline = Date.now() + 2_000;
     while (!options) { if (Date.now() > deadline) throw new Error("channel did not create client"); await Bun.sleep(5); }
+    expect(readyCalls).toBe(1);
+    expect(order).toEqual(["ready:a", "start"]);
     let response: unknown;
     options.onRequest(envelope(MSG.remoteSessionOpen, openPayload), (payload: unknown) => { response = payload; });
     await new Promise((resolve) => setTimeout(resolve, 0));

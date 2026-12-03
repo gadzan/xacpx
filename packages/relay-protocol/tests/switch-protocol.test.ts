@@ -66,6 +66,18 @@ describe("switch intent protocol", () => {
     }
   });
 
+  test("distinguishes omitted model and effort from explicit default resets", () => {
+    expect(parseControlPayload(MSG.sessionSwitchSet, {
+      chatKey: "relay:account", sessionAlias: "work", target: { agent: "codex" },
+    })).toMatchObject({ target: { agent: "codex" } });
+    expect(parseControlPayload(MSG.sessionSwitchSet, {
+      chatKey: "relay:account", sessionAlias: "work", target: { agent: "codex", resetModel: true, resetEffort: true },
+    })).toMatchObject({ target: { agent: "codex", resetModel: true, resetEffort: true } });
+    expect(parseControlPayload(MSG.sessionSwitchSet, {
+      chatKey: "relay:account", sessionAlias: "work", target: { agent: "codex", model: "gpt-5", resetModel: true },
+    })).toBeNull();
+  });
+
   test("accepts optional execution instance fields without changing existing payloads", () => {
     expect(parseControlPayload(MSG.sessionsCreate, {
       chatKey: "relay:account", alias: "work", agent: "codex", workspace: "backend", executionInstanceId: "instance-b",
@@ -82,6 +94,16 @@ describe("switch intent protocol", () => {
     expect(parseControlPayload(MSG.topicsSwitchSet, {
       conversationId: "conversation-1", topicId: "topic-1", target, targetInstanceId: "instance-b",
     })).toMatchObject({ targetInstanceId: "instance-b" });
+    expect(parseControlPayload(MSG.sessionSwitchSet, {
+      chatKey: "relay:account", sessionAlias: "work", target, targetInstanceId: "instance-c",
+    })).toBeNull();
+    expect(parseControlPayload(MSG.topicsSwitchSet, {
+      conversationId: "conversation-1", topicId: "topic-1", target, targetInstanceId: "instance-c",
+    })).toBeNull();
+    expect(parseControlPayload(MSG.agentsList, { instanceId: "instance-b" })).toEqual({ instanceId: "instance-b" });
+    expect(parseControlPayload(MSG.agentsCapabilitiesGet, {
+      agent: "codex", workspace: "backend", instanceId: "instance-b",
+    })).toMatchObject({ instanceId: "instance-b" });
   });
 
   test("validates Topic switch payloads and both cancel revision names", () => {
@@ -140,8 +162,11 @@ describe("switch intent protocol", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
         reason: "switch engine",
       },
+      consumedRevision: 1,
+      effectiveTarget: target,
     };
     expect(session.pendingSwitch?.target).toEqual(target);
+    expect(session.consumedRevision).toBe(1);
 
     const topic: TopicSummaryDto = {
       id: "topic-1",
@@ -205,6 +230,14 @@ describe("switch intent protocol", () => {
       sessionAlias: "work",
       text: "Session engine switched",
       agentSwitch: message.agentSwitch,
+      consumedRevision: 2,
+    })).toBe(true);
+    expect(validControlEvent({
+      type: "sessions-changed",
+      sessionAlias: "work",
+      consumedRevision: 2,
+      pendingSwitch: session.pendingSwitch,
+      effectiveTarget: target,
     })).toBe(true);
     expect(validControlEvent({
       type: "session-agent-switch",

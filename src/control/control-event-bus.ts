@@ -12,6 +12,7 @@ import type { AgentCommand, UsageBreakdown, UsageCost } from "../transport/types
 import type { NativeHistoryMessage } from "../transport/native-session-history";
 import type { PeerMessageHistoryEntry } from "../orchestration/agent-messaging-types";
 import type { ConversationAgentSwitchMetadata } from "../conversations/conversation-types";
+import type { SwitchIntentRecord, SwitchTarget } from "../handoff/switch-intent";
 
 export interface ScheduledOrigin {
   taskId: string;
@@ -58,7 +59,7 @@ export type ControlEvent =
   | { type: "queue-overflow-tip"; chatKey: string; sessionAlias: string; confirmed: boolean; text: string }
   // Present only after a successful create/attach lifecycle. Identifies the exact public
   // session incarnation whose transport is ready; ordinary list changes omit both.
-  | { type: "sessions-changed"; readySessionAlias?: string; readyTransportSession?: string }
+  | { type: "sessions-changed"; readySessionAlias?: string; readyTransportSession?: string; sessionAlias?: string; consumedRevision?: number; pendingSwitch?: SwitchIntentRecord; effectiveTarget?: SwitchTarget }
   // The set of configured workspaces changed (e.g. a separate `xacpx workspace add`
   // CLI process edited config.json, or a `/config` mutation). Carries no payload;
   // structured consumers re-fetch the workspace list.
@@ -78,6 +79,8 @@ export type ControlEvent =
       sessionAlias: string;
       text: string;
       agentSwitch: ConversationAgentSwitchMetadata;
+      /** Present only when this turn actually retired the claimed intent. */
+      consumedRevision?: number;
     }
   // Interactive terminal byte stream (web terminal). Emitted directly by
   // TerminalService — NOT an agent-turn callback, so it does not traverse

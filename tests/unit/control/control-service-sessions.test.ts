@@ -127,6 +127,7 @@ test("listSessions maps resolved sessions with running flag", () => {
       archived: false,
       // Running implies a live process, so warm is asserted even without a tracker.
       warm: true,
+      effectiveTarget: { agent: "claude" },
     },
   ]);
 });

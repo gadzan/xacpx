@@ -31,6 +31,8 @@ export interface NativeAcpModelInspectorInput {
   agentCommand: readonly string[];
   cwd: string;
   agentProcessEnv?: Record<string, string>;
+  agentProcessEnvAllow?: readonly string[];
+  agentProcessEnvBlock?: readonly string[];
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -74,6 +76,8 @@ export async function inspectNativeAcpModels(
       // Runtime session in the agent-root lease evidence.
       processLaunchScope: { kind: "runtime-probe", agent: input.agentCommand[0]! },
       ...(input.agentProcessEnv ? { agentProcessEnv: input.agentProcessEnv } : {}),
+      ...(input.agentProcessEnvAllow ? { agentProcessEnvAllow: input.agentProcessEnvAllow } : {}),
+      ...(input.agentProcessEnvBlock ? { agentProcessEnvBlock: input.agentProcessEnvBlock } : {}),
     }));
     let rejectInterruption!: (error: unknown) => void;
     const interruption = new Promise<never>((_resolve, reject) => { rejectInterruption = reject; });

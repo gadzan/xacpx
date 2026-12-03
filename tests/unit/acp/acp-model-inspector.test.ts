@@ -84,6 +84,15 @@ describe("inspectNativeAcpModels", () => {
     expect(calls).toMatchObject({ factory: 1, initialize: 1, newSession: 1, close: 1 });
   });
 
+  test("forwards environment allow and block lists to the probe client", async () => {
+    let seen: any;
+    const result = await inspectNativeAcpModels({
+      ...INPUT, agentProcessEnvAllow: ["PATH"], agentProcessEnvBlock: ["SECRET"],
+    }, { clientFactory: ((options: unknown) => { seen = options; return makeFactory().clientFactory(options as never); }) as never });
+    expect(result.ok).toBe(true);
+    expect(seen).toMatchObject({ agentProcessEnvAllow: ["PATH"], agentProcessEnvBlock: ["SECRET"] });
+  });
+
   test("keeps unsupported, empty, and malformed model advertisements distinct", async () => {
     const unsupported = await inspectNativeAcpModels(INPUT, {
       clientFactory: makeFactory({ configOptions: [effortOption()] }).clientFactory,

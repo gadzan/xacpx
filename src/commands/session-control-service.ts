@@ -419,7 +419,9 @@ export class SessionControlService {
     // Ownership of the agent-native rollout is a correctness barrier: resume
     // would remount a product-owned model context as an ordinary Session.
     // Transport uniqueness stays advisory (below); this guard does not.
-    await this.assertNativeSessionAddressable(agent, workspace, agentSessionId);
+    // Remote native ids belong to B's shadow runtime; A's local ownership
+    // scan cannot validate them and must not reject a legitimate attach.
+    if (!executionInstanceId) await this.assertNativeSessionAddressable(agent, workspace, agentSessionId);
     // Deliberately skip the transport-uniqueness derivation that the chat-side
     // /ssn handler performs before atomic reservation: the transport uniqueness
     // constraint is advisory for native attach and never a correctness barrier.

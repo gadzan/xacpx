@@ -6,8 +6,14 @@ export interface SwitchTargetDto {
   /** Omitted or equal to the current instance: same machine. */
   instanceId?: string;
   agent: string;
+  /** Omitted preserves the current value on the same agent; agent changes use the new default. */
   model?: string;
+  /** Explicitly rebuild on the adapter-default model. */
+  resetModel?: true;
+  /** Omitted preserves the current value on the same agent; agent changes use the new default. */
   effort?: string;
+  /** Explicitly rebuild on the adapter-default effort. */
+  resetEffort?: true;
 }
 
 /** Structural wire mirror of src/handoff/switch-intent.ts `SwitchIntentRecord`. */
@@ -76,6 +82,10 @@ export interface SessionDto {
   displayName?: string;
   /** Durable switch intent committed at the next send boundary. Absent on older cores. */
   pendingSwitch?: SwitchIntentDto;
+  /** Latest switch intent revision retired after a successful send. */
+  consumedRevision?: number;
+  /** Current committed engine selection. */
+  effectiveTarget?: SwitchTargetDto;
   /** Optional remote execution target; omitted means this instance's machine. */
   executionInstanceId?: string;
 }
@@ -1005,9 +1015,13 @@ export type ControlEventDto =
       /** Connector-local epoch ms at turn-start — HUD telemetry only; never a reorder key. */
       startedAt?: number;
       conversation?: ConversationTurnCorrelationDto;
+      /** Authoritative ordinary-Session switch revision retired by this turn. */
+      consumedRevision?: number;
+      pendingSwitch?: SwitchIntentDto;
+      effectiveTarget?: SwitchTargetDto;
     }
   // Present only after successful create/attach; identifies the ready session incarnation.
-  | { type: "sessions-changed"; readySessionAlias?: string; readyTransportSession?: string }
+  | { type: "sessions-changed"; readySessionAlias?: string; readyTransportSession?: string; sessionAlias?: string; consumedRevision?: number; pendingSwitch?: SwitchIntentDto; effectiveTarget?: SwitchTargetDto }
   // The configured workspace set changed (out-of-band CLI edit or `/config`); the web
   // re-fetches the workspace list. No payload.
   | { type: "workspaces-changed" }
@@ -1031,6 +1045,8 @@ export type ControlEventDto =
       sessionAlias: string;
       text: string;
       agentSwitch: ConversationAgentSwitchDto;
+      /** Present only when this turn actually retired the claimed intent. */
+      consumedRevision?: number;
     }
   | { type: "terminal-output"; terminalId: string; seq: number; data: string }
   | { type: "terminal-exit"; terminalId: string; code: number }

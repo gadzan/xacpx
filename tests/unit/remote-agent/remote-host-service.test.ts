@@ -6,6 +6,7 @@ import path from "node:path";
 import { MSG } from "@ganglion/xacpx-relay-protocol";
 import { RemoteHostService } from "../../../src/remote-agent/remote-host-service";
 import type { ResolvedSession } from "../../../src/transport/types";
+import { buildAgentHandoff } from "../../../src/handoff/agent-handoff";
 
 const NOW = "2026-12-01T00:00:00.000Z";
 const AGENT = String.raw`
@@ -67,6 +68,14 @@ const open = (leaseId = "lease-1") => ({
 });
 
 describe("RemoteHostService", () => {
+  test("lists only explicitly allowed remote agents", async () => {
+    const { service, base } = await makeService(["mock"]);
+    try {
+      expect(await service.handleRequest({ type: MSG.remoteAgentsList, payload: { targetInstanceId: "b" }, sourceInstanceId: "a" }))
+        .toEqual({ agents: [{ name: "mock" }] });
+    } finally { await service.dispose(); await rm(base, { recursive: true, force: true }); }
+  });
+
   test("default policy denies remote agents with REMOTE_AGENT_NOT_ALLOWED", async () => {
     const { service, base } = await makeService([]);
     try {
@@ -76,6 +85,24 @@ describe("RemoteHostService", () => {
       expect(error?.code).toBe("REMOTE_AGENT_NOT_ALLOWED");
       expect(service.activeLeases()).toBe(0);
     } finally { await service.dispose(); await rm(base, { recursive: true, force: true }); }
+  });
+
+  test("native history strips the internal provider handoff", async () => {
+    const { service, base, sent } = await makeService();
+    try {
+      const opened = await service.handleRequest({ type: MSG.remoteSessionOpen, payload: open(), sourceInstanceId: "a" }) as any;
+      const common = { leaseId: "lease-1", targetInstanceId: "b", sessionId: opened.sessionId };
+      const handoff = buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [{ role: "user", text: "private handoff history" }] }).text;
+      await service.handleRequest({ type: MSG.remoteSessionPrompt, payload: { ...common, text: `${handoff}\n\nvisible prompt` }, sourceInstanceId: "a" });
+      const deadline = Date.now() + 2000;
+      while (!sent.some((entry) => entry.type === MSG.remoteSessionEvent && entry.payload.event?.type === "done") && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const history = await service.handleRequest({ type: MSG.remoteSessionNativeHistory, payload: common, sourceInstanceId: "a" }) as any;
+      expect(history.messages[0].text).toBe("visible prompt");
+      expect(JSON.stringify(history)).not.toContain("private handoff history");
+      expect(JSON.stringify(history)).not.toContain("<<<HISTORY");
+    } finally { await service.dispose(); await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   });
 
   test("dispatches open/model/effort/catalog/history/close and reclaims on disconnect", async () => {

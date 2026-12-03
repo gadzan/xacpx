@@ -49,7 +49,7 @@ class RecordingRunner {
   }
 }
 
-async function harness(options: Pick<BotRuntimeManagerOptions, "instanceId" | "switchCapabilities" | "resumeDirectEngine"> = {}) {
+async function harness(options: Pick<BotRuntimeManagerOptions, "instanceId" | "switchCapabilities" | "resumeDirectEngine" | "validateDirectTarget" | "verifyDirectEngine"> = {}) {
   const path = join(mkdtempSync(join(tmpdir(), "xacpx-direct-fork-")), "conversations.sqlite");
   const store = await SqliteConversationStore.open(path);
   const state = createEmptyState();
@@ -97,6 +97,10 @@ async function harness(options: Pick<BotRuntimeManagerOptions, "instanceId" | "s
     ownerId: "owner",
     authorityEpoch: "epoch",
     onProductEvent,
+    onTopicChanged: (topicId) => {
+      const topic = state.conversation_topics[topicId];
+      if (topic) events.push({ type: "conversation-topic-changed", topic });
+    },
   });
   const service = new ConversationRunService(store, bots, runtime, dispatcher, sessions, state, stateStore, {
     now,
@@ -126,17 +130,21 @@ function randomTopicId(): string {
   return `topic_${crypto.randomUUID()}`;
 }
 
-async function parkCurrentEngine(h: Awaited<ReturnType<typeof harness>>): Promise<void> {
+async function parkCurrentEngine(h: Awaited<ReturnType<typeof harness>>, targetAgent?: string, nativeId?: string): Promise<void> {
   const alias = h.runner.calls[0]!.sessionAlias;
   const session = h.sessions.getLogicalSessionRecord(alias)!;
+  const agent = targetAgent ?? session.agent;
+  const launch = agent === session.agent
+    ? h.sessions.getResolvedSessionByInternalAlias(alias)!
+    : h.sessions.resolveSession(alias, agent, session.workspace, "parked-probe");
   h.store.parkTopicEngine({
     topicId: h.runner.calls[0]!.topicId,
     anchor: {
       instanceId: "local",
-      agent: session.agent,
-      agentLaunchKey: session.transport_agent_command?.join(" ") || session.agent,
-      cwd: h.sessions.getResolvedSessionByInternalAlias(alias)?.cwd ?? session.workspace,
-      agentSessionId: session.agent_session_id ?? session.logical_session_id,
+      agent,
+      agentLaunchKey: launch.agentCommand ?? launch.agent,
+      cwd: launch.cwd,
+      agentSessionId: nativeId ?? session.agent_session_id ?? session.logical_session_id,
       transportSession: session.transport_session,
       anchorSeq: 1,
       parkedAt: NOW,
@@ -666,6 +674,7 @@ test("a degraded model switch rebuilds once, parks native state, and never pollu
     await h.send(h.topic.id, "history worth keeping", "degraded-1");
     const oldAlias = h.runner.calls[0]!.sessionAlias;
     const oldTransport = h.sessions.getLogicalSessionRecord(oldAlias)!.transport_session;
+    await h.sessions.recordSessionNativeIdentity(oldAlias, "native-degraded-codex");
     await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "gpt-rebuild" });
     const accepted = await h.send(h.topic.id, "continue", "degraded-2");
     const call = h.runner.calls[1]!;
@@ -701,10 +710,48 @@ test("an effective noop consumes the intent without writing a fake switch bounda
     expect(boundaries()).toHaveLength(1);
 
     await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
+    const eventStart = h.events.length;
     await h.send(h.topic.id, "same target", "noop-3");
     expect(h.store.getPendingTopicSwitch(h.topic.id)).toBeUndefined();
     expect(boundaries()).toHaveLength(1);
     expect(h.store.getLatestTopicAgentSwitch(h.topic.id)?.switchId).toBe(committed?.switchId);
+    expect(h.events.slice(eventStart)).toContainEqual(expect.objectContaining({ type: "conversation-topic-changed", topic: expect.objectContaining({ id: h.topic.id }) }));
+  } finally {
+    h.store.close();
+  }
+});
+
+test("an unreachable Direct target keeps the pending intent and writes no boundary", async () => {
+  const h = await harness({ verifyDirectEngine: async () => { throw new Error("target offline"); } });
+  try {
+    await h.send(h.topic.id, "before offline switch", "offline-1");
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "offline", agent: "claude" });
+    await h.send(h.topic.id, "try remote", "offline-2");
+    expect(h.store.getPendingTopicSwitch(h.topic.id)).toBeDefined();
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toBeUndefined();
+    expect(h.store.listMessages({ conversationId: h.conversation.id, topicId: h.topic.id, limit: 20 })
+      .some((message) => message.agentSwitch !== undefined)).toBe(false);
+  } finally {
+    h.store.close();
+  }
+});
+
+test("A to B to A preserves the real local native parking anchor", async () => {
+  const h = await harness();
+  try {
+    await h.send(h.topic.id, "local history", "parking-1");
+    const localAlias = h.runner.calls[0]!.sessionAlias;
+    await h.sessions.recordSessionNativeIdentity(localAlias, "native-local-codex");
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "b", agent: "claude" });
+    await h.send(h.topic.id, "on b", "parking-2");
+    expect(h.store.listTopicParkedEngines(h.topic.id)).toContainEqual(expect.objectContaining({
+      instanceId: "local", agent: "codex", agentSessionId: "native-local-codex",
+    }));
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "local", agent: "codex" });
+    await h.send(h.topic.id, "back on a", "parking-3");
+    expect(h.store.listTopicParkedEngines(h.topic.id)).toContainEqual(expect.objectContaining({
+      instanceId: "local", agent: "codex", agentSessionId: "native-local-codex",
+    }));
   } finally {
     h.store.close();
   }
@@ -736,7 +783,7 @@ test("the local instance identity follows the Relay instance when it attaches la
     await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { instanceId: "instance-a", agent: "claude" });
     await h.send(h.topic.id, "after identity", "identity-2");
     expect(h.runner.calls[1]!.text).not.toContain("Execution location changes");
-    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.execution_instance_id).toBe("instance-a");
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.execution_instance_id).toBeUndefined();
   } finally {
     h.store.close();
   }
@@ -777,7 +824,7 @@ test("an agent switch evicts a failed eager resume and falls back to a full hand
   });
   try {
     await h.send(h.topic.id, "agent history", "agent-1");
-    await parkCurrentEngine(h);
+    await parkCurrentEngine(h, "claude", "claude-native");
     await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude", model: "sonnet" });
     await h.send(h.topic.id, "continue on claude", "agent-2");
 
@@ -838,7 +885,7 @@ test("a successful eager resume is audited without replaying full history", asyn
   runtime = h.runtime;
   try {
     await h.send(h.topic.id, "native history", "resume-ok-1");
-    await parkCurrentEngine(h);
+    await parkCurrentEngine(h, "claude", "claude-native");
     await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
     await h.send(h.topic.id, "continue natively", "resume-ok-2");
 

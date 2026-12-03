@@ -32,6 +32,7 @@ export interface RemoteExecutionRouterOptions {
 /** Routes each resolved session to its local or Relay-backed remote transport. */
 export class RemoteExecutionRouter implements SessionTransport {
   private readonly remote = new Map<string, SessionTransport>();
+  private readonly remoteClients = new Map<string, RemoteSessionClient>();
 
   constructor(private readonly options: RemoteExecutionRouterOptions) {}
 
@@ -44,6 +45,9 @@ export class RemoteExecutionRouter implements SessionTransport {
     if (!session.executionInstanceId || target === this.options.getLocalInstanceId()) {
       return this.options.localTransport;
     }
+    if (session.executionPolicy) {
+      throw new Error("REMOTE_EXECUTION_POLICY_UNSUPPORTED: enforced execution policies require a local executor");
+    }
     const existing = this.remote.get(target);
     if (existing) return existing;
     const relay = this.options.getRemoteTransport();
@@ -55,6 +59,7 @@ export class RemoteExecutionRouter implements SessionTransport {
     });
     const transport = new RemoteSessionTransportAdapter({ client, targetInstanceId: target });
     this.remote.set(target, transport);
+    this.remoteClients.set(target, client);
     return transport;
   }
 
@@ -62,6 +67,18 @@ export class RemoteExecutionRouter implements SessionTransport {
     return instanceId === undefined
       ? this.options.localTransport
       : this.transport({ ...fallback, executionInstanceId: instanceId });
+  }
+
+  async listRemoteAgents(instanceId: string): Promise<Array<{ name: string; driver?: string }>> {
+    let client = this.remoteClients.get(instanceId);
+    if (!client) {
+      const relay = this.options.getRemoteTransport();
+      if (!relay) throw new Error("REMOTE_AGENT_DISABLED: Relay remote transport is not connected");
+      client = new RemoteSessionClient({ workspaceCwd: process.cwd(), transport: relay });
+      this.remoteClients.set(instanceId, client);
+      this.remote.set(instanceId, new RemoteSessionTransportAdapter({ client, targetInstanceId: instanceId }));
+    }
+    return (await client.listAgents(instanceId)).agents;
   }
 
   async prepareSessionCommands(session: ResolvedSession): Promise<AgentCommand[] | undefined> {
@@ -194,6 +211,7 @@ export class RemoteExecutionRouter implements SessionTransport {
   async dispose(): Promise<void> {
     for (const transport of this.remote.values()) await transport.dispose?.();
     this.remote.clear();
+    this.remoteClients.clear();
     await this.options.localTransport.dispose?.();
   }
 }

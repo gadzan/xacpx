@@ -19,6 +19,7 @@ import {
   type AcpRuntimeEvent,
 } from "./acp-client";
 import { createAgentRegistry } from "./agent-registry";
+import { stripAgentHandoff } from "../handoff/agent-handoff";
 import type { AgentCommandRegistry } from "../config/agent-catalog";
 import { AcpSessionStore, type AcpSessionMessage, type AcpSessionMessagePart } from "./acp-session-store";
 import type {
@@ -306,7 +307,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     // xacpx-owned store the session itself lives in: the user's prompt first,
     // then the agent turn (text / reasoning / merged tool parts) when it
     // settles. Best-effort: history writes never fail a turn.
-    this.appendTranscript(state.handle.sessionKey, { role: "user", parts: [{ type: "text", text }] });
+    this.appendTranscript(state.handle.sessionKey, { role: "user", parts: [{ type: "text", text: stripAgentHandoff(text) }] });
     // Observation happens on the session-update hook, not on the consumer's
     // event iterator: the transcript must be complete even if the caller stops
     // draining early. The turn only settles once the stream itself is closed

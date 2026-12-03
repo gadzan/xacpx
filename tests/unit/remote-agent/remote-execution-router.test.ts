@@ -30,6 +30,7 @@ class FakeRelayTransport implements RemoteSessionTransport {
       return { accepted: true, runId: "run-1" } as T;
     }
     if (type === MSG.remoteModelCatalogRead) return { models: [{ id: "model-b" }] } as T;
+    if (type === MSG.remoteAgentsList) return { agents: [{ name: "codex" }] } as T;
     if (type === MSG.remoteSessionNativeHistory) return { messages: [{ role: "agent", text: "remote history" }] } as T;
     return { ok: true } as T;
   }
@@ -74,6 +75,24 @@ function localTransport(calls: string[]): SessionTransport {
   };
 }
 
+test("remote sessions reject enforced execution policies before any RPC", async () => {
+  const relay = new FakeRelayTransport();
+  const router = new RemoteExecutionRouter({
+    localTransport: localTransport([]),
+    getRemoteTransport: () => relay,
+    getLocalInstanceId: () => "instance-a",
+  });
+  try {
+    await expect(router.ensureSession({
+      alias: "relay:readonly", agent: "codex", workspace: "backend", transportSession: "remote-readonly",
+      cwd: process.cwd(), executionInstanceId: "instance-b", executionPolicy: "claude-read-only-v1",
+    })).rejects.toThrow("REMOTE_EXECUTION_POLICY_UNSUPPORTED");
+    expect(relay.requests).toEqual([]);
+  } finally {
+    await router.dispose();
+  }
+});
+
 test("remote sessions execute on B while files and streamed tool identity stay on A", async () => {
   const dir = await mkdtemp(join(tmpdir(), "xacpx-remote-router-"));
   await writeFile(join(dir, "AGENTS.md"), "# A instructions\n");
@@ -106,8 +125,10 @@ test("remote sessions execute on B while files and streamed tool identity stay o
       .resolves.toMatchObject({ ok: true, models: [{ modelId: "model-b" }] });
     expect(relay.requests.at(-1)).toMatchObject({
       type: MSG.remoteModelCatalogRead,
-      payload: { targetInstanceId: "instance-b", agent: "codex" },
+      payload: { targetInstanceId: "instance-b", agent: "codex", probe: true },
     });
+    await expect(router.listRemoteAgents("instance-b")).resolves.toEqual([{ name: "codex" }]);
+    expect(relay.requests.at(-1)).toEqual({ type: MSG.remoteAgentsList, payload: { targetInstanceId: "instance-b" } });
     await expect(router.readNativeHistory(remote)).resolves.toMatchObject({ messages: [{ text: "remote history" }] });
 
     const tools: string[] = [];

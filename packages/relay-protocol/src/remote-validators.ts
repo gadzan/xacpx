@@ -12,6 +12,7 @@ import {
 import {
   MSG,
   type RemoteExecCallPayload,
+  type RemoteAgentsListPayload,
   type RemoteModelCatalogReadPayload,
   type RemoteSessionCancelPayload,
   type RemoteSessionClosePayload,
@@ -34,6 +35,7 @@ export type RemoteSessionRequestType =
   | typeof MSG.remoteSessionSetModel
   | typeof MSG.remoteSessionSetEffort
   | typeof MSG.remoteModelCatalogRead
+  | typeof MSG.remoteAgentsList
   | typeof MSG.remoteSessionNativeHistory;
 
 export type RemoteReverseType = typeof MSG.remoteExecCall | typeof MSG.remoteSessionEvent;
@@ -45,7 +47,8 @@ const CANCEL_KEYS = { ...LEASE_KEYS, sessionId: true, runId: true } as const;
 const CLOSE_KEYS = { ...LEASE_KEYS, sessionId: true, release: true } as const;
 const SET_MODEL_KEYS = { ...LEASE_KEYS, sessionId: true, model: true } as const;
 const SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true } as const;
-const CATALOG_KEYS = { ...LEASE_KEYS, agent: true } as const;
+const CATALOG_KEYS = { ...LEASE_KEYS, agent: true, probe: true } as const;
+const AGENTS_LIST_KEYS = { targetInstanceId: true, sourceInstanceId: true } as const;
 const HISTORY_KEYS = { ...LEASE_KEYS, sessionId: true, limit: true } as const;
 const EVENT_KEYS = {
   type: true, text: true, toolCallId: true, toolName: true, machineToolName: true,
@@ -148,7 +151,15 @@ const validateSetEffort: (value: unknown) => RemoteSessionSetEffortPayload | nul
 const validateCatalog: (value: unknown) => RemoteModelCatalogReadPayload | null = (value) => {
   const o = isObj(value) ? value : null;
   return o && hasOnlyKeys(o, CATALOG_KEYS) && leaseFields(o) && isBoundedStr(o.agent, MAX_REMOTE_AGENT_LENGTH)
+    && (o.probe === undefined || o.probe === true)
     ? o as unknown as RemoteModelCatalogReadPayload : null;
+};
+
+const validateAgentsList: (value: unknown) => RemoteAgentsListPayload | null = (value) => {
+  const o = isObj(value) ? value : null;
+  return o && hasOnlyKeys(o, AGENTS_LIST_KEYS) && isBoundedStr(o.targetInstanceId, MAX_REMOTE_ID_LENGTH)
+    && optionalBounded(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH)
+    ? o as unknown as RemoteAgentsListPayload : null;
 };
 
 const validateHistory: (value: unknown) => RemoteSessionNativeHistoryPayload | null = (value) => {
@@ -167,6 +178,7 @@ const REMOTE_SESSION_VALIDATORS = {
   [MSG.remoteSessionSetModel]: validateSetModel,
   [MSG.remoteSessionSetEffort]: validateSetEffort,
   [MSG.remoteModelCatalogRead]: validateCatalog,
+  [MSG.remoteAgentsList]: validateAgentsList,
   [MSG.remoteSessionNativeHistory]: validateHistory,
 } satisfies Record<RemoteSessionRequestType, (value: unknown) => RemoteSessionRequestPayload | null>;
 
