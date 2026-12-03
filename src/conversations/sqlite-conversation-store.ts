@@ -430,6 +430,10 @@ CREATE TABLE IF NOT EXISTS topic_pending_switches (
   requested_at TEXT NOT NULL,
   reason TEXT
 );
+CREATE TABLE IF NOT EXISTS topic_switch_revisions (
+  topic_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS topic_agent_switches (
   switch_id TEXT PRIMARY KEY,
   topic_id TEXT NOT NULL,
@@ -4879,14 +4883,24 @@ export class SqliteConversationStore implements ConversationStore {
   setPendingTopicSwitch(input: SetPendingTopicSwitchInput): PendingTopicSwitch {
     return this.sqlite.transaction(() => {
       const previous = this.getPendingTopicSwitch(input.topicId);
+      const highWater = this.sqlite.get<{ revision: number }>(
+        "SELECT revision FROM topic_switch_revisions WHERE topic_id = ?",
+        [input.topicId],
+      );
+      const revision = Math.max(Number(highWater?.revision ?? 0), previous?.revision ?? 0) + 1;
       const record: PendingTopicSwitch = {
         topicId: input.topicId,
         target: { ...input.target },
-        revision: (previous?.revision ?? 0) + 1,
+        revision,
         clearEpoch: input.clearEpoch ?? this.topicContextGeneration(input.topicId),
         requestedAt: input.requestedAt ?? new Date().toISOString(),
         ...(input.reason !== undefined ? { reason: input.reason } : {}),
       };
+      this.sqlite.run(
+        `INSERT INTO topic_switch_revisions (topic_id, revision) VALUES (?, ?)
+         ON CONFLICT(topic_id) DO UPDATE SET revision = excluded.revision`,
+        [record.topicId, revision],
+      );
       this.sqlite.run(
         `INSERT INTO topic_pending_switches
           (topic_id, conversation_id, target_instance_id, target_agent, target_model, target_effort, revision, clear_epoch, requested_at, reason)
@@ -4930,7 +4944,27 @@ export class SqliteConversationStore implements ConversationStore {
   }
 
   clearPendingTopicSwitch(topicId: string): void {
+    this.rememberTopicSwitchRevision(topicId);
     this.sqlite.run("DELETE FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
+  }
+
+  /** Preserve the revision high-water mark even when no pending row survives. */
+  private rememberTopicSwitchRevision(topicId: string): void {
+    const pending = this.sqlite.get<{ revision: number }>(
+      "SELECT revision FROM topic_pending_switches WHERE topic_id = ?",
+      [topicId],
+    );
+    const highWater = this.sqlite.get<{ revision: number }>(
+      "SELECT revision FROM topic_switch_revisions WHERE topic_id = ?",
+      [topicId],
+    );
+    const revision = Math.max(Number(highWater?.revision ?? 0), Number(pending?.revision ?? 0));
+    if (revision === 0) return;
+    this.sqlite.run(
+      `INSERT INTO topic_switch_revisions (topic_id, revision) VALUES (?, ?)
+       ON CONFLICT(topic_id) DO UPDATE SET revision = MAX(topic_switch_revisions.revision, excluded.revision)`,
+      [topicId, revision],
+    );
   }
 
   recordAgentSwitchCommit(input: AgentSwitchCommitInput): ConversationMessage {
@@ -5233,6 +5267,7 @@ export class SqliteConversationStore implements ConversationStore {
       "DELETE FROM topic_fork_handoffs WHERE conversation_id = ? AND topic_id = ?",
       [conversationId, topicId],
     );
+    this.rememberTopicSwitchRevision(topicId);
     this.sqlite.run("DELETE FROM topic_pending_switches WHERE topic_id = ?", [topicId]);
     this.sqlite.run("DELETE FROM topic_agent_switches WHERE topic_id = ?", [topicId]);
     this.sqlite.run("DELETE FROM topic_parked_engines WHERE topic_id = ?", [topicId]);

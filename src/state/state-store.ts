@@ -743,6 +743,7 @@ function isSessionRecord(value: unknown): value is MaybeLegacySession {
     (value.parked_engines === undefined || (isRecord(value.parked_engines)
       && Object.values(value.parked_engines).every(isParkedEngineAnchor))) &&
     (value.clear_epoch === undefined || (Number.isSafeInteger(value.clear_epoch) && (value.clear_epoch as number) >= 0)) &&
+    (value.switch_revision === undefined || (Number.isSafeInteger(value.switch_revision) && (value.switch_revision as number) >= 0)) &&
     (value.reply_mode === undefined || isReplyMode(value.reply_mode)) &&
     isString(value.created_at) &&
     isString(value.last_used_at) &&
@@ -817,6 +818,7 @@ function parseSessions(
       transport_engine: "runtime",
       parked_engines: value.parked_engines ?? {},
       clear_epoch: value.clear_epoch ?? 0,
+      switch_revision: Math.max(value.switch_revision ?? 0, value.pending_switch?.revision ?? 0),
     };
   }
   return sessions;

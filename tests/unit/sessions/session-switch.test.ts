@@ -54,6 +54,17 @@ test("intent claim and cancel are revision-CAS and preserve a newer reselection"
   expect(sessions.getLogicalSessionRecord("relay:backend")?.pending_switch).toBeUndefined();
 });
 
+test("a cancelled revision is never reused by the next selection", async () => {
+  const { sessions } = await fixture();
+  const first = await sessions.registerSessionSwitchIntent("relay:backend", { agent: "codex", model: "model-b" });
+  expect(first.revision).toBe(1);
+  expect(await sessions.cancelSessionSwitchIntent("relay:backend", first.revision)).toBe(true);
+  const second = await sessions.registerSessionSwitchIntent("relay:backend", { agent: "codex", model: "model-c" });
+  expect(second.revision).toBe(2);
+  expect(await sessions.cancelSessionSwitchIntent("relay:backend", first.revision)).toBe(false);
+  expect(sessions.getLogicalSessionRecord("relay:backend")?.pending_switch?.revision).toBe(2);
+});
+
 test("parked anchors persist and evict by engine key", async () => {
   const { sessions, store } = await fixture();
   const anchor: ParkedEngineAnchor = {

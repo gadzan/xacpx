@@ -17,6 +17,12 @@ describe("switch intents", () => {
     expect(second.reason).toBe("better");
   });
 
+  test("registration exposes a persistent revision floor for cancelled intents", () => {
+    const resumed = registerSwitchIntent(undefined, { agent: "codex", model: "gpt-7" }, { revision: 9 });
+    expect(resumed.revision).toBe(9);
+    expect(registerSwitchIntent(resumed, { agent: "codex", model: "gpt-8" }).revision).toBe(10);
+  });
+
   test("concurrent reselection wins the CAS race and the stale commit loses", () => {
     const base = registerSwitchIntent(undefined, { agent: "codex", model: "a" });
     // Two UI turns fork from the same registered intent.

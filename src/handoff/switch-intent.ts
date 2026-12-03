@@ -30,6 +30,8 @@ export interface SwitchIntentRecord {
 export interface RegisterSwitchIntentOptions {
   clearEpoch?: number;
   reason?: string;
+  /** Persistent high-water revision; never reuse a revision after cancellation. */
+  revision?: number;
 }
 
 /** Register (or reselect) a switch intent: always a fresh monotonic revision. */
@@ -40,7 +42,7 @@ export function registerSwitchIntent(
 ): SwitchIntentRecord {
   return {
     target: { ...target },
-    revision: (previous?.revision ?? 0) + 1,
+    revision: options.revision ?? (previous?.revision ?? 0) + 1,
     clearEpoch: options.clearEpoch ?? previous?.clearEpoch ?? 0,
     createdAt: new Date().toISOString(),
     ...(options.reason !== undefined ? { reason: options.reason } : {}),

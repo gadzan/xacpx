@@ -65,6 +65,19 @@ describe("topic switch persistence", () => {
     } finally { store.close(); }
   });
 
+  test("a cancelled revision is never reused by the next selection", async () => {
+    const { store } = await acceptedStore();
+    try {
+      const first = store.setPendingTopicSwitch({ topicId: TOPIC, target: { agent: "codex", model: "a" } });
+      expect(first.revision).toBe(1);
+      store.clearPendingTopicSwitch(TOPIC);
+      const second = store.setPendingTopicSwitch({ topicId: TOPIC, target: { agent: "codex", model: "b" } });
+      expect(second.revision).toBe(2);
+      expect(() => store.commitPendingTopicSwitchCas(TOPIC, first.revision)).toThrow(ConversationError);
+      expect(store.commitPendingTopicSwitchCas(TOPIC, second.revision).target.model).toBe("b");
+    } finally { store.close(); }
+  });
+
   test("commit atomically writes audit + system boundary, clears pending, and is idempotent", async () => {
     const { store, accepted } = await acceptedStore();
     try {

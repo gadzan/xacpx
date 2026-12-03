@@ -90,7 +90,7 @@ async function fixture(options: { failPromptOnce?: boolean; failRelease?: boolea
 
 test("a rejected hot switch rebuilds on a fresh transport session with the full handoff", async () => {
   const { control, sessions, created, prompts, calls } = await fixture({ rejectModel: true });
-  await control.setSessionModel("relay:acct", "backend", "model-b");
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-b" });
   const result = await control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "continue", senderId: "user" });
   expect(result.ok).toBe(true);
   const switched = sessions.getLogicalSessionRecord(created.alias)!;
@@ -100,24 +100,34 @@ test("a rejected hot switch rebuilds on a fresh transport session with the full 
   expect(prompts.at(-1)).toContain("original human text");
 });
 
-test("model and effort selections register without touching the live turn, then apply at send", async () => {
+test("legacy model and effort RPCs still apply immediately without registering an intent", async () => {
+  const { control, sessions, calls, created } = await fixture();
+  await expect(control.setSessionModel("relay:acct", "backend", "model-b"))
+    .resolves.toMatchObject({ current: "model-b", applied: true });
+  await expect(control.setSessionEffort("relay:acct", "backend", "high"))
+    .resolves.toMatchObject({ current: "high", applied: true });
+  expect(calls).toEqual([`model:${created.alias}:model-b`, `effort:${created.alias}:high`]);
+  expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeUndefined();
+  await expect(sessions.getSession(created.alias)).resolves.toMatchObject({ model: "model-b", effort: "high" });
+});
+
+test("a complete switch intent applies both model and effort at the send boundary", async () => {
   const { control, sessions, calls, prompts, created } = await fixture();
-  await expect(control.setSessionModel("relay:acct", "backend", "model-b")).resolves.toMatchObject({ current: "model-a", applied: false, pending: true });
-  await control.setSessionEffort("relay:acct", "backend", "high");
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-b", effort: "high" });
   expect(calls).toEqual([]);
-  expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch?.revision).toBe(2);
+  expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch?.revision).toBe(1);
 
   await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
   expect(calls).toEqual([`model:${created.alias}:model-b`, `effort:${created.alias}:high`]);
   expect(prompts).toEqual(["hello"]);
   expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeUndefined();
-  expect(sessions.getSession(created.alias)).resolves.toMatchObject({ model: "model-b", effort: "high" });
+  await expect(sessions.getSession(created.alias)).resolves.toMatchObject({ model: "model-b", effort: "high" });
 });
 
 test("degraded hot switch rebuilds, releases only the worker, and keeps handoff out of human turn metadata", async () => {
   const { control, sessions, calls, prompts, events, created, transport } = await fixture();
   (transport as { setModel?: unknown }).setModel = undefined;
-  await control.setSessionModel("relay:acct", "backend", "model-b");
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-b" });
   await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
 
   const after = await sessions.getSession(created.alias);
@@ -175,6 +185,24 @@ test("a failed send keeps the handoff pending and retries it with the original h
   expect(prompts[1]).toContain("second");
   expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeUndefined();
   expect(JSON.stringify(events.filter((event) => event.type === "turn-started"))).not.toContain("<<<HISTORY");
+});
+
+test("a model timeout does not let a confirmed effort overwrite the pending switch result", async () => {
+  const { control, sessions, created, transport } = await fixture({ timeoutModel: true, timeoutEffort: true });
+  (transport as { getSessionModel: unknown }).getSessionModel = async () => ({
+    current: "model-a",
+    available: ["model-a", "model-b"],
+  });
+  (transport as { getSessionEffort: unknown }).getSessionEffort = async () => ({
+    current: "high",
+    available: ["medium", "high"],
+  });
+  await control.setSessionSwitchIntent("relay:acct", "backend", { agent: "codex", model: "model-b", effort: "high" });
+  await expect(control.prompt({ chatKey: "relay:acct", sessionAlias: "backend", text: "hello", senderId: "user" })).resolves.toMatchObject({ ok: true });
+  expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeDefined();
+  await control.whenBackgroundIdle();
+  expect(sessions.getLogicalSessionRecord(created.alias)?.pending_switch).toBeDefined();
+  await expect(sessions.getSession(created.alias)).resolves.toMatchObject({ model: "model-a", effort: "high" });
 });
 
 test("hot model timeout still reconciles authoritative transport state at the send boundary", async () => {

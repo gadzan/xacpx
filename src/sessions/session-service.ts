@@ -860,8 +860,13 @@ export class SessionService {
       if (!target.agent.trim()) throw new Error("switch target agent is required");
       session.parked_engines ??= {};
       session.clear_epoch ??= 0;
+      session.switch_revision = Math.max(
+        session.switch_revision ?? 0,
+        session.pending_switch?.revision ?? 0,
+      ) + 1;
       session.pending_switch = registerSwitchIntent(session.pending_switch, target, {
         clearEpoch: session.clear_epoch,
+        revision: session.switch_revision,
         ...(reason !== undefined ? { reason } : {}),
       });
       session.last_used_at = new Date(this.now()).toISOString();

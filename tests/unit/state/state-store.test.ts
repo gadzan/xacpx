@@ -551,6 +551,7 @@ test("persists sessions and chat context", async () => {
         ...state.sessions["api-fix"],
         clear_epoch: 0,
         parked_engines: {},
+        switch_revision: 0,
       },
     },
     orchestration: {

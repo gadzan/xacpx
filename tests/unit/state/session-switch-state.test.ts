@@ -33,9 +33,10 @@ test("ordinary-session switch state roundtrips and legacy rows receive defaults"
         },
       },
       clear_epoch: 2,
+      switch_revision: 7,
     };
     state.sessions[session.alias] = session;
-    const legacy = { ...session, alias: "legacy", logical_session_id: undefined, pending_switch: undefined, parked_engines: undefined, clear_epoch: undefined };
+    const legacy = { ...session, alias: "legacy", logical_session_id: undefined, pending_switch: undefined, parked_engines: undefined, clear_epoch: undefined, switch_revision: undefined };
     state.sessions.legacy = legacy as LogicalSession;
     await Bun.write(path, JSON.stringify(state));
 
@@ -45,9 +46,11 @@ test("ordinary-session switch state roundtrips and legacy rows receive defaults"
       pending_switch: session.pending_switch,
       parked_engines: session.parked_engines,
       clear_epoch: 2,
+      switch_revision: 7,
     });
     expect(loaded.sessions.legacy?.parked_engines).toEqual({});
     expect(loaded.sessions.legacy?.clear_epoch).toBe(0);
+    expect(loaded.sessions.legacy?.switch_revision).toBe(0);
 
     const reloaded = await new StateStore(path).load();
     expect(reloaded.sessions["relay:backend"]?.pending_switch?.target.model).toBe("model-b");
