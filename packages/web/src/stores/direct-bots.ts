@@ -549,7 +549,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   const topicSwitchRevisions: Record<string, number> = {};
   const topicSwitchTombstones: Record<string, number> = {};
   const topicSwitchEpochs: Record<string, number> = {};
-  const effectiveTopicTargets = new Map<string, { target: EffectiveExecutionTarget; at: number }>();
+  const effectiveTopicTargets = new Map<string, { target: EffectiveExecutionTarget; wireTarget: SwitchTargetDto; at: number; seq?: number }>();
   const topicSwitchKey = (instanceId: string, conversationId: string, topicId: string): string => `${instanceId}:${conversationId}:${topicId}`;
   // Messages / History state for active conversation & topic
   const messages = ref<ConversationMessageDto[]>([]);
@@ -1898,12 +1898,14 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       }
       for (const topic of currentList) merged[topic.id] = merged[topic.id] ?? topic;
       const next = Object.values(merged);
+      for (const topic of next) rememberTopicEffectiveSnapshot(targetInstanceId, topic);
       topicsByConversation.value = { ...topicsByConversation.value, [key]: next };
       return next;
     }
     noteDroppedTopics(key, topicsByConversation.value[key] ?? [], incoming);
     const currentById = new Map((topicsByConversation.value[key] ?? []).map((topic) => [topic.id, topic]));
     const merged = incoming.map((topic) => mergeTopicSwitchSnapshot(targetInstanceId, currentById.get(topic.id), topic, switchEpochAtRequest));
+    for (const topic of merged) rememberTopicEffectiveSnapshot(targetInstanceId, topic);
     topicsByConversation.value = {
       ...topicsByConversation.value,
       [key]: merged,
@@ -1979,6 +1981,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       topicSwitchRevisions[switchKey] = Math.max(highWater, topic.pendingSwitch.revision);
     }
     const next = idx >= 0 ? currentList.map((item, index) => (index === idx ? nextTopic : item)) : [...currentList, nextTopic];
+    rememberTopicEffectiveSnapshot(targetInstanceId, nextTopic);
     topicsByConversation.value = { ...topicsByConversation.value, [key]: next };
     const generationAdvanced = (topic.contextGeneration ?? 1) > (previous?.contextGeneration ?? 1);
     if (
@@ -2054,6 +2057,30 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     return res.topic;
   }
 
+  function normalizedTopicTarget(instanceId: string, topic: TopicSummaryDto): EffectiveExecutionTarget {
+    const target = topic.effectiveTarget!;
+    return {
+      instanceId: normalizeExecutionInstanceId(target.instanceId ?? topic.executionInstanceId, instanceId),
+      agent: target.agent,
+      model: target.resetModel ? undefined : target.model,
+      effort: target.resetEffort ? undefined : target.effort,
+    };
+  }
+
+  function rememberTopicEffectiveSnapshot(instanceId: string, topic: TopicSummaryDto): void {
+    if (!topic.effectiveTarget?.agent) return;
+    const key = topicSwitchKey(instanceId, topic.conversationId, topic.id);
+    const current = effectiveTopicTargets.get(key);
+    const parsed = Date.parse(topic.updatedAt);
+    const at = Number.isFinite(parsed) ? parsed : 0;
+    if (current && (at < current.at || (at === current.at && current.seq !== undefined))) return;
+    effectiveTopicTargets.set(key, {
+      target: normalizedTopicTarget(instanceId, topic),
+      wireTarget: { ...topic.effectiveTarget },
+      at,
+    });
+  }
+
   function topicPendingSwitch(instanceId: string, conversationId: string, topicId: string): PendingTopicSwitchDto | undefined {
     return topicsByConversation.value[`${instanceId}:${conversationId}`]?.find((topic) => topic.id === topicId)?.pendingSwitch;
   }
@@ -2087,6 +2114,8 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     const topic = topicsByConversation.value[`${instanceId}:${conversationId}`]?.find((row) => row.id === topicId) as
       | (TopicSummaryDto & { effectiveTarget?: SwitchTargetDto; execution?: SwitchTargetDto })
       | undefined;
+    const cached = effectiveTopicTargets.get(topicSwitchKey(instanceId, conversationId, topicId));
+    if (cached) return cached.target;
     const advertised = topic?.effectiveTarget ?? topic?.execution;
     if (advertised && typeof advertised.agent === "string" && advertised.agent) {
       return {
@@ -2096,8 +2125,6 @@ export const useDirectBotsStore = defineStore("directBots", () => {
         effort: advertised.resetEffort ? undefined : advertised.effort,
       };
     }
-    const cached = effectiveTopicTargets.get(topicSwitchKey(instanceId, conversationId, topicId))?.target;
-    if (cached) return cached;
     if (topic?.executionInstanceId) return { ...fallback, instanceId: topic.executionInstanceId };
     return fallback;
   }
@@ -5041,15 +5068,20 @@ export const useDirectBotsStore = defineStore("directBots", () => {
       const at = Date.parse(msg.createdAt);
       const effective = effectiveTopicTargets.get(key);
       const topic = topicsByConversation.value[`${event.instanceId}:${msg.conversationId}`]?.find((row) => row.id === msg.topicId);
-      const mergedTarget = mergeEffectiveTarget(topic?.effectiveTarget, boundary.toTarget);
-      if (!effective || at >= effective.at) {
+      const mergedTarget = mergeEffectiveTarget(effective?.wireTarget ?? topic?.effectiveTarget, boundary.toTarget);
+      const candidateSeq = msg.seq;
+      const newer = !effective
+        || (effective.seq !== undefined && candidateSeq !== undefined
+          ? candidateSeq > effective.seq
+          : at >= effective.at);
+      if (newer) {
         const target: EffectiveExecutionTarget = {
           instanceId: normalizeExecutionInstanceId(mergedTarget.instanceId, event.instanceId),
           agent: mergedTarget.agent,
           model: mergedTarget.resetModel ? undefined : mergedTarget.model,
           effort: mergedTarget.resetEffort ? undefined : mergedTarget.effort,
         };
-        effectiveTopicTargets.set(key, { target, at });
+        effectiveTopicTargets.set(key, { target, wireTarget: mergedTarget, at, seq: candidateSeq });
         if (topic) {
           topic.effectiveTarget = mergedTarget;
           if (mergedTarget.instanceId !== undefined) topic.executionInstanceId = mergedTarget.instanceId;

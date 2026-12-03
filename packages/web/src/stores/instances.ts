@@ -752,8 +752,16 @@ export const useInstancesStore = defineStore("instances", () => {
   // A cancellation/consumption at revision N is a tombstone: a slower Set or
   // list snapshot carrying the same N must not resurrect it.
   const sessionSwitchTombstones = new Map<string, number>();
+  // Pending intent revisions and committed engine revisions advance independently:
+  // registering pending r4 must not make an already-running engine r2 look stale.
+  const sessionEffectiveEngineRevisions = new Map<string, number>();
   const sessionSwitchEpochs = new Map<string, number>();
+  const sessionsListEpochs = new Map<string, number>();
   const sessionSwitchKey = (instanceId: string, alias: string): string => `${instanceId}\u0000${alias}`;
+
+  function bumpSessionsListEpoch(instanceId: string): void {
+    sessionsListEpochs.set(instanceId, (sessionsListEpochs.get(instanceId) ?? 0) + 1);
+  }
 
   function writeSessionPendingSwitch(
     instanceId: string,
@@ -772,6 +780,7 @@ export const useInstancesStore = defineStore("instances", () => {
     if (!pending && revision !== undefined) sessionSwitchTombstones.set(key, Math.max(tombstone, revision));
     sessionSwitchRevisions.set(key, nextRevision);
     sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
+    bumpSessionsListEpoch(instanceId);
     const row = byId(instanceId)?.sessions.find((session) => session.alias === alias);
     if (row) {
       if (pending) row.pendingSwitch = pending;
@@ -783,7 +792,9 @@ export const useInstancesStore = defineStore("instances", () => {
   function resetSessionSwitches(): void {
     sessionSwitchRevisions.clear();
     sessionSwitchTombstones.clear();
+    sessionEffectiveEngineRevisions.clear();
     sessionSwitchEpochs.clear();
+    sessionsListEpochs.clear();
   }
 
   /** Apply one authoritative switch snapshot from `sessions-changed`, a finish
@@ -797,7 +808,7 @@ export const useInstancesStore = defineStore("instances", () => {
   ): void {
     const key = sessionSwitchKey(instanceId, alias);
     const row = byId(instanceId)?.sessions.find((session) => session.alias === alias);
-    const effectiveGuard = Math.max(sessionSwitchRevisions.get(key) ?? 0, sessionSwitchTombstones.get(key) ?? 0);
+    const effectiveGuard = sessionEffectiveEngineRevisions.get(key) ?? 0;
     let changed = false;
     if (snapshot.consumedRevision !== undefined) {
       sessionSwitchRevisions.set(key, Math.max(sessionSwitchRevisions.get(key) ?? 0, snapshot.consumedRevision));
@@ -817,8 +828,10 @@ export const useInstancesStore = defineStore("instances", () => {
       }
     }
     if (snapshot.effectiveTarget && row) {
-      const effectiveRevision = snapshot.consumedRevision ?? snapshot.pendingSwitch?.revision;
-      if (effectiveRevision === undefined || effectiveRevision >= effectiveGuard) {
+      if (snapshot.consumedRevision === undefined || snapshot.consumedRevision >= effectiveGuard) {
+        if (snapshot.consumedRevision !== undefined) {
+          sessionEffectiveEngineRevisions.set(key, Math.max(effectiveGuard, snapshot.consumedRevision));
+        }
         const merged = mergeEffectiveTarget(row.effectiveTarget, snapshot.effectiveTarget);
         row.effectiveTarget = merged;
         row.agent = merged.agent;
@@ -827,18 +840,23 @@ export const useInstancesStore = defineStore("instances", () => {
         changed = true;
       }
     }
-    if (changed) sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
+    if (changed) {
+      sessionSwitchEpochs.set(instanceId, (sessionSwitchEpochs.get(instanceId) ?? 0) + 1);
+      bumpSessionsListEpoch(instanceId);
+    }
   }
 
   function mergeSessionPendingSwitch(
     instanceId: string,
     session: SessionDto,
     epochAtRequest: number,
+    allowEffectiveTarget = true,
   ): SessionDto {
     const alias = session.alias;
     const key = sessionSwitchKey(instanceId, alias);
     const highWater = sessionSwitchRevisions.get(key) ?? 0;
     const tombstone = sessionSwitchTombstones.get(key) ?? 0;
+    const engineHighWater = sessionEffectiveEngineRevisions.get(key) ?? 0;
     const previous = byId(instanceId)?.sessions.find((row) => row.alias === alias);
     const localChanged = (sessionSwitchEpochs.get(instanceId) ?? 0) !== epochAtRequest;
     let pending = session.pendingSwitch;
@@ -855,8 +873,15 @@ export const useInstancesStore = defineStore("instances", () => {
     const next: SessionDto = { ...session };
     if (pending) next.pendingSwitch = pending;
     else delete next.pendingSwitch;
-    if (session.effectiveTarget) next.effectiveTarget = mergeEffectiveTarget(previous?.effectiveTarget, session.effectiveTarget);
-    else if (localChanged && previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
+    if (allowEffectiveTarget && session.effectiveTarget && (session.consumedRevision === undefined || session.consumedRevision >= engineHighWater)) {
+      if (session.consumedRevision !== undefined) {
+        sessionEffectiveEngineRevisions.set(key, Math.max(engineHighWater, session.consumedRevision));
+      }
+      next.effectiveTarget = mergeEffectiveTarget(previous?.effectiveTarget, session.effectiveTarget);
+    } else {
+      delete next.effectiveTarget;
+      if (previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
+    }
     if (next.effectiveTarget?.instanceId !== undefined) next.executionInstanceId = next.effectiveTarget.instanceId;
     else if (session.effectiveTarget) delete next.executionInstanceId;
     if (localChanged && !session.effectiveTarget && previous?.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
@@ -864,6 +889,7 @@ export const useInstancesStore = defineStore("instances", () => {
   }
 
   async function loadSessions(instanceId: string): Promise<void> {
+    bumpSessionsListEpoch(instanceId);
     const inst = byId(instanceId);
     if (inst?.sessionsLoading) {
       pendingSessionRefreshes.add(instanceId);
@@ -1077,6 +1103,7 @@ export const useInstancesStore = defineStore("instances", () => {
     if (instBefore) instBefore.sessionsLoading = true;
     const confirmedRevisionsAtRequest = renameRevisionsAtRequest();
     const switchEpochAtRequest = sessionSwitchEpochs.get(instanceId) ?? 0;
+    const sessionsListEpochAtRequest = sessionsListEpochs.get(instanceId) ?? 0;
     // Pull the configured agents alongside the session list (once) so the sidebar and chat
     // can map each session's agent NAME → driver for the brand icon. Agents otherwise only
     // load when a create/manage dialog opens (loadFormOptions), so in the normal
@@ -1092,10 +1119,11 @@ export const useInstancesStore = defineStore("instances", () => {
           : Promise.resolve(null),
       ]);
       const inst = byId(instanceId);
+      const sessionsListCurrent = !inst || sessionsListEpochs.get(instanceId) === sessionsListEpochAtRequest;
       if (inst) {
         const rows = sessions.map((session) => {
           const row = overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest);
-          return mergeSessionPendingSwitch(instanceId, row, switchEpochAtRequest);
+          return mergeSessionPendingSwitch(instanceId, row, switchEpochAtRequest, sessionsListCurrent);
         });
         const archived = replace && inst.archivedSessionsLoaded ? inst.sessions.filter((session) => session.archived) : [];
         if (replace) {
