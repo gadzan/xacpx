@@ -491,8 +491,10 @@ export interface TopicSummaryDto {
     createdAt: string;
     updatedAt: string;
     executionTarget?: ExecutionTargetDto;
-    /** Absent means generation 1. */
+    /** Current generation (1 for legacy rows) paired with the latest committed switch boundary. */
     contextGeneration?: number;
+    /** Message sequence of the latest committed agent switch, when this Topic has switched. */
+    latestSwitchSeq?: number;
     /** Present only when this Topic was created by a fork. */
     forkedFrom?: TopicForkDto;
     /** Present only for the Direct default topic. */

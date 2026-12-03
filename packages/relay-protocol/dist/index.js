@@ -2736,6 +2736,25 @@ var SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true };
 var CATALOG_KEYS = { ...LEASE_KEYS, agent: true, probe: true };
 var AGENTS_LIST_KEYS = { targetInstanceId: true, sourceInstanceId: true };
 var HISTORY_KEYS = { ...LEASE_KEYS, sessionId: true, limit: true };
+var REMOTE_PERMISSION_PARAM_KEYS = {
+  logicalSessionId: true,
+  sessionKey: true,
+  requestId: true,
+  toolCallId: true,
+  title: true,
+  kind: true,
+  rawInput: true,
+  raw: true,
+  input: true,
+  content: true,
+  subject: true,
+  description: true,
+  inferredKind: true,
+  policyGeneration: true,
+  workerGeneration: true,
+  interactionId: true,
+  availableOutcomes: true
+};
 var EVENT_KEYS = {
   type: true,
   text: true,
@@ -2852,6 +2871,8 @@ function parseRemoteExecCallPayload(payload) {
   if (!isObj(payload) || !hasOnlyKeys(payload, { leaseId: true, callId: true, runId: true, method: true, params: true }))
     return null;
   if (!isBoundedStr(payload.leaseId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.callId, MAX_REMOTE_ID_LENGTH) || !optionalBounded(payload.runId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.method, 256) || !boundedParams(payload.params))
+    return null;
+  if (payload.method === "resolvePermissionRequest" && !hasOnlyKeys(payload.params, REMOTE_PERMISSION_PARAM_KEYS))
     return null;
   return payload;
 }

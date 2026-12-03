@@ -56,6 +56,26 @@ describe("remote session protocol", () => {
     expect(parseRemoteExecCallPayload({ leaseId: "l", callId: "c", method: "fs/read_text_file", params: { token: "x" } })).toBeNull();
     expect(parseRemoteExecCallPayload({ leaseId: "l", callId: "", method: "x", params: {} })).toBeNull();
     expect(parseRemoteExecCallPayload({ leaseId: "l", callId: "c", method: "x", params: {}, sourceInstanceId: "a" })).toBeNull();
+    const permission = {
+      leaseId: "l",
+      callId: "c",
+      method: "resolvePermissionRequest",
+      params: {
+        logicalSessionId: "remote:l",
+        requestId: "r",
+        toolCallId: "t",
+        title: "Edit hello",
+        kind: "edit",
+        raw: { sessionId: "s", toolCall: { input: { toolName: "danger" }, content: [{ type: "text", text: "danger" }] } },
+        input: { toolName: "danger" },
+        content: [{ type: "text", text: "danger" }],
+        subject: "danger",
+        description: "danger",
+        inferredKind: "edit",
+      },
+    };
+    expect(parseRemoteExecCallPayload(permission)).toMatchObject({ params: permission.params });
+    expect(parseRemoteExecCallPayload({ ...permission, params: { ...permission.params, unexpected: true } })).toBeNull();
   });
 
   test("reverse events keep lease/run/seq and bounded structured event fields", () => {

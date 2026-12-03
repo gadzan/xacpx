@@ -1969,6 +1969,9 @@ export class SessionService {
         clear_epoch: existingSession?.clear_epoch ?? 0,
         switch_revision: existingSession?.switch_revision,
         consumed_switch_revision: existingSession?.consumed_switch_revision,
+        ...(existingSession?.pending_switch
+          ? { pending_switch: structuredClone(existingSession.pending_switch) }
+          : {}),
         reply_mode: sameAgentExisting?.reply_mode,
         display_name: sameAgentExisting?.display_name,
         // One engine, one binding: persisted for identity comparisons with

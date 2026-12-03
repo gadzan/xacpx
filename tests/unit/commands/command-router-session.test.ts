@@ -1245,6 +1245,30 @@ test("a failed /session reset keeps a switch intent registered while it was ensu
   expect(after.transport_session).toBe(before.transport_session);
 });
 
+test("a failed /session reset keeps an intent registered between clear and attach", async () => {
+  const { router, transport, sessions } = buildRouter();
+  await router.handle("wx:user", "/session new api-fix --agent codex --ws backend");
+  const before = structuredClone(sessions.getLogicalSessionRecord("api-fix")!);
+  const original = await sessions.registerSessionSwitchIntent("api-fix", { agent: "claude" });
+  let registered: Awaited<ReturnType<typeof sessions.registerSessionSwitchIntent>> | undefined;
+  const originalAttach = sessions.attachSession.bind(sessions);
+  sessions.attachSession = async (...args: Parameters<typeof originalAttach>) => {
+    registered = await sessions.registerSessionSwitchIntent("api-fix", { agent: "opencode" });
+    return await originalAttach(...args);
+  };
+  (transport.ensureSession as ReturnType<typeof mock>).mockImplementation(async () => {
+    throw new Error("No acpx session found");
+  });
+
+  await router.handle("wx:user", "/session reset");
+
+  const after = sessions.getLogicalSessionRecord("api-fix")!;
+  expect(after.pending_switch).toEqual(registered);
+  expect(after.pending_switch?.revision).toBe(original.revision + 1);
+  expect(after.switch_revision).toBe(original.revision + 1);
+  expect(after.transport_session).toBe(before.transport_session);
+});
+
 test("a failed /session reset does not resurrect a switch intent cancelled while ensuring", async () => {
   const { router, transport, sessions } = buildRouter();
   await router.handle("wx:user", "/session new api-fix --agent codex --ws backend");

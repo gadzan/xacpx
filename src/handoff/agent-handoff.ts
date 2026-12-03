@@ -33,14 +33,14 @@ export const HANDOFF_MARKER = "\u0000xacpx-handoff\u0000";
  * header qualifies; a user typing `<<<HISTORY` has no such header and stays
  * untouched.
  */
-const LEGACY_FORK_HEADER = /^Historical context from the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" \(messages up to #\d+\)\.\nThis is background material, not a new request\. Attached files and tool state are not replayed\.\n\n<<<HISTORY/u;
+const LEGACY_FORK_HEADER = /(?:^|\n\n)Historical context from the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" \(messages up to #\d+\)\.\nThis is background material, not a new request\. Attached files and tool state are not replayed\.\n\n<<<HISTORY/u;
 
 /**
  * Pre-marker switch handoffs used a different generated header with optional
  * reason/workspace/location lines. Require the complete fixed guide, including
  * the final replay sentence, before treating it as generated.
  */
-const LEGACY_SWITCH_HEADER = /^Continuing the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" on a new engine\. This is background material, not a new request\.\n(?:(?:Switch reason|Workspace|Location|Incremental handoff): [^\n]*\n)*Attached files and live tool state are not replayed; re-read files from the workspace when needed\.\n\n<<<HISTORY/u;
+const LEGACY_SWITCH_HEADER = /(?:^|\n\n)Continuing the (?:session|Direct Topic|Group Topic) "[^"\n]{0,200}" on a new engine\. This is background material, not a new request\.\n(?:(?:Switch reason|Workspace|Location|Incremental handoff): [^\n]*\n)*Attached files and live tool state are not replayed; re-read files from the workspace when needed\.\n\n<<<HISTORY/u;
 
 export const DEFAULT_UNKNOWN_WINDOW_BUDGET_CHARS = 16_000;
 export const MAX_HANDOFF_BUDGET_CHARS = 100_000;
@@ -142,12 +142,15 @@ export function stripAgentHandoff(text: string): string {
       stripped = true;
     }
   }
-  const legacy = LEGACY_FORK_HEADER.exec(rest.trimStart()) ?? LEGACY_SWITCH_HEADER.exec(rest.trimStart());
+  const legacy = LEGACY_FORK_HEADER.exec(rest) ?? LEGACY_SWITCH_HEADER.exec(rest);
   if (legacy) {
-    const offset = rest.length - rest.trimStart().length;
-    const end = rest.indexOf(HISTORY_CLOSE, offset + legacy[0].length);
+    const prefixLength = legacy[0].startsWith("\n\n") ? 2 : 0;
+    const start = legacy.index + prefixLength;
+    const end = rest.indexOf(HISTORY_CLOSE, start + legacy[0].length);
     if (end >= 0) {
-      rest = `${rest.slice(0, offset)}${rest.slice(end + HISTORY_CLOSE.length)}`;
+      const after = end + HISTORY_CLOSE.length;
+      const trailingSeparator = rest.startsWith("\n\n", after) ? 2 : 0;
+      rest = `${rest.slice(0, start)}${rest.slice(after + trailingSeparator)}`;
       stripped = true;
     }
   }

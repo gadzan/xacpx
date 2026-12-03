@@ -158,6 +158,11 @@ function permissionMatchTokens(req: RuntimePermissionRequest): string[] {
   for (const value of [kind, rawKind, title, toolName] as (string | undefined)[]) {
     if (typeof value === "string" && value.trim().length > 0) tokens.add(normalizeMatcher(value));
   }
+  // ACP clients that omit rawInput can still carry the operation text in
+  // content, subject, or description. Keep policy matching on the same shared
+  // extractor the worker uses when it forwards the permission UI payload.
+  const toolInput = readToolInputFromReq(req);
+  if (typeof toolInput === "string" && toolInput.trim().length > 0) tokens.add(normalizeMatcher(toolInput));
   if (title) {
     const head = title.split(/[:\s]/, 1)[0]?.trim();
     if (head) tokens.add(normalizeMatcher(head));

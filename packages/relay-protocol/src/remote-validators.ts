@@ -50,6 +50,25 @@ const SET_EFFORT_KEYS = { ...LEASE_KEYS, sessionId: true, effort: true } as cons
 const CATALOG_KEYS = { ...LEASE_KEYS, agent: true, probe: true } as const;
 const AGENTS_LIST_KEYS = { targetInstanceId: true, sourceInstanceId: true } as const;
 const HISTORY_KEYS = { ...LEASE_KEYS, sessionId: true, limit: true } as const;
+const REMOTE_PERMISSION_PARAM_KEYS = {
+  logicalSessionId: true,
+  sessionKey: true,
+  requestId: true,
+  toolCallId: true,
+  title: true,
+  kind: true,
+  rawInput: true,
+  raw: true,
+  input: true,
+  content: true,
+  subject: true,
+  description: true,
+  inferredKind: true,
+  policyGeneration: true,
+  workerGeneration: true,
+  interactionId: true,
+  availableOutcomes: true,
+} as const;
 const EVENT_KEYS = {
   type: true, text: true, toolCallId: true, toolName: true, machineToolName: true,
   status: true, stopReason: true, reason: true, error: true,
@@ -199,6 +218,7 @@ export function parseRemoteExecCallPayload(payload: unknown): RemoteExecCallPayl
   if (!isBoundedStr(payload.leaseId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.callId, MAX_REMOTE_ID_LENGTH)
     || !optionalBounded(payload.runId, MAX_REMOTE_ID_LENGTH) || !isBoundedStr(payload.method, 256)
     || !boundedParams(payload.params)) return null;
+  if (payload.method === "resolvePermissionRequest" && !hasOnlyKeys(payload.params, REMOTE_PERMISSION_PARAM_KEYS)) return null;
   return payload as unknown as RemoteExecCallPayload;
 }
 

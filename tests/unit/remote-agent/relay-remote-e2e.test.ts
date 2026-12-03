@@ -380,7 +380,13 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
       .toContain('elicitation:{"action":"accept","content":{"answer":"approved"}}');
 
     expect(interactions.map((entry) => entry.method)).toEqual(["resolvePermissionRequest", "resolveElicitationRequest"]);
-    expect(interactions[0]!.params).toMatchObject({ interactionId: "turn-permission", kind: "edit", availableOutcomes: ["allow_once", "reject_once"] });
+    expect(interactions[0]!.params).toMatchObject({
+      interactionId: "turn-permission",
+      kind: "edit",
+      rawInput: { path: "hello.txt" },
+      availableOutcomes: ["allow_once", "reject_once"],
+      raw: { toolCall: { toolCallId: "perm-1", title: "Edit hello", kind: "edit", rawInput: { path: "hello.txt" } } },
+    });
     expect(interactions[1]!.params).toMatchObject({ interactionId: "turn-elicit", agentName: "mock" });
     expect(JSON.stringify(interactions)).not.toContain(stack.workspaceA);
 

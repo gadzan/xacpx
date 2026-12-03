@@ -61,4 +61,13 @@ export interface RuntimePermissionInteractionRequest {
   workerGeneration: string;
   interactionId?: string;
   availableOutcomes?: PermissionOutcome[];
+  /** Full ACP request forwarded by a remote host so A uses the same resolver
+   *  input shape as the local worker. */
+  raw?: unknown;
+  /** Compatibility fields for remote hosts that forward a flattened request. */
+  input?: unknown;
+  content?: unknown;
+  subject?: unknown;
+  description?: string;
+  inferredKind?: string;
 }
