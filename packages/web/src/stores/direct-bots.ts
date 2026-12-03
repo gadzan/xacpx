@@ -1830,7 +1830,7 @@ export const useDirectBotsStore = defineStore("directBots", () => {
   ): TopicSummaryDto {
     const conversationKey = `${instanceId}:${incoming.conversationId}`;
     const key = topicSwitchKey(instanceId, incoming.conversationId, incoming.id);
-    const currentGeneration = current?.contextGeneration ?? topicSwitchWatermarks.get(key)?.generation ?? 1;
+    const currentGeneration = Math.max(topicSwitchWatermarks.get(key)?.generation ?? 0, current?.contextGeneration ?? 1);
     if (current && (incoming.contextGeneration ?? 1) < currentGeneration) return current;
     const highWater = topicSwitchRevisions[key] ?? 0;
     const tombstone = topicSwitchTombstones[key] ?? 0;

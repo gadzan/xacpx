@@ -258,6 +258,51 @@ describe("seamless session switch store", () => {
     expect(latest.effectiveTarget).toEqual({ agent: "claude", model: "sonnet" });
   });
 
+  it("resolves a same-name remote Agent driver from the target machine and keeps it across stale rows", async () => {
+    const store = useInstancesStore();
+    store.byId("i1")!.agents.push({ name: "shared", driver: "owner-adapter" });
+    const row = store.findSessionRow("i1", "backend")!;
+    row.agent = "shared";
+    row.driver = "owner-adapter";
+    row.effectiveTarget = { instanceId: "i1", agent: "shared" };
+    row.executionInstanceId = "i1";
+    rpc.mockResolvedValueOnce({ agents: [{ name: "shared", driver: "remote-adapter" }] });
+    await store.loadExecutionAgents("i1", "i2");
+    expect(rpc).toHaveBeenCalledWith("i1", "control.agents.list", { instanceId: "i2" });
+    store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 1, effectiveTarget: { instanceId: "i2", agent: "shared" } });
+    expect(row.driver).toBe("remote-adapter");
+
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = store.loadSessions("i1");
+    store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 2, effectiveTarget: { instanceId: "i2", agent: "shared" } });
+    resolveList({ sessions: [{ alias: "backend", agent: "shared", driver: "owner-adapter", workspace: "repo", transportSession: "t1", running: true, archived: false, effectiveTarget: { instanceId: "i1", agent: "shared" }, executionInstanceId: "i1" }], hasMore: false });
+    await loading;
+    const latest = store.findSessionRow("i1", "backend")!;
+    expect(latest.effectiveTarget).toEqual({ instanceId: "i2", agent: "shared" });
+    expect(latest.driver).toBe("remote-adapter");
+  });
+
+  it("clears an unconfirmed remote same-name driver instead of retaining the owner adapter", async () => {
+    const store = useInstancesStore();
+    store.byId("i1")!.agents.push({ name: "shared", driver: "owner-adapter" });
+    const row = store.findSessionRow("i1", "backend")!;
+    row.agent = "shared";
+    row.driver = "owner-adapter";
+    row.effectiveTarget = { instanceId: "i1", agent: "shared" };
+    row.executionInstanceId = "i1";
+    store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 1, effectiveTarget: { instanceId: "i2", agent: "shared" } });
+    expect(row.driver).toBeUndefined();
+
+    let resolveList!: (value: unknown) => void;
+    rpc.mockReturnValueOnce(new Promise((resolve) => { resolveList = resolve; }));
+    const loading = store.loadSessions("i1");
+    store.applySessionSwitchSnapshot("i1", "backend", { consumedRevision: 2, effectiveTarget: { instanceId: "i2", agent: "shared" } });
+    resolveList({ sessions: [{ alias: "backend", agent: "shared", driver: "owner-adapter", workspace: "repo", transportSession: "t1", running: true, archived: false, effectiveTarget: { instanceId: "i1", agent: "shared" }, executionInstanceId: "i1" }], hasMore: false });
+    await loading;
+    expect(store.findSessionRow("i1", "backend")?.driver).toBeUndefined();
+  });
+
   it("allows engine r2 to settle after a newer pending r4 was registered", () => {
     const store = useInstancesStore();
     const pending4 = { ...pending3, revision: 4, target: { instanceId: "i1", agent: "codex", model: "gpt-5.4" } };
@@ -541,6 +586,31 @@ describe("seamless Direct Bot topic switch store", () => {
     expect(store.topicPendingSwitch("i1", "conv-1", "topic-1")).toEqual(latestPending);
     expect(store.topicEffectiveTarget("i1", "conv-1", "topic-1", { instanceId: "i1", agent: "codex" })).toMatchObject(targetB);
     expect(store.topicsByConversation["i1:conv-1"]?.[0]?.effectiveTarget).toEqual(targetB);
+  });
+
+  it("rejects a gen-1 list snapshot after a live gen-2 boundary advanced the watermark before the Topic row", async () => {
+    const storeTopic = useDirectBotsStore();
+    const current = {
+      id: "topic-1", conversationId: "conv-1", title: "Current", status: "active" as const,
+      createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:20.000Z",
+      contextGeneration: 1, effectiveTarget: { agent: "codex", model: "old" },
+    };
+    storeTopic.topicsByConversation["i1:conv-1"] = [current];
+    const boundary: ConversationMessageDto = {
+      id: "gen-2-boundary", conversationId: "conv-1", topicId: "topic-1", seq: 6, role: "system", content: "private", createdAt: "2026-12-03T00:00:30.000Z",
+      agentSwitch: { switchId: "gen-2", fromTarget: { agent: "codex" }, toTarget: { agent: "claude", model: "sonnet" }, handoffMode: "full", clearEpoch: 2, resumeUsed: false },
+    };
+    storeTopic.applyEvent({ kind: "control-event", instanceId: "i1", event: { type: "conversation-message", message: boundary } } as WebServerEvent);
+    const expected = { ...storeTopic.topicsByConversation["i1:conv-1"]![0]! };
+    expect(expected.contextGeneration).toBe(1);
+    rpc.mockResolvedValueOnce({ topics: [{
+      id: "topic-1", conversationId: "conv-1", title: "Old", status: "archived",
+      createdAt: "2026-12-03T00:00:00.000Z", updatedAt: "2026-12-03T00:00:40.000Z",
+      contextGeneration: 1, pendingSwitch: topicPending,
+      effectiveTarget: { agent: "codex", model: "gpt-5" },
+    }] });
+    const loaded = await storeTopic.loadTopics("i1", "conv-1");
+    expect(loaded[0]).toEqual(expected);
   });
 
   it("rejects low-generation list and upsert rows without changing status, generation, target or pending", async () => {
