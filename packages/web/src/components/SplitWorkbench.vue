@@ -91,7 +91,7 @@ function columnBot(column: SplitColumn) {
 /** The Bot's own driver, for its avatar glyph in the column header. */
 function columnBotDriver(column: SplitColumn): string | null | undefined {
   const bot = columnBot(column);
-  return bot ? splitBotDriver(column.target, bot.agent) : undefined;
+  return bot ? splitBotDriver(column.target, bot.agent, bot.executionInstanceId) : undefined;
 }
 function columnDriver(column: SplitColumn): string | null | undefined {
   return splitTargetDriver(column.target);

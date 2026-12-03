@@ -43,9 +43,8 @@ const bots = computed<BotSummaryDto[]>(() => {
 function driverFor(botId: string): string | undefined {
   const instId = groupsStore.instanceId;
   if (!instId) return undefined;
-  const inst = instancesStore.byId(instId);
-  const agent = bots.value.find((bot) => bot.id === botId)?.agent;
-  return inst?.agents.find((a) => a.name === agent)?.driver;
+  const bot = bots.value.find((entry) => entry.id === botId);
+  return bot ? instancesStore.executionDriver(instId, bot.executionInstanceId, bot.agent) : undefined;
 }
 
 const rows = computed<GroupMemberRow[]>(() => {

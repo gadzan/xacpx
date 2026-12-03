@@ -252,15 +252,11 @@ const currentSession = computed(() =>
     ? instances.findSessionRow(effInstanceId.value, effSessionAlias.value)
     : undefined,
 );
-// The session's acpx driver (codex/claude/…), driving the assistant avatar glyph.
-// Prefer the driver carried on the session row itself (resolved server-side) — the
-// agents-map fallback fails exactly when a sleeping (archived) row is selected from
-// the sidebar without its group/section being in the active list. Undefined until
-// either source loads → AgentIcon shows its fallback.
-const currentDriver = computed(
-  () =>
-    currentSession.value?.driver
-    ?? instance.value?.agents.find((a) => a.name === currentSession.value?.agent)?.driver,
+// The session's execution driver (codex/claude/…), driving the assistant avatar glyph.
+// The store resolves it by execution machine: a remote row never falls back to
+// the owner's same-name Agent. Undefined stays unknown until a trusted source loads.
+const currentDriver = computed(() =>
+  effInstanceId.value ? instances.sessionDriver(effInstanceId.value, currentSession.value) : undefined,
 );
 const modelRecovery = computed(() => isOmpModelRestoreFailure(currentDriver.value, paneError.value));
 const modelRestore = computed(() => ompRestoreFailure(currentDriver.value, paneError.value));

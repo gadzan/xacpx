@@ -30,8 +30,8 @@ const instancesStore = useInstancesStore();
 /** The same driver lookup the transcript and the sidebar use, so a member
  *  without an avatar draws the same default avatar in all three. */
 function driverFor(bot: BotSummaryDto): string | undefined {
-  const inst = props.instanceId ? instancesStore.byId(props.instanceId) : undefined;
-  return inst?.agents.find((a) => a.name === bot.agent)?.driver;
+  if (!props.instanceId) return undefined;
+  return instancesStore.executionDriver(props.instanceId, bot.executionInstanceId, bot.agent);
 }
 
 /** Sub-avatar diameter, as a share of the container. Wide enough that

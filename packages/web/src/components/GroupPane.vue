@@ -308,7 +308,7 @@ function handleStopAll(): void {
 function driverForBot(bot: BotSummaryDto): string | undefined {
   const instId = groupsStore.instanceId;
   if (!instId) return undefined;
-  return instancesStore.byId(instId)?.agents.find((agent) => agent.name === bot.agent)?.driver;
+  return instancesStore.executionDriver(instId, bot.executionInstanceId, bot.agent);
 }
 
 const instance = computed(() =>

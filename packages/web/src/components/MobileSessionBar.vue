@@ -26,10 +26,7 @@ const { t } = useI18n();
 const instances = useInstancesStore();
 
 const sessionRow = computed(() => instances.findSessionRow(props.instanceId, props.sessionAlias));
-const driver = computed(() =>
-  sessionRow.value?.driver
-  ?? instances.byId(props.instanceId)?.agents.find((a) => a.name === sessionRow.value?.agent)?.driver,
-);
+const driver = computed(() => instances.sessionDriver(props.instanceId, sessionRow.value));
 /** "instance · agent · branch". Missing parts are skipped, so the separator never
  *  leads and never doubles. */
 const subtitle = computed(() => {

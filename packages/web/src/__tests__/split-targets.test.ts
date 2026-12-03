@@ -69,6 +69,18 @@ describe("split target labels", () => {
     expect(splitTargetDriver({ kind: "session", instanceId: "i1", sessionAlias: "backend" })).toBeUndefined();
   });
 
+  it("never resolves a remote split target driver from the owner catalogue", () => {
+    seed();
+    const instances = useInstancesStore();
+    instances.byId("i1")!.agents.push({ name: "shared", driver: "omp" });
+    instances.byId("i1")!.sessions.push({
+      alias: "remote", agent: "shared", workspace: "gaia", transportSession: "t2", running: true, archived: false,
+      executionInstanceId: "i2", effectiveTarget: { instanceId: "i2", agent: "shared" },
+    });
+    expect(splitTargetDriver({ kind: "session", instanceId: "i1", sessionAlias: "remote" })).toBeUndefined();
+    expect(splitBotDriver({ kind: "bot", instanceId: "i1", botId: "b1" }, "shared", "i2")).toBeUndefined();
+  });
+
   it("reads a page branch from that session's own workspace", () => {
     seed();
     const files = useFilesStore();
