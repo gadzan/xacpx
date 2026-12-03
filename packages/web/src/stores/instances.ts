@@ -39,7 +39,7 @@ import { useRuntimeStore } from "./runtime";
 import { dropSession as dropSessionViewSnapshots } from "../lib/view-snapshot-cache";
 import { loadGroupMode, saveGroupMode, type SidebarGroupMode } from "../lib/sidebar-group-mode";
 import { randomUuid } from "../lib/random-id";
-import { mergeEffectiveTarget } from "../lib/execution-target";
+import { mergeEffectiveTarget, normalizeExecutionInstanceId } from "../lib/execution-target";
 
 // An instance-side RPC error comes back as a 200 with an `{error:{code,message}}`
 // payload (the gateway resolves, it does not reject), so api.rpc won't throw.
@@ -758,6 +758,7 @@ export const useInstancesStore = defineStore("instances", () => {
   const sessionSwitchEpochs = new Map<string, number>();
   const sessionsListEpochs = new Map<string, number>();
   const sessionsListRequestEpochs = new Map<string, number>();
+  const remoteExecutionAgents = new Map<string, AgentDto[]>();
   const sessionSwitchKey = (instanceId: string, alias: string): string => `${instanceId}\u0000${alias}`;
   const sessionsListScopeKey = (instanceId: string, scope: string): string => `${instanceId}\u0000${scope}`;
   interface SessionsListEpoch {
@@ -768,6 +769,28 @@ export const useInstancesStore = defineStore("instances", () => {
 
   function bumpSessionsListEpoch(instanceId: string): void {
     sessionsListEpochs.set(instanceId, (sessionsListEpochs.get(instanceId) ?? 0) + 1);
+  }
+
+  function resolveSessionDriver(
+    instanceId: string,
+    target: { instanceId?: string; agent: string },
+    previous?: SessionRow,
+  ): string | undefined {
+    const executionInstanceId = normalizeExecutionInstanceId(target.instanceId, instanceId);
+    const directory = executionInstanceId === instanceId
+      ? byId(instanceId)?.agents
+      : remoteExecutionAgents.get(executionInstanceId) ?? byId(executionInstanceId)?.agents;
+    const trusted = directory?.find((agent) => agent.name === target.agent)?.driver;
+    if (trusted) return trusted;
+    // A remote driver is trustworthy only when that execution machine's open
+    // Agent directory confirmed it. Never fall back to the owner's same-name
+    // adapter (or a previous machine's driver) across a machine boundary.
+    if (executionInstanceId !== instanceId || !previous || previous.agent !== target.agent) return undefined;
+    const previousExecutionInstanceId = normalizeExecutionInstanceId(
+      previous.effectiveTarget?.instanceId ?? previous.executionInstanceId,
+      instanceId,
+    );
+    return previousExecutionInstanceId === executionInstanceId ? previous.driver : undefined;
   }
 
   function beginSessionsListRequest(instanceId: string, scope: string): SessionsListEpoch {
@@ -815,6 +838,7 @@ export const useInstancesStore = defineStore("instances", () => {
     sessionSwitchEpochs.clear();
     sessionsListEpochs.clear();
     sessionsListRequestEpochs.clear();
+    remoteExecutionAgents.clear();
   }
 
   /** Apply one authoritative switch snapshot from `sessions-changed`, a finish
@@ -853,9 +877,9 @@ export const useInstancesStore = defineStore("instances", () => {
           sessionEffectiveEngineRevisions.set(key, Math.max(effectiveGuard, snapshot.consumedRevision));
         }
         const merged = mergeEffectiveTarget(row.effectiveTarget, snapshot.effectiveTarget);
+        const driver = resolveSessionDriver(instanceId, merged, row);
         row.effectiveTarget = merged;
         row.agent = merged.agent;
-        const driver = byId(instanceId)?.agents.find((agent) => agent.name === merged.agent)?.driver;
         if (driver) row.driver = driver;
         else delete row.driver;
         if (merged.instanceId !== undefined) row.executionInstanceId = merged.instanceId;
@@ -907,20 +931,20 @@ export const useInstancesStore = defineStore("instances", () => {
       if (previous?.effectiveTarget) next.effectiveTarget = previous.effectiveTarget;
     }
     if (next.effectiveTarget) {
+      const driver = resolveSessionDriver(instanceId, next.effectiveTarget, previous);
       next.agent = next.effectiveTarget.agent;
       if (next.effectiveTarget.instanceId !== undefined) next.executionInstanceId = next.effectiveTarget.instanceId;
       else delete next.executionInstanceId;
-      if (previous?.agent === next.agent && previous.driver) next.driver = previous.driver;
-      else if (previous) {
-        const driver = byId(instanceId)?.agents.find((agent) => agent.name === next.agent)?.driver;
-        if (driver) next.driver = driver;
-        else delete next.driver;
-      }
+      if (driver) next.driver = driver;
+      else if (previous) delete next.driver;
     } else if (previous && (!allowEffectiveTarget || localChanged)) {
       // An older row was rejected: keep the Agent-derived presentation fields
       // atomically with the effective target instead of flashing the old Agent.
+      const driver = resolveSessionDriver(instanceId, {
+        instanceId: previous.effectiveTarget?.instanceId ?? previous.executionInstanceId,
+        agent: previous.agent,
+      }, previous);
       next.agent = previous.agent;
-      const driver = previous.driver ?? byId(instanceId)?.agents.find((agent) => agent.name === previous.agent)?.driver;
       if (driver) next.driver = driver;
       else delete next.driver;
       if (localChanged && previous.executionInstanceId !== undefined) next.executionInstanceId = previous.executionInstanceId;
@@ -1299,8 +1323,11 @@ export const useInstancesStore = defineStore("instances", () => {
    *  read; a remote target only exposes its published allowlist. */
   async function loadExecutionAgents(instanceId: string, executionInstanceId?: string): Promise<AgentDto[]> {
     if (!executionInstanceId || executionInstanceId === instanceId) return byId(instanceId)?.agents ?? [];
+    remoteExecutionAgents.delete(executionInstanceId);
     const result = unwrap(await api.rpc<{ agents: AgentDto[] }>(instanceId, "control.agents.list", { instanceId: executionInstanceId }));
-    return Array.isArray(result.agents) ? result.agents : [];
+    const agents = Array.isArray(result.agents) ? result.agents : [];
+    remoteExecutionAgents.set(executionInstanceId, agents);
+    return agents;
   }
 
   // loadFormOptions already refreshes agents + workspaces + catalog in one shot,
