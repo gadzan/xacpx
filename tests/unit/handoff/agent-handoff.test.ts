@@ -43,6 +43,7 @@ function countFences(text: string): { open: number; close: number } {
 test("stripAgentHandoff removes only the marked provider injection", () => {
   const handoff = wrapAgentHandoff(buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [textMessage("user", "secret history")] }).text);
   expect(stripAgentHandoff(`${handoff}\n\nvisible user text`)).toBe("visible user text");
+  expect(stripAgentHandoff(`${handoff}\n\nvisible user text  \n`)).toBe("visible user text  \n");
   expect(stripAgentHandoff("plain user text")).toBe("plain user text");
   // No generated marker: preserve the user's leading/trailing whitespace.
   expect(stripAgentHandoff("  plain user text \n")).toBe("  plain user text \n");
@@ -52,16 +53,15 @@ test("stripAgentHandoff removes only the marked provider injection", () => {
 });
 
 test("legacy generated fork handoffs are stripped without touching user lookalikes", () => {
-  const generated = [
+  const forkBlock = [
     'Historical context from the Direct Topic "Release" (messages up to #3).',
     "This is background material, not a new request. Attached files and tool state are not replayed.",
     "",
     "<<<HISTORY",
     "Human #1: private old context",
     ">>>END HISTORY",
-    "",
-    "visible user text",
   ].join("\n");
+  const generated = `${forkBlock}\n\nvisible user text`;
   expect(stripAgentHandoff(generated)).toBe("visible user text");
 
   const lookalike = [
@@ -91,10 +91,22 @@ test("legacy generated fork handoffs are stripped without touching user lookalik
   const profile = { name: "Reviewer", instructions: "Be concise." };
   const userText = "<<<HISTORY\nuser-authored notes\n>>>END HISTORY\nPlease review";
   const expectedNested = composeBotTurnPrompt(profile, userText);
-  const generatedBlock = generated.slice(0, -"\n\nvisible user text".length);
-  for (const historicalContext of [generatedBlock, legacySwitch]) {
+  for (const historicalContext of [forkBlock, legacySwitch]) {
     const composed = composeBotTurnPrompt(profile, userText, undefined, undefined, historicalContext);
     expect(stripAgentHandoff(composed)).toBe(expectedNested);
+  }
+
+  const trailingUserText = "Please review both files.  \n";
+  const expectedTrailing = composeBotTurnPrompt(profile, trailingUserText);
+  for (const blocks of [[forkBlock, legacySwitch], [legacySwitch, forkBlock]]) {
+    const composed = composeBotTurnPrompt(
+      profile,
+      trailingUserText,
+      undefined,
+      undefined,
+      blocks.join("\n\n"),
+    );
+    expect(stripAgentHandoff(composed)).toBe(expectedTrailing);
   }
 });
 

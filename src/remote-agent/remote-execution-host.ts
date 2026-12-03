@@ -19,6 +19,8 @@ import type {
 } from "@ganglion/xacpx-relay-protocol";
 import type { RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk";
 
+import { isAgentInteractionQuestion } from "../bridge/engine/runtime/agent-interaction-question";
+
 import { createAcpClient, type AcpClientOptions } from "../acp/acp-client";
 import { inspectNativeAcpModels } from "../acp/acp-model-inspector";
 import { AcpSessionStore, type AcpSessionMessagePart } from "../acp/acp-session-store";
@@ -171,8 +173,11 @@ export class RemoteExecutionHost {
 
   private permissionResponse(
     request: RequestPermissionRequest,
-    outcome: RuntimePermissionOutcome,
+    outcome: RuntimePermissionOutcome | { outcome: "selected"; optionId: string },
   ): RequestPermissionResponse {
+    if (typeof outcome === "object") {
+      return { outcome: { outcome: "selected", optionId: outcome.optionId } };
+    }
     const decision = toUpstreamPermissionDecision(outcome, readOfferedPermissionOptions(request));
     return decision.outcome === "selected"
       ? { outcome: { outcome: "selected", optionId: decision.optionId } }
@@ -190,7 +195,10 @@ export class RemoteExecutionHost {
     const availableOutcomes = [...new Set(request.options.map((entry) => entry.kind))]
       .filter((kind): kind is "allow_once" | "allow_always" | "reject_once" | "reject_always" =>
         kind === "allow_once" || kind === "allow_always" || kind === "reject_once" || kind === "reject_always");
-    if (availableOutcomes.length === 0) return this.permissionResponse(request, "reject_once");
+    // A question carries answers, not permission kinds. Send it even when no
+    // kind matches; A recognizes it before policy and renders the answers.
+    const question = isAgentInteractionQuestion(request);
+    if (!question && availableOutcomes.length === 0) return this.permissionResponse(request, "reject_once");
     const requestId = `perm-${randomUUID()}`;
     const raw = request as unknown as Record<string, unknown>;
     const toolCall = request.toolCall as unknown as Record<string, unknown> | undefined;
@@ -215,11 +223,15 @@ export class RemoteExecutionHost {
           ...(raw.inferredKind !== undefined ? { inferredKind: raw.inferredKind } : {}),
           policyGeneration: 0,
           workerGeneration: "remote",
+          agentName: session.agent,
           ...(session.activeInteractionId ? { interactionId: session.activeInteractionId } : {}),
           availableOutcomes,
         },
-      }) as { outcome?: unknown } | undefined;
+      }) as { outcome?: unknown; optionId?: unknown } | undefined;
       const outcome = result?.outcome;
+      if (outcome === "selected" && typeof result?.optionId === "string") {
+        return this.permissionResponse(request, { outcome: "selected", optionId: result.optionId });
+      }
       return this.permissionResponse(
         request,
         outcome === "allow_once" || outcome === "allow_always"

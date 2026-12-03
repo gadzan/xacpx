@@ -879,6 +879,7 @@ export async function buildApp(
               : {}),
           },
           broker: permissionBroker,
+          ...(elicitationBroker ? { elicitationBroker } : {}),
           request: params as unknown as RuntimePermissionInteractionRequest,
         });
       }

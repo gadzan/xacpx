@@ -22,6 +22,8 @@ import {
   type RemoteSessionTransport,
 } from "../../../src/remote-agent/remote-session-client";
 import { RemoteSessionTransportAdapter } from "../../../src/remote-agent/remote-session-transport";
+import { resolveRemotePermissionRequest } from "../../../src/remote-agent/remote-interaction-authority";
+import type { RuntimePermissionInteractionRequest } from "../../../src/permissions/permission-types";
 import type { ResolvedSession } from "../../../src/transport/types";
 import type { XacpxRuntimeEvent } from "../../../src/bridge/engine/runtime/runtime-contract";
 
@@ -80,6 +82,18 @@ async function handle(message) {
         ],
       });
       update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "permission:" + JSON.stringify(permission.result) } });
+      return respond(id, { stopReason: "end_turn" });
+    }
+    if (promptText === "question") {
+      const question = await request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "interaction_question_1", title: "Pick a release channel", kind: "other" },
+        options: [
+          { optionId: "stable", name: "Stable", kind: "allow_once" },
+          { optionId: "canary", name: "Canary", kind: "allow_once" },
+        ],
+      });
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "question:" + JSON.stringify(question.result) } });
       return respond(id, { stopReason: "end_turn" });
     }
     if (promptText === "elicit") {
@@ -389,6 +403,44 @@ describe("RemoteExecutionHost + RemoteSessionClient over real Relay Hub", () => 
     });
     expect(interactions[1]!.params).toMatchObject({ interactionId: "turn-elicit", agentName: "mock" });
     expect(JSON.stringify(interactions)).not.toContain(stack.workspaceA);
+
+    await stack.client.closeSession(opened.leaseId);
+  });
+
+  test("a question-style permission returns the selected answer even under approve-all", async () => {
+    const stack = await makeStack();
+    stacks.push(stack);
+    const interactions: Array<Record<string, unknown>> = [];
+    const elicitations: unknown[] = [];
+    stack.client.setInteractionHandler(async (request) => {
+      if (request.method !== "resolvePermissionRequest") return { action: "cancel" };
+      interactions.push(request.params);
+      return await resolveRemotePermissionRequest({
+        config: { permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+        broker: { requestPermission: async () => { throw new Error("tool broker must not run"); } } as never,
+        elicitationBroker: {
+          resolveElicitation: async (input) => {
+            elicitations.push(input);
+            return { action: "accept", content: { answer: "canary" } };
+          },
+        } as never,
+        request: request.params as unknown as RuntimePermissionInteractionRequest,
+      });
+    });
+
+    const opened = await stack.client.openSession({ targetInstanceId: stack.b.id, agent: "mock" });
+    const turn = await stack.client.prompt(opened.leaseId, "question", { interactionId: "turn-question" });
+    const events = await collect(turn.events);
+    expect(await turn.result).toMatchObject({ status: "completed" });
+    expect(events.filter((event) => event.type === "text_delta").map((event) => (event as any).text).join(""))
+      .toContain('question:{"outcome":{"outcome":"selected","optionId":"canary"}}');
+    expect(interactions).toHaveLength(1);
+    expect(interactions[0]).toMatchObject({
+      agentName: "mock",
+      interactionId: "turn-question",
+      raw: { toolCall: { toolCallId: "interaction_question_1", title: "Pick a release channel" } },
+    });
+    expect(elicitations).toHaveLength(1);
 
     await stack.client.closeSession(opened.leaseId);
   });
