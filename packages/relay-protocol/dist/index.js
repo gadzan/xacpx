@@ -2847,6 +2847,19 @@ var validateAgentsList2 = (value) => {
   const o = isObj(value) ? value : null;
   return o && hasOnlyKeys(o, AGENTS_LIST_KEYS) && isBoundedStr(o.targetInstanceId, MAX_REMOTE_ID_LENGTH) && optionalBounded(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH) ? o : null;
 };
+function parseRemoteAgentsListResult(value) {
+  const root = isObj(value) ? value : null;
+  if (!root || !hasOnlyKeys(root, { agents: true }) || !Array.isArray(root.agents))
+    return null;
+  const agents = [];
+  for (const entry of root.agents) {
+    const agent = isObj(entry) ? entry : null;
+    if (!agent || !hasOnlyKeys(agent, { name: true, driver: true }) || !isBoundedStr(agent.name, MAX_REMOTE_AGENT_LENGTH) || agent.driver !== undefined && !isBoundedStr(agent.driver, MAX_REMOTE_AGENT_LENGTH))
+      return null;
+    agents.push({ name: agent.name, driver: agent.driver });
+  }
+  return { agents };
+}
 var validateHistory = (value) => {
   const o = isObj(value) ? value : null;
   return o && hasOnlyKeys(o, HISTORY_KEYS) && leaseFields(o) && isBoundedStr(o.sessionId, MAX_REMOTE_SESSION_ID_LENGTH) && (o.limit === undefined || isIntInRange(o.limit, 1, 1000)) ? o : null;
@@ -3773,6 +3786,7 @@ export {
   parseDesktopPrepareResult,
   parseJevSettings,
   parseJevTestResult,
+  parseRemoteAgentsListResult,
   parseRemoteExecCallPayload,
   parseRemoteSessionEventPayload,
   parseRemoteSessionPayload,

@@ -5,6 +5,7 @@ import {
   MAX_REMOTE_ID_LENGTH,
   MSG,
   parseRemoteExecCallPayload,
+  parseRemoteAgentsListResult,
   parseRemoteSessionEventPayload,
   parseRemoteSessionPayload,
 } from "../src/index";
@@ -33,6 +34,8 @@ describe("remote session protocol", () => {
     expect(parseRemoteSessionPayload(MSG.remoteSessionSetEffort, { ...lease, sessionId: "s", effort: "high" })).toMatchObject({ effort: "high" });
     expect(parseRemoteSessionPayload(MSG.remoteModelCatalogRead, { ...lease, agent: "codex", probe: true })).toMatchObject({ probe: true });
     expect(parseRemoteSessionPayload(MSG.remoteAgentsList, { targetInstanceId: "b" })).toEqual({ targetInstanceId: "b" });
+    expect(parseRemoteAgentsListResult({ agents: [{ name: "alpha", driver: "omp" }, { name: "beta" }] }))
+      .toEqual({ agents: [{ name: "alpha", driver: "omp" }, { name: "beta", driver: undefined }] });
     expect(parseRemoteSessionPayload(MSG.remoteSessionNativeHistory, { ...lease, sessionId: "s", limit: 20 })).toMatchObject({ limit: 20 });
   });
 
@@ -48,6 +51,9 @@ describe("remote session protocol", () => {
     expect(parseRemoteSessionEventPayload({ leaseId: "l", runId: "r", seq: 1.5, event: { type: "text" } })).toBeNull();
     expect(parseRemoteSessionEventPayload({ leaseId: "l", runId: "r", seq: 0, event: { type: "unknown" } })).toBeNull();
     expect(parseRemoteSessionEventPayload({ leaseId: "l", runId: "r", seq: 0, event: { type: "text", text: "x".repeat(MAX_REMOTE_EVENT_TEXT_CHARS + 1) } })).toBeNull();
+    expect(parseRemoteAgentsListResult({ agents: [{ name: "alpha", driver: 3 }] })).toBeNull();
+    expect(parseRemoteAgentsListResult({ agents: [{ name: "alpha", driver: "omp", extra: true }] })).toBeNull();
+    expect(parseRemoteAgentsListResult({ agents: [], extra: true })).toBeNull();
   });
 
   test("reverse exec validates call identity and rejects credential-bearing params", () => {

@@ -285,7 +285,8 @@ export interface ControlSessionInfo {
 
 export interface ControlAgentInfo {
   name: string;
-  driver: string;
+  /** Undefined when the execution instance did not publish a trustworthy driver. */
+  driver?: string;
 }
 
 /** An agent-native (acpx-owned) session available to attach as a new logical session. */
@@ -3008,8 +3009,9 @@ export class ControlService {
     const list = this.deps.transport?.listRemoteAgents;
     if (!list) throw new Error("remote agent discovery is unavailable");
     const remote = await list.call(this.deps.transport, target);
-    const local = new Map((this.deps.agents?.list?.() ?? []).map((agent) => [agent.name, agent]));
-    return remote.map((agent) => local.get(agent.name) ?? { name: agent.name, driver: agent.driver ?? agent.name });
+    // The execution machine owns driver identity. Never fill a missing remote
+    // driver from A's same-named local agent: the adapters may differ.
+    return remote.map((agent) => ({ name: agent.name, driver: agent.driver }));
   }
 
   private async assertRemoteAgentTarget(instanceId: string, agent: string, workspace: string, model?: string, effort?: string): Promise<void> {

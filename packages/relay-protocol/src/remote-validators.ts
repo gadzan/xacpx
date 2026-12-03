@@ -13,6 +13,7 @@ import {
   MSG,
   type RemoteExecCallPayload,
   type RemoteAgentsListPayload,
+  type RemoteAgentsListResult,
   type RemoteModelCatalogReadPayload,
   type RemoteSessionCancelPayload,
   type RemoteSessionClosePayload,
@@ -182,6 +183,21 @@ const validateAgentsList: (value: unknown) => RemoteAgentsListPayload | null = (
     && optionalBounded(o.sourceInstanceId, MAX_REMOTE_ID_LENGTH)
     ? o as unknown as RemoteAgentsListPayload : null;
 };
+
+/** Validate the B-side directory result without guessing a driver when omitted. */
+export function parseRemoteAgentsListResult(value: unknown): RemoteAgentsListResult | null {
+  const root = isObj(value) ? value : null;
+  if (!root || !hasOnlyKeys(root, { agents: true }) || !Array.isArray(root.agents)) return null;
+  const agents: RemoteAgentsListResult["agents"] = [];
+  for (const entry of root.agents) {
+    const agent = isObj(entry) ? entry : null;
+    if (!agent || !hasOnlyKeys(agent, { name: true, driver: true })
+      || !isBoundedStr(agent.name, MAX_REMOTE_AGENT_LENGTH)
+      || (agent.driver !== undefined && !isBoundedStr(agent.driver, MAX_REMOTE_AGENT_LENGTH))) return null;
+    agents.push({ name: agent.name, driver: agent.driver });
+  }
+  return { agents };
+}
 
 const validateHistory: (value: unknown) => RemoteSessionNativeHistoryPayload | null = (value) => {
   const o = isObj(value) ? value : null;

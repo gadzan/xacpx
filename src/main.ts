@@ -573,7 +573,9 @@ export async function buildApp(
   }
   const runtimeRoot = dirname(paths.configPath);
   const remoteAgentOverrides: Record<string, string | string[]> = {};
+  const remoteAgentDrivers: Record<string, string | undefined> = {};
   for (const [name, agent] of Object.entries(config.agents)) {
+    remoteAgentDrivers[name] = agent.driver || undefined;
     if (agent.argv) remoteAgentOverrides[name] = [...agent.argv];
     else if (agent.command) remoteAgentOverrides[name] = agent.command;
   }
@@ -581,6 +583,7 @@ export async function buildApp(
     ? new RemoteHostService({
         stateDir: join(runtimeRoot, "remote-agent"),
         allowedAgents: config.remoteExecution.allowedAgents,
+        agentDrivers: remoteAgentDrivers,
         agentOverrides: remoteAgentOverrides,
         ...(config.transport.agentEnvAllow ? { agentProcessEnvAllow: config.transport.agentEnvAllow } : {}),
         ...(config.transport.agentEnvBlock ? { agentProcessEnvBlock: config.transport.agentEnvBlock } : {}),

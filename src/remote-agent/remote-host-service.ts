@@ -13,6 +13,8 @@ export type RemoteHostSender = RemoteAgentSender;
 export interface RemoteHostServiceOptions extends Omit<RemoteExecutionHostOptions, "allowRemoteExecution" | "transportFactory"> {
   /** Secure default: no local agent is exposed until explicitly allowlisted. */
   allowedAgents?: readonly string[];
+  /** Driver identity published by B for each exposed agent. Unknown stays undefined. */
+  agentDrivers?: Readonly<Record<string, string | undefined>>;
   allowRemoteExecution?: (agent: string) => boolean;
 }
 
@@ -32,10 +34,12 @@ export class RemoteHostService {
   private readonly allowedAgents: ReadonlySet<string>;
   private sender: RemoteHostSender | undefined;
   private readonly allow: (agent: string) => boolean;
+  private readonly agentDrivers: Readonly<Record<string, string | undefined>>;
 
   constructor(options: RemoteHostServiceOptions) {
     const allowed = new Set(options.allowedAgents ?? []);
     this.allowedAgents = allowed;
+    this.agentDrivers = options.agentDrivers ?? {};
     this.allow = options.allowRemoteExecution ?? ((agent) => allowed.has(agent));
     this.host = new RemoteExecutionHost({
       stateDir: options.stateDir,
@@ -85,7 +89,7 @@ export class RemoteHostService {
       case MSG.remoteSessionSetEffort:
         return await this.host.handleSetEffort(payload as unknown as Parameters<RemoteExecutionHost["handleSetEffort"]>[0]);
       case MSG.remoteAgentsList:
-        return { agents: [...this.allowedAgents].map((name) => ({ name })) };
+        return { agents: [...this.allowedAgents].map((name) => ({ name, driver: this.agentDrivers[name] })) };
       case MSG.remoteModelCatalogRead:
         return await this.host.handleReadModelCatalog(payload as unknown as Parameters<RemoteExecutionHost["handleReadModelCatalog"]>[0]);
       case MSG.remoteSessionNativeHistory:
