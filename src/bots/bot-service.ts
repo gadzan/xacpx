@@ -478,11 +478,10 @@ export class BotService {
   }
 
   /** True once the Bot materialized any runtime (direct or group-member).
-   *  Agent changes lock on this. Workspace-default changes lock only on
-   *  direct runtime: Group Topics always carry an explicit workspace, so the
-   *  Bot default never applies to member sessions. A persisted Direct
-   *  Conversation alone keeps delete fail-closed via bot_in_use but must NOT
-   *  permanently lock identity. */
+   *  Workspace-default locks remain runtime-specific: Group Topics normally
+   *  carry an explicit workspace, while per-member Groups read the Bot default.
+   *  A persisted Direct Conversation alone keeps delete fail-closed via
+   *  bot_in_use but must NOT permanently lock identity. */
   hasRuntime(id: string): boolean {
     this.getBot(id);
     return this.hasMaterializedRuntime(id);
@@ -527,12 +526,15 @@ export class BotService {
         this.assertOpen();
         this.rejectUnsupportedCwd(patch);
         const existing = this.getBot(id);
-        if (patch.agent !== undefined && patch.agent !== existing.agent && this.hasMaterializedRuntime(id)) {
-          throw new BotError("runtime_identity_locked", `bot "${id}" agent cannot change while a runtime exists`);
+        // Direct Topics may switch engines at the next send boundary. Group
+        // member snapshots still pin the Bot agent because Group Topics have
+        // no switch workflow of their own.
+        if (patch.agent !== undefined && patch.agent !== existing.agent && this.hasGroupMemberRuntime(id)) {
+          throw new BotError("runtime_identity_locked", `bot "${id}" agent cannot change while a Group runtime exists`);
         }
         // Group Topics always carry an explicit workspace (Bot default never
         // applies to member sessions), so only direct runtime locks the
-        // workspace default. Agent changes stay locked by any runtime.
+        // workspace default.
         if (patch.workspace !== undefined && patch.workspace !== existing.workspace && this.hasDefaultWorkspaceRuntime(id)) {
           throw new BotError("runtime_identity_locked", `bot "${id}" workspace cannot change while a runtime exists`);
         }
@@ -1059,6 +1061,13 @@ export class BotService {
     return id.startsWith("bot_") ? id : createBotId(() => id);
   }
 
+  /** Validate an agent before a Topic switch intent is persisted. */
+  assertAgentRegistered(agent: string): void {
+    if (!this.config.agents[agent]) {
+      throw new BotError("agent_not_registered", `agent "${agent}" is not registered`);
+    }
+  }
+
   private requireIdentity(input: Pick<CreateBotInput, "name" | "agent" | "workspace">, claimsDedicatedWorkspace = false): Pick<BotProfile, "name" | "agent" | "workspace"> {
     const name = input.name.trim();
     if (!name) {
@@ -1067,9 +1076,7 @@ export class BotService {
     if (name.length > NAME_MAX) {
       throw new BotError("name_too_long", `bot name must be at most ${NAME_MAX} characters`);
     }
-    if (!this.config.agents[input.agent]) {
-      throw new BotError("agent_not_registered", `agent "${input.agent}" is not registered`);
-    }
+    this.assertAgentRegistered(input.agent);
     if (!this.config.workspaces[input.workspace]) {
       throw new BotError("workspace_not_registered", `workspace "${input.workspace}" is not registered`);
     }
@@ -1406,7 +1413,7 @@ export class BotService {
   }
 
   /** Only runtimes that actually read the Bot's workspace block changing it.
-   *  Agent changes stay locked by any runtime; workspace changes do not. */
+   *  Agent changes are locked by Group runtimes, not Direct Topics. */
   private hasDefaultWorkspaceRuntime(botId: string): boolean {
     const hasDefaultWorkspaceBinding = Object.values(this.state.bot_runtime_bindings).some((binding) => {
       if (binding.scope === "bot-direct") return binding.botId === botId;

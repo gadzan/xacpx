@@ -11,6 +11,7 @@ import {
   type RelayEnvelope,
   type ScheduledTaskDto,
   type SessionHistoryRowDto,
+  type SwitchTargetDto,
 } from "@ganglion/xacpx-relay-protocol";
 import type { PublicControlService } from "xacpx/plugin-api";
 import { toolUseEventToStepDto } from "./tool-presentation";
@@ -97,6 +98,32 @@ const CONNECTOR_TIMEOUT_EXEMPT_TYPES: ReadonlySet<string> = new Set([
   // the shared response reserve), so this bridge never bounds it at all.
   // `interactionRespond` never arrives as a request in this direction either.
 ]);
+
+/** Optional on older daemons; the dispatch guards each method before calling it. */
+interface SwitchIntentControl {
+  setSessionSwitchIntent(
+    chatKey: string,
+    sessionAlias: string,
+    target: SwitchTargetDto,
+    reason?: string,
+  ): unknown;
+  cancelSessionSwitchIntent(
+    chatKey: string,
+    sessionAlias: string,
+    expectedRevision?: number,
+  ): unknown;
+  setTopicSwitchIntent(
+    conversationId: string,
+    topicId: string,
+    target: SwitchTargetDto,
+    reason?: string,
+  ): unknown;
+  cancelTopicSwitchIntent(
+    conversationId: string,
+    topicId: string,
+    expectedRevision?: number,
+  ): unknown;
+}
 
 export interface ControlBridgeOptions {
   trustedConversationPolicyPrompt?: (
@@ -267,6 +294,7 @@ async function dispatchControlRequest(
   trustedConversationPolicyPrompt?: ControlBridgeOptions["trustedConversationPolicyPrompt"],
 ): Promise<unknown> {
   const payload = envelope.payload;
+  const switchControl = control as unknown as SwitchIntentControl;
   switch (envelope.type) {
     case MSG.sessionsList: {
       const input = parseControlPayload(MSG.sessionsList, payload);
@@ -404,6 +432,31 @@ async function dispatchControlRequest(
           `${MSG.sessionsFork}: malformed payload`,
         );
       return await control.forkSession(input);
+    }
+    case MSG.sessionSwitchSet: {
+      const input = parseControlPayload(MSG.sessionSwitchSet, payload);
+      if (!input) return errorPayload("invalid-payload", `${MSG.sessionSwitchSet}: malformed payload`);
+      if (typeof switchControl.setSessionSwitchIntent !== "function") {
+        return errorPayload("unsupported-rpc", "daemon does not support Session switch intents");
+      }
+      return await switchControl.setSessionSwitchIntent(
+        input.chatKey,
+        input.sessionAlias,
+        input.target,
+        input.reason,
+      );
+    }
+    case MSG.sessionSwitchCancel: {
+      const input = parseControlPayload(MSG.sessionSwitchCancel, payload);
+      if (!input) return errorPayload("invalid-payload", `${MSG.sessionSwitchCancel}: malformed payload`);
+      if (typeof switchControl.cancelSessionSwitchIntent !== "function") {
+        return errorPayload("unsupported-rpc", "daemon does not support Session switch intents");
+      }
+      return await switchControl.cancelSessionSwitchIntent(
+        input.chatKey,
+        input.sessionAlias,
+        input.expectedRevision ?? input.controlRevision,
+      );
     }
     case MSG.agentsList:
       return { agents: control.listAgents() };
@@ -1272,6 +1325,31 @@ async function dispatchControlRequest(
       const input = parseControlPayload(MSG.topicsPreview, payload);
       if (!input) return errorPayload("invalid-payload", `${MSG.topicsPreview}: malformed payload`);
       return { impact: control.previewTopic(input.conversationId, input.topicId) };
+    }
+    case MSG.topicsSwitchSet: {
+      const input = parseControlPayload(MSG.topicsSwitchSet, payload);
+      if (!input) return errorPayload("invalid-payload", `${MSG.topicsSwitchSet}: malformed payload`);
+      if (typeof switchControl.setTopicSwitchIntent !== "function") {
+        return errorPayload("unsupported-rpc", "daemon does not support Topic switch intents");
+      }
+      return await switchControl.setTopicSwitchIntent(
+        input.conversationId,
+        input.topicId,
+        input.target,
+        input.reason,
+      );
+    }
+    case MSG.topicsSwitchCancel: {
+      const input = parseControlPayload(MSG.topicsSwitchCancel, payload);
+      if (!input) return errorPayload("invalid-payload", `${MSG.topicsSwitchCancel}: malformed payload`);
+      if (typeof switchControl.cancelTopicSwitchIntent !== "function") {
+        return errorPayload("unsupported-rpc", "daemon does not support Topic switch intents");
+      }
+      return await switchControl.cancelTopicSwitchIntent(
+        input.conversationId,
+        input.topicId,
+        input.expectedRevision ?? input.controlRevision,
+      );
     }
     case MSG.groupsCreate: {
       const input = parseControlPayload(MSG.groupsCreate, payload);

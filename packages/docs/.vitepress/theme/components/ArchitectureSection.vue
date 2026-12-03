@@ -33,14 +33,14 @@ const nodes = computed<Node[]>(() =>
         { key: 'chat', title: '聊天频道', sub: '微信 · 飞书 · 元宝', icon: chatIcon },
         { key: 'router', title: '路由', sub: '斜杠命令 + 提示词', icon: routerIcon },
         { key: 'sessions', title: '会话映射', sub: '逻辑 ↔ 传输', icon: sessionsIcon },
-        { key: 'transport', title: '传输层', sub: 'acpx-cli · acpx-bridge', icon: transportIcon },
+        { key: 'transport', title: '传输层', sub: 'acpx-bridge', icon: transportIcon },
         { key: 'agent', title: 'acpx → Agent', sub: 'Codex · Claude Code · Gemini', icon: agentIcon },
       ]
     : [
         { key: 'chat', title: 'Chat channel', sub: 'WeChat · Feishu · Yuanbao', icon: chatIcon },
         { key: 'router', title: 'Router', sub: 'slash commands + prompts', icon: routerIcon },
         { key: 'sessions', title: 'Sessions', sub: 'logical ↔ transport', icon: sessionsIcon },
-        { key: 'transport', title: 'Transport', sub: 'acpx-cli · acpx-bridge', icon: transportIcon },
+        { key: 'transport', title: 'Transport', sub: 'acpx-bridge', icon: transportIcon },
         { key: 'agent', title: 'acpx → Agent', sub: 'Codex · Claude Code · Gemini', icon: agentIcon },
       ],
 );

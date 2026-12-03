@@ -659,6 +659,11 @@ export interface ConversationStore {
   /** Atomically write the switch audit row + system timeline boundary and
    *  consume the matching pending intent. */
   recordAgentSwitchCommit(input: AgentSwitchCommitInput): ConversationMessage;
+  /** Latest committed target in the current clear epoch, including consumed boundaries. */
+  getLatestTopicAgentSwitch(topicId: string): AgentSwitchRecord | undefined;
+  markAgentSwitchResumeUsed(switchId: string): void;
+  /** Replace a prepared resume handoff after eager resume fails. */
+  updateAgentSwitchHandoff(switchId: string, handoffText: string, handoffMode: HandoffMode): void;
   peekUnconsumedAgentSwitchHandoff(topicId: string): AgentSwitchRecord | undefined;
   markAgentSwitchConsumed(switchId: string, consumedAt: string): void;
   /** Cold-start projection of the last unconsumed boundary into the handoff registry. */

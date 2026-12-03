@@ -79,13 +79,18 @@ describe("topic switch persistence", () => {
       expect(message.role).toBe("system");
       expect(message.agentSwitch).toMatchObject({ switchId: "switch-1", fromTarget: from, toTarget: to, handoffMode: "full", clearEpoch: 1 });
       expect(store.getPendingTopicSwitch(TOPIC)).toBeUndefined();
+      expect(store.getLatestTopicAgentSwitch(TOPIC)?.switchId).toBe("switch-1");
+      store.markAgentSwitchResumeUsed("switch-1");
+      store.updateAgentSwitchHandoff("switch-1", "UPDATED", "delta");
+      expect(store.getLatestTopicAgentSwitch(TOPIC)).toMatchObject({ resumeUsed: true, handoffText: "UPDATED", handoffMode: "delta" });
+      expect(store.getMessage(message.id)?.agentSwitch).toMatchObject({ resumeUsed: true, handoffMode: "delta" });
       expect(store.recordAgentSwitchCommit(input).id).toBe(message.id);
       expect(store.listMessages({ conversationId: CONV, topicId: TOPIC, limit: 10 })).toHaveLength(before + 1);
       expect(accepted.message.id).toBeTruthy();
     } finally { store.close(); }
   });
 
-  test("peek and consumption are idempotent; a newer user row prevents replay", async () => {
+  test("peek and consumption are idempotent; an unconsumed handoff survives command turns", async () => {
     const { store, accepted } = await acceptedStore();
     try {
       const pending = store.setPendingTopicSwitch({ topicId: TOPIC, target: to });
@@ -103,6 +108,9 @@ describe("topic switch persistence", () => {
       expect(store.rebuildPendingSwitchHandoffs(TOPIC).peek(TOPIC, 1)?.text).toBe("NEW");
       store.cancelRun(accepted.run.id, NOW);
       store.acceptRequest({ conversationId: CONV, topicId: TOPIC, requestId: "req-2", botId: BOT, content: "new user", profileSnapshot: snapshot(), now: NOW });
+      expect(store.peekUnconsumedAgentSwitchHandoff(TOPIC)?.switchId).toBe("switch-3");
+      expect(store.rebuildPendingSwitchHandoffs(TOPIC).peek(TOPIC, 1)?.text).toBe("NEW");
+      store.markAgentSwitchConsumed("switch-3", NOW);
       expect(store.rebuildPendingSwitchHandoffs(TOPIC).peek(TOPIC, 1)).toBeUndefined();
       expect(message.agentSwitch?.switchId).toBe("switch-2");
     } finally { store.close(); }

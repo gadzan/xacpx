@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
-import { BotRuntimeManager } from "../../../src/bots/bot-runtime-manager";
+import { BotRuntimeManager, type BotRuntimeManagerOptions } from "../../../src/bots/bot-runtime-manager";
 import { BotService } from "../../../src/bots/bot-service";
 import type { AppConfig } from "../../../src/config/types";
 import { ConversationDispatcher } from "../../../src/conversations/conversation-dispatcher";
 import { ConversationError } from "../../../src/conversations/conversation-error";
 import { ConversationRunService } from "../../../src/conversations/conversation-run-service";
+import type { ConversationProductEvent } from "../../../src/conversations/conversation-product-events";
 import type { ConversationTurnRunInput, ConversationTurnRunResult } from "../../../src/conversations/conversation-turn-runner";
 import { SqliteConversationStore } from "../../../src/conversations/sqlite-conversation-store";
 import { MAX_FORK_HANDOFF_CHARS } from "../../../src/conversations/topic-fork-handoff";
@@ -30,8 +31,13 @@ class RecordingRunner {
   next = 0;
   /** Set to fail the next N runs before any text would be produced. */
   failNext = 0;
+  nextGate?: Promise<void>;
+  onCall?: () => void;
   async run(input: ConversationTurnRunInput): Promise<ConversationTurnRunResult> {
     this.calls.push(input);
+    this.onCall?.();
+    if (this.nextGate) await this.nextGate;
+    this.nextGate = undefined;
     if (this.failNext > 0) {
       this.failNext -= 1;
       return { status: "failed", reason: "provider_rejected" } as ConversationTurnRunResult;
@@ -43,14 +49,14 @@ class RecordingRunner {
   }
 }
 
-async function harness() {
+async function harness(options: Pick<BotRuntimeManagerOptions, "instanceId" | "switchCapabilities" | "resumeDirectEngine"> = {}) {
   const path = join(mkdtempSync(join(tmpdir(), "xacpx-direct-fork-")), "conversations.sqlite");
   const store = await SqliteConversationStore.open(path);
   const state = createEmptyState();
   const stateStore = { async save(_state: AppState) {}, async saveNow(_state: AppState) {} };
   const stateMutex = new AsyncMutex();
   const config = {
-    agents: { codex: { driver: "codex" } },
+    agents: { codex: { driver: "codex" }, claude: { driver: "claude" } },
     workspaces: { backend: { cwd: tmpdir() } },
     transport: { type: "acpx-bridge" },
     channel: { type: "weixin" },
@@ -58,9 +64,13 @@ async function harness() {
     plugins: [],
   } as unknown as AppConfig;
   const sessions = new SessionService(config, stateStore, state, { stateMutex });
+  const physical = { releaseCalls: 0, deleteCalls: 0, workerReleaseCalls: 0 };
   const releaseOwnedSession = createStrictOwnedSessionRelease({
     sessions,
-    transport: { async releaseLogicalSession() {}, async deleteSession() {} },
+    transport: {
+      async releaseLogicalSession() { physical.releaseCalls += 1; },
+      async deleteSession() { physical.deleteCalls += 1; },
+    },
   });
   const botIds = [BOT_ID, "bot_second"];
   const bots = new BotService(config, state, stateStore, { stateMutex, createId: () => botIds.shift() ?? crypto.randomUUID() });
@@ -71,6 +81,8 @@ async function harness() {
   const runtime = new BotRuntimeManager(bots, sessions, state, stateStore, {
     stateMutex,
     releaseOwnedSession,
+    releaseDirectWorker: async () => { physical.workerReleaseCalls += 1; },
+    ...options,
     forkHandoffs: {
       getTopicForkHandoff: (topicId: string) => store.getTopicForkHandoff(topicId),
     },
@@ -78,16 +90,20 @@ async function harness() {
   let clock = Date.parse(NOW);
   const now = () => new Date(clock++);
   const runner = new RecordingRunner();
+  const events: ConversationProductEvent[] = [];
+  const onProductEvent = (event: ConversationProductEvent) => { events.push(event); };
   const dispatcher = new ConversationDispatcher(store, runtime, runner, sessions, {
     now,
     ownerId: "owner",
     authorityEpoch: "epoch",
+    onProductEvent,
   });
   const service = new ConversationRunService(store, bots, runtime, dispatcher, sessions, state, stateStore, {
     now,
     stateMutex,
     autoKick: false,
     releaseOwnedSession,
+    onProductEvent,
   });
   const conversation = await service.getConversation(createDirectConversationId(BOT_ID));
   const topic = await service.createDirectTopic(BOT_ID, "Source");
@@ -103,11 +119,29 @@ async function harness() {
     await dispatcher.kick();
     return accepted;
   };
-  return { store, state, bots, runtime, runner, dispatcher, service, conversation, topic, send };
+  return { store, state, sessions, physical, events, bots, runtime, runner, dispatcher, service, conversation, topic, send };
 }
 
 function randomTopicId(): string {
   return `topic_${crypto.randomUUID()}`;
+}
+
+async function parkCurrentEngine(h: Awaited<ReturnType<typeof harness>>): Promise<void> {
+  const alias = h.runner.calls[0]!.sessionAlias;
+  const session = h.sessions.getLogicalSessionRecord(alias)!;
+  h.store.parkTopicEngine({
+    topicId: h.runner.calls[0]!.topicId,
+    anchor: {
+      instanceId: "local",
+      agent: session.agent,
+      agentLaunchKey: session.transport_agent_command?.join(" ") || session.agent,
+      cwd: h.sessions.getResolvedSessionByInternalAlias(alias)?.cwd ?? session.workspace,
+      agentSessionId: session.agent_session_id ?? session.logical_session_id,
+      transportSession: session.transport_session,
+      anchorSeq: 1,
+      parkedAt: NOW,
+    },
+  });
 }
 
 test("a Direct fork writes a handoff row, copies no rows, and marks the mode", async () => {
@@ -581,6 +615,212 @@ test("a message boundary from another Topic is refused", async () => {
       requestId: "fork-1",
       sourcePoint: { type: "message", messageId: foreignMessage.id },
     })).rejects.toMatchObject({ code: "topic_not_found" });
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a switch intent waits for the next turn and future snapshots keep the committed target", async () => {
+  const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: true, resumable: false }) });
+  try {
+    await h.send(h.topic.id, "first", "switch-1");
+    const alias = h.runner.calls[0]!.sessionAlias;
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    h.runner.nextGate = gate.promise;
+    h.runner.onCall = () => entered.resolve();
+    const active = h.send(h.topic.id, "active turn", "switch-2");
+    await entered.promise;
+
+    const pending = await h.service.setTopicSwitchIntent(
+      h.conversation.id,
+      h.topic.id,
+      { agent: "codex", model: "gpt-next", effort: "high" },
+      "finish the current turn",
+    );
+    expect(pending.revision).toBe(1);
+    expect(h.store.getPendingTopicSwitch(h.topic.id)?.target.model).toBe("gpt-next");
+    expect(h.events.some((event) => event.type === "conversations-changed")).toBe(true);
+    expect(h.sessions.getLogicalSessionRecord(alias)?.model).toBeUndefined();
+    expect(h.runner.calls[1]!.text.endsWith("active turn")).toBe(true);
+
+    gate.resolve();
+    await active;
+    await h.send(h.topic.id, "next turn", "switch-3");
+    expect(h.store.getPendingTopicSwitch(h.topic.id)).toBeUndefined();
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)?.toTarget.model).toBe("gpt-next");
+    expect(h.runner.calls[2]!.sessionAlias).toBe(alias);
+    expect(h.sessions.getLogicalSessionRecord(alias)).toMatchObject({ model: "gpt-next", effort: "high" });
+
+    const later = await h.send(h.topic.id, "later", "switch-4");
+    expect(later.run.profileSnapshot.execution).toMatchObject({ agent: "codex", model: "gpt-next", effort: "high" });
+    expect(h.sessions.getLogicalSessionRecord(alias)?.model).toBe("gpt-next");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a degraded model switch rebuilds once, parks native state, and never pollutes the human row", async () => {
+  const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: false, resumable: false }) });
+  try {
+    await h.send(h.topic.id, "history worth keeping", "degraded-1");
+    const oldAlias = h.runner.calls[0]!.sessionAlias;
+    const oldTransport = h.sessions.getLogicalSessionRecord(oldAlias)!.transport_session;
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "gpt-rebuild" });
+    const accepted = await h.send(h.topic.id, "continue", "degraded-2");
+    const call = h.runner.calls[1]!;
+
+    expect(call.sessionAlias).toBe(oldAlias);
+    expect(h.sessions.getLogicalSessionRecord(oldAlias)?.transport_session).not.toBe(oldTransport);
+    expect(h.sessions.getLogicalSessionRecord(oldAlias)?.model).toBe("gpt-rebuild");
+    expect(h.store.listTopicParkedEngines(h.topic.id)).toHaveLength(1);
+    expect(h.physical.deleteCalls).toBe(0);
+    expect(h.physical.workerReleaseCalls).toBe(1);
+    expect(call.text).toContain("Human #2: history worth keeping");
+    expect(call.text.endsWith("continue")).toBe(true);
+    expect(h.store.getMessage(accepted.run.requestMessageId)?.content).toBe("continue");
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full", consumed: true, resumeUsed: false });
+
+    await h.send(h.topic.id, "after", "degraded-3");
+    expect(h.runner.calls[2]!.text).not.toContain("history worth keeping");
+    expect(h.runner.calls[2]!.text).not.toContain("<<<HISTORY");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a rejected hot switch falls back to one rebuilt session with full history", async () => {
+  const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: true, resumable: false }) });
+  try {
+    await h.send(h.topic.id, "history before failed hot switch", "hot-fail-1");
+    const oldAlias = h.runner.calls[0]!.sessionAlias;
+    const oldTransport = h.sessions.getLogicalSessionRecord(oldAlias)!.transport_session;
+    h.runtime.setDirectSessionModelEffort = async () => { throw new Error("adapter rejected model"); };
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "unsupported-hot" });
+    await h.send(h.topic.id, "continue", "hot-fail-2");
+    expect(h.sessions.getLogicalSessionRecord(oldAlias)?.transport_session).not.toBe(oldTransport);
+    expect(h.runner.calls[1]!.text).toContain("history before failed hot switch");
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full", resumeUsed: false });
+  } finally {
+    h.store.close();
+  }
+});
+
+test("an agent switch evicts a failed eager resume and falls back to a full handoff", async () => {
+  let resumeCalls = 0;
+  const h = await harness({
+    switchCapabilities: () => ({ hotModelSwitch: true, resumable: true }),
+    resumeDirectEngine: async () => {
+      resumeCalls += 1;
+      throw new Error("native resume failed");
+    },
+  });
+  try {
+    await h.send(h.topic.id, "agent history", "agent-1");
+    await parkCurrentEngine(h);
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude", model: "sonnet" });
+    await h.send(h.topic.id, "continue on claude", "agent-2");
+
+    expect(resumeCalls).toBe(1);
+    expect(h.runner.calls[1]!.text).toContain("Human #2: agent history");
+    expect(h.runner.calls[1]!.text.endsWith("continue on claude")).toBe(true);
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.agent).toBe("claude");
+    expect(h.store.listTopicParkedEngines(h.topic.id)).toEqual([]);
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "full", resumeUsed: false });
+    expect(h.physical.deleteCalls).toBe(0);
+
+    const later = await h.send(h.topic.id, "still claude", "agent-3");
+    expect(later.run.profileSnapshot.execution.agent).toBe("claude");
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[2]!.sessionAlias)?.agent).toBe("claude");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a command turn keeps a switch handoff for the next real prompt", async () => {
+  const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: false, resumable: false }) });
+  try {
+    await h.send(h.topic.id, "history before switch", "command-switch-1");
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "codex", model: "gpt-command" });
+    await h.send(h.topic.id, "/status", "command-switch-2");
+    expect(h.runner.calls[1]!.text).toBe("/status");
+    expect(h.store.peekUnconsumedAgentSwitchHandoff(h.topic.id)?.handoffMode).toBe("full");
+
+    await h.send(h.topic.id, "real prompt", "command-switch-3");
+    expect(h.runner.calls[2]!.text).toContain("Human #2: history before switch");
+    expect(h.runner.calls[2]!.text.endsWith("real prompt")).toBe(true);
+    expect(h.store.peekUnconsumedAgentSwitchHandoff(h.topic.id)).toBeUndefined();
+    await h.send(h.topic.id, "after", "command-switch-4");
+    expect(h.runner.calls[3]!.text).not.toContain("history before switch");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("a successful eager resume is audited without replaying full history", async () => {
+  let runtime!: BotRuntimeManager;
+  let resumeCalls = 0;
+  const h = await harness({
+    switchCapabilities: () => ({ hotModelSwitch: true, resumable: true }),
+    resumeDirectEngine: async (input) => {
+      resumeCalls += 1;
+      return runtime.getOrCreateDirectSession({
+        botId: input.binding.botId,
+        conversationId: input.binding.conversationId,
+        topicId: input.binding.topicId,
+        execution: input.execution,
+        allowAgentSwitch: true,
+        assertStillDispatchable: input.assertStillDispatchable,
+      });
+    },
+  });
+  runtime = h.runtime;
+  try {
+    await h.send(h.topic.id, "native history", "resume-ok-1");
+    await parkCurrentEngine(h);
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
+    await h.send(h.topic.id, "continue natively", "resume-ok-2");
+
+    expect(resumeCalls).toBe(1);
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toMatchObject({ handoffMode: "delta", resumeUsed: true });
+    expect(h.runner.calls[1]!.text).not.toContain("Human: native history");
+    expect(h.runner.calls[1]!.text.endsWith("continue natively")).toBe(true);
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.agent).toBe("claude");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("clear voids pending and committed switch state for the next prompt", async () => {
+  const h = await harness({ switchCapabilities: () => ({ hotModelSwitch: true, resumable: false }) });
+  try {
+    const topicId = createDirectTopicId(BOT_ID);
+    await h.send(topicId, "old history", "clear-switch-1");
+    await h.service.setTopicSwitchIntent(h.conversation.id, topicId, { agent: "claude", model: "sonnet" });
+    await h.service.clearDefaultTopic(h.conversation.id, topicId, { requestId: "clear-switch", confirm: true, releaseBindings: true });
+    expect(h.store.getPendingTopicSwitch(topicId)).toBeUndefined();
+    expect(h.store.getLatestTopicAgentSwitch(topicId)).toBeUndefined();
+
+    const accepted = await h.send(topicId, "fresh start", "clear-switch-2");
+    expect(accepted.run.profileSnapshot.execution.agent).toBe("codex");
+    expect(h.sessions.getLogicalSessionRecord(h.runner.calls[1]!.sessionAlias)?.agent).toBe("codex");
+    expect(h.runner.calls[1]!.text).not.toContain("old history");
+    expect(h.runner.calls[1]!.text).not.toContain("<<<HISTORY");
+  } finally {
+    h.store.close();
+  }
+});
+
+test("cancelling an intent leaves the active runtime untouched", async () => {
+  const h = await harness();
+  try {
+    await h.send(h.topic.id, "first", "cancel-switch-1");
+    const alias = h.runner.calls[0]!.sessionAlias;
+    await h.service.setTopicSwitchIntent(h.conversation.id, h.topic.id, { agent: "claude" });
+    await h.service.cancelTopicSwitchIntent(h.conversation.id, h.topic.id);
+    await h.send(h.topic.id, "unchanged", "cancel-switch-2");
+    expect(h.runner.calls[1]!.sessionAlias).toBe(alias);
+    expect(h.store.getLatestTopicAgentSwitch(h.topic.id)).toBeUndefined();
   } finally {
     h.store.close();
   }

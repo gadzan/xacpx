@@ -45,7 +45,6 @@
 固定字段：
 
 - `transport.type`
-- `transport.command`（已退役 —— 见下方说明）
 - `transport.sessionInitTimeoutMs`
 - `transport.permissionMode`
 - `transport.nonInteractivePermissions`
@@ -61,9 +60,7 @@
 
 说明：性能 debug 日志 `logging.perf.*` 不支持通过聊天里的 `/config set` 动态开关。需要手动编辑 `~/.xacpx/config.json` 的 `logging.perf`，然后重启 daemon；该 tracer 在启动时绑定。
 
-说明：`/config set transport.type` 会写入 `~/.xacpx/config.json`，但**不会热生效**——daemon 重启前，运行时传输仍保持当前类型（会记录 `config.topology_pending_restart`）。上面其余路径均为热生效。使用 `xacpx restart` 重启。
-
-说明：`transport.command` 已退役。该命令仍会被接受并写入文件以保持兼容，但不再有任何代码读取它 —— 引擎会自行启动 agent。如需覆盖某个特定 agent，请改用 `agents.<name>.command` 或 `argv`（见 [`config-reference.md`](./config-reference_zh.md#agent-configuration)）。
+说明：`/config set transport.type` 只接受 `acpx-bridge`。它会写入 `~/.xacpx/config.json`，但**不会热生效**——daemon 重启前，运行时传输仍保持当前类型（会记录 `config.topology_pending_restart`）。上面其余路径均为热生效。使用 `xacpx restart` 重启。
 
 兼容旧配置：
 

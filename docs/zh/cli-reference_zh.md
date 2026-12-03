@@ -126,7 +126,7 @@ xacpx agents list
 xacpx agent rm kimi
 ```
 
-当前内置模板覆盖 xacpx 知道如何启动的所有 driver（另含通过 xacpx 内置 ACP shim 启动的 `hermes` 和 `antigravity`）：
+当前内置模板覆盖 xacpx 知道如何启动的所有 driver（另含通过 xacpx 内置 ACP shim 启动的 `hermes`）：
 
 ```text
 codex, claude, ante, pi, openclaw, gemini, cursor, copilot, droid,

@@ -546,6 +546,13 @@ test("persists sessions and chat context", async () => {
     conversations: {},
     conversation_topics: {},
     bot_runtime_bindings: {},
+    sessions: {
+      "api-fix": {
+        ...state.sessions["api-fix"],
+        clear_epoch: 0,
+        parked_engines: {},
+      },
+    },
     orchestration: {
       ...state.orchestration,
       workerBindings: {

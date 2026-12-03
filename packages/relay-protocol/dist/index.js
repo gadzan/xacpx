@@ -163,6 +163,8 @@ var MSG = {
   gitWorktreeCreate: "control.git.worktree.create",
   upload: "control.upload",
   sessionModelGet: "control.session.model.get",
+  sessionSwitchSet: "control.session.switch.set",
+  sessionSwitchCancel: "control.session.switch.cancel",
   agentsCapabilitiesGet: "control.agents.capabilities.get",
   conversationRouterGet: "control.conversations.router.get",
   conversationRouterSet: "control.conversations.router.set",
@@ -217,6 +219,8 @@ var MSG = {
   topicsTeardown: "control.topics.teardown",
   topicsClear: "control.topics.clear",
   topicsPreview: "control.topics.preview",
+  topicsSwitchSet: "control.topics.switch.set",
+  topicsSwitchCancel: "control.topics.switch.cancel",
   groupsCreate: "control.groups.create",
   groupsUpdate: "control.groups.update",
   groupsDelete: "control.groups.delete",
@@ -746,11 +750,29 @@ function validTopicFork(value) {
   const f = value;
   return isBoundedStr(f.requestId, 128) && typeof f.sourceConversationId === "string" && typeof f.sourceTopicId === "string" && typeof f.sourceTitle === "string" && (f.mode === undefined || f.mode === "snapshot" || f.mode === "handoff") && (f.sourceMessageId === undefined || isBoundedStr(f.sourceMessageId, 128)) && (f.sourceRunId === undefined || typeof f.sourceRunId === "string") && isNonNegInt(f.throughSeq) && typeof f.rootTopicId === "string" && isNonNegInt(f.copiedMessages) && isNonNegInt(f.omittedMessages) && typeof f.createdAt === "string";
 }
+function validSwitchTarget(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const target = value;
+  return Object.keys(target).every((key) => ["instanceId", "agent", "model", "effort"].includes(key)) && typeof target.agent === "string" && optStr(target.instanceId) && optStr(target.model) && optStr(target.effort);
+}
+function validPendingTopicSwitch(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const intent = value;
+  return Object.keys(intent).every((key) => ["topicId", "target", "revision", "clearEpoch", "requestedAt", "reason"].includes(key)) && typeof intent.topicId === "string" && validSwitchTarget(intent.target) && isNonNegInt(intent.revision) && isNonNegInt(intent.clearEpoch) && typeof intent.requestedAt === "string" && optStr(intent.reason);
+}
+function validConversationAgentSwitch(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const agentSwitch = value;
+  return Object.keys(agentSwitch).every((key) => ["switchId", "fromTarget", "toTarget", "handoffMode", "clearEpoch", "resumeUsed"].includes(key)) && typeof agentSwitch.switchId === "string" && validSwitchTarget(agentSwitch.fromTarget) && validSwitchTarget(agentSwitch.toTarget) && (agentSwitch.handoffMode === "full" || agentSwitch.handoffMode === "delta") && isNonNegInt(agentSwitch.clearEpoch) && typeof agentSwitch.resumeUsed === "boolean";
+}
 function validTopicSummary(value) {
   if (typeof value !== "object" || value === null)
     return false;
   const c = value;
-  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.title === "string" && (c.status === "active" || c.status === "archived" || c.status === "deleting") && typeof c.createdAt === "string" && typeof c.updatedAt === "string" && validExecutionTarget(c.executionTarget) && (c.maxConcurrentMemberTurns === undefined || typeof c.maxConcurrentMemberTurns === "number" && Number.isInteger(c.maxConcurrentMemberTurns) && c.maxConcurrentMemberTurns >= 1 && c.maxConcurrentMemberTurns <= 64) && (c.contextGeneration === undefined || typeof c.contextGeneration === "number" && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1) && validTopicFork(c.forkedFrom) && (c.defaultDirect === undefined || c.defaultDirect === true);
+  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.title === "string" && (c.status === "active" || c.status === "archived" || c.status === "deleting") && typeof c.createdAt === "string" && typeof c.updatedAt === "string" && validExecutionTarget(c.executionTarget) && (c.maxConcurrentMemberTurns === undefined || typeof c.maxConcurrentMemberTurns === "number" && Number.isInteger(c.maxConcurrentMemberTurns) && c.maxConcurrentMemberTurns >= 1 && c.maxConcurrentMemberTurns <= 64) && (c.contextGeneration === undefined || typeof c.contextGeneration === "number" && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1) && validTopicFork(c.forkedFrom) && (c.defaultDirect === undefined || c.defaultDirect === true) && (c.pendingSwitch === undefined || validPendingTopicSwitch(c.pendingSwitch));
 }
 function validDispatchedSession(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -819,7 +841,7 @@ function validConversationMessage(value) {
   if (typeof value !== "object" || value === null)
     return false;
   const c = value;
-  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.topicId === "string" && typeof c.seq === "number" && (c.role === "human" || c.role === "bot" || c.role === "system") && typeof c.content === "string" && typeof c.createdAt === "string" && optStr(c.senderBotId) && optStr(c.replyTo) && optStr(c.runId) && optStr(c.promptRequestId) && optStr(c.forkedFromMessageId) && (c.handoff === undefined || c.role === "system" && typeof c.runId === "string" && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff)) && (c.dispatchedSession === undefined || c.role === "system" && validDispatchedSession(c.dispatchedSession)) && (c.peerReceipt === undefined || c.role === "system" && validDirectPeerReceipt(c.peerReceipt));
+  return typeof c.id === "string" && typeof c.conversationId === "string" && typeof c.topicId === "string" && typeof c.seq === "number" && (c.role === "human" || c.role === "bot" || c.role === "system") && typeof c.content === "string" && typeof c.createdAt === "string" && optStr(c.senderBotId) && optStr(c.replyTo) && optStr(c.runId) && optStr(c.promptRequestId) && optStr(c.forkedFromMessageId) && (c.handoff === undefined || c.role === "system" && typeof c.runId === "string" && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff)) && (c.dispatchedSession === undefined || c.role === "system" && validDispatchedSession(c.dispatchedSession)) && (c.peerReceipt === undefined || c.role === "system" && validDirectPeerReceipt(c.peerReceipt)) && (c.agentSwitch === undefined || c.role === "system" && validConversationAgentSwitch(c.agentSwitch));
 }
 function validPublicHandoff(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -1613,6 +1635,27 @@ var validateSessionsFork = (p) => {
     return null;
   return o;
 };
+var switchRevision = (v) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+var validSwitchTarget2 = (v) => {
+  if (!isObj(v) || isArr(v) || !hasOnlyKeys(v, { instanceId: true, agent: true, model: true, effort: true })) {
+    return false;
+  }
+  return isStr(v.agent) && optStr(v.instanceId) && optStr(v.model) && optStr(v.effort);
+};
+var validateSessionSwitchSet = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, target: true, reason: true })) {
+    return null;
+  }
+  return isStr(o.chatKey) && isStr(o.sessionAlias) && optStr(o.reason) && validSwitchTarget2(o.target) ? o : null;
+};
+var validateSessionSwitchCancel = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { chatKey: true, sessionAlias: true, controlRevision: true, expectedRevision: true })) {
+    return null;
+  }
+  return isStr(o.chatKey) && isStr(o.sessionAlias) && (o.controlRevision === undefined || switchRevision(o.controlRevision)) && (o.expectedRevision === undefined || switchRevision(o.expectedRevision)) ? o : null;
+};
 var validateWorkspacesCreate = (p) => {
   const o = fields(p);
   return o && isStr(o.name) && isStr(o.cwd) && optStr(o.description) ? o : null;
@@ -1980,6 +2023,20 @@ var validateTopicsClear = (p) => {
 var validateTopicsPreview = (p) => {
   const o = fields(p);
   return validateTopicRef(o) ? o : null;
+};
+var validateTopicsSwitchSet = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, target: true, reason: true })) {
+    return null;
+  }
+  return validateTopicRef(o) && optStr(o.reason) && validSwitchTarget2(o.target) ? o : null;
+};
+var validateTopicsSwitchCancel = (p) => {
+  const o = fields(p);
+  if (!o || isArr(o) || !hasOnlyKeys(o, { conversationId: true, topicId: true, controlRevision: true, expectedRevision: true })) {
+    return null;
+  }
+  return validateTopicRef(o) && (o.controlRevision === undefined || switchRevision(o.controlRevision)) && (o.expectedRevision === undefined || switchRevision(o.expectedRevision)) ? o : null;
 };
 var validMemberConcurrency = (v) => v === undefined || typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 64;
 var isCreateIsolation = (v) => v === "shared" || v === "shared-single-writer" || v === "worktree-per-member";
@@ -2460,6 +2517,8 @@ var CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.sessionsHistory]: validateSessionsHistory,
   [MSG.sessionsRemove]: validateSessionsRemove,
   [MSG.sessionsClear]: validateSessionsClear,
+  [MSG.sessionSwitchSet]: validateSessionSwitchSet,
+  [MSG.sessionSwitchCancel]: validateSessionSwitchCancel,
   [MSG.sessionsArchive]: validateSessionsArchive,
   [MSG.sessionsUnarchive]: validateSessionsUnarchive,
   [MSG.sessionsRename]: validateSessionsRename,
@@ -2540,6 +2599,8 @@ var CONTROL_PAYLOAD_VALIDATORS = {
   [MSG.topicsTeardown]: validateTopicsTeardown,
   [MSG.topicsClear]: validateTopicsClear,
   [MSG.topicsPreview]: validateTopicsPreview,
+  [MSG.topicsSwitchSet]: validateTopicsSwitchSet,
+  [MSG.topicsSwitchCancel]: validateTopicsSwitchCancel,
   [MSG.groupsCreate]: validateGroupsCreate,
   [MSG.groupsUpdate]: validateGroupsUpdate,
   [MSG.groupsDelete]: validateGroupsDelete,

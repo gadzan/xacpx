@@ -31,10 +31,7 @@ export const config: ConfigMessages = {
   languageInvalid: "language only supports: en, zh",
 
   // applySupportedConfigUpdate — transport.type
-  transportTypeInvalid: "transport.type only supports: acpx-cli, acpx-bridge",
-
-  // applySupportedConfigUpdate — transport.command
-  transportCommandEmpty: "transport.command cannot be empty.",
+  transportTypeInvalid: "transport.type only supports: acpx-bridge",
 
   // applySupportedConfigUpdate — transport.permissionMode
   transportPermissionModeInvalid: "transport.permissionMode only supports: approve-all, approve-reads, deny-all",

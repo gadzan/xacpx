@@ -36,6 +36,8 @@ import {
   toDisplaySessionAlias,
 } from "../channels/channel-scope";
 import { expandHome } from "../util/path.js";
+import { registerSwitchIntent, type SwitchIntentRecord, type SwitchTarget } from "../handoff/switch-intent";
+import { parkedEngineKeyOf, type ParkedEngineAnchor } from "../handoff/parked-engines";
 
 interface SessionListItem {
   alias: string;
@@ -201,7 +203,7 @@ export class SessionService {
     alias: string,
     agent: string,
     workspace: string,
-    options?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"] },
+    options?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; transportSession?: string },
   ): Promise<ResolvedSession> {
     // One engine means one eligibility rule: a permission tuple the Runtime
     // cannot honour refuses creation here, before anything is persisted.
@@ -217,7 +219,7 @@ export class SessionService {
       alias,
       agent,
       workspace,
-      `${workspace}:${alias}`,
+      options?.transportSession ?? `${workspace}:${alias}`,
       undefined,
       undefined,
       undefined,
@@ -719,9 +721,16 @@ export class SessionService {
   }
 
   async resolveAliasForChat(chatKey: string, displayAlias: string): Promise<string> {
+    return this.resolveAliasForChatNow(chatKey, displayAlias);
+  }
+
+  resolveAliasForChatNow(chatKey: string, displayAlias: string): string {
     const channelId = getChannelIdFromChatKey(chatKey);
-    const candidate = resolveSessionAliasForInput(channelId, displayAlias, Object.keys(this.state.sessions));
-    return candidate;
+    return resolveSessionAliasForInput(channelId, displayAlias, Object.keys(this.state.sessions));
+  }
+
+  hasPendingSessionSwitch(chatKey: string, displayAlias: string): boolean {
+    return this.state.sessions[this.resolveAliasForChatNow(chatKey, displayAlias)]?.pending_switch !== undefined;
   }
 
   buildDefaultTransportSessionForChat(chatKey: string, displayAlias: string): string {
@@ -837,6 +846,165 @@ export class SessionService {
 
   getLogicalSessionById(logicalSessionId: string): LogicalSession | null {
     return Object.values(this.state.sessions).find((session) => session.logical_session_id === logicalSessionId) ?? null;
+  }
+
+  /** Register or replace the selection that the next admitted send will apply. */
+  async registerSessionSwitchIntent(
+    alias: string,
+    target: SwitchTarget,
+    reason?: string,
+  ): Promise<SwitchIntentRecord> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session) throw new Error(`session "${alias}" does not exist`);
+      if (!target.agent.trim()) throw new Error("switch target agent is required");
+      session.parked_engines ??= {};
+      session.clear_epoch ??= 0;
+      session.pending_switch = registerSwitchIntent(session.pending_switch, target, {
+        clearEpoch: session.clear_epoch,
+        ...(reason !== undefined ? { reason } : {}),
+      });
+      session.last_used_at = new Date(this.now()).toISOString();
+      await this.persist();
+      return structuredClone(session.pending_switch);
+    });
+  }
+
+  /** Atomic send-boundary claim. A reselection after this read wins next time. */
+  async claimSessionSwitchIntent(
+    alias: string,
+    expectedRevision: number,
+    expectedClearEpoch: number,
+  ): Promise<SwitchIntentRecord | null> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      const pending = session?.pending_switch;
+      if (!session || !pending
+        || pending.revision !== expectedRevision
+        || pending.clearEpoch !== expectedClearEpoch
+        || (session.clear_epoch ?? 0) !== expectedClearEpoch) return null;
+      return structuredClone(pending);
+    });
+  }
+
+  /** Cancel only the revision the caller observed; never erase a newer reselection. */
+  async cancelSessionSwitchIntent(alias: string, expectedRevision?: number): Promise<boolean> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session?.pending_switch
+        || (expectedRevision !== undefined && session.pending_switch.revision !== expectedRevision)) return false;
+      delete session.pending_switch;
+      await this.persist();
+      return true;
+    });
+  }
+
+  /** Retire an applied intent only after its send was accepted. */
+  async consumeSessionSwitchIntent(
+    alias: string,
+    expectedRevision: number,
+    expectedClearEpoch: number,
+  ): Promise<boolean> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session?.pending_switch
+        || session.pending_switch.revision !== expectedRevision
+        || session.pending_switch.clearEpoch !== expectedClearEpoch
+        || (session.clear_epoch ?? 0) !== expectedClearEpoch) return false;
+      delete session.pending_switch;
+      await this.persist();
+      return true;
+    });
+  }
+
+  /** Persist a native resume anchor without releasing or deleting its history. */
+  async parkSessionEngine(alias: string, anchor: ParkedEngineAnchor): Promise<string> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session) throw new Error(`session "${alias}" does not exist`);
+      session.parked_engines ??= {};
+      const key = parkedEngineKeyOf(anchor);
+      session.parked_engines[key] = { ...anchor, parkedAt: new Date(this.now()).toISOString() };
+      await this.persist();
+      return key;
+    });
+  }
+
+  async evictParkedSessionEngine(alias: string, key: string): Promise<boolean> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session?.parked_engines?.[key]) return false;
+      delete session.parked_engines[key];
+      await this.persist();
+      return true;
+    });
+  }
+
+  /** /clear invalidates every selection and resume anchor from the prior context. */
+  async advanceSessionClearEpoch(alias: string): Promise<number> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session) throw new Error(`session "${alias}" does not exist`);
+      session.clear_epoch = (session.clear_epoch ?? 0) + 1;
+      session.parked_engines = {};
+      delete session.pending_switch;
+      session.last_used_at = new Date(this.now()).toISOString();
+      await this.persist();
+      return session.clear_epoch;
+    });
+  }
+
+  /**
+   * Rebind an existing logical identity to a freshly prepared transport session.
+   * Alias, LID, ownership and presentation survive; the old native record stays
+   * on disk for resume/history and is released separately by the caller.
+   */
+  async replaceSessionSwitchBinding(
+    alias: string,
+    candidate: ResolvedSession,
+    target: SwitchTarget,
+  ): Promise<ResolvedSession> {
+    return await this.mutate(async () => {
+      const existing = this.state.sessions[alias];
+      if (!existing) throw new Error(`session "${alias}" does not exist`);
+      const nextState = structuredClone(this.state);
+      const next = nextState.sessions[alias]!;
+      next.agent = candidate.agent;
+      next.workspace = candidate.workspace;
+      next.transport_session = candidate.transportSession;
+      next.transport_agent_command = candidate.agentCommand;
+      next.transport_acpx_agent = candidate.acpxAgent;
+      next.transport_agent_argv = candidate.agentArgv ? [...candidate.agentArgv] : undefined;
+      next.transport_engine = "runtime";
+      next.source = undefined;
+      next.agent_session_id = undefined;
+      next.agent_session_title = undefined;
+      next.agent_session_updated_at = undefined;
+      next.attached_at = undefined;
+      if (existing.agent !== candidate.agent) delete next.mode_id;
+      next.model = Object.hasOwn(target, "model")
+        ? target.model
+        : existing.agent === candidate.agent ? existing.model : undefined;
+      next.effort = Object.hasOwn(target, "effort")
+        ? target.effort
+        : existing.agent === candidate.agent ? existing.effort : undefined;
+      next.parked_engines ??= {};
+      next.clear_epoch ??= 0;
+      next.last_used_at = new Date(this.now()).toISOString();
+      if (typeof this.stateStore.saveNow === "function") await this.stateStore.saveNow(nextState);
+      else await this.stateStore.save(nextState);
+      replaceRuntimeState(this.state, nextState);
+      return this.toResolvedSession(this.state.sessions[alias]!);
+    });
+  }
+
+  async recordSessionNativeIdentity(alias: string, agentSessionId: string): Promise<void> {
+    return await this.mutate(async () => {
+      const session = this.state.sessions[alias];
+      if (!session) throw new Error(`session "${alias}" does not exist`);
+      session.agent_session_id = agentSessionId;
+      await this.persist();
+    });
   }
 
   /** Read-only view of every persisted logical session record, across all channels. */
@@ -1731,6 +1899,8 @@ export class SessionService {
         mode_id: sameAgentExisting?.mode_id,
         model: extras?.model ?? sameAgentExisting?.model,
         effort: extras?.effort ?? sameAgentExisting?.effort,
+        parked_engines: {},
+        clear_epoch: existingSession?.clear_epoch ?? 0,
         reply_mode: sameAgentExisting?.reply_mode,
         display_name: sameAgentExisting?.display_name,
         // One engine, one binding: persisted for identity comparisons with

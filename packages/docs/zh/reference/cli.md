@@ -151,6 +151,8 @@ xacpx ws rm backend
 | `xacpx agent add <name>` | 从内置模板添加 agent，例如 `kimi`、`opencode` |
 | `xacpx agent rm <name>` | 删除一个 agent |
 
+多数模板只设置 `driver`。`hermes` 使用内置 ACP shim；`antigravity` 直接启动内置 runtime，不使用 shim。
+
 ## 定时任务 —— `xacpx later`
 
 `xacpx later`（别名 `lt`）在终端查看和取消本机待执行的定时任务。CLI 只做**查看和取消**——定时任务在聊天里用 `/later` 创建（见[定时任务](/zh/guide/scheduled-tasks)）。

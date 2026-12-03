@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { BotRemovalService } from "../bots/bot-removal-service";
 import { ROUTER_CONFIG_PATH, type RouterAvailability } from "@ganglion/xacpx-relay-protocol";
 
-import { BotRuntimeManager } from "../bots/bot-runtime-manager";
+import { BotRuntimeManager, type BotRuntimeManagerOptions } from "../bots/bot-runtime-manager";
 import { BotService } from "../bots/bot-service";
 import type { BotConversationWork } from "../bots/bot-service";
 import type { AppConfig } from "../config/types";
@@ -99,6 +99,8 @@ export interface CreateConversationRuntimeInput {
   control: ConversationExecutionPort;
   sqlitePath: string;
   releaseOwnedSession: ReleaseOwnedSession;
+  /** Optional worker-only release used by seamless Direct Topic switches. */
+  releaseDirectWorker?: BotRuntimeManagerOptions["releaseDirectWorker"];
   onProductEvent?: ConversationProductEventSink;
   controlEvents?: ControlEventBus;
   onTraceError?: (error: unknown) => void;
@@ -191,6 +193,7 @@ export async function createConversationRuntime(
   const productSinkRef: ConversationProductEventSink | undefined = input.onProductEvent;
   const botRuntime = new BotRuntimeManager(bots, input.sessions, input.state, input.stateStore, {
     releaseOwnedSession: input.releaseOwnedSession,
+    ...(input.releaseDirectWorker ? { releaseDirectWorker: input.releaseDirectWorker } : {}),
     forkHandoffs: {
       getTopicForkHandoff: (topicId: string) => store.getTopicForkHandoff(topicId),
     },

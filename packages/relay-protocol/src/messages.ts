@@ -22,6 +22,9 @@ import type {
   ScheduledOriginDto,
   ScheduledTaskDto,
   SessionDto,
+  SwitchIntentDto,
+  SwitchTargetDto,
+  PendingTopicSwitchDto,
   ToolStepDto,
   TurnPartDto,
   UsageBreakdownDto,
@@ -127,6 +130,8 @@ export const MSG = {
   gitWorktreeCreate: "control.git.worktree.create",
   upload: "control.upload",
   sessionModelGet: "control.session.model.get",
+  sessionSwitchSet: "control.session.switch.set",
+  sessionSwitchCancel: "control.session.switch.cancel",
   agentsCapabilitiesGet: "control.agents.capabilities.get",
   conversationRouterGet: "control.conversations.router.get",
   conversationRouterSet: "control.conversations.router.set",
@@ -190,6 +195,8 @@ export const MSG = {
   topicsTeardown: "control.topics.teardown",
   topicsClear: "control.topics.clear",
   topicsPreview: "control.topics.preview",
+  topicsSwitchSet: "control.topics.switch.set",
+  topicsSwitchCancel: "control.topics.switch.cancel",
   groupsCreate: "control.groups.create",
   groupsUpdate: "control.groups.update",
   groupsDelete: "control.groups.delete",
@@ -732,6 +739,35 @@ export interface SessionsForkPayload {
   targetAgent?: string;
 }
 export type SessionsForkResult = SessionDto;
+
+/** Register or replace a Session switch intent without interrupting its active turn. */
+export interface SessionSwitchSetPayload {
+  /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
+  chatKey: string;
+  sessionAlias: string;
+  /** Complete target for the next send boundary. */
+  target: SwitchTargetDto;
+  reason?: string;
+}
+export interface SessionSwitchSetResult {
+  pending?: SwitchIntentDto;
+}
+
+/** Cancel a Session switch intent, optionally only if its revision is unchanged. */
+export interface SessionSwitchCancelPayload {
+  /** Server-stamped `relay:<accountId>`; scopes the alias to that channel. */
+  chatKey: string;
+  sessionAlias: string;
+  /** CAS token for the pending intent. */
+  controlRevision?: number;
+  /** Alternative CAS token name accepted on the wire. */
+  expectedRevision?: number;
+}
+export interface SessionSwitchCancelResult {
+  cancelled: boolean;
+  pending?: SwitchIntentDto;
+}
+
 export interface AgentsListResult {
   agents: AgentDto[];
 }
@@ -909,6 +945,37 @@ export interface TopicsPreviewPayload {
 export interface TopicsPreviewResult {
   impact: TopicImpactDto;
 }
+
+/** Register or replace a Conversation Topic switch intent without interrupting its active turn. */
+export interface TopicsSwitchSetPayload {
+  conversationId: string;
+  topicId: string;
+  /** Omitted targets are rejected by dispatch; kept optional at the wire-shape boundary. */
+  /** Complete target for the next send boundary. */
+  target: SwitchTargetDto;
+  reason?: string;
+}
+export type TopicsSwitchSetResult = PendingTopicSwitchDto;
+
+export interface TopicsSwitchCancelResult {
+  cancelled: boolean;
+  pending?: PendingTopicSwitchDto;
+}
+
+/** Cancel a Conversation Topic switch intent, optionally only if its revision is unchanged. */
+export interface TopicsSwitchCancelPayload {
+  conversationId: string;
+  topicId: string;
+  /** CAS token for the pending intent. */
+  controlRevision?: number;
+  /** Alternative CAS token name accepted on the wire. */
+  expectedRevision?: number;
+}
+export interface TopicsSwitchCancelResult {
+  cancelled: boolean;
+  pending?: PendingTopicSwitchDto;
+}
+
 export interface GroupsCreatePayload {
   title: string;
   description?: string;

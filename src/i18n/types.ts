@@ -748,9 +748,6 @@ export interface ConfigMessages {
   // applySupportedConfigUpdate — transport.type
   transportTypeInvalid: string;
 
-  // applySupportedConfigUpdate — transport.command
-  transportCommandEmpty: string;
-
   // applySupportedConfigUpdate — transport.permissionMode
   transportPermissionModeInvalid: string;
 

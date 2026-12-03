@@ -632,6 +632,33 @@ function validTopicFork(value: unknown): boolean {
     && typeof f.createdAt === "string";
 }
 
+function validSwitchTarget(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const target = value as Record<string, unknown>;
+  return Object.keys(target).every((key) => ["instanceId", "agent", "model", "effort"].includes(key))
+    && typeof target.agent === "string"
+    && optStr(target.instanceId) && optStr(target.model) && optStr(target.effort);
+}
+
+function validPendingTopicSwitch(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const intent = value as Record<string, unknown>;
+  return Object.keys(intent).every((key) => ["topicId", "target", "revision", "clearEpoch", "requestedAt", "reason"].includes(key))
+    && typeof intent.topicId === "string" && validSwitchTarget(intent.target)
+    && isNonNegInt(intent.revision) && isNonNegInt(intent.clearEpoch)
+    && typeof intent.requestedAt === "string" && optStr(intent.reason);
+}
+
+function validConversationAgentSwitch(value: unknown): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const agentSwitch = value as Record<string, unknown>;
+  return Object.keys(agentSwitch).every((key) => ["switchId", "fromTarget", "toTarget", "handoffMode", "clearEpoch", "resumeUsed"].includes(key))
+    && typeof agentSwitch.switchId === "string"
+    && validSwitchTarget(agentSwitch.fromTarget) && validSwitchTarget(agentSwitch.toTarget)
+    && (agentSwitch.handoffMode === "full" || agentSwitch.handoffMode === "delta")
+    && isNonNegInt(agentSwitch.clearEpoch) && typeof agentSwitch.resumeUsed === "boolean";
+}
+
 function validTopicSummary(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const c = value as Record<string, unknown>;
@@ -647,7 +674,8 @@ function validTopicSummary(value: unknown): boolean {
     && (c.contextGeneration === undefined || (typeof c.contextGeneration === "number"
       && Number.isInteger(c.contextGeneration) && c.contextGeneration >= 1))
     && validTopicFork(c.forkedFrom)
-    && (c.defaultDirect === undefined || c.defaultDirect === true);
+    && (c.defaultDirect === undefined || c.defaultDirect === true)
+    && (c.pendingSwitch === undefined || validPendingTopicSwitch(c.pendingSwitch));
 }
 
 function validDispatchedSession(value: unknown): boolean {
@@ -704,7 +732,8 @@ function validConversationMessage(value: unknown): boolean {
     && (c.handoff === undefined || (c.role === "system" && typeof c.runId === "string"
       && typeof c.senderBotId === "string" && validPublicHandoff(c.handoff)))
     && (c.dispatchedSession === undefined || (c.role === "system" && validDispatchedSession(c.dispatchedSession)))
-    && (c.peerReceipt === undefined || (c.role === "system" && validDirectPeerReceipt(c.peerReceipt)));
+    && (c.peerReceipt === undefined || (c.role === "system" && validDirectPeerReceipt(c.peerReceipt)))
+    && (c.agentSwitch === undefined || (c.role === "system" && validConversationAgentSwitch(c.agentSwitch)));
 }
 
 function validPublicHandoff(value: unknown): boolean {

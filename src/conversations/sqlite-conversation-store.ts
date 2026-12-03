@@ -4983,11 +4983,45 @@ export class SqliteConversationStore implements ConversationStore {
       ?? "";
   }
 
+  getLatestTopicAgentSwitch(topicId: string): AgentSwitchRecord | undefined {
+    const row = this.sqlite.get<AgentSwitchRow>(
+      "SELECT * FROM topic_agent_switches WHERE topic_id = ? AND clear_epoch = ? ORDER BY seq DESC LIMIT 1",
+      [topicId, this.topicContextGeneration(topicId)],
+    );
+    return row ? this.mapAgentSwitch(row) : undefined;
+  }
+
+  markAgentSwitchResumeUsed(switchId: string): void {
+    this.sqlite.run("UPDATE topic_agent_switches SET resume_used = 1 WHERE switch_id = ?", [switchId]);
+    const row = this.sqlite.get<{ message_id: string }>("SELECT message_id FROM topic_agent_switches WHERE switch_id = ?", [switchId]);
+    const message = row ? this.getMessage(row.message_id) : undefined;
+    if (message?.agentSwitch) {
+      this.sqlite.run("UPDATE messages SET agent_switch_json = ? WHERE id = ?", [
+        JSON.stringify({ ...message.agentSwitch, resumeUsed: true }),
+        message.id,
+      ]);
+    }
+  }
+
+  updateAgentSwitchHandoff(switchId: string, handoffText: string, handoffMode: HandoffMode): void {
+    this.sqlite.run(
+      "UPDATE topic_agent_switches SET handoff_text = ?, handoff_mode = ? WHERE switch_id = ? AND consumed = 0",
+      [handoffText, handoffMode, switchId],
+    );
+    const row = this.sqlite.get<{ message_id: string }>("SELECT message_id FROM topic_agent_switches WHERE switch_id = ?", [switchId]);
+    const message = row ? this.getMessage(row.message_id) : undefined;
+    if (message?.agentSwitch) {
+      this.sqlite.run("UPDATE messages SET agent_switch_json = ? WHERE id = ?", [
+        JSON.stringify({ ...message.agentSwitch, handoffMode }),
+        message.id,
+      ]);
+    }
+  }
+
   peekUnconsumedAgentSwitchHandoff(topicId: string): AgentSwitchRecord | undefined {
     const row = this.sqlite.get<AgentSwitchRow>(
       `SELECT * FROM topic_agent_switches
        WHERE topic_id = ? AND consumed = 0 AND clear_epoch = ?
-         AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.topic_id = topic_agent_switches.topic_id AND m.role = 'human' AND m.seq > topic_agent_switches.seq)
        ORDER BY seq DESC LIMIT 1`,
       [topicId, this.topicContextGeneration(topicId)],
     );
@@ -5007,12 +5041,8 @@ export class SqliteConversationStore implements ConversationStore {
     const switches = this.sqlite.all<AgentSwitchRow>(
       "SELECT * FROM topic_agent_switches WHERE topic_id = ? AND consumed = 0 AND clear_epoch = ? ORDER BY seq",
       [topicId, epoch],
-    ).map((row) => ({ seq: Number(row.seq), event: { kind: "agent_switch" as const, text: row.handoff_text, clearEpoch: Number(row.clear_epoch), revision: Number(row.revision) } }));
-    const users = this.sqlite.all<{ seq: number }>(
-      "SELECT seq FROM messages WHERE topic_id = ? AND role = 'human' AND seq > 0 ORDER BY seq",
-      [topicId],
-    ).map((row) => ({ seq: Number(row.seq), event: { kind: "user_message" as const } }));
-    registry.rebuildFromBoundary(topicId, [...switches, ...users].sort((left, right) => left.seq - right.seq).map((entry) => entry.event));
+    ).map((row) => ({ event: { kind: "agent_switch" as const, text: row.handoff_text, clearEpoch: Number(row.clear_epoch), revision: Number(row.revision) } }));
+    registry.rebuildFromBoundary(topicId, switches.map((row) => row.event));
     return registry;
   }
 

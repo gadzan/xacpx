@@ -84,6 +84,8 @@ import {
   type ConversationTimeline,
 } from "./conversation-timeline";
 import { renderTopicForkHandoff } from "./topic-fork-handoff";
+import type { SwitchTarget } from "../handoff/switch-intent";
+import type { PendingTopicSwitch } from "./conversation-store";
 
 export interface ConversationRunServiceOptions {
   worktrees?: import("./conversation-worktree-manager").ConversationWorktreeManager;
@@ -411,6 +413,15 @@ export class ConversationRunService {
         );
       }
       const snapshot = snapshotBotProfile(bot, timestamp);
+      const committed = this.store.getLatestTopicAgentSwitch(topicId);
+      if (committed) {
+        snapshot.execution = {
+          agent: committed.toTarget.agent,
+          workspace: snapshot.execution.workspace,
+          ...(committed.toTarget.model !== undefined ? { model: committed.toTarget.model } : {}),
+          ...(committed.toTarget.effort !== undefined ? { effort: committed.toTarget.effort } : {}),
+        };
+      }
       assertPolicySelection([bot.id], memberPolicies);
       const effect = this.runtime.resolveMemberEffect(snapshot.execution.agent, memberPolicies?.[0]?.filesystem);
       if(effect.effect === "read-only" && input.agentMentions?.length)throw new ConversationError("mentions_unavailable","restricted Direct execution cannot use Agent Messaging");
@@ -1093,6 +1104,89 @@ export class ConversationRunService {
       await this.persist(next);
       return next.conversation_topics[plan.topic.id]!;
     });
+  }
+
+  /** Register a Topic-scoped engine selection without interrupting the active turn. */
+  async setTopicSwitchIntent(
+    conversationId: string,
+    topicId: string | undefined,
+    target: SwitchTarget,
+    reason?: string,
+  ): Promise<PendingTopicSwitch> {
+    this.assertOpen();
+    const botId = this.resolveDirectBotId(conversationId);
+    const resolvedTopicId = topicId ?? this.defaultTopicId(conversationId)!;
+    return this.bots.runLifecycle(botId, async () => {
+      this.assertOpen();
+      const bot = this.bots.getBot(botId);
+      if (!bot.enabled) throw new BotError("bot_disabled", `bot "${botId}" is disabled`);
+      this.bots.assertAcceptsWork(botId);
+      this.requireDirectSwitchTopic(conversationId, resolvedTopicId);
+      if (!target || typeof target.agent !== "string" || !target.agent.trim()) {
+        throw new ConversationError("invalid_switch_target", "a switch target requires an agent");
+      }
+      for (const [field, value] of [["instanceId", target.instanceId], ["model", target.model], ["effort", target.effort]] as const) {
+        if (value !== undefined && (typeof value !== "string" || !value.trim())) {
+          throw new ConversationError("invalid_switch_target", `switch ${field} must be a non-empty string`);
+        }
+      }
+      const normalized: SwitchTarget = {
+        ...(target.instanceId !== undefined ? { instanceId: target.instanceId.trim() } : {}),
+        agent: target.agent.trim(),
+        ...(target.model !== undefined ? { model: target.model.trim() } : {}),
+        ...(target.effort !== undefined ? { effort: target.effort.trim() } : {}),
+      };
+      this.bots.assertAgentRegistered(normalized.agent);
+      const pending = this.store.setPendingTopicSwitch({
+        conversationId,
+        topicId: resolvedTopicId,
+        target: normalized,
+        requestedAt: this.now().toISOString(),
+        ...(reason?.trim() ? { reason: reason.trim() } : {}),
+      });
+      emitConversationProductEvent(this.onProductEvent, { type: "conversations-changed" });
+      const topic = this.listTopics(conversationId).find((item) => item.id === resolvedTopicId);
+      if (topic) emitConversationProductEvent(this.onProductEvent, { type: "conversation-topic-changed", topic });
+      return pending;
+    });
+  }
+
+  /** Cancel a not-yet-committed Topic switch intent. */
+  async cancelTopicSwitchIntent(
+    conversationId: string,
+    topicId?: string,
+    expectedRevision?: number,
+  ): Promise<{ cancelled: boolean; pending?: PendingTopicSwitch }> {
+    this.assertOpen();
+    const botId = this.resolveDirectBotId(conversationId);
+    const resolvedTopicId = topicId ?? this.defaultTopicId(conversationId)!;
+    return this.bots.runLifecycle(botId, async () => {
+      this.assertOpen();
+      this.bots.assertAcceptsWork(botId);
+      this.requireDirectSwitchTopic(conversationId, resolvedTopicId);
+      const pending = this.store.getPendingTopicSwitch(resolvedTopicId);
+      if (!pending || (expectedRevision !== undefined && pending.revision !== expectedRevision)) {
+        return { cancelled: false, ...(pending ? { pending } : {}) };
+      }
+      this.store.clearPendingTopicSwitch(resolvedTopicId);
+      emitConversationProductEvent(this.onProductEvent, { type: "conversations-changed" });
+      const topic = this.listTopics(conversationId).find((item) => item.id === resolvedTopicId);
+      if (topic) emitConversationProductEvent(this.onProductEvent, { type: "conversation-topic-changed", topic });
+      return { cancelled: true };
+    });
+  }
+
+  private requireDirectSwitchTopic(conversationId: string, topicId: string): ConversationTopic {
+    const topic = this.directTopicOrPlanned(this.resolveDirectBotId(conversationId), conversationId, topicId);
+    if (topic.peerScope) throw new ConversationError("topic_not_found", "private peer Topic is not a public switch target");
+    if (topic.status !== "active") throw new ConversationError("topic_not_active", `topic "${topicId}" is not active`);
+    if (this.store.isConversationDeleting(conversationId) || this.store.isTopicDeleting(topicId) || this.store.isTopicResetting(topicId)) {
+      throw new ConversationError(
+        this.store.isTopicResetting(topicId) ? "topic_resetting" : "conversation_deleting",
+        "conversation is deleting",
+      );
+    }
+    return topic;
   }
 
   async createTopic(conversationId: string, title: string, options?: TopicSchedulingOptions): Promise<ConversationTopic> {

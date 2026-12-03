@@ -194,7 +194,7 @@ test("createBot rejects cwd instead of persisting a silent no-op", async () => {
   expect(state.bots.bot_fixed).toBeUndefined();
 });
 
-test("updateBot rejects agent and workspace changes after a direct runtime exists", async () => {
+test("updateBot allows a Direct agent switch but keeps the workspace runtime lock", async () => {
   const { service, state } = createService();
   await service.createBot({ name: "Reviewer", agent: "codex", workspace: "backend" });
   state.bot_runtime_bindings.bind_direct = {
@@ -209,13 +209,11 @@ test("updateBot rejects agent and workspace changes after a direct runtime exist
     updatedAt: NOW,
   };
   await expect(service.updateBot("bot_fixed", { agent: "codex" })).resolves.toMatchObject({ agent: "codex" });
-  await expect(service.updateBot("bot_fixed", { agent: "claude" })).rejects.toMatchObject({
-    code: "runtime_identity_locked",
-  });
+  await expect(service.updateBot("bot_fixed", { agent: "claude" })).resolves.toMatchObject({ agent: "claude" });
   await expect(service.updateBot("bot_fixed", { workspace: "frontend" })).rejects.toMatchObject({
     code: "runtime_identity_locked",
   });
-  expect(service.getBot("bot_fixed").agent).toBe("codex");
+  expect(service.getBot("bot_fixed").agent).toBe("claude");
   expect(service.getBot("bot_fixed").workspace).toBe("backend");
 });
 
@@ -243,7 +241,7 @@ test("group-member runtime locks agent but not the workspace default", async () 
     updatedAt: NOW,
   };
   expect(service.hasRuntime("bot_fixed")).toBe(true);
-  // Agent is identity: locked by any runtime including group-member.
+  // Group runtimes still pin the Bot agent; Direct Topics may switch it.
   await expect(service.updateBot("bot_fixed", { agent: "claude" })).rejects.toMatchObject({
     code: "runtime_identity_locked",
   });
