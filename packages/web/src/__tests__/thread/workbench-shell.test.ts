@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import WorkbenchShell from "../../thread/WorkbenchShell.vue";
+import { createThreadEngine } from "../../thread/store";
+import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+
+function setup() {
+  const fake = fakeClient({
+    "remote.instances.list": () => ({
+      instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")],
+    }),
+    "threads.list": (input) => {
+      const instanceId = (input as { instanceId?: string }).instanceId;
+      return {
+        items: instanceId === "i1"
+          ? [makeThread({ id: "t1", title: "Ship" }), makeThread({ id: "t2", title: "Review", kind: "group" })]
+          : [makeThread({ id: "r1", title: "Remote" })],
+      };
+    },
+    "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    "plugins.list": () => ({ plugins: [] }),
+  });
+  return { fake, store: createThreadEngine(fake.client) };
+}
+
+async function mountShell(options: { slots?: Record<string, string> } = {}) {
+  const { fake, store } = setup();
+  const wrapper = mount(WorkbenchShell, {
+    props: {
+      store,
+      initialPanes: [{ instanceId: "i1", threadId: "t1" }],
+      autoLoad: false,
+    },
+    slots: options.slots,
+  });
+  await flushPromises();
+  await flushPromises();
+  return { fake, store, wrapper };
+}
+
+afterEach(() => {
+  window.innerWidth = 1280;
+});
+
+describe("WorkbenchShell", () => {
+  it("mounts multiple scoped panes, focuses them, and closes one without disturbing the other", async () => {
+    const { wrapper } = await mountShell();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
+    expect(wrapper.get('[data-test="workbench-pane-1"]').classes()).toContain("focused");
+    expect(wrapper.get('[data-test="workbench-pane-tab-1"]').classes()).toContain("active");
+
+    await wrapper.get('[data-test="workbench-pane-0"]').trigger("click");
+    expect(wrapper.get('[data-test="workbench-pane-0"]').classes()).toContain("focused");
+    await wrapper.get('[data-test="workbench-pane-close-0"]').trigger("click");
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.get('[data-test="workbench-pane-0"]').text()).toContain("t2");
+  });
+
+  it("reorders panes by dragging and keeps focus on the moved pane", async () => {
+    const { wrapper } = await mountShell();
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.get('[data-test="workbench-pane-0"] .workbench-pane-bar').trigger("dragstart");
+    await wrapper.get('[data-test="workbench-pane-1"]').trigger("drop");
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="workbench-pane-0"]').text()).toContain("t2");
+    expect(wrapper.get('[data-test="workbench-pane-1"]').text()).toContain("t1");
+    expect(wrapper.get('[data-test="workbench-title"]').text()).toBe("t1");
+  });
+
+  it("collapses the sidebar and opens the plugins drawer", async () => {
+    const { wrapper } = await mountShell();
+    expect(wrapper.get('[data-test="workbench-sidebar-host"]').classes()).not.toContain("sidebar-collapsed");
+
+    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    expect(wrapper.get(".workbench-shell").classes()).toContain("sidebar-collapsed");
+
+    await wrapper.get('[data-test="workbench-plugins-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-plugins"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugins-panel"]').exists()).toBe(true);
+  });
+
+  it("mounts terminal and desktop host slots without rewriting their surfaces", async () => {
+    const { wrapper } = await mountShell({
+      slots: {
+        terminal: '<div data-test="terminal-host">terminal surface</div>',
+        desktop: '<div data-test="desktop-host">desktop surface</div>',
+      },
+    });
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    expect(wrapper.get('[data-test="workbench-tool-panel-terminal"]').text()).toContain("terminal surface");
+    await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
+    expect(wrapper.get('[data-test="workbench-tool-panel-desktop"]').text()).toContain("desktop surface");
+  });
+
+  it("switches to one-pane tabs and a drawer on narrow screens", async () => {
+    window.innerWidth = 800;
+    const { wrapper } = await mountShell();
+    window.dispatchEvent(new Event("resize"));
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="workbench-sidebar-host"]').classes()).toContain("is-mobile");
+    expect(wrapper.get(".workbench-panes").classes()).toContain("is-mobile");
+    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    expect(wrapper.find('[data-test="workbench-sidebar-backdrop"]').exists()).toBe(true);
+  });
+
+  it("opens the unified create dialog with the active instance", async () => {
+    const { wrapper } = await mountShell();
+    await wrapper.get('[data-test="workbench-new"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-dialog-instance"]').element as HTMLSelectElement).toHaveProperty("value", "i1");
+  });
+
+  it("emits active-scope for host integrations", async () => {
+    const { wrapper } = await mountShell();
+    expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t2" });
+  });
+});

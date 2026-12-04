@@ -372,6 +372,25 @@ export function createThreadEngine(client: ThreadClient) {
     return data.remoteAgents[executionInstanceId] ?? [];
   }
 
+  /** Every Thread already cached for an instance, deduped across list queries. */
+  function threadsFor(instanceId: string): Thread[] {
+    const seen = new Set<string>();
+    const threads: Thread[] = [];
+    for (const list of Object.values(data.lists)) {
+      if (list.query.instanceId !== instanceId) continue;
+      for (const thread of list.items) {
+        if (seen.has(thread.id)) continue;
+        seen.add(thread.id);
+        threads.push(thread);
+      }
+    }
+    return threads.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  function workspacesForInstance(instanceId: string, executionInstanceId = instanceId): Workspace[] {
+    return data.workspaces[executionInstanceId] ?? data.workspaces[instanceId] ?? [];
+  }
+
   function ingest(event: RealtimeEvent): void {
     if (event.type === "thread.event") {
       for (const p of Object.values(data.panes)) {
@@ -891,9 +910,15 @@ export function createThreadEngine(client: ThreadClient) {
 
   async function loadWorkspaces(scope: ThreadScope, executionInstanceId?: string): Promise<Workspace[]> {
     const target = executionInstanceId ?? executionInstanceIdFor(scope);
+    return loadInstanceWorkspaces(scope.instanceId, target);
+  }
+
+  /** Sidebar and creation dialog have no Thread scope yet. */
+  async function loadInstanceWorkspaces(instanceId: string, executionInstanceId?: string): Promise<Workspace[]> {
+    const target = executionInstanceId ?? instanceId;
     const result = await client.rpc["workspaces.list"]({
-      instanceId: scope.instanceId,
-      ...(target === scope.instanceId ? {} : { executionInstanceId: target }),
+      instanceId,
+      ...(target === instanceId ? {} : { executionInstanceId: target }),
     });
     data.workspaces[target] = result.workspaces;
     return result.workspaces;
@@ -912,6 +937,73 @@ export function createThreadEngine(client: ThreadClient) {
     const list = data.workspaces[target] ?? [];
     data.workspaces[target] = upsertById(list, result.workspace);
     return result.workspace;
+  }
+
+  /** Explicit execution-machine lookup for the creation dialog, before a Thread exists. */
+  async function loadExecutionModels(
+    instanceId: string,
+    executionInstanceId: string,
+    agent: string,
+    workspace: string,
+  ): Promise<ThreadRuntimeModels> {
+    const runtime = ensureRuntime(executionInstanceId);
+    const epoch = ++runtime.modelsEpoch;
+    runtime.modelsLoading = true;
+    runtime.error = null;
+    try {
+      const result = await client.rpc["runtime.models.get"]({
+        instanceId,
+        ...(executionInstanceId === instanceId ? {} : { executionInstanceId }),
+        agent,
+        workspace,
+      });
+      if (runtime.modelsEpoch === epoch) runtime.models = result.models;
+      return result.models;
+    } catch (error) {
+      if (runtime.modelsEpoch === epoch) runtime.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (runtime.modelsEpoch === epoch) runtime.modelsLoading = false;
+    }
+  }
+
+  async function loadExecutionCapabilities(
+    instanceId: string,
+    executionInstanceId: string,
+    agent: string,
+    workspace: string,
+    botId?: string,
+  ): Promise<ThreadRuntimeCapabilities> {
+    const runtime = ensureRuntime(executionInstanceId);
+    const epoch = ++runtime.capabilitiesEpoch;
+    runtime.capabilitiesLoading = true;
+    runtime.error = null;
+    try {
+      const result = await client.rpc["runtime.capabilities.get"]({
+        instanceId,
+        ...(executionInstanceId === instanceId ? {} : { executionInstanceId }),
+        agent,
+        workspace,
+        ...(botId === undefined ? {} : { botId }),
+      });
+      if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
+      return result;
+    } catch (error) {
+      if (runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (runtime.capabilitiesEpoch === epoch) runtime.capabilitiesLoading = false;
+    }
+  }
+
+  async function getSetting(input: CoreRpcInput<"settings.get">): Promise<JsonValue> {
+    const result = await client.rpc["settings.get"](input);
+    return result.value;
+  }
+
+  async function updateSetting(input: CoreRpcInput<"settings.update">): Promise<number> {
+    const result = await client.rpc["settings.update"](input);
+    return result.revision;
   }
 
   async function listPlugins(): Promise<PluginManifest[]> {
@@ -980,9 +1072,14 @@ export function createThreadEngine(client: ThreadClient) {
     loadModels,
     loadCapabilities,
     loadHealth,
+    loadExecutionModels,
+    loadExecutionCapabilities,
+    getSetting,
+    updateSetting,
     loadRemoteInstances,
     loadRemoteAgents,
     loadWorkspaces,
+    loadInstanceWorkspaces,
     mutateWorkspace,
     listPlugins,
     setPlugin,
@@ -991,7 +1088,9 @@ export function createThreadEngine(client: ThreadClient) {
     modelsFor,
     capabilitiesFor,
     workspacesFor,
+    workspacesForInstance,
     remoteAgentsFor,
+    threadsFor,
     dispose,
   };
 }
