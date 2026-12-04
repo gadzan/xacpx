@@ -1,0 +1,369 @@
+import { randomUUID } from "node:crypto";
+import type { EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
+import type { Context } from "../../kernel/context";
+import type { DbService } from "../db";
+import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem } from "../types";
+import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
+import { appendEvent, attempt, latestEvent, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
+import { toRpcEvent, toRpcInteraction, type InteractionPayload } from "./protocol";
+const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
+function permissionOutcome(answer: unknown): typeof PERMISSION_OUTCOMES[number] {
+  const value = typeof answer === "string" ? answer : recordValue(answer).outcome;
+  return PERMISSION_OUTCOMES.includes(value as never) ? value as typeof PERMISSION_OUTCOMES[number] : "reject_once";
+}
+function elicitationDecision(answer: unknown): { action: "accept"; content?: Record<string, unknown> | null } | { action: "decline" } | { action: "cancel" } {
+  if (typeof answer === "string") return { action: "accept", content: { value: answer } };
+  const value = recordValue(answer);
+  if (value.action === "decline" || value.action === "cancel") return { action: value.action };
+  if (value.action === "accept") return { action: "accept", content: recordValue(value.content) };
+  if (typeof answer === "object" && answer !== null) return { action: "accept", content: value };
+  return { action: "cancel" };
+}
+export interface SchedulerRuntime {
+  ensureSession?(input: EngineSessionInput): Promise<unknown>;
+  prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void): Promise<{ text: string }>;
+  cancel?(input: EngineSessionInput): Promise<unknown>;
+  respondInteraction?(interactionId: string, answer: unknown): Promise<unknown> | unknown;
+}
+export interface TurnSchedulerConfig { intervalMs?: number; leaseMs?: number; maxConcurrent?: number }
+export interface SchedulerOptions extends TurnSchedulerConfig {
+  ctx: Context; db: DbService; threads: ThreadService; runtime?: SchedulerRuntime; instanceId: string;
+}
+interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string }
+/** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
+export class TurnScheduler {
+  private readonly ownerId: string;
+  private readonly intervalMs: number;
+  private readonly leaseMs: number;
+  private readonly maxConcurrent: number;
+  private readonly active = new Set<Promise<void>>();
+  private readonly claims = new Map<string, Claim>();
+  private readonly contexts = new Map<string, ExecutionContext>();
+  private readonly pending = new Map<string, { threadId: string; turnId: string; payload: InteractionPayload; resolve: (answer: unknown) => void }>();
+  private timer?: ReturnType<typeof setInterval>;
+  private stopped = false;
+  private ticking = false;
+  constructor(private readonly options: SchedulerOptions) {
+    this.ownerId = `threads-scheduler:${options.instanceId}`;
+    this.intervalMs = options.intervalMs ?? 200;
+    this.leaseMs = options.leaseMs ?? 30_000;
+    this.maxConcurrent = options.maxConcurrent ?? 4;
+    this.bridgeInteractions(options.runtime);
+  }
+  start(): void {
+    if (this.timer || this.stopped) return;
+    this.timer = setInterval(() => void this.tick(), this.intervalMs);
+    this.timer.unref?.();
+    void this.tick();
+  }
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    await Promise.allSettled([...this.claims.values()].map(async (claim) => { this.options.threads.cancel(claim.turnId); }));
+    await Promise.allSettled([...this.contexts.values()].map(async (info) => {
+      this.options.threads.cancel(info.turn.id);
+      this.resolvePending(info.thread.id, info.turn.id, "cancel");
+      await this.cancelRuntime(this.targetOf(info));
+    }));
+    await Promise.race([
+      Promise.allSettled([...this.active]),
+      new Promise<void>((resolve) => { const timer = setTimeout(resolve, 250); timer.unref?.(); }),
+    ]);
+  }
+  kick(): void { void this.tick(); }
+  async tick(): Promise<void> {
+    if (this.stopped || this.ticking) return;
+    this.ticking = true;
+    try {
+      const rows = this.options.db.transaction((db) => db.all<{ id: string }>(
+        "SELECT id FROM turns WHERE status = 'accepted' ORDER BY created_at, id LIMIT 20",
+      ), "deferred");
+      for (const row of rows) {
+        try { await this.options.threads.route(row.id); } catch (error) {
+          this.options.ctx.logger.debug(error);
+          this.options.threads.cancel(row.id);
+          this.emitLatest(this.threadForTurn(row.id));
+        }
+      }
+      while (!this.stopped && this.active.size < this.maxConcurrent) {
+        const claim = this.options.threads.claim(this.ownerId, this.leaseMs);
+        if (!claim) break;
+        if (this.sessionBusy(claim)) { this.release(claim); break; }
+        this.track(this.execute(claim));
+        if (this.options.runtime === undefined) break;
+      }
+    } finally { this.ticking = false; }
+  }
+  async cancel(turnId: string): Promise<Turn | undefined> {
+    const infos = [...this.contexts.values()].filter((info) => info.turn.id === turnId);
+    this.options.threads.cancel(turnId);
+    for (const info of infos) {
+      this.resolvePending(info.thread.id, turnId, "cancel");
+      await this.cancelRuntime(this.targetOf(info));
+    }
+    const thread = infos[0]?.thread ?? this.threadForTurn(turnId);
+    this.emitLatest(thread);
+    return this.options.db.transaction((db) => turn(db, turnId), "deferred");
+  }
+  async cancelActiveThread(threadId: string, olderThanEpoch: number): Promise<void> {
+    for (const info of [...this.contexts.values()]) {
+      if (info.thread.id !== threadId || info.turn.clearEpoch >= olderThanEpoch) continue;
+      this.resolvePending(threadId, info.turn.id, "cancel");
+      await this.cancelRuntime(this.targetOf(info));
+    }
+  }
+  private targetOf(info: ExecutionContext): { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string } {
+    return { thread: info.thread, memberId: info.workItem.memberId, profileAgent: info.input.agent, driver: info.input.driver, cwd: info.input.cwd };
+  }
+  private threadForTurn(turnId: string): Thread | undefined {
+    return this.options.db.transaction((db) => { const found = turn(db, turnId); return found ? threadOfTurn(db, found.id) : undefined; }, "deferred");
+  }
+  async respondInteraction(interactionId: string, answer: unknown): Promise<void> {
+    const pending = this.pending.get(interactionId);
+    if (pending) {
+      this.pending.delete(interactionId);
+      pending.resolve(answer);
+    }
+    await this.options.runtime?.respondInteraction?.(interactionId, answer);
+  }
+  private track(task: Promise<void>): void {
+    this.active.add(task);
+    void task.catch((error) => this.options.ctx.logger.warn(error)).finally(() => this.active.delete(task));
+  }
+  private sessionBusy(claim: Claim): boolean {
+    const key = this.sessionKey(claim);
+    return !key ? false : [...this.claims.values()].some((entry) => this.sessionKey(entry) === key)
+      || [...this.contexts.values()].some((entry) => entry.input.logicalSessionId === key);
+  }
+  private sessionKey(claim: Claim): string | undefined {
+    return this.options.db.transaction((db) => {
+      const row = db.get<{ thread_id: string; member_id: string }>("SELECT thread_id, member_id FROM work_items WHERE id = ?", [claim.workItemId]);
+      return row ? `${row.thread_id}:${row.member_id}` : undefined;
+    }, "deferred");
+  }
+  private release(claim: Claim): void {
+    this.options.db.transaction((db) => db.run(
+      "UPDATE attempts SET status = 'pending', owner_id = NULL, lease_expires_at = NULL, generation = generation + 1, updated_at = ? WHERE id = ? AND status = 'claimed' AND owner_id = ? AND generation = ?",
+      [new Date().toISOString(), claim.attemptId, claim.ownerId, claim.generation],
+    ), "immediate");
+  }
+  private async execute(claim: Claim): Promise<void> {
+    this.claims.set(claim.attemptId, claim);
+    let started: Attempt;
+    try { started = await this.options.threads.start(claim); } catch (error) { this.claims.delete(claim.attemptId); this.options.ctx.logger.debug(error); return; }
+    this.claims.delete(claim.attemptId);
+    const info = this.executionContext(claim, started);
+    if (!info) { await this.settleFailure(claim, { error: "execution context is unavailable" }); return; }
+    const key = this.contextKey(info);
+    this.contexts.set(key, info);
+    const stopHeartbeat = this.heartbeat(claim);
+    this.emitLatest(info.thread);
+    try {
+      await info.runtime.ensureSession?.(info.input);
+      if (!this.stillActive(claim)) return;
+      const result = await info.runtime.prompt(info.input, (event) => this.recordStream(info, event));
+      await this.settle(claim, info, "completed", { text: result.text });
+    } catch (error) {
+      await this.settleFailure(claim, { error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      stopHeartbeat();
+      this.contexts.delete(key);
+    }
+  }
+  private stillActive(claim: Claim): boolean {
+    return this.options.db.transaction((db) => {
+      const row = db.get<{ attempt_status: string; turn_status: string; turn_epoch: number; thread_epoch: number }>(
+        `SELECT a.status AS attempt_status, t.status AS turn_status, t.clear_epoch AS turn_epoch, th.clear_epoch AS thread_epoch
+         FROM attempts a JOIN work_items w ON w.id = a.work_item_id JOIN turns t ON t.id = w.turn_id
+         JOIN threads th ON th.id = t.thread_id WHERE a.id = ?`,
+        [claim.attemptId],
+      );
+      return !!row && row.attempt_status === "started" && row.turn_status !== "cancelled"
+        && row.turn_epoch === row.thread_epoch && claim.clearEpoch === row.thread_epoch;
+    }, "deferred");
+  }
+  private contextKey(info: ExecutionContext): string { return `${info.thread.id}:${info.turn.id}:${info.workItem.id}`; }
+  private contextFor(logicalSessionId: string, interactionId?: string): ExecutionContext | undefined {
+    if (interactionId) {
+      const direct = this.contexts.get(interactionId);
+      if (direct) return direct;
+    }
+    const candidates = [...this.contexts.values()].filter((info) => info.input.logicalSessionId === logicalSessionId || info.thread.id === logicalSessionId);
+    return candidates.length === 1 ? candidates[0] : undefined;
+  }
+  private heartbeat(claim: Claim): () => void {
+    const timer = setInterval(() => {
+      const now = new Date().toISOString();
+      try {
+        this.options.db.transaction((db) => db.run(
+          "UPDATE attempts SET lease_expires_at = ?, updated_at = ? WHERE id = ? AND status = 'started' AND owner_id = ? AND generation = ?",
+          [new Date(Date.now() + this.leaseMs).toISOString(), now, claim.attemptId, claim.ownerId, claim.generation],
+        ));
+      } catch (error) { this.options.ctx.logger.debug(error); }
+    }, Math.max(5, Math.floor(this.leaseMs / 3)));
+    timer.unref?.();
+    return () => clearInterval(timer);
+  }
+  private async settleFailure(claim: Claim, result: unknown): Promise<void> {
+    const info = this.executionContext(claim);
+    if (info) await this.settle(claim, info, "failed", result);
+  }
+  private async settle(claim: Claim, info: ExecutionContext, status: "completed" | "failed", result: unknown): Promise<void> {
+    const current = this.options.db.transaction((db) => ({
+      turn: turn(db, claim.turnId), attempt: attempt(db, claim.attemptId),
+    }), "deferred");
+    if (!current.turn || !current.attempt || current.attempt.status === "cancelled" || current.turn.status === "cancelled") return;
+    try {
+      await this.options.threads.settle({ claim, status, result });
+      this.emitLatest(info.thread);
+    } catch (error) { this.options.ctx.logger.debug(error); }
+  }
+  private executionContext(claim: Claim, started?: Attempt): ExecutionContext | undefined {
+    const runtime = this.options.runtime;
+    if (!runtime) return undefined;
+    return this.options.db.transaction((db) => {
+      const work = db.get<{
+        id: string; turn_id: string; thread_id: string; member_id: string; status: WorkItem["status"];
+        depends_on_json: string; round: number; created_at: string; updated_at: string;
+      }>("SELECT * FROM work_items WHERE id = ?", [claim.workItemId]);
+      if (!work) return undefined;
+      const foundTurn = turn(db, work.turn_id);
+      const thread = foundTurn ? threadOfTurn(db, foundTurn.id) : undefined;
+      const foundAttempt = started ?? attempt(db, claim.attemptId);
+      const member = memberProfile(db, work.member_id);
+      if (!foundTurn || !thread || !foundAttempt || !member) return undefined;
+      const ws = workspace(db, thread.workspaceId);
+      const annotations = recordValue(recordValue(foundAttempt.result).annotations);
+      const payload = messagePayload(db, foundTurn.id);
+      const metadata = recordValue(payload.metadata);
+      const target = { ...recordValue(thread.switchTarget), ...recordValue(metadata.target) };
+      const sessionId = `${thread.id}:${work.member_id}`;
+      const media = (Array.isArray(metadata.attachments) ? metadata.attachments : []).flatMap((value) => {
+        const attachment = recordValue(value);
+        if (typeof attachment.filePath !== "string" || typeof attachment.mimeType !== "string") return [];
+        const kind: "image" | "audio" | "video" | "file" = attachment.kind === "image" || attachment.kind === "audio" || attachment.kind === "video" ? attachment.kind : "file";
+        return [{ type: kind, filePath: attachment.filePath, mimeType: attachment.mimeType, ...(typeof attachment.filename === "string" ? { fileName: attachment.filename } : {}) }];
+      });
+      return {
+        thread, turn: foundTurn, attempt: foundAttempt, runtime,
+        instanceId: typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : this.options.instanceId,
+        workItem: {
+          id: work.id, turnId: work.turn_id, threadId: work.thread_id, memberId: work.member_id,
+          status: work.status, dependsOn: JSON.parse(work.depends_on_json) as string[],
+          round: work.round, createdAt: work.created_at, updatedAt: work.updated_at,
+        },
+        input: {
+          agent: typeof target.agent === "string" ? target.agent : member.profile.agent,
+          driver: thread.executionDriver ?? member.profile.driver,
+          cwd: ws?.path ?? process.cwd(), name: sessionId, logicalSessionId: sessionId,
+          ...(typeof target.model === "string" ? { model: target.model } : member.profile.model ? { model: member.profile.model } : {}),
+          ...(typeof target.effort === "string" ? { effort: target.effort } : member.profile.effort ? { effort: member.profile.effort } : {}),
+          ...(media.length > 0 ? { media } : {}),
+          interactionId: `${thread.id}:${foundTurn.id}:${work.id}`,
+          text: typeof annotations.text === "string" ? annotations.text : typeof payload.text === "string" ? payload.text : "",
+        },
+      };
+    }, "deferred");
+  }
+  private bridgeInteractions(runtime?: SchedulerRuntime): void {
+    const options = (runtime as { options?: Record<string, unknown> } | undefined)?.options;
+    if (!options) return;
+    const permission = options.onPermissionRequest;
+    const elicitation = options.onElicitationRequest;
+    const permissionTimeout = Number(options.permissionRequestTimeoutMs) || 125_000;
+    const elicitationTimeout = Number(options.elicitationRequestTimeoutMs) || 305_000;
+    options.onPermissionRequest = async (payload: Record<string, unknown>) => {
+      const info = this.contextFor(String(payload.logicalSessionId), typeof payload.interactionId === "string" ? payload.interactionId : undefined);
+      if (!info) return typeof permission === "function" ? permission(payload) : { outcome: "reject_once" };
+      const answer = await this.openInteraction(info, "permission", String(payload.title ?? payload.kind ?? "Permission required"), String(payload.requestId ?? payload.interactionId ?? ""), permissionTimeout);
+      return { outcome: permissionOutcome(answer) };
+    };
+    options.onElicitationRequest = async (payload: Record<string, unknown>) => {
+      const info = this.contextFor(String(payload.logicalSessionId), typeof payload.interactionId === "string" ? payload.interactionId : undefined);
+      if (!info) return typeof elicitation === "function" ? elicitation(payload) : { action: "cancel" };
+      const answer = await this.openInteraction(info, "question", "Agent requested input", String(payload.elicitationRequestId ?? payload.interactionId ?? ""), elicitationTimeout);
+      return elicitationDecision(answer);
+    };
+  }
+  private openInteraction(info: ExecutionContext, kind: InteractionPayload["kind"], prompt: string, id: string, timeoutMs: number): Promise<unknown> {
+    const payload = this.interactionPayload(info, { id: id && !this.pending.has(id) ? id : `${id || "in"}:${randomUUID()}`, kind, prompt });
+    this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
+      turnId: info.turn.id, workItemId: info.workItem.id, kind: "interaction", actor: "runtime", payload,
+    }), "deferred");
+    return new Promise<unknown>((resolve) => {
+      const finish = (answer: unknown): void => {
+        clearTimeout(timer);
+        if (this.pending.get(payload.id)?.resolve === finish) this.pending.delete(payload.id);
+        resolve(answer);
+      };
+      const timer = setTimeout(() => {
+        const expired = { ...payload, status: "expired" as const };
+        this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
+          turnId: info.turn.id, workItemId: info.workItem.id, kind: "interaction", actor: "system", payload: expired,
+        }), "deferred");
+        emitInteractionUpdated(this.options.ctx, toRpcInteraction(expired));
+        finish("cancel");
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(payload.id, { threadId: info.thread.id, turnId: info.turn.id, payload, resolve: finish });
+      emitInteractionUpdated(this.options.ctx, toRpcInteraction(payload));
+    });
+  }
+  private resolvePending(threadId: string, turnId: string, answer: unknown): void {
+    for (const [id, entry] of this.pending) {
+      if (entry.threadId !== threadId || entry.turnId !== turnId) continue;
+      const cancelled = { ...entry.payload, status: "cancelled" as const };
+      const event = this.options.db.transaction((db) => appendEvent(db, threadId, {
+        turnId, workItemId: entry.payload.workItemId, kind: "interaction", actor: "system", payload: cancelled,
+      }), "deferred");
+      emitThreadEvent(this.options.ctx, entry.payload.instanceId, toRpcEvent(event));
+      emitInteractionUpdated(this.options.ctx, toRpcInteraction(cancelled));
+      this.pending.delete(id);
+      entry.resolve(answer);
+    }
+  }
+  private recordStream(info: ExecutionContext, event: unknown): void {
+    const stream = recordValue(event);
+    if (stream.type === "interaction") {
+      const payload = this.interactionPayload(info, recordValue(stream.interaction));
+      const inserted = this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
+        turnId: info.turn.id, workItemId: info.workItem.id, kind: "interaction", actor: "runtime", payload,
+      }), "deferred");
+      this.emitEvent(info.instanceId, inserted);
+      emitInteractionUpdated(this.options.ctx, toRpcInteraction(payload));
+      return;
+    }
+    const inserted = this.options.db.transaction((db) => appendEvent(db, info.thread.id, {
+      turnId: info.turn.id, workItemId: info.workItem.id, kind: "trace", actor: "runtime", payload: { stream: event },
+    }), "deferred");
+    this.emitEvent(info.instanceId, inserted);
+  }
+  private interactionPayload(info: ExecutionContext, raw: Record<string, unknown>): InteractionPayload {
+    return {
+      id: typeof raw.id === "string" && raw.id.length > 0 ? raw.id : `in_${randomUUID()}`,
+      instanceId: info.instanceId, threadId: info.thread.id, turnId: info.turn.id, workItemId: info.workItem.id,
+      kind: raw.kind === "permission" || raw.kind === "approval" ? raw.kind : "question", status: "open",
+      prompt: typeof raw.prompt === "string" ? raw.prompt : "Runtime input required",
+      createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
+    };
+  }
+  private async cancelRuntime(info: { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<void> {
+    if (!this.options.runtime?.cancel) return;
+    try {
+      await this.options.runtime.cancel({
+        agent: info.profileAgent ?? "codex", driver: info.driver, cwd: info.cwd ?? process.cwd(),
+        name: info.memberId ? `${info.thread.id}:${info.memberId}` : info.thread.id,
+        logicalSessionId: info.memberId ? `${info.thread.id}:${info.memberId}` : info.thread.id,
+      });
+    } catch (error) { this.options.ctx.logger.debug(error); }
+  }
+  private emitLatest(thread: Thread | undefined): void {
+    if (!thread) return;
+    const event = this.options.db.transaction((db) => latestEvent(db, thread.id), "deferred");
+    if (event) this.emitEvent(typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : this.options.instanceId, event);
+  }
+  private emitEvent(instanceId: string, event: Parameters<typeof toRpcEvent>[0]): void {
+    emitThreadEvent(this.options.ctx, instanceId, toRpcEvent(event));
+  }
+}
