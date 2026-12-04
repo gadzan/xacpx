@@ -751,6 +751,7 @@ function isSessionRecord(value: unknown): value is MaybeLegacySession {
     (value.switch_revision === undefined || (Number.isSafeInteger(value.switch_revision) && (value.switch_revision as number) >= 0)) &&
     (value.consumed_switch_revision === undefined || (Number.isSafeInteger(value.consumed_switch_revision) && (value.consumed_switch_revision as number) >= 0)) &&
     (value.execution_instance_id === undefined || isOptionalString(value.execution_instance_id)) &&
+    isOptionalString(value.execution_driver) &&
     (value.reply_mode === undefined || isReplyMode(value.reply_mode)) &&
     isString(value.created_at) &&
     isString(value.last_used_at) &&

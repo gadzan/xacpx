@@ -337,6 +337,7 @@ export interface ControlServiceDeps {
     | "resolveAliasForChat"
     | "hasPendingSessionSwitch"
     | "getSession"
+    | "setExecutionDriver"
     | "getResolvedSessionByInternalAlias"
     | "setSessionModel"
     | "setSessionEffort"
@@ -2079,7 +2080,7 @@ export class ControlService {
         return {
           alias: toDisplaySessionAlias(session.alias),
           agent: session.agent,
-          driver: session.driver,
+          ...(session.driver ? { driver: session.driver } : {}),
           workspace: session.workspace,
           transportSession: session.transportSession,
           running,
@@ -2220,9 +2221,9 @@ export class ControlService {
     executionInstanceId?: string,
   ): Promise<ControlSessionInfo> {
     executionInstanceId = this.normalizeInstanceId(executionInstanceId);
-    if (executionInstanceId) {
-      await this.assertRemoteAgentTarget(executionInstanceId, agent, workspace, model, undefined);
-    }
+    const executionDriver = executionInstanceId
+      ? await this.assertRemoteAgentTarget(executionInstanceId, agent, workspace, model, undefined)
+      : undefined;
     const internalAlias = await this.deps.sessions.resolveAliasForChat(
       chatKey,
       alias,
@@ -2255,7 +2256,7 @@ export class ControlService {
     }
     // `model` only applies to a fresh transport session; a native attach resumes the
     // agent-side rollout under its own recorded model and ignores the override.
-    const session = agentSessionId
+    let session = agentSessionId
       ? await this.deps.attachNativeSessionWithTransport(
           internalAlias,
           agent,
@@ -2271,6 +2272,12 @@ export class ControlService {
           model,
           executionInstanceId,
         );
+    if (executionInstanceId && executionDriver && this.deps.sessions.setExecutionDriver) {
+      session = await this.deps.sessions.setExecutionDriver(session.alias, executionDriver, {
+        agent: session.agent,
+        executionInstanceId,
+      });
+    }
     this.deps.events.emit({
       type: "sessions-changed",
       readySessionAlias: toDisplaySessionAlias(session.alias),
@@ -2292,6 +2299,7 @@ export class ControlService {
     return {
       alias: toDisplaySessionAlias(session.alias),
       agent: session.agent,
+      ...(session.driver ? { driver: session.driver } : {}),
       workspace: session.workspace,
       transportSession: session.transportSession,
       running: false,
@@ -3014,10 +3022,11 @@ export class ControlService {
     return remote.map((agent) => ({ name: agent.name, driver: agent.driver }));
   }
 
-  private async assertRemoteAgentTarget(instanceId: string, agent: string, workspace: string, model?: string, effort?: string): Promise<void> {
+  private async assertRemoteAgentTarget(instanceId: string, agent: string, workspace: string, model?: string, effort?: string): Promise<string | undefined> {
     const allowed = await this.listAgentsForInstance(instanceId);
-    if (!allowed.some((entry) => entry.name === agent)) throw new Error(`agent "${agent}" is not allowed on the selected instance`);
-    if (model === undefined && effort === undefined) return;
+    const target = allowed.find((entry) => entry.name === agent);
+    if (!target) throw new Error(`agent "${agent}" is not allowed on the selected instance`);
+    if (model === undefined && effort === undefined) return target.driver;
     const probe = this.deps.transport.probeAgentCapabilities;
     if (!probe) throw new Error("remote model discovery is unavailable");
     const cwd = this.deps.workspaces?.list?.().find((entry) => entry.name === workspace)?.cwd ?? workspace;
@@ -3029,6 +3038,7 @@ export class ControlService {
     if (effort !== undefined && !result.efforts.includes(effort)) {
       throw new Error(`effort "${effort}" is not available on the selected instance`);
     }
+    return target.driver;
   }
 
   /** UI-facing list: a Bot's dedicated workspace is never offered as a target.

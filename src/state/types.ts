@@ -133,6 +133,8 @@ export interface LogicalSession {
   consumed_switch_revision?: number;
   /** Optional remote execution target; omitted means this daemon's machine. */
   execution_instance_id?: string;
+  /** Driver identity confirmed by the remote execution instance's agent directory. */
+  execution_driver?: string;
   /** Persisted bridge-engine affinity for this session ("cli" | "runtime").
    *  Missing on legacy records => migrated once at load time to "cli" (fail-safe:
    *  existing sessions are never auto-upgraded onto the Runtime). */

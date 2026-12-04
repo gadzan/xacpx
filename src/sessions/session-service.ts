@@ -99,6 +99,8 @@ interface SessionServiceOptions {
   runtimeRoot?: string;
   /** Whether interactive permission confirmation is available. */
   permissionInteractionCapable?: boolean;
+  /** Trusted local instance identity; persisted equal ids are local, not remote. */
+  localInstanceId?: () => string;
 }
 
 export interface ResolveSessionOptions {
@@ -154,6 +156,7 @@ export class SessionService {
     packageVersion: ENFORCED_READ_ONLY_EXECUTOR_VERSION,
   });
   private readonly permissionInteractionCapable?: boolean;
+  private readonly localInstanceId: () => string;
   /**
    * Platform every launch spec in this service was resolved under. Callers that
    * re-resolve an agent launch (native session listing/attach) must use this,
@@ -176,6 +179,7 @@ export class SessionService {
     this.platform = options.platform ?? process.platform;
     this.runtimeRoot = options.runtimeRoot ?? dirname(resolveConfigPathForCurrentEnv());
     this.permissionInteractionCapable = options.permissionInteractionCapable;
+    this.localInstanceId = options.localInstanceId ?? (() => "local");
   }
 
   /**
@@ -434,6 +438,9 @@ export class SessionService {
       model_reset: sameAgentExisting?.model_reset,
       effort: sameAgentExisting?.effort,
       execution_instance_id: options.executionInstanceId ?? sameAgentExisting?.execution_instance_id,
+      execution_driver: sameAgentExisting?.execution_instance_id === (options.executionInstanceId ?? sameAgentExisting?.execution_instance_id)
+        ? sameAgentExisting?.execution_driver
+        : undefined,
       created_at: existing?.created_at ?? new Date().toISOString(),
       last_used_at: new Date().toISOString(),
     }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
@@ -488,6 +495,30 @@ export class SessionService {
     }
 
     return this.toResolvedSession(session);
+  }
+
+  /** Persist driver identity only after the target instance's directory confirmed it. */
+  async setExecutionDriver(
+    alias: string,
+    driver: string,
+    expected: { agent: string; executionInstanceId: string },
+  ): Promise<ResolvedSession> {
+    const normalized = driver.trim();
+    if (!normalized) throw new Error("remote driver must not be empty");
+    return await this.mutate(async () => {
+      const current = this.state.sessions[alias];
+      if (!current) throw new Error(`session "${alias}" does not exist`);
+      if (current.agent !== expected.agent || current.execution_instance_id !== expected.executionInstanceId
+        || current.execution_instance_id === this.localInstanceId()) {
+        throw new Error(`session "${alias}" no longer targets the confirmed remote agent`);
+      }
+      const nextState = structuredClone(this.state);
+      nextState.sessions[alias]!.execution_driver = normalized;
+      if (typeof this.stateStore.saveNow === "function") await this.stateStore.saveNow(nextState);
+      else await this.stateStore.save(nextState);
+      replaceRuntimeState(this.state, nextState);
+      return this.toResolvedSession(this.state.sessions[alias]!);
+    });
   }
 
   /**
@@ -988,6 +1019,9 @@ export class SessionService {
       next.execution_instance_id = target.instanceId === localInstanceId
         ? undefined
         : target.instanceId ?? existing.execution_instance_id;
+      if (existing.agent !== candidate.agent || existing.execution_instance_id !== next.execution_instance_id) {
+        delete next.execution_driver;
+      }
       next.workspace = candidate.workspace;
       next.transport_session = candidate.transportSession;
       next.transport_agent_command = candidate.agentCommand;
@@ -1424,8 +1458,10 @@ export class SessionService {
 
   private toResolvedSession(session: LogicalSession, options: ResolveSessionOptions = {}): ResolvedSession {
     const localAgentConfig = this.config.agents[session.agent];
-    const remoteOnly = !localAgentConfig && session.execution_instance_id !== undefined;
-    const agentConfig = localAgentConfig ?? (remoteOnly ? { driver: session.agent } as AgentConfig : undefined);
+    const remoteTarget = session.execution_instance_id !== undefined
+      && session.execution_instance_id !== this.localInstanceId();
+    const remoteOnly = !localAgentConfig && remoteTarget;
+    const agentConfig = localAgentConfig ?? (remoteOnly ? {} as AgentConfig : undefined);
     if (!agentConfig) {
       throw new Error(
         `session "${session.alias}" references agent "${session.agent}", but that agent is no longer registered`,
@@ -1473,7 +1509,7 @@ export class SessionService {
     return {
       alias: session.alias,
       agent: session.agent,
-      driver: agentConfig.driver,
+      driver: remoteTarget ? session.execution_driver : agentConfig.driver,
       settingsPolicy: agentConfig.settingsPolicy,
       agentCommand: launch.agentCommand,
       acpxAgent: launch.acpxAgent,
@@ -1884,6 +1920,9 @@ export class SessionService {
       model_reset: sameAgentExisting?.model_reset,
       effort: sameAgentExisting?.effort,
       execution_instance_id: options.executionInstanceId ?? sameAgentExisting?.execution_instance_id,
+      execution_driver: sameAgentExisting?.execution_instance_id === (options.executionInstanceId ?? sameAgentExisting?.execution_instance_id)
+        ? sameAgentExisting?.execution_driver
+        : undefined,
       created_at: existing?.created_at ?? now,
       last_used_at: now,
     }, { ...options, guardAcpOutput: options.guardAcpOutput ?? true });
@@ -1904,7 +1943,7 @@ export class SessionService {
     },
     transportAcpxAgent?: string,
     transportAgentArgv?: string[],
-    extras?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; executionInstanceId?: string },
+    extras?: { owner?: LogicalSessionOwner; model?: string; effort?: string; executionPolicy?: EnforcedExecutionPolicy; executionWorktree?: LogicalSession["execution_worktree"]; executionInstanceId?: string; executionDriver?: string },
   ): Promise<ResolvedSession> {
     return await this.mutate(async () => {
       this.validateSession(alias, agent, workspace, extras?.owner, extras?.executionInstanceId);
@@ -1927,12 +1966,19 @@ export class SessionService {
         existingSession && existingSession.agent === agent ? existingSession : undefined;
       const now = new Date(this.now()).toISOString();
       const normalizedTransportAgentCommand = transportAgentCommand?.trim();
+      const executionInstanceId = extras?.executionInstanceId ?? existingSession?.execution_instance_id;
+      const remoteTarget = executionInstanceId !== undefined && executionInstanceId !== this.localInstanceId();
+      const executionDriver = remoteTarget
+        ? extras?.executionDriver ?? (existingSession?.agent === agent
+            && existingSession.execution_instance_id === executionInstanceId
+          ? existingSession.execution_driver
+          : undefined)
+        : undefined;
       const session: LogicalSession = {
         ...(extras?.executionWorktree ? { execution_worktree: extras.executionWorktree } : {}),
         ...(extras?.executionPolicy ? { execution_policy: extras.executionPolicy } : {}),
-        ...((extras?.executionInstanceId ?? existingSession?.execution_instance_id)
-          ? { execution_instance_id: extras?.executionInstanceId ?? existingSession!.execution_instance_id }
-          : {}),
+        ...(executionInstanceId ? { execution_instance_id: executionInstanceId } : {}),
+        ...(executionDriver ? { execution_driver: executionDriver } : {}),
         alias,
         agent,
         workspace,
