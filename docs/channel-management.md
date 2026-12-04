@@ -1,16 +1,17 @@
 # Message Channel Management
 
-xacpx can start multiple message channels at the same time. Currently built in:
+xacpx can run a local Web workbench and multiple optional message channels at the same time. Every channel is a plugin with the same runtime boundary:
 
-- `weixin`: WeChat channel, uses QR code login.
-
-Provided by plugins:
-
+- `web`: local Web workbench, provided by `@ganglion/xacpx-channel-web`.
+- `weixin`: WeChat channel, provided by `@ganglion/xacpx-channel-weixin`, uses QR code pairing.
 - `feishu`: Feishu channel, provided by `@ganglion/xacpx-channel-feishu`, uses the `App ID` / `App Secret` of a Feishu custom (self-built) app.
 - `yuanbao`: Yuanbao channel, provided by `@ganglion/xacpx-channel-yuanbao`, uses `appKey` / `appSecret`, with the Yuanbao signing and WebSocket gateway built in.
 - `discord`: Discord channel, provided by `@ganglion/xacpx-channel-discord`, uses a Discord **Bot Token** and the Gateway; the bot is installed into a server rather than QR-paired.
+- `relay`: Relay Hub connector, provided by `@ganglion/xacpx-channel-relay`, connects this machine to a multi-machine Web dashboard.
 
-Everyday users only need the quick steps in the README; this document records the more complete channel management commands, Feishu/Yuanbao/Discord configuration, and troubleshooting.
+Everyday users can start with the local Web workbench in the README. This document records channel configuration, pairing, multi-account management, and troubleshooting.
+
+A fresh config starts with `channels: []`. The daemon starts even when no channel is configured; add `web` or a messaging plugin when you want an entry point.
 
 ---
 
@@ -22,6 +23,8 @@ Channel configuration is written in the `channels[]` of `~/.xacpx/config.json`. 
 xacpx channel list
 xacpx channel show <type>
 xacpx channel add <type>
+xacpx channel login weixin
+xacpx channel logout weixin
 xacpx channel rm <type>
 xacpx channel enable <type>
 xacpx channel disable <type>
@@ -34,30 +37,41 @@ xacpx ch list
 xacpx ch show feishu
 ```
 
-Current limitation: only one instance can be configured per channel type, so the channel `id` must equal its `type`, for example `weixin`, `feishu`, `yuanbao`, `discord`.
+Core currently requires one channel instance per type, so a channel's `id` must equal its `type` (for example `weixin`, `feishu`, `yuanbao`, `discord`). Feishu, Yuanbao and Discord expose multiple bots through `--account <id>` inside that single channel, not through extra `channels[]` entries.
 
 `channel rm <type>` also clears that channel's **stored credentials** (e.g. the relay instance credential at `~/.xacpx/relay/credential.json`, or the WeChat login), so a later re-add re-pairs/re-logs-in cleanly instead of silently reusing an orphaned credential. Pass `--keep-credentials` to remove only the config entry and leave the stored credential in place (e.g. when temporarily disabling a channel without re-authenticating).
 
 ---
 
-## WeChat Channel
+## WeChat Channel Plugin
 
-WeChat still uses the original QR code model:
-
-```bash
-xacpx login
-xacpx start
-```
-
-Log out of WeChat:
+WeChat is provided by the optional `@ganglion/xacpx-channel-weixin` plugin. It is not built into the core and is not added automatically.
 
 ```bash
-xacpx logout
+xacpx plugin add @ganglion/xacpx-channel-weixin
+xacpx channel add weixin
+xacpx channel login weixin
+xacpx restart
 ```
 
-Note: `login` and `logout` only operate on WeChat; they will not log in to or out of Feishu.
+`xacpx channel login weixin` prints a QR code; scan it with WeChat to pair the channel.
 
-If the configuration has no explicit `channels[]`, xacpx will automatically generate an enabled WeChat channel based on the legacy configuration.
+The top-level `xacpx login` / `xacpx logout` commands have been removed. The legacy `weacpx-compat` package is also gone. To reset pairing without removing the channel:
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
+
+To remove the channel and its stored credentials:
+
+```bash
+xacpx channel rm weixin
+xacpx channel add weixin
+xacpx channel login weixin
+```
+
+If you use WeChat together with Feishu, keep `weixin` enabled and complete `xacpx channel login weixin` before restarting.
 
 ---
 
@@ -133,7 +147,7 @@ After changing channel configuration, the daemon needs to reload the configurati
 xacpx restart
 ```
 
-If you only want to use Feishu, we recommend disabling the WeChat channel first, to avoid the daemon waiting for a WeChat QR code scan at startup:
+If you only want to use Feishu, remove or disable the WeChat plugin channel if it is no longer needed:
 
 ```bash
 xacpx channel disable weixin
@@ -143,7 +157,7 @@ xacpx restart
 If you want to use WeChat and Feishu at the same time, keep `weixin` enabled and first complete:
 
 ```bash
-xacpx login
+xacpx channel login weixin
 ```
 
 You can also add it directly when changing channels:
@@ -406,7 +420,7 @@ xacpx channel rm feishu
 xacpx restart
 ```
 
-xacpx does not allow deleting or disabling the last enabled channel, to avoid the daemon starting up with no message entry point at all.
+xacpx does not allow deleting or disabling the last enabled channel. The local `web` channel counts as an entry point, so a Web-only workbench does not need a messaging channel to stay enabled.
 
 ---
 
@@ -417,6 +431,7 @@ The CLI writes `channels[]`, like:
 ```json
 {
   "channels": [
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } },
     { "id": "weixin", "type": "weixin", "enabled": true },
     {
       "id": "feishu",

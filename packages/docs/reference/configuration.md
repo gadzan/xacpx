@@ -1,6 +1,6 @@
 # Configuration Reference
 
-`~/.xacpx/config.json` is the main configuration file for xacpx. To manage chat channels (WeChat, Feishu, Yuanbao) from the terminal, see [Channel Management](/guide/channel-management). To modify a subset of fields from within the chat interface, see the [/config Command](/reference/config-command).
+`~/.xacpx/config.json` is the main configuration file for xacpx. To manage the local Web workbench or optional chat channels (WeChat, Feishu, Yuanbao) from the terminal, see [Channel Management](/guide/channel-management). To modify a subset of fields from within the chat interface, see the [/config Command](/reference/config-command).
 
 ## File locations
 
@@ -211,7 +211,7 @@ A `home` workspace (`cwd: "~"`) is seeded automatically on first run; remove it 
 
 ## Channels
 
-The `channels` array lists which message channel runtimes to start.
+The `channels` array lists which channel runtimes to start, including the local Web workbench (`web`). An empty array is the default and is valid: the daemon can start with no channel.
 
 Manage channels from the terminal:
 
@@ -226,8 +226,8 @@ xacpx restart
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `id` | `string` | Yes | Unique channel identifier; must match `type` (built-in: `"weixin"`; plugins: `"feishu"`, `"yuanbao"`, etc.) |
-| `type` | `string` | Yes | Channel type. Built-in: `"weixin"`. `"feishu"` from `@ganglion/xacpx-channel-feishu`; `"yuanbao"` from `@ganglion/xacpx-channel-yuanbao` |
+| `id` | `string` | Yes | Unique channel identifier; must match `type` |
+| `type` | `string` | Yes | Channel type registered by an installed plugin: `web`, `weixin`, `feishu`, `yuanbao`, `discord`, or `relay` |
 | `enabled` | `boolean` | No | Whether the channel is active (default: `true`) |
 | `options` | `object` | Varies | Channel-specific configuration (see below) |
 
@@ -271,7 +271,7 @@ Provided by `@ganglion/xacpx-channel-yuanbao`. Install with `xacpx plugin add @g
 
 ### WeChat extended configuration (`openclaw.json`)
 
-The built-in `weixin` channel `options` is an empty object. Additional WeChat fields are read from `~/.xacpx/state/openclaw.json` (override path via `OPENCLAW_CONFIG`). This is separate from `~/.xacpx/config.json`.
+The optional `@ganglion/xacpx-channel-weixin` plugin reads additional WeChat fields from `~/.xacpx/state/openclaw.json` (override path via `OPENCLAW_CONFIG`). This is separate from `~/.xacpx/config.json`.
 
 ```json
 {
@@ -329,7 +329,7 @@ The `/pm` (or `/permission`) command exposes these configuration values in chat:
 | `logging.perf.maxFiles` | `3` |
 | `logging.perf.retentionDays` | `7` |
 
-The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a daemon restart. Only the built-in WeChat channel writes perf traces; other channels do not emit turns even when the option is enabled.
+The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a daemon restart. Channel plugins must emit perf checkpoints to appear in this log.
 
 ### Reply mode
 
@@ -378,9 +378,7 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "weixin", "type": "weixin", "enabled": true }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": { "driver": "codex" },
@@ -405,10 +403,22 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
 }
 ```
 
+### Local Web workbench
+
+```json
+{
+  "plugins": [{ "name": "@ganglion/xacpx-channel-web", "enabled": true }],
+  "channels": [
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
+  ]
+}
+```
+
 ### WeChat only
 
 ```json
 {
+  "plugins": [{ "name": "@ganglion/xacpx-channel-weixin", "enabled": true }],
   "channels": [
     { "id": "weixin", "type": "weixin", "enabled": true }
   ]
@@ -419,6 +429,10 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
 
 ```json
 {
+  "plugins": [
+    { "name": "@ganglion/xacpx-channel-weixin", "enabled": true },
+    { "name": "@ganglion/xacpx-channel-feishu", "enabled": true }
+  ],
   "channels": [
     { "id": "weixin", "type": "weixin", "enabled": true },
     {

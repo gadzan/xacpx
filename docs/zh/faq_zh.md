@@ -1,8 +1,28 @@
 # 常见问题
 
+## 必须用微信或其他消息频道吗？
+
+不需要。本地 Web 工作台就是默认界面，不需要频道或 Relay Hub：
+
+```bash
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
+```
+
+打开 `http://127.0.0.1:7138`。微信、飞书、元宝和 Discord 都是可选插件，见 [channel-management_zh.md](./channel-management_zh.md)。
+
+## 需要安装 `acpx` 吗？
+
+不需要。xacpx 直接通过自带的原生 ACP 运行时驱动 agent。部分历史配置键和路径仍带 `acpx` 名字，但执行路径中没有外部 `acpx` CLI 或依赖。
+
+## 怎么用另一台机器上的 agent？
+
+运行 Relay Hub，让每台机器通过 Relay 频道插件连上，再打开看板。Web 工作台会列出已连接实例，并允许你选择会话在哪台机器上执行。详见 [relay-module.md](../relay-module.md) 和 [channel-management_zh.md](./channel-management_zh.md)。
+
 ## `/ss new` 失败怎么办？
 
-如果你在微信里创建会话失败，最常见的原因不是 `xacpx` 命令格式错了，而是 agent 本身无法在该目录启动。
+如果你在 Web 工作台或已连接频道里创建会话失败，最常见的原因不是 `xacpx` 命令格式错了，而是 agent 本身无法在该目录启动。
 
 运行 doctor 探测，它会报告真实原因（二进制缺失、凭据缺失、cwd 错误、权限策略问题）：
 

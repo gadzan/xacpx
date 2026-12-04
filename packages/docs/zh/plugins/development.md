@@ -109,7 +109,7 @@ export interface ChannelPluginDefinition {
 | `cliProvider` | 否 | 为 `xacpx channel add <type>` 提供解析和交互逻辑。不提供时，用户须手动编辑 `~/.xacpx/config.json`。强烈建议提供。 |
 | `retireChannel` | 否 | `xacpx channel disable` / `xacpx channel rm` 的 CLI 生命周期钩子。core 在已加载插件中按类型分发，不会 import 插件包。用于一次性资源清理。 |
 
-`type` 约束：不可为空，不可含 `:` 字符（chatKey 使用 `:` 作为分隔符），不可与已注册类型冲突（`weixin` 始终由内置频道保留）。
+`type` 约束：不可为空，不可含 `:` 字符（chatKey 使用 `:` 作为分隔符），不可与已注册类型冲突（核心默认不注册任何频道类型）。
 
 ## 频道生命周期
 
@@ -192,7 +192,7 @@ async login(): Promise<string> {
 
 交互式频道（微信二维码扫描）会阻塞直到登录完成。若频道不需要交互式登录，将 `cliProvider.supportsLogin` 设为 `false`。
 
-**`logout()`** — **破坏性凭据移除。** 仅通过显式的 `xacpx logout` CLI 路径触发——绝不会作为正常关闭或重新登录的一部分被调用。签名为 `logout(): void | Promise<void>`。由于它会清除已存储的凭据，用户必须重新执行 `login()` / `xacpx channel add <type>` 才能重新连接，因此切勿在自己的清理路径中调用它。
+**`logout()`** — **破坏性凭据移除。** 仅通过显式的频道移除（`xacpx channel rm <type>`）触发——绝不会作为正常关闭或重新登录的一部分被调用。签名为 `logout(): void | Promise<void>`。由于它会清除已存储的凭据，用户必须重新执行 `login()` / `xacpx channel add <type>` 才能重新连接，因此切勿在自己的清理路径中调用它。
 
 **`start(input)`** — 频道开始接收消息的入口点。详见下方[入站消息](#入站消息)。
 
@@ -286,7 +286,7 @@ const response = await input.agent.chat({
 if (response.text) await this.sendText(chatKey, response.text);          // 最终回复
 ```
 
-`ChatRequest` / `ChatResponse` 从 `xacpx/plugin-api` 导出。`reply` 用于流式推送回合中的分段；一旦使用了它，`response.text` 就是最终消息。完整的 `ChatRequest` 还携带 `media`、`humanStopSignal`、`onToolEvent` / `onThought` / `onPlan` / `onUsage` / `onCommands` 旁路通道、`perfSpan`，以及路由元数据（`channelMessageId`、`authenticatedHuman`、`senderId`、`isOwner`、`boundSessionAlias` 等）。完整的入站请求示例见 `src/weixin/messaging/handle-weixin-message-turn.ts`。
+`ChatRequest` / `ChatResponse` 从 `xacpx/plugin-api` 导出。`reply` 用于流式推送回合中的分段；一旦使用了它，`response.text` 就是最终消息。完整的 `ChatRequest` 还携带 `media`、`humanStopSignal`、`onToolEvent` / `onThought` / `onPlan` / `onUsage` / `onCommands` 旁路通道、`perfSpan`，以及路由元数据（`channelMessageId`、`authenticatedHuman`、`senderId`、`isOwner`、`boundSessionAlias` 等）。完整的入站请求示例见 `packages/channel-weixin/src/weixin/messaging/handle-weixin-message-turn.ts`。
 
 `start()` 返回后，保持对 `agent`、`quota` 和 `logger` 的引用直到 `stop?()` / `logout()` 被调用或 `abortSignal` 触发——`start()` 返回后不会再次传入它们。
 
@@ -432,7 +432,7 @@ export interface ConsumerLockOptions {
 - `options.lockFilePath` 是**按 config 根作用域**的路径（当前 config 根 runtime 目录下的 `<channelId>-consumer.lock.json`）。两份 config 根会拿到不同路径，因此不能用它承载凭据级或全局命名空间。若互斥必须机器全局成立（Discord：每个 Bot Token 只允许一条 Gateway 会话），请自行在用户全局 core home 下派生路径，并忽略注入的 lockFilePath。
 - 锁文件元数据不可读时必须 fail-closed：有限次数重读后拒绝启动；绝不要 `rm()` 自己读不懂的锁文件，那等于删除另一个活跃进程的 fence。
 
-参考实现：[`src/weixin/monitor/consumer-lock.ts`](https://github.com/gadzan/xacpx/blob/main/src/weixin/monitor/consumer-lock.ts)（config 作用域）与 [`packages/channel-discord/src/channel.ts` 的 `createConsumerLock()`](https://github.com/gadzan/xacpx/blob/main/packages/channel-discord/src/channel.ts)（用户全局、按 Bot Token）。
+参考实现：[`packages/channel-weixin/src/weixin/monitor/consumer-lock.ts`](https://github.com/gadzan/xacpx/blob/main/packages/channel-weixin/src/weixin/monitor/consumer-lock.ts)（config 作用域）与 [`packages/channel-discord/src/channel.ts` 的 `createConsumerLock()`](https://github.com/gadzan/xacpx/blob/main/packages/channel-discord/src/channel.ts)（用户全局、按 Bot Token）。
 
 ## 配置
 
@@ -488,7 +488,7 @@ export interface ChannelCliProvider {
 `xacpx channel add <type>` 的所有行为均由 CLI 提供者驱动。各方法契约：
 
 - **`type` / `displayName`** — `type` 必须与 `ChannelPluginDefinition.type` 一致。`displayName` 用于交互式提示（如 `"Feishu"`）。
-- **`supportsLogin`** — `true` 表示 `xacpx login` 会触发交互式凭据获取（目前仅微信支持）。`false` 表示所有凭据通过 `channels[].options` 传入。
+- **`supportsLogin`** — `true` 表示 `xacpx channel login <type>` 会触发交互式凭据获取（目前仅微信支持）。`false` 表示所有凭据通过 `channels[].options` 传入。
 - **`parseAddArgs(args)`** — 从 `xacpx channel add feishu --app-id x --app-secret y` 解析 CLI 标志。返回 `{ ok: true; input: ChannelCliInput }` 或 `{ ok: false; message: string }`。不要抛出异常——错误一律使用 `ok: false`。遇到未识别的标志必须立即返回 `ok: false`。
 - **`buildDefaultConfig(input)`** — 将已填充完整的 `ChannelCliInput` 转换为适合写入 `~/.xacpx/config.json` 的 `ChannelRuntimeConfig`。`id` 必须等于 `type`。
 - **`validateConfig(config)`** — 返回验证问题数组（不要抛出异常）。两种类型：`{ kind: "missing-required-field"; flag: string; message: string }` 和 `{ kind: "invalid-config"; message: string }`。`missing-required-field` 的 `flag` 字段是缺失的 CLI 标志（如 `"--app-id"`）。
@@ -551,7 +551,7 @@ export interface ChannelCliIo {
 | 每个频道 `type` 不为空且不含 `:` | `channel type must be non-empty / must not contain ":"` |
 | 单个插件内无重复 `type` | `plugin registers duplicate channel type` |
 | 同一进程中没有两个插件注册相同的 `type` | `channel type ... is already provided by ...` |
-| 不可覆盖内置 `weixin` 类型 | `channel type is already registered: weixin` |
+| 同一频道类型不能重复注册 | `channel type is already registered: <type>` |
 
 CLI 不会自动禁用验证失败的插件。用户须手动运行 `xacpx plugin disable <name>` 或修复问题后重新运行 `xacpx plugin doctor`。
 
@@ -638,6 +638,6 @@ CLI 不会自动禁用验证失败的插件。用户须手动运行 `xacpx plugi
 | --- | --- | --- |
 | `@ganglion/xacpx-channel-feishu` | `packages/channel-feishu/` | 标准 OAuth2/自建应用、HTTP Webhook、@提及处理、群聊/私聊路由 |
 | `@ganglion/xacpx-channel-yuanbao` | `packages/channel-yuanbao/` | 长连接 WebSocket、自定义签名、消息去重、心跳通知 |
-| 内置 `weixin` | [`src/channels/weixin-channel.ts`](https://github.com/gadzan/xacpx/blob/main/src/channels/weixin-channel.ts) | 唯一 `supportsLogin: true` 且实现 `ConsumerLock` 的频道 |
+| `@ganglion/xacpx-channel-weixin` | `packages/channel-weixin/` | 二维码配对、`supportsLogin: true`、`ConsumerLock`、媒体管线与配额管理 |
 
 每个官方包均包含 `src/index.ts`（插件入口）+ `src/channel.ts`（运行时）+ `src/<type>-provider.ts`（CLI 提供者）。并行阅读是理解模式的最快方式。

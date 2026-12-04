@@ -113,7 +113,7 @@ WARN Runtime: daemon runtime dir should be private (mode 0700) (fixable — run:
 - **插件缺失或损坏** —— 安装插件需要网络。
 - **插件被禁用** —— 重新启用是操作者的显式决定。
 - **配置无效** —— 配置修改必须由你本人慎重进行。
-- **微信未登录** —— 重新登录是交互式操作（`xacpx login`）。
+- **微信未登录** —— 配对应在频道插件中交互完成（`xacpx channel login weixin`）。
 
 ### daemon 停止门控
 

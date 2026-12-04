@@ -17,9 +17,9 @@
 
 ## 1. 系统概览
 
-`xacpx` 的本质是一个“消息渠道 ↔ 命令路由 ↔ ACP agent 驱动”的桥接系统：
+`xacpx` 的本质是一个“Web/消息渠道 ↔ 命令路由 ↔ ACP agent 驱动”的工作台：
 
-- Inbound：从微信/飞书/CLI 等渠道接入消息（chatKey 标识对话）。
+- Inbound：从本地 Web 工作台或微信/飞书/Relay 等可选频道插件接入消息（chatKey 标识对话）。
 - Router：解析 slash command（`/ss`、`/use`、`/cancel`…）与普通文本；命令会落到 handler；普通文本会变成 prompt。
 - Sessions：维护“逻辑会话”（alias/agent/workspace/上下文/回复模式）到“transport session”（runtime 驱动的命名会话）的映射。
 - Transport：`ensureSession/prompt/cancel/setMode` 只有一种实现——`BridgeTransport` 通过 NDJSON 与 bridge 子进程通信，由子进程承载原生 ACP `RuntimeEngine`。不存在第二条执行 lane。
@@ -76,7 +76,7 @@
 
 ### 3.1 分层与依赖方向（“只能往下依赖”）
 
-- Channels（built-in weixin + plugin-backed feishu/yuanbao examples）
+- Channels（全部由插件承载：web/weixin/feishu/yuanbao/discord/relay）
   - 依赖：`ConsoleAgent`（用于把 inbound 交给 router）、`AppLogger`、`QuotaManager`
 - ConsoleAgent（协议适配：消息 -> router）
   - 依赖：`CommandRouter`
@@ -97,9 +97,9 @@
 - MCP（可选）
   - 依赖：`@modelcontextprotocol/sdk`；通过 orchestration IPC 调用 daemon 内服务
 
-### 3.2 主链路数据流（从微信到 agent）
+### 3.2 主链路数据流（从工作台或频道到 agent）
 
-1. Channel 收到消息（chatKey + text + 可选 media）
+1. Channel 插件（本地 Web 工作台或消息频道）收到消息（chatKey + text + 可选 media）
 2. `ConsoleAgent.chat()` 调用 `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`
 3. `CommandRouter.handle()`：
    - `/` 开头：`parseCommand()` 分发到 handlers
@@ -142,7 +142,7 @@
 - 主要职责：
   - daemon 生命周期控制（start/status/stop/restart）
   - 前台 `run`
-  - `login/logout`（对 channel 的封装）
+  - `channel login` / `channel logout`（由频道插件自己完成的配对与凭据清除，例如微信扫码）
   - `workspace`/`channel` 这些“本机配置管理”命令
   - `adapter` 管理：精确的默认值、命令分类与共用的信任边界解码器在 [src/adapters/adapter-catalog.ts](../../src/adapters/adapter-catalog.ts)；不可变的 staging/校验/指针发布在 [src/adapters/adapter-preinstall.ts](../../src/adapters/adapter-preinstall.ts)；跨进程锁在 [src/adapters/adapter-locks.ts](../../src/adapters/adapter-locks.ts)；引用安全的双遍扫描删除在 [src/adapters/adapter-gc.ts](../../src/adapters/adapter-gc.ts)；registry 策略/探测与 CLI 组装仍留在相邻的 adapter 模块中
   - `mcp-stdio`（MCP server 启动与 identity 规则）
@@ -187,7 +187,7 @@
 
 ### 5.4 Channels（src/channels/*）
 
-Core 只随包发布 Weixin runtime 与通用的 channel/插件基础设施。飞书、元宝以及未来的非微信频道都由插件承载，应放在 `packages/channel-*` 或外部 npm 包里，而不是在 `src/channels/` 下写 product-specific 实现。
+Core 只随包发布通用的 channel/插件基础设施。所有具体频道——Web、微信、飞书、元宝、Discord、Relay——都是 `packages/channel-*` 下的插件包或外部 npm 插件，而不是 `src/channels/` 下的 product-specific 实现。
 
 统一抽象：`MessageChannelRuntime`（登录/启动/发消息/通知任务进度）：[channels/types.ts](../../src/channels/types.ts)
 
@@ -205,13 +205,11 @@ ConsoleAgent 是“渠道消息协议 → router 协议”的适配层：
 - `chat()`：规范化 media、拒绝空消息、记录日志，然后调用 `router.handle(...)`：[console-agent.ts](../../src/console-agent.ts)
 - 该层是 channels 的唯一“agent 入口”；channels 不直接依赖 CommandRouter 的实现细节，只依赖 `WechatAgent` 行为。
 
-#### 5.4.2 Weixin Bot 与配额（src/weixin/*）
+#### 5.4.2 微信插件与配额
 
-`src/weixin` 实际上是一套仓库内实现的 WeChat provider（登录、轮询收发、媒体处理、风控/配额等），由 WeixinChannel（在 `src/channels/weixin-channel.ts`）作为 channel runtime 承载。
+微信位于可选插件包 `@ganglion/xacpx-channel-weixin`：配对、轮询收发、媒体处理、风控/配额和 channel runtime 都在该插件内。先 `xacpx plugin add @ganglion/xacpx-channel-weixin`，再 `xacpx channel add weixin`、`xacpx channel login weixin`。详见 [packages/channel-weixin/README.md](../../packages/channel-weixin/README.md)。
 
-- 交互式登录：`login()`（二维码输出，优先 `qrcode-terminal`，失败回退到打印 URL）：[bot.ts](../../src/weixin/bot.ts)
-- 启动轮询：`start(agent, opts)`（解析账号、检查 token、调用 `monitorWeixinProvider`）：[bot.ts](../../src/weixin/bot.ts)
-- Outbound 配额：`QuotaManager`（按 chatKey 的滑动窗口预算；区分 mid segment 与 final；支持 final 分页与 pendingFinal 队列）：[quota-manager.ts](../../src/weixin/messaging/quota-manager.ts)
+插件自己负责二维码登录流程与 outbound 配额管理；这些是插件内部实现，不在核心 `src/channels/` 里。
 
 ### 5.5 命令系统（src/commands/*）
 
@@ -399,8 +397,7 @@ Bridge 把引擎隔离到子进程中，并提供可控的并发/事件通道。
 ### 8.3 本地调试（源码运行）
 
 - `bun install`
-- `bun run login`
-- `bun run dev`（等价于 `bun run ./src/cli.ts run`）：[package.json](../../package.json)
+- `bun run dev`（等价于 `bun run ./src/cli.ts run`），然后打开 Web 工作台 `http://127.0.0.1:7138`：[package.json](../../package.json)
 
 ### 8.4 运行时观测
 

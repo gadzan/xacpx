@@ -121,15 +121,15 @@ xacpx/
 │   ├── channel-feishu/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
+│   ├── channel-weixin/ # 可选微信插件（@ganglion/xacpx-channel-weixin）
 │   ├── channel-relay/  # relay hub 连接器插件
-│   ├── channel-web/    # 本机网页控制台（@ganglion/xacpx-channel-web）
+│   ├── channel-web/    # 本地 Web 工作台（@ganglion/xacpx-channel-web）
 │   ├── relay/          # relay hub（bin: xacpx-relay；依赖 @ganglion/xacpx-web 和 @ganglion/xacpx-control-bridge）
 │   ├── relay-protocol/ # 线协议 + DTO（零依赖）
 │   ├── control-bridge/ # 共享控制桥接（@ganglion/xacpx-control-bridge）
 │   ├── web/            # 看板（@ganglion/xacpx-web；无运行时依赖）
 │   └── docs/           # VitePress 文档站（即本站）
 ├── platform-packages/  # @ganglion/xacpx-rmux-bridge-*（不在 root workspaces 内）
-├── weacpx-compat/      # 已废弃的兼容 shim 包（转发 weacpx/plugin-api）
 ├── tests/
 │   ├── unit/           # 默认单元测试
 │   ├── smoke/          # 真实 Agent / 真实账号测试
@@ -160,7 +160,7 @@ xacpx/
 | `src/main.ts` | `buildApp()` 运行时组装；`resolveRuntimePaths()` 路径解析 |
 | `src/run-console.ts` | 启动序列：守护进程运行时 → 消费者锁 → 频道启动 |
 | `src/console-agent.ts` | 将入站消息桥接到路由器 |
-| `src/channels/` | 频道注册表；内置 `weixin`；向插件暴露 `MessageChannelRuntime` |
+| `src/channels/` | 频道注册表与通用 `MessageChannelRuntime` 基础设施；所有具体频道都是插件 |
 | `src/commands/` | 命令解析 + 处理器 + 路由器 |
 | `src/sessions/` | 逻辑会话（`state.json` 持久化）+ `AsyncMutex` 串行化 |
 | `src/transport/` | `BridgeTransport` + 共享的 Agent 对接逻辑（提示词、媒体、工具事件、原生历史） |
@@ -175,7 +175,6 @@ xacpx/
 | `src/config/` | `config.json` 加载 / 写入 / 默认模板 |
 | `src/recovery/` | 缺失可选依赖的自动安装 |
 | `src/logging/` | 有界 `app.log`、级别过滤 |
-| `src/weixin/` | 内置微信频道 + 媒体管线 + 消费者锁 |
 
 ### `packages/` 子包
 
@@ -207,9 +206,9 @@ xacpx 使用 **Bun** 作为主要开发包管理器。锁文件为 `bun.lock`。
 1. `XACPX_PLUGIN_HOME` 环境变量（旧名 `WEACPX_PLUGIN_HOME` 仍作为回退生效）。
 2. 默认值：`~/.xacpx/plugins/`（独立的 `package.json` + `node_modules`；与全局或项目 `node_modules` 隔离）。
 
-### 微信 SDK 解析
+### 微信插件边界
 
-`src/weixin-sdk.ts:loadWeixinSdk` 动态导入仓库内的实现（位于 `src/weixin/`，经 `src/weixin/index.ts` 再导出）。不存在环境变量覆盖，也没有 `weixin-agent-sdk` 包解析：微信运行时随本仓库一起提供。
+微信位于 `packages/channel-weixin/`：SDK、媒体管线、二维码配对、配额管理与 consumer lock 都由插件负责。核心只提供通用 channel/插件注册中心和 `xacpx/plugin-api`。
 
 ## 发布说明
 

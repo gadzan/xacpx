@@ -1,13 +1,24 @@
 # CLI 命令
 
-这些命令在电脑终端里运行（`xacpx` 可执行文件）。在微信/飞书/元宝聊天里发送的斜杠命令请见[命令参考](/zh/reference/commands)。
+这些命令在电脑终端里运行（`xacpx` 可执行文件）。在可选的微信/飞书/元宝/Discord 频道里发送的斜杠命令请见[命令参考](/zh/reference/commands)。
+
+## 本地 Web 快速开始
+
+```bash
+npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
+```
+
+打开 `http://127.0.0.1:7138`。Web 工作台是默认本地界面，不需要消息频道或 Relay Hub。
 
 ## 总览
 
 ```
-xacpx login | logout | run | start | status | stop | restart
+xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
-xacpx channel | ch  list | show | add | rm | enable | disable  [--account <id>]
+xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | update | remove | enable | disable | doctor | known
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
@@ -24,16 +35,14 @@ xacpx orphans kill --confirm
 
 | 命令 | 说明 |
 |---|---|
-| `xacpx login` | 登录微信（显示二维码扫码） |
-| `xacpx logout` | 清除本机保存的微信登录凭证 |
-| `xacpx run` | 前台运行控制台（适合调试） |
+| `xacpx run` | 前台运行工作台（适合调试） |
 | `xacpx start` | 后台启动服务 |
 | `xacpx status` | 查看后台状态、PID、配置路径、日志路径 |
 | `xacpx stop` | 停止后台实例 |
 | `xacpx restart` | 重启后台实例，让频道/配置变更生效 |
 | `xacpx version` | 查看当前版本 |
 
-首次运行 `xacpx start` 或 `xacpx run` 时，如果没有会话、workspace 和插件，CLI 会询问是否把当前目录注册为 workspace，并让你选择一个内置 agent 模板，然后通过正常会话创建流程创建初始 acpx 会话。
+首次运行 `xacpx start` 或 `xacpx run` 时，如果没有会话、workspace 和插件，CLI 会询问是否把当前目录注册为 workspace，并让你选择一个内置 agent 模板，然后通过正常会话创建流程创建初始 Agent 会话。
 
 ## 更新 —— `xacpx update`
 
@@ -49,17 +58,19 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 - 在非交互环境下，更新本体或插件需要显式确认：用 `--all`，或用 `xacpx update <name>` 指定目标。
 - 如果想直接管理单个插件的版本，用 `xacpx plugin update <name>`（见下方[频道](#频道-xacpx-channel) / [插件](#插件-xacpx-plugin)）。
 - 更新后运行 `xacpx restart`，让正在运行的 daemon 加载新版本。
-- **跨包改名迁移：** 本项目已由 `weacpx` 改名为 `xacpx`。只有仍安装着旧 `weacpx` 包的用户才需要运行 `weacpx update`，它会提示自动迁移到 `xacpx`（由你确认切换）。已经在使用 `xacpx` 的用户直接用 `xacpx update` 做普通的本体自更新即可。
+- 旧包 `weacpx-compat` 已移除。请直接安装 `@ganglion/xacpx` 和需要的频道插件。
 
 ## 频道 —— `xacpx channel`
 
-`xacpx channel`（别名 `ch`）管理 `~/.xacpx/config.json` 里配置的消息频道。微信是内置的；飞书、元宝以及第三方频道需要先作为插件安装（见[插件](#插件-xacpx-plugin)）。
+`xacpx channel`（别名 `ch`）管理 `~/.xacpx/config.json` 里配置的频道。所有频道类型都是插件：本地 Web 工作台（`web`）、微信（`weixin`）、飞书、元宝、Discord 和 Relay。先安装插件（见[插件](#插件-xacpx-plugin)），再添加频道。
 
 | 命令 | 说明 |
 |---|---|
 | `xacpx channel list` | 列出已配置的频道 |
 | `xacpx channel show <name>` | 查看某个频道解析后的配置 |
 | `xacpx channel add <name>` | 添加频道；会提示输入所需凭据 |
+| `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
+| `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx channel rm <name>` | 删除频道 |
 | `xacpx channel enable <name>` | 启用一个已配置的频道 |
 | `xacpx channel disable <name>` | 停用频道但保留其配置 |

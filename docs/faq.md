@@ -1,8 +1,28 @@
 # FAQ
 
+## Do I need WeChat or another message channel?
+
+No. The local Web workbench is the default interface and needs no channel or Relay Hub:
+
+```bash
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
+```
+
+Open `http://127.0.0.1:7138`. WeChat, Feishu, Yuanbao and Discord are optional plugins; see [channel-management.md](./channel-management.md).
+
+## Do I need to install `acpx`?
+
+No. xacpx drives agents directly through its own native ACP runtime. Some historical config keys and paths still carry the `acpx` name, but there is no external `acpx` CLI or dependency in the execution path.
+
+## How do I use agents on another machine?
+
+Run a Relay Hub, connect each machine with the Relay channel plugin, and open the dashboard. The Web workbench then shows every connected instance and lets a session run on the machine you choose. See [relay-module.md](./relay-module.md) and [channel-management.md](./channel-management.md).
+
 ## What if `/ss new` fails?
 
-If session creation fails in WeChat, the most common cause is not a wrong `xacpx` command format, but that the agent itself could not start in that directory.
+If session creation fails in the Web workbench or a connected channel, the most common cause is not a wrong `xacpx` command format, but that the agent itself could not start in that directory.
 
 Run the doctor probe, which reports the real cause (missing binary, missing credentials, wrong cwd, permission policy):
 

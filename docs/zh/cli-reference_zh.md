@@ -1,24 +1,36 @@
 # CLI 命令参考
 
-这些命令在安装了 xacpx 的电脑终端里运行。聊天命令（在微信 / 飞书 / 元宝里发送）见 [commands_zh.md](./commands_zh.md)。
+这些命令在安装了 xacpx 的电脑终端里运行。聊天命令（在可选的微信 / 飞书 / 元宝 / Discord 频道中发送）见 [commands_zh.md](./commands_zh.md)。
+
+## 本地 Web 快速开始
+
+```bash
+npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
+```
+
+打开 `http://127.0.0.1:7138`。Web 工作台是默认本地界面，不需要消息频道或 Relay Hub。
 
 ## 全部命令
 
 | 命令 | 说明 |
 |------|------|
-| `xacpx login` | 登录微信 |
-| `xacpx logout` | 清除本机保存的微信登录凭证 |
 | `xacpx run` | 前台运行，适合调试 |
 | `xacpx start` | 后台启动服务 |
 | `xacpx status` | 查看后台状态、PID、配置路径、日志路径 |
 | `xacpx stop` | 停止后台实例 |
 | `xacpx restart` | 重启后台实例，让频道配置变更生效 |
 | `xacpx update [--all\|<name>]` | 检查并更新 xacpx 与已安装插件；安装了插件时会交互式选择更新项 |
-| `xacpx channel list\|show\|add\|rm\|enable\|disable [--account <id>]` | 管理消息频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
+| `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
+| `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
+| `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | 管理插件：列出/安装/更新/删除、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
+| `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | 安装、添加并配对可选的微信频道 |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | 安装并添加元宝频道，会提示输入元宝 appKey/appSecret |
-| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | 在 `127.0.0.1:7138` 安装并添加本地 web 控制台；支持 `--host`、`--port`、`--token`、`--no-terminal` |
+| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | 在 `127.0.0.1:7138` 安装并添加本地 Web 工作台；支持 `--host`、`--port`、`--token`、`--no-terminal` |
 | `xacpx doctor` | 运行环境诊断 |
 | `xacpx version` | 查看当前版本 |
 | `xacpx agent list` | 查看本机已注册的 agent |
@@ -70,7 +82,7 @@ xacpx session recover backend --expected-generation <generation-from-inspect> --
 
 ## `workspace` CLI
 
-`xacpx workspace` 用来在电脑本机维护 `~/.xacpx/config.json` 里的 `workspaces` 配置。它适合先在终端里注册常用项目目录，然后在微信里用 `--ws <name>` 直接引用。
+`xacpx workspace` 用来在电脑本机维护 `~/.xacpx/config.json` 里的 `workspaces` 配置。它适合先在终端里注册常用项目目录，然后在 Web 工作台或已连接频道里用 `--ws <name>` 直接引用。
 
 | 命令 | 说明 |
 |------|------|
@@ -93,7 +105,7 @@ xacpx ws list
 xacpx ws rm frontend
 ```
 
-注册后，你可以在微信里直接使用：
+注册后，你可以在 Web 工作台或已连接频道里直接使用：
 
 ```text
 /ss codex --ws backend
@@ -192,4 +204,4 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 - 在非交互环境下，更新本体或插件需要显式确认：用 `xacpx update --all`，或用 `xacpx update <name>` 指定目标。
 - `update` 覆盖本体包和频道插件；如果想直接管理单个插件的版本，见 `xacpx plugin update <name>`（[plugin-development_zh.md](./plugin-development_zh.md)）。
 - 更新后运行 `xacpx restart`，让正在运行的 daemon 加载新版本。
-- 跨包改名迁移：本项目已由 `weacpx` 改名为 `xacpx`。如果你仍装着旧的 `weacpx` 包，运行 `weacpx update` 会提示自动迁移到 `xacpx`（由你确认切换）。已经在用 `xacpx`？直接用 `xacpx update` 做普通的本体自更新即可。
+- 旧包 `weacpx-compat` 已移除。请直接安装 `@ganglion/xacpx` 和需要的频道插件。

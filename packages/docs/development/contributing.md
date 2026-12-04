@@ -121,15 +121,15 @@ xacpx/
 │   ├── channel-feishu/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
+│   ├── channel-weixin/ # optional WeChat plugin (@ganglion/xacpx-channel-weixin)
 │   ├── channel-relay/  # relay hub connector plugin
-│   ├── channel-web/    # local web console (@ganglion/xacpx-channel-web)
+│   ├── channel-web/    # local Web workbench (@ganglion/xacpx-channel-web)
 │   ├── relay/          # relay hub (bin: xacpx-relay; depends on @ganglion/xacpx-web and @ganglion/xacpx-control-bridge)
 │   ├── relay-protocol/ # wire protocol + DTOs (zero deps)
 │   ├── control-bridge/ # shared control mapping (@ganglion/xacpx-control-bridge)
 │   ├── web/            # dashboard (@ganglion/xacpx-web; no runtime deps)
 │   └── docs/           # VitePress docs site (this site)
 ├── platform-packages/  # @ganglion/xacpx-rmux-bridge-* (NOT in root workspaces)
-├── weacpx-compat/      # deprecated shim package (forwards weacpx/plugin-api)
 ├── tests/
 │   ├── unit/           # Default unit tests
 │   ├── smoke/          # Real agent / real account tests
@@ -160,7 +160,7 @@ xacpx/
 | `src/main.ts` | `buildApp()` runtime assembly; `resolveRuntimePaths()` path resolution |
 | `src/run-console.ts` | Startup sequence: daemon runtime → consumer lock → channel start |
 | `src/console-agent.ts` | Bridges inbound messages to the router |
-| `src/channels/` | Channel registry; built-in `weixin`; exposes `MessageChannelRuntime` to plugins |
+| `src/channels/` | Channel registry and generic `MessageChannelRuntime` infrastructure; every concrete channel is a plugin |
 | `src/commands/` | Command parsing + handlers + router |
 | `src/sessions/` | Logical sessions (`state.json` persistence) + `AsyncMutex` serialization |
 | `src/transport/` | `BridgeTransport` + shared agent-facing plumbing (prompting, media, tool events, native history) |
@@ -175,7 +175,6 @@ xacpx/
 | `src/config/` | `config.json` load / write / default template |
 | `src/recovery/` | Auto-install of missing optional dependencies |
 | `src/logging/` | Bounded `app.log`, level filtering |
-| `src/weixin/` | Built-in WeChat channel + media pipeline + consumer lock |
 
 ### `packages/` subpackages
 
@@ -207,9 +206,9 @@ Plugin package management (inside `~/.xacpx/plugins/`) uses automatic detection:
 1. `XACPX_PLUGIN_HOME` environment variable (the legacy `WEACPX_PLUGIN_HOME` name is still honored as a fallback).
 2. Default: `~/.xacpx/plugins/` (isolated `package.json` + `node_modules`; separate from global or project `node_modules`).
 
-### WeChat SDK resolution
+### WeChat plugin boundary
 
-`src/weixin-sdk.ts:loadWeixinSdk` dynamically imports the in-repo implementation under `src/weixin/` (re-exported through `src/weixin/index.ts`). There is no env-var override and no `weixin-agent-sdk` package resolution: the WeChat runtime is vendored in this repository.
+WeChat lives in `packages/channel-weixin/`: the plugin owns its SDK, media pipeline, QR pairing, quota management and consumer lock. Core only provides the generic channel/plugin registry and `xacpx/plugin-api`.
 
 ## Release and publishing notes
 

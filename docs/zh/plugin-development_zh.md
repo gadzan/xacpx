@@ -227,7 +227,7 @@ export interface ChannelPluginDefinition {
 `type` 约束：
 
 - 非空，且不能含 `:`（chatKey 用 `:` 分隔）。
-- 不能与已注册类型重复（`weixin` 始终被内置占用）。
+- 不能与已注册类型重复；核心默认不注册任何频道类型。
 - 不能与 `cliProvider.type` 不一致（如果声明了 cliProvider）。
 
 ---
@@ -318,7 +318,7 @@ async login(): Promise<string> {
 
 ### `logout(): void`
 
-**破坏性操作**：删除已保存的凭据、断开持久连接、清空内存里的会话。只有用户显式执行 `xacpx logout` 才会走到这里——正常的 daemon shutdown 不会调用它。**必须可重入。**
+**破坏性操作**：删除已保存的凭据、断开持久连接、清空内存里的会话。只有用户显式移除频道（`xacpx channel rm <type>`）才会走到这里——正常的 daemon shutdown 不会调用它。**必须可重入。**
 
 唯一的遗留例外：频道**没有**实现 `stop()` 时，daemon 关停路径会回退调用 `logout()`。如果你依赖这个回退，`logout()` 里就不能删除任何需要用户重新交互获取的东西（重新登录、重新扫码）。新插件应实现 `stop()`，并把凭据删除逻辑只放在 `logout()` 里。
 
@@ -512,7 +512,7 @@ async sendFinalText(chatKey: string, text: string) {
 }
 ```
 
-详细语义见 `src/weixin/messaging/quota-manager.ts` 的注释。
+详细语义见 `packages/channel-weixin/src/weixin/messaging/quota-manager.ts` 的注释。
 
 ---
 
@@ -593,7 +593,7 @@ export interface ConsumerLockOptions {
 - 锁文件元信息不可读时必须 fail-closed：有限次数重读后拒绝启动；**绝不** `rm()` 自己读不懂的锁文件，
   那等于删掉另一个活进程的 fence。
 
-参考实现：`src/weixin/monitor/consumer-lock.ts`（config 作用域）与 `packages/channel-discord/src/channel.ts` 里的 `createConsumerLock()`（用户全局、按 bot token）。
+参考实现：`packages/channel-weixin/src/weixin/monitor/consumer-lock.ts`（config 作用域）与 `packages/channel-discord/src/channel.ts` 里的 `createConsumerLock()`（用户全局、按 bot token）。
 
 `acquireFileLock` 是一个增量式的 plugin API 导出，运行时消费者锁与终端 registry 共用。发布消费方时要与一次核心发布一起走 `scripts/release.mjs`；它会更新一方 peer/min-core 下限。已经发布过的核心不会因为插件侧的单独更新而获得该导出。运行时所有权沿用现有的 `runtime-owner` Windows 键和元信息格式。在 Bun 下，Windows 管道所有权使用与 POSIX flock 相同的、随生命周期绑定的 Node helper；这样保留的是 Node/libuv 的争用错误与崩溃释放语义，而不依赖 Bun 在管道被占用时的 `ERR_INVALID_ARG_TYPE` 行为。该 helper 在 Windows 上不加载 `fs-ext`；helper 丢失会在共享状态被无所有权地修改之前先结束其父进程。
 
@@ -623,7 +623,7 @@ export interface ChannelCliProvider {
 
 ### `supportsLogin: boolean`
 
-- `true`：需要 `xacpx login` 走交互式凭据获取（目前仅微信）。
+- `true`：需要通过 `xacpx channel login <type>` 走交互式凭据获取（目前仅微信）。
 - `false`：所有凭据通过 `channels[].options` 配置。
 
 ### `parseAddArgs(args): ChannelCliParseResult`
@@ -784,7 +784,7 @@ daemon 在 import 插件后做以下检查（`src/plugins/validate-plugin.ts`）
 | 每个 channel 的 `type` 非空、不含 `:` | 报 `channel type must be non-empty / must not contain ":"` |
 | 单个插件内 `type` 不重复 | 报 `plugin registers duplicate channel type` |
 | 同一进程里 `type` 不被多个插件同时注册 | 报 `channel type ... is already provided by ...` |
-| 不允许覆盖内置类型 (`weixin`) | 报 `channel type is already registered: weixin` |
+| 同一频道类型不能重复注册 | 报 `channel type is already registered: <type>` |
 
 CLI 不会自动 disable 出错的插件——需要用户手工 `xacpx plugin disable <name>` 或修复后 `xacpx plugin doctor`。
 
@@ -849,7 +849,7 @@ CLI 不会自动 disable 出错的插件——需要用户手工 `xacpx plugin d
 8. SIGTERM / SIGINT：abortSignal aborted → 持有 ownership 完成 dispose/reap → registry.stopAll：channel.stop?()（回退：logout()）→ 按相反顺序释放所有渠道 fence，再释放核心锁 → daemon exit
 ```
 
-正常退出走 `abortSignal` 加非破坏性的 `stop()`；破坏性的 `logout()` 只在 `xacpx logout` 显式调用时被触发——唯一例外是没有实现 `stop()` 的遗留频道，关停时会回退到 `logout()`。
+正常退出走 `abortSignal` 加非破坏性的 `stop()`；破坏性的 `logout()` 只在显式的凭据移除命令（如 `xacpx channel rm <type>`）下被触发——唯一例外是没有实现 `stop()` 的遗留频道，关停时会回退到 `logout()`。
 
 ### 16.3 模块缓存语义（开发者必读）
 
@@ -928,7 +928,7 @@ xacpx plugin add <你的-npm-包名>
 | --- | --- | --- |
 | `@ganglion/xacpx-channel-feishu` | `packages/channel-feishu/` | 标准 OAuth2 / 自建应用、HTTP webhook、@ 提及、群单聊路由 |
 | `@ganglion/xacpx-channel-yuanbao` | `packages/channel-yuanbao/` | 长连 WebSocket、自定义签名、消息去重、心跳通知 |
-| 内置 `weixin` | `src/channels/weixin-channel.ts` | 唯一一个走 `supportsLogin: true` + `ConsumerLock` 的频道 |
+| `@ganglion/xacpx-channel-weixin` | `packages/channel-weixin/` | 二维码配对、`supportsLogin: true`、`ConsumerLock`、媒体管线与配额管理 |
 
 每个一方包都有 `src/index.ts`（plugin 入口）+ `src/channel.ts`（runtime）+ `src/<type>-provider.ts`（CLI provider），对照看最快。
 

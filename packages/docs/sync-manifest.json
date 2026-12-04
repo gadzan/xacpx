@@ -33,6 +33,7 @@
     { "source": "packages/channel-feishu/README.md", "site": { "en": "plugins/feishu.md", "zh": "zh/plugins/feishu.md" } },
     { "source": "packages/channel-yuanbao/README.md", "site": { "en": "plugins/yuanbao.md", "zh": "zh/plugins/yuanbao.md" } },
     { "source": "packages/channel-discord/README.md", "site": { "en": "plugins/discord.md", "zh": "zh/plugins/discord.md" } },
+    { "source": "packages/channel-weixin/README.md", "site": { "en": "plugins/weixin.md", "zh": "zh/plugins/weixin.md" } },
     { "source": "README.md", "site": { "en": "guide/getting-started.md", "zh": "zh/guide/getting-started.md" } },
     { "source": "docs/conversation-runtime.md", "site": null, "note": "internal design doc; no site page" },
     { "source": "docs/control-module.md", "site": null, "note": "module doc; no site page" },

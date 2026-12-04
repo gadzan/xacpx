@@ -45,12 +45,13 @@ export default defineConfig({
       label: 'English',
       lang: 'en-US',
       description:
-        'Control acpx agent sessions remotely from WeChat, Feishu, Yuanbao, Discord, and other chat channels.',
+        'Local-first, multi-agent and multi-machine AI coding workbench powered by a native ACP engine.',
       themeConfig: {
         nav: [
-          { text: 'Guide', link: '/guide/getting-started' },
+          { text: 'Workbench', link: '/guide/getting-started' },
+          { text: 'Remote', link: '/guide/relay-self-hosting' },
           { text: 'Reference', link: '/reference/commands' },
-          { text: 'Plugins', link: '/plugins/development' },
+          { text: 'Plugins', link: '/plugins/weixin' },
           { text: 'Development', link: '/development/code-wiki' }
         ],
         sidebar: {
@@ -59,8 +60,8 @@ export default defineConfig({
               text: 'Guide',
               items: [
                 { text: 'Getting Started', link: '/guide/getting-started' },
+                { text: 'Multi-Machine Relay Hub', link: '/guide/relay-self-hosting' },
                 { text: 'Channel Management', link: '/guide/channel-management' },
-                { text: 'Self-Hosting the Relay Hub', link: '/guide/relay-self-hosting' },
                 { text: 'Scheduled Tasks', link: '/guide/scheduled-tasks' },
                 { text: 'Native Sessions', link: '/guide/native-sessions' },
                 { text: 'Group Usage', link: '/guide/group-usage' },
@@ -85,6 +86,7 @@ export default defineConfig({
               text: 'Plugins',
               items: [
                 { text: 'Channel Plugin Development', link: '/plugins/development' },
+                { text: 'WeChat Channel', link: '/plugins/weixin' },
                 { text: 'Feishu Channel', link: '/plugins/feishu' },
                 { text: 'Yuanbao Channel', link: '/plugins/yuanbao' },
                 { text: 'Discord Channel', link: '/plugins/discord' }
@@ -114,12 +116,13 @@ export default defineConfig({
       lang: 'zh-CN',
       link: '/zh/',
       description:
-        '通过微信、飞书、元宝、Discord 等聊天频道，远程控制 acpx 上的 agent 会话。',
+        '本地优先、原生 ACP 驱动的多 Agent、多机器 AI 编程工作台。',
       themeConfig: {
         nav: [
-          { text: '指南', link: '/zh/guide/getting-started' },
+          { text: '工作台', link: '/zh/guide/getting-started' },
+          { text: '跨机协同', link: '/zh/guide/relay-self-hosting' },
           { text: '参考', link: '/zh/reference/commands' },
-          { text: '插件', link: '/zh/plugins/development' },
+          { text: '插件', link: '/zh/plugins/weixin' },
           { text: '开发', link: '/zh/development/code-wiki' }
         ],
         sidebar: {
@@ -128,8 +131,8 @@ export default defineConfig({
               text: '指南',
               items: [
                 { text: '快速开始', link: '/zh/guide/getting-started' },
+                { text: '多机器 Relay Hub', link: '/zh/guide/relay-self-hosting' },
                 { text: '频道管理', link: '/zh/guide/channel-management' },
-                { text: '自托管 Relay Hub', link: '/zh/guide/relay-self-hosting' },
                 { text: '定时任务', link: '/zh/guide/scheduled-tasks' },
                 { text: '原生会话', link: '/zh/guide/native-sessions' },
                 { text: '群组使用', link: '/zh/guide/group-usage' },
@@ -154,6 +157,7 @@ export default defineConfig({
               text: '插件',
               items: [
                 { text: '频道插件开发', link: '/zh/plugins/development' },
+                { text: '微信频道', link: '/zh/plugins/weixin' },
                 { text: '飞书频道', link: '/zh/plugins/feishu' },
                 { text: '元宝频道', link: '/zh/plugins/yuanbao' },
                 { text: 'Discord 频道', link: '/zh/plugins/discord' }

@@ -10,7 +10,7 @@
 
 - A current session is **required** when creating the task: temporary mode uses it to **snapshot the agent and workspace**, and bind mode (`--bind`) uses it to determine the delivery target. Both modes are fixed at the moment of creation; later switching to a different session with `/use` **does not affect** an already-created task.
 - The current chat channel must support **scheduled message delivery**. If the channel plugin does not implement `sendScheduledMessage`, `/lt <time> <message>` is rejected at creation time and will not save a task that is bound to fail when it comes due.
-  - The built-in WeChat channel, the Feishu plugin channel, and the Yuanbao plugin channel support this capability; third-party channels must implement `sendScheduledMessage` before they are allowed to create `/lt` tasks.
+  - The WeChat plugin channel, the Feishu plugin channel, and the Yuanbao plugin channel support this capability; third-party channels must implement `sendScheduledMessage` before they are allowed to create `/lt` tasks.
 - It sends only **plain messages**; it will not delay-execute xacpx's `/` commands.
 - One-off: it runs once when due, with no repetition.
 

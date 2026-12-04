@@ -27,14 +27,14 @@
 
 ## Project Snapshot
 
-`xacpx` is a bridging system of **"message channel ↔ command router ↔ ACP agent session driver"**:
+`xacpx` is a local-first workbench of **"Web workbench or optional channel ↔ command router ↔ ACP agent session driver"**:
 
-- **Channels**: `weixin` is built in; `feishu` / `yuanbao` / `discord` / `relay` are distributed as first-party plugin packages; any npm package conforming to the `WeacpxPlugin` contract can be added.
-- **Command routing**: parses slash commands such as `/ss`, `/agent`, `/group` received from WeChat/Feishu/Yuanbao/Discord/CLI; plain text is fed to the current session as a prompt.
+- **Channels**: every channel is a plugin. `web` (local workbench), `weixin`, `feishu`, `yuanbao`, `discord` and `relay` are first-party plugin packages; any npm package conforming to the `XacpxPlugin` contract can be added.
+- **Command routing**: parses slash commands such as `/ss`, `/agent`, `/group` received from the Web workbench or an optional channel; plain text is fed to the current session as a prompt.
 - **Transport**: unifies session operations (`ensure`/`prompt`/`cancel`/`setMode`/…) into the `SessionTransport` interface. There is one implementation — `BridgeTransport` (`src/transport/bridge/`) talking NDJSON to a bridge subprocess that hosts the native ACP `RuntimeEngine` (`src/bridge/engine/`), which drives the agent through xacpx's own ACP base (`src/acp/`, built on `@agentclientprotocol/sdk`). Shared plumbing (streaming prompt, segment aggregation, tool-event shaping, native session history, model restore) lives in `src/transport/`.
 - **Orchestration** (optional): under a coordinator session, delegates multiple workers, tracking progress, questions, human confirmation, and grouped aggregation. Can be exposed to an external MCP host via `xacpx mcp-stdio`.
 - **Daemon**: `xacpx start` / `status` / `stop`, with PID + status + log landing in `~/.xacpx/runtime/`.
-- **Monorepo**: `packages/` (channel plugins, the relay stack, and the docs site) ships from this repo as Bun workspaces alongside the main package; `platform-packages/` and `weacpx-compat/` live outside the workspaces.
+- **Monorepo**: `packages/` (channel plugins, the relay stack, and the docs site) ships from this repo as Bun workspaces alongside the main package; `platform-packages/` lives outside the workspaces.
 
 ---
 
@@ -43,7 +43,7 @@
 ### Required Environment
 
 - **Node.js ≥ 22.13** or **Bun** (Bun is used for dev scripts and builds; the runtime can also use Node)
-- A usable WeChat / Feishu / Yuanbao account (depending on which channel you're testing; can be skipped if you're only reading code)
+- A usable WeChat / Feishu / Yuanbao account only if you want to test that optional channel (the local Web workbench needs none)
 - The agent CLI you want to connect (codex / claude / gemini …) available locally, or reachable through the pinned npx adapter
 
 ### Clone and Dependencies
@@ -94,13 +94,14 @@ xacpx/
 │   ├── channel-feishu/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
+│   ├── channel-weixin/ # optional WeChat plugin
+│   ├── channel-web/    # local Web workbench plugin
 │   ├── channel-relay/  # relay hub connector plugin
 │   ├── relay/          # relay hub (bin: xacpx-relay; depends on @ganglion/xacpx-web)
 │   ├── relay-protocol/ # wire protocol + DTOs (zero deps)
 │   ├── web/            # dashboard (@ganglion/xacpx-web; no runtime deps)
 │   └── docs/           # VitePress documentation site
 ├── platform-packages/  # @ganglion/xacpx-rmux-bridge-* (NOT in root workspaces)
-├── weacpx-compat/      # deprecated shim package (forwards weacpx/plugin-api)
 ├── tests/
 │   ├── unit/           # Default unit tests
 │   ├── smoke/          # Require real agent credentials / real accounts
@@ -133,7 +134,7 @@ One sentence per directory to make its responsibility clear; deeper content is i
 | `src/main.ts` | `buildApp()` assembles the runtime; `resolveRuntimePaths()` resolves paths | `buildApp` |
 | `src/run-console.ts` | Startup sequence: build runtime → required core ownership lock → reconcile/reap → daemon ready → channel/scheduler start | `runConsole()` |
 | `src/console-agent.ts` | Bridges inbound messages to the router | `ConsoleAgent` |
-| `src/channels/` | Channel registry; built-in weixin; exposes `MessageChannelRuntime` to plugins | `channels/types.ts`, `channels/plugin.ts` |
+| `src/channels/` | Channel registry and generic `MessageChannelRuntime` infrastructure; every concrete channel is a plugin | `channels/types.ts`, `channels/plugin.ts` |
 | `src/commands/` | Command parsing + handlers + router | `command-router.ts`, `parse-command.ts` |
 | `src/sessions/` | Logical sessions (state.json persistence) + AsyncMutex serialization | `session-service.ts` |
 | `src/transport/` | one transport (`BridgeTransport`) + shared agent-facing plumbing (prompting, media, tool events, native history) | `transport/types.ts`, `bridge/`, `streaming-prompt.ts`, `native-session-history.ts` |
@@ -151,10 +152,7 @@ One sentence per directory to make its responsibility clear; deeper content is i
 | `src/logging/` | bounded `app.log`, filtered by level | `app-logger.ts` |
 | `src/formatting/` | Outbound text/task rendering | — |
 | `src/util/` | General utilities like `writePrivateFileAtomic` + `proper-lockfile` | `private-file.ts` |
-| `src/weixin/` | Built-in weixin channel + media pipeline + consumer lock | `monitor/`, `messaging/` |
-| `src/weixin-sdk.ts` | WeChat SDK loader; dynamically imports the in-repo `src/weixin/` implementation (no env override) | `loadWeixinSdk()` |
 | `src/dry-run.ts` | Entry for running the router without connecting to an IM | `bun run dry-run` |
-| `src/login.ts` | WeChat QR code login flow | `xacpx login` |
 | `src/doctor/` | `xacpx doctor` diagnostic suite | — |
 
 ### `packages/` Subpackages
@@ -164,7 +162,7 @@ Each plugin package has a consistent structure:
 ```
 packages/channel-<name>/
 ├── src/
-│   ├── index.ts          # Default-exports WeacpxPlugin
+│   ├── index.ts          # Default-exports XacpxPlugin
 │   ├── channel.ts        # implements MessageChannelRuntime
 │   ├── <name>-provider.ts# implements ChannelCliProvider
 │   └── ...
@@ -352,9 +350,9 @@ There is no external executor to resolve. `src/config/resolve-agent-command.ts` 
 
 Version-sensitive contracts (e.g. the read-only enforcement proof) fail closed when the managed release is not the one this build ships.
 
-### weixin SDK
+### WeChat plugin boundary
 
-`src/weixin-sdk.ts:loadWeixinSdk` dynamically imports the in-repo implementation under `src/weixin/` (re-exported through `src/weixin/index.ts`). There is no env-var override and no `weixin-agent-sdk` package resolution: the WeChat runtime is vendored in this repository.
+WeChat lives in `packages/channel-weixin/`: the plugin owns its SDK, media pipeline, QR pairing, quota management and consumer lock. Core only provides the generic channel/plugin registry and `xacpx/plugin-api`.
 
 ### Plugin home
 
@@ -395,7 +393,7 @@ The hard constraints are in `AGENTS.md` (`CLAUDE.md` is a symlink to it). Highli
 - **Don't write useless comments**: unless explaining *WHY* (implicit constraints, past incidents, deliberately avoided approaches). Delete comments that explain WHAT.
 - **Don't add `try/catch` / fallbacks for scenarios that can't happen**: trust the types at internal boundaries; only validate at system boundaries (user input, external APIs).
 - **Tests first**: a bug fix must include a failing test → fix → test turns green. Changing code without writing tests counts as unfinished.
-- **Channels**: only `weixin` is built in; non-weixin channels **must** be plugin packages, and writing a product-specific channel runtime in `src/channels/` is categorically not accepted.
+- **Channels**: every channel, including WeChat and the local Web workbench, is a plugin package; writing a product-specific channel runtime in `src/channels/` is categorically not accepted.
 - **Avoid breaking changes**: `xacpx/plugin-api` is a public type; change it carefully, and bump `XACPX_PLUGIN_API_VERSION` when necessary.
 
 ---

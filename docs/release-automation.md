@@ -103,8 +103,7 @@ propagations are not obvious:
   `(republished so its published floor tracks core)`.
 
 `channel-yuanbao` does not track the core floor (its peer is `0.17.0` and it
-imports no newer runtime export), and `weacpx-compat` never releases on its own
-— it is republished from the core workflow.
+imports no newer runtime export).
 
 The root `package.json` is judged by its **shipped fields** (`bin`, `exports`,
 `files`, `engines`, `dependencies`, …), not by "it changed". Adding an npm
@@ -284,7 +283,6 @@ bump; `apply` would refuse it without `--force`.
 
 `check` re-derives the invariants from the manifests and fails on drift:
 
-- compat shim version and `@ganglion/xacpx` range match core
 - each compatible plugin's `peerDependencies.xacpx` and `minXacpxVersion` match core
 - each protocol consumer's range matches the protocol version
 - every `rmux-bridge` optional pin has a matching installed package entry in

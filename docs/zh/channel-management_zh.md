@@ -1,16 +1,17 @@
 # 消息频道管理
 
-xacpx 可以同时启动多个消息频道。目前内置：
+xacpx 可以同时运行本地 Web 工作台和多个可选消息频道。所有频道都是插件，共享同一条运行时边界：
 
-- `weixin`：微信频道，使用扫码登录。
-
-插件提供：
-
+- `web`：本地 Web 工作台，由 `@ganglion/xacpx-channel-web` 提供。
+- `weixin`：微信频道，由 `@ganglion/xacpx-channel-weixin` 提供，使用扫码配对。
 - `feishu`：飞书频道，由 `@ganglion/xacpx-channel-feishu` 提供，使用飞书自建应用的 `App ID` / `App Secret`。
 - `yuanbao`：元宝频道，由 `@ganglion/xacpx-channel-yuanbao` 提供，使用 `appKey` / `appSecret`，内置元宝签名与 WebSocket gateway。
 - `discord`：Discord 频道，由 `@ganglion/xacpx-channel-discord` 提供，使用 Discord **Bot Token** 与 Gateway；机器人是「安装进服务器」，不是扫码配对。
+- `relay`：Relay Hub 连接器，由 `@ganglion/xacpx-channel-relay` 提供，把本机接入多机器 Web 看板。
 
-日常用户只需要看 README 的快速步骤；这份文档记录更完整的频道管理命令、飞书 / 元宝 / Discord 配置和排错。
+日常用户可以从 README 的本地 Web 工作台开始。本文记录频道配置、配对、多账号管理与排错。
+
+全新配置从 `channels: []` 开始。即使没有配置任何频道，daemon 也能启动；需要入口时再添加 `web` 或消息插件。
 
 ---
 
@@ -22,6 +23,8 @@ xacpx 可以同时启动多个消息频道。目前内置：
 xacpx channel list
 xacpx channel show <type>
 xacpx channel add <type>
+xacpx channel login weixin
+xacpx channel logout weixin
 xacpx channel rm <type>
 xacpx channel enable <type>
 xacpx channel disable <type>
@@ -34,30 +37,41 @@ xacpx ch list
 xacpx ch show feishu
 ```
 
-当前限制：同一种频道类型只能配置一个实例，所以频道 `id` 必须等于 `type`，例如 `weixin`、`feishu`、`yuanbao`、`discord`。
+当前核心仍要求每种频道类型只配置一个实例，所以频道 `id` 必须等于 `type`（例如 `weixin`、`feishu`、`yuanbao`、`discord`）。飞书、元宝、Discord 的多 bot 是通过该频道的 `--account <id>` 实现的，不是额外增加 `channels[]` 条目。
 
 `channel rm <type>` 在删除频道的同时会**清除该频道的存储凭证**（例如 relay 实例凭证 `~/.xacpx/relay/credential.json`，或微信登录态），这样以后重新添加会干净地重新配对/登录，而不是悄悄复用一份遗留的旧凭证。若只想删配置、保留已存凭证（例如临时禁用某频道又不想重新认证），加 `--keep-credentials`。
 
 ---
 
-## 微信频道
+## 微信频道插件
 
-微信仍然使用原来的扫码模型：
-
-```bash
-xacpx login
-xacpx start
-```
-
-退出微信登录：
+微信由可选插件 `@ganglion/xacpx-channel-weixin` 提供。它不是核心内置频道，也不会被自动添加。
 
 ```bash
-xacpx logout
+xacpx plugin add @ganglion/xacpx-channel-weixin
+xacpx channel add weixin
+xacpx channel login weixin
+xacpx restart
 ```
 
-注意：`login` 和 `logout` 只操作微信，不会登录或退出飞书。
+`xacpx channel login weixin` 会输出二维码，使用微信扫码即可配对。
 
-如果配置里没有显式 `channels[]`，xacpx 会按旧配置自动生成一个启用的微信频道。
+顶层 `xacpx login` / `xacpx logout` 命令已移除，旧包 `weacpx-compat` 也已移除。需要在不删除频道的情况下重置配对：
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
+
+需要删除频道及其存储凭据：
+
+```bash
+xacpx channel rm weixin
+xacpx channel add weixin
+xacpx channel login weixin
+```
+
+如果微信和飞书同时使用，请保持 `weixin` 启用，并在重启前完成 `xacpx channel login weixin`。
 
 ---
 
@@ -133,7 +147,7 @@ xacpx channel add feishu \
 xacpx restart
 ```
 
-如果你只想使用飞书，建议先禁用微信频道，避免 daemon 启动时等待微信扫码：
+如果你只想使用飞书，可以删除或禁用不再需要的微信频道：
 
 ```bash
 xacpx channel disable weixin
@@ -143,7 +157,7 @@ xacpx restart
 如果你想微信和飞书同时使用，请保留 `weixin` 启用，并先完成：
 
 ```bash
-xacpx login
+xacpx channel login weixin
 ```
 
 也可以在变更频道时直接加：
@@ -409,7 +423,7 @@ xacpx channel rm feishu
 xacpx restart
 ```
 
-xacpx 不允许删除或禁用最后一个启用的频道，避免 daemon 启动后没有任何消息入口。
+xacpx 不允许删除或禁用最后一个启用的频道。本地 `web` 频道也算入口，因此只使用 Web 工作台时不需要保留消息频道。
 
 ---
 
@@ -420,6 +434,7 @@ CLI 会写入 `channels[]`，类似：
 ```json
 {
   "channels": [
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } },
     { "id": "weixin", "type": "weixin", "enabled": true },
     {
       "id": "feishu",

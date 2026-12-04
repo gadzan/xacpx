@@ -106,7 +106,7 @@ interface SessionTransport {
 
 ## 频道
 
-核心仅内置 `weixin` 频道以及通用的频道/插件基础设施。飞书、元宝及所有其他非微信频道均由插件提供，位于 `packages/channel-*` 或外部 npm 包——而非 `src/channels/`。
+核心只提供通用的频道/插件基础设施。所有具体频道——`web`、`weixin`、飞书、元宝、Discord、Relay——都是 `packages/channel-*` 下的插件包或外部 npm 包，而不是 `src/channels/` 里的实现。
 
 ### 频道接口
 
@@ -117,12 +117,11 @@ interface SessionTransport {
 
 `ConsoleAgent` 是频道到路由器的适配器：它规范化媒体内容、拒绝空消息、记录日志，并调用 `router.handle(...)`。频道只依赖 `WechatAgent` 的行为，不依赖 `CommandRouter` 的内部细节：[`src/console-agent.ts`](https://github.com/gadzan/xacpx/blob/main/src/console-agent.ts)
 
-### 内置微信频道
+### 微信插件
 
-`src/weixin/` 是内置微信服务提供者（登录、轮询、媒体管线、配额管理），由 `WeixinChannel` 托管：[`src/channels/weixin-channel.ts`](https://github.com/gadzan/xacpx/blob/main/src/channels/weixin-channel.ts)。
+微信以可选包 `@ganglion/xacpx-channel-weixin` 发布：二维码配对、轮询、媒体管线、配额管理以及 channel runtime 都在插件内。核心只提供通用的 channel/插件边界。
 
-- 交互式登录（二维码，`qrcode-terminal` 含 URL 兜底）：[`src/weixin/bot.ts`](https://github.com/gadzan/xacpx/blob/main/src/weixin/bot.ts)
-- 出站配额（`QuotaManager` — 每个 chatKey 的滑动窗口预算，区分中间段与最终段，最终段分页，pendingFinal 队列）：[`src/weixin/messaging/quota-manager.ts`](https://github.com/gadzan/xacpx/blob/main/src/weixin/messaging/quota-manager.ts)
+先 `xacpx plugin add @ganglion/xacpx-channel-weixin`，再 `xacpx channel add weixin`、`xacpx channel login weixin`。详见[微信频道](/zh/plugins/weixin)。
 
 ### 频道能力：原生会话列表格式
 

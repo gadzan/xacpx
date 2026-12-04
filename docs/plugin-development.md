@@ -227,7 +227,7 @@ export interface ChannelPluginDefinition {
 `type` constraints:
 
 - Non-empty, and must not contain `:` (chatKey uses `:` as a separator).
-- Must not duplicate an already-registered type (`weixin` is always reserved by the built-in channel).
+- Must not duplicate an already-registered type; core registers no channel type by default.
 - Must not be inconsistent with `cliProvider.type` (if a cliProvider is declared).
 
 ---
@@ -318,7 +318,7 @@ Only interactive channels (WeChat QR-code login) need to run the QR code flow he
 
 ### `logout(): void`
 
-**Destructive**: remove stored credentials, disconnect persistent connections, and clear in-memory sessions. It is reached only when the user explicitly runs `xacpx logout` — never as part of a normal daemon shutdown. **Must be reentrant.**
+**Destructive**: remove stored credentials, disconnect persistent connections, and clear in-memory sessions. It is reached only when the user explicitly removes the channel (`xacpx channel rm <type>`) — never as part of a normal daemon shutdown. **Must be reentrant.**
 
 One legacy exception: for channels that do **not** implement `stop()`, the daemon shutdown path falls back to `logout()`. If you rely on that fallback, `logout()` must not delete anything the user would have to re-acquire interactively (re-login, re-scan QR). New plugins should implement `stop()` and keep credential removal exclusively in `logout()`.
 
@@ -543,7 +543,7 @@ async sendFinalText(chatKey: string, text: string) {
 }
 ```
 
-See the comments in `src/weixin/messaging/quota-manager.ts` for detailed semantics.
+See the comments in `packages/channel-weixin/src/weixin/messaging/quota-manager.ts` for detailed semantics.
 
 ---
 
@@ -629,7 +629,7 @@ Implementation notes:
   times, then refuse to start. Never `rm()` a lock file you cannot read — that would
   delete another live process's fence.
 
-Reference implementations: `src/weixin/monitor/consumer-lock.ts` (config-scoped) and
+Reference implementations: `packages/channel-weixin/src/weixin/monitor/consumer-lock.ts` (config-scoped) and
 `createConsumerLock()` in `packages/channel-discord/src/channel.ts` (user-global, per bot token).
 
 `acquireFileLock` is an additive plugin API export shared by the runtime consumer
@@ -669,7 +669,7 @@ All behavior of `xacpx channel add <type>` is determined by the cliProvider. The
 
 ### `supportsLogin: boolean`
 
-- `true`: requires `xacpx login` for interactive credential acquisition (currently WeChat only).
+- `true`: requires interactive credential acquisition through `xacpx channel login <type>` (currently WeChat only).
 - `false`: all credentials are configured via `channels[].options`.
 
 ### `parseAddArgs(args): ChannelCliParseResult`
@@ -841,7 +841,7 @@ After importing a plugin, the daemon performs the following checks (`src/plugins
 | Each channel's `type` is non-empty and does not contain `:` | Reports `channel type must be non-empty / must not contain ":"` |
 | No duplicate `type` within a single plugin | Reports `plugin registers duplicate channel type` |
 | No `type` registered by multiple plugins in the same process | Reports `channel type ... is already provided by ...` |
-| Overriding a built-in type (`weixin`) is not allowed | Reports `channel type is already registered: weixin` |
+| Registering the same channel type twice is not allowed | Reports `channel type is already registered: <type>` |
 
 The CLI does not automatically disable a faulty plugin — the user must manually `xacpx plugin disable <name>`, or fix it and run `xacpx plugin doctor`.
 
@@ -906,7 +906,7 @@ Every plugin command accepts `--restart` / `--no-restart`, and by default asks i
 8. SIGTERM / SIGINT: abortSignal aborted → dispose/reap while ownership remains held → registry.stopAll: channel.stop?() (fallback: logout()) → release every channel fence in reverse order, then the core lock → daemon exit
 ```
 
-Normal exit goes through `abortSignal` plus the non-destructive `stop()`; the destructive `logout()` is triggered only when `xacpx logout` is explicitly invoked — except as the shutdown fallback for legacy channels that do not implement `stop()`.
+Normal exit goes through `abortSignal` plus the non-destructive `stop()`; the destructive `logout()` is triggered only by an explicit credential-removal command such as `xacpx channel rm <type>` — except as the shutdown fallback for legacy channels that do not implement `stop()`.
 
 ### 16.3 Module cache semantics (developer must-read)
 
@@ -985,7 +985,7 @@ Refer to `packages/channel-yuanbao/src/access/__tests__` (if present) and `tests
 | --- | --- | --- |
 | `@ganglion/xacpx-channel-feishu` | `packages/channel-feishu/` | Standard OAuth2 / custom app, HTTP webhook, @ mention, group vs direct routing |
 | `@ganglion/xacpx-channel-yuanbao` | `packages/channel-yuanbao/` | Long-lived WebSocket, custom signing, message deduplication, heartbeat notification |
-| Built-in `weixin` | `src/channels/weixin-channel.ts` | The only channel using `supportsLogin: true` + `ConsumerLock` |
+| `@ganglion/xacpx-channel-weixin` | `packages/channel-weixin/` | QR pairing, `supportsLogin: true`, `ConsumerLock`, media pipeline and quota management |
 
 Each first-party package has `src/index.ts` (plugin entry) + `src/channel.ts` (runtime) + `src/<type>-provider.ts` (CLI provider); reading them side by side is the fastest way.
 

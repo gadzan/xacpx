@@ -1,6 +1,6 @@
 # 配置参考
 
-`~/.xacpx/config.json` 是 xacpx 的主配置文件。若需从终端管理聊天频道（微信、飞书、元宝），请参阅[频道管理](/zh/guide/channel-management)。若需从聊天界面修改部分字段，请参阅 [/config 命令](/zh/reference/config-command)。
+`~/.xacpx/config.json` 是 xacpx 的主配置文件。若需从终端管理本地 Web 工作台或可选聊天频道（微信、飞书、元宝），请参阅[频道管理](/zh/guide/channel-management)。若需从聊天界面修改部分字段，请参阅 [/config 命令](/zh/reference/config-command)。
 
 ## 文件位置
 
@@ -211,7 +211,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ## 频道
 
-`channels` 数组列出需要启动的消息频道运行时。
+`channels` 数组列出需要启动的频道运行时，包括本地 Web 工作台（`web`）。空数组是默认值且合法：daemon 可以在没有任何频道时启动。
 
 在终端管理频道：
 
@@ -226,8 +226,8 @@ xacpx restart
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
-| `id` | `string` | 是 | 唯一频道标识符；须与 `type` 匹配（内置：`"weixin"`；插件：`"feishu"`、`"yuanbao"` 等） |
-| `type` | `string` | 是 | 频道类型。内置：`"weixin"`。`"feishu"` 来自 `@ganglion/xacpx-channel-feishu`；`"yuanbao"` 来自 `@ganglion/xacpx-channel-yuanbao` |
+| `id` | `string` | 是 | 唯一频道标识符；须与 `type` 匹配 |
+| `type` | `string` | 是 | 已安装插件注册的频道类型：`web`、`weixin`、`feishu`、`yuanbao`、`discord` 或 `relay` |
 | `enabled` | `boolean` | 否 | 频道是否激活（默认：`true`） |
 | `options` | `object` | 视情况而定 | 频道专属配置（见下文） |
 
@@ -271,7 +271,7 @@ xacpx restart
 
 ### 微信扩展配置（`openclaw.json`）
 
-内置 `weixin` 频道的 `options` 是空对象。附加的微信字段从 `~/.xacpx/state/openclaw.json` 读取（可通过 `OPENCLAW_CONFIG` 覆盖路径）。该文件独立于 `~/.xacpx/config.json`。
+可选插件 `@ganglion/xacpx-channel-weixin` 从 `~/.xacpx/state/openclaw.json` 读取附加微信字段（可通过 `OPENCLAW_CONFIG` 覆盖路径）。该文件独立于 `~/.xacpx/config.json`。
 
 ```json
 {
@@ -329,7 +329,7 @@ xacpx restart
 | `logging.perf.maxFiles` | `3` |
 | `logging.perf.retentionDays` | `7` |
 
-`logging.perf` 追踪器在 `buildApp()` 时绑定；修改后需重启守护进程。目前仅内置微信频道写入性能追踪数据；即使启用该选项，其他频道也不会发出回合记录。
+`logging.perf` 追踪器在 `buildApp()` 时绑定；修改后需重启守护进程。Channel 插件必须发出 perf 检查点，才会出现在该日志中。
 
 ### 回复模式
 
@@ -378,9 +378,7 @@ xacpx restart
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "weixin", "type": "weixin", "enabled": true }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": { "driver": "codex" },
@@ -405,10 +403,22 @@ xacpx restart
 }
 ```
 
+### 本地 Web 工作台
+
+```json
+{
+  "plugins": [{ "name": "@ganglion/xacpx-channel-web", "enabled": true }],
+  "channels": [
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
+  ]
+}
+```
+
 ### 仅微信
 
 ```json
 {
+  "plugins": [{ "name": "@ganglion/xacpx-channel-weixin", "enabled": true }],
   "channels": [
     { "id": "weixin", "type": "weixin", "enabled": true }
   ]
@@ -419,6 +429,10 @@ xacpx restart
 
 ```json
 {
+  "plugins": [
+    { "name": "@ganglion/xacpx-channel-weixin", "enabled": true },
+    { "name": "@ganglion/xacpx-channel-feishu", "enabled": true }
+  ],
   "channels": [
     { "id": "weixin", "type": "weixin", "enabled": true },
     {

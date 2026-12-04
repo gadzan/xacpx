@@ -27,14 +27,14 @@
 
 ## 项目快照
 
-`xacpx` 是 **"消息频道 ↔ 命令路由 ↔ ACP agent 会话驱动"** 的桥接系统：
+`xacpx` 是一个本地优先的 **"Web 工作台或可选频道 ↔ 命令路由 ↔ ACP agent 会话驱动"** 工作台：
 
-- **频道**：内置 `weixin`；`feishu` / `yuanbao` / `discord` / `relay` 通过一方插件包分发；任何符合 `WeacpxPlugin` 契约的 npm 包都可以加进来。
-- **命令路由**：解析微信/飞书/元宝/Discord/CLI 收到的 `/ss`、`/agent`、`/group` 等 slash 命令，普通文本作为 prompt 喂给当前会话。
+- **频道**：所有频道都是插件。`web`（本地工作台）、`weixin`、`feishu`、`yuanbao`、`discord`、`relay` 都是一方插件包；任何符合 `XacpxPlugin` 契约的 npm 包都可以加进来。
+- **命令路由**：解析 Web 工作台或可选频道收到的 `/ss`、`/agent`、`/group` 等 slash 命令，普通文本作为 prompt 喂给当前会话。
 - **Transport**：把会话操作（`ensure`/`prompt`/`cancel`/`setMode`/…）统一为 `SessionTransport` 接口。只有一种实现——`BridgeTransport`（`src/transport/bridge/`）通过 NDJSON 与 bridge 子进程通信，由子进程承载原生 ACP `RuntimeEngine`（`src/bridge/engine/`），再通过 xacpx 自己的 ACP 基座（`src/acp/`，构建于 `@agentclientprotocol/sdk`）驱动 agent。共享管线（流式 prompt、segment 聚合、tool event 整形、native 会话历史、模型恢复）位于 `src/transport/`。
 - **Orchestration**（可选）：coordinator 会话下委派多个 worker，跟踪进度、问题、人类确认、分组汇总。可通过 `xacpx mcp-stdio` 暴露给外部 MCP host。
 - **Daemon**：`xacpx start` / `status` / `stop`，PID + status + log 落在 `~/.xacpx/runtime/`。
-- **Monorepo**：`packages/` 下的 channel 插件、relay 栈与文档站作为 Bun workspaces 与主包同仓发布；`platform-packages/` 与 `weacpx-compat/` 在 workspaces 之外。
+- **Monorepo**：`packages/` 下的 channel 插件、relay 栈与文档站作为 Bun workspaces 与主包同仓发布；`platform-packages/` 在 workspaces 之外。
 
 ---
 
@@ -43,7 +43,7 @@
 ### 必要环境
 
 - **Node.js ≥ 22.13** 或 **Bun**（Bun 用于开发脚本与 build；运行时也可用 Node）
-- 一个可用的微信 / 飞书 / 元宝账号（看你测哪个频道；只读取代码可以省）
+- 一个可用的微信 / 飞书 / 元宝账号——仅当你需要测试对应可选频道时（本地 Web 工作台不需要）
 - 本机能运行你想接的 agent CLI（codex / claude / gemini …），或能通过固定的 npx adapter 访问它
 
 ### 克隆与依赖
@@ -94,13 +94,14 @@ xacpx/
 │   ├── channel-feishu/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
+│   ├── channel-weixin/ # 可选微信插件
+│   ├── channel-web/    # 本地 Web 工作台插件
 │   ├── channel-relay/  # relay hub 连接器插件
 │   ├── relay/          # relay hub（bin: xacpx-relay；依赖 @ganglion/xacpx-web）
 │   ├── relay-protocol/ # 线协议 + DTO（零依赖）
 │   ├── web/            # 看板（@ganglion/xacpx-web；无运行时依赖）
 │   └── docs/           # VitePress 文档站
 ├── platform-packages/  # @ganglion/xacpx-rmux-bridge-*（不在 root workspaces 内）
-├── weacpx-compat/      # 已废弃的兼容 shim 包（转发 weacpx/plugin-api）
 ├── tests/
 │   ├── unit/           # 默认单测
 │   ├── smoke/          # 需要真实 agent 凭据 / 真实账号
@@ -133,7 +134,7 @@ xacpx/
 | `src/main.ts` | `buildApp()` 装配运行时；`resolveRuntimePaths()` 路径解析 | `buildApp` |
 | `src/run-console.ts` | 启动序列：构建 runtime → 必需的核心 ownership lock → reconcile/reap → daemon ready → channel/scheduler start | `runConsole()` |
 | `src/console-agent.ts` | 把入站消息桥接到 router | `ConsoleAgent` |
-| `src/channels/` | 频道注册中心；内置 weixin；暴露 `MessageChannelRuntime` 给插件 | `channels/types.ts`、`channels/plugin.ts` |
+| `src/channels/` | 频道注册中心与通用 `MessageChannelRuntime` 基础设施；所有具体频道都是插件 | `channels/types.ts`、`channels/plugin.ts` |
 | `src/commands/` | 命令解析 + handler + router | `command-router.ts`、`parse-command.ts` |
 | `src/sessions/` | 逻辑会话（state.json 持久化）+ AsyncMutex 串行化 | `session-service.ts` |
 | `src/transport/` | 单一 transport（`BridgeTransport`）+ 共享的 agent 面向管线（prompt、media、tool event、native 历史） | `transport/types.ts`、`bridge/`、`streaming-prompt.ts`、`native-session-history.ts` |
@@ -151,10 +152,7 @@ xacpx/
 | `src/logging/` | bounded `app.log`、按级别过滤 | `app-logger.ts` |
 | `src/formatting/` | 出站文本/任务渲染 | — |
 | `src/util/` | `writePrivateFileAtomic` + `proper-lockfile` 等通用工具 | `private-file.ts` |
-| `src/weixin/` | 内置 weixin 频道 + 媒体管线 + consumer lock | `monitor/`、`messaging/` |
-| `src/weixin-sdk.ts` | weixin SDK 加载器，动态导入仓库内的 `src/weixin/` 实现（无环境变量覆盖） | `loadWeixinSdk()` |
 | `src/dry-run.ts` | 不连 IM 跑 router 的入口 | `bun run dry-run` |
-| `src/login.ts` | 微信扫码登录流程 | `xacpx login` |
 | `src/doctor/` | `xacpx doctor` 诊断套件 | — |
 
 ### `packages/` 子包
@@ -164,7 +162,7 @@ xacpx/
 ```
 packages/channel-<name>/
 ├── src/
-│   ├── index.ts          # 默认导出 WeacpxPlugin
+│   ├── index.ts          # 默认导出 XacpxPlugin
 │   ├── channel.ts        # implements MessageChannelRuntime
 │   ├── <name>-provider.ts# implements ChannelCliProvider
 │   └── ...
@@ -352,9 +350,9 @@ bun run dry-run --chat-key wx:test -- \
 
 当托管 release 不是本构建随附的版本时，对版本敏感的契约（例如只读执行证明）会 fail-closed。
 
-### weixin SDK
+### 微信插件边界
 
-`src/weixin-sdk.ts:loadWeixinSdk` 动态导入仓库内实现（位于 `src/weixin/`，经 `src/weixin/index.ts` 再导出）。没有环境变量覆盖，也没有 `weixin-agent-sdk` 包解析：微信运行时随本仓库一起提供。
+微信位于 `packages/channel-weixin/`：SDK、媒体管线、二维码配对、配额管理与 consumer lock 都由插件负责。核心只提供通用 channel/插件注册中心和 `xacpx/plugin-api`。
 
 ### 插件 home
 
@@ -395,7 +393,7 @@ bun run dry-run --chat-key wx:test -- \
 - **不写无用注释**：除非要解释 *WHY*（隐性约束、过去事故、特意规避的写法）。删掉解释 WHAT 的注释。
 - **不要为不可能发生的场景加 `try/catch` / fallback**：内部边界相信类型；只在系统边界（用户输入、外部 API）做校验。
 - **测试先行**：bug 修复要附 failing test → 修复 → test 转绿。修代码不写测试视为未完成。
-- **频道**：内置只有 `weixin`；非 weixin 频道**必须**作为插件包，在 `src/channels/` 写 product-specific 通道运行时一律不接受。
+- **频道**：所有频道（包括微信与本地 Web 工作台）都是插件包；在 `src/channels/` 写 product-specific 通道运行时一律不接受。
 - **避免破坏性变更**：`xacpx/plugin-api` 是公开类型；改它要慎重，必要时升 `XACPX_PLUGIN_API_VERSION`。
 
 ---

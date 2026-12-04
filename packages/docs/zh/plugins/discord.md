@@ -4,7 +4,7 @@
 
 `@ganglion/xacpx-channel-discord` 是 xacpx 的官方 Discord 频道插件。它通过 Discord Gateway 连接机器人，把私信、服务器频道消息、Thread、命令、文本以及支持的附件路由到 xacpx 的命令和会话系统。
 
-Discord 是**机器人 Token 频道**，不是扫码登录频道。这里没有 `xacpx login discord`：你需要先创建 Discord Application/Bot、把机器人安装到服务器，然后在 xacpx 中配置 Bot Token。
+Discord 是**机器人 Token 频道**，不是扫码登录频道。Discord 没有二维码配对：你需要先创建 Discord Application/Bot、把机器人安装到服务器，然后在 xacpx 中配置 Bot Token。
 
 ## 安装
 

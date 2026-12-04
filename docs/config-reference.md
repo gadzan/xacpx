@@ -14,7 +14,7 @@ Explicit preview/integration/recovery/cleanup through Control/Relay requires
 `files.writeEnabled: true`. Agent permissions and Phase 10B effect policies remain
 separate. See [Managed worktrees](conversation-runtime.md#managed-worktrees-and-explicit-integration-phase-10c).
 
-If you want to manage WeChat/Feishu message channels, see [`docs/channel-management.md`](./channel-management.md). If you want to modify part of the configuration directly from chat instead of hand-editing JSON, see [`docs/config-command.md`](./config-command.md).
+If you want to manage the local Web workbench or optional message channels, see [`docs/channel-management.md`](./channel-management.md). If you want to modify part of the configuration directly from chat instead of hand-editing JSON, see [`docs/config-command.md`](./config-command.md).
 
 ## Full Example
 
@@ -47,9 +47,7 @@ If you want to manage WeChat/Feishu message channels, see [`docs/channel-managem
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "weixin", "type": "weixin", "enabled": true }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": {
@@ -92,7 +90,7 @@ If you want to manage WeChat/Feishu message channels, see [`docs/channel-managem
 
 ## `transport`
 
-How xacpx runs agent sessions. A turn always goes: `BridgeTransport` → bridge subprocess → the native ACP `RuntimeEngine` → your agent. There is no external CLI in that path.
+How xacpx runs agent sessions. A turn always goes through the native ACP runtime: `BridgeTransport` → bridge subprocess → `RuntimeEngine` → your ACP Agent. The `acpx-bridge` config key is a historical name; there is no external `acpx` CLI or dependency in the execution path.
 
 | Field | Type | Required | Description |
 |------|------|------|------|
@@ -221,7 +219,7 @@ Runtime logging configuration. Regular application logs are written to `~/.xacpx
 
 ### `logging.perf`
 
-When enabled, xacpx writes the key latencies of a Weixin inbound message from receipt to final outbound completion (the text final; including media send completion if media is present) into a separate file `~/.xacpx/runtime/perf.log`. There is one line per checkpoint, with a final `turn.done` summary line.
+When enabled, xacpx writes key latencies for instrumented channel traffic into a separate `~/.xacpx/runtime/perf.log`. Channel plugins can opt into the same tracing boundary; there is one line per checkpoint and a final `turn.done` summary.
 
 | Field | Type | Required | Description |
 |------|------|------|------|
@@ -230,7 +228,7 @@ When enabled, xacpx writes the key latencies of a Weixin inbound message from re
 | `maxFiles` | `number` | No | Number of rotated perf.log files to retain, defaults to `3`; `0` means the current file is deleted directly once it exceeds the size |
 | `retentionDays` | `number` | No | Number of days after which expired rotated perf.log files are cleaned up, defaults to `7` |
 
-Note: `logging.perf.enabled` is bound at `buildApp()` time; changing this configuration requires restarting the daemon to take effect. Currently only the built-in Weixin channel is wired into perf tracing; other plugin channels do not write their own turns even with this switch enabled. Weixin outbound media records `reply.media_sent` / `reply.media_done`, and the latency includes the total time for local safety checks, uploading to the Weixin CDN, and sending the media message; it does not break down the upload and send phases separately.
+Note: `logging.perf.enabled` is bound at `buildApp()` time; changing this configuration requires restarting the daemon. A channel must explicitly emit perf checkpoints to appear in this log.
 
 ---
 
@@ -285,9 +283,7 @@ The `wechat.replyMode` in old configuration files still works; it is automatical
 
 ## `channels`
 
-Multi-channel runtime configuration. Defines the list of message channels to start. When omitted, it is generated automatically based on `channel.type` (the old single-channel configuration).
-
-It is recommended to manage this section of configuration through the channel CLI:
+Multi-channel runtime configuration. Defines the local Web workbench and optional channel plugins to start. An empty array is the default and is valid: the daemon can start with no channel. New configurations should manage this section through the channel CLI:
 
 ```bash
 xacpx channel list
@@ -302,8 +298,8 @@ See full operation instructions in: [docs/channel-management.md](./channel-manag
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `id` | `string` | Yes | Unique channel identifier (must be non-empty and unique across `channels[]`; the only built-in channel is `"weixin"`; plugins register types like `"feishu"`, `"yuanbao"`, `"discord"`, `"relay"`). Core does not require `id === type` — that equality is a per-plugin convention (the Yuanbao provider enforces it for itself); multi-account plugins such as Feishu/Discord use distinct ids per account |
-| `type` | `string` | Yes | Channel type. The only built-in channel type is `"weixin"`. `"feishu"` is provided by `@ganglion/xacpx-channel-feishu`, `"yuanbao"` is provided by `@ganglion/xacpx-channel-yuanbao`; other types are provided by installed plugins |
+| `id` | `string` | Yes | Unique channel identifier. Core currently requires `id === type`; multiple bots of one type are configured through the plugin's `accounts` options, not through extra `channels[]` entries. |
+| `type` | `string` | Yes | Channel type registered by an installed plugin, such as `web`, `weixin`, `feishu`, `yuanbao`, `discord`, or `relay`. |
 | `enabled` | `boolean` | No | Whether to enable. Defaults to `true` |
 | `replyMode` | `"stream"` \| `"final"` \| `"verbose"` | No | Per-channel default reply mode. When set, it overrides the global `channel.replyMode` for this channel; when omitted, the channel falls back to `channel.replyMode`. The per-session `/replymode` override still takes precedence over this. |
 | `ownerIds` | `string[]` | No | Per-channel trusted owner sender ids; see [`channel.ownerIds`](#channelownerids). Group turns from these senders pass owner-gated command authorization. |
@@ -415,9 +411,9 @@ Long-lived instance credentials live at `<xacpx-home>/relay/credential.json` (mo
 
 **Setup / troubleshooting:** [`desktop-rfb-setup.md`](desktop-rfb-setup.md) — per-platform VNC server setup (TightVNC / TigerVNC / x11vnc / WayVNC), lock-and-UAC limits, and the open-time error-code table.
 
-### WeChat Channel Extended Configuration (`openclaw.json`)
+### WeChat Plugin Extended Configuration (`openclaw.json`)
 
-The `options` of the built-in weixin channel is currently an empty object; the following fields are read from a separate `openclaw.json` file (the path defaults to `~/.xacpx/state/openclaw.json` and can be overridden with the environment variable `OPENCLAW_CONFIG`). This is an extension point xacpx carried over from openclaw, and **it is not the same file as the main `~/.xacpx/config.json`**.
+The optional `@ganglion/xacpx-channel-weixin` plugin reads extended provider settings from a separate `openclaw.json` file (default `~/.xacpx/state/openclaw.json`, override with `OPENCLAW_CONFIG`). This is not the main `~/.xacpx/config.json`.
 
 The file root looks like:
 ```json
@@ -445,20 +441,25 @@ The file root looks like:
 
 ### Examples
 
-WeChat only:
+Local Web workbench:
 
 ```json
 {
+  "plugins": [{ "name": "@ganglion/xacpx-channel-web", "enabled": true }],
   "channels": [
-    { "id": "weixin", "type": "weixin", "enabled": true }
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
   ]
 }
 ```
 
-WeChat + Feishu:
+WeChat + Feishu (both plugins must be installed):
 
 ```json
 {
+  "plugins": [
+    { "name": "@ganglion/xacpx-channel-weixin", "enabled": true },
+    { "name": "@ganglion/xacpx-channel-feishu", "enabled": true }
+  ],
   "channels": [
     { "id": "weixin", "type": "weixin", "enabled": true },
     {
