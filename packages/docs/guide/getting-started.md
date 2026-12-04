@@ -21,37 +21,45 @@ Bun is also supported:
 bun add -g @ganglion/xacpx
 ```
 
-## 2. Add the local Web workbench
-
-```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
-```
-
-The default address is `http://127.0.0.1:7138`. To use another port:
-
-```bash
-xacpx channel add web --port 8080
-```
-
-A non-loopback host requires `--token`:
-
-```bash
-xacpx channel add web --host 192.168.1.20 --token <secret>
-```
-
-Use the browser-reachable address, not `0.0.0.0`.
-
-## 3. Start the workbench
+## 2. Start the workbench
 
 ```bash
 xacpx start
 xacpx status
 ```
 
-Open **http://127.0.0.1:7138**. Register a workspace or select a project directory, choose an Agent, and create your first session.
+Open **http://127.0.0.1:7138**. Register a workspace or select a project directory, choose an Agent, and create your first session. Use `xacpx run` for foreground mode; `start` / `run` / `status` print the effective Web address.
 
-A fresh config starts with `channels: []`; the daemon starts even before any channel is added, and the Web workbench is enabled explicitly above.
+`@ganglion/xacpx` ships `@ganglion/xacpx-channel-web`. When `channels` is empty, xacpx enables the local Web workbench automatically in memory for that process; nothing is written to `config.json`. No Relay Hub, messaging account, phone, or extra plugin command is required.
+
+### Customize or disable the default Web workbench
+
+Use a one-process port override:
+
+```bash
+XACPX_DEFAULT_WEB_PORT=8080 xacpx start
+```
+
+Or persist an explicit `web` channel with `xacpx channel add web`:
+
+```bash
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
+```
+
+Use the browser-reachable address, not `0.0.0.0`. A non-loopback host requires a token. Explicit `web` configuration always wins over the automatic default; the explicit channel also enables the local terminal unless you pass `--no-terminal`.
+
+Disable the automatic Web workbench for one process:
+
+```bash
+XACPX_NO_DEFAULT_WEB=1 xacpx start
+```
+
+Or persist a disabled channel in `~/.xacpx/config.json`:
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
 
 ## What you can do next
 

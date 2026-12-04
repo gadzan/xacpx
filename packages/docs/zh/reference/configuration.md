@@ -211,7 +211,15 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ## 频道
 
-`channels` 数组列出需要启动的频道运行时，包括本地 Web 工作台（`web`）。空数组是默认值且合法：daemon 可以在没有任何频道时启动。
+`channels` 数组列出需要启动的频道运行时。空数组是默认值；当没有显式 `web` 频道时，`xacpx start` / `xacpx run` 会在内存中注入随包分发的 Web 工作台，默认地址为 `http://127.0.0.1:7138`，不会持久化。用 `XACPX_NO_DEFAULT_WEB=1` 关闭自动注入，或用 `XACPX_DEFAULT_WEB_PORT=<port>` 临时更换端口。
+
+显式 `web` 频道始终优先，包括 `enabled: false`。如需持久禁用 Web：
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
+
+通过终端管理显式频道：
 
 在终端管理频道：
 
@@ -403,7 +411,7 @@ xacpx restart
 }
 ```
 
-### 本地 Web 工作台
+### 显式 Web 频道配置
 
 ```json
 {

@@ -7,13 +7,13 @@ commands (sent inside an optional WeChat / Feishu / Yuanbao / Discord channel), 
 ## Local Web quick start
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; no chat channel or Relay Hub is required.
+Open `http://127.0.0.1:7138`, or use `xacpx run` for foreground mode. The package ships `@ganglion/xacpx-channel-web`; with `channels: []`, xacpx injects the local Web workbench in memory for `start` / `run`, and `start` / `run` / `status` print its effective address. No chat channel, Relay Hub, or extra plugin command is required.
+
+Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection, or persist `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }`. An explicit `web` channel always wins over the automatic default.
 
 ## All commands
 
@@ -32,7 +32,7 @@ Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; 
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | Install, add, and pair the optional WeChat channel |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | Install and add the Feishu channel; prompts for Feishu app credentials |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | Install and add the Yuanbao channel; prompts for Yuanbao appKey/appSecret |
-| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | Install and add the local Web workbench at `127.0.0.1:7138`; accepts `--host`, `--port`, `--token`, `--no-terminal` |
+| `xacpx channel add web --port 8080` | Persist an explicit Web channel config; accepts `--host`, `--port`, `--token`, `--no-terminal`, and overrides the automatic default |
 | `xacpx doctor` | Run environment diagnostics |
 | `xacpx version` | Show the current version |
 | `xacpx agent list` | List agents registered on this machine |

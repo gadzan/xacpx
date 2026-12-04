@@ -17,13 +17,13 @@ npm run test:smoke     # Run smoke tests (tests/smoke/**/*.test.ts) — needs re
 **Local daemon CLI (before publish):**
 
 ```bash
-bun run dev            # Run console in foreground (dev mode)
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
-xacpx start               # Start daemon; open http://127.0.0.1:7138
-node ./dist/cli.js status  # Check daemon status
-node ./dist/cli.js stop    # Stop daemon
+bun run dev               # Foreground dev mode; bundled Web workbench opens at http://127.0.0.1:7138
+node ./dist/cli.js start  # Start the built daemon in the background
+node ./dist/cli.js status # Check daemon status and effective Web address
+node ./dist/cli.js stop   # Stop daemon
 ```
+
+A normal install is zero-config: `npm i -g @ganglion/xacpx` → `xacpx start`. `@ganglion/xacpx` ships `@ganglion/xacpx-channel-web`, and `channels: []` enables it automatically in memory. Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override, `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection, or `xacpx channel add web ...` for an explicit config that always wins.
 
 **Local dry-run (no channel needed):**
 

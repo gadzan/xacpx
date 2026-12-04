@@ -11,7 +11,7 @@ xacpx can run a local Web workbench and multiple optional message channels at th
 
 Everyday users can start with the local Web workbench in the README. This document records channel configuration, pairing, multi-account management, and troubleshooting.
 
-A fresh config starts with `channels: []`. The daemon starts even when no channel is configured; add `web` or a messaging plugin when you want an entry point.
+A fresh config starts with `channels: []`. Because `@ganglion/xacpx` ships `@ganglion/xacpx-channel-web`, `xacpx start` / `xacpx run` inject the local Web workbench automatically in memory at `http://127.0.0.1:7138`; `start` / `run` / `status` print the effective address. Add messaging plugins only when you want another entry point.
 
 ---
 
@@ -40,6 +40,42 @@ xacpx ch show feishu
 Core currently requires one channel instance per type, so a channel's `id` must equal its `type` (for example `weixin`, `feishu`, `yuanbao`, `discord`). Feishu, Yuanbao and Discord expose multiple bots through `--account <id>` inside that single channel, not through extra `channels[]` entries.
 
 `channel rm <type>` also clears that channel's **stored credentials** (e.g. the relay instance credential at `~/.xacpx/relay/credential.json`, or the WeChat login), so a later re-add re-pairs/re-logs-in cleanly instead of silently reusing an orphaned credential. Pass `--keep-credentials` to remove only the config entry and leave the stored credential in place (e.g. when temporarily disabling a channel without re-authenticating).
+
+---
+
+## Local Web Workbench (bundled default)
+
+Install and start — there is no separate Web plugin step:
+
+```bash
+npm i -g @ganglion/xacpx
+xacpx start
+```
+
+Use `xacpx run` for foreground mode. The default is enabled only when no explicit `web` channel exists, and the synthesized channel is not written to `config.json`.
+
+Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override, or `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection for that process:
+
+```bash
+XACPX_DEFAULT_WEB_PORT=8080 xacpx start
+XACPX_NO_DEFAULT_WEB=1 xacpx start
+```
+
+Persist an explicit `web` channel to customize the address or enable the local terminal:
+
+```bash
+# Choose the explicit config that fits
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
+xacpx channel add web --no-terminal
+xacpx restart
+```
+
+A non-loopback host requires `--token` and must be the browser-reachable address, not `0.0.0.0`. Explicit `web` configuration always wins over the automatic default. To disable Web persistently, write:
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
 
 ---
 

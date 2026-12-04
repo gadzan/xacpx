@@ -5,13 +5,13 @@
 ## 本地 Web 快速开始
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-打开 `http://127.0.0.1:7138`。Web 工作台是默认本地界面，不需要消息频道或 Relay Hub。
+打开 `http://127.0.0.1:7138`，或使用 `xacpx run` 前台运行。包已内置 `@ganglion/xacpx-channel-web`；当 `channels: []` 时，xacpx 会在 `start` / `run` 时为当前进程在内存中注入本地 Web 工作台，`start` / `run` / `status` 都会打印实际生效的地址。不需要消息频道、Relay Hub 或额外插件命令。
+
+临时更换端口用 `XACPX_DEFAULT_WEB_PORT=<port>`；临时关闭自动注入用 `XACPX_NO_DEFAULT_WEB=1`，或持久化 `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }`。显式 `web` 频道始终优先于自动默认值。
 
 ## 全部命令
 
@@ -30,7 +30,7 @@ xacpx start
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | 安装、添加并配对可选的微信频道 |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | 安装并添加元宝频道，会提示输入元宝 appKey/appSecret |
-| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | 在 `127.0.0.1:7138` 安装并添加本地 Web 工作台；支持 `--host`、`--port`、`--token`、`--no-terminal` |
+| `xacpx channel add web --port 8080` | 持久化显式 Web 频道配置；支持 `--host`、`--port`、`--token`、`--no-terminal`，并覆盖自动默认值 |
 | `xacpx doctor` | 运行环境诊断 |
 | `xacpx version` | 查看当前版本 |
 | `xacpx agent list` | 查看本机已注册的 agent |

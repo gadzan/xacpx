@@ -2,7 +2,7 @@
 
 频道插件是 npm 包。开发时这很不方便：每次改动都要发 beta、再升级，才能被加载，一个笔误就要走完一整轮发布。
 
-`scripts/dev-channel-web.mjs` 把插件目录指向本仓库，让运行中的 daemon 直接加载 `packages/*` 下的构建产物。
+正常的 `@ganglion/xacpx` 安装现在已内置本地 Web 工作台，并会在 `channels: []` 时自动注入。`scripts/dev-channel-web.mjs` 仍用于贡献者调试：它把插件目录指向本仓库，让运行中的 daemon 加载 `packages/*` 下的源码构建，而不是已发布包。
 
 ```bash
 node ./scripts/dev-channel-web.mjs --build   # 构建、链接，然后重启
@@ -63,6 +63,6 @@ curl http://127.0.0.1:7138/api/instances
 
 ## 相关文档
 
-- [`docs/cli-reference.md`](./cli-reference.md)——面向用户的 `xacpx channel add web` 及其参数。
-- [`docs/developments.md`](./developments.md)——本地运行 xacpx 的三种方式，本文是其中的插件特例。
-- [`docs/release-automation.md`](./release-automation.md)——改动就绪后如何发布正式包。
+- [`docs/cli-reference_zh.md`](./cli-reference_zh.md)——面向用户的默认 Web 启动、环境变量覆盖与显式 `xacpx channel add web` 参数。
+- [`docs/developments_zh.md`](./developments_zh.md)——本地运行 xacpx 的三种方式，本文是其中的插件特例。
+- [`docs/release-automation.md`](../release-automation.md)——改动就绪后如何发布正式包。

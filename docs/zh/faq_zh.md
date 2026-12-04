@@ -2,15 +2,18 @@
 
 ## 必须用微信或其他消息频道吗？
 
-不需要。本地 Web 工作台就是默认界面，不需要频道或 Relay Hub：
+不需要。本地 Web 工作台已内置并自动启动，不需要频道或 Relay Hub：
 
 ```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
 打开 `http://127.0.0.1:7138`。微信、飞书、元宝和 Discord 都是可选插件，见 [channel-management_zh.md](./channel-management_zh.md)。
+
+## 怎么修改 Web 端口或关闭默认界面？
+
+临时换端口用 `XACPX_DEFAULT_WEB_PORT=<port>`；临时关闭自动注入用 `XACPX_NO_DEFAULT_WEB=1`。也可以用 `xacpx channel add web --port ...` 持久化显式 `web` 频道。显式配置始终优先；写入 `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }` 可持久禁用。
 
 ## 需要安装 `acpx` 吗？
 

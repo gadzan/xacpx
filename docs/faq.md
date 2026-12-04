@@ -2,15 +2,18 @@
 
 ## Do I need WeChat or another message channel?
 
-No. The local Web workbench is the default interface and needs no channel or Relay Hub:
+No. The local Web workbench is bundled and starts automatically — no channel or Relay Hub is required:
 
 ```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
 Open `http://127.0.0.1:7138`. WeChat, Feishu, Yuanbao and Discord are optional plugins; see [channel-management.md](./channel-management.md).
+
+## How do I change the Web port or disable the default UI?
+
+Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection, or persist an explicit `web` channel with `xacpx channel add web --port ...`. Explicit `web` configuration always wins; `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }` disables it persistently.
 
 ## Do I need to install `acpx`?
 

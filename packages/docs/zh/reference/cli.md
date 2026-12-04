@@ -5,13 +5,13 @@
 ## 本地 Web 快速开始
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-打开 `http://127.0.0.1:7138`。Web 工作台是默认本地界面，不需要消息频道或 Relay Hub。
+打开 `http://127.0.0.1:7138`，或使用 `xacpx run` 前台运行。包已内置 `@ganglion/xacpx-channel-web`；当 `channels: []` 时，xacpx 会在 `start` / `run` 时为当前进程在内存中注入本地 Web 工作台，`start` / `run` / `status` 都会打印实际生效的地址。不需要消息频道、Relay Hub 或额外插件命令。
+
+临时更换端口用 `XACPX_DEFAULT_WEB_PORT=<port>`；临时关闭自动注入用 `XACPX_NO_DEFAULT_WEB=1`，或持久化 `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }`。显式 `web` 频道始终优先于自动默认值。
 
 ## 总览
 
@@ -100,17 +100,17 @@ xacpx channel add feishu     # 按提示输入 appId/appSecret
 xacpx restart
 ```
 
-本机网页控制台直接在本机提供共享看板，不需要 relay hub，默认监听
-`127.0.0.1:7138`：
+本地 Web 工作台已随 `@ganglion/xacpx` 分发；未配置显式 `web` 频道时会自动启动。`start` / `run` / `status` 会打印实际 URL，默认是 `127.0.0.1:7138`。临时换端口用 `XACPX_DEFAULT_WEB_PORT=<port>`，临时关闭用 `XACPX_NO_DEFAULT_WEB=1`。
+
+如需持久化显式 `web` 频道（始终优先于自动默认值）：
 
 ```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web          # http://127.0.0.1:7138
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
 xacpx restart
 ```
 
-用 `--port` 和 `--host` 改地址。`--host` 如果是非回环地址必须同时给 `--token`，
-并且要写浏览器实际打开的地址，不能写 `0.0.0.0`。终端页默认开启，`--no-terminal` 关闭。
+`--host` 如果是非回环地址必须同时给 `--token`，并且要写浏览器实际打开的地址，不能写 `0.0.0.0`。显式频道默认开启终端页，`--no-terminal` 关闭。如需持久禁用 Web，在 `~/.xacpx/config.json` 写入 `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }`。
 
 端到端流程见[频道管理](/zh/guide/channel-management)，自己写插件见[频道插件开发](/zh/plugins/development)。
 
