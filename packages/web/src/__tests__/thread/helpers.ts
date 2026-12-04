@@ -125,11 +125,17 @@ export interface FakeThreadClient {
   calls: RpcCall[];
   emit(event: RealtimeEvent): void;
   subscribed(): boolean;
+  reconnect(): void;
+  unauthorized(): void;
+  tokens: Array<string | undefined>;
 }
 
 export function fakeClient(handlers: Record<string, (input: unknown) => unknown>): FakeThreadClient {
   const calls: RpcCall[] = [];
   let listener: ((event: RealtimeEvent) => void) | null = null;
+  const reconnectHandlers = new Set<() => void>();
+  const unauthorizedHandlers = new Set<() => void>();
+  const tokens: Array<string | undefined> = [];
   const transport: ThreadTransport = {
     async rpc(name, input) {
       calls.push({ name, input });
@@ -141,12 +147,24 @@ export function fakeClient(handlers: Record<string, (input: unknown) => unknown>
       listener = next;
       return () => { listener = null; };
     },
+    onReconnect(handler) {
+      reconnectHandlers.add(handler);
+      return () => { reconnectHandlers.delete(handler); };
+    },
+    onUnauthorized(handler) {
+      unauthorizedHandlers.add(handler);
+      return () => { unauthorizedHandlers.delete(handler); };
+    },
+    setAuthToken(token) { tokens.push(token); },
   };
   return {
     client: createThreadClient(transport),
     calls,
+    tokens,
     emit(event) { listener?.(event); },
     subscribed: () => listener !== null,
+    reconnect() { for (const handler of [...reconnectHandlers]) handler(); },
+    unauthorized() { for (const handler of [...unauthorizedHandlers]) handler(); },
   };
 }
 

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
+import { Activity, Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
 import type { SwitchTargetDto, Thread } from "@ganglion/xacpx-relay-protocol";
 import type { EffectiveExecutionTarget } from "../lib/execution-target";
 import SeamlessSwitchControl from "../components/SeamlessSwitchControl.vue";
 import type { ThreadKindAdapter } from "./kind-adapters";
 import type { ThreadScope, ThreadSwitchTarget } from "./store";
+import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -15,6 +16,7 @@ const props = defineProps<{
   executionLabel?: string;
   switchPending?: ThreadSwitchTarget | null;
   switchError?: string | null;
+  locale?: ThreadLocale | string;
 }>();
 
 const emit = defineEmits<{
@@ -29,9 +31,11 @@ const emit = defineEmits<{
   topic: [];
   worktree: [];
   roundtable: [];
+  trace: [];
 }>();
 
 const title = computed(() => props.thread?.title || props.adapter.fallbackTitle);
+const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const archived = computed(() => props.thread?.status === "archived");
 const effectiveTarget = computed<EffectiveExecutionTarget | undefined>(() => {
   const thread = props.thread;
@@ -84,41 +88,41 @@ function applySwitch(target: SwitchTargetDto): void {
           class="thread-header-button"
           data-test="thread-switch-cancel"
           @click="emit('cancelSwitch', thread?.revision ?? 0)"
-        >Cancel switch</button>
+        >{{ t('cancelSwitch') }}</button>
         <button
           v-if="adapter.capabilities.persona"
           type="button"
           class="thread-header-button"
           data-test="thread-persona"
           @click="emit('persona')"
-        >Persona</button>
+        >{{ t('persona') }}</button>
         <button
           v-if="adapter.capabilities.topicDrawer"
           type="button"
           class="thread-header-button"
           data-test="thread-topic"
           @click="emit('topic')"
-        >Topics</button>
+        >{{ t('topics') }}</button>
         <button
           v-if="adapter.capabilities.worktree"
           type="button"
           class="thread-header-button"
           data-test="thread-worktree"
           @click="emit('worktree')"
-        >Worktree</button>
+        >{{ t('worktree') }}</button>
         <button
           v-if="adapter.capabilities.roundtable"
           type="button"
           class="thread-header-button"
           data-test="thread-roundtable"
           @click="emit('roundtable')"
-        >Roundtable</button>
+        >{{ t('collaborationRoundtable') }}</button>
         <button
           v-if="adapter.capabilities.participants"
           type="button"
           class="thread-header-button"
           data-test="thread-members"
-          aria-label="Participants"
+          :aria-label="t('participants')"
           @click="emit('members')"
         ><Users :size="16" /></button>
         <button
@@ -127,20 +131,27 @@ function applySwitch(target: SwitchTargetDto): void {
           class="thread-header-button"
           data-test="thread-policy"
           @click="emit('policy')"
-        >Policy</button>
+        >{{ t('policy') }}</button>
+        <button
+          type="button"
+          class="thread-header-button"
+          data-test="thread-trace-open"
+          aria-label="Open trace"
+          @click="emit('trace')"
+        ><Activity :size="16" /></button>
         <button
           v-if="adapter.capabilities.fork"
           type="button"
           class="thread-header-button"
           data-test="thread-fork"
-          aria-label="Fork thread"
+          :aria-label="t('forkThread')"
           @click="emit('fork')"
         ><GitFork :size="16" /></button>
         <button
           type="button"
           class="thread-header-button"
           data-test="thread-clear"
-          aria-label="Clear context"
+          :aria-label="t('clearContext')"
           @click="emit('clear')"
         ><RotateCcw :size="16" /></button>
         <button

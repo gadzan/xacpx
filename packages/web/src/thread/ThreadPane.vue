@@ -1,28 +1,36 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
+import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import ThreadHeader from "./ThreadHeader.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "./ThreadComposer.vue";
+import ThreadInteractionForm from "./ThreadInteractionForm.vue";
+import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
 import type { ThreadComposerPayload } from "./types";
+import type { ThreadLocale } from "./text";
 
 const props = defineProps<{
   scope: ThreadScope;
   store?: ThreadEngine;
   autoLoad?: boolean;
+  locale?: ThreadLocale | string;
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const composerError = ref<string | null>(null);
-const interactionAnswer = ref("");
+const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(null);
 const showMembers = ref(false);
 const showPolicy = ref(false);
 const showPersona = ref(false);
 const showTopic = ref(false);
 const showWorktree = ref(false);
 const showRoundtable = ref(false);
+const showTrace = ref(false);
+const traceLoading = ref(false);
+const traceRunId = ref<string | null>(null);
 
 const pane = computed(() => store.pane(props.scope));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
@@ -36,10 +44,6 @@ const activeTurn = computed(() =>
 const executionLabel = computed(() => {
   const execution = store.executionInstanceIdFor(props.scope);
   return execution === props.scope.instanceId ? undefined : execution;
-});
-
-watch(() => openInteraction.value?.id, () => {
-  interactionAnswer.value = "";
 });
 
 async function refresh(): Promise<void> {
@@ -121,15 +125,59 @@ async function clear(): Promise<void> {
   }
 }
 
-async function respond(): Promise<void> {
+async function respond(answer: string | Record<string, JsonValue>): Promise<void> {
   const interaction = openInteraction.value;
-  const answer = interactionAnswer.value.trim();
-  if (!interaction || !answer) return;
+  if (!interaction) return;
   try {
     await store.respondInteraction(props.scope, interaction.id, answer);
-    interactionAnswer.value = "";
+    interactionForm.value?.finish("accepted");
+  } catch (error) {
+    interactionForm.value?.fail(error instanceof Error ? error.message : String(error));
+    composerError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
+  const interaction = openInteraction.value;
+  if (!interaction) return;
+  try {
+    await store.respondInteraction(props.scope, interaction.id, { action });
+    interactionForm.value?.finish(action === "decline" ? "declined" : "cancelled");
+  } catch (error) {
+    interactionForm.value?.fail(error instanceof Error ? error.message : String(error));
+    composerError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function openTrace(): Promise<void> {
+  showTrace.value = true;
+  traceLoading.value = true;
+  try {
+    let run = pane.value?.runs[0] ?? activeTurn.value;
+    if (!run) {
+      const runs = await store.loadRuns(props.scope, { limit: 20 });
+      run = runs[0];
+    }
+    if (!run) return;
+    traceRunId.value = run.id;
+    await store.loadTrace(props.scope, run.id, { limit: 200 });
   } catch (error) {
     composerError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    traceLoading.value = false;
+  }
+}
+
+async function loadOlderTrace(): Promise<void> {
+  const trace = pane.value?.trace;
+  if (!traceRunId.value || trace?.nextSeq === undefined) return;
+  traceLoading.value = true;
+  try {
+    await store.loadTrace(props.scope, traceRunId.value, { cursor: trace.nextSeq, limit: 200 });
+  } catch (error) {
+    composerError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    traceLoading.value = false;
   }
 }
 </script>
@@ -155,6 +203,8 @@ async function respond(): Promise<void> {
       @topic="showTopic = !showTopic"
       @worktree="showWorktree = !showWorktree"
       @roundtable="showRoundtable = !showRoundtable"
+      @trace="openTrace"
+      :locale="locale"
     />
 
     <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
@@ -214,34 +264,42 @@ async function respond(): Promise<void> {
       :loading="pane?.timelineLoading ?? false"
       :loading-older="pane?.loadingOlder ?? false"
       :has-more="pane?.hasMore ?? false"
+      :locale="locale"
       @load-older="store.loadOlder(scope)"
     />
 
-    <form
+    <ThreadInteractionForm
       v-if="openInteraction"
-      class="thread-interaction"
-      data-test="thread-interaction"
-      @submit.prevent="respond"
-    >
-      <p class="thread-interaction-prompt">{{ openInteraction.prompt }}</p>
-      <div class="thread-interaction-row">
-        <input
-          v-model="interactionAnswer"
-          class="thread-interaction-input"
-          data-test="thread-interaction-answer"
-          aria-label="Interaction answer"
-        />
-        <button type="submit" class="thread-interaction-submit" data-test="thread-interaction-submit">Reply</button>
-      </div>
-    </form>
+      ref="interactionForm"
+      :interaction="openInteraction"
+      agent-name="Agent"
+      :locale="locale"
+      @submit="respond"
+      @decline="declineInteraction('decline')"
+      @cancel="declineInteraction('cancel')"
+    />
 
     <ThreadComposer
       :adapter="adapter"
+      :draft-key="`${scope.instanceId}:${scope.threadId}`"
+      :locale="locale"
       :disabled="!pane?.thread"
       :streaming="!!activeTurn"
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"
+    />
+
+    <ThreadTraceDrawer
+      :open="showTrace"
+      :trace="pane?.trace ?? null"
+      :kind="kind"
+      :driver="store.driverFor(scope)"
+      :loading="traceLoading"
+      :error="pane?.error ?? null"
+      :locale="locale"
+      @close="showTrace = false"
+      @load-older="loadOlderTrace"
     />
   </article>
 </template>
@@ -291,37 +349,5 @@ async function respond(): Promise<void> {
 .thread-pane-muted {
   margin: 0;
   color: var(--fg-muted);
-}
-.thread-interaction {
-  border-top: 1px solid var(--border);
-  padding: 0.5rem 1rem;
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
-}
-.thread-interaction-prompt {
-  margin: 0 0 0.375rem;
-  font-size: 0.8125rem;
-}
-.thread-interaction-row {
-  display: flex;
-  gap: 0.5rem;
-}
-.thread-interaction-input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--bg);
-  color: var(--fg);
-  padding: 0.375rem 0.5rem;
-  font: inherit;
-}
-.thread-interaction-submit {
-  border: 0;
-  border-radius: 0.5rem;
-  background: var(--accent);
-  color: white;
-  padding: 0.375rem 0.75rem;
-  font: inherit;
-  cursor: pointer;
 }
 </style>

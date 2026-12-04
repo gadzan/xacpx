@@ -33,8 +33,8 @@ describe("thread client", () => {
     expect(calls).toEqual([{ name: "threads.get", input: { instanceId: "i1", threadId: "t1" } }]);
   });
 
-  it("posts the RPC name and input to the gateway and unwraps result", async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ result: { thread: makeThread({ id: "t1" }) } }));
+  it("posts the RPC name and input to the gateway and unwraps the { ok, data } envelope", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ ok: true, data: { thread: makeThread({ id: "t1" }) } }));
     const transport = createBrowserThreadTransport({ fetch: fetchMock as unknown as typeof fetch });
     await expect(transport.rpc("threads.get", { instanceId: "i1", threadId: "t1" })).resolves.toEqual({
       thread: makeThread({ id: "t1" }),
@@ -47,9 +47,9 @@ describe("thread client", () => {
     });
   });
 
-  it("surfaces gateway errors as ThreadRpcError", async () => {
+  it("surfaces the { ok: false, error, code } envelope as ThreadRpcError", async () => {
     const transport = createBrowserThreadTransport({
-      fetch: (async () => jsonResponse({ error: "thread-not-found" }, false, 404)) as unknown as typeof fetch,
+      fetch: (async () => jsonResponse({ ok: false, error: "not found", code: "thread-not-found" }, false, 404)) as unknown as typeof fetch,
     });
     try {
       await transport.rpc("threads.get", { instanceId: "i1", threadId: "t1" });
@@ -58,6 +58,7 @@ describe("thread client", () => {
       expect(error).toBeInstanceOf(ThreadRpcError);
       expect((error as ThreadRpcError).code).toBe("thread-not-found");
       expect((error as ThreadRpcError).status).toBe(404);
+      expect((error as ThreadRpcError).detail).toBe("not found");
     }
   });
 

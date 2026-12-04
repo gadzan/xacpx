@@ -5,10 +5,12 @@ import type { Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
 const props = defineProps<{
   store?: ThreadEngine;
   activeScope?: ThreadScope | null;
+  locale?: ThreadLocale | string;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +19,7 @@ const emit = defineEmits<{
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const search = ref("");
 const archiveFilter = ref<"active" | "archived" | "all">("active");
 const expanded = ref<Record<string, boolean>>({});
@@ -148,6 +151,10 @@ async function refresh(): Promise<void> {
 onMounted(() => { void refresh(); });
 
 function kindLabel(kind: ThreadKind): string {
+  if (kind === "session") return t("kindSession");
+  if (kind === "direct") return t("kindDirect");
+  if (kind === "group") return t("kindGroup");
+  if (kind === "topic") return t("kindTopic");
   return adapterFor(kind).fallbackTitle;
 }
 </script>
@@ -156,14 +163,14 @@ function kindLabel(kind: ThreadKind): string {
   <aside class="thread-sidebar" data-test="thread-sidebar">
     <header class="thread-sidebar-header">
       <div>
-        <p class="thread-sidebar-eyebrow">Workbench</p>
-        <h2 class="thread-sidebar-title">Threads</h2>
+        <p class="thread-sidebar-eyebrow">{{ t('sidebarEyebrow') }}</p>
+        <h2 class="thread-sidebar-title">{{ t('threads') }}</h2>
       </div>
       <button
         type="button"
         class="thread-sidebar-icon"
         data-test="thread-sidebar-refresh"
-        aria-label="Refresh threads"
+        :aria-label="t('refreshThreads')"
         :disabled="loading"
         @click="refresh"
       ><RefreshCw :size="16" :class="{ spinning: loading }" /></button>
@@ -175,21 +182,21 @@ function kindLabel(kind: ThreadKind): string {
         v-model="search"
         data-test="thread-sidebar-search"
         type="search"
-        placeholder="Search threads"
-        aria-label="Search threads"
+        :placeholder="t('searchThreads')"
+        :aria-label="t('searchThreads')"
       />
     </label>
 
-    <select v-model="archiveFilter" class="thread-sidebar-filter" data-test="thread-sidebar-filter" aria-label="Thread status filter">
-      <option value="active">Active</option>
-      <option value="archived">Archived</option>
-      <option value="all">All</option>
+    <select v-model="archiveFilter" class="thread-sidebar-filter" data-test="thread-sidebar-filter" :aria-label="t('statusFilter')">
+      <option value="active">{{ t('filterActive') }}</option>
+      <option value="archived">{{ t('filterArchived') }}</option>
+      <option value="all">{{ t('filterAll') }}</option>
     </select>
 
     <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
 
     <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
-      No instances reported yet.
+      {{ t('noInstances') }}
     </div>
 
     <div class="thread-sidebar-scroll">
@@ -203,20 +210,20 @@ function kindLabel(kind: ThreadKind): string {
             type="button"
             class="thread-sidebar-icon"
             :data-test="`thread-sidebar-new-${instanceId}`"
-            aria-label="New thread"
+            :aria-label="t('newThreadAria')"
             @click="createMenuFor = createMenuFor === instanceId ? null : instanceId"
           ><Plus :size="15" /></button>
         </div>
 
         <div v-if="createMenuFor === instanceId" class="thread-create-menu" :data-test="`thread-create-menu-${instanceId}`">
-          <button type="button" data-test="thread-create-session" @click="chooseCreate(instanceId, 'session')">Session</button>
-          <button type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">Direct</button>
-          <button type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">Group</button>
+          <button type="button" data-test="thread-create-session" @click="chooseCreate(instanceId, 'session')">{{ kindLabel('session') }}</button>
+          <button type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ kindLabel('direct') }}</button>
+          <button type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ kindLabel('group') }}</button>
         </div>
 
         <template v-if="isExpanded(instanceId)">
           <div v-if="workspacesFor(instanceId).length" class="thread-workspaces" :data-test="`thread-workspaces-${instanceId}`">
-            <p class="thread-workspaces-title"><FolderTree :size="13" /> Workspaces</p>
+            <p class="thread-workspaces-title"><FolderTree :size="13" /> {{ t('workspaces') }}</p>
             <ul>
               <li v-for="workspace in workspacesFor(instanceId)" :key="workspace.id" :title="workspace.cwd">
                 {{ workspace.name }}
@@ -224,7 +231,7 @@ function kindLabel(kind: ThreadKind): string {
             </ul>
           </div>
 
-          <p v-if="threadsFor(instanceId).length === 0" class="thread-instance-empty">No threads match.</p>
+          <p v-if="threadsFor(instanceId).length === 0" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
           <ul class="thread-list">
             <li
               v-for="thread in threadsFor(instanceId)"
@@ -250,18 +257,18 @@ function kindLabel(kind: ThreadKind): string {
                 />
               </button>
               <div class="thread-row-actions">
-                <button type="button" data-test="thread-rename" aria-label="Rename thread" @click.stop="beginRename(instanceId, thread)">Rename</button>
-                <button type="button" data-test="thread-split" aria-label="Open in split pane" @click.stop="open(instanceId, thread, true)">
+                <button type="button" data-test="thread-rename" :aria-label="t('renameThread')" @click.stop="beginRename(instanceId, thread)">{{ t('rename') }}</button>
+                <button type="button" data-test="thread-split" :aria-label="t('openInSplit')" @click.stop="open(instanceId, thread, true)">
                   <SplitSquareHorizontal :size="14" />
                 </button>
-                <button type="button" data-test="thread-archive" :aria-label="thread.status === 'archived' ? 'Unarchive thread' : 'Archive thread'" @click.stop="toggleArchive(instanceId, thread)">
+                <button type="button" data-test="thread-archive" :aria-label="thread.status === 'archived' ? t('unarchiveThread') : t('archiveThread')" @click.stop="toggleArchive(instanceId, thread)">
                   <Archive :size="14" />
                 </button>
                 <button
                   type="button"
                   class="danger"
                   data-test="thread-delete"
-                  :aria-label="deleteKey === threadKey(instanceId, thread) ? 'Confirm delete thread' : 'Delete thread'"
+                  :aria-label="deleteKey === threadKey(instanceId, thread) ? t('confirmDeleteThread') : t('deleteThread')"
                   @click.stop="confirmDelete(instanceId, thread)"
                 ><Trash2 :size="14" /></button>
               </div>

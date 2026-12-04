@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import type { ThreadKindAdapter } from "./kind-adapters";
 import type { ThreadComposerPayload, ThreadMentionDraft } from "./types";
+import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 const props = defineProps<{
   adapter: ThreadKindAdapter;
   disabled?: boolean;
   streaming?: boolean;
   placeholder?: string;
+  /** Stable `instanceId:threadId`; when absent the draft lives in memory only. */
+  draftKey?: string;
+  locale?: ThreadLocale | string;
 }>();
 
 const emit = defineEmits<{
@@ -16,8 +20,37 @@ const emit = defineEmits<{
 }>();
 
 const text = ref("");
+const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const placeholder = computed(() => props.placeholder ?? props.adapter.composer.placeholder);
 const canSend = computed(() => !props.disabled && text.value.trim().length > 0);
+const DRAFT_PREFIX = "xacpx.thread.draft:";
+
+function draftStorageKey(): string | undefined {
+  return props.draftKey ? `${DRAFT_PREFIX}${props.draftKey}` : undefined;
+}
+
+function readDraft(): string {
+  const key = draftStorageKey();
+  if (!key) return "";
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+
+watch(
+  () => props.draftKey,
+  () => { text.value = readDraft(); },
+  { immediate: true },
+);
+
+watch(text, (value) => {
+  const key = draftStorageKey();
+  if (!key) return;
+  try {
+    if (value.length > 0) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Private-mode/quota failures must never block typing or sending.
+  }
+});
 
 /** ASCII handles only: the server owns real membership validation. */
 function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
@@ -35,6 +68,10 @@ function submit(): void {
   if (!canSend.value) return;
   const value = text.value;
   text.value = "";
+  const key = draftStorageKey();
+  if (key) {
+    try { localStorage.removeItem(key); } catch { /* storage may be blocked */ }
+  }
   emit("send", { text: value, mentions: mentionsFromText(value) });
 }
 </script>
@@ -62,20 +99,20 @@ function submit(): void {
           class="thread-composer-secondary"
           data-test="thread-composer-stop"
           @click="emit('stop')"
-        >Stop</button>
+        >{{ t('stop') }}</button>
         <button
           v-if="streaming && adapter.capabilities.stopAll"
           type="button"
           class="thread-composer-secondary"
           data-test="thread-composer-stop-all"
           @click="emit('stopAll')"
-        >Stop all</button>
+        >{{ t('stopAll') }}</button>
         <button
           type="submit"
           class="thread-composer-send"
           data-test="thread-composer-send"
           :disabled="!canSend"
-        >Send</button>
+        >{{ t('send') }}</button>
       </div>
     </div>
   </form>

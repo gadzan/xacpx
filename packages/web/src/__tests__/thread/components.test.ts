@@ -1,15 +1,17 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
+import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadComposer from "../../thread/ThreadComposer.vue";
 import ThreadHeader from "../../thread/ThreadHeader.vue";
+import ThreadInteractionForm from "../../thread/ThreadInteractionForm.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import { adapterFor, KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
 import TranscriptRow from "../../components/TranscriptRow.vue";
 import StreamMarkdown from "../../components/StreamMarkdown.vue";
-import { fakeClient, makeEvent, makeInteraction, makeThread } from "./helpers";
+import { fakeClient, makeEvent, makeInteraction, makeThread, makeTurn } from "./helpers";
 
 beforeEach(() => setActivePinia(createPinia()));
 
@@ -23,6 +25,38 @@ describe("thread kind adapters", () => {
     expect(adapterFor("group").capabilities.stopAll).toBe(true);
     expect(adapterFor("topic").capabilities.policies).toBe(true);
     expect(adapterFor(undefined).kind).toBe("session");
+  });
+});
+
+describe("ThreadInteractionForm", () => {
+  it("submits a text answer for a kernel question", async () => {
+    const wrapper = mount(ThreadInteractionForm, {
+      props: { interaction: makeInteraction("t1"), agentName: "Codex" },
+    });
+    await wrapper.get('[data-test="interaction-input-answer"]').setValue("yes");
+    await wrapper.get('[data-test="interaction-submit"]').trigger("click");
+    expect(wrapper.emitted("submit")?.[0]).toEqual(["yes"]);
+  });
+
+  it("routes decline and cancel without inventing an answer", async () => {
+    const wrapper = mount(ThreadInteractionForm, {
+      props: { interaction: makeInteraction("t1"), agentName: "Codex" },
+    });
+    await wrapper.get('[data-test="interaction-decline"]').trigger("click");
+    expect(wrapper.emitted("decline")).toHaveLength(1);
+    expect(wrapper.emitted("submit")).toBeUndefined();
+  });
+
+  it("turns a permission into one canonical ACP decision", async () => {
+    const wrapper = mount(ThreadInteractionForm, {
+      props: {
+        interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }),
+        agentName: "Codex",
+      },
+    });
+    expect(wrapper.find('[data-test="interaction-input-answer"]').exists()).toBe(false);
+    await wrapper.get('[data-test="thread-permission-allow_once"]').trigger("click");
+    expect(wrapper.emitted("submit")?.[0]).toEqual(["allow_once"]);
   });
 });
 
@@ -50,6 +84,29 @@ describe("ThreadComposer", () => {
     expect(wrapper.find('[data-test="thread-composer-stop"]').exists()).toBe(true);
     await wrapper.get('[data-test="thread-composer-stop-all"]').trigger("click");
     expect(wrapper.emitted("stopAll")).toHaveLength(1);
+  });
+
+  it("keeps drafts isolated by instance+thread and clears the sent draft", async () => {
+    localStorage.clear();
+    const first = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), draftKey: "i1:t1" },
+    });
+    await first.get('[data-test="thread-composer-text"]').setValue("unfinished thought");
+    await nextTick();
+    first.unmount();
+
+    const same = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), draftKey: "i1:t1" },
+    });
+    expect((same.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("unfinished thought");
+
+    const other = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), draftKey: "i2:t1" },
+    });
+    expect((other.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("");
+
+    await same.get("form").trigger("submit");
+    expect(localStorage.getItem("xacpx.thread.draft:i1:t1")).toBeNull();
   });
 });
 
@@ -124,6 +181,36 @@ describe("ThreadHeader", () => {
 });
 
 describe("ThreadPane", () => {
+  it("opens the trace drawer for the newest run and loads its events", async () => {
+    const fake = fakeClient({
+      "turns.trace.get": () => ({
+        events: [makeEvent("t1", 9, { kind: "trace", payload: { summary: "ran tests" } })],
+        hasMore: false,
+        recordingState: "complete",
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    const pane = store.pane(scope)!;
+    pane.thread = makeThread({ id: "t1", title: "Scoped" });
+    pane.runs = [makeTurn("t1", { id: "run-1", state: "terminal" })];
+
+    const wrapper = mount(ThreadPane, {
+      props: { scope, store, autoLoad: false },
+    });
+    await wrapper.get('[data-test="thread-trace-open"]').trigger("click");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "turns.trace.get")?.input).toMatchObject({
+      instanceId: "i1",
+      threadId: "t1",
+      runId: "run-1",
+    });
+    expect(wrapper.find('[data-test="thread-trace"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-trace"]').text()).toContain("ran tests");
+  });
+
   it("routes an interaction answer through the scoped engine", async () => {
     const fake = fakeClient({
       "interactions.respond": () => ({
@@ -140,8 +227,8 @@ describe("ThreadPane", () => {
     const wrapper = mount(ThreadPane, {
       props: { scope, store, autoLoad: false },
     });
-    await wrapper.get('[data-test="thread-interaction-answer"]').setValue("yes");
-    await wrapper.get('[data-test="thread-interaction"]').trigger("submit");
+    await wrapper.get('[data-test="interaction-input-answer"]').setValue("yes");
+    await wrapper.get('[data-test="interaction-submit"]').trigger("click");
     await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "interactions.respond")?.input).toMatchObject({

@@ -419,4 +419,34 @@ describe("thread store actions", () => {
     expect(fake.subscribed()).toBe(false);
     expect(store.pane(scopeA)).toBeUndefined();
   });
+
+  it("refreshes open panes after the realtime socket returns and clears auth after a token", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Scoped" }) }),
+      "threads.timeline.get": () => ({
+        events: [makeEvent("t1", 1)],
+        hasMore: false,
+        clearEpoch: 0,
+        revision: 1,
+      }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scopeA);
+    fake.calls.length = 0;
+    fake.reconnect();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.calls.map((entry) => entry.name)).toEqual(expect.arrayContaining([
+      "threads.get",
+      "threads.timeline.get",
+      "interactions.list",
+    ]));
+    expect(store.pane(scopeA)?.events.map((event) => event.id)).toEqual(["event-t1-1"]);
+
+    fake.unauthorized();
+    expect(store.data.authRequired).toBe(true);
+    store.setAuthToken("relay-token");
+    expect(fake.tokens).toEqual(["relay-token"]);
+    expect(store.data.authRequired).toBe(false);
+  });
 });
