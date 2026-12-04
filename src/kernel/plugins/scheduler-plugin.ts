@@ -1,0 +1,327 @@
+import { randomUUID } from "node:crypto";
+
+import { defineRpc, RpcError, s } from "@ganglion/xacpx-relay-protocol";
+
+import type { CommandsPlugin, CommandExecutionContext } from "../commands-plugin";
+import type { Context } from "../context";
+import type { DbService } from "../../threads/db";
+import type { KernelPlugin } from "./shared";
+
+export type ScheduleTrigger =
+  | { type: "cron"; expression: string }
+  | { type: "interval"; ms: number }
+  | { type: "once"; at: string };
+
+export interface SchedulerPluginOptions {
+  instanceId?: string;
+  tickMs?: number;
+  commands?: boolean;
+  now?: () => number;
+}
+
+interface JobRow {
+  id: string;
+  name: string;
+  thread_id: string;
+  text: string;
+  trigger_json: string;
+  next_run_at: number;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface CronField {
+  values: Set<number>;
+  restricted: boolean;
+}
+
+interface CronSpec {
+  minute: CronField;
+  hour: CronField;
+  day: CronField;
+  month: CronField;
+  weekday: CronField;
+}
+
+const triggerSchema = s.union(
+  s.object({ type: s.literal("cron"), expression: s.string().min(1).max(100) }),
+  s.object({ type: s.literal("interval"), ms: s.number().int().min(10).max(86_400_000) }),
+  s.object({ type: s.literal("once"), at: s.string().min(1).max(100) }),
+);
+
+const jobSchema = s.object({
+  id: s.string(),
+  name: s.string(),
+  threadId: s.string(),
+  text: s.string(),
+  trigger: triggerSchema,
+  nextRunAt: s.number().int().min(0),
+  enabled: s.boolean(),
+  createdAt: s.string(),
+  updatedAt: s.string(),
+});
+
+const listRpc = defineRpc("plugin.scheduler.list", "scheduler", s.object({}), s.object({ jobs: s.array(jobSchema).max(500) }));
+const createRpc = defineRpc("plugin.scheduler.create", "scheduler", s.object({
+  threadId: s.string().min(1).max(200),
+  text: s.string().min(1).max(100_000),
+  trigger: triggerSchema,
+  name: s.string().max(200).optional(),
+  enabled: s.boolean().optional(),
+}), s.object({ job: jobSchema }));
+const deleteRpc = defineRpc("plugin.scheduler.delete", "scheduler", s.object({ id: s.string().min(1).max(200) }), s.object({ ok: s.literal(true) }));
+const toggleRpc = defineRpc("plugin.scheduler.toggle", "scheduler", s.object({
+  id: s.string().min(1).max(200),
+  enabled: s.boolean(),
+}), s.object({ job: jobSchema }));
+
+function parseField(value: string, min: number, max: number): CronField {
+  const values = new Set<number>();
+  for (const part of value.split(",")) {
+    const [base, stepText] = part.split("/");
+    const step = stepText === undefined ? 1 : Number(stepText);
+    if (!Number.isInteger(step) || step < 1) throw new RpcError("invalid-cron", `invalid cron step: ${part}`);
+    let start = min;
+    let end = max;
+    if (base === undefined) throw new RpcError("invalid-cron", `invalid cron field: ${value}`);
+    if (base !== "*") {
+      const range = base.split("-");
+      if (range.length > 2 || range.some((part) => part === "")) {
+        throw new RpcError("invalid-cron", `invalid cron field: ${value}`);
+      }
+      start = Number(range[0]);
+      end = range.length === 2 ? Number(range[1]) : start;
+    }
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
+      throw new RpcError("invalid-cron", `invalid cron field: ${value}`);
+    }
+    for (let current = start; current <= end; current += step) values.add(current);
+  }
+  return { values, restricted: !fullRange(min, max).every((value) => values.has(value)) };
+}
+
+function fullRange(min: number, max: number): number[] {
+  if (min === 0 && max === 7) return [0, 1, 2, 3, 4, 5, 6];
+  return Array.from({ length: max - min + 1 }, (_, index) => min + index);
+}
+
+function parseCron(expression: string): CronSpec {
+  const fields = expression.trim().split(/\s+/);
+  if (fields.length !== 5) throw new RpcError("invalid-cron", "cron requires five fields");
+  return {
+    minute: parseField(fields[0]!, 0, 59),
+    hour: parseField(fields[1]!, 0, 23),
+    day: parseField(fields[2]!, 1, 31),
+    month: parseField(fields[3]!, 1, 12),
+    weekday: parseField(fields[4]!, 0, 7),
+  };
+}
+
+function cronDayMatches(date: Date, cron: CronSpec): boolean {
+  if (!cron.month.values.has(date.getMonth() + 1)) return false;
+  const dom = cron.day.values.has(date.getDate());
+  const dow = cron.weekday.values.has(date.getDay()) || (date.getDay() === 0 && cron.weekday.values.has(7));
+  if (cron.day.restricted && cron.weekday.restricted) return dom || dow;
+  return dom && dow;
+}
+
+function nextCron(expression: string, after: number): number {
+  const cron = parseCron(expression);
+  const date = new Date(after);
+  date.setSeconds(0, 0);
+  date.setMinutes(date.getMinutes() + 1);
+  for (let days = 0; days < 366 * 5; days += 1) {
+    if (cronDayMatches(date, cron)) {
+      const firstHour = days === 0 ? date.getHours() : 0;
+      for (let hour = firstHour; hour < 24; hour += 1) {
+        if (!cron.hour.values.has(hour)) continue;
+        const firstMinute = days === 0 && hour === date.getHours() ? date.getMinutes() : 0;
+        for (let minute = firstMinute; minute < 60; minute += 1) {
+          if (!cron.minute.values.has(minute)) continue;
+          return new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute).getTime();
+        }
+      }
+    }
+    date.setDate(date.getDate() + 1);
+    date.setHours(0, 0, 0, 0);
+  }
+  throw new RpcError("invalid-cron", "cron has no occurrence in the next five years");
+}
+
+function nextRun(trigger: ScheduleTrigger, now: number): number {
+  if (trigger.type === "interval") return now + trigger.ms;
+  if (trigger.type === "once") {
+    const at = new Date(trigger.at).getTime();
+    if (!Number.isFinite(at)) throw new RpcError("invalid-schedule", "one-shot time is invalid");
+    return Math.max(now, at);
+  }
+  return nextCron(trigger.expression, now);
+}
+
+function toJob(row: JobRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    threadId: row.thread_id,
+    text: row.text,
+    trigger: JSON.parse(row.trigger_json) as ScheduleTrigger,
+    nextRunAt: row.next_run_at,
+    enabled: row.enabled === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Durable cron/interval/one-shot jobs that enqueue ordinary thread turns. */
+export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, options = {}) => {
+  const db = ctx.db as unknown as DbService;
+  const instanceId = options.instanceId ?? "local";
+  const now = options.now ?? Date.now;
+  db.transaction((session) => session.exec(`CREATE TABLE IF NOT EXISTS scheduled_jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    trigger_json TEXT NOT NULL,
+    next_run_at INTEGER NOT NULL,
+    enabled INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`), "immediate");
+
+  const requireJob = (id: string): JobRow => {
+    const row = db.transaction((session) => session.get<JobRow>("SELECT * FROM scheduled_jobs WHERE id = ?", [id]), "deferred");
+    if (!row) throw new RpcError("not-found", `scheduled job not found: ${id}`);
+    return row;
+  };
+  const create = async (input: {
+    threadId: string;
+    text: string;
+    trigger: ScheduleTrigger;
+    name?: string;
+    enabled?: boolean;
+  }) => {
+    if (input.trigger.type === "interval" && (!Number.isInteger(input.trigger.ms) || input.trigger.ms < 10 || input.trigger.ms > 86_400_000)) {
+      throw new RpcError("invalid-schedule", "interval must be an integer between 10 and 86400000 ms");
+    }
+    await ctx.rpc.dispatch("threads.get", { instanceId, threadId: input.threadId });
+    const timestamp = new Date(now()).toISOString();
+    const id = randomUUID();
+    const next = nextRun(input.trigger, now());
+    db.transaction((session) => session.run(
+      `INSERT INTO scheduled_jobs (id, name, thread_id, text, trigger_json, next_run_at, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, input.name?.trim() || id, input.threadId, input.text, JSON.stringify(input.trigger), next, input.enabled === false ? 0 : 1, timestamp, timestamp],
+    ), "immediate");
+    return toJob(requireJob(id));
+  };
+
+  ctx.rpc.register(listRpc, () => ({ jobs: db.transaction((session) => session.all<JobRow>(
+    "SELECT * FROM scheduled_jobs ORDER BY next_run_at, id LIMIT 500",
+  ).map(toJob), "deferred") }));
+  ctx.rpc.register(createRpc, async (input) => ({ job: await create(input) }));
+  ctx.rpc.register(deleteRpc, (input) => {
+    db.transaction((session) => session.run("DELETE FROM scheduled_jobs WHERE id = ?", [input.id]), "immediate");
+    return { ok: true as const };
+  });
+  ctx.rpc.register(toggleRpc, (input) => {
+    const row = requireJob(input.id);
+    const next = input.enabled ? nextRun(JSON.parse(row.trigger_json) as ScheduleTrigger, now()) : row.next_run_at;
+    db.transaction((session) => session.run(
+      "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?",
+      [input.enabled ? 1 : 0, next, new Date(now()).toISOString(), input.id],
+    ), "immediate");
+    return { job: toJob(requireJob(input.id)) };
+  });
+
+  let ticking = false;
+  let disposed = false;
+  const tick = async (): Promise<void> => {
+    if (ticking || disposed) return;
+    ticking = true;
+    try {
+      const due = db.transaction((session) => session.all<JobRow>(
+        "SELECT * FROM scheduled_jobs WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at, id LIMIT 50",
+        [now()],
+      ), "deferred");
+      for (const row of due) {
+        const trigger = JSON.parse(row.trigger_json) as ScheduleTrigger;
+        try {
+          await ctx.rpc.dispatch("turns.send", {
+            instanceId,
+            threadId: row.thread_id,
+            text: row.text,
+            requestId: `schedule:${row.id}:${row.next_run_at}`,
+          });
+        } catch (error) {
+          ctx.logger.warn(error);
+        }
+        if (disposed) return;
+        const next = trigger.type === "once" ? 0
+          : trigger.type === "interval" ? Math.max(row.next_run_at + trigger.ms, now() + trigger.ms)
+            : nextCron(trigger.expression, now());
+        db.transaction((session) => session.run(
+          "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND enabled = 1",
+          [trigger.type === "once" ? 0 : 1, next, new Date(now()).toISOString(), row.id],
+        ), "immediate");
+      }
+    } finally {
+      ticking = false;
+    }
+  };
+
+  const timer = setInterval(() => void tick().catch((error) => ctx.logger.warn(error)), Math.max(5, options.tickMs ?? 1_000));
+  timer.unref?.();
+  ctx.effect(() => () => {
+    disposed = true;
+    clearInterval(timer);
+  }, "scheduler-plugin");
+
+  const commands = ctx.get("commands", false) as CommandsPlugin | undefined;
+  if (options.commands !== false && commands) {
+    commands.register({ name: "/schedule", description: "Manage durable scheduled turns", usage: "/schedule <list|once|every|cron|delete|toggle>" }, (command) => scheduleCommand(command, create, db, now));
+  }
+};
+
+async function scheduleCommand(
+  command: CommandExecutionContext,
+  create: (input: { threadId: string; text: string; trigger: ScheduleTrigger; name?: string }) => Promise<ReturnType<typeof toJob>>,
+  db: DbService,
+  now: () => number,
+): Promise<string> {
+  const action = command.args[0]?.toLowerCase() ?? "list";
+  if (action === "list") {
+    const jobs = db.transaction((session) => session.all<JobRow>("SELECT * FROM scheduled_jobs ORDER BY next_run_at, id LIMIT 100").map(toJob), "deferred");
+    return jobs.length > 0 ? jobs.map((job) => `${job.id}  ${job.enabled ? "on" : "off"}  ${job.trigger.type}  ${job.name}`).join("\n") : "No scheduled jobs.";
+  }
+  if (action === "delete") {
+    if (!command.args[1]) throw new RpcError("command-usage", "Usage: /schedule delete <id>");
+    db.transaction((session) => session.run("DELETE FROM scheduled_jobs WHERE id = ?", [command.args[1]!]), "immediate");
+    return `Deleted schedule ${command.args[1]}.`;
+  }
+  if (action === "toggle") {
+    if (!command.args[1] || !command.args[2]) throw new RpcError("command-usage", "Usage: /schedule toggle <id> <on|off>");
+    const enabled = command.args[2] === "on";
+    if (command.args[2] !== "on" && command.args[2] !== "off") throw new RpcError("command-usage", "Use on or off.");
+    const row = db.transaction((session) => session.get<JobRow>("SELECT * FROM scheduled_jobs WHERE id = ?", [command.args[1]!]), "deferred");
+    if (!row) throw new RpcError("not-found", "schedule not found");
+    const next = enabled ? nextRun(JSON.parse(row.trigger_json) as ScheduleTrigger, now()) : row.next_run_at;
+    db.transaction((session) => session.run("UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?", [enabled ? 1 : 0, next, new Date(now()).toISOString(), row.id]), "immediate");
+    return `${row.id} ${enabled ? "enabled" : "disabled"}.`;
+  }
+  if (!command.args[1] || command.args.length < 4) throw new RpcError("command-usage", "Usage: /schedule once|every|cron <threadId> <time|ms|expr> <text>");
+  const threadId = command.args[1]!;
+  const text = command.args.slice(3).join(" ");
+  const trigger: ScheduleTrigger = action === "once" ? { type: "once", at: command.args[2]! }
+    : action === "every" ? { type: "interval", ms: Number(command.args[2]) }
+      : action === "cron" ? { type: "cron", expression: command.args[2]! }
+        : (() => { throw new RpcError("command-usage", "Unknown schedule action"); })();
+  if (trigger.type === "interval" && (!Number.isInteger(trigger.ms) || trigger.ms < 10)) {
+    throw new RpcError("command-usage", "Interval must be at least 10 ms.");
+  }
+  const job = await create({ threadId, text, trigger });
+  return `Scheduled ${job.id} (${trigger.type}).`;
+}
+
+schedulerPlugin.inject = ["db", "rpc", "threads"];
