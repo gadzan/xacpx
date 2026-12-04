@@ -23,7 +23,7 @@ export function isModelNotAdvertisedError(text: string | undefined | null): bool
 // or never advertised an effort option at all. Recognized here so a session override
 // cannot make the session uncreatable.
 //
-// Matched messages (see ../bridge/engine/runtime/runtime-worker-main.ts and
+// Matched messages (see src/acp/native-acp-runtime.ts and
 // ../commands/handlers/session-effort.ts):
 //   reasoning effort "xhigh" is not advertised by the active agent
 //   the active agent does not advertise a reasoning-effort option

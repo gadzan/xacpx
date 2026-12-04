@@ -9,7 +9,7 @@ import type { PlanEntry, ToolUseEvent } from "../../channels/types.js";
  * already invokes, so CliEngine is pure delegation and RuntimeEngine can slot
  * in without touching the daemon-facing bridge contract.
  */
-export interface BridgeEngine {
+export interface RuntimeEngineContract {
   readonly kind: "cli" | "runtime";
   hasSession(input: EngineSessionInput): Promise<{ exists: boolean }>;
   tailSessionHistory(input: EngineSessionInput & { lines: number }): Promise<{ text: string }>;

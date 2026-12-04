@@ -1,10 +1,6 @@
 import { loadConfig } from "../../config/load-config";
 import type { AppConfig } from "../../config/types";
-import { resolveBridgeEntryPath, resolveRuntimePaths, type RuntimePaths } from "../../main";
-import {
-  spawnBridgeClient,
-  type ManagedBridgeClient,
-} from "../../transport/bridge/bridge-client";
+import { resolveRuntimePaths, type RuntimePaths } from "../../main";
 import type { DoctorCheckResult } from "../doctor-types";
 
 export interface BridgeCheckOptions {
@@ -12,55 +8,37 @@ export interface BridgeCheckOptions {
   cwd?: string;
   resolveRuntimePaths?: () => RuntimePaths;
   loadConfig?: (configPath: string) => Promise<AppConfig>;
-  resolveBridgeEntryPath?: () => string;
-  spawnBridgeClient?: (options: {
-    bridgeEntryPath?: string;
-    cwd?: string;
-    permissionMode?: string;
-    nonInteractivePermissions?: string;
-  }) => Promise<ManagedBridgeClient>;
 }
 
+/**
+ * The former Bridge host process no longer exists: sessions run in the daemon
+ * against the in-process RuntimeEngine. Keep the check id for stable doctor
+ * output, but verify the configuration this engine will consume.
+ */
 export async function checkBridge(options: BridgeCheckOptions = {}): Promise<DoctorCheckResult> {
   const runtimePaths = (options.resolveRuntimePaths ?? resolveRuntimePaths)();
-
   try {
     const config = await (options.loadConfig ?? loadConfig)(runtimePaths.configPath);
-    const bridgeEntryPath = (options.resolveBridgeEntryPath ?? resolveBridgeEntryPath)();
-    const client = await (options.spawnBridgeClient ?? spawnBridgeClient)({
-      bridgeEntryPath,
-      cwd: options.cwd ?? process.cwd(),
-      permissionMode: config.transport.permissionMode,
-      nonInteractivePermissions: config.transport.nonInteractivePermissions,
-    });
-
-    try {
-      return {
-        id: "bridge",
-        label: "Bridge",
-        severity: "pass",
-        summary: "bridge responded to ping",
-        details: buildDetails(bridgeEntryPath, options.verbose),
-        metadata: { bridgeEntryPath },
-      };
-    } finally {
-      await client.dispose();
-    }
+    return {
+      id: "bridge",
+      label: "Runtime",
+      severity: "pass",
+      summary: "in-process runtime configured",
+      details: [
+        `config path: ${runtimePaths.configPath}`,
+        `permission mode: ${config.transport.permissionMode}`,
+        ...(options.verbose ? ["engine: native ACP runtime (in-process)"] : []),
+      ],
+    };
   } catch (error) {
     return {
       id: "bridge",
-      label: "Bridge",
+      label: "Runtime",
       severity: "fail",
-      summary: "bridge startup failed",
+      summary: "runtime configuration failed",
       details: [`config path: ${runtimePaths.configPath}`, `error: ${formatError(error)}`],
     };
   }
-}
-
-function buildDetails(bridgeEntryPath: string, verbose?: boolean): string[] | undefined {
-  const details = [`bridge entry: ${bridgeEntryPath}`];
-  if (verbose) details.push("engine: native ACP runtime (single engine)");
-  return details;
 }
 
 function formatError(error: unknown): string {

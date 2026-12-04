@@ -18,8 +18,8 @@ import { hermesAcpShimArgv, resolveHermesAcpShimEntry } from "../../../src/adapt
  * The layout is flat (`<dist>/adapters/<name>-acp-shim.js`) because
  * `bun build --outdir ./dist --root ./src` pins it, and that flatness is
  * load-bearing far beyond this file: `package.json`'s `bin`,
- * `scripts/verify-publish.mjs`'s required-file list, the runtime-worker path in
- * `src/sessions/session-service.ts`, and the Windows packaged-CLI smoke all name
+ * `scripts/verify-publish.mjs`'s required-file list, the adapter shim paths in
+ * `src/adapters/hermes-shim.ts`, and the Windows packaged-CLI smoke all name
  * `dist/cli.js` and friends literally. Without `--root`, bun infers a common
  * root from the entrypoint set, and adding one entrypoint
  * silently re-nested every output under `dist/src/`.

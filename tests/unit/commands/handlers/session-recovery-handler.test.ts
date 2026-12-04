@@ -129,13 +129,13 @@ test("runtime adapter E404 is actionable when a prompt cold-start fails", () => 
   expect(reply.text).toContain("xacpx adapter registry set https://registry.npmjs.org");
 });
 
-test("renderTransportError renders OMP restore recovery guidance instead of throwing", () => {
-  const reply = renderTransportError(
-    session({ driver: "omp" }),
-    new Error('Could not restore model gpt-5.2[high]: the ACP agent did not advertise it'),
-  );
-  expect(reply.text).toBeDefined();
-  expect(reply.text).toContain("/model");
+test("OMP restore failures now keep the generic rethrow path", () => {
+  expect(() =>
+    renderTransportError(
+      session({ driver: "omp" }),
+      new Error('Could not restore model gpt-5.2[high]: the ACP agent did not advertise it'),
+    ),
+  ).toThrow("Could not restore model gpt-5.2[high]");
 });
 
 test("non-OMP restore failures keep the generic rethrow path", () => {

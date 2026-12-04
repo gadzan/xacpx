@@ -77,11 +77,11 @@ test("above the default cap the turn fails with an actionable overflow error", a
       expect(result.status).toBe("failed");
       const message = result.status === "failed" ? result.error.message : "";
       // The ceiling is ours (ACPX_MAX_ACP_MESSAGE_BYTES, default 64 MiB); the
-      // operator needs the knob name, the effective byte limit and the recycle
+      // operator needs the knob name, the effective byte limit and the restart
       // requirement, not the transport's internal wording.
       expect(message).toContain("ACPX_MAX_ACP_MESSAGE_BYTES");
       expect(message).toContain(String(64 * MIB));
-      expect(message).toContain("recycle");
+      expect(message).toContain("restart");
     });
   } finally {
     await rmTemp(stateDir);
@@ -123,7 +123,7 @@ test("raising the override fixes new runtimes; warm runtimes retain startup sett
     expect(warmResult.status).toBe("failed");
     if (warmResult.status === "failed") {
       expect(warmResult.error.message).toBe(
-        "ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (1048576 bytes). The limit is read at worker startup — raise it and recycle the worker.",
+        "ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (1048576 bytes). The limit is read at runtime startup — raise it and restart the runtime.",
       );
     }
     // A freshly constructed client picks the new ceiling up.

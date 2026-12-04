@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 
-import type { EngineSessionInput } from "../bridge-engine";
+import type { EngineSessionInput } from "../runtime-engine-contract";
 import type { ResolvedSession } from "../../../transport/types";
 
 export function normalizePathForComparison(p?: string): string | undefined {

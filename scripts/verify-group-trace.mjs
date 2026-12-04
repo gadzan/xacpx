@@ -160,11 +160,9 @@ function buildIsolatedConfig(input) {
         options: { url: `ws://127.0.0.1:${port}`, pairingToken: token },
       },
     ],
-    // A forced daemon kill leaves the Runtime worker fence in `admitted` for
-    // every session that was live; Windows dead-root recovery is intentionally
-    // disabled (see runtime-worker-fence.ts), so those sessions can never be
-    // re-adopted by a successor host. Post-restart scenarios therefore use
-    // fresh agents rather than pretending a fenced session can respawn.
+    // A forced daemon kill can leave ACP children for the orphan reaper.
+    // Post-restart scenarios therefore use fresh agents rather than assuming a
+    // live native session can be adopted by a successor host.
     agents: Object.fromEntries(["A", "B", "C", "D", "E", "F"].map((letter) => [
       `trace-agent-${letter.toLowerCase()}`,
       { driver: "codex", argv: [process.execPath, adapter, "--member", letter, "--audit", audit, "--recovery-gate", recoveryGate] },

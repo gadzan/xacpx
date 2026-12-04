@@ -9,9 +9,7 @@ export function collectTests(rootDir, listEntries = defaultListEntries) {
 const MACOS_TEST_FILES = [
   "tests/unit/adapters/adapter-locks.test.ts",
   "tests/unit/bootstrap.test.ts",
-  "tests/unit/bridge/engine/runtime/runtime-engine.test.ts",
-  "tests/unit/bridge/engine/runtime/runtime-worker-fence.test.ts",
-  "tests/unit/bridge/engine/runtime/runtime-worker-shutdown.test.ts",
+  "tests/unit/bridge/engine/runtime/runtime-in-process.test.ts",
   "tests/unit/config/config-store.test.ts",
   "tests/unit/conversations/conversation-concurrency-sqlite.test.ts",
   "tests/unit/conversations/conversation-effect-sqlite.test.ts",

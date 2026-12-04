@@ -23,7 +23,7 @@ export const DEFAULT_PACKAGES = [
     id: "root",
     dir: ".",
     expectedName: "@ganglion/xacpx",
-    requiredFiles: ["dist/cli.js", "dist/bridge/bridge-main.js", "dist/adapters/hermes-acp-shim.js", "dist/adapters/acp-output-guard-main.js", "dist/adapters/acp-read-only-guard-main.js", "dist/conversations/default-router-main.js", "dist/plugin-api.js", "dist/plugin-api.d.ts", "README.md", "config.example.json", "package.json"],
+    requiredFiles: ["dist/cli.js", "dist/adapters/hermes-acp-shim.js", "dist/adapters/acp-output-guard-main.js", "dist/adapters/acp-read-only-guard-main.js", "dist/conversations/default-router-main.js", "dist/plugin-api.js", "dist/plugin-api.d.ts", "README.md", "config.example.json", "package.json"],
     requiredDependencies: ["@ganglion/xacpx-channel-web"],
     forbiddenPathPatterns: [
       "^dist/channels/feishu/",
@@ -438,7 +438,7 @@ async function verifyPackage(repoRoot, pkg, failures, runDryRun) {
 }
 
 async function verifyRootRuntimeBundle(packageRoot, failures) {
-  const targets = ["dist/cli.js", "dist/bridge/bridge-main.js"];
+  const targets = ["dist/cli.js"];
   for (const target of targets) {
     const path = join(packageRoot, target);
     if (!existsSync(path)) continue;

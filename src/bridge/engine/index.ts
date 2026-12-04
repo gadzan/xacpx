@@ -1,6 +1,6 @@
 export type {
-  BridgeEngine,
+  RuntimeEngineContract,
   EnginePromptStreamEvent,
   EnsureEngineSessionProgress,
   EngineSessionInput,
-} from "./bridge-engine";
+} from "./runtime-engine-contract";

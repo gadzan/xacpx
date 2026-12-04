@@ -32,7 +32,7 @@ const DIST_MARKER = "/dist/";
  * resolve the sibling .ts source, which the dev runtime (bun) executes directly —
  * checked FIRST so a checkout path that happens to contain `/dist/` cannot
  * misresolve. Bundled builds keep the entrypoints directly under `dist/`
- * (cli.js AND bridge/bridge-main.js both sit there), so the built entry is
+ * (cli.js and the bundled runtime share this root), so the built entry is
  * `<dist>/adapters/hermes-acp-shim.js`. `tests/unit/scripts/shim-build-output.test.ts`
  * fails if that path stops existing on disk.
  */

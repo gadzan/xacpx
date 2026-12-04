@@ -4,6 +4,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { resolveSpawnCommand, type SpawnCommandSpec } from "../process/spawn-command";
+import {
+  probeWindowsProcessIdentity,
+  terminateWindowsProcessTree,
+  type TerminateProcessTreeResult,
+} from "../process/windows-process-tree";
 
 export type AcpProcessLaunchScope =
   | Readonly<{ kind: "client" }>
@@ -53,6 +58,8 @@ export interface AcpProcess {
   /** Resolves after the exit and its best-effort lifecycle observation finish. */
   waitForExit(): Promise<AcpProcessExit>;
   kill(signal?: NodeJS.Signals): boolean;
+  /** Handle-bound Windows tree / POSIX process-group cleanup. */
+  terminateTree(signal?: NodeJS.Signals): Promise<TerminateProcessTreeResult | null>;
 }
 
 export interface AcpProcessOptions {
@@ -289,6 +296,54 @@ function notifyObservation<T>(
   }
 }
 
+async function terminateChildTree(
+  child: ChildProcessWithoutNullStreams,
+  signal: NodeJS.Signals = "SIGTERM",
+): Promise<TerminateProcessTreeResult | null> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return null;
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+    return null;
+  }
+
+  const identity = await probeWindowsProcessIdentity(child.pid);
+  if (identity.status !== "found") {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 250);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    if (child.exitCode !== null || child.signalCode !== null) return null;
+    throw new Error(`cannot verify ACP process ${child.pid} before tree cleanup`);
+  }
+  const result = await terminateWindowsProcessTree({
+    pid: child.pid,
+    creationDate: identity.identity.creationDate,
+    commandLine: identity.identity.commandLine,
+    executablePath: identity.identity.executablePath,
+  });
+  if (result.rootOutcome !== "killed" && result.rootOutcome !== "already-exited") {
+    if (result.rootOutcome === "query-failed") {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 250);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      if (child.exitCode !== null || child.signalCode !== null) return result;
+    }
+    throw new Error(`ACP process tree cleanup was not confirmed: ${result.rootOutcome}`);
+  }
+  return result;
+}
+
 /** Spawn one ACP root process with lifecycle admission and bounded diagnostics. */
 export async function spawnAcpProcess(options: AcpProcessOptions): Promise<AcpProcess> {
   const cwd = path.resolve(options.cwd);
@@ -369,7 +424,7 @@ export async function spawnAcpProcess(options: AcpProcessOptions): Promise<AcpPr
       error,
       failedAt: new Date().toISOString(),
     });
-    child.kill("SIGKILL");
+    await terminateChildTree(child, "SIGKILL");
     throw error;
   }
 
@@ -401,8 +456,14 @@ export async function spawnAcpProcess(options: AcpProcessOptions): Promise<AcpPr
   try {
     await options.processLifecycle?.onSpawned?.(started);
   } catch (error) {
-    child.kill("SIGKILL");
-    await exited.promise;
+    await Promise.race([
+      exited.promise,
+      new Promise<void>((resolve) => setTimeout(resolve, 100)),
+    ]);
+    if (child.exitCode === null && child.signalCode === null) {
+      await terminateChildTree(child, "SIGKILL");
+      await exited.promise;
+    }
     throw error;
   } finally {
     admission.resolve();
@@ -429,7 +490,11 @@ export async function spawnAcpProcess(options: AcpProcessOptions): Promise<AcpPr
       return event;
     },
     kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
-      return child.kill(signal);
+      void terminateChildTree(child, signal).catch(() => {});
+      return true;
+    },
+    terminateTree(signal?: NodeJS.Signals): Promise<TerminateProcessTreeResult | null> {
+      return terminateChildTree(child, signal);
     },
   };
 }

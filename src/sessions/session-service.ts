@@ -1,7 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
-import { dirname, join, resolve as resolvePath } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname } from "node:path";
 import { isLegacyCodexCommand, resolveAgentCommand, resolveConfiguredAgentLaunch } from "../config/resolve-agent-command";
 import { isAcpOutputGuardArgv, wrapAcpOutputGuardArgv } from "../adapters/acp-output-guard";
 import { CLAUDE_READ_ONLY_POLICY, supportsEnforcedReadOnly, wrapReadOnlyAgentArgv, type EnforcedExecutionPolicy } from "../adapters/conversation-effect-policy";
@@ -2077,18 +2075,4 @@ export class SessionService {
       throw new Error(t().misc.agentNotRegistered(agent));
     }
   }
-}
-
-function isRuntimeEngineAvailable(): boolean {
-  try {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-      join(here, "../bridge/engine/runtime/runtime-worker-main.js"),
-      resolvePath(here, "../../dist/bridge/engine/runtime/runtime-worker-main.js"),
-      resolvePath(process.cwd(), "dist/bridge/engine/runtime/runtime-worker-main.js"),
-    ];
-    return candidates.some((p) => {
-      try { return statSync(p).isFile(); } catch { return false; }
-    });
-  } catch { return false; }
 }

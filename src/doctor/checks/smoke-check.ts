@@ -2,9 +2,9 @@ import { loadConfig } from "../../config/load-config";
 import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command";
 import type { AgentLaunchSpec } from "../../config/agent-launch";
 import type { AppConfig } from "../../config/types";
-import { resolveBridgeEntryPath, resolveRuntimePaths, type RuntimePaths } from "../../main";
-import { spawnBridgeClient, type ManagedBridgeClient } from "../../transport/bridge/bridge-client";
-import { BridgeTransport } from "../../transport/bridge/bridge-transport";
+import { resolveRuntimePaths, type RuntimePaths } from "../../main";
+import { RuntimeEngine } from "../../bridge/engine/runtime-engine";
+import { RuntimeTransport } from "../../transport/runtime-transport";
 import type { ResolvedSession, SessionTransport } from "../../transport/types";
 import type { DoctorCheckResult, DoctorRunOptions } from "../doctor-types";
 
@@ -13,14 +13,7 @@ const SMOKE_PROMPT = "Reply with exactly: ok";
 export interface SmokeCheckOptions extends DoctorRunOptions {
   resolveRuntimePaths?: () => RuntimePaths;
   loadConfig?: (configPath: string) => Promise<AppConfig>;
-  createTransport?: (context: { config: AppConfig; bridgeEntryPath: string }) => Promise<SessionTransport>;
-  resolveBridgeEntryPath?: () => string;
-  spawnBridgeClient?: (options: {
-    bridgeEntryPath?: string;
-    cwd?: string;
-    permissionMode?: string;
-    nonInteractivePermissions?: string;
-  }) => Promise<ManagedBridgeClient>;
+  createTransport?: (context: { config: AppConfig }) => Promise<SessionTransport>;
   now?: () => Date;
 }
 
@@ -75,12 +68,8 @@ export async function checkSmoke(
       };
     }
 
-    const bridgeEntryPath = (resolvedOptions.resolveBridgeEntryPath ?? resolveBridgeEntryPath)();
     const transport = await (resolvedOptions.createTransport ?? defaultCreateTransport)({
       config,
-      bridgeEntryPath,
-      resolveBridgeEntryPath: resolvedOptions.resolveBridgeEntryPath,
-      spawnBridgeClient: resolvedOptions.spawnBridgeClient,
     });
 
     const session = buildSession({
@@ -103,7 +92,6 @@ export async function checkSmoke(
           summary: "smoke prompt returned empty text",
           details: buildDetails({
             runtimePaths,
-            bridgeEntryPath,
             session,
             agentReason: agentSelection.reason,
             workspaceReason: workspaceSelection.reason,
@@ -122,7 +110,6 @@ export async function checkSmoke(
           : "smoke prompt succeeded with non-ideal reply",
         details: buildDetails({
           runtimePaths,
-          bridgeEntryPath,
           session,
           agentReason: agentSelection.reason,
           workspaceReason: workspaceSelection.reason,
@@ -288,21 +275,26 @@ function launchSpecFields(launch: AgentLaunchSpec): {
 
 async function defaultCreateTransport(options: {
   config: AppConfig;
-  bridgeEntryPath: string;
-  resolveBridgeEntryPath?: SmokeCheckOptions["resolveBridgeEntryPath"];
-  spawnBridgeClient?: SmokeCheckOptions["spawnBridgeClient"];
 }): Promise<SessionTransport> {
-  const client = await (options.spawnBridgeClient ?? spawnBridgeClient)({
-    bridgeEntryPath: options.bridgeEntryPath,
+  const engine = new RuntimeEngine({
     permissionMode: options.config.transport.permissionMode,
     nonInteractivePermissions: options.config.transport.nonInteractivePermissions,
+    ...(typeof options.config.transport.permissionPolicy === "string"
+      ? { permissionPolicy: options.config.transport.permissionPolicy }
+      : {}),
+    ...(typeof options.config.transport.acpxMaxIncomingMessageBytes === "number"
+      ? { acpxMaxIncomingMessageBytes: options.config.transport.acpxMaxIncomingMessageBytes }
+      : {}),
+    ...(typeof options.config.transport.acpxTerminalMaxOutputBytes === "number"
+      ? { acpxTerminalMaxOutputBytes: options.config.transport.acpxTerminalMaxOutputBytes }
+      : {}),
   });
-  return new BridgeTransport(client);
+  engine.start();
+  return new RuntimeTransport(engine);
 }
 
 function buildDetails(options: {
   runtimePaths: RuntimePaths;
-  bridgeEntryPath: string;
   session: ResolvedSession;
   agentReason: string;
   workspaceReason: string;
@@ -322,7 +314,6 @@ function buildDetails(options: {
 
   if (options.verbose) {
     details.push(`transport type: ${options.session.agentCommand ? "agent-command" : "driver-default"}`);
-    details.push(`bridge entry: ${options.bridgeEntryPath}`);
     details.push(`smoke prompt: ${JSON.stringify(SMOKE_PROMPT)}`);
   }
 

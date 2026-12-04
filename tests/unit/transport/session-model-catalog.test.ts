@@ -79,22 +79,19 @@ test("a native read failure that is not a restore failure is rethrown unchanged"
   expect(probes).toBe(0);
 });
 
-test("a native restore failure falls back to the exact-launch probe", async () => {
-  const result = await readSessionModelCatalog({
+test("a native restore failure is rethrown without probing", async () => {
+  let probes = 0;
+  await expect(readSessionModelCatalog({
     session,
     read: async () => {
       throw new Error("Could not restore model provider/openai/gpt-5.2");
     },
-    probe: async () => ({
-      ok: true,
-      models: [{ modelId: "provider/openai/gpt-5.2", name: "GPT-5.2" }],
-      efforts: [],
-    }),
-  });
-  expect(result).toEqual({
-    current: "provider/openai/gpt-5.2",
-    available: ["provider/openai/gpt-5.2"],
-  });
+    probe: async () => {
+      probes += 1;
+      return { ok: true, models: [{ modelId: "provider/openai/gpt-5.2", name: "GPT-5.2" }], efforts: [] };
+    },
+  })).rejects.toThrow("Could not restore model provider/openai/gpt-5.2");
+  expect(probes).toBe(0);
 });
 
 test("a failing fallback reports the original native failure, not the probe failure", async () => {

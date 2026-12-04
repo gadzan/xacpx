@@ -426,8 +426,26 @@ export class AcpClient {
       if (!this.process.child.stdin.destroyed && !this.process.child.stdin.writableEnded) {
         this.process.child.stdin.end();
       }
-      this.process.kill("SIGTERM");
-      await this.process.waitForExit();
+      const exit = this.process.waitForExit();
+      await Promise.race([
+        exit,
+        new Promise<void>((resolve) => setTimeout(resolve, 100)),
+      ]);
+      if (this.process.child.exitCode === null && this.process.child.signalCode === null) {
+        await this.process.terminateTree("SIGTERM");
+      }
+      let hardKillTimer: ReturnType<typeof setTimeout> | undefined;
+      const exited = await Promise.race([
+        exit.then(() => true),
+        new Promise<boolean>((resolve) => {
+          hardKillTimer = setTimeout(() => resolve(false), 3_000);
+        }),
+      ]);
+      if (hardKillTimer) clearTimeout(hardKillTimer);
+      if (!exited) {
+        await this.process.terminateTree("SIGKILL");
+        await exit;
+      }
       await this.connection.closed;
     })();
     return this.closePromise;

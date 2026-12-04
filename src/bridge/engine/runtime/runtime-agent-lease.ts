@@ -19,11 +19,11 @@ import { createHash } from "node:crypto";
  * Scope is deliberately narrow:
  * - ACP agent ROOTS only (client / runtime-session / runtime-probe scopes).
  *   TerminalManager children and deeper descendants are NOT covered here —
- *   crash-safe descendant recovery stays in the worker fence, worker-eof
- *   convergence and the residual orphan registry. Never delete those because
- *   this file exists.
- * - Live evidence + admission, not crash-safe ownership: Host restarts
- *   reconcile through the durable RuntimeWorkerFence, never through this file.
+ *   crash-safe descendant cleanup stays in the ACP child handle/Job Object
+ *   and the residual orphan registry. Never delete those because this file
+ *   exists.
+ * - Live evidence + admission, not crash-safe ownership: daemon restarts
+ *   reconcile through the residual orphan registry, never through this file.
  * - No env values, no full paths: argv is hashed, cwd is hashed.
  */
 export type RuntimeAgentLeaseScope = "client" | "runtime-session" | "runtime-probe";

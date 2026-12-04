@@ -201,14 +201,14 @@ test("resolveDefaultRouterEntry anchors on the last /dist/ segment for bundled b
   const cliUrl = process.platform === "win32"
     ? "file:///C:/opt/xacpx/dist/cli.js"
     : "file:///opt/xacpx/dist/cli.js";
-  const bridgeUrl = process.platform === "win32"
-    ? "file:///C:/opt/xacpx/dist/bridge/bridge-main.js"
-    : "file:///opt/xacpx/dist/bridge/bridge-main.js";
+  const guardUrl = process.platform === "win32"
+    ? "file:///C:/opt/xacpx/dist/adapters/acp-output-guard-main.js"
+    : "file:///opt/xacpx/dist/adapters/acp-output-guard-main.js";
   const expected = process.platform === "win32"
     ? "C:\\opt\\xacpx\\dist\\conversations\\default-router-main.js"
     : "/opt/xacpx/dist/conversations/default-router-main.js";
   expect(resolveDefaultRouterEntry(cliUrl)).toBe(expected);
-  expect(resolveDefaultRouterEntry(bridgeUrl)).toBe(expected);
+  expect(resolveDefaultRouterEntry(guardUrl)).toBe(expected);
 });
 
 test("resolveDefaultRouterEntry resolves the sibling source in an unbundled dev run", () => {

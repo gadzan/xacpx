@@ -6,7 +6,8 @@ import { createControlEventBus, type ControlEvent } from "../../../src/control/c
 import { SessionTurnRunner } from "../../../src/control/session-turn-runner";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type LogicalSessionOwner } from "../../../src/state/types";
-import { BridgeTransport } from "../../../src/transport/bridge/bridge-transport";
+import { RuntimeTransport } from "../../../src/transport/runtime-transport";
+import type { RuntimeEngine } from "../../../src/bridge/engine/runtime-engine";
 
 type BotSessionKind = "bot-direct" | "group-member";
 
@@ -42,17 +43,15 @@ async function runReply(input: {
   };
   const sessions = new SessionService(appConfig, { save: async () => {}, saveNow: async () => {} }, state);
   const bridgeParams: Record<string, unknown>[] = [];
-  const transport = new BridgeTransport({
-    async request<T>(method, params, onEvent): Promise<T> {
-      if (method === "hasSession") return { exists: true } as T;
-      if (method === "prompt") {
-        bridgeParams.push(params);
-        for (const text of chunks) onEvent?.({ type: "prompt.segment", text });
-        return { text: finalText } as T;
-      }
-      throw new Error(`unexpected bridge request: ${method}`);
+  const transport = new RuntimeTransport({
+    hasSession: async () => ({ exists: true }),
+    prompt: async (input: Record<string, unknown>, onEvent?: (event: { type: string; text?: string }) => void) => {
+      bridgeParams.push(input);
+      for (const text of chunks) onEvent?.({ type: "prompt.segment", text });
+      return { text: finalText };
     },
-  });
+    shutdown: async () => {},
+  } as unknown as RuntimeEngine);
   const events = createControlEventBus();
   const captured: ControlEvent[] = [];
   events.subscribe((event) => captured.push(event));
@@ -75,7 +74,6 @@ async function runReply(input: {
 }
 
 function expectReply(outcome: Awaited<ReturnType<typeof runReply>>, chunks: string[], expected: string) {
-  expect(outcome.bridgeParams.map((params) => params.replyMode)).toEqual(["stream"]);
   expect(outcome.captured.filter((event) => event.type === "turn-output").map((event) => event.chunk)).toEqual(chunks);
   expect(outcome.captured.find((event) => event.type === "turn-finished")).toMatchObject({ ok: true, text: expected });
   expect(outcome.result).toMatchObject({ ok: true, text: expected });

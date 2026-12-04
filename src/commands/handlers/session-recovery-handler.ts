@@ -1,7 +1,6 @@
 import type { ResolvedSession } from "../../transport/types";
 import type { RouterResponse, SessionRecoveryOps } from "../router-types";
 import { isPartialPromptOutputError, summarizeTransportError } from "../transport-diagnostics";
-import { modelRestoreFailure } from "../../transport/omp-model-recovery";
 import { AutoInstallFailedError } from "../../recovery/errors";
 import { quoteWorkspaceNameIfNeeded } from "../workspace-name";
 import { t } from "../../i18n";
@@ -14,14 +13,6 @@ import { managedAdapterRegistryFromCommand } from "../../adapters/adapter-catalo
 export function renderTransportError(session: ResolvedSession, error: unknown): RouterResponse {
   const message = error instanceof Error ? error.message : String(error);
   const registryError = renderAdapterRegistryError(session, message);
-  if (session.driver === "omp" && modelRestoreFailure(message)) {
-    return {
-      text: [
-        t().recovery.modelRestoreFailed,
-        t().recovery.modelRestoreHint,
-      ].join("\n"),
-    };
-  }
   if (registryError) return registryError;
 
   if (message.includes("No acpx session found")) {
