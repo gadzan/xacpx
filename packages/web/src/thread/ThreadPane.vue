@@ -1,0 +1,327 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
+import { useThreadStore } from "./store";
+import { adapterFor } from "./kind-adapters";
+import ThreadHeader from "./ThreadHeader.vue";
+import ThreadTimeline from "./ThreadTimeline.vue";
+import ThreadComposer from "./ThreadComposer.vue";
+import type { ThreadComposerPayload } from "./types";
+
+const props = defineProps<{
+  scope: ThreadScope;
+  store?: ThreadEngine;
+  autoLoad?: boolean;
+}>();
+
+const store: ThreadEngine = props.store ?? useThreadStore();
+const composerError = ref<string | null>(null);
+const interactionAnswer = ref("");
+const showMembers = ref(false);
+const showPolicy = ref(false);
+const showPersona = ref(false);
+const showTopic = ref(false);
+const showWorktree = ref(false);
+const showRoundtable = ref(false);
+
+const pane = computed(() => store.pane(props.scope));
+const kind = computed(() => pane.value?.thread?.kind ?? "session");
+const adapter = computed(() => adapterFor(kind.value));
+const openInteraction = computed(() =>
+  pane.value?.interactions.find((interaction) => interaction.status === "open") ?? null,
+);
+const activeTurn = computed(() =>
+  [...(pane.value?.turns ?? [])].reverse().find((turn) => turn.state !== "terminal") ?? null,
+);
+const executionLabel = computed(() => {
+  const execution = store.executionInstanceIdFor(props.scope);
+  return execution === props.scope.instanceId ? undefined : execution;
+});
+
+watch(() => openInteraction.value?.id, () => {
+  interactionAnswer.value = "";
+});
+
+async function refresh(): Promise<void> {
+  store.ensurePane(props.scope);
+  if (props.autoLoad === false) return;
+  await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
+  const extras: Promise<unknown>[] = [store.loadInteractions(props.scope)];
+  if (adapter.value.capabilities.participants) extras.push(store.loadMembers(props.scope));
+  if (adapter.value.capabilities.policies) extras.push(store.loadPolicy(props.scope));
+  await Promise.allSettled(extras);
+}
+
+onMounted(() => { void refresh(); });
+watch(
+  () => [props.scope.instanceId, props.scope.threadId],
+  () => { void refresh(); },
+);
+
+async function send(payload: ThreadComposerPayload): Promise<void> {
+  composerError.value = null;
+  const draft: ThreadSendDraft = {
+    text: payload.text.trim(),
+    ...(payload.mentions ? { mentions: payload.mentions } : {}),
+  };
+  try {
+    await store.send(props.scope, draft);
+  } catch (error) {
+    composerError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function stopAll(): Promise<void> {
+  const turn = activeTurn.value;
+  if (!turn) return;
+  try {
+    await store.cancel(props.scope, { runId: turn.id });
+  } catch (error) {
+    composerError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+async function switchTo(target: ThreadSwitchTarget): Promise<void> {
+  try {
+    await store.switchSet(props.scope, target, pane.value?.thread?.revision);
+  } catch {
+    // The engine keeps the switch error on the pane for the header to render.
+  }
+}
+
+async function cancelSwitch(revision: number): Promise<void> {
+  try {
+    await store.switchCancel(props.scope, revision);
+  } catch {
+    // Same as switchTo: the pane owns the user-visible error.
+  }
+}
+
+async function archive(archived: boolean): Promise<void> {
+  try {
+    await store.archiveThread(props.scope, archived, pane.value?.thread?.revision);
+  } catch {
+    // Pane keeps the error.
+  }
+}
+
+async function fork(): Promise<void> {
+  try {
+    await store.forkThread(props.scope);
+  } catch {
+    // Pane keeps the error.
+  }
+}
+
+async function clear(): Promise<void> {
+  try {
+    await store.clearThread(props.scope);
+  } catch {
+    // Pane keeps the error.
+  }
+}
+
+async function respond(): Promise<void> {
+  const interaction = openInteraction.value;
+  const answer = interactionAnswer.value.trim();
+  if (!interaction || !answer) return;
+  try {
+    await store.respondInteraction(props.scope, interaction.id, answer);
+    interactionAnswer.value = "";
+  } catch (error) {
+    composerError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+</script>
+
+<template>
+  <article class="thread-pane" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
+    <ThreadHeader
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :adapter="adapter"
+      :driver="store.driverFor(scope)"
+      :execution-label="executionLabel"
+      :switch-pending="pane?.switchPending ?? null"
+      :switch-error="pane?.switchError ?? pane?.error ?? null"
+      @switch="switchTo"
+      @cancel-switch="cancelSwitch"
+      @archive="archive"
+      @fork="fork"
+      @clear="clear"
+      @members="showMembers = !showMembers"
+      @policy="showPolicy = !showPolicy"
+      @persona="showPersona = !showPersona"
+      @topic="showTopic = !showTopic"
+      @worktree="showWorktree = !showWorktree"
+      @roundtable="showRoundtable = !showRoundtable"
+    />
+
+    <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
+      {{ composerError }}
+    </p>
+    <p v-else-if="pane?.timelineError" class="thread-pane-error" role="alert" data-test="thread-timeline-error">
+      {{ pane.timelineError }}
+    </p>
+
+    <aside v-if="showPersona" class="thread-pane-panel" data-test="thread-persona-panel">
+      <h2>Persona</h2>
+      <p class="thread-pane-muted">{{ pane?.thread?.profileId ?? "No profile attached." }}</p>
+    </aside>
+
+    <aside v-if="showTopic" class="thread-pane-panel" data-test="thread-topic-panel">
+      <h2>Topics</h2>
+      <p class="thread-pane-muted">
+        {{ pane?.thread?.parentThreadId ? `Parent: ${pane.thread.parentThreadId}` : "Root thread" }}
+      </p>
+    </aside>
+
+    <aside v-if="showWorktree" class="thread-pane-panel" data-test="thread-worktree-panel">
+      <h2>Worktree</h2>
+      <p class="thread-pane-muted">{{ pane?.thread?.workspaceId ?? "No worktree attached." }}</p>
+    </aside>
+
+    <aside v-if="showRoundtable" class="thread-pane-panel" data-test="thread-roundtable-panel">
+      <h2>Roundtable</h2>
+      <p class="thread-pane-muted">Roundtable turns appear as trace events in this timeline.</p>
+    </aside>
+
+    <aside v-if="showMembers" class="thread-pane-panel" data-test="thread-members-panel">
+      <h2>Participants</h2>
+      <p v-if="!pane?.members.length" class="thread-pane-muted">No participants loaded.</p>
+      <ul v-else>
+        <li v-for="member in pane.members" :key="member.id">
+          {{ member.profileId }} · {{ member.role }}{{ member.enabled ? "" : " · disabled" }}
+        </li>
+      </ul>
+    </aside>
+
+    <aside v-if="showPolicy" class="thread-pane-panel" data-test="thread-policy-panel">
+      <h2>Policy</h2>
+      <p v-if="!pane?.policy" class="thread-pane-muted">No policy loaded.</p>
+      <dl v-else>
+        <dt>Routing</dt><dd>{{ pane.policy.routing }}</dd>
+        <dt>Collaboration</dt><dd>{{ pane.policy.collaboration }}</dd>
+        <dt>Memory</dt><dd>{{ pane.policy.memory }}</dd>
+        <dt>Isolation</dt><dd>{{ pane.policy.isolation }}</dd>
+      </dl>
+    </aside>
+
+    <ThreadTimeline
+      :events="pane?.events ?? []"
+      :kind="kind"
+      :driver="store.driverFor(scope)"
+      :loading="pane?.timelineLoading ?? false"
+      :loading-older="pane?.loadingOlder ?? false"
+      :has-more="pane?.hasMore ?? false"
+      @load-older="store.loadOlder(scope)"
+    />
+
+    <form
+      v-if="openInteraction"
+      class="thread-interaction"
+      data-test="thread-interaction"
+      @submit.prevent="respond"
+    >
+      <p class="thread-interaction-prompt">{{ openInteraction.prompt }}</p>
+      <div class="thread-interaction-row">
+        <input
+          v-model="interactionAnswer"
+          class="thread-interaction-input"
+          data-test="thread-interaction-answer"
+          aria-label="Interaction answer"
+        />
+        <button type="submit" class="thread-interaction-submit" data-test="thread-interaction-submit">Reply</button>
+      </div>
+    </form>
+
+    <ThreadComposer
+      :adapter="adapter"
+      :disabled="!pane?.thread"
+      :streaming="!!activeTurn"
+      @send="send"
+      @stop="stopAll"
+      @stop-all="stopAll"
+    />
+  </article>
+</template>
+
+<style scoped>
+.thread-pane {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg);
+}
+.thread-pane-error {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  font-size: 0.8125rem;
+}
+.thread-pane-panel {
+  border-bottom: 1px solid var(--border);
+  padding: 0.5rem 1rem;
+  font-size: 0.8125rem;
+}
+.thread-pane-panel h2 {
+  margin: 0 0 0.25rem;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-muted);
+}
+.thread-pane-panel ul,
+.thread-pane-panel dl {
+  margin: 0;
+}
+.thread-pane-panel dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.125rem 0.5rem;
+}
+.thread-pane-panel dt {
+  color: var(--fg-muted);
+}
+.thread-pane-panel dd {
+  margin: 0;
+}
+.thread-pane-muted {
+  margin: 0;
+  color: var(--fg-muted);
+}
+.thread-interaction {
+  border-top: 1px solid var(--border);
+  padding: 0.5rem 1rem;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.thread-interaction-prompt {
+  margin: 0 0 0.375rem;
+  font-size: 0.8125rem;
+}
+.thread-interaction-row {
+  display: flex;
+  gap: 0.5rem;
+}
+.thread-interaction-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.375rem 0.5rem;
+  font: inherit;
+}
+.thread-interaction-submit {
+  border: 0;
+  border-radius: 0.5rem;
+  background: var(--accent);
+  color: white;
+  padding: 0.375rem 0.75rem;
+  font: inherit;
+  cursor: pointer;
+}
+</style>

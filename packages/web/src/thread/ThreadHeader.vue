@@ -1,0 +1,243 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import { Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
+import type { SwitchTargetDto, Thread } from "@ganglion/xacpx-relay-protocol";
+import type { EffectiveExecutionTarget } from "../lib/execution-target";
+import SeamlessSwitchControl from "../components/SeamlessSwitchControl.vue";
+import type { ThreadKindAdapter } from "./kind-adapters";
+import type { ThreadScope, ThreadSwitchTarget } from "./store";
+
+const props = defineProps<{
+  scope: ThreadScope;
+  thread: Thread | null;
+  adapter: ThreadKindAdapter;
+  driver?: string | null;
+  executionLabel?: string;
+  switchPending?: ThreadSwitchTarget | null;
+  switchError?: string | null;
+}>();
+
+const emit = defineEmits<{
+  switch: [target: ThreadSwitchTarget];
+  cancelSwitch: [revision: number];
+  archive: [archived: boolean];
+  fork: [];
+  clear: [];
+  members: [];
+  policy: [];
+  persona: [];
+  topic: [];
+  worktree: [];
+  roundtable: [];
+}>();
+
+const title = computed(() => props.thread?.title || props.adapter.fallbackTitle);
+const archived = computed(() => props.thread?.status === "archived");
+const effectiveTarget = computed<EffectiveExecutionTarget | undefined>(() => {
+  const thread = props.thread;
+  const agent = thread?.switchTarget?.agent ?? thread?.executionDriver;
+  if (!thread || !agent) return undefined;
+  return {
+    instanceId: thread.executionInstanceId ?? props.scope.instanceId,
+    agent,
+    model: thread.switchTarget?.model,
+    effort: thread.switchTarget?.effort,
+  };
+});
+
+function applySwitch(target: SwitchTargetDto): void {
+  const remote = target.instanceId && target.instanceId !== props.scope.instanceId;
+  emit("switch", {
+    agent: target.agent,
+    ...(target.resetModel === true || target.model === undefined ? {} : { model: target.model }),
+    ...(target.resetEffort === true || target.effort === undefined ? {} : { effort: target.effort }),
+    ...(remote ? { executionInstanceId: target.instanceId } : {}),
+  });
+}
+</script>
+
+<template>
+  <header class="thread-header" data-test="thread-header">
+    <div class="thread-header-main">
+      <div class="thread-header-title">
+        <span class="thread-header-kind" data-test="thread-kind">{{ adapter.kind }}</span>
+        <h1 class="thread-header-name" data-test="thread-title">{{ title }}</h1>
+        <span v-if="driver" class="thread-header-driver" data-test="thread-driver">{{ driver }}</span>
+        <span v-if="executionLabel" class="thread-header-execution" data-test="thread-execution">{{ executionLabel }}</span>
+      </div>
+
+      <div class="thread-header-actions">
+        <SeamlessSwitchControl
+          v-if="adapter.capabilities.switchTarget && effectiveTarget"
+          :instance-id="scope.instanceId"
+          :agent="effectiveTarget.agent"
+          :workspace="thread?.workspaceId ?? ''"
+          :model="effectiveTarget.model"
+          :effort="effectiveTarget.effort"
+          :effective-target="effectiveTarget"
+          compact
+          @apply="applySwitch"
+        />
+        <button
+          v-if="switchPending"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-switch-cancel"
+          @click="emit('cancelSwitch', thread?.revision ?? 0)"
+        >Cancel switch</button>
+        <button
+          v-if="adapter.capabilities.persona"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-persona"
+          @click="emit('persona')"
+        >Persona</button>
+        <button
+          v-if="adapter.capabilities.topicDrawer"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-topic"
+          @click="emit('topic')"
+        >Topics</button>
+        <button
+          v-if="adapter.capabilities.worktree"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-worktree"
+          @click="emit('worktree')"
+        >Worktree</button>
+        <button
+          v-if="adapter.capabilities.roundtable"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-roundtable"
+          @click="emit('roundtable')"
+        >Roundtable</button>
+        <button
+          v-if="adapter.capabilities.participants"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-members"
+          aria-label="Participants"
+          @click="emit('members')"
+        ><Users :size="16" /></button>
+        <button
+          v-if="adapter.capabilities.policies"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-policy"
+          @click="emit('policy')"
+        >Policy</button>
+        <button
+          v-if="adapter.capabilities.fork"
+          type="button"
+          class="thread-header-button"
+          data-test="thread-fork"
+          aria-label="Fork thread"
+          @click="emit('fork')"
+        ><GitFork :size="16" /></button>
+        <button
+          type="button"
+          class="thread-header-button"
+          data-test="thread-clear"
+          aria-label="Clear context"
+          @click="emit('clear')"
+        ><RotateCcw :size="16" /></button>
+        <button
+          type="button"
+          class="thread-header-button"
+          data-test="thread-archive"
+          :aria-label="archived ? 'Unarchive thread' : 'Archive thread'"
+          @click="emit('archive', !archived)"
+        ><Archive :size="16" /></button>
+      </div>
+    </div>
+
+    <p v-if="switchError" class="thread-header-error" role="alert" data-test="thread-switch-error">
+      {{ switchError }}
+    </p>
+  </header>
+</template>
+
+<style scoped>
+.thread-header {
+  border-bottom: 1px solid var(--border);
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+}
+.thread-header-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.thread-header-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.thread-header-kind {
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.thread-header-name {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-header-execution {
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-header-driver {
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.thread-header-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.thread-header-button:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.thread-header-error {
+  margin: 0.5rem 0 0;
+  color: var(--danger);
+  font-size: 0.75rem;
+}
+@media (max-width: 640px) {
+  .thread-header-main {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .thread-header-actions {
+    justify-content: flex-start;
+  }
+}
+</style>
