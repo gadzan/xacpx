@@ -10,6 +10,7 @@ import type { OutboundQuota } from "../channels/outbound-quota";
 import type { ChannelStartInput, ChannelStopReason, MessageChannelRuntime } from "../channels/types";
 import { createNoopAppLogger } from "../logging/app-logger";
 import type { Context } from "./context";
+import type { CommandResult } from "./commands-plugin";
 import type { DbService } from "../threads/db";
 import type { ThreadService } from "../threads/types";
 
@@ -69,6 +70,10 @@ const BINDINGS = `CREATE TABLE IF NOT EXISTS channel_threads (
   chat_key TEXT NOT NULL,
   thread_id TEXT NOT NULL,
   PRIMARY KEY (channel_id, account_id, chat_key)
+);
+CREATE TABLE IF NOT EXISTS channel_command_receipts (
+  request_id TEXT PRIMARY KEY,
+  result_json TEXT NOT NULL
 )`;
 
 function record(value: unknown): Record<string, unknown> {
@@ -79,12 +84,13 @@ function record(value: unknown): Record<string, unknown> {
 /** Split long replies at a visible boundary without breaking a surrogate pair. */
 export function splitChannelText(text: string, maxChars: number): string[] {
   const chunks: string[] = [];
+  const limit = Math.max(2, maxChars);
   let rest = text;
-  while (rest.length > maxChars) {
-    let cut = rest.lastIndexOf("\n", maxChars);
-    if (cut < maxChars / 2) cut = rest.lastIndexOf(" ", maxChars);
-    if (cut < maxChars / 2) cut = maxChars;
-    if (/[\uD800-\uDBFF]/.test(rest[cut - 1] ?? "")) cut -= 1;
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n", limit);
+    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
+    if (cut < limit / 2) cut = limit;
+    if (/[\uD800-\uDBFF]/.test(rest[cut - 1] ?? "")) cut = Math.max(2, cut - 1);
     chunks.push(rest.slice(0, cut).trimEnd());
     rest = rest.slice(cut).replace(/^\s+/, "");
   }
@@ -98,7 +104,7 @@ export function splitChannelText(text: string, maxChars: number): string[] {
  * interactions are surfaced to the channel that owns the thread.
  */
 export class ChannelBridge extends Service {
-  static inject = ["db", "rpc", "threads"] as const;
+  static inject = ["db", "rpc", "threads", "commands"] as const;
 
   private readonly db: DbService;
   private readonly threads: ThreadService;
@@ -131,7 +137,10 @@ export class ChannelBridge extends Service {
   agentFor(channelId: string): Agent {
     const channel = this.targets.get(channelId);
     if (!channel) throw new Error(`channel is not attached: ${channelId}`);
-    return { chat: (request) => this.chat(channel, request) };
+    return {
+      chat: (request) => this.chat(channel, request),
+      isKnownCommand: (text) => text.trim().startsWith("/") || this.kernel.commands.isKnownCommand(text),
+    };
   }
 
   async attachRuntime(runtime: BridgeRuntime): Promise<void> {
@@ -179,6 +188,36 @@ export class ChannelBridge extends Service {
     const accountId = request.accountId;
     const quota = channel.outboundQuota?.(chatKey);
     quota?.onInbound(chatKey);
+    const messageId = request.metadata?.channelMessageId;
+    const requestId = messageId
+      ? createHash("sha256").update([channel.id, accountId, chatKey, messageId].join("\0")).digest("hex")
+      : randomUUID();
+    if (messageId) {
+      const cached = this.commandReceipt(requestId);
+      if (cached) {
+        if (cached.threadId && !this.boundThread(channel.id, accountId, chatKey)) {
+          this.bindThread(channel.id, accountId, chatKey, cached.threadId, channel);
+        }
+        return this.commandReply(cached, request);
+      }
+    }
+    const command = await this.kernel.commands.execute(request.text, {
+      instanceId: this.options.instanceId,
+      threadId: this.boundThread(channel.id, accountId, chatKey),
+      workspace: this.options.workspace.name,
+      channelId: channel.id,
+      accountId,
+      chatKey,
+      agent: this.options.agent ?? "codex",
+      ...(request.metadata?.senderId ? { senderId: request.metadata.senderId } : {}),
+      bindThread: (threadId) => this.bindThread(channel.id, accountId, chatKey, threadId, channel),
+    });
+    if (command) {
+      if (messageId) this.rememberCommand(requestId, command);
+      if (command.threadId) this.bindThread(channel.id, accountId, chatKey, command.threadId, channel);
+      return this.commandReply(command, request);
+    }
+
     const threadId = this.binding(channel, accountId, chatKey, request.text, request.metadata?.chatType === "group");
 
     const waiter: Waiter = {
@@ -190,10 +229,6 @@ export class ChannelBridge extends Service {
     this.byThread.set(threadId, { channel, chatKey });
 
     try {
-      const messageId = request.metadata?.channelMessageId;
-      const requestId = messageId
-        ? createHash("sha256").update([channel.id, accountId, chatKey, messageId].join("\0")).digest("hex")
-        : randomUUID();
       const sent = await this.kernel.rpc.dispatch("turns.send", {
         instanceId: this.options.instanceId,
         threadId,
@@ -233,6 +268,16 @@ export class ChannelBridge extends Service {
       }
     }
     this.runtimes.clear();
+  }
+
+  private async commandReply(result: CommandResult, request: ChatRequest): Promise<ChatResponse> {
+    if (result.silent) return { silent: true };
+    const chunks = splitChannelText(result.text, Math.max(1, this.options.maxTextChars ?? 3_500));
+    if (request.reply) {
+      for (const chunk of chunks) await request.reply(chunk);
+      return { silent: true };
+    }
+    return { text: result.text };
   }
 
   private wait(waiter: Waiter, threadId: string): Promise<{ status: string; text?: string }> {
@@ -352,6 +397,51 @@ export class ChannelBridge extends Service {
     return value;
   }
 
+  private commandReceipt(requestId: string): CommandResult | undefined {
+    const row = this.db.transaction((session) => session.get<{ result_json: string }>(
+      "SELECT result_json FROM channel_command_receipts WHERE request_id = ?", [requestId],
+    ), "deferred");
+    return row ? JSON.parse(row.result_json) as CommandResult : undefined;
+  }
+
+  private rememberCommand(requestId: string, result: CommandResult): void {
+    this.db.transaction((session) => session.run(
+      "INSERT OR REPLACE INTO channel_command_receipts (request_id, result_json) VALUES (?, ?)",
+      [requestId, JSON.stringify(result)],
+    ), "immediate");
+  }
+
+  private bindThread(
+    channelId: string,
+    accountId: string,
+    chatKey: string,
+    threadId: string,
+    channel?: ChannelBridgeChannel,
+  ): void {
+    this.db.transaction((session) => session.run(
+      `INSERT INTO channel_threads (channel_id, account_id, chat_key, thread_id) VALUES (?, ?, ?, ?)
+       ON CONFLICT(channel_id, account_id, chat_key) DO UPDATE SET thread_id = excluded.thread_id`,
+      [channelId, accountId, chatKey, threadId],
+    ), "immediate");
+    const target = channel ?? this.targets.get(channelId);
+    if (target) this.byThread.set(threadId, { channel: target, chatKey });
+  }
+
+  private boundThread(channelId: string, accountId: string, chatKey: string): string | undefined {
+    const threadId = this.db.transaction((session) => session.get<{ thread_id: string }>(
+      "SELECT thread_id FROM channel_threads WHERE channel_id = ? AND account_id = ? AND chat_key = ?",
+      [channelId, accountId, chatKey],
+    )?.thread_id, "deferred");
+    if (!threadId) return undefined;
+    try {
+      const current = this.threads.getThread(threadId);
+      if (current.archived) return undefined;
+      return threadId;
+    } catch {
+      return undefined;
+    }
+  }
+
   private binding(
     channel: ChannelBridgeChannel,
     accountId: string,
@@ -365,7 +455,8 @@ export class ChannelBridge extends Service {
     ), "deferred");
     if (existing) {
       try {
-        this.threads.getThread(existing.thread_id);
+        const current = this.threads.getThread(existing.thread_id);
+        if (current.archived) throw new Error("thread is archived");
         const memberId = this.db.transaction((session) => session.get<{ id: string }>(
           `SELECT m.id FROM members m JOIN profiles p ON p.id = m.profile_id
            WHERE m.thread_id = ? AND m.enabled = 1 ORDER BY CASE m.role WHEN 'lead' THEN 0 ELSE 1 END, m.id LIMIT 1`,
@@ -398,11 +489,7 @@ export class ChannelBridge extends Service {
       workspaceId,
     });
     this.threads.addMember({ threadId: thread.id, profileId: profile.id, role: "lead" });
-    this.db.transaction((session) => session.run(
-      `INSERT INTO channel_threads (channel_id, account_id, chat_key, thread_id) VALUES (?, ?, ?, ?)
-       ON CONFLICT(channel_id, account_id, chat_key) DO UPDATE SET thread_id = excluded.thread_id`,
-      [channel.id, accountId, chatKey, thread.id],
-    ), "immediate");
+    this.bindThread(channel.id, accountId, chatKey, thread.id, channel);
     return thread.id;
   }
 
