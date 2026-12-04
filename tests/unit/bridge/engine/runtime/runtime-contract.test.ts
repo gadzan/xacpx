@@ -45,7 +45,7 @@ test("ACP_MESSAGE_TOO_LARGE maps to turn failure with restart hint", () => {
     new Error("ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (65536 bytes)."),
   );
   expect(fromMessage.code).toBe("RUNTIME_TURN_FAILED");
-  expect(fromMessage.message).toContain("recycle");
+  expect(fromMessage.message).toContain("restart");
 });
 
 test("completed preserves opaque _meta as narrow meta", async () => {
