@@ -179,6 +179,7 @@ test("doctor runs baseline checks in stable order without legacy orchestration c
     return check(id);
   };
   const result = await runDoctor({}, {
+    loadConfig: async () => ({}) as never,
     checkConfig: createCheck("config"),
     checkRuntime: createCheck("runtime"),
     checkLogs: createCheck("logs") as never,
