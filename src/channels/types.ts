@@ -1,3 +1,4 @@
+import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import type { Agent as ChatAgent, ChatRequest } from "../channels/chat-agent.js";
 import type { CommandHint } from "../commands/command-hints.js";
 import type { OrchestrationTaskRecord } from "../orchestration/orchestration-types.js";
@@ -120,6 +121,18 @@ export interface ConversationChannelAgent extends ChatAgent {
   prepareConversation?(request: ChatRequest): Promise<ConversationIngressPreparation | void>;
 }
 
+export type RpcGatewayResponse =
+  | { ok: true; data: unknown }
+  | { ok: false; error: string; code: string };
+
+export interface RpcGatewayPort {
+  dispatch(name: string, input: unknown): Promise<unknown>;
+  handle(request: unknown): Promise<RpcGatewayResponse>;
+  publish(event: unknown): RealtimeEvent | undefined;
+  /** Realtime events are delivered as-is; the transport owns their wire shape. */
+  subscribe(listener: (event: RealtimeEvent) => void): () => void;
+}
+
 export interface ChannelStartInput {
   agent: ChatAgent;
   /**
@@ -182,6 +195,11 @@ export interface ChannelStartInput {
   sessionResources?: SessionResourceCatalog;
   /** B-side remote execution host constructed by the daemon. Optional for old plugins. */
   remoteAgentHost?: RemoteAgentHost;
+  /**
+   * Unified kernel RPC surface. Structured channels (local web, relay) expose
+   * `POST /api/rpc` and `/ws/rpc` over it; text-only channels ignore it.
+   */
+  rpcGateway?: RpcGatewayPort;
   /** A-side Relay transport + authenticated instance identity, when connected. */
   remoteAgentTransportReady?: (input: {
     transport: RemoteSessionTransport;

@@ -31,6 +31,7 @@ export class MessageChannelRegistry {
    */
   private readonly failedStartupChannels: Set<string> = new Set();
   private onElicitationReadiness: ((readiness: ElicitationReadiness) => void) | null = null;
+  private rpcGateway: NonNullable<ChannelStartInput["rpcGateway"]> | undefined;
 
   constructor(channels: MessageChannelRuntime[]) {
     this.channels = new Map(channels.map((channel) => [channel.id, channel]));
@@ -38,6 +39,15 @@ export class MessageChannelRegistry {
 
   get size(): number {
     return this.channels.size;
+  }
+
+  /**
+   * Install the kernel gateway before `startAll()`. Channels that expose the
+   * unified RPC transport pick it up from their start input; channels that do
+   * not simply ignore it.
+   */
+  setRpcGateway(gateway: NonNullable<ChannelStartInput["rpcGateway"]>): void {
+    this.rpcGateway = gateway;
   }
 
   /** Channel ids that failed their most recent `startAll()` attempt. */
@@ -109,11 +119,12 @@ export class MessageChannelRegistry {
 
   async startAll(input: ChannelStartInput, createConversationRoute?: (id: string, agent: Agent) => ChannelStartInput["routeConversation"]): Promise<void> {
     const entries = [...this.channels.entries()];
+    const startInput = this.rpcGateway ? { ...input, rpcGateway: this.rpcGateway } : input;
     const outcomes = await Promise.allSettled(
       entries.map(async ([id, channel]) => {
         let failed = false;
         try {
-          await channel.start(createConversationRoute ? { ...input, routeConversation: createConversationRoute(id, input.agent) } : input);
+          await channel.start(createConversationRoute ? { ...startInput, routeConversation: createConversationRoute(id, input.agent) } : startInput);
         } catch (error) {
           failed = true;
           const message =

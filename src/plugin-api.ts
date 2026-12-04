@@ -28,6 +28,8 @@ export type {
 } from "./interactions/elicitation-types.js";
 export type {
   ChannelStartInput,
+  RpcGatewayPort,
+  RpcGatewayResponse,
   ConversationChannelAgent,
   ConversationIngressPreparation,
   ChannelPermissionDecision,

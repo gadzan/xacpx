@@ -101,7 +101,13 @@ import type {
   MessageChannelRuntime,
   CoordinatorMessageInput,
   OutboundQuota,
+  RpcGatewayPort,
 } from "./channels/types.js";
+import {
+  bootXacpxKernel,
+  type BootedXacpxKernel,
+  type BootXacpxKernelOptions,
+} from "./kernel/index";
 import {
   PermissionInteractionBroker,
   getGlobalPermissionBroker,
@@ -287,6 +293,8 @@ export interface AppRuntime {
    * instance (handler transaction vs watcher reload interleavings).
    */
   configMutationMutex: ConfigMutationMutex;
+  /** The Cordis kernel serving the unified RPC surface (absent in injected-transport tests). */
+  kernel?: BootedXacpxKernel;
 }
 
 export interface RemoteExecutionState {
@@ -298,6 +306,8 @@ export interface RuntimeDeps {
   createRuntimeTransport?: () => Promise<SessionTransport>;
   /** Mutable A-side Relay transport slot populated when the channel connects. */
   remoteExecutionState?: RemoteExecutionState;
+  /** Test seam: replace the production kernel boot; return value is wired identically. */
+  bootKernel?: (options: BootXacpxKernelOptions) => Promise<BootedXacpxKernel>;
   /**
    * Whether this process owns the runtime (the daemon), and may therefore sweep
    * the durable orphan registry. Injected by the CLI entry; omitted means
@@ -323,6 +333,7 @@ export interface RuntimeDeps {
     outboundQuota?: (chatKey: string) => OutboundQuota | undefined;
     hasPermissionInteractionCapability?: () => boolean;
     hasElicitationFormCapability?: () => boolean;
+    setRpcGateway?: (gateway: RpcGatewayPort) => void;
   };
   sendOrchestrationNotice?: (task: OrchestrationTaskRecord) => Promise<void>;
   sendCoordinatorMessage?: (input: CoordinatorMessageInput) => Promise<void>;
@@ -400,6 +411,22 @@ import {
 } from "./perf/perf-tracer";
 import { bootstrapBuiltinChannels } from "./channels/bootstrap.js";
 import { setLocale, resolveLocale, getLocale } from "./i18n";
+
+/**
+ * The Relay connector's stable instance id, when this machine has already
+ * paired. The kernel's local-instance RPCs compare against that wire identity,
+ * so a hub call addressed to the connector resolves without a restart.
+ */
+function pairedRelayInstanceId(configPath: string): string | undefined {
+  try {
+    const credential = JSON.parse(
+      readFileSync(join(dirname(configPath), "relay", "credential.json"), "utf8"),
+    ) as { instanceId?: unknown };
+    return typeof credential.instanceId === "string" ? credential.instanceId : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export async function buildApp(
   paths: RuntimePaths,
@@ -796,6 +823,25 @@ export async function buildApp(
     logger,
     resolveDriver: (agent) => config.agents[agent]?.driver,
   });
+
+  // Boot the Cordis kernel on the SAME RuntimeEngine instance the daemon
+  // already started. The kernel owns SQLite, threads and all 44 core RPCs;
+  // its gateway is handed to the structured channels below. Injected-transport
+  // tests skip it unless they supply their own `bootKernel`.
+  let kernel: BootedXacpxKernel | undefined;
+  const bootKernel = deps.bootKernel
+    ?? (deps.channel && !deps.createRuntimeTransport ? bootXacpxKernel : undefined);
+  if (bootKernel) {
+    kernel = await bootKernel({
+      instanceId: remoteExecutionState.instanceId ?? pairedRelayInstanceId(paths.configPath) ?? "local",
+      stateDir: dirname(paths.configPath),
+      config,
+      configStore,
+      ...(runtimeEngine ? { runtime: { createEngine: () => runtimeEngine } } : {}),
+    });
+    deps.channel?.setRpcGateway?.(kernel.rpcGateway);
+  }
+
   const applyPermissionConfig = async (
     nextConfig: AppConfig,
   ): Promise<AppConfig> => {
@@ -2772,6 +2818,7 @@ export async function buildApp(
     },
     control,
     conversations,
+    ...(kernel ? { kernel } : {}),
     reloadRuntimeConfig,
     applyRuntimePermissionConfig: applyPermissionConfig,
     configMutationMutex,
@@ -2821,6 +2868,10 @@ export async function buildApp(
       }
       sessionForks?.close();
       await debouncedStateStore.dispose();
+      // Kernel stop is idempotent and owns the thread DB, scheduler timers and
+      // third-party plugin fibers. It shares the daemon engine, so the later
+      // transport dispose is a no-op for the already-shut engine.
+      await kernel?.stop();
       if ("dispose" in transport && typeof transport.dispose === "function") {
         // Bridge dispose waits for its subprocess to acknowledge shutdown and
         // terminate. Do this before the final orphan sweep and before runConsole

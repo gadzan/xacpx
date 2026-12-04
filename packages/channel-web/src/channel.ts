@@ -51,6 +51,7 @@ export class WebChannel {
       port: config.port,
       ...(webRoot ? { webRoot } : {}),
       control,
+      ...(input.rpcGateway ? { rpcGateway: input.rpcGateway } : {}),
       trustedConversationPrompt: input.trustedConversationPrompt,
       trustedConversationPolicyPrompt: input.trustedConversationPolicyPrompt,
       ...(this.terminal ? { terminal: this.terminal.client() } : {}),
