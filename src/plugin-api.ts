@@ -185,3 +185,27 @@ export { coreHomeDir } from "./runtime/core-home.js";
 // dead-option hole. Exporting the same predicate core runs at submit time
 // keeps one implementation instead of two that drift.
 export { satisfiesElicitationFormat } from "./interactions/elicitation-schema.js";
+
+// Cordis kernel SDK: third-party plugins extend xacpx by composing Context
+// services and RPC blocks, not by patching core internals.
+export { Context, Service } from "./kernel/context.js";
+export type {
+  Component,
+  ForkScope,
+  Inject,
+  Plugin,
+  ThreadAfterTurnEvent,
+  ThreadRouteDecision,
+  ThreadRouteEvent,
+  ThreadTurnBeforeEvent,
+  XacpxKernel,
+} from "./kernel/context.js";
+export type { KernelPluginDefinition } from "./kernel/plugin-host.js";
+export { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
+export type {
+  Infer,
+  RpcDefinition,
+  RpcHandler,
+  RpcManifest,
+  Schema,
+} from "@ganglion/xacpx-relay-protocol";
