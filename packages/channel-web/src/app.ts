@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { serveStatic } from "@hono/node-server/serve-static";
-import { MemoryMessageStore, compactHistoryMessage, createControlBridge, historyMessagesToRows, type ControlBridgeOptions } from "@ganglion/xacpx-control-bridge";
+import { MemoryMessageStore, compactHistoryMessage, createControlBridge, historyMessagesToRows, type ControlBridgeOptions, type RpcGateway } from "@ganglion/xacpx-control-bridge";
 import {
   MSG,
   RELAY_CAPABILITIES,
@@ -32,6 +32,7 @@ import { terminalMessage } from "./terminal.js";
 export const SESSION_COOKIE = "xacpx_web_session";
 const LOCAL_ACCOUNT = "local";
 const LOCAL_CHAT_KEY = "web:local";
+const RPC_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
 const CHAT_SCOPED = new Set<string>([
   MSG.prompt, MSG.promptCancel, MSG.commandExecute, MSG.queueCancel,
@@ -61,6 +62,8 @@ export interface LocalWebApp {
   messages: MemoryMessageStore;
   interactions: LocalInteractions;
   ports: { current: number };
+  /** Unified RPC surface; absent when the host did not install a Cordis kernel. */
+  rpcGateway?: RpcGateway;
   publish: (event: WebServerEvent) => void;
   project: (event: ControlEventDto) => void;
   /** A control event that may have changed the published endpoint set: schedules a
@@ -81,6 +84,7 @@ export interface LocalWebAppOptions {
   trustedConversationPrompt?: ControlBridgeOptions["trustedConversationPrompt"];
   trustedConversationPolicyPrompt?: ControlBridgeOptions["trustedConversationPolicyPrompt"];
   terminal?: LocalTerminalClient;
+  rpcGateway?: RpcGateway;
   now?: () => number;
 }
 
@@ -502,6 +506,17 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     return next();
   });
 
+  // One unified RPC surface over the Cordis kernel. The gateway owns routing and
+  // error mapping, so this route only enforces the HTTP envelope and body bound.
+  app.post("/api/rpc", async (c) => {
+    if (!options.rpcGateway) return c.json({ ok: false, error: "rpc-unavailable", code: "rpc-unavailable" }, 503);
+    if (Number(c.req.header("content-length") ?? 0) > RPC_BODY_MAX_BYTES) {
+      return c.json({ ok: false, error: "request-too-large", code: "request-too-large" }, 413);
+    }
+    const body = (await c.req.json().catch(() => undefined)) as unknown;
+    return c.json(await options.rpcGateway.handle(body));
+  });
+
   app.get("/api/config", (c) => {
     c.header("Cache-Control", "no-store");
     return c.json({
@@ -805,6 +820,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     messages,
     interactions,
     ports,
+    ...(options.rpcGateway ? { rpcGateway: options.rpcGateway } : {}),
     publish,
     project,
     noteDirectoryEvent,

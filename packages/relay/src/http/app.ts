@@ -172,6 +172,37 @@ function safePreviewUrl(v: unknown): string | undefined {
 // Coarse pre-buffer ceiling for /rpc bodies: a 10MB upload as base64 inside a JSON
 // envelope is ~13.33MB; 16MB leaves headroom for envelope overhead.
 const RPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
+// Frames the connector's unified RPC gateway understands. They ride the existing
+// relay request channel, so an older connector simply never receives them.
+const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
+
+type UnifiedRpcResponse =
+  | { ok: true; data: unknown }
+  | { ok: false; error: string; code: string };
+
+function isUnifiedRpcRequest(body: unknown): body is { name: string; input?: unknown } {
+  return typeof body === "object" && body !== null && typeof (body as { name?: unknown }).name === "string";
+}
+
+async function forwardUnifiedRpc(
+  gateway: GatewayForApp,
+  instanceId: string,
+  request: { name: string; input?: unknown },
+): Promise<UnifiedRpcResponse> {
+  try {
+    const result = await gateway.sendRequest(instanceId, RELAY_RPC_REQUEST_TYPE, {
+      name: request.name,
+      ...(request.input === undefined ? {} : { input: request.input }),
+    });
+    if (typeof result === "object" && result !== null && typeof (result as { ok?: unknown }).ok === "boolean") {
+      return result as UnifiedRpcResponse;
+    }
+    return { ok: false, error: "invalid connector response", code: "rpc-failed" };
+  } catch (error) {
+    const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "rpc-failed";
+    return { ok: false, error: error instanceof Error ? error.message : String(error), code };
+  }
+}
 
 /**
  * Validate the browser's ANSWER frame.
@@ -733,6 +764,22 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     return c.json(page);
   });
 
+  app.post("/api/rpc", async (c) => {
+    if (!requireJson(c.req.header("content-type"))) return c.json({ error: "unsupported-media-type" }, 415);
+    const account = c.get("account");
+    const contentLength = Number(c.req.header("content-length"));
+    if (Number.isFinite(contentLength) && contentLength > RPC_MAX_BODY_BYTES) {
+      return c.json({ error: "payload-too-large" }, 413);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as { instanceId?: unknown; name?: unknown; input?: unknown };
+    const instanceId = body.instanceId;
+    if (typeof instanceId !== "string" || !isUnifiedRpcRequest(body)) {
+      return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
+    }
+    if (!deps.instances.getOwned(instanceId, account.id)) return c.json({ error: "not-found" }, 404);
+    return c.json(await forwardUnifiedRpc(deps.gateway, instanceId, body));
+  });
+
   app.post("/api/instances/:id/rpc", async (c) => {
     if (!requireJson(c.req.header("content-type"))) return c.json({ error: "unsupported-media-type" }, 415);
     const account = c.get("account");
@@ -748,6 +795,11 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json({ error: "payload-too-large" }, 413);
     }
     const body = (await c.req.json().catch(() => ({}))) as { type?: string; payload?: unknown };
+    // One route, two dialects: the legacy control envelope stays until the web
+    // client finishes its Wave 4B switch, while new callers use `{ name, input }`.
+    if (isUnifiedRpcRequest(body)) {
+      return c.json(await forwardUnifiedRpc(deps.gateway, instance.id, body));
+    }
     if (!body.type || !body.type.startsWith("control.")) return c.json({ error: "invalid-rpc-type" }, 400);
     let payload = body.payload ?? {};
     if (CHAT_SCOPED_TYPES.has(body.type)) {

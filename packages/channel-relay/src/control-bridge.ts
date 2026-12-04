@@ -6,4 +6,4 @@ export {
   scheduledTaskToDto,
   subscribeControlEvents,
 } from "@ganglion/xacpx-control-bridge";
-export type { ControlBridge, ControlBridgeOptions } from "@ganglion/xacpx-control-bridge";
+export type { ControlBridge, ControlBridgeOptions, RpcGateway } from "@ganglion/xacpx-control-bridge";
