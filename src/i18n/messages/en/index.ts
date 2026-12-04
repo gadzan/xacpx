@@ -1,27 +1,33 @@
-import type { Messages } from "../../types";
-import { common } from "./common";
-import { session } from "./session";
-import { nativeSession } from "./native-session";
-import { recovery } from "./recovery";
-import { shortcut } from "./shortcut";
-import { workspace } from "./workspace";
-import { agent } from "./agent";
-import { later } from "./later";
-import { scheduledRender } from "./scheduled-render";
-import { orchestration } from "./orchestration";
-import { coordinatorPrompt } from "./coordinator-prompt";
-import { workerPrompt } from "./worker-prompt";
-import { config } from "./config";
-import { permission } from "./permission";
+import { common, hints, shortcut, permission, router, render } from "./common";
+import { session, nativeSession, recovery } from "./session";
+import { workspace, agent, config } from "./workspace";
+import { orchestration, coordinatorPrompt, workerPrompt, later, scheduledRender } from "./orchestration";
+import { cli, cliUpdate, channelCli, pluginCli, migrate, misc } from "./cli";
 import { help } from "./help";
-import { hints } from "./hints";
-import { router } from "./router";
-import { render } from "./render";
-import { cli } from "./cli";
-import { cliUpdate } from "./cli-update";
-import { channelCli } from "./channel-cli";
-import { pluginCli } from "./plugin-cli";
-import { migrate } from "./migrate";
-import { misc } from "./misc";
 
-export const en: Messages = { common, session, nativeSession, recovery, shortcut, workspace, agent, later, scheduledRender, orchestration, coordinatorPrompt, workerPrompt, config, permission, help, hints, router, render, cli, cliUpdate, channelCli, pluginCli, migrate, misc };
+export const en = {
+  common,
+  hints,
+  shortcut,
+  permission,
+  router,
+  render,
+  session,
+  nativeSession,
+  recovery,
+  workspace,
+  agent,
+  config,
+  orchestration,
+  coordinatorPrompt,
+  workerPrompt,
+  later,
+  scheduledRender,
+  cli,
+  cliUpdate,
+  channelCli,
+  pluginCli,
+  migrate,
+  misc,
+  help,
+};
