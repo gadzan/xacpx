@@ -5,8 +5,6 @@ import type { ConversationAgentSwitchDto, PeerMessageHistoryEntry, ScheduledOrig
 import type { ChatMessage, LiveTurn } from "../stores/chat";
 import StreamMarkdown from "./StreamMarkdown.vue";
 import ReasoningPanel from "./ReasoningPanel.vue";
-import TurnParts from "./TurnParts.vue";
-import TraceLiveStack from "./TraceLiveStack.vue";
 import ConversationBubble from "./ConversationBubble.vue";
 import ConversationMeta from "./ConversationMeta.vue";
 import ConversationSkeleton from "./ConversationSkeleton.vue";
@@ -14,8 +12,7 @@ import { AlertCircle, CircleStop, Clock, GitFork, Loader2, RotateCcw, TriangleAl
 import AgentMessageCard from "./AgentMessageCard.vue";
 import AgentSwitchDivider from "./AgentSwitchDivider.vue";
 import TranscriptRow from "./TranscriptRow.vue";
-import LiveTurnAvatar from "./LiveTurnAvatar.vue";
-import ThinkingDots from "./ThinkingDots.vue";
+import LiveTurnRow from "./LiveTurnRow.vue";
 import PeerChipGroup from "./PeerChipGroup.vue";
 import TranscriptJumpLatest from "./TranscriptJumpLatest.vue";
 import { fmtDateTime } from "../lib/format";
@@ -703,19 +700,16 @@ watch(
         <template v-for="(m, i) in visibleMessages" :key="messageKey(m, hiddenCount + i)">
           <!-- Live slot at the start of the visible window (empty prefix at turn-start,
                or the anchor is still in unrevealed older rows). -->
-          <div
+          <LiveTurnRow
             v-if="i === 0 && liveAtStartOfVisible && liveTurn"
-            class="flex gap-3"
+            :live-turn="liveTurn"
+            :driver="driver"
+            :live-stack-nodes="liveStackNodes"
+            :sent-agent-message-by-id="sentAgentMessageById"
             :class="enterRowClass"
             :style="enterStyle(0)"
-          >
-            <LiveTurnAvatar class="hidden lg:block" :driver="driver" />
-            <div data-test="msg-streaming" class="min-w-0 flex-1">
-              <TurnParts v-if="liveTurn.parts.length" :parts="liveTurn.parts" :streaming="true" :sent-agent-messages="sentAgentMessageById" />
-              <!-- Thinking bubble until content arrives; no second spinner once it does. -->
-              <ThinkingDots v-else data-test="live-working" />
-            </div>
-          </div>
+            @open-detail="emit('openDetail', {})"
+          />
           <AgentSwitchDivider v-if="m.agentSwitch" :agent-switch="m.agentSwitch" :class="enterRowClass" :style="enterStyle(i)" />
           <AgentMessageCard
             v-else-if="m.structured?.agentMessage && !isSuppressedPeerRow(m)"
@@ -812,45 +806,29 @@ watch(
           </TranscriptRow>
           <!-- Live slot after this row when it is the turn-started anchor. Later
                received cards in the list therefore render below the still-running turn. -->
-          <div
+          <LiveTurnRow
             v-if="liveTurn && liveAfterVisibleIndex === i"
-            class="flex gap-3"
+            :live-turn="liveTurn"
+            :driver="driver"
+            :live-stack-nodes="liveStackNodes"
+            :sent-agent-message-by-id="sentAgentMessageById"
             :class="enterRowClass"
             :style="enterStyle(i + 1)"
-          >
-            <LiveTurnAvatar class="hidden lg:block" :driver="driver" />
-            <div data-test="msg-streaming" class="min-w-0 flex-1">
-              <TraceLiveStack
-                v-if="liveStackNodes.length"
-                variant="inline"
-                :nodes="liveStackNodes"
-                :streaming="true"
-                :max-items="1"
-                @reveal="emit('openDetail', {})"
-              />
-              <TurnParts v-if="liveTurn.parts.length" :parts="liveTurn.parts" :streaming="true" :sent-agent-messages="sentAgentMessageById" />
-              <ThinkingDots v-else data-test="live-working" />
-            </div>
-          </div>
+            @open-detail="emit('openDetail', {})"
+          />
         </template>
 
         <!-- live streaming assistant row when the transcript is empty (working spinner occupies the slot even with no parts yet) -->
-        <div v-if="liveTurn && visibleMessages.length === 0" class="flex gap-3" :class="enterRowClass"
-             :style="enterStyle(0)">
-          <LiveTurnAvatar class="hidden lg:block" :driver="driver" />
-          <div data-test="msg-streaming" class="min-w-0 flex-1">
-            <TraceLiveStack
-              v-if="liveStackNodes.length"
-              variant="inline"
-              :nodes="liveStackNodes"
-              :streaming="true"
-              :max-items="1"
-              @reveal="emit('openDetail', {})"
-            />
-            <TurnParts v-if="liveTurn.parts.length" :parts="liveTurn.parts" :streaming="true" :sent-agent-messages="sentAgentMessageById" />
-            <ThinkingDots v-else data-test="live-working" />
-          </div>
-        </div>
+        <LiveTurnRow
+          v-if="liveTurn && visibleMessages.length === 0"
+          :live-turn="liveTurn"
+          :driver="driver"
+          :live-stack-nodes="liveStackNodes"
+          :sent-agent-message-by-id="sentAgentMessageById"
+          :class="enterRowClass"
+          :style="enterStyle(0)"
+          @open-detail="emit('openDetail', {})"
+        />
       </div>
     </div>
 

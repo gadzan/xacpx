@@ -3,14 +3,12 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import type { MessageRecordDto } from "@ganglion/xacpx-relay-protocol";
 import {
-  read,
   readOlder,
   readRow,
   readTranscript,
   resetTailCacheForTests,
   TAIL_ROWS,
   TRANSCRIPT_MAX_ROWS,
-  write,
   writeTranscript,
 } from "../lib/session-tail-cache";
 import {
@@ -42,6 +40,24 @@ import { useInstancesStore } from "../stores/instances";
 const row = (id: number, text = `m${id}`): MessageRecordDto => ({
   id, instanceId: "i1", sessionAlias: "s1", direction: "out", text, createdAt: "2026-07-28T00:00:00.000Z",
 });
+
+const write = async (
+  user: string,
+  instanceId: string,
+  alias: string,
+  rows: MessageRecordDto[],
+  incarnation = "",
+): Promise<void> => {
+  await writeTranscript(user, instanceId, alias, rows, incarnation);
+};
+
+const read = async (
+  user: string,
+  instanceId: string,
+  alias: string,
+  incarnation = "",
+): Promise<MessageRecordDto[] | null> =>
+  (await readTranscript(user, instanceId, alias, incarnation, TAIL_ROWS))?.rows ?? null;
 
 /** The cache write-back is fire-and-forget; poll until the entry appears. */
 async function readEventually(user: string, instanceId: string, alias: string): Promise<MessageRecordDto[] | null> {

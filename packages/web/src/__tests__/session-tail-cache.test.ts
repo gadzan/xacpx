@@ -1,13 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
 import type { MessageRecordDto } from "@ganglion/xacpx-relay-protocol";
-import { drop, dropAll, read, reconcile, resetTailCacheForTests, TAIL_ROWS, write } from "../lib/session-tail-cache";
+import { drop, dropAll, readTranscript, reconcile, resetTailCacheForTests, TAIL_ROWS, writeTranscript } from "../lib/session-tail-cache";
 
 const row = (id: number, text = `m${id}`): MessageRecordDto => ({
   id, instanceId: "i1", sessionAlias: "s1", direction: "out", text, createdAt: "2026-07-28T00:00:00.000Z",
 });
 
 const DAY = 24 * 60 * 60 * 1000;
+
+const write = async (
+  user: string,
+  instanceId: string,
+  alias: string,
+  rows: MessageRecordDto[],
+  incarnation = "",
+): Promise<void> => {
+  await writeTranscript(user, instanceId, alias, rows, incarnation);
+};
+
+const read = async (
+  user: string,
+  instanceId: string,
+  alias: string,
+  incarnation = "",
+): Promise<MessageRecordDto[] | null> =>
+  (await readTranscript(user, instanceId, alias, incarnation, TAIL_ROWS))?.rows ?? null;
 
 beforeEach(async () => {
   await resetTailCacheForTests();
@@ -197,7 +215,7 @@ describe("session-tail-cache", () => {
     await write("alice", "i1", "s1", [row(1)], "inc-A");
     // e.g. the first flush after a page refresh, before loadSessions lands.
     await write("alice", "i1", "s1", [row(2)], "");
-    expect((await read("alice", "i1", "s1", "inc-A"))!.map((r) => r.id)).toEqual([2]); // fresh rows, old tag
+    expect((await read("alice", "i1", "s1", "inc-A"))!.map((r) => r.id)).toEqual([1, 2]); // merged rows, old tag
     expect(await read("alice", "i1", "s1", "inc-B")).toBeNull(); // tag not downgraded to wildcard
   });
 

@@ -103,26 +103,6 @@ export interface GroupMemberWork {
   botIds: string[];
 }
 
-export type GroupErrorCode =
-  | "connectorOutdated"
-  | "discoveryFailed"
-  | "ownershipUnconfirmed"
-  | "ownershipChecking"
-  | "topicRecovering"
-  | "topicQueueFull"
-  | "targetTooLarge"
-  | "promptPendingConfirmation"
-  | "cancelUnknown"
-  | "instanceOffline"
-  | "targetRequired"
-  | "targetEmpty"
-  | "targetUnknownMember"
-  | "slashSelectMember"
-  | "mentionUnresolved"
-  | "mentionAmbiguous"
-  | "mentionDisabled"
-  | "mentionRemoved";
-
 class GroupRpcError extends Error {
   readonly code: string;
   constructor(code: string, message: string) {
@@ -596,8 +576,6 @@ export const useGroupsStore = defineStore("groups", () => {
     return planByRunId.value[currentId] ?? [];
   });
   const cancellingRunId = ref<string | null>(null);
-  /** Run whose pause/resume RPC is in flight; disables the control meanwhile. */
-  const runControlPending = ref<string | null>(null);
 
 
   /** Scoped historical read model for thinking bubbles. Independent of
@@ -1344,37 +1322,6 @@ export const useGroupsStore = defineStore("groups", () => {
     unwrapRpc(
       await api.rpc<{ run: ConversationRunDetailDto }>(targetInstanceId, MSG.runsCancelMember, { runId, memberTurnId }),
     );
-  }
-
-  /**
-   * Pause or resume the active Run. The server owns the state machine: a Run
-   * with an attempt still executing reports `running` with a drain intent
-   * until that attempt settles, then `paused`. `controlRevision` is the CAS
-   * token the caller read; the request id makes a retry idempotent.
-   */
-  async function setCurrentRunPaused(paused: boolean): Promise<boolean> {
-    const active = activeRun.value;
-    if (!instanceId.value || !active || active.controlRevision === undefined) return false;
-    if (runControlPending.value) return false;
-    runControlPending.value = active.id;
-    try {
-      const res = unwrapRpc(
-        await api.rpc<{ changed: boolean; run: ConversationRunDetailDto }>(
-          instanceId.value,
-          paused ? MSG.runsPause : MSG.runsResume,
-          { runId: active.id, requestId: mintRequestId(), controlRevision: active.controlRevision },
-        ),
-      );
-      if (activeRun.value?.id === res.run.id) {
-        activeRun.value = mergeRun(activeRun.value, res.run);
-      }
-      return true;
-    } catch (err: unknown) {
-      console.warn("setCurrentRunPaused error:", err);
-      return false;
-    } finally {
-      if (runControlPending.value === active.id) runControlPending.value = null;
-    }
   }
 
   /** The single way a wholesale Topic snapshot reaches the cache. Any writer
@@ -3799,7 +3746,6 @@ export const useGroupsStore = defineStore("groups", () => {
     planEntries,
     planByRunId,
     cancellingRunId,
-    runControlPending,
     runHistoryDetails,
     runHistoryDetailRevision,
     missingRunDetails,
@@ -3849,7 +3795,6 @@ export const useGroupsStore = defineStore("groups", () => {
     findMemberWork,
     cancelRun,
     cancelMember,
-    setCurrentRunPaused,
     loadTopics,
     createGroupTopic,
     setGroupTopicIsolation,
