@@ -1,0 +1,230 @@
+import { expect, test } from "bun:test";
+
+import { WebSocket } from "ws";
+import { createRpcGateway } from "@ganglion/xacpx-control-bridge";
+import { defineRpc, s, decodeEnvelope, encodeEnvelope, MSG, RELAY_PROTOCOL_VERSION } from "@ganglion/xacpx-relay-protocol";
+
+import { createSqlDriver, initSchema } from "../../../../packages/relay/src/db";
+import { AccountStore } from "../../../../packages/relay/src/stores/accounts";
+import { InstanceStore } from "../../../../packages/relay/src/stores/instances";
+import { MemoryMessageStore } from "../../../../packages/relay/src/stores/messages-memory";
+import { createApp } from "../../../../packages/relay/src/http/app";
+import { startRelayServer } from "../../../../packages/relay/src/server";
+import { createXacpxKernel } from "../../../../src/kernel/index";
+
+const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
+const RELAY_RPC_EVENT_TYPE = "rpc.event";
+
+async function kernelWithEcho() {
+  const kernel = await createXacpxKernel({
+    runtime: { createEngine: () => ({ start: () => undefined, dispose: async () => undefined }) },
+  });
+  const echo = (ctx: import("cordis").Context) => {
+    ctx.rpc.register(
+      defineRpc("plugin.acme.echo", "acme", s.object({ text: s.string() }), s.object({ text: s.string() })),
+      (input) => ({ text: input.text }),
+    );
+  };
+  echo.inject = ["rpc"];
+  kernel.plugins.register({ id: "acme", name: "Acme", version: "1.0.0", component: echo });
+  await kernel.plugins.set("acme", true);
+  return kernel;
+}
+
+async function makeApp(gatewayRpc: ReturnType<typeof createRpcGateway>) {
+  const db = await createSqlDriver(":memory:");
+  initSchema(db);
+  const accounts = new AccountStore(db);
+  const instances = new InstanceStore(db);
+  const admin = accounts.createAccount("admin");
+  const { token: loginToken } = accounts.createLoginToken(admin.id, "test");
+  const calls: Array<{ instanceId: string; type: string; payload: unknown }> = [];
+  const gateway = {
+    isOnline: () => true,
+    sendRequest: async (instanceId: string, type: string, payload: unknown) => {
+      calls.push({ instanceId, type, payload });
+      return await gatewayRpc.handle(payload);
+    },
+  };
+  const app = createApp({ accounts, instances, gateway, messages: new MemoryMessageStore() });
+  const login = async () => {
+    const response = await app.request("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: loginToken }),
+    });
+    return response.headers.get("set-cookie")?.split(";")[0] ?? "";
+  };
+  const pair = async (cookie: string, name: string) => {
+    const response = await app.request("/api/instances/pairing-token", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    const { token } = (await response.json()) as { token: string };
+    return instances.redeemPairingToken(token)!.instanceId;
+  };
+  return { app, accounts, instances, admin, calls, login, pair };
+}
+
+test("POST /api/instances/:id/rpc forwards { name, input } through the connector gateway", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, calls, login, pair } = await makeApp(rpc);
+  try {
+    const cookie = await login();
+    const instanceId = await pair(cookie, "pc");
+    const response = await app.request(`/api/instances/${instanceId}/rpc`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "plugin.acme.echo", input: { text: "hi" } }),
+    });
+    expect(await response.json()).toEqual({ ok: true, data: { text: "hi" } });
+    expect(calls).toEqual([{ instanceId, type: RELAY_RPC_REQUEST_TYPE, payload: { name: "plugin.acme.echo", input: { text: "hi" } } }]);
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test("POST /api/rpc names the instance and refuses an instance owned by another account", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, accounts, instances, login, pair } = await makeApp(rpc);
+  try {
+    const cookie = await login();
+    const instanceId = await pair(cookie, "pc");
+    const ok = await app.request("/api/rpc", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ instanceId, name: "plugin.acme.echo", input: { text: "scoped" } }),
+    });
+    expect(await ok.json()).toEqual({ ok: true, data: { text: "scoped" } });
+
+    const other = accounts.createAccount("other");
+    const otherInstanceId = instances.redeemPairingToken(instances.issuePairingToken(other.id, "other-pc", 60_000).token)!.instanceId;
+    const denied = await app.request("/api/rpc", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ instanceId: otherInstanceId, name: "plugin.acme.echo", input: { text: "no" } }),
+    });
+    expect(denied.status).toBe(404);
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test("connector offline surfaces the gateway's error code instead of a bare 500", async () => {
+  const app = await (async () => {
+    const db = await createSqlDriver(":memory:");
+    initSchema(db);
+    const accounts = new AccountStore(db);
+    const instances = new InstanceStore(db);
+    const admin = accounts.createAccount("admin");
+    const { token } = accounts.createLoginToken(admin.id, "test");
+    return {
+      app: createApp({
+        accounts,
+        instances,
+        gateway: {
+          isOnline: () => false,
+          sendRequest: async () => {
+            throw Object.assign(new Error("instance offline"), { code: "instance-offline" });
+          },
+        },
+        messages: new MemoryMessageStore(),
+      }),
+      token,
+      instances,
+    };
+  })();
+  const login = await app.app.request("/api/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: app.token }),
+  });
+  const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const pair = await app.app.request("/api/instances/pairing-token", {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ name: "pc" }),
+  });
+  const { token: pairingToken } = (await pair.json()) as { token: string };
+  const instanceId = app.instances.redeemPairingToken(pairingToken)!.instanceId;
+  const response = await app.app.request(`/api/instances/${instanceId}/rpc`, {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ name: "plugins.list", input: {} }),
+  });
+  expect(await response.json()).toEqual({ ok: false, error: "instance offline", code: "instance-offline" });
+});
+
+test("/ws/rpc is cookie-authenticated and account-scoped", async () => {
+  const relay = await startRelayServer({ dbPath: ":memory:", httpPort: 0, host: "127.0.0.1" });
+  const base = `http://127.0.0.1:${relay.httpPort}`;
+  const account = relay.runtime.accounts.createAccount("admin");
+  const { token } = relay.runtime.accounts.createLoginToken(account.id);
+  const login = await fetch(`${base}/api/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const other = relay.runtime.accounts.createAccount("other");
+
+  const refused = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/ws/rpc`);
+  const refusedOpen = await new Promise<boolean>((resolve) => {
+    refused.on("error", () => resolve(false));
+    refused.on("open", () => { refused.close(); resolve(true); });
+  });
+  expect(refusedOpen).toBe(false);
+
+  const socket = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/ws/rpc`, { headers: { cookie } });
+  const event = { type: "plugin.changed" as const, pluginId: "acme", enabled: false, revision: 4 };
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    expect(relay.runtime.rpcWeb.broadcast(other.id, event)).toBe(0);
+
+    // The real path: an authenticated connector publishes `rpc.event`, the hub
+    // validates it and fans it out to its account's browser socket.
+    const redeemed = relay.runtime.instances.redeemPairingToken(
+      relay.runtime.instances.issuePairingToken(account.id, "pc", 600_000).token,
+    )!;
+    const connector = new WebSocket(`ws://127.0.0.1:${relay.httpPort}/gateway`);
+    await new Promise<void>((resolve, reject) => {
+      connector.once("open", () => resolve());
+      connector.once("error", reject);
+    });
+    const authResponse = new Promise<void>((resolve, reject) => {
+      connector.once("message", (data) => {
+        const decoded = decodeEnvelope(String(data));
+        decoded.ok && decoded.envelope.kind === "res" ? resolve() : reject(new Error("unexpected auth frame"));
+      });
+    });
+    connector.send(encodeEnvelope({
+      protocolVersion: RELAY_PROTOCOL_VERSION,
+      kind: "req",
+      id: "auth-1",
+      type: MSG.instanceAuth,
+      payload: { instanceId: redeemed.instanceId, credential: redeemed.credential },
+    }));
+    await authResponse;
+
+    const received = new Promise<unknown>((resolve) => {
+      socket.once("message", (data) => resolve(JSON.parse(String(data))));
+    });
+    connector.send(encodeEnvelope({
+      protocolVersion: RELAY_PROTOCOL_VERSION,
+      kind: "event",
+      type: RELAY_RPC_EVENT_TYPE,
+      payload: { event },
+    }));
+    expect(await received).toEqual(event);
+    connector.close();
+  } finally {
+    socket.close();
+    await relay.close();
+  }
+});

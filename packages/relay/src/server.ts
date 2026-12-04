@@ -8,7 +8,7 @@ import {
   DESKTOP_TICKET_TTL_MS,
   DESKTOP_WS_MAX_PAYLOAD_BYTES,
   MAX_DESKTOP_TICKET_LENGTH,
-  MAX_TOOL_STEPS, MSG, REASONING_CAP, STATE_SYNC_PARTS_CAP, STATE_SYNC_TEXT_CAP,
+  MAX_TOOL_STEPS, MSG, REASONING_CAP, STATE_SYNC_PARTS_CAP, STATE_SYNC_TEXT_CAP, parseRealtimeEvent, type RealtimeEvent,
   type AgentCommandDto, type ControlEventDto, type ConversationTurnCorrelationDto, type InstanceEventPayload, type InstanceNoticePayload, type InstanceRecoveryAckPayload, type InstanceStateSyncPayload, type LiveTurnSnapshotDto, type RelayEnvelope,
   type ConversationCommandsSnapshotDto, type InstanceStateSnapshotDto, type ScheduledOriginDto, type SessionCommandsSnapshotDto, type SessionUsageSnapshotDto, type ToolStepDto, type TurnPartDto, type UsageBreakdownDto, type UsageCostDto,
   validControlEvent, validInstanceStateSync,
@@ -24,6 +24,7 @@ import { RecoveryReceiptStore } from "./stores/recovery-receipts.js";
 import { TurnSlotAnchorStore, canonicalRecoveryId } from "./stores/turn-slot-anchors.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, InstanceGateway } from "./gateway/instance-gateway.js";
 import { WebGateway } from "./gateway/web-gateway.js";
+import { RpcWebGateway } from "./gateway/rpc-web-gateway.js";
 import { DesktopStreamGateway } from "./gateway/desktop-stream-gateway.js";
 import { cancelViewerDesktopStreams, cancelViewerDesktopStreamByRequest, sendDesktopCancel, type DesktopStreamOwner } from "./gateway/desktop-viewer-cancel.js";
 import { PushNotifier, vapidFromEnv, validateVapidConfig, type VapidConfig } from "./push.js";
@@ -36,6 +37,9 @@ import { createNoopRelayLogger, type RelayLogger } from "./logging.js";
 import { InteractionRegistry } from "./interaction-registry.js";
 
 const WEB_CLIENT_MAX_PAYLOAD_BYTES = 256 * 1024;
+// Connector frame carrying one unified `RealtimeEvent`; mirrors
+// packages/channel-relay/src/rpc-transport.ts.
+const RELAY_RPC_EVENT_TYPE = "rpc.event";
 // Per-string bound on tool-step / seeded-history content entering the turn buffer. Full
 // file diffs or command output can reach megabytes; everything buffered is broadcast,
 // snapshotted and persisted into the message's `structured` column, then served 100
@@ -123,6 +127,8 @@ export interface RelayRuntime {
   pushNotifier: PushNotifier;
   gateway: InstanceGateway;
   webGateway: WebGateway;
+  /** Account-scoped fan-out for the unified `/ws/rpc` stream. */
+  rpcWeb: RpcWebGateway;
   desktop: DesktopStreamGateway;
   /**
    * StreamId → viewer/account/instance owner. Binds a desktop stream to the
@@ -222,6 +228,7 @@ export async function createRelayRuntime(dbPath: string, options: CreateRuntimeO
       desktopStreamOwners.delete(streamId);
     },
   });
+  const rpcWeb = new RpcWebGateway({ logger });
   const webGateway = new WebGateway({
     logger,
     onAttachmentDetached: (info) => {
@@ -534,6 +541,17 @@ export async function createRelayRuntime(dbPath: string, options: CreateRuntimeO
       });
     },
     onEvent: (instanceId, accountId, envelope: RelayEnvelope) => {
+      if (envelope.type === RELAY_RPC_EVENT_TYPE) {
+        const raw = (envelope.payload as { event?: unknown } | undefined)?.event;
+        let event: RealtimeEvent | undefined;
+        try {
+          event = parseRealtimeEvent(raw);
+        } catch {
+          logger.debug("relay.rpc.event_invalid", "dropped malformed realtime event", { instanceId });
+        }
+        if (event) rpcWeb.broadcast(accountId, event);
+        return;
+      }
       // Recoverable terminal streams are attachment-targeted and must never enter
       // the SQLite messages / turn accumulator / state-snapshot path (Task 20).
       if (handleConnectorTerminalEvent(webGateway, instanceId, envelope.type, envelope.payload)) {
@@ -1351,6 +1369,7 @@ export async function createRelayRuntime(dbPath: string, options: CreateRuntimeO
     pushNotifier,
     gateway,
     webGateway,
+    rpcWeb,
     desktop,
     desktopStreamOwners,
     stateSnapshot,
@@ -1362,6 +1381,7 @@ export async function createRelayRuntime(dbPath: string, options: CreateRuntimeO
     close: () => {
       clearInterval(completionRouteSweepTimer);
       clearInterval(desktopSweepTimer);
+      rpcWeb.close();
       db.close();
     },
   };
@@ -1443,6 +1463,7 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
   // gateway-port listener below and the merged httpServer 'upgrade' handler
   // route into these.
   const webWss = new WebSocketServer({ noServer: true, maxPayload: WEB_CLIENT_MAX_PAYLOAD_BYTES });
+  const rpcWss = new WebSocketServer({ noServer: true, maxPayload: WEB_CLIENT_MAX_PAYLOAD_BYTES });
   const desktopBrowserWss = new WebSocketServer({ noServer: true, maxPayload: DESKTOP_WS_MAX_PAYLOAD_BYTES });
   const desktopConnectorWss = new WebSocketServer({ noServer: true, maxPayload: DESKTOP_WS_MAX_PAYLOAD_BYTES });
   let wss: WebSocketServer | undefined;
@@ -1504,6 +1525,15 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
 
   httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const path = (req.url ?? "").split("?")[0] ?? "";
+    if (path === "/ws/rpc") {
+      const token = parseCookie(req.headers.cookie ?? "")["xrelay_session"];
+      const account = token ? runtime.accounts.getSessionAccount(token) : null;
+      if (!account) { socket.destroy(); return; }
+      rpcWss.handleUpgrade(req, socket, head, (ws) => {
+        runtime.rpcWeb.register(account.id, ws);
+      });
+      return;
+    }
     if (path === "/ws") {
       const token = parseCookie(req.headers.cookie ?? "")["xrelay_session"];
       const account = token ? runtime.accounts.getSessionAccount(token) : null;
@@ -1628,6 +1658,7 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
         await new Promise<void>((resolve) => gatewayHttpServer!.close(() => resolve()));
       }
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      rpcWss.close();
       runtime.close();
     },
   };

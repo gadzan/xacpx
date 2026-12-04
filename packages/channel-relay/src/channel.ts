@@ -45,7 +45,9 @@ import {
   createControlBridge,
   subscribeControlEvents,
   dispatchControlEvent,
+  type RpcGateway,
 } from "./control-bridge.js";
+import { RELAY_RPC_EVENT_TYPE, RELAY_RPC_REQUEST_TYPE } from "./rpc-transport.js";
 import { RelayClient, type RelayClientOptions } from "./relay-client.js";
 import { createStateMirror } from "./state-mirror.js";
 import {
@@ -143,6 +145,8 @@ export interface RelayChannelDeps {
   remoteAgentHost?: RemoteAgentHost;
   /** Test/custom transport injection; production builds the frame bridge below. */
   remoteAgentBridge?: RemoteAgentBridge;
+  /** Unified RPC gateway installed by the hosting kernel. Absent = legacy-only. */
+  rpcGateway?: RpcGateway;
 }
 
 /**
@@ -549,6 +553,7 @@ export class RelayChannel implements MessageChannelRuntime {
   private readonly credentials: CredentialStoreLike;
   private client: RelayClientLike | null = null;
   private unsubscribe: (() => void) | null = null;
+  private rpcUnsubscribe: (() => void) | null = null;
   private catalogUnsub: (() => void) | null = null;
   private control: PublicControlService | null = null;
   private terminal: DefaultRelayTerminalRuntime | null = null;
@@ -704,6 +709,21 @@ export class RelayChannel implements MessageChannelRuntime {
       envelope: RelayEnvelope,
       respond: (payload: unknown) => void,
     ) => {
+      if (envelope.type === RELAY_RPC_REQUEST_TYPE) {
+        const rpc = this.deps.rpcGateway;
+        if (!rpc) {
+          respond({ ok: false, error: "rpc-unavailable", code: "rpc-unavailable" });
+          return;
+        }
+        void rpc.handle(envelope.payload)
+          .then(respond)
+          .catch((error: unknown) => respond({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+            code: "rpc-failed",
+          }));
+        return;
+      }
       if (this.remoteAgentBridge?.handleRequest(envelope, respond)) return;
       if (this.desktop && envelope.type === MSG.desktopPrepare) {
         void this.desktop.handlePrepare(envelope, respond);
@@ -830,6 +850,12 @@ export class RelayChannel implements MessageChannelRuntime {
     const mirror = createStateMirror({ logger: input.logger });
     this.remoteAgentBridge = this.deps.remoteAgentBridge ?? new RemoteAgentBridge({ host: input.remoteAgentHost ?? this.deps.remoteAgentHost });
     this.client = client;
+    // Unified RPC events share the connector's outbound path with control events,
+    // so connection reuse, backpressure and reconnect all keep working unchanged.
+    this.rpcUnsubscribe?.();
+    this.rpcUnsubscribe = this.deps.rpcGateway?.subscribe((event) => {
+      client.sendEvent(RELAY_RPC_EVENT_TYPE, { event });
+    }) ?? null;
     this.remoteAgentBridge.bindSender({
       sendRequest: <T = unknown,>(type: string, payload: unknown, options?: { timeoutMs?: number }) =>
         client.sendRequest!<T>(type, payload, options),
@@ -915,6 +941,8 @@ export class RelayChannel implements MessageChannelRuntime {
     this.remoteAgentBridge = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.rpcUnsubscribe?.();
+    this.rpcUnsubscribe = null;
     if (this.endpointSyncTimer) {
       clearTimeout(this.endpointSyncTimer);
       this.endpointSyncTimer = null;

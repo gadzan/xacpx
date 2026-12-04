@@ -1,0 +1,136 @@
+import { expect, test } from "bun:test";
+
+import { WebSocket } from "ws";
+import { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
+import { createRpcGateway } from "@ganglion/xacpx-control-bridge";
+
+import { createXacpxKernel } from "../../../../src/kernel/index";
+import { startLocalWebServer } from "../../../../packages/channel-web/src/server";
+
+const fakeEngine = () => ({
+  start: () => undefined,
+  dispose: async () => undefined,
+});
+
+function control() {
+  return {
+    events: { subscribe: () => () => undefined },
+    sessions: { list: async () => [] },
+    prompt: async () => ({ accepted: true }),
+  };
+}
+
+async function kernelWithEcho() {
+  const kernel = await createXacpxKernel({ runtime: { createEngine: fakeEngine } });
+  const echo = (ctx: import("cordis").Context) => {
+    ctx.rpc.register(
+      defineRpc("plugin.acme.echo", "acme", s.object({ text: s.string() }), s.object({ text: s.string() })),
+      (input) => ({ text: input.text }),
+    );
+  };
+  echo.inject = ["rpc"];
+  kernel.plugins.register({ id: "acme", name: "Acme", version: "1.0.0", component: echo });
+  await kernel.plugins.set("acme", true);
+  return kernel;
+}
+
+test("POST /api/rpc reaches core and hot-pluggable Cordis RPCs", async () => {
+  const kernel = await kernelWithEcho();
+  const local = startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, terminal: { enabled: false } },
+    port: 0,
+    control: control() as never,
+    rpcGateway: createRpcGateway({ rpc: kernel.rpc }),
+  });
+  const server = await local;
+  const origin = `http://127.0.0.1:${server.port}`;
+  try {
+    const core = await fetch(`${origin}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host: `127.0.0.1:${server.port}` },
+      body: JSON.stringify({ name: "plugins.list", input: {} }),
+    });
+    expect(core.status).toBe(200);
+    expect(await core.json()).toMatchObject({ ok: true, data: { plugins: expect.any(Array) } });
+
+    const echo = await fetch(`${origin}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host: `127.0.0.1:${server.port}` },
+      body: JSON.stringify({ name: "plugin.acme.echo", input: { text: "hi" } }),
+    });
+    expect(await echo.json()).toEqual({ ok: true, data: { text: "hi" } });
+  } finally {
+    await server.close();
+    await kernel.stop();
+  }
+});
+
+test("POST /api/rpc requires the local web session when a token is configured", async () => {
+  const kernel = await kernelWithEcho();
+  const server = await startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, token: "secret", terminal: { enabled: false } },
+    port: 0,
+    control: control() as never,
+    rpcGateway: createRpcGateway({ rpc: kernel.rpc }),
+  });
+  const host = `127.0.0.1:${server.port}`;
+  try {
+    const denied = await fetch(`http://${host}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host },
+      body: JSON.stringify({ name: "plugins.list", input: {} }),
+    });
+    expect(denied.status).toBe(401);
+
+    const login = await fetch(`http://${host}/api/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host },
+      body: JSON.stringify({ token: "secret" }),
+    });
+    const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const allowed = await fetch(`http://${host}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host, cookie },
+      body: JSON.stringify({ name: "plugins.list", input: {} }),
+    });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ ok: true });
+  } finally {
+    await server.close();
+    await kernel.stop();
+  }
+});
+
+test("/ws/rpc streams validated realtime events to an authenticated local socket", async () => {
+  const kernel = await kernelWithEcho();
+  const gateway = createRpcGateway({ rpc: kernel.rpc });
+  const server = await startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, token: "secret", terminal: { enabled: false } },
+    port: 0,
+    control: control() as never,
+    rpcGateway: gateway,
+  });
+  const host = `127.0.0.1:${server.port}`;
+  const login = await fetch(`http://${host}/api/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json", host },
+    body: JSON.stringify({ token: "secret" }),
+  });
+  const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const socket = new WebSocket(`ws://${host}/ws/rpc`, { headers: { cookie } });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    const received = new Promise<unknown>((resolve) => {
+      socket.once("message", (data) => resolve(JSON.parse(String(data))));
+    });
+    gateway.publish({ type: "plugin.changed", pluginId: "acme", enabled: false, revision: 2 });
+    expect(await received).toEqual({ type: "plugin.changed", pluginId: "acme", enabled: false, revision: 2 });
+  } finally {
+    socket.close();
+    await server.close();
+    await kernel.stop();
+  }
+});

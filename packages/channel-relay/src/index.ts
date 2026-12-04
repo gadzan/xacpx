@@ -5,6 +5,7 @@ import { relayCliProvider } from "./relay-provider.js";
 import { retireRelayChannelFromCli } from "./retire-channel-cli.js";
 
 export { RelayChannel, defaultTerminalRegistryDir } from "./channel.js";
+export { RELAY_RPC_EVENT_TYPE, RELAY_RPC_REQUEST_TYPE } from "./rpc-transport.js";
 export { RemoteAgentBridge } from "./remote-agent-bridge.js";
 export type { RemoteAgentHost, RemoteAgentSender, RemoteAgentBridgeOptions } from "./remote-agent-bridge.js";
 export { relayCliProvider } from "./relay-provider.js";
