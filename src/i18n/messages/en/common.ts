@@ -1,5 +1,10 @@
 export const common = {
   localeName: "English",
+  // Chinese stop words are recognized in every locale: a user may type them
+  // regardless of the configured display language. The zh catalog is the only
+  // allowed home for those literals; the Channel Kit reads it directly instead
+  // of going through the active locale.
+  abortTriggers: () => [] as string[],
 };
 
 export const hints = {

@@ -35,7 +35,10 @@
  * measured requirement.
  */
 
-import { satisfiesElicitationFormat } from "xacpx/plugin-api";
+import {
+  findRejectedAnswer as sharedFindRejectedAnswer,
+  optionViolatesFieldConstraints,
+} from "xacpx/plugin-api";
 import type { ChannelElicitationField, ChannelElicitationRequest, ChannelElicitationValue } from "xacpx/plugin-api";
 import { t as getMessages } from "./i18n/index.js";
 import { escapeDiscordLiteralText } from "./permission-ui.js";
@@ -662,113 +665,11 @@ export function checkElicitationRenderability(
   return { renderable: true };
 }
 
-/**
- * Would core accept this exact option as a submitted answer?
- *
- * Used to reject a form whose UI offers a value the validator is GUARANTEED to
- * refuse: core applies `minLength`/`maxLength`/`format` to the chosen option
- * value as well as to free text, so an enum `["a","bb"]` carrying
- * `minLength: 2` presents "a" in a dropdown, accepts the click, and only
- * rejects at the broker — after the user has already made the choice. The
- * alternative (silently filtering the option) would hide part of the agent's
- * question, so the honest answer is to not render the form at all.
- */
-export function optionViolatesFieldConstraints(
-  field: Extract<ChannelElicitationField, { kind: "single-select" }>,
-  value: string,
-): boolean {
-  const length = codePointCount(value);
-  if (field.minLength !== undefined && length < field.minLength) return true;
-  if (field.maxLength !== undefined && length > field.maxLength) return true;
-  // DELEGATED to core, deliberately. An earlier version of this check carried
-  // its own shape-only regexes: a date regex that accepted "2026-99-99", and an
-  // email regex that disagreed with ajv-formats. Both made a dead option look
-  // live, which is the exact bug this function exists to prevent. One shared
-  // predicate keeps the renderer's answer identical to the validator's.
-  return !satisfiesElicitationFormat(field.format, value);
-}
+export { optionViolatesFieldConstraints };
 
-/**
- * The first answer core is guaranteed to reject, or null when every collected
- * answer satisfies its field.
- *
- * The renderer runs this BEFORE committing a review. Without it a user could
- * review, submit, watch the card turn "Accepted", and only then have the broker
- * cancel the turn — the card contradicts the protocol result, and the user is
- * never given the chance to fix what they typed. Core remains the authority;
- * this only moves its verdict to a moment when the form is still editable.
- *
- * Deliberately limited to what is DETERMINISTIC and renderer-known: the length
- * bounds and the ACP known formats, via the same shared predicate the option
- * check uses. Agent-supplied `pattern` is never executed here (see core's
- * `validateElicitationAnswer`), and number bounds are enforced by the widget at
- * input time, so both are left to core.
- */
 export function findRejectedAnswer(
   fields: readonly ChannelElicitationField[],
   values: Readonly<Record<string, unknown>>,
 ): { key: string; reason: string } | null {
-  for (const field of fields) {
-    if (!Object.hasOwn(values, field.key)) {
-      // Absent is a SKIP, which core accepts for an optional field. A required
-      // gap is caught by the caller's own missing-field check.
-      continue;
-    }
-    const value = values[field.key];
-    if (field.kind === "text") {
-      if (typeof value !== "string") continue;
-      const chars = codePointCount(value);
-      if (field.minLength !== undefined && chars < field.minLength) {
-        return { key: field.key, reason: `shorter than ${field.minLength} characters` };
-      }
-      if (field.maxLength !== undefined && chars > field.maxLength) {
-        return { key: field.key, reason: `longer than ${field.maxLength} characters` };
-      }
-      if (!satisfiesElicitationFormat(field.format, value)) {
-        return { key: field.key, reason: `not a valid ${field.format ?? "string"}` };
-      }
-      continue;
-    }
-    // A select answer must be one the agent offered: the dead-choice case the
-    // option gate already refuses at form level, restated for a value recorded
-    // before the gate existed.
-    if (field.kind === "single-select") {
-      if (typeof value !== "string") continue;
-      if (!field.options.some((option) => option.value === value)) {
-        return { key: field.key, reason: "not an offered option" };
-      }
-      if (!satisfiesElicitationFormat(field.format, value)) {
-        return { key: field.key, reason: `not a valid ${field.format ?? "string"}` };
-      }
-      continue;
-    }
-    if (field.kind === "multi-select") {
-      if (!Array.isArray(value)) continue;
-      for (const item of value) {
-        if (typeof item !== "string" || !field.options.some((option) => option.value === item)) {
-          return { key: field.key, reason: "not an offered option" };
-        }
-      }
-      // The schema's own item bounds, checked before the review is committed so
-      // the user can correct a selection instead of seeing Accepted and then a
-      // cancellation. An empty array is LEGAL — core accepts `[]` and only limits
-      // the length when `minItems`/`maxItems` are declared.
-      if (field.minItems !== undefined && value.length < field.minItems) {
-        return { key: field.key, reason: `selects fewer than ${field.minItems}` };
-      }
-      if (field.maxItems !== undefined && value.length > field.maxItems) {
-        return { key: field.key, reason: `selects more than ${field.maxItems}` };
-      }
-      continue;
-    }
-  }
-  return null;
-}
-
-/**
- * Unicode code POINTS, matching core's answer validator ("😀".length === 2 in
- * JS but is one character per the JSON Schema spec).
- */
-function codePointCount(value: string): number {
-  return [...value].length;
+  return sharedFindRejectedAnswer(fields, values, { allowMultiSelect: true });
 }

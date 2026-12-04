@@ -16,7 +16,6 @@ import type { PerfTracer } from "xacpx/plugin-api";
 import { MessageItemType, type MessageItem } from "../api/types.js";
 import { getSyncBufFilePath, loadGetUpdatesBuf, saveGetUpdatesBuf } from "../storage/sync-buf.js";
 import { weixinLog } from "../util/weixin-log";
-import { redactBody } from "../util/redact.js";
 import { resolveWeixinAccount, listWeixinAccountIds } from "../auth/accounts.js";
 import { resetSessionPause } from "../api/session-guard.js";
 import { clearContextTokensForAccount, restoreContextTokens, hasWeixinInboundMedia } from "../messaging/inbound.js";

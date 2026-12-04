@@ -39,8 +39,11 @@
  * `behaviors[].value` size, card title char count, markdown component length.
  */
 
-import { satisfiesElicitationFormat } from "xacpx/plugin-api";
 import type { ChannelElicitationField } from "xacpx/plugin-api";
+import {
+  findRejectedAnswer as sharedFindRejectedAnswer,
+  optionViolatesFieldConstraints,
+} from "xacpx/plugin-api";
 
 /** Card JSON ceiling, enforced by cardkit 200860. */
 export const FEISHU_CARD_JSON_MAX_BYTES = 30 * 1024;
@@ -514,93 +517,12 @@ export function checkElicitationCardTextRenderability(
   return { renderable: true };
 }
 
-/**
- * Would core accept this exact option as an answer for this field?
- *
- * false means the choice is dead on arrival: the user can select it, review it,
- * and submit, and only then does the broker refuse. A form containing one is
- * refused instead, because filtering the option silently would change the
- * question the agent asked.
- *
- * Conservative by construction: it runs at render time on agent-supplied data,
- * so a wrong `true` only ever lets a form through that core may still refuse.
- * Core remains the authority on what a submitted answer satisfies.
- */
-export function optionViolatesFieldConstraints(
-  field: Extract<ChannelElicitationField, { kind: "single-select" }>,
-  value: string,
-): boolean {
-  // Code POINTS, matching core's validator: "😀".length is 2 in JS but one
-  // character per the JSON Schema spec.
-  const length = [...value].length;
-  if (field.minLength !== undefined && length < field.minLength) return true;
-  if (field.maxLength !== undefined && length > field.maxLength) return true;
-  // DELEGATED to core. An earlier version carried its own shape-only regexes —
-  // a date regex that accepted "2026-99-99" — which made a dead option look
-  // live, exactly the bug this function exists to prevent.
-  return !satisfiesElicitationFormat(field.format, value);
-}
+export { optionViolatesFieldConstraints };
 
-/**
- * The first collected answer core is guaranteed to reject, or null when every
- * answer satisfies its field.
- *
- * The review-page submit runs this BEFORE the card is withdrawn as "accepted".
- * Without it a user could review, submit, watch the card say Accepted, and only
- * then have the broker cancel the turn — the card contradicts the protocol
- * result, and nobody gets the chance to correct a typo. Core stays the
- * authority; this only asks its question while the form is still editable.
- *
- * Limited to what is deterministic and renderer-known, exactly like
- * `optionViolatesFieldConstraints`: the length bounds and the ACP known formats
- * through the shared predicate. Agent `pattern` is never executed (core refuses
- * it too — a resource-exhaustion vector), and a number's range is enforced by
- * the widget at input time.
- */
+/** Feishu's field model has no multi-select, but the shared validator is safe. */
 export function findRejectedAnswer(
   fields: readonly ChannelElicitationField[],
   values: Readonly<Record<string, unknown>>,
 ): { key: string; reason: string } | null {
-  for (const field of fields) {
-    if (!Object.hasOwn(values, field.key)) {
-      // Absent is a SKIP, legal for an optional field; a required gap is the
-      // caller's own missing-field check.
-      continue;
-    }
-    const value = values[field.key];
-    if (field.kind === "text") {
-      if (typeof value !== "string") continue;
-      const length = [...value].length;
-      if (field.minLength !== undefined && length < field.minLength) {
-        return { key: field.key, reason: `shorter than ${field.minLength} characters` };
-      }
-      if (field.maxLength !== undefined && length > field.maxLength) {
-        return { key: field.key, reason: `longer than ${field.maxLength} characters` };
-      }
-      if (!satisfiesElicitationFormat(field.format, value)) {
-        return { key: field.key, reason: `not a valid ${field.format ?? "string"}` };
-      }
-      continue;
-    }
-    if (field.kind === "single-select") {
-      if (typeof value !== "string") continue;
-      if (!field.options.some((option) => option.value === value)) {
-        return { key: field.key, reason: "not an offered option" };
-      }
-      if (!satisfiesElicitationFormat(field.format, value)) {
-        return { key: field.key, reason: `not a valid ${field.format ?? "string"}` };
-      }
-      continue;
-    }
-    if (field.kind === "multi-select") {
-      if (!Array.isArray(value)) continue;
-      for (const item of value) {
-        if (typeof item !== "string" || !field.options.some((option) => option.value === item)) {
-          return { key: field.key, reason: "not an offered option" };
-        }
-      }
-      continue;
-    }
-  }
-  return null;
+  return sharedFindRejectedAnswer(fields, values, { allowMultiSelect: true });
 }

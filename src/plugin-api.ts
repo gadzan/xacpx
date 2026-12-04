@@ -79,10 +79,52 @@ export type { PerfTracer } from "./perf/perf-tracer.js";
 export { createNoopPerfTracer } from "./perf/perf-tracer.js";
 export type { OrchestrationTaskRecord } from "./orchestration/orchestration-types.js";
 export type {
+  ChannelId,
   ChannelMediaAttachment,
   ChannelMediaKind,
+  MaybeArray,
   OutboundChannelMedia,
 } from "./channels/media-types.js";
+export { firstMediaOrUndefined, normalizeMediaArray } from "./channels/media-types.js";
+// Channel Kit media primitives. Plugins previously copied the store, the type
+// shape and the outbound path guard; a divergent copy could accept a path the
+// core writer had already refused. One implementation, exported here.
+export * from "./channels/kit/media.js";
+export { isMessageExpired, MessageDedup } from "./channels/kit/dedup.js";
+export type { MessageDedupOptions } from "./channels/kit/dedup.js";
+export { isAbortTrigger, isLikelyAbortText, ZH_ABORT_TRIGGER_WORDS } from "./channels/kit/abort.js";
+export {
+  booleanOptional,
+  enumValue,
+  isRecord,
+  nonNegativeNumber,
+  parsePositiveOptionalNumber,
+  positiveNumber,
+  stringArray,
+  stringOptional,
+  stringOrNullOptional,
+} from "./channels/kit/config.js";
+export { parseBooleanFlag, stringField, takeFlagValue } from "./channels/kit/cli.js";
+export { createChannelMessageCatalog } from "./channels/kit/locale.js";
+export type { ChannelMessageCatalog } from "./channels/kit/locale.js";
+export {
+  buildAnswerContent,
+  createAnswerMap,
+  createElicitationToken,
+  displayElicitationValue,
+  findRejectedAnswer,
+  hasAnswer,
+  isFormComplete,
+  isResolved,
+  markSkipped,
+  nextUnresolvedFieldKey,
+  optionViolatesFieldConstraints,
+  parseScalarElicitationAnswer,
+  recordAnswer,
+  remainingFieldCount,
+  trySettle,
+} from "./channels/kit/elicitation.js";
+export type { ElicitationAnswerState } from "./channels/kit/elicitation.js";
 export { readVersion } from "./version.js";
 export {
   acquireIpcGuard,

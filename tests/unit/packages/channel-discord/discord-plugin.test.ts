@@ -22,8 +22,8 @@ test("@ganglion/xacpx-channel-discord exports a valid plugin definition", () => 
 test("discord's core floor covers the runtime plugin-api exports it imports", () => {
   // `channel.ts` statically imports `createConversationExecutor` /
   // `resolveTurnLane` / `toDisplaySessionAlias`, and `elicitation-limits.ts`
-  // statically imports `satisfiesElicitationFormat` — RUNTIME named exports from
-  // `xacpx/plugin-api` added in 0.24.7-beta.0. ESM
+  // statically imports the shared answer-constraint validator — RUNTIME named
+  // exports from `xacpx/plugin-api`. ESM
   // resolves named exports during module linking, BEFORE the plugin's default
   // export is evaluated — so a floor that is too low lets the plugin load on a
   // core that then throws a link error the runtime version check never sees.
@@ -36,7 +36,7 @@ test("discord's core floor covers the runtime plugin-api exports it imports", ()
 
   const source = readFileSync("packages/channel-discord/src/elicitation-limits.ts", "utf8");
   expect(source).toContain('from "xacpx/plugin-api"');
-  expect(source).toContain("satisfiesElicitationFormat");
+  expect(source).toContain("optionViolatesFieldConstraints");
 
   // A core predating the export is rejected before the plugin is evaluated.
   expect(() => validateWeacpxPlugin(plugin, "@ganglion/xacpx-channel-discord", { currentXacpxVersion: "0.23.0" }))

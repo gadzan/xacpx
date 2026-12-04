@@ -6,7 +6,6 @@ import type {
   ChannelPermissionRequest,
   ChannelElicitationDecision,
   ChannelElicitationRequest,
-  ChannelElicitationValue,
   ConversationExecutor,
   CoordinatorMessageInput,
   CreateChannelDeps,
@@ -21,7 +20,7 @@ import type {
 } from "xacpx/plugin-api";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
-import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import type { DiscordChannelConfig, DiscordResolvedAccountConfig } from "./config.js";
 import { parseDiscordChannelConfig } from "./config.js";
@@ -34,7 +33,6 @@ import type {
   DiscordRoute,
   DiscordSelectActionRow,
   DiscordSelectInteraction,
-  OutboundBody,
 } from "./types.js";
 import type { DiscordBotIdentity, DiscordClientLike } from "./discord-client.js";
 import {
@@ -65,8 +63,6 @@ import {
 import type { PendingDiscordElicitation } from "./elicitation-state.js";
 import {
   createAnswerMap,
-  hasAnswer,
-  markSkipped,
   nextUnresolvedKey,
   recordAnswer,
   trySettle,
@@ -86,7 +82,7 @@ import {
 } from "./inbound.js";
 import { isLikelyAbortText } from "./abort-detect.js";
 import { t as getMessages, setChannelLocale } from "./i18n/index.js";
-import { RuntimeMediaStore, DEFAULT_IMAGE_MAX_BYTES, DEFAULT_ATTACHMENT_MAX_BYTES, DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE } from "./media-store.js";
+import { RuntimeMediaStore, DEFAULT_MAX_ATTACHMENTS_PER_MESSAGE } from "./media-store.js";
 import { resolveSafeOutboundMediaPath } from "./outbound-media-safety.js";
 import { normalizeMediaArray, type ChannelMediaAttachment } from "./media-types.js";
 import { downloadDiscordAttachment, extractDiscordAttachments, inferMediaKind } from "./media.js";
@@ -191,12 +187,6 @@ function formatScheduledFailureText(input: ScheduledChannelMessageInput, error: 
 
 function buildDiscordCompletionNotice(displayAlias: string, status: "done" | "error"): string {
   return status === "done" ? getMessages().completionDone(displayAlias) : getMessages().completionError(displayAlias);
-}
-
-function parseChatKeyToTarget(chatKey: string): DeliveryTarget | null {
-  const parsed = parseDiscordChatKey(chatKey);
-  if (!parsed) return null;
-  return { channelId: parsed.channelId, ...(parsed.guildId ? { guildId: parsed.guildId } : {}) };
 }
 
 /**
@@ -1805,7 +1795,6 @@ export class DiscordChannel implements MessageChannelRuntime {
     if (this.pendingElicitations.size === 0) return Promise.resolve();
     const entries = [...this.pendingElicitations.values()];
     this.pendingElicitations.clear();
-    const messages = getMessages();
     const drains: Array<Promise<void>> = [];
     for (const entry of entries) {
       if (!trySettle(entry)) continue;
@@ -1896,8 +1885,6 @@ export class DiscordChannel implements MessageChannelRuntime {
       throw new Error(`discord account "${route.accountId}" is not started; check channel.options.accounts and enabled flags`);
     }
 
-    const target: DeliveryTarget = { channelId: route.channelId, ...(route.guildId ? { guildId: route.guildId } : {}) };
-
     const deliverText = async (text: string | undefined): Promise<void> => {
       if (input.abortSignal?.aborted) return;
       const trimmed = text?.trim() ?? "";
@@ -1907,7 +1894,6 @@ export class DiscordChannel implements MessageChannelRuntime {
 
     await this.sendRouteText(input.chatKey, input.noticeText);
 
-    const effectiveReplyMode = resolveEffectiveReplyMode(runtime.account.replyMode);
     // Scheduled turns have no direct chat type; auto resolves to streaming.
     // We reuse same streaming path as normal turns but without preview complexity if not needed.
     // For now, scheduled turns go through agent.chat with reply handler that sends chunked text.

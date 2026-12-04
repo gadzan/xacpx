@@ -3,7 +3,6 @@ import {
   clearAllWeixinAccounts,
   DEFAULT_BASE_URL,
   listWeixinAccountIds,
-  loadWeixinAccount,
   normalizeAccountId,
   registerWeixinAccountId,
   resolveWeixinAccount,
