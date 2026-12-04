@@ -16,7 +16,6 @@ const DEFAULT_MAX_CHARS = 2000;
 const DEFAULT_MAX_LINES = 17;
 
 // Match opening fence line: ```lang\n
-const FENCE_OPEN_RE = /^```[^\n]*\n?$/;
 const FENCE_MARKER = "```";
 
 function isFenceLine(line: string): boolean {

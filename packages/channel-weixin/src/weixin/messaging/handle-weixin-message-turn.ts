@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import type { Agent, ChatRequest } from "xacpx/plugin-api";
+import type { ChatRequest } from "xacpx/plugin-api";
 import type { ConversationChannelAgent } from "xacpx/plugin-api";
 import { sendTyping } from "../api/api.js";
 import type { WeixinMessage, MessageItem } from "../api/types.js";

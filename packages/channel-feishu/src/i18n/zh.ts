@@ -1,20 +1,5 @@
 import type { FeishuMessages } from "./messages.js";
 
-/**
- * Chinese-language stop words used by abort-detect.ts. These are functional
- * input constants (not user-facing output) and are always active regardless
- * of the configured locale — a zh-speaking user can stop the bot in Chinese
- * even when the configured display language is English.
- */
-export const ZH_ABORT_TRIGGER_WORDS: ReadonlySet<string> = new Set([
-  "停止",
-  "停下",
-  "中断",
-  "取消",
-  "暂停",
-  "停一下",
-]);
-
 export const zh: FeishuMessages = {
   // ---- strings ----
   abortAck: "已停止当前任务。",

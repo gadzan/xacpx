@@ -1,15 +1,10 @@
 import type { ChannelRuntimeConfig, ChannelDoctorFinding } from "xacpx/plugin-api";
 import { parseDiscordChannelConfig } from "./config.js";
-import { parseBooleanFlag, takeFlagValue } from "./provider.js";
+import { parseBooleanFlag, stringField, takeFlagValue } from "./provider.js";
 import type { ChannelCliInput, ChannelCliIo, ChannelCliParseResult, ChannelCliProvider, ChannelCliValidationIssue } from "./provider.js";
 import { t } from "./i18n/index.js";
 
 const DISCORD_CHANNEL_LEVEL_OPTION_KEYS = ["dedupTtlMs", "dedupMaxEntries", "inboundExpiryMs", "defaultAccount", "accounts", "tuning"] as const;
-
-function stringField(input: ChannelCliInput, key: string): string | undefined {
-  const value = input[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

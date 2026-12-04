@@ -3,7 +3,6 @@ import type { AppLogger } from "xacpx/plugin-api";
 // Derived from AppLogger itself (rather than a hand-rolled Record<string, unknown>)
 // so this can never drift out of structural sync with the real sink it forwards to.
 type SinkContext = NonNullable<Parameters<AppLogger["debug"]>[2]>;
-type LogFn = (event: string, message: string, context?: SinkContext) => unknown;
 
 export interface WeixinLog {
   debug(event: string, message: string, context?: SinkContext): void;

@@ -2,6 +2,7 @@ import type { Messages } from "../../types";
 
 export const common = {
   localeName: "中文",
+  abortTriggers: () => ["停止", "停下", "中断", "取消", "暂停", "停一下"],
 } satisfies Messages["common"];
 
 export const hints = {

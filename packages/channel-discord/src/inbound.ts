@@ -81,9 +81,6 @@ export function evaluateDiscordAccessPolicy(input: {
         const roleOk = guildCfg.roles && senderRoleIds ? senderRoleIds.some((r) => guildCfg.roles!.includes(r)) : false;
         if (!userOk && !roleOk) return { allow: false, reason: "sender_not_allowlisted" };
       }
-      // Check channel-level policy if present
-      const channelCfg = guildCfg.channels?.[route.channelId];
-      // channel policy doesn't block, just affects requireMention elsewhere; allow always when guild allows
     }
   }
 

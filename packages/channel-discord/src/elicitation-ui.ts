@@ -19,13 +19,14 @@
  *   3. A custom-id token is NOT authorization. Every click re-checks the
  *      platform-authenticated user id against the stored initiator.
  */
-import { randomUUID } from "node:crypto";
-
-import type {
-  ChannelElicitationDecision,
-  ChannelElicitationField,
-  ChannelElicitationRequest,
-  ChannelElicitationValue,
+import {
+  createElicitationToken,
+  displayElicitationValue,
+  parseScalarElicitationAnswer,
+  type ChannelElicitationDecision,
+  type ChannelElicitationField,
+  type ChannelElicitationRequest,
+  type ChannelElicitationValue,
 } from "xacpx/plugin-api";
 
 import type {
@@ -89,9 +90,7 @@ const ACTION_SEGMENTS: Record<ElicitationUiAction, string> = {
  */
 const ELICITATION_MODAL_ACTION = "modal";
 
-export function createElicitationToken(): string {
-  return randomUUID().replace(/-/g, "");
-}
+export { createElicitationToken };
 
 /**
  * Build a custom id from token + revision + routing identity only. Deliberately
@@ -729,10 +728,7 @@ export function hintForField(field: ChannelElicitationField): string {
 }
 
 /** Render a collected value as literal text for a card. */
-export function displayValue(value: ChannelElicitationValue | readonly string[]): string {
-  if (Array.isArray(value)) return value.join(", ");
-  return String(value);
-}
+export const displayValue = displayElicitationValue;
 
 /**
  * Build the String Select for a select-kind field.
@@ -942,35 +938,10 @@ export function buildElicitationModal(
  * pass on a form the user never filled in.
  */
 export function parseModalAnswer(field: ChannelElicitationField, raw: string): ChannelElicitationValue | undefined {
-  switch (field.kind) {
-    case "number": {
-      const trimmed = raw.trim();
-      if (trimmed.length === 0) return undefined;
-      const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) return undefined;
-      // `integer` is the field's own flag: the plugin contract has no separate
-      // integer kind, so a fractional answer to an integer field is rejected
-      // rather than silently rounded.
-      if (field.integer && !Number.isInteger(parsed)) return undefined;
-      // The field's own bounds are enforced here as well as by core, so an
-      // out-of-range value is rejected before the user is asked to submit.
-      if (field.minimum !== undefined && parsed < field.minimum) return undefined;
-      if (field.maximum !== undefined && parsed > field.maximum) return undefined;
-      return parsed;
-    }
-    case "boolean": {
-      const trimmed = raw.trim();
-      if (/^(true|yes|y|1)$/i.test(trimmed)) return true;
-      if (/^(false|no|n|0)$/i.test(trimmed)) return false;
-      return undefined;
-    }
-    case "multi-select":
-      return raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
-    default:
-      // Text: the exact string the user typed. `""` is a legal answer under
-      // `minLength: 0`, so it is returned rather than dropped.
-      return raw;
+  if (field.kind === "multi-select") {
+    return raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
   }
+  return parseScalarElicitationAnswer(field, raw);
 }
 
 /**

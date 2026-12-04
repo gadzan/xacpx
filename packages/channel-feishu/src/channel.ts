@@ -28,7 +28,6 @@ import {
   type FeishuCardActionRuntime,
 } from "./card-action-host.js";
 import type { ChannelElicitationMode } from "xacpx/plugin-api";
-import { checkElicitationRenderability } from "./elicitation-limits.js";
 import { buildCardMessageContent } from "./card/card-builder.js";
 import {
   FeishuElicitationRenderer,

@@ -58,59 +58,19 @@ export interface YuanbaoChannelConfig extends YuanbaoAccountConfig {
 }
 
 import { t } from "./i18n/index.js";
+import {
+  booleanOptional,
+  enumValue,
+  isRecord,
+  nonNegativeNumber,
+  positiveNumber,
+  stringArray,
+  stringOptional,
+} from "xacpx/plugin-api";
 
 const DEFAULT_API_DOMAIN = "bot.yuanbao.tencent.com";
 const DEFAULT_WS_URL = "wss://bot-wss.yuanbao.tencent.com/wss/connection";
 const DEFAULT_ACCOUNT_ID = "default";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function stringOptional(raw: unknown, path: string): string | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string") throw new Error(`${path} must be a string`);
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function booleanOptional(raw: unknown, path: string): boolean | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "boolean") throw new Error(`${path} must be a boolean`);
-  return raw;
-}
-
-function positiveNumber(raw: unknown, path: string, fallback: number): number {
-  if (raw === undefined) return fallback;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
-    throw new Error(`${path} must be a positive number`);
-  }
-  return raw;
-}
-
-function nonNegativeNumber(raw: unknown, path: string, fallback: number): number {
-  if (raw === undefined) return fallback;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
-    throw new Error(`${path} must be a non-negative number`);
-  }
-  return raw;
-}
-
-function enumValue<T extends string>(raw: unknown, path: string, allowed: readonly T[], fallback: T): T {
-  if (raw === undefined) return fallback;
-  if (typeof raw !== "string" || !allowed.includes(raw as T)) {
-    throw new Error(`${path} must be one of: ${allowed.join(", ")}`);
-  }
-  return raw as T;
-}
-
-function stringArray(raw: unknown, path: string): string[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string")) {
-    throw new Error(`${path} must be an array of strings`);
-  }
-  return raw.map((item) => item.trim()).filter(Boolean);
-}
 
 function parseGatewayModule(raw: unknown): string | undefined {
   const module = stringOptional(raw, "channel.options.gatewayModule");

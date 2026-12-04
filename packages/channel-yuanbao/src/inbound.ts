@@ -63,10 +63,6 @@ function bestImageEntry(elem: YuanbaoMsgBodyElement): { url: string; size?: numb
   return { url: original.url, ...(typeof original.size === "number" ? { size: original.size } : {}) };
 }
 
-function bestImageUrl(elem: YuanbaoMsgBodyElement): string | undefined {
-  return bestImageEntry(elem)?.url;
-}
-
 export function extractYuanbaoContent(msgBody: YuanbaoMsgBodyElement[] | undefined, botId?: string): YuanbaoExtractedContent {
   const textParts: string[] = [];
   const mentions: Array<{ text: string; userId?: string }> = [];

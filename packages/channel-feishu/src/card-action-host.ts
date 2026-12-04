@@ -68,7 +68,7 @@
  * never become a card interaction.
  */
 
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createDecipheriv, createHash } from "node:crypto";
 

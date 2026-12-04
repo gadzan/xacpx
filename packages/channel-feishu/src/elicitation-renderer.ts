@@ -34,14 +34,15 @@
  *   - A form the platform cannot express faithfully is refused before anything
  *     is sent, rather than silently reshaped.
  */
-import type {
-  ChannelElicitationDecision,
-  ChannelElicitationField,
-  ChannelElicitationRequest,
-  ChannelElicitationValue,
+import {
+  createElicitationToken,
+  parseScalarElicitationAnswer,
+  type ChannelElicitationDecision,
+  type ChannelElicitationField,
+  type ChannelElicitationRequest,
+  type ChannelElicitationValue,
 } from "xacpx/plugin-api";
 
-import { t as getMessages } from "./i18n/index.js";
 import {
   checkElicitationRenderability,
   fitsCardBudget,
@@ -104,20 +105,7 @@ export interface FeishuElicitationAction {
   formValues: Record<string, string>;
 }
 
-export function createElicitationToken(): string {
-  // 32 hex chars, matching the Discord renderer's token shape.
-  return cryptoRandomId();
-}
-
-function cryptoRandomId(): string {
-  const nodeCrypto = globalThis.crypto;
-  if (nodeCrypto && typeof nodeCrypto.randomUUID === "function") {
-    return nodeCrypto.randomUUID().replace(/-/g, "");
-  }
-  // Deterministic-looking fallback is not acceptable for a correlation handle;
-  // absence of Web Crypto in a Node runtime is a broken environment.
-  throw new Error("crypto.randomUUID unavailable: cannot mint an elicitation token");
-}
+export { createElicitationToken };
 
 /**
  * Read the action a verified callback carries.
@@ -202,27 +190,7 @@ export function parseElicitationAction(
  * two are never conflated.
  */
 export function parseFormAnswer(field: ChannelElicitationField, raw: string): ChannelElicitationValue | undefined {
-  switch (field.kind) {
-    case "number": {
-      const trimmed = raw.trim();
-      if (trimmed.length === 0) return undefined;
-      const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) return undefined;
-      if (field.integer && !Number.isInteger(parsed)) return undefined;
-      if (field.minimum !== undefined && parsed < field.minimum) return undefined;
-      if (field.maximum !== undefined && parsed > field.maximum) return undefined;
-      return parsed;
-    }
-    case "boolean": {
-      const trimmed = raw.trim();
-      if (/^(true|yes|y|1)$/i.test(trimmed)) return true;
-      if (/^(false|no|n|0)$/i.test(trimmed)) return false;
-      return undefined;
-    }
-    default:
-      // Text: exactly what the user typed, including an empty string.
-      return raw;
-  }
+  return parseScalarElicitationAnswer(field, raw);
 }
 
 /**

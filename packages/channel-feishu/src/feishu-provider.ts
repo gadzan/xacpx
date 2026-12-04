@@ -1,5 +1,5 @@
 import type { ChannelRuntimeConfig } from "xacpx/plugin-api";
-import { parseBooleanFlag, takeFlagValue, type ChannelCliInput, type ChannelCliIo, type ChannelCliParseResult, type ChannelCliProvider, type ChannelCliValidationIssue } from "./provider.js";
+import { parseBooleanFlag, stringField, takeFlagValue, type ChannelCliInput, type ChannelCliIo, type ChannelCliParseResult, type ChannelCliProvider, type ChannelCliValidationIssue } from "./provider.js";
 import { t } from "./i18n/index.js";
 
 const DEFAULT_FEISHU_DOMAIN = "feishu";
@@ -7,11 +7,6 @@ const DEFAULT_FEISHU_DEDUP_TTL_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_FEISHU_DEDUP_MAX_ENTRIES = 5000;
 
 const FEISHU_CHANNEL_LEVEL_OPTION_KEYS = ["textMessageFormat", "dedupTtlMs", "dedupMaxEntries", "defaultAccount", "accounts"] as const;
-
-function stringField(input: ChannelCliInput, key: string): string | undefined {
-  const value = input[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
 
 export const feishuCliProvider: ChannelCliProvider = {
   type: "feishu",

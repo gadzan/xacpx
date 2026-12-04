@@ -1,4 +1,4 @@
-import { getLocale, type Locale } from "xacpx/plugin-api";
+import { createChannelMessageCatalog } from "xacpx/plugin-api";
 
 const en = {
   login: {
@@ -116,17 +116,13 @@ const zh: typeof en = {
   },
 };
 
-let activeLocale: Locale | null = null;
+const catalog = createChannelMessageCatalog(en, zh);
 
 /** Called by the channel at start() with ChannelStartInput.locale. */
-export function setChannelLocale(locale: Locale): void {
-  activeLocale = locale;
-}
+export const setChannelLocale = catalog.setChannelLocale;
 
-export function getChannelLocale(): Locale {
-  return activeLocale ?? getLocale();
-}
+export const getChannelLocale = catalog.getChannelLocale;
 
 export function t(): typeof en {
-  return getChannelLocale() === "zh" ? zh : en;
+  return catalog.t();
 }

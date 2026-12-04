@@ -1,29 +1,15 @@
-import type {
-  ChannelCliInput,
-  ChannelCliIo,
-  ChannelCliParseResult,
-  ChannelCliProvider,
-  ChannelCliValidationIssue,
-  ChannelRuntimeConfig,
+import {
+  parseBooleanFlag,
+  stringField,
+  takeFlagValue,
+  type ChannelCliInput,
+  type ChannelCliIo,
+  type ChannelCliParseResult,
+  type ChannelCliProvider,
+  type ChannelCliValidationIssue,
+  type ChannelRuntimeConfig,
 } from "xacpx/plugin-api";
 import { t } from "./i18n/index.js";
-
-function parseBooleanFlag(value: string, flagName: string): { ok: true; value: boolean } | { ok: false; message: string } {
-  if (value === "true") return { ok: true, value: true };
-  if (value === "false") return { ok: true, value: false };
-  return { ok: false, message: `${flagName} must be true or false` };
-}
-
-function takeFlagValue(args: string[], index: number, flagName: string): { ok: true; value: string; nextIndex: number } | { ok: false; message: string } {
-  const value = args[index + 1];
-  if (!value || value.startsWith("--")) return { ok: false, message: `${flagName} requires a value` };
-  return { ok: true, value, nextIndex: index + 1 };
-}
-
-function stringField(input: ChannelCliInput, key: string): string | undefined {
-  const value = input[key];
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
 
 function numberField(input: ChannelCliInput, key: string): number | undefined {
   const value = input[key];

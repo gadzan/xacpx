@@ -15,7 +15,7 @@ import { t } from "../../i18n/index.js";
 
 import { buildFinalHeadsUp } from "./final-heads-up.js";
 import type { PendingFinalChunk } from "./quota-manager.js";
-import { toggleDebugMode, isDebugMode } from "./debug-mode.js";
+import { toggleDebugMode } from "./debug-mode.js";
 import { sendMessageWeixin } from "./send.js";
 
 export interface SlashCommandResult {

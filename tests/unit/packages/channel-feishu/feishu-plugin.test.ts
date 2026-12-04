@@ -20,8 +20,8 @@ test("@ganglion/xacpx-channel-feishu declares compatibility metadata", () => {
 test("feishu's core floor covers the runtime plugin-api exports it imports", () => {
   // `channel.ts` statically imports `createConversationExecutor` /
   // `resolveTurnLane` / `toDisplaySessionAlias`, and `elicitation-limits.ts`
-  // statically imports `satisfiesElicitationFormat` — RUNTIME named exports from
-  // `xacpx/plugin-api` added in 0.24.7-beta.0. ESM
+  // statically imports the shared answer-constraint validator — RUNTIME named
+  // exports from `xacpx/plugin-api`. ESM
   // resolves named exports during module linking, BEFORE the plugin's default
   // export is evaluated — so a version floor that is too low would load on a core
   // that then throws a link error the runtime version check never sees.
@@ -32,7 +32,7 @@ test("feishu's core floor covers the runtime plugin-api exports it imports", () 
 
   const source = readFileSync("packages/channel-feishu/src/elicitation-limits.ts", "utf8");
   expect(source).toContain('from "xacpx/plugin-api"');
-  expect(source).toContain("satisfiesElicitationFormat");
+  expect(source).toContain("optionViolatesFieldConstraints");
 
   // Both compatibility gates reject a core that predates the export.
   expect(() => validateWeacpxPlugin(plugin, "@ganglion/xacpx-channel-feishu", { currentXacpxVersion: "0.23.0" })).toThrow();

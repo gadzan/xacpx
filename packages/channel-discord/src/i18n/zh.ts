@@ -1,14 +1,5 @@
 import type { DiscordMessages } from "./messages.js";
 
-export const ZH_ABORT_TRIGGER_WORDS: ReadonlySet<string> = new Set([
-  "停止",
-  "停下",
-  "中断",
-  "取消",
-  "暂停",
-  "停一下",
-]);
-
 export const zh: DiscordMessages = {
   abortAck: "已停止当前任务。",
   errorFootnote: (tail) => `_错误:${tail}_`,

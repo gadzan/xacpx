@@ -37,14 +37,13 @@ import type {
   ChannelElicitationRequest,
   ChannelElicitationValue,
 } from "xacpx/plugin-api";
+import { displayElicitationValue } from "xacpx/plugin-api";
 
 import { t as getMessages } from "./i18n/index.js";
 import {
   escapeFeishuCardText,
-  escapedLength,
   FEISHU_CARD_BODY_MAX_CHARS,
   FEISHU_INPUT_MAX_LENGTH,
-  FEISHU_INPUT_PLACEHOLDER_MAX,
   FEISHU_TEXT_CONTENT_MAX,
 } from "./elicitation-limits.js";
 import { createAnswerMap, formComponentName } from "./elicitation-state.js";
@@ -70,10 +69,6 @@ export type ElicitationUiAction =
   | "cancel";
 
 const MAX_CARD_CHARS = FEISHU_CARD_BODY_MAX_CHARS;
-
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
-}
 
 /**
  * Bound an ALREADY-ESCAPED string without escaping it again.
@@ -505,10 +500,7 @@ export function buildElicitationTerminalCard(
   return inertCard(title, [title]);
 }
 
-export function displayValue(value: ChannelElicitationValue | readonly string[]): string {
-  if (Array.isArray(value)) return value.join(", ");
-  return String(value);
-}
+export const displayValue = displayElicitationValue;
 
 /**
  * Which option a select shows as current.
