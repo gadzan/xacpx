@@ -1,0 +1,952 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { DbService, DbSession } from "./db";
+import type {
+  AcceptInput,
+  AcceptResult,
+  AddMemberInput,
+  Attempt,
+  Claim,
+  CreateProfileInput,
+  CreateThreadInput,
+  CreateWorkspaceInput,
+  ForkInput,
+  ForkResult,
+  Member,
+  Profile,
+  RouteResult,
+  SettleInput,
+  Thread,
+  ThreadEvent,
+  ThreadHooks,
+  ThreadService,
+  TimelineInput,
+  TimelineResult,
+  Turn,
+  WorkItem,
+  Workspace,
+} from "./types";
+import {
+  toAttempt,
+  toEvent,
+  toMember,
+  toProfile,
+  toThread,
+  toTurn,
+  toWorkItem,
+  toWorkspace,
+  type AttemptRow,
+  type EventRow,
+  type MemberRow,
+  type ProfileRow,
+  type ThreadRow,
+  type TurnRow,
+  type WorkItemRow,
+  type WorkspaceRow,
+} from "./rows";
+import {
+  aggregateTurnStatus,
+  assertAttemptTransition,
+  assertTurnTransition,
+  assertWorkItemTransition,
+  isTurnTerminal,
+  isWorkItemTerminal,
+  recoveryAction,
+} from "./transitions";
+
+const now = (): string => new Date().toISOString();
+const id = (prefix: string): string => `${prefix}_${randomUUID()}`;
+const jsonText = (value: unknown): string | null => value === undefined ? null : JSON.stringify(value);
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function metadataValue(raw: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    return objectValue(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function fingerprint(input: AcceptInput): string {
+  return createHash("sha256").update(JSON.stringify({
+    threadId: input.threadId,
+    memberId: input.memberId,
+    text: input.text,
+    kind: input.kind ?? "prompt",
+    sideEffectClass: input.sideEffectClass ?? "unknown",
+    effectProvenance: input.effectProvenance,
+    payload: input.payload,
+  })).digest("hex");
+}
+
+export class SqliteThreadService implements ThreadService {
+  private readonly routingTurns = new Set<string>();
+
+  constructor(private readonly db: DbService, private readonly hooks: ThreadHooks = {}) {}
+
+  createThread(input: CreateThreadInput): Thread {
+    return this.db.transaction((db) => {
+      const timestamp = now();
+      const threadId = input.id ?? id("th");
+      const policy = input.policy ?? {};
+      if (input.kind === "topic" && !input.parentThreadId) throw new Error("topic requires parentThreadId");
+      this.requireWorkspace(db, input.workspaceId);
+      if (input.parentThreadId) {
+        const parent = this.requireThread(db, input.parentThreadId);
+        this.assertThreadUsable(db, parent);
+      }
+      db.run(`INSERT INTO threads(
+        id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        threadId,
+        input.kind,
+        input.parentThreadId ?? null,
+        input.title,
+        input.workspaceId,
+        JSON.stringify(policy),
+        jsonText(policy.switch),
+        input.executionInstanceId ?? null,
+        input.executionDriver ?? null,
+        timestamp,
+        timestamp,
+      ]);
+      return this.requireThread(db, threadId);
+    });
+  }
+
+  createProfile(input: CreateProfileInput): Profile {
+    return this.db.transaction((db) => {
+      const timestamp = now();
+      const profileId = input.id ?? id("pf");
+      db.run(`INSERT INTO profiles(
+        id, name, agent, driver, model, effort, persona, instructions, avatar, workspace_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        profileId,
+        input.name,
+        input.agent,
+        input.driver,
+        input.model ?? null,
+        input.effort ?? null,
+        input.persona ?? null,
+        input.instructions ?? null,
+        jsonText(input.avatar),
+        input.workspaceId,
+        timestamp,
+        timestamp,
+      ]);
+      return this.requireProfile(db, profileId);
+    });
+  }
+
+  createWorkspace(input: CreateWorkspaceInput): Workspace {
+    return this.db.transaction((db) => {
+      const timestamp = now();
+      const workspaceId = input.id ?? id("ws");
+      db.run(`INSERT INTO workspaces(
+        id, name, path, kind, parent_workspace_id, branch, execution_instance_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        workspaceId,
+        input.name,
+        input.path,
+        input.kind ?? "registered",
+        input.parentWorkspaceId ?? null,
+        input.branch ?? null,
+        input.executionInstanceId ?? null,
+        timestamp,
+        timestamp,
+      ]);
+      return this.requireWorkspace(db, workspaceId);
+    });
+  }
+
+  addMember(input: AddMemberInput): Member {
+    return this.db.transaction((db) => {
+      const thread = this.requireThread(db, input.threadId);
+      const profile = this.requireProfile(db, input.profileId);
+      this.assertThreadUsable(db, thread);
+      if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
+      const memberId = input.id ?? id("mb");
+      db.run(`INSERT INTO members(id, thread_id, profile_id, role, runtime_binding_json)
+        VALUES (?, ?, ?, ?, ?)`, [
+        memberId,
+        input.threadId,
+        input.profileId,
+        input.role ?? "member",
+        jsonText(input.runtimeBinding),
+      ]);
+      return this.requireMember(db, memberId);
+    });
+  }
+
+  getThread(threadId: string): Thread {
+    return this.db.transaction((db) => this.requireThread(db, threadId), "deferred");
+  }
+
+  accept(input: AcceptInput): AcceptResult {
+    const contentFingerprint = fingerprint(input);
+    const requestFingerprint = input.fingerprint !== undefined
+      ? createHash("sha256").update(`${input.fingerprint}\0${contentFingerprint}`).digest("hex")
+      : contentFingerprint;
+    return this.db.transaction((db) => {
+      const receipt = db.get<{ fingerprint: string; result_ref: string | null }>(
+        "SELECT fingerprint, result_ref FROM receipts WHERE scope = ? AND source = ? AND request_id = ?",
+        [input.scope, input.source, input.requestId],
+      );
+      if (receipt) {
+        if (receipt.fingerprint !== requestFingerprint) throw new Error("request fingerprint conflict");
+        if (!receipt.result_ref) throw new Error("receipt has no result");
+        const existing = db.get<{ id: string }>("SELECT id FROM turns WHERE id = ?", [receipt.result_ref]);
+        if (existing) return { turnId: receipt.result_ref, replayed: true };
+        db.run("DELETE FROM receipts WHERE scope = ? AND source = ? AND request_id = ?", [input.scope, input.source, input.requestId]);
+      }
+
+      const thread = this.requireThread(db, input.threadId);
+      const member = this.requireMember(db, input.memberId);
+      if (member.threadId !== thread.id) throw new Error("member does not belong to thread");
+      this.assertUsable(db, thread, member);
+      const timestamp = now();
+      const turnId = id("tu");
+      const workItemId = id("wi");
+      const attemptId = id("at");
+      const kind = input.kind ?? "prompt";
+      db.run(`INSERT INTO turns(id, thread_id, kind, status, request_id, clear_epoch, created_at, updated_at)
+        VALUES (?, ?, ?, 'accepted', ?, ?, ?, ?)`, [
+        turnId,
+        thread.id,
+        kind,
+        input.requestId,
+        thread.clearEpoch,
+        timestamp,
+        timestamp,
+      ]);
+      db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'queued', ?, ?)`, [workItemId, turnId, thread.id, member.id, timestamp, timestamp]);
+      db.run(`INSERT INTO attempts(id, work_item_id, status, side_effect_class, result_json, created_at, updated_at)
+        VALUES (?, ?, 'pending', ?, ?, ?, ?)`, [
+        attemptId,
+        workItemId,
+        input.sideEffectClass ?? "unknown",
+        JSON.stringify({ origin: "human", effectProvenance: input.effectProvenance }),
+        timestamp,
+        timestamp,
+      ]);
+      this.appendEvent(db, thread.id, {
+        turnId,
+        workItemId,
+        kind: "message",
+        actor: "human",
+        payload: { text: input.text, metadata: input.payload },
+      });
+      db.run(`INSERT INTO receipts(scope, source, request_id, fingerprint, result_ref, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)`, [
+        input.scope,
+        input.source,
+        input.requestId,
+        requestFingerprint,
+        turnId,
+        timestamp,
+      ]);
+      return { turnId, replayed: false };
+    });
+  }
+
+  async route(turnId: string, requestedMemberIds?: string[]): Promise<RouteResult> {
+    if (this.routingTurns.has(turnId)) throw new Error("route already in progress");
+    this.routingTurns.add(turnId);
+    try {
+      return await this.routeLocked(turnId, requestedMemberIds);
+    } finally {
+      this.routingTurns.delete(turnId);
+    }
+  }
+
+  private async routeLocked(turnId: string, requestedMemberIds?: string[]): Promise<RouteResult> {
+    const initial = this.db.transaction((db) => {
+      const turn = this.requireTurn(db, turnId);
+      const thread = this.requireThread(db, turn.threadId);
+      const liveMemberIds = db.all<{ member_id: string; status: WorkItem["status"] }>(
+        "SELECT member_id, status FROM work_items WHERE turn_id = ? ORDER BY created_at, id",
+        [turnId],
+      ).filter((row) => !isWorkItemTerminal(row.status)).map((row) => row.member_id);
+      return { turn, thread, liveMemberIds };
+    }, "deferred");
+    const decision = this.hooks.route
+      ? await this.hooks.route({ thread: initial.thread, turn: initial.turn, requestedMemberIds })
+      : { memberIds: requestedMemberIds ?? initial.liveMemberIds };
+    const memberIds = [...new Set(decision.memberIds)];
+    if (memberIds.length === 0) throw new Error("route requires at least one member");
+
+    return this.db.transaction((db) => {
+      const thread = this.requireThread(db, initial.thread.id);
+      const turn = this.requireTurn(db, turnId);
+      if (turn.status !== "accepted" && turn.status !== "routing") throw new Error("turn is not routable");
+      if (turn.clearEpoch !== thread.clearEpoch) throw new Error("stale turn epoch");
+      this.assertThreadUsable(db, thread);
+      const existingRows = db.all<WorkItemRow>(
+        "SELECT * FROM work_items WHERE turn_id = ? AND status != 'cancelled' ORDER BY created_at, id",
+        [turnId],
+      );
+      const liveAttempt = db.get<{ id: string }>(`SELECT a.id FROM attempts a
+        JOIN work_items w ON w.id = a.work_item_id
+        WHERE w.turn_id = ? AND a.status IN ('claimed', 'started') LIMIT 1`, [turnId]);
+      if (liveAttempt) throw new Error("cannot route started work");
+      const existing = new Map(existingRows
+        .filter((row) => !isWorkItemTerminal(row.status))
+        .map((row) => [row.member_id, row]));
+      const terminal = new Map<string, WorkItemRow[]>();
+      for (const row of existingRows) {
+        if (!isWorkItemTerminal(row.status)) continue;
+        terminal.set(row.member_id, [...(terminal.get(row.member_id) ?? []), row]);
+      }
+      const timestamp = now();
+      const workItemIds: string[] = [];
+      for (const row of existingRows) {
+        if (isWorkItemTerminal(row.status) || memberIds.includes(row.member_id)) continue;
+        db.run("UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE work_item_id = ? AND status = 'pending'", [timestamp, row.id]);
+        db.run("UPDATE work_items SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = ?", [timestamp, row.id, row.status]);
+      }
+      for (const memberId of memberIds) {
+        const member = this.requireMember(db, memberId);
+        if (member.threadId !== thread.id) throw new Error("route member does not belong to thread");
+        this.assertUsable(db, thread, member);
+        const found = existing.get(memberId);
+        if (found) {
+          workItemIds.push(found.id);
+          continue;
+        }
+        const prior = terminal.get(memberId) ?? [];
+        if (prior.some((row) => row.status !== "failed")) throw new Error("cannot reroute member with terminal work");
+        const workItemId = id("wi");
+        db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'queued', ?, ?)`, [workItemId, turnId, thread.id, memberId, timestamp, timestamp]);
+        db.run(`INSERT INTO attempts(id, work_item_id, status, result_json, created_at, updated_at)
+          VALUES (?, ?, 'pending', ?, ?, ?)`, [id("at"), workItemId, JSON.stringify({ origin: "router" }), timestamp, timestamp]);
+        workItemIds.push(workItemId);
+      }
+      assertTurnTransition(turn.status, "routing");
+      const changed = db.run("UPDATE turns SET status = 'routing', revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [timestamp, turnId, turn.status]);
+      if (Number(changed.changes) !== 1) throw new Error("route CAS failed");
+      this.appendEvent(db, thread.id, { turnId, kind: "route", actor: "system", payload: { memberIds } });
+      return { turnId, workItemIds };
+    });
+  }
+
+  claim(ownerId: string, leaseMs = 30_000): Claim | undefined {
+    if (!ownerId) throw new Error("ownerId is required");
+    if (!Number.isFinite(leaseMs) || leaseMs <= 0) throw new Error("leaseMs must be positive");
+    return this.db.transaction((db) => {
+      this.recoverExpiredInTx(db, now());
+      const rows = db.all<AttemptRow>(`SELECT a.* FROM attempts a
+        JOIN work_items w ON w.id = a.work_item_id
+        JOIN turns t ON t.id = w.turn_id
+        WHERE a.status = 'pending' AND w.status = 'queued'
+          AND t.status IN ('accepted', 'routing', 'running')
+        ORDER BY w.created_at, w.id, a.created_at, a.id`);
+      let selected: { row: AttemptRow; workItem: WorkItem; turn: Turn; thread: Thread; member: Member } | undefined;
+      for (const row of rows) {
+        const workItem = this.requireWorkItem(db, row.work_item_id);
+        const turn = this.requireTurn(db, workItem.turnId);
+        const thread = this.requireThread(db, turn.threadId);
+        if (this.routingTurns.has(turn.id)) continue;
+        if (turn.clearEpoch !== thread.clearEpoch) continue;
+        const member = this.requireMember(db, workItem.memberId);
+        try {
+          this.assertUsable(db, thread, member);
+        } catch {
+          continue;
+        }
+        selected = { row, workItem, turn, thread, member };
+        break;
+      }
+      if (!selected) return undefined;
+      const { row, turn, thread } = selected;
+      const timestamp = now();
+      const leaseExpiresAt = new Date(Date.parse(timestamp) + leaseMs).toISOString();
+      const changed = db.run(`UPDATE attempts SET status = 'claimed', owner_id = ?, lease_expires_at = ?,
+        generation = generation + 1, updated_at = ? WHERE id = ? AND status = 'pending'`, [
+        ownerId,
+        leaseExpiresAt,
+        timestamp,
+        row.id,
+      ]);
+      if (Number(changed.changes) !== 1) throw new Error("claim CAS failed");
+      return {
+        attemptId: row.id,
+        workItemId: row.work_item_id,
+        turnId: turn.id,
+        threadId: thread.id,
+        generation: row.generation + 1,
+        ownerId,
+        leaseExpiresAt,
+        clearEpoch: thread.clearEpoch,
+        sideEffectClass: row.side_effect_class,
+      };
+    });
+  }
+
+  async start(claim: Claim): Promise<Attempt> {
+    const before = this.db.transaction((db) => {
+      const attempt = this.requireAttempt(db, claim.attemptId);
+      const workItem = this.requireWorkItem(db, attempt.workItemId);
+      const turn = this.requireTurn(db, workItem.turnId);
+      const thread = this.requireThread(db, turn.threadId);
+      this.assertClaim(db, claim, attempt, workItem, turn, thread, now());
+      this.assertUsable(db, thread, this.requireMember(db, workItem.memberId));
+      if (isTurnTerminal(turn.status)) throw new Error("turn is terminal");
+      return { attempt, workItem, turn, thread };
+    }, "deferred");
+    let decision: Awaited<ReturnType<NonNullable<ThreadHooks["beforeTurn"]>>>;
+    try {
+      decision = this.hooks.beforeTurn
+        ? await this.hooks.beforeTurn({ claim, thread: before.thread, turn: before.turn, workItem: before.workItem })
+        : undefined;
+    } catch (error) {
+      this.failClaim(claim, error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+    if (decision?.veto) {
+      this.failClaim(claim, decision.veto);
+      throw new Error(decision.veto);
+    }
+    return this.db.transaction((db) => {
+      const timestamp = now();
+      const attempt = this.requireAttempt(db, claim.attemptId);
+      const workItem = this.requireWorkItem(db, attempt.workItemId);
+      const turn = this.requireTurn(db, workItem.turnId);
+      const thread = this.requireThread(db, turn.threadId);
+      this.assertClaim(db, claim, attempt, workItem, turn, thread, timestamp);
+      this.assertUsable(db, thread, this.requireMember(db, workItem.memberId));
+      if (isTurnTerminal(turn.status)) throw new Error("turn is terminal");
+      assertAttemptTransition(attempt.status, "started");
+      assertWorkItemTransition(workItem.status, "running");
+      assertTurnTransition(turn.status, "running");
+      const result = {
+        ...objectValue(attempt.result),
+        annotations: {
+          ...objectValue(objectValue(attempt.result).annotations),
+          ...(decision?.annotations ?? {}),
+        },
+        startedAt: timestamp,
+      };
+      const attemptChanged = db.run(`UPDATE attempts SET status = 'started', result_json = ?, updated_at = ?
+        WHERE id = ? AND status = 'claimed' AND generation = ? AND owner_id = ?`, [
+        JSON.stringify(result),
+        timestamp,
+        attempt.id,
+        claim.generation,
+        claim.ownerId,
+      ]);
+      if (Number(attemptChanged.changes) !== 1) throw new Error("start CAS failed");
+      const workChanged = db.run("UPDATE work_items SET status = 'running', updated_at = ? WHERE id = ? AND status = ?", [timestamp, workItem.id, workItem.status]);
+      if (Number(workChanged.changes) !== 1) throw new Error("work item CAS failed");
+      if (!isTurnTerminal(turn.status)) {
+        const turnChanged = db.run("UPDATE turns SET status = 'running', revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [timestamp, turn.id, turn.status]);
+        if (Number(turnChanged.changes) !== 1) throw new Error("turn CAS failed");
+      }      this.appendEvent(db, thread.id, {
+        turnId: turn.id,
+        workItemId: workItem.id,
+        kind: "turn.started",
+        actor: claim.ownerId,
+        payload: { attemptId: attempt.id, generation: claim.generation },
+      });
+      return this.requireAttempt(db, attempt.id);
+    });
+  }
+
+  async settle(input: SettleInput): Promise<void> {
+    const settled = this.db.transaction((db) => {
+      const timestamp = now();
+      const attempt = this.requireAttempt(db, input.claim.attemptId);
+      const workItem = this.requireWorkItem(db, attempt.workItemId);
+      const turn = this.requireTurn(db, workItem.turnId);
+      const thread = this.requireThread(db, turn.threadId);
+      if (attempt.ownerId !== input.claim.ownerId || attempt.generation !== input.claim.generation) {
+        throw new Error("stale claim");
+      }
+      if (attempt.workItemId !== input.claim.workItemId || workItem.turnId !== input.claim.turnId || turn.threadId !== input.claim.threadId) {
+        throw new Error("claim identity mismatch");
+      }
+      if (turn.clearEpoch !== thread.clearEpoch || input.claim.clearEpoch !== thread.clearEpoch) throw new Error("stale turn epoch");
+      if (!["claimed", "started", "indeterminate"].includes(attempt.status)) throw new Error("attempt is not settleable");
+      assertAttemptTransition(attempt.status, input.status);
+      assertWorkItemTransition(workItem.status, input.status);
+      const result = { ...objectValue(attempt.result), result: input.result, settledAt: timestamp };
+      const attemptChanged = db.run(`UPDATE attempts SET status = ?, owner_id = NULL, lease_expires_at = NULL, result_json = ?, updated_at = ?
+        WHERE id = ? AND generation = ? AND owner_id = ? AND status IN ('claimed', 'started', 'indeterminate')`, [
+        input.status,
+        JSON.stringify(result),
+        timestamp,
+        attempt.id,
+        input.claim.generation,
+        input.claim.ownerId,
+      ]);
+      if (Number(attemptChanged.changes) !== 1) throw new Error("settle CAS failed");
+      const workChanged = db.run("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ? AND status = ?", [input.status, timestamp, workItem.id, workItem.status]);
+      if (Number(workChanged.changes) !== 1) throw new Error("work item CAS failed");
+      this.appendEvent(db, thread.id, {
+        turnId: turn.id,
+        workItemId: workItem.id,
+        kind: "turn.settled",
+        actor: input.claim.ownerId,
+        payload: { status: input.status, result: input.result },
+      });
+      const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
+        .map((row) => row.status);
+      const turnStatus = aggregateTurnStatus(statuses);
+      if (turnStatus !== turn.status && isTurnTerminal(turnStatus)) {
+        assertTurnTransition(turn.status, turnStatus);
+        db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [turnStatus, timestamp, turn.id]);
+      }
+      return {
+        thread: this.requireThread(db, thread.id),
+        turn: this.requireTurn(db, turn.id),
+        workItem: this.requireWorkItem(db, workItem.id),
+        attempt: this.requireAttempt(db, attempt.id),
+      };
+    });
+    try {
+      await this.hooks.afterTurn?.(settled);
+    } catch {
+      // Settlement is already committed; post-commit observers cannot roll it back.
+    }
+  }
+
+  cancel(turnId: string): void {
+    this.db.transaction((db) => {
+      const timestamp = now();
+      const turn = this.requireTurn(db, turnId);
+      if (isTurnTerminal(turn.status) && turn.status !== "indeterminate") return;
+      assertTurnTransition(turn.status, "cancelled");
+      db.run("UPDATE turns SET status = 'cancelled', revision = revision + 1, updated_at = ? WHERE id = ?", [timestamp, turnId]);
+      db.run(`UPDATE work_items SET status = 'cancelled', updated_at = ?
+        WHERE turn_id = ? AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, turnId]);
+      db.run(`UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ?
+        WHERE work_item_id IN (SELECT id FROM work_items WHERE turn_id = ?)
+          AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, turnId]);
+      this.appendEvent(db, turn.threadId, { turnId, kind: "turn.cancelled", actor: "system", payload: {} });
+    });
+  }
+
+  fork(input: ForkInput): ForkResult {
+    return this.db.transaction((db) => {
+      const source = this.requireThread(db, input.sourceThreadId);
+      this.assertThreadUsable(db, source);
+      const parentThreadId = input.parentThreadId ?? source.parentThreadId ?? null;
+      if (source.kind === "topic" && !parentThreadId) throw new Error("topic fork requires parentThreadId");
+      if (parentThreadId) this.assertThreadUsable(db, this.requireThread(db, parentThreadId));
+      const throughSeq = input.throughSeq ?? source.nextSeq;
+      if (throughSeq < 0 || throughSeq > source.nextSeq) throw new Error("fork boundary is out of range");
+      const timestamp = now();
+      const threadId = id("th");
+      db.run(`INSERT INTO threads(
+        id, kind, parent_thread_id, title, workspace_id, policy_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        threadId,
+        source.kind,
+        parentThreadId,
+        input.title ?? `${source.title} (fork)`,
+        source.workspaceId,
+        JSON.stringify({ forkedFrom: { threadId: source.id, throughSeq } }),
+        source.executionInstanceId ?? null,
+        source.executionDriver ?? null,
+        timestamp,
+        timestamp,
+      ]);
+      const members = db.all<MemberRow>("SELECT * FROM members WHERE thread_id = ? ORDER BY id", [source.id]);
+      const copiedMembers: MemberRow[] = [];
+      for (const member of members) {
+        if (!member.enabled) continue;
+        const profile = this.requireProfile(db, member.profile_id);
+        if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
+        copiedMembers.push(member);
+      }
+      for (const member of copiedMembers) {
+        db.run(`INSERT INTO members(id, thread_id, profile_id, role, memory_cursor, runtime_binding_json)
+          VALUES (?, ?, ?, ?, ?, ?)`, [
+          id("mb"),
+          threadId,
+          member.profile_id,
+          member.role,
+          member.memory_cursor,
+          null,
+        ]);
+      }
+      const events = db.all<EventRow>("SELECT * FROM events WHERE thread_id = ? AND seq <= ? ORDER BY seq", [source.id, throughSeq]);
+      for (const event of events) {
+        this.appendEvent(db, threadId, {
+          kind: event.kind,
+          actor: event.actor,
+          payload: JSON.parse(event.payload_json),
+          createdAt: event.created_at,
+        });
+      }
+      return { threadId, copiedEvents: events.length };
+    });
+  }
+
+  clear(threadId: string): Thread {
+    return this.db.transaction((db) => {
+      const thread = this.requireThread(db, threadId);
+      const timestamp = now();
+      const policy = { ...thread.policy };
+      delete policy.parked;
+      delete policy.handoff;
+      delete policy.switch;
+      const changed = db.run(`UPDATE threads SET clear_epoch = clear_epoch + 1, revision = revision + 1,
+        policy_json = ?, switch_target_json = NULL, updated_at = ? WHERE id = ? AND revision = ?`, [
+        JSON.stringify(policy),
+        timestamp,
+        threadId,
+        thread.revision,
+      ]);
+      if (Number(changed.changes) !== 1) throw new Error("clear CAS failed");
+      db.run(`UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ?
+        WHERE status NOT IN ('completed', 'failed', 'cancelled') AND work_item_id IN (
+          SELECT w.id FROM work_items w JOIN turns t ON t.id = w.turn_id WHERE t.thread_id = ?
+        )`, [timestamp, threadId]);
+      db.run(`UPDATE work_items SET status = 'cancelled', updated_at = ?
+        WHERE thread_id = ? AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, threadId]);
+      db.run(`UPDATE turns SET status = 'cancelled', revision = revision + 1, updated_at = ?
+        WHERE thread_id = ? AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, threadId]);
+      this.appendEvent(db, threadId, { kind: "thread.cleared", actor: "system", payload: { clearEpoch: thread.clearEpoch + 1 } });
+      return this.requireThread(db, threadId);
+    });
+  }
+
+  switchSet(threadId: string, target: unknown): Thread {
+    return this.db.transaction((db) => {
+      const thread = this.requireThread(db, threadId);
+      const timestamp = now();
+      const policy = { ...thread.policy, switch: target };
+      const changed = db.run(`UPDATE threads SET switch_target_json = ?, policy_json = ?, revision = revision + 1, updated_at = ?
+        WHERE id = ? AND revision = ?`, [JSON.stringify(target), JSON.stringify(policy), timestamp, threadId, thread.revision]);
+      if (Number(changed.changes) !== 1) throw new Error("switch CAS failed");
+      this.appendEvent(db, threadId, { kind: "switch.set", actor: "system", payload: { target } });
+      return this.requireThread(db, threadId);
+    });
+  }
+
+  switchCancel(threadId: string): Thread {
+    return this.db.transaction((db) => {
+      const thread = this.requireThread(db, threadId);
+      const timestamp = now();
+      const policy = { ...thread.policy };
+      delete policy.switch;
+      const changed = db.run(`UPDATE threads SET switch_target_json = NULL, policy_json = ?, revision = revision + 1, updated_at = ?
+        WHERE id = ? AND revision = ?`, [JSON.stringify(policy), timestamp, threadId, thread.revision]);
+      if (Number(changed.changes) !== 1) throw new Error("switch CAS failed");
+      this.appendEvent(db, threadId, { kind: "switch.cancelled", actor: "system", payload: {} });
+      return this.requireThread(db, threadId);
+    });
+  }
+
+  archive(threadId: string, archived = true): Thread {
+    return this.db.transaction((db) => {
+      this.requireThread(db, threadId);
+      if (archived) this.assertNoActiveWork(db, threadId);
+      const timestamp = now();
+      db.run("UPDATE threads SET archived = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [archived ? 1 : 0, timestamp, threadId]);
+      this.appendEvent(db, threadId, { kind: archived ? "thread.archived" : "thread.restored", actor: "system", payload: {} });
+      return this.requireThread(db, threadId);
+    });
+  }
+
+  delete(threadId: string, mode: "detach" | "delete"): void {
+    this.db.transaction((db) => {
+      const thread = this.requireThread(db, threadId);
+      if (mode === "detach") {
+        db.run("UPDATE threads SET parent_thread_id = NULL, revision = revision + 1, updated_at = ? WHERE id = ?", [now(), threadId]);
+        return;
+      }
+      this.assertNoActiveWork(db, thread.id);
+      db.run(`DELETE FROM receipts WHERE result_ref IN (
+        WITH RECURSIVE subtree(id) AS (
+          SELECT id FROM threads WHERE id = ?
+          UNION ALL
+          SELECT t.id FROM threads t JOIN subtree s ON t.parent_thread_id = s.id
+        )
+        SELECT id FROM turns WHERE thread_id IN (SELECT id FROM subtree)
+      )`, [thread.id]);
+      db.run("DELETE FROM threads WHERE id = ?", [thread.id]);
+    });
+  }
+
+  removeMember(threadId: string, memberId: string): void {
+    this.db.transaction((db) => {
+      const member = this.requireMember(db, memberId);
+      if (member.threadId !== threadId) throw new Error("member does not belong to thread");
+      const active = db.get<{ id: string }>(`SELECT w.id FROM work_items w
+        JOIN turns t ON t.id = w.turn_id
+        WHERE w.member_id = ? AND w.status NOT IN ('completed', 'failed', 'cancelled')
+          AND t.status NOT IN ('completed', 'failed', 'cancelled') LIMIT 1`, [memberId]);
+      if (active) throw new Error("member has active work");
+      db.run("UPDATE members SET enabled = 0 WHERE id = ?", [memberId]);
+    });
+  }
+
+  timeline(input: TimelineInput): TimelineResult {
+    return this.db.transaction((db) => {
+      this.requireThread(db, input.threadId);
+      const afterSeq = input.afterSeq ?? 0;
+      const limit = input.limit ?? 50;
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error("afterSeq must be a non-negative integer");
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("limit must be a positive integer");
+      const boundedLimit = Math.min(200, limit);
+      const rows = db.all<EventRow>(`SELECT * FROM events WHERE thread_id = ? AND seq > ?
+        ORDER BY seq LIMIT ?`, [input.threadId, afterSeq, boundedLimit + 1]);
+      const hasMore = rows.length > boundedLimit;
+      const events = rows.slice(0, boundedLimit).map(toEvent);
+      return { events, ...(hasMore ? { nextCursor: events.at(-1)?.seq } : {}) };
+    }, "deferred");
+  }
+
+  recoverExpired(currentTime?: string): { requeued: number; indeterminate: number } {
+    return this.db.transaction((db) => this.recoverExpiredInTx(db, currentTime ?? now()));
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private recoverExpiredInTx(db: DbSession, currentTime: string): { requeued: number; indeterminate: number } {
+    const rows = db.all<AttemptRow>(`SELECT * FROM attempts
+      WHERE status IN ('claimed', 'started') AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?`, [currentTime]);
+    let requeued = 0;
+    let indeterminate = 0;
+    for (const row of rows) {
+      const workItem = this.requireWorkItem(db, row.work_item_id);
+      const turn = this.requireTurn(db, workItem.turnId);
+      const thread = this.requireThread(db, turn.threadId);
+      if (isTurnTerminal(turn.status) || ["completed", "failed", "cancelled", "indeterminate"].includes(workItem.status)) continue;
+      const timestamp = now();
+      if (turn.clearEpoch !== thread.clearEpoch) {
+        const status = row.status === "started" ? "indeterminate" : "cancelled";
+        assertAttemptTransition(row.status, status);
+        assertWorkItemTransition(workItem.status, status);
+        db.run(`UPDATE attempts SET status = ?, owner_id = NULL, lease_expires_at = NULL, result_json = ?, updated_at = ?
+          WHERE id = ?`, [
+          status,
+          JSON.stringify({ origin: "recovery", reason: "stale_clear_epoch", recoveredAt: timestamp }),
+          timestamp,
+          row.id,
+        ]);
+        db.run("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?", [status, timestamp, workItem.id]);
+        const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
+          .map((item) => item.status);
+        const turnStatus = aggregateTurnStatus(statuses);
+        if (isTurnTerminal(turnStatus)) {
+          assertTurnTransition(turn.status, turnStatus);
+          db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [turnStatus, timestamp, turn.id, turn.status]);
+        }
+        if (status === "indeterminate") indeterminate++;
+        continue;
+      }
+      const metadata = metadataValue(row.result_json);
+      const startedAttempts = db.get<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM events WHERE work_item_id = ? AND kind = 'turn.started'",
+        [workItem.id],
+      )?.count ?? 0;
+      const action = recoveryAction({
+        status: row.status,
+        started: row.status === "started",
+        sideEffectClass: row.side_effect_class,
+        provenance: typeof metadata.effectProvenance === "string" ? metadata.effectProvenance : undefined,
+        startedAttempts,
+      });
+      if (action === "indeterminate") {
+        assertAttemptTransition(row.status, "indeterminate");
+        assertWorkItemTransition(workItem.status, "indeterminate");
+        db.run(`UPDATE attempts SET status = 'indeterminate', lease_expires_at = NULL,
+          result_json = ?, updated_at = ? WHERE id = ?`, [
+          JSON.stringify({ ...metadata, origin: "recovery", recoveredAt: timestamp }),
+          timestamp,
+          row.id,
+        ]);
+        db.run("UPDATE work_items SET status = 'indeterminate', updated_at = ? WHERE id = ?", [timestamp, workItem.id]);
+        const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
+          .map((item) => item.status);
+        const status = aggregateTurnStatus(statuses);
+        if (isTurnTerminal(status)) {
+          db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [status, timestamp, turn.id]);
+        }
+        indeterminate++;
+      } else {
+        assertAttemptTransition(row.status, "pending");
+        assertWorkItemTransition(workItem.status, "queued");
+        db.run(`UPDATE attempts SET status = 'pending', owner_id = NULL, lease_expires_at = NULL,
+          generation = generation + 1, result_json = ?, updated_at = ? WHERE id = ?`, [
+          JSON.stringify({ ...metadata, origin: "recovery", recoveredAt: timestamp }),
+          timestamp,
+          row.id,
+        ]);
+        db.run("UPDATE work_items SET status = 'queued', updated_at = ? WHERE id = ?", [timestamp, workItem.id]);
+        if (turn.status === "accepted") {
+          assertTurnTransition(turn.status, "routing");
+          db.run("UPDATE turns SET status = 'routing', revision = revision + 1, updated_at = ? WHERE id = ?", [timestamp, turn.id]);
+        }
+        requeued++;
+      }
+    }
+    return { requeued, indeterminate };
+  }
+
+  private failClaim(claim: Claim, reason: string): void {
+    this.db.transaction((db) => {
+      const timestamp = now();
+      const attempt = this.requireAttempt(db, claim.attemptId);
+      const workItem = this.requireWorkItem(db, attempt.workItemId);
+      const turn = this.requireTurn(db, workItem.turnId);
+      const thread = this.requireThread(db, turn.threadId);
+      this.assertClaim(db, claim, attempt, workItem, turn, thread, timestamp);
+      this.assertUsable(db, thread, this.requireMember(db, workItem.memberId));
+      assertAttemptTransition(attempt.status, "failed");
+      assertWorkItemTransition(workItem.status, "failed");
+      const attemptChanged = db.run(`UPDATE attempts SET status = 'failed', owner_id = NULL, lease_expires_at = NULL, result_json = ?, updated_at = ?
+        WHERE id = ? AND status = 'claimed' AND generation = ? AND owner_id = ?`, [
+        JSON.stringify({ error: reason }),
+        timestamp,
+        attempt.id,
+        claim.generation,
+        claim.ownerId,
+      ]);
+      if (Number(attemptChanged.changes) !== 1) throw new Error("fail claim CAS failed");
+      const workChanged = db.run("UPDATE work_items SET status = 'failed', updated_at = ? WHERE id = ? AND status = ?", [timestamp, workItem.id, workItem.status]);
+      if (Number(workChanged.changes) !== 1) throw new Error("work item CAS failed");
+      const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
+        .map((row) => row.status);
+      const status = aggregateTurnStatus(statuses);
+      if (isTurnTerminal(status)) {
+        assertTurnTransition(turn.status, status);
+        db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [status, timestamp, turn.id, turn.status]);
+      }
+      this.appendEvent(db, turn.threadId, { turnId: turn.id, workItemId: workItem.id, kind: "turn.failed", actor: claim.ownerId, payload: { reason } });
+    });
+  }
+
+  private assertClaim(
+    db: DbSession,
+    claim: Claim,
+    attempt: Attempt,
+    workItem: WorkItem,
+    turn: Turn,
+    thread: Thread,
+    timestamp: string,
+  ): void {
+    if (attempt.workItemId !== claim.workItemId || workItem.turnId !== claim.turnId || turn.threadId !== claim.threadId) {
+      throw new Error("claim identity mismatch");
+    }
+    if (turn.clearEpoch !== thread.clearEpoch || claim.clearEpoch !== thread.clearEpoch) throw new Error("stale claim epoch");
+    if (this.routingTurns.has(turn.id)) throw new Error("turn is routing");
+    if (attempt.status !== "claimed" || attempt.ownerId !== claim.ownerId || attempt.generation !== claim.generation) {
+      throw new Error("stale claim");
+    }
+    if (!attempt.leaseExpiresAt || Date.parse(attempt.leaseExpiresAt) <= Date.parse(timestamp)) throw new Error("claim lease expired");
+  }
+
+  private assertNoActiveWork(db: DbSession, threadId: string): void {
+    const active = db.get<{ active: number }>(`WITH RECURSIVE subtree(id) AS (
+        SELECT id FROM threads WHERE id = ?
+        UNION ALL
+        SELECT t.id FROM threads t JOIN subtree s ON t.parent_thread_id = s.id
+      )
+      SELECT 1 AS active FROM (
+        SELECT id FROM turns WHERE thread_id IN (SELECT id FROM subtree)
+          AND status NOT IN ('completed', 'failed', 'cancelled')
+        UNION ALL
+        SELECT id FROM work_items WHERE thread_id IN (SELECT id FROM subtree)
+          AND status NOT IN ('completed', 'failed', 'cancelled')
+        UNION ALL
+        SELECT a.id FROM attempts a JOIN work_items w ON w.id = a.work_item_id
+          WHERE w.thread_id IN (SELECT id FROM subtree) AND a.status IN ('pending', 'claimed', 'started')
+      ) LIMIT 1`, [threadId]);
+    if (active) throw new Error("thread has active work");
+  }
+
+  private assertThreadUsable(db: DbSession, thread: Thread): void {
+    let current: Thread | undefined = thread;
+    while (current) {
+      if (current.archived) throw new Error("thread is archived");
+      if (current.policy.status === "deleting") throw new Error("thread is deleting");
+      current = current.parentThreadId ? this.requireThread(db, current.parentThreadId) : undefined;
+    }
+  }
+
+  private assertUsable(db: DbSession, thread: Thread, member: Member): void {
+    this.assertThreadUsable(db, thread);
+    if (!member.enabled) throw new Error("member is disabled");
+    const profile = this.requireProfile(db, member.profileId);
+    if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
+  }
+
+  private appendEvent(
+    db: DbSession,
+    threadId: string,
+    input: { turnId?: string; workItemId?: string; kind: string; actor: string; payload: unknown; createdAt?: string },
+  ): void {
+    const timestamp = now();
+    const eventCreatedAt = input.createdAt ?? timestamp;
+    const row = db.get<{ next_seq: number }>(
+      "UPDATE threads SET next_seq = next_seq + 1, updated_at = ? WHERE id = ? RETURNING next_seq",
+      [timestamp, threadId],
+    );
+    if (!row) throw new Error("thread not found while appending event");
+    db.run(`INSERT INTO events(seq, thread_id, turn_id, work_item_id, kind, actor, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
+      row.next_seq,
+      threadId,
+      input.turnId ?? null,
+      input.workItemId ?? null,
+      input.kind,
+      input.actor,
+      JSON.stringify(input.payload ?? {}),
+      eventCreatedAt,
+    ]);
+  }
+
+  private requireThread(db: DbSession, threadId: string): Thread {
+    const row = db.get<ThreadRow>("SELECT * FROM threads WHERE id = ?", [threadId]);
+    if (!row) throw new Error(`thread not found: ${threadId}`);
+    return toThread(row);
+  }
+
+  private requireProfile(db: DbSession, profileId: string): Profile {
+    const row = db.get<ProfileRow>("SELECT * FROM profiles WHERE id = ?", [profileId]);
+    if (!row) throw new Error(`profile not found: ${profileId}`);
+    return toProfile(row);
+  }
+
+  private requireMember(db: DbSession, memberId: string): Member {
+    const row = db.get<MemberRow>("SELECT * FROM members WHERE id = ?", [memberId]);
+    if (!row) throw new Error(`member not found: ${memberId}`);
+    return toMember(row);
+  }
+
+  private requireWorkspace(db: DbSession, workspaceId: string): Workspace {
+    const row = db.get<WorkspaceRow>("SELECT * FROM workspaces WHERE id = ?", [workspaceId]);
+    if (!row) throw new Error(`workspace not found: ${workspaceId}`);
+    return toWorkspace(row);
+  }
+
+  private requireTurn(db: DbSession, turnId: string): Turn {
+    const row = db.get<TurnRow>("SELECT * FROM turns WHERE id = ?", [turnId]);
+    if (!row) throw new Error(`turn not found: ${turnId}`);
+    return toTurn(row);
+  }
+
+  private requireWorkItem(db: DbSession, workItemId: string): WorkItem {
+    const row = db.get<WorkItemRow>("SELECT * FROM work_items WHERE id = ?", [workItemId]);
+    if (!row) throw new Error(`work item not found: ${workItemId}`);
+    return toWorkItem(row);
+  }
+
+  private requireAttempt(db: DbSession, attemptId: string): Attempt {
+    const row = db.get<AttemptRow>("SELECT * FROM attempts WHERE id = ?", [attemptId]);
+    if (!row) throw new Error(`attempt not found: ${attemptId}`);
+    return toAttempt(row);
+  }
+}
