@@ -29,3 +29,5 @@ export async function createXacpxKernel(options: CreateXacpxKernelOptions = {}):
   });
   return ctx as XacpxKernel;
 }
+
+export * from "./plugins/index.js";

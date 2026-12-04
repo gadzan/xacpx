@@ -1,0 +1,49 @@
+export { desktopPlugin } from "./desktop-plugin.js";
+export type { DesktopHost, DesktopPluginOptions, DesktopStream } from "./desktop-plugin.js";
+export { filesPlugin } from "./files-plugin.js";
+export type { FilesPluginOptions } from "./files-plugin.js";
+export { remotePlugin } from "./remote-plugin.js";
+export type { RemoteAgent, RemotePluginOptions } from "./remote-plugin.js";
+export { runtimePlugin } from "./runtime-plugin.js";
+export type { RuntimePluginOptions } from "./runtime-plugin.js";
+export { settingsPlugin } from "./settings-plugin.js";
+export type { SettingsPluginOptions, SettingsScope, SettingsStore } from "./settings-plugin.js";
+export { terminalPlugin } from "./terminal-plugin.js";
+export type { TerminalPluginOptions } from "./terminal-plugin.js";
+export { workspacesPlugin } from "./workspaces-plugin.js";
+export type { WorkspaceRecord, WorkspacesPluginOptions } from "./workspaces-plugin.js";
+
+import type { Context, Fiber } from "../context.js";
+import { desktopPlugin, type DesktopPluginOptions } from "./desktop-plugin.js";
+import { filesPlugin, type FilesPluginOptions } from "./files-plugin.js";
+import { remotePlugin, type RemotePluginOptions } from "./remote-plugin.js";
+import { runtimePlugin, type RuntimePluginOptions } from "./runtime-plugin.js";
+import { settingsPlugin, type SettingsPluginOptions } from "./settings-plugin.js";
+import { terminalPlugin, type TerminalPluginOptions } from "./terminal-plugin.js";
+import { workspacesPlugin, type WorkspacesPluginOptions } from "./workspaces-plugin.js";
+
+export interface BuiltinBlocksOptions {
+  runtime: RuntimePluginOptions;
+  remote?: RemotePluginOptions;
+  workspaces?: WorkspacesPluginOptions;
+  files?: FilesPluginOptions;
+  terminal?: TerminalPluginOptions;
+  desktop?: DesktopPluginOptions;
+  settings?: SettingsPluginOptions;
+}
+
+/** Compose the seven built-in blocks on one kernel context; omitted blocks stay unloaded. */
+export async function installBuiltinBlocks(
+  ctx: Context,
+  options: BuiltinBlocksOptions,
+): Promise<Fiber[]> {
+  const fibers: Fiber[] = [];
+  fibers.push(await ctx.plugin(runtimePlugin, options.runtime));
+  if (options.remote) fibers.push(await ctx.plugin(remotePlugin, options.remote));
+  if (options.workspaces) fibers.push(await ctx.plugin(workspacesPlugin, options.workspaces));
+  if (options.files) fibers.push(await ctx.plugin(filesPlugin, options.files));
+  if (options.terminal) fibers.push(await ctx.plugin(terminalPlugin, options.terminal));
+  if (options.desktop) fibers.push(await ctx.plugin(desktopPlugin, options.desktop));
+  if (options.settings) fibers.push(await ctx.plugin(settingsPlugin, options.settings));
+  return fibers;
+}
