@@ -7,7 +7,7 @@ import { useDirectBotsStore } from "../stores/direct-bots";
 import { useDirectComposerStore } from "../stores/direct-composer";
 import { useComposerStore } from "../stores/composer";
 import Input from "../components/ConversationPromptInput.vue";
-import type { AgentMention, ConversationCompletions, PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
+import type { ConversationCompletions, PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
 let wrappers: Array<ReturnType<typeof mount>> = [];
 function ready(
   scope = { conversationId: "c1", topicId: "t1", botId: "b1" },
@@ -59,7 +59,8 @@ function seed() {
   ];
   return s;
 }
-function input(props = {}) {
+function input(props = {}, mockSend = true) {
+  if (mockSend) vi.spyOn(useDirectBotsStore(), "sendPrompt").mockResolvedValue("accepted");
   const w = mount(Input, {
     props,
     global: { plugins: [i18n] },
@@ -94,9 +95,9 @@ describe("Direct completion", () => {
     await t.trigger("keydown", { key: "ArrowDown" });
     await t.trigger("keydown", { key: "Tab" });
     expect((t.element as HTMLTextAreaElement).value).toBe("/reload ");
-    expect(w.emitted("send")).toBeUndefined();
+    expect(useDirectBotsStore().sendPrompt).not.toHaveBeenCalled();
     await t.trigger("keydown", { key: "Enter" });
-    expect(w.emitted("send")?.[0]).toEqual(["/reload ", [], []]);
+    expect(useDirectBotsStore().sendPrompt).toHaveBeenCalledWith("/reload ", [], []);
   });
   it("reopens the mention menu after a committed slash dismissed it", async () => {
     const w = input(),
@@ -172,9 +173,10 @@ describe("Direct completion", () => {
     }
   });
   it("chooses duplicate names by handle with mouse/touch click and edit removes identity", async () => {
-    const deliver = vi.fn().mockResolvedValue("uncertain");
-    const w = input({ deliver }),
+    const w = input(),
       t = w.get("textarea");
+    const sendPrompt = vi.mocked(useDirectBotsStore().sendPrompt);
+    sendPrompt.mockResolvedValue("uncertain");
     await t.setValue("😀 @");
     await flushPromises();
     const choices = w.findAll('[role="option"]');
@@ -182,25 +184,25 @@ describe("Direct completion", () => {
     expect(choices[0]?.text()).toContain("backend");
     await choices[1]!.trigger("click");
     await t.trigger("keydown", { key: "Enter" });
-    expect(deliver).toHaveBeenLastCalledWith("😀 @同名 ", [
+    expect(sendPrompt).toHaveBeenLastCalledWith("😀 @同名 ", [
       { range: [3, 6], handle: "agent:n:b3" },
     ], []);
     expect((t.element as HTMLTextAreaElement).value).toBe("😀 @同名 ");
     await t.setValue("😀 @修改 ");
     await t.trigger("keydown", { key: "Enter" });
-    expect(deliver).toHaveBeenLastCalledWith("😀 @修改 ", [], []);
+    expect(sendPrompt).toHaveBeenLastCalledWith("😀 @修改 ", [], []);
   });
   it("keeps rejected/uncertain drafts and isolates accepted clearing across scope switches", async () => {
-    let resolve!: (s: string) => void;
-    const deliver = vi.fn(
+    let resolve!: (s: "accepted" | "rejected" | "uncertain" | "orphaned") => void;
+    const w = input(),
+      t = w.get("textarea"),
+      s = useDirectBotsStore();
+    vi.mocked(s.sendPrompt).mockImplementation(
       () =>
-        new Promise<string>((r) => {
+        new Promise<"accepted" | "rejected" | "uncertain" | "orphaned">((r) => {
           resolve = r;
         }),
     );
-    const w = input({ deliver }),
-      t = w.get("textarea"),
-      s = useDirectBotsStore();
     await t.setValue("  first  ");
     await t.trigger("keydown", { key: "Enter" });
     // While the send is in flight the composer is sending-disabled; resolve
@@ -230,13 +232,13 @@ describe("Direct completion", () => {
     await flushPromises();
     await t.trigger("compositionstart");
     await t.trigger("keydown", { key: "Enter", isComposing: false });
-    expect(w.emitted("send")).toBeUndefined();
+    expect(useDirectBotsStore().sendPrompt).not.toHaveBeenCalled();
     await t.trigger("compositionend");
     await t.trigger("keydown", { key: "Enter" });
-    expect(w.emitted("send")).toBeUndefined();
+    expect(useDirectBotsStore().sendPrompt).not.toHaveBeenCalled();
     await t.trigger("keydown", { key: "Escape" });
     await t.trigger("keydown", { key: "Enter" });
-    expect(w.emitted("send")?.[0]).toEqual(["/", [], []]);
+    expect(useDirectBotsStore().sendPrompt).toHaveBeenCalledWith("/", [], []);
   });
   it("scope drafts survive unmount and raw typed names carry no refs", async () => {
     const w = input(),
@@ -255,8 +257,7 @@ describe("Direct completion", () => {
     ).toEqual([]);
   });
   it("sends a staged image with empty text and clears the chip once the prompt is durable", async () => {
-    const deliver = vi.fn().mockResolvedValue("accepted");
-    const w = input({ deliver });
+    const w = input();
     const composer = useComposerStore();
     composer.bindInstance("i1", JSON.stringify(["direct", "i1", "c1", "t1", "b1"]));
     composer.pending.push({
@@ -274,7 +275,7 @@ describe("Direct completion", () => {
     expect(send.attributes("disabled")).toBeUndefined();
     await send.trigger("click");
     await flushPromises();
-    expect(deliver).toHaveBeenCalledWith("", [], [
+    expect(useDirectBotsStore().sendPrompt).toHaveBeenCalledWith("", [], [
       expect.objectContaining({ id: "u1", filePath: "/uploads/u1/shot.png", kind: "image" }),
     ]);
     expect(composer.pending).toHaveLength(0);
@@ -306,10 +307,7 @@ describe("Direct completion", () => {
       if (type === "control.conversation.prompt") { promptPayload = payload as never; return {} as never; }
       return ready() as never;
     });
-    const w = input({
-      deliver: (text: string, mentions: AgentMention[], media: PromptAttachmentRef[]) =>
-        s.sendPrompt(text, mentions, media),
-    });
+    const w = input({}, false);
     await w.get('[data-test="send-prompt-button"]').trigger("click");
     await flushPromises();
     expect(promptPayload?.media).toHaveLength(1);
@@ -327,12 +325,7 @@ it("clears an identical reference draft on durable WS acceptance even when HTTP 
       });
     return ready() as never;
   });
-  const w = input({
-      deliver: (
-        text: string,
-        mentions: AgentMention[],
-      ) => s.sendPrompt(text, mentions),
-    }),
+  const w = input({}, false),
     t = w.get("textarea");
   await t.setValue("😀 @");
   await flushPromises();
@@ -410,9 +403,10 @@ it("mention rows badge bot vs session targets; missing targetKind reads as bot",
       ],
     },
   });
-  const deliver = vi.fn().mockResolvedValue("uncertain");
-  const w = input({ deliver }),
+  const w = input(),
     t = w.get("textarea");
+  const sendPrompt = vi.mocked(useDirectBotsStore().sendPrompt);
+  sendPrompt.mockResolvedValue("uncertain");
   await t.setValue("@");
   await flushPromises();
   const choices = w.findAll('[role="option"]');
@@ -427,7 +421,7 @@ it("mention rows badge bot vs session targets; missing targetKind reads as bot",
   // Selection submits the canonical handle unchanged.
   await choices[1]!.trigger("click");
   await t.trigger("keydown", { key: "Enter" });
-  expect(deliver).toHaveBeenLastCalledWith("@Runner ", [{ range: [0, 7], handle: "agent:n:s1" }], []);
+  expect(sendPrompt).toHaveBeenLastCalledWith("@Runner ", [{ range: [0, 7], handle: "agent:n:s1" }], []);
   expect((t.element as HTMLTextAreaElement).value).toBe("@Runner ");
 });
 

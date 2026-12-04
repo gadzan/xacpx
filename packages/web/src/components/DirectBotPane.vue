@@ -1373,7 +1373,6 @@ const paneScrollKey = computed(() => {
       :disabled="!timelineSupported || bot?.retired === true || !viewTopicReady || (!!viewActiveTopicId && viewTopic?.status !== 'active')"
       :scope="scopedTarget ? { instanceId: scopedTarget.instanceId, conversationId: viewConversationId, topicId: viewActiveTopicId, botId: scopedTarget.botId } : null"
       :scope-ready="paneScopeReady"
-      :deliver="scopedTarget ? undefined : directBotsStore.sendPrompt"
     />
     <div v-if="unavailable" data-test="run-detail-unavailable"
          class="flex items-center justify-between border-b border-hairline bg-warn/[0.08] px-4 py-1.5 text-xs text-fg">

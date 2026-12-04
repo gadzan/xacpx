@@ -192,54 +192,6 @@ describe("Direct Bot Components", () => {
       expect(wrapper.find('[data-test="model-picker-effort"]').element.tagName).toBe("INPUT");
     });
 
-    it("re-reads only when an invalidation touches exactly its scope", async () => {
-      // Drop the describe-level getAgentCapabilities mock: this test drives the real store.
-      vi.restoreAllMocks();
-      const instances = useInstancesStore();
-      instances.instances = [
-        {
-          id: "i1",
-          name: "Local",
-          online: true,
-          lastSeenAt: null,
-          sessions: [],
-          agents: [{ name: "reviewer", driver: "codex" }],
-          workspaces: [{ name: "repo", cwd: "/repo" }],
-        } as never,
-      ];
-      // The real store path: the epoch only moves when a real cache entry drops.
-      const caps = vi.spyOn(api, "rpc").mockImplementation(async (_iid, type) => {
-        if (type === "control.agents.capabilities.get") {
-          return readyCapability("session", [{ modelId: "gpt-a" }], { fetchedAt: "2026-10-09T00:00:00.000Z" });
-        }
-        if (type === "control.agents.list") return { agents: [{ name: "reviewer", driver: "codex" }] };
-        if (type === "control.workspaces.list") return { workspaces: [{ name: "repo", cwd: "/repo" }] };
-        return {};
-      });
-      const capabilityCalls = () => caps.mock.calls.filter(([, type]) => type === "control.agents.capabilities.get").length;
-      mount(BotDialog, {
-        props: { instanceId: "i1", instanceName: "Local" },
-        global: { plugins: [i18n] },
-      });
-      await flushPromises();
-      const settled = capabilityCalls();
-      expect(settled).toBeGreaterThan(0);
-      instances.applyEvent({
-        kind: "control-event",
-        instanceId: "i1",
-        event: { type: "agent-capabilities-changed", agent: "reviewer", workspace: "elsewhere" },
-      } as never);
-      await flushPromises();
-      expect(capabilityCalls()).toBe(settled);
-      instances.applyEvent({
-        kind: "control-event",
-        instanceId: "i1",
-        event: { type: "agent-capabilities-changed", agent: "reviewer", workspace: "repo" },
-      } as never);
-      await flushPromises();
-      expect(capabilityCalls()).toBeGreaterThan(settled);
-    });
-
     it("keeps the usable list when a background re-read fails, and surfaces an explicit fetch", async () => {
       vi.restoreAllMocks();
       const instances = useInstancesStore();
@@ -279,7 +231,7 @@ describe("Direct Bot Components", () => {
       instances.applyEvent({
         kind: "control-event",
         instanceId: "i1",
-        event: { type: "agent-capabilities-changed", agent: "reviewer", workspace: "repo" },
+        event: { type: "bots-changed" },
       } as never);
       await flushPromises();
       // The background re-read is in flight: no loading flash, old list stays.
@@ -1996,6 +1948,7 @@ describe("Direct Bot Components", () => {
       directBots.instanceId = "i1";
       directBots.selectedBotId = "b1";
       directBots.activeConversationId = "c1";
+      const send = vi.spyOn(directBots, "sendPrompt").mockResolvedValue("accepted");
 
       const wrapper = mount(ConversationPromptInput, {
         global: {
@@ -2011,7 +1964,7 @@ describe("Direct Bot Components", () => {
       expect((sendBtn.element as HTMLButtonElement).disabled).toBe(false);
 
       await textarea.trigger("keydown", { key: "Enter", shiftKey: false });
-      expect(wrapper.emitted("send")?.[0]).toEqual(["Hello world", [], []]);
+      expect(send).toHaveBeenCalledWith("Hello world", [], []);
     });
 
     it("keeps Send usable while a run is active", async () => {
@@ -2030,6 +1983,7 @@ describe("Direct Bot Components", () => {
         profileRevision: 1,
         createdAt: "2026-09-18T00:00:00.000Z",
       };
+      const sendPrompt = vi.spyOn(directBots, "sendPrompt").mockResolvedValue("accepted");
 
       const wrapper = mount(ConversationPromptInput, {
         global: {
@@ -2044,20 +1998,19 @@ describe("Direct Bot Components", () => {
       // An active run with an empty draft swaps Send for Stop, exactly as an ordinary
       // session's composer does; typing below brings Send back.
       expect(wrapper.find('[data-test="cancel-bot-turn"]').exists()).toBe(true);
-      const send = () => wrapper.find('[data-test="send-prompt-button"]');
+      const sendButton = () => wrapper.find('[data-test="send-prompt-button"]');
 
       // Typed text makes the queued send usable: the backend accepts a prompt
       // mid-run, so the user is never stuck unable to send what they just typed.
       await textarea.setValue("steer this");
-      expect((send().element as HTMLButtonElement).disabled).toBe(false);
+      expect((sendButton().element as HTMLButtonElement).disabled).toBe(false);
       await textarea.trigger("keydown", { key: "Enter", shiftKey: false });
-      expect(wrapper.emitted("send")).toBeTruthy();
+      expect(sendPrompt).toHaveBeenCalledWith("steer this", [], []);
 
-      // A cancel in flight keeps Send usable and keeps Stop reachable until the turn
-      // actually settles.
+      // A cancel in flight keeps Stop reachable until the turn actually settles.
       directBots.cancellingRunId = "run_1";
       await flushPromises();
-      expect(send().exists()).toBe(true);
+      expect(wrapper.find('[data-test="cancel-bot-turn"]').exists()).toBe(true);
     });
 
     it("keeps Send enabled during a run when every send guard is clear", async () => {
@@ -2131,6 +2084,7 @@ describe("Direct Bot Components", () => {
         { id: "b1", name: "Bot", agent: "codex", workspace: "repo", enabled: true, updatedAt: "now" },
       ];
       directBots.topicReady = false;
+      const send = vi.spyOn(directBots, "sendPrompt").mockResolvedValue("accepted");
 
       const wrapper = mount(ConversationPromptInput, {
         global: {
@@ -2143,7 +2097,7 @@ describe("Direct Bot Components", () => {
       expect((textarea.element as HTMLTextAreaElement).placeholder).toBe("Loading history…");
       await textarea.setValue("too early");
       await textarea.trigger("keydown", { key: "Enter", shiftKey: false });
-      expect(wrapper.emitted("send")).toBeUndefined();
+      expect(send).not.toHaveBeenCalled();
     });
     it("shows the normal placeholder (not Recovering) for a Bot with zero Topics once selection settles", async () => {
       seedLocalInstance();

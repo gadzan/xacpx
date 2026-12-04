@@ -1761,11 +1761,6 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     }
   }
 
-  async function deleteBot(targetInstanceId: string, botId: string): Promise<void> {
-    unwrapRpc(await api.rpc<{ ok: boolean }>(targetInstanceId, MSG.botsDelete, { id: botId }));
-    dropBotFromCatalog(targetInstanceId, botId);
-  }
-
   async function previewBotRemoval(targetInstanceId: string, botId: string): Promise<BotRemovalPreviewDto> {
     const res = unwrapRpc(await api.rpc<{ impact: BotRemovalPreviewDto }>(
       targetInstanceId,
@@ -5650,7 +5645,6 @@ export const useDirectBotsStore = defineStore("directBots", () => {
     isBotDetailHydrated,
     createBot,
     updateBot,
-    deleteBot,
     previewBotRemoval,
     removeBot,
     getLifecycleOperation,

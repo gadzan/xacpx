@@ -209,8 +209,6 @@ function mixedEntries(instanceId: string): MixedEntry[] {
   if (disabledUnpinned.length || pinnedEntries.some((e) => e.kind === "bot" && !e.bot.enabled)) {
     // Keep the collapsed Disabled section for the rest; pinned disabled Bots
     // already render at the top so they never vanish.
-    const hiddenDisabled = disabledUnpinned.filter((b) => !disabledBotsOpen.value.has(instanceId) ? true : false);
-    void hiddenDisabled;
     if (disabledUnpinned.length) entries.push({ kind: "disabled-toggle" });
     if (disabledBotsOpen.value.has(instanceId)) {
       for (const bot of disabledUnpinned) entries.push({ kind: "bot", bot });

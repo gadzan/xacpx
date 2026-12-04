@@ -1095,6 +1095,43 @@ describe("live turn slot", () => {
     expect(streaming.element.compareDocumentPosition(cards[1]!.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("keeps the live stack when its anchor is above the progressive visible window", async () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const wrapper = mount(MessageList, {
+      props: {
+        messages: [],
+        liveTurn: {
+          parts: [{
+            type: "tool",
+            step: {
+              toolCallId: "t1",
+              toolName: "Bash",
+              kind: "execute",
+              status: "running",
+              title: "npm test",
+              detail: { type: "command", command: "npm test", output: "" },
+            },
+          }],
+          status: "streaming",
+          startedAt: 0,
+          slotAfterIndex: 0,
+        },
+      },
+    });
+    await wrapper.setProps({
+      messages: Array.from({ length: 40 }, (_, i) => msg({ direction: "in", text: `m${i}`, id: i + 1 })),
+    });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="msg-streaming"] [data-test="trace-live-stack"]').exists()).toBe(true);
+    wrapper.unmount();
+    vi.unstubAllGlobals();
+  });
+
   it("occupies the live slot with a working spinner when parts are empty", () => {
     const wrapper = mount(MessageList, {
       props: {

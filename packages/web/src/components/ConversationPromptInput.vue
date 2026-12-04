@@ -5,9 +5,7 @@ import { AlertCircle, Loader2, RotateCcw } from "lucide-vue-next";
 import {
   MSG,
   isErrorPayload,
-  type AgentMention,
   type ConversationCompletions,
-  type PromptAttachmentRef,
 } from "@ganglion/xacpx-relay-protocol";
 import {
   completionKey,
@@ -34,11 +32,6 @@ import { randomUuid } from "../lib/random-id";
 
 const props = defineProps<{
   disabled?: boolean;
-  deliver?: (
-    text: string,
-    mentions: AgentMention[],
-    media: PromptAttachmentRef[],
-  ) => Promise<"accepted" | "rejected" | "uncertain" | "orphaned">;
   /** Explicit background-column scope: when provided, every store read below
    *  resolves against this (instance, conversation, topic, bot) instead of the
    *  global selection. topicId may be null (topicless Bot — the scoped send
@@ -52,9 +45,6 @@ const props = defineProps<{
   /** Admission gate for an explicit scope (mirrors topicReady). Fail-closed:
    *  an explicit scope without scopeReady stays blocked. */
   scopeReady?: boolean;
-}>();
-const emit = defineEmits<{
-  send: [text: string, mentions?: AgentMention[], media?: PromptAttachmentRef[]];
 }>();
 const { t } = useI18n();
 const directBotsStore = useDirectBotsStore(),
@@ -518,18 +508,6 @@ async function stopRun(): Promise<void> {
   await directBotsStore.stopCurrentAndQueued();
 }
 
-/** Scoped default deliver: send straight at the scoped (instance, conversation,
- *  topic) without touching the selection. */
-async function defaultScopedDeliver(
-  text: string,
-  mentions: AgentMention[],
-  media: PromptAttachmentRef[],
-): Promise<"accepted" | "rejected" | "uncertain" | "orphaned"> {
-  const s = scoped.value;
-  if (!s) return "rejected";
-  return directBotsStore.sendPromptTo(s.instanceId, s.botId, s.conversationId, s.topicId, text, mentions, media);
-}
-
 /** Scoped prompt error (cancel-uncertainty shows in the warning slot, prompt
  *  failures in the error slot — mirroring the global display split). */
 const scopedPromptIssue = computed(() =>
@@ -564,34 +542,21 @@ async function handleSend(): Promise<void> {
       handle: m.handle,
     })),
   );
-  if (props.deliver) {
-    localSending.value = true;
-    try {
-      const outcome = await props.deliver(text, mentions, staged.media);
-      // Accepted: the transcript owns the media. Uncertain keeps the chips so a
-      // resend replays the identical tuple (same requestId, server-deduped); a
-      // definitive refusal keeps them editable for a corrected resend.
-      if (outcome === "accepted") {
-        attachments.consume(stagedScopeKey, staged.ids);
-        drafts.clear(key, text, mentions);
-      }
-    } finally {
-      localSending.value = false;
+  localSending.value = true;
+  try {
+    const target = scoped.value;
+    const outcome = target
+      ? await directBotsStore.sendPromptTo(target.instanceId, target.botId, target.conversationId, target.topicId, text, mentions, staged.media)
+      : await directBotsStore.sendPrompt(text, mentions, staged.media);
+    // Accepted: the transcript owns the media. Uncertain keeps the chips so a
+    // resend replays the identical tuple (same requestId, server-deduped); a
+    // definitive refusal keeps them editable for a corrected resend.
+    if (outcome === "accepted") {
+      attachments.consume(stagedScopeKey, staged.ids);
+      drafts.clear(key, text, mentions);
     }
-  } else if (scoped.value) {
-    localSending.value = true;
-    try {
-      const outcome = await defaultScopedDeliver(text, mentions, staged.media);
-      if (outcome === "accepted") {
-        attachments.consume(stagedScopeKey, staged.ids);
-        drafts.clear(key, text, mentions);
-      }
-    } finally {
-      localSending.value = false;
-    }
-  } else {
-    emit("send", text, mentions, staged.media);
-    attachments.consume(stagedScopeKey, staged.ids);
+  } finally {
+    localSending.value = false;
   }
   if (key === scope.value) {
     cmdDismissed.value = false;

@@ -191,15 +191,6 @@ export function supportsBotDedicatedWorkspaceCleanup(instance: { capabilities?: 
 }
 
 /**
- * True when the instance's core allocates a fresh dedicated workspace for an
- * existing Bot (`control.bots.update` with `dedicatedWorkspace: true`). An
- * older core rejects the payload, so the edit dialog must not offer it.
- */
-export function supportsBotDedicatedWorkspaceUpdate(instance: { capabilities?: string[] | null } | null | undefined): boolean {
-  return (instance?.capabilities ?? []).includes(RELAY_CAPABILITIES.botsDedicatedWorkspaceUpdateV1);
-}
-
-/**
  * True when the instance's core can cancel ONE member turn of a Run
  * (`control.runs.cancelMember`). An older core has no scoped cancellation,
  * so the web must not offer a per-member or per-leader stop there: it offers
@@ -207,16 +198,6 @@ export function supportsBotDedicatedWorkspaceUpdate(instance: { capabilities?: s
  */
 export function supportsRunsCancelMember(instance: { capabilities?: string[] | null } | null | undefined): boolean {
   return (instance?.capabilities ?? []).includes(RELAY_CAPABILITIES.runsCancelMemberV1);
-}
-
-/**
- * True when the instance's core can pause/resume a Run
- * (`control.runs.pause` / `control.runs.resume`). An older core answers
- * `unsupported-rpc`, which is not something the user can act on, so the web
- * must not offer the control there — a paused Run still renders its state.
- */
-export function supportsRunsPause(instance: { capabilities?: string[] | null } | null | undefined): boolean {
-  return (instance?.capabilities ?? []).includes(RELAY_CAPABILITIES.runsPauseV1);
 }
 
 /**
@@ -550,13 +531,6 @@ function toggleSettingsPanel<const T extends { enabled: boolean }>(
   return { byId, forInstance, load, update };
 }
 
-
-/** A future `agent-capabilities-changed` control event (design 11.2). The relay
- *  protocol does not carry it yet, so this narrows by discriminant instead of
- *  the generated union: unknown shapes never match. */
-function isCapabilitiesChangedEvent(value: unknown): value is { type: "agent-capabilities-changed"; agent?: unknown; workspace?: unknown; botId?: unknown } {
-  return !!value && typeof value === "object" && "type" in value && value.type === "agent-capabilities-changed";
-}
 
 export const useInstancesStore = defineStore("instances", () => {
   const agentDirectory = ref<WebAgentDirectoryEndpointDto[]>([]);
@@ -2158,10 +2132,6 @@ export const useInstancesStore = defineStore("instances", () => {
   }
 
   function applyEvent(event: WebServerEvent): void {
-    // The future agent-capabilities-changed discriminant is not in the
-    // generated union yet; read it through unknown so the guard below narrows
-    // without collapsing to never.
-    const innerEvent: unknown = event.kind === "control-event" ? event.event : undefined;
     if (event.kind === "instance-status") {
       invalidateAgentCapabilities(event.instanceId);
       const inst = byId(event.instanceId);
@@ -2206,19 +2176,6 @@ export const useInstancesStore = defineStore("instances", () => {
       void loadWorkspaces(event.instanceId).catch(() => {});
     } else if (event.kind === "control-event" && event.event.type === "bots-changed") {
       invalidateAgentCapabilities(event.instanceId);
-    } else if (event.kind === "control-event" && isCapabilitiesChangedEvent(innerEvent)) {
-      // Design 11.2: a background refresh settled for one agent + workspace.
-      // The daemon does not emit this yet, so this arm is forward defense: it
-      // drops exactly the named scope and wakes exactly its dialogs. A payload
-      // without a usable agent + workspace is ignored, never widened.
-      const { agent, workspace, botId } = innerEvent;
-      if (typeof agent === "string" && agent.trim() && typeof workspace === "string" && workspace.trim()) {
-        invalidateAgentCapabilities(event.instanceId, {
-          agent,
-          workspace,
-          ...(typeof botId === "string" && botId.trim() ? { botId } : {}),
-        });
-      }
     } else if (event.kind === "control-event" && event.event.type === "conversation-router-changed") {
       // Automatic collaboration was switched on another client/surface — re-read so the
       // composer's automatic target and the instance dialog's panel converge. The panel

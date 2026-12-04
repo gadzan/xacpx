@@ -1,18 +1,14 @@
 import { toRaw } from "vue";
 import type { MessageRecordDto } from "@ganglion/xacpx-relay-protocol";
 
-/** Stale-while-revalidate tail cache for session transcripts (spec #205).
+/** Durable client transcript cache for session history (spec #205).
  *
- *  Stores the last ≤10 persisted rows of a session in IndexedDB so
- *  `chat.select()` can seed the first screen while the authoritative history
- *  fetch is in flight. IndexedDB's quota (hundreds of MB) fits full structured
- *  rows — no per-entry byte budget or row degradation is needed (a 640KB tool
- *  turn overflowed the old localStorage budget and silently lost its cache).
- *  Validity comes from the [user, instanceId, alias] key plus three eviction
- *  layers: event-driven purge (remove/logout), reconciliation against live
- *  session lists, and LRU/TTL budget fallbacks. Every access is wrapped in
- *  try/catch — IndexedDB may be unavailable or blocked, and the cache must
- *  never become an error source. */
+ *  IndexedDB keeps the loaded working set across reloads because the hub no
+ *  longer retains a durable transcript. Validity comes from the
+ *  [user, instanceId, alias] key plus three eviction layers: event-driven purge
+ *  (remove/logout), reconciliation against live session lists, and LRU/TTL
+ *  budget fallbacks. Every access is wrapped in try/catch — IndexedDB may be
+ *  unavailable or blocked, and the cache must never become an error source. */
 
 const DB_NAME = "xacpx.chat-tail";
 // v2: the [lastAccess, bytes] "lru" index replaced the plain lastAccess index.
@@ -144,59 +140,6 @@ export async function resetTailCacheForTests(): Promise<void> {
   if (p) { try { (await p).close(); } catch { /* already broken */ } }
 }
 
-/** Read the cached tail for a session, or null on miss/expiry/corruption or an
- *  incarnation mismatch (rows from a deleted same-alias predecessor). A hit
- *  refreshes the entry's lastAccess (LRU touch). */
-export async function read(user: string, instanceId: string, alias: string, incarnation = ""): Promise<MessageRecordDto[] | null> {
-  try {
-    const db = await openDb();
-    const key = keyOf(user, instanceId, alias);
-    // Readonly get still serializes after any earlier overlapping readwrite tx
-    // (IDB starts transactions in creation order), so a flush-write immediately
-    // before a seed-read is always observed.
-    const record = await asPromise<TailRecord | undefined>(
-      db.transaction(STORE, "readonly").objectStore(STORE).get(key) as IDBRequest<TailRecord | undefined>,
-    );
-    const now = Date.now();
-    const rows = record?.rows;
-    // Expired, corrupted (non-array, empty, or non-object elements) or
-    // predecessor-incarnation entries are dropped here — the cache must never
-    // become an error source downstream.
-    const valid = record !== undefined
-      && now - record.lastAccess <= TTL_MS
-      && !incarnationMismatch(typeof record.incarnation === "string" ? record.incarnation : "", incarnation)
-      && Array.isArray(rows) && rows.length > 0
-      && !rows.some((r) => typeof r !== "object" || r === null);
-    if (!valid) {
-      if (record) {
-        try {
-          const tx = db.transaction(STORE, "readwrite");
-          tx.objectStore(STORE).delete(key);
-          await txDone(tx);
-        } catch { /* best-effort cleanup */ }
-      }
-      return null;
-    }
-    // LRU touch, as a read-modify-write INSIDE one readwrite transaction: a
-    // touch that re-puts the snapshot read above would clobber a concurrent
-    // writeTranscript that committed in between (the transcript write-back is
-    // async, so a seed-read racing it is normal). Re-reading inside the tx makes
-    // the touch a no-op on the data and only refresh lastAccess. Under real
-    // quota pressure the put can fail; that must not nullify a hit whose rows are
-    // already in hand.
-    try {
-      const tx = db.transaction(STORE, "readwrite");
-      const store = tx.objectStore(STORE);
-      const fresh = await asPromise<TailRecord | undefined>(
-        store.get(key) as IDBRequest<TailRecord | undefined>,
-      );
-      if (fresh) store.put({ ...fresh, lastAccess: now });
-      await txDone(tx);
-    } catch { /* touch is best-effort */ }
-    return (rows as MessageRecordDto[]).slice(-TAIL_ROWS);
-  } catch { return null; }
-}
-
 /** Strip a row to pure persisted DTO fields — client-only flags (`failed`,
  *  `status`) must not resurrect on a cache hit. */
 function toCachedRow(row: MessageRecordDto): MessageRecordDto {
@@ -269,57 +212,8 @@ async function putAndEvict(db: IDBDatabase, record: TailRecord, now: number): Pr
   } catch (err) {
     // A quota failure on the put request aborts the tx, surfacing to the pending
     // cursor as AbortError — tx.error still holds the original QuotaExceededError
-    // that write()'s fallback keys on.
+    // that the transcript write path's fallback keys on.
     throw tx.error ?? err;
-  }
-}
-
-/** Cache the tail of `rows` for a session: the last ≤TAIL_ROWS persisted rows
- *  (id !== undefined). Expired entries and LRU victims beyond the global
- *  budget are pruned in the same transaction. */
-export async function write(user: string, instanceId: string, alias: string, rows: MessageRecordDto[], incarnation = ""): Promise<void> {
-  try {
-    // Snapshot synchronously — the caller's `rows` may mutate while IDB awaits.
-    const tail = rows
-      .filter((r) => typeof r.id === "number")
-      .slice(-TAIL_ROWS)
-      .map(toCachedRow)
-      .map(stripOversizedPreviews);
-    const key = keyOf(user, instanceId, alias);
-    const db = await openDb();
-    if (tail.length === 0) {
-      const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).delete(key);
-      await txDone(tx);
-      return;
-    }
-    const now = Date.now();
-    // Sum of per-row estimates (no full serialization — same estimator that
-    // trims the transcript, so budget accounting matches eviction).
-    const bytes = tail.reduce((sum, r) => sum + estimateRowBytes(r), 0);
-    const record: TailRecord = { user, instanceId, alias, rows: tail, lastAccess: now, bytes, incarnation };
-    try {
-      await putAndEvict(db, record, now);
-    } catch (err) {
-      // Real quota exhausted below the 64MB logical budget (private browsing,
-      // storage-pressured device): the cache is disposable, so drop everything
-      // and retry the fresh write once — keeping the current session's tail is
-      // the best possible outcome there.
-      if ((err as DOMException | null)?.name !== "QuotaExceededError") throw err;
-      const clearTx = db.transaction(STORE, "readwrite");
-      clearTx.objectStore(STORE).clear();
-      await txDone(clearTx);
-      // The retry writes the caller's (possibly "") incarnation as-is: clear()
-      // just wiped any previous tag, and the next reconcile adopts the live one.
-      const retryTx = db.transaction(STORE, "readwrite");
-      retryTx.objectStore(STORE).put(record);
-      await txDone(retryTx);
-    }
-  } catch (err) {
-    // The cache is an optimization, never an error source — but a swallowed
-    // write failure freezes the entry at its last snapshot forever (a
-    // DataCloneError on a reactive row did exactly that), so leave a trace.
-    console.debug("[relay-web] tail-cache write failed", err);
   }
 }
 
@@ -527,7 +421,7 @@ async function loadTranscript(
     return null;
   }
   try {
-    // Same read-modify-write touch as read(): re-read inside the write tx so a
+    // Same read-modify-write touch as readTranscript(): re-read inside the write tx so a
     // concurrent writeTranscript is never rolled back to the snapshot above.
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);

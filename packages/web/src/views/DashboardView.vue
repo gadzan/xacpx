@@ -18,7 +18,6 @@ import { iconForFile } from "../lib/file-icons";
 import { detachSessionTerminal } from "../lib/session-terminal";
 import { pushToast } from "../lib/use-toasts";
 import { confirm } from "../lib/use-confirm";
-import { migrateAwayFromLegacyTerminalIds } from "../lib/terminal-sessions";
 import InstanceTree from "../components/InstanceTree.vue";
 import AgentIcon from "../components/AgentIcon.vue";
 import MobileSheet from "../components/MobileSheet.vue";
@@ -807,7 +806,6 @@ onMounted(async () => {
   // without waiting for an unrelated store write. Refcounted with the inbox's
   // own start/stop pair.
   directBotsStore.startInboxClock();
-  migrateAwayFromLegacyTerminalIds();
   // Claim this entry as the home entry BEFORE anything pushes on top of it. A cold
   // start straight into a pane (notification deep link, new tab, PWA restore) must
   // have our home entry below the pane, so ← and the Android back key return home
