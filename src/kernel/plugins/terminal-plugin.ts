@@ -1,6 +1,6 @@
 import { CORE_RPCS, RpcError } from "@ganglion/xacpx-relay-protocol";
 
-import type { TerminalService } from "../../control/terminal-service.js";
+import type { TerminalService } from "../ports/terminal-service.js";
 import type { KernelPlugin } from "./shared.js";
 import { assertLocalInstance } from "./shared.js";
 

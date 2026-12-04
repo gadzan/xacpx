@@ -22,7 +22,6 @@ import {
 } from "./quota-gated-reply-sink";
 import { createSerializedCallbackQueue } from "./serialized-callback-queue";
 import { resolveToolEventMode } from "./tool-event-mode.js";
-import { withDefaultMcpIdentity } from "../orchestration/coordinator-identity";
 import { explainSessionSpawnFailure } from "./session-spawn-failure";
 import type { RuntimeEngineContract, EnginePromptStreamEvent, EngineSessionInput } from "../bridge/engine";
 import type { RuntimeEngine } from "../bridge/engine/runtime-engine";
@@ -317,10 +316,7 @@ export class RuntimeTransport implements SessionTransport {
       agentArgv: session.agentArgv,
       cwd: session.cwd,
       name: session.transportSession,
-      mcpCoordinatorSession:
-        transportEngine === "runtime"
-          ? withDefaultMcpIdentity(session).mcpCoordinatorSession
-          : session.mcpCoordinatorSession,
+      mcpCoordinatorSession: session.mcpCoordinatorSession,
       mcpSourceHandle: session.mcpSourceHandle,
       logicalSessionId: session.logicalSessionId,
       transportEngine,

@@ -18,7 +18,6 @@ export const cli = {
     "xacpx workspace list|add [name] [--raw]|rm <name> - Manage local workspaces (alias: ws)",
     "xacpx later|lt list|cancel <id> - Manage local scheduled tasks",
     "xacpx mcp-stdio [--coordinator-session <session>] [--source-handle <handle>] [--workspace <name>] - Start MCP stdio service",
-    "xacpx session inspect <alias> | recover <alias> --expected-generation <gen> [--accept-legacy-orphan-risk] - Inspect or recover a stuck runtime session fence",
   ],
 
   localWebReady: (url: string, tokenRequired: boolean) =>
@@ -122,6 +121,7 @@ export const cli = {
   laterNotFound: (id: string) => `Pending scheduled task #${id} not found.`,
   laterNotFoundHint: "Run xacpx later list to see current pending tasks.",
   laterCancelled: (id: string) => `Scheduled task #${id} cancelled`,
+  laterUsage: "Usage: xacpx later list | cancel <id>",
 };
 
 export const cliUpdate = {

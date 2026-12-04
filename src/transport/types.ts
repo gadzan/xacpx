@@ -1,5 +1,4 @@
 import type { NonInteractivePermissions, PermissionMode } from "../config/types";
-import type { SessionTransportEngine } from "../state/types";
 import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
 import type { EnforcedExecutionPolicy } from "../adapters/conversation-effect-policy";
 import type { NativeHistoryMessage } from "./native-session-history";
@@ -12,6 +11,9 @@ import type {
 } from "./message-injection";
 
 export type { ToolEventMode } from "./tool-event-mode.js";
+
+/** Bridge engine affinity resolved for a session. */
+export type SessionTransportEngine = "cli" | "runtime";
 export type {
   SessionMessageInput,
   SessionMessageMode,

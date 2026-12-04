@@ -1,19 +1,14 @@
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
+import type {
+  ConversationPolicyPromptPayload,
+  ConversationPromptPayload,
+  ConversationPromptResponseDto,
+} from "@ganglion/xacpx-relay-protocol";
 import type { Agent as ChatAgent, ChatRequest } from "../channels/chat-agent.js";
-import type { OrchestrationTaskRecord } from "../orchestration/orchestration-types.js";
 import type { AppLogger } from "../logging/app-logger.js";
 import type { OutboundQuota } from "./outbound-quota.js";
 import type { PerfTracer } from "../perf/perf-tracer.js";
-import type { SessionService } from "../sessions/session-service.js";
-import type { SessionResourceCatalog } from "../sessions/session-resource-catalog.js";
-import type { ActiveTurnRegistry } from "../sessions/active-turn-registry.js";
 import type { Locale } from "../i18n/index.js";
-import type { PublicControlService } from "../control/public-control.js";
-import type {
-  ConversationPromptRequestDto,
-  ConversationPromptResponseDto,
-} from "../control/conversation-control-dtos.js";
-import type { HumanIngressContext } from "../conversations/conversation-types.js";
 import type { RemoteAgentHost, RemoteSessionTransport } from "../remote-agent/remote-agent-contract.js";
 import type {
   ChannelElicitationDecision,
@@ -27,6 +22,90 @@ export interface CommandHint {
 }
 
 export type { ChatAgent };
+
+// Temporary type-only compatibility for published channel packages. The
+// daemon-owned implementations are intentionally not part of the plugin API.
+export type PublicControlHistoryPart =
+  | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string }
+  | { kind: "tool"; tool: ToolUseEvent };
+
+export interface PublicControlSessionHistoryMessage {
+  role: string;
+  text: string;
+  parts?: PublicControlHistoryPart[];
+}
+
+export type PublicControlEvent =
+  | { type: "turn-output"; chatKey: string; sessionAlias: string; chunk: string; conversation?: { topicId: string } }
+  | { type: "turn-started"; chatKey: string; sessionAlias: string; prompt?: string; conversation?: { topicId: string } }
+  | { type: "queue-updated"; chatKey: string; sessionAlias: string; items: unknown[] }
+  | { type: "tool-event"; chatKey: string; sessionAlias: string; event: ToolUseEvent; conversation?: { topicId: string } }
+  | { type: "turn-thought"; chatKey: string; sessionAlias: string; chunk: string; conversation?: { topicId: string } }
+  | { type: "plan"; chatKey: string; sessionAlias: string; entries: unknown[]; conversation?: { topicId: string } }
+  | { type: "turn-usage"; chatKey: string; sessionAlias: string; used: number; size: number }
+  | { type: "agent-commands"; chatKey: string; sessionAlias: string; commands: unknown[] }
+  | { type: "turn-finished"; chatKey: string; sessionAlias: string; ok: boolean; text?: string; errorMessage?: string }
+  | { type: "queue-overflow-tip"; chatKey: string; sessionAlias: string; text: string; confirmed?: boolean }
+  | { type: "sessions-changed"; sessionAlias?: string }
+  | { type: "workspaces-changed" }
+  | { type: "conversation-router-changed" }
+  | { type: "scheduled-changed"; chatKey: string }
+  | { type: "session-history"; chatKey: string; sessionAlias: string; messages: PublicControlSessionHistoryMessage[]; conversation?: { topicId: string } }
+  | { type: "session-agent-switch"; chatKey: string; sessionAlias: string; text: string }
+  | { type: "terminal-output"; terminalId: string; seq: number; data: string }
+  | { type: "terminal-exit"; terminalId: string; code: number }
+  | { type: "orchestration-changed" }
+  | { type: "agent-message"; chatKey?: string; sessionAlias: string }
+  | { type: "agent-message-completion"; sessionAlias: string; messageId: string; completionStatus: string }
+  | { type: "bots-changed" }
+  | { type: "conversations-changed" }
+  | { type: "conversation-topic-changed" }
+  | { type: "conversation-message"; message: unknown }
+  | { type: "conversation-run-changed"; run: unknown }
+  | { type: "member-turn-started"; run: unknown; memberTurn: unknown }
+  | { type: "member-turn-finished"; run: unknown; memberTurn: unknown };
+
+export interface PublicControlService {
+  events: {
+    subscribe(listener: (event: PublicControlEvent) => void): () => void;
+  };
+  [key: string]: any;
+}
+export type SessionService = any;
+export type ActiveTurnRegistry = any;
+export type OrchestrationTaskRecord = any;
+
+export interface SessionResourceDescriptor {
+  logicalSessionId: string;
+  channelId: string;
+  internalAlias: string;
+  displayAlias: string;
+  workspace: string;
+  cwd: string;
+  archived: boolean;
+}
+
+export type SessionResourceLifecycleEvent =
+  | { type: "archived"; session: SessionResourceDescriptor }
+  | { type: "restored"; session: SessionResourceDescriptor }
+  | { type: "removed"; session: SessionResourceDescriptor };
+
+export interface SessionResourceCatalog {
+  resolve(chatKey: string, alias: string): Promise<SessionResourceDescriptor | null>;
+  list(channelId: string): Promise<SessionResourceDescriptor[]>;
+  subscribe(listener: (event: SessionResourceLifecycleEvent) => void): () => void;
+}
+
+export interface HumanIngressContext {
+  chatKey: string;
+  senderId: string;
+  accountId?: string;
+  senderName?: string;
+  isOwner?: boolean;
+  chatType?: "direct" | "group";
+}
+
 export type { OutboundQuota, PendingFinalChunk } from "./outbound-quota.js";
 export { QuotaDeferredError, isQuotaDeferredError } from "./outbound-quota.js";
 export type {
@@ -139,28 +218,11 @@ export interface RpcGatewayPort {
 
 export interface ChannelStartInput {
   agent: ChatAgent;
-  /**
-   * Call after platform admission, before Session alias lookup/active tracking
-   * or Session lane selection. A returned Agent owns this inbound turn through
-   * an independent Conversation lane; omit Session background/foreground hooks.
-   * Undefined preserves normal Session dispatch. Scheduled turns bypass this.
-   * Selection includes durable receipt replays, even after unbind.
-   * Call prepareConversation with the full admitted request before typing/card
-   * setup; do not queue acceptance behind an older Conversation's settlement.
-   */
-  routeConversation?: (request: ChatRequest) => ConversationChannelAgent | undefined;
   abortSignal: AbortSignal;
   /** Optional channel-owned outbound budget; core never constructs one. */
   quota?: OutboundQuota;
   logger: AppLogger;
   perfTracer?: PerfTracer;
-  /**
-   * Logical session service. Session-aware channels read it for dispatch-time
-   * session binding (current alias) and to persist background turn results.
-   */
-  sessions?: SessionService;
-  /** Shared in-flight turn registry for dispatch-time foreground tracking. */
-  activeTurns?: ActiveTurnRegistry;
   /** xacpx 内置命令目录，供支持输入框命令提示的频道使用。 */
   commandHints?: CommandHint[];
   /** xacpx 核心版本字符串，供需要它的频道（如命令同步元数据）使用。 */
@@ -172,10 +234,8 @@ export interface ChannelStartInput {
    */
   locale?: Locale;
   /**
-   * Public structured control facade (sessions / prompt / scheduler /
-   * orchestration / Bot / Conversation). Trusted Conversation execution
-   * (`promptImmediate`, hidden-session cancel) is core-private and is not
-   * present on this object. Optional: text-only channels ignore it.
+   * Public structured control facade retained for published channel packages.
+   * Optional: text-only channels ignore it.
    */
   control?: PublicControlService;
   /**
@@ -184,17 +244,16 @@ export interface ChannelStartInput {
    * never takes this context; plugins must not mint it.
    */
   trustedConversationPrompt?: (
-    input: ConversationPromptRequestDto,
+    input: ConversationPromptPayload,
     ingress: HumanIngressContext,
   ) => Promise<ConversationPromptResponseDto>;
   trustedConversationPolicyPrompt?: (
-    input: import("../control/conversation-control-dtos").ConversationPolicyPromptRequestDto,
+    input: ConversationPolicyPromptPayload,
     ingress: HumanIngressContext,
   ) => Promise<ConversationPromptResponseDto>;
   /**
-   * Generic catalog of logical-session resources: immutable logical session
-   * IDs, internal/display aliases, authoritative workspace cwd, archived flag,
-   * and a lifecycle-event subscription. Optional: text-only channels ignore it.
+   * Generic catalog of logical-session resources retained for structured
+   * channel packages. Optional: text-only channels ignore it.
    */
   sessionResources?: SessionResourceCatalog;
   /** B-side remote execution host constructed by the daemon. Optional for old plugins. */

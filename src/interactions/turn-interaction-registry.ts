@@ -1,4 +1,4 @@
-import type { ConversationTurnCorrelation } from "../control/conversation-control-dtos";
+import type { ConversationTurnCorrelation } from "./turn-correlation";
 export type HumanInteractionOrigin = "human" | "scheduled" | "peer" | "orchestration";
 export type TurnInteractionKind = "permission" | "elicitation";
 export interface TurnInteractionContext {

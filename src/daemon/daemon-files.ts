@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import { coreHomeDir } from "../runtime/core-home";
@@ -40,17 +39,6 @@ export function resolveRuntimeDirFromConfigPath(configPath: string): string {
 /** Stable metadata path for the OS-held, channel-independent runtime lock. */
 export function resolveRuntimeConsumerLockPath(runtimeDir: string): string {
   return join(runtimeDir, RUNTIME_CONSUMER_LOCK_FILE);
-}
-
-export function resolveDaemonOrchestrationSocketPath(
-  runtimeDir: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  if (platform === "win32") {
-    const suffix = createHash("sha256").update(runtimeDir).digest("hex").slice(0, 12);
-    return `\\\\.\\pipe\\xacpx-orchestration-${suffix}`;
-  }
-  return join(runtimeDir, "orchestration.sock");
 }
 
 /**

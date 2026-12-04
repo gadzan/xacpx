@@ -1,13 +1,13 @@
 import { getChannelIdFromChatKey } from "./channel-scope";
-import type { Agent } from "../channels/chat-agent";
+import type { Agent } from "./chat-agent.js";
 import type {
   ChannelStartInput,
   CoordinatorMessageInput,
   MessageChannelRuntime,
   OrchestrationDeliveryCallbacks,
+  OrchestrationTaskRecord,
   ScheduledChannelMessageInput,
 } from "./types";
-import type { OrchestrationTaskRecord } from "../orchestration/orchestration-types";
 
 /**
  * What the daemon needs to know about form-Elicitation delivery once channel
@@ -39,6 +39,11 @@ export class MessageChannelRegistry {
 
   get size(): number {
     return this.channels.size;
+  }
+
+  /** Registered channel ids in registration order. */
+  ids(): string[] {
+    return [...this.channels.keys()];
   }
 
   /**
@@ -117,14 +122,20 @@ export class MessageChannelRegistry {
     }
   }
 
-  async startAll(input: ChannelStartInput, createConversationRoute?: (id: string, agent: Agent) => ChannelStartInput["routeConversation"]): Promise<void> {
+  async startAll(
+    input: ChannelStartInput,
+    createAgent?: (id: string) => Agent,
+  ): Promise<void> {
     const entries = [...this.channels.entries()];
-    const startInput = this.rpcGateway ? { ...input, rpcGateway: this.rpcGateway } : input;
     const outcomes = await Promise.allSettled(
       entries.map(async ([id, channel]) => {
         let failed = false;
         try {
-          await channel.start(createConversationRoute ? { ...startInput, routeConversation: createConversationRoute(id, input.agent) } : startInput);
+          await channel.start({
+            ...input,
+            agent: createAgent?.(id) ?? input.agent,
+            rpcGateway: this.rpcGateway ?? input.rpcGateway,
+          });
         } catch (error) {
           failed = true;
           const message =

@@ -20,7 +20,6 @@ export const cli = {
     "xacpx workspace list|add [name] [--raw]|rm <name> - 管理本机工作区（别名：ws）",
     "xacpx later|lt list|cancel <id> - 管理本机待执行定时任务",
     "xacpx mcp-stdio [--coordinator-session <session>] [--source-handle <handle>] [--workspace <name>] - 启动 MCP stdio 服务",
-    "xacpx session inspect <alias> | recover <alias> --expected-generation <gen> [--accept-legacy-orphan-risk] - 检查或恢复卡住的 runtime 会话 fence",
   ],
 
   localWebReady: (url: string, tokenRequired: boolean) =>
@@ -124,6 +123,7 @@ export const cli = {
   laterNotFound: (id: string) => `未找到待执行的定时任务 #${id}。`,
   laterNotFoundHint: "可以用 xacpx later list 查看当前待执行任务。",
   laterCancelled: (id: string) => `已取消定时任务 #${id}`,
+  laterUsage: "用法：xacpx later list | cancel <id>",
 } satisfies Messages["cli"];
 
 export const cliUpdate = {

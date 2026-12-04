@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { randomUUID } from "node:crypto";
+import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,30 +24,18 @@ import type { DaemonStatus } from "./daemon/daemon-status";
 import { createRuntimeConsumerLock } from "./daemon/runtime-consumer-lock";
 import { initializeWindowsDaemonRuntime } from "./daemon/windows-daemon-runtime";
 import type { DoctorRunOptions } from "./doctor/doctor-types";
-import { runXacpxMcpServer } from "./mcp/xacpx-mcp-server";
-import {
-  inferExternalCoordinatorSession,
-} from "./mcp/infer-coordinator-identity";
-import { stableCoordinatorSession } from "./orchestration/coordinator-identity";
-import { parseCoordinatorWorkspace } from "./mcp/parse-coordinator-workspace";
-import { parseCoordinatorSession } from "./mcp/parse-coordinator-session";
-import { parseInternalSessionToolsFlag } from "./mcp/parse-internal-session-tools";
-import { parseSourceHandle } from "./mcp/parse-source-handle";
-import { resolveDefaultOrchestrationEndpoint } from "./mcp/resolve-endpoint";
-import { createOrchestrationTransport } from "./mcp/xacpx-mcp-transport";
-import { OrchestrationClient } from "./orchestration/orchestration-client";
-import { basenameForWorkspacePath, normalizeWorkspacePath, sameWorkspacePath } from "./commands/workspace-path";
 import {
   allocateWorkspaceName,
+  basenameForWorkspacePath,
   isWorkspaceNameValid,
+  normalizeWorkspacePath,
   quoteWorkspaceNameIfNeeded,
   sanitizeWorkspaceName,
-} from "./commands/workspace-name";
-import { StateStore } from "./state/state-store";
-import { toDisplaySessionAlias } from "./channels/channel-scope";
+  sameWorkspacePath,
+} from "./config/workspace-helpers";
 import type { ConsumerLock, MessageChannelRuntime } from "./channels/types";
-import { renderLaterList } from "./scheduled/scheduled-render";
-import { ScheduledTaskService, normalizeId } from "./scheduled/scheduled-service";
+import { SqliteDbService } from "./threads/db";
+import type { ScheduleTrigger } from "./kernel/plugins/scheduler-plugin";
 import { maybeRunFirstUseOnboarding, type FirstRunOnboardingPlan } from "./onboarding.js";
 import { handleUpdateCli, type UpdateCliDeps } from "./cli-update.js";
 import { handleAdapterCli, type AdapterCliDeps } from "./adapters/adapter-cli";
@@ -58,7 +46,6 @@ import { withAdapterOperationLock } from "./adapters/adapter-locks";
 import { garbageCollectAdapterReleases } from "./adapters/adapter-gc";
 import { OrphanRegistry } from "./transport/orphan-registry";
 import { killWindowsOrphansWithConfirmation } from "./transport/manual-orphan-kill";
-import type { AppConfig } from "./config/types";
 import { readVersion } from "./version.js";
 import { handleChannelCli, type ChannelCliDeps } from "./channels/cli/channel-cli";
 import { applyLocalWebDefault, localWebAddress, resolveLocalWebChannel } from "./channels/local-web-default";
@@ -66,169 +53,6 @@ import { handlePluginCli, type PluginCliDeps } from "./plugins/plugin-cli";
 import { createStartupWaitUi } from "./cli/startup-wait-ui";
 import type { DaemonStartupWait } from "./daemon/daemon-controller";
 import { setLocale, resolveLocale, getLocale, t } from "./i18n";
-
-export interface CliCoordinatorState {
-  sessions: Record<string, { transport_session: string }>;
-  orchestration?: { externalCoordinators?: Record<string, { workspace?: string }> };
-}
-
-export interface PrepareMcpCoordinatorStartupInput {
-  coordinatorSession: string;
-  workspace?: string | null;
-  config: Pick<AppConfig, "workspaces">;
-  state: CliCoordinatorState;
-  client: {
-    registerExternalCoordinator: (input: { coordinatorSession: string; workspace?: string }) => Promise<unknown>;
-  };
-}
-
-export type PrepareMcpCoordinatorStartupResult =
-  | { kind: "existing-session" }
-  | { kind: "external-coordinator"; workspace?: string };
-
-export async function prepareMcpCoordinatorStartup(
-  input: PrepareMcpCoordinatorStartupInput,
-): Promise<PrepareMcpCoordinatorStartupResult> {
-  const coordinatorSession = input.coordinatorSession.trim();
-  const existingSession = Object.values(input.state.sessions).find(
-    (session) => stableCoordinatorSession(session.transport_session) === stableCoordinatorSession(coordinatorSession),
-  );
-
-  const workspace = input.workspace?.trim();
-  if (workspace) {
-    if (existingSession) {
-      throw new Error(`coordinatorSession "${coordinatorSession}" conflicts with an existing logical session`);
-    }
-    const existingExternalCoordinator = input.state.orchestration?.externalCoordinators?.[coordinatorSession];
-    if (existingExternalCoordinator?.workspace && existingExternalCoordinator.workspace !== workspace) {
-      throw new Error(
-        `coordinatorSession "${coordinatorSession}" is already bound to workspace "${existingExternalCoordinator.workspace}"; use a new coordinator session for workspace "${workspace}"`,
-      );
-    }
-    if (!input.config.workspaces[workspace]) {
-      if (existingExternalCoordinator?.workspace === workspace) {
-        throw new Error(
-          `workspace "${workspace}" is not configured for coordinatorSession "${coordinatorSession}"; restore that workspace config or use a new coordinator session for a different workspace`,
-        );
-      }
-      throw new Error(`workspace "${workspace}" is not configured`);
-    }
-
-    await registerExternalCoordinatorOrThrow(input.client, { coordinatorSession, workspace });
-    return { kind: "external-coordinator", workspace };
-  }
-
-  if (existingSession) {
-    return { kind: "existing-session" };
-  }
-
-  const existingExternalCoordinator = input.state.orchestration?.externalCoordinators?.[coordinatorSession];
-  if (existingExternalCoordinator) {
-    if (existingExternalCoordinator.workspace && !input.config.workspaces[existingExternalCoordinator.workspace]) {
-      throw new Error(
-        `workspace "${existingExternalCoordinator.workspace}" is not configured for coordinatorSession "${coordinatorSession}"; restore that workspace config or use a new coordinator session for a different workspace`,
-      );
-    }
-    await registerExternalCoordinatorOrThrow(input.client, {
-      coordinatorSession,
-      ...(existingExternalCoordinator.workspace ? { workspace: existingExternalCoordinator.workspace } : {}),
-    });
-    return {
-      kind: "external-coordinator",
-      ...(existingExternalCoordinator.workspace ? { workspace: existingExternalCoordinator.workspace } : {}),
-    };
-  }
-
-  await registerExternalCoordinatorOrThrow(input.client, { coordinatorSession });
-  return { kind: "external-coordinator" };
-}
-
-export function createMcpStdioIdentityResolver(input: {
-  parsedCoordinatorSession?: string | null;
-  sourceHandle?: string | null;
-  workspace?: string | null;
-  config: Pick<AppConfig, "workspaces">;
-  state: CliCoordinatorState;
-  client: PrepareMcpCoordinatorStartupInput["client"];
-  internalSessionTools?: boolean;
-}): NonNullable<Parameters<typeof runXacpxMcpServer>[0]["resolveIdentity"]> {
-  const instanceId = randomUUID().slice(0, 8);
-  return async (context) => {
-    const parsedCoordinatorSession = input.parsedCoordinatorSession?.trim() || null;
-    const workspace = input.workspace?.trim() || null;
-    const sourceHandle = input.sourceHandle?.trim() || null;
-    // An execution capability is not an Orchestration coordinator. Its only
-    // tools are public Group primitives; admission verifies the live runtime.
-    if ((sourceHandle?.startsWith("group-execution:") || sourceHandle?.startsWith("direct-execution:")) && parsedCoordinatorSession === sourceHandle) {
-      return { coordinatorSession: sourceHandle, sourceHandle };
-    }
-
-    const resolvedWorkspace = workspace;
-    // Normalize at this ingress boundary: a coordinator launched while its
-    // session carries a post-`/clear` `:reset-<ts>` suffix must present the
-    // stable identity to the orchestration service, so every downstream tool
-    // call (delegate, task_*, scheduled_*) shares one identity with the
-    // WeChat-side handlers. External coordinators have no suffix to strip.
-    const resolvedCoordinatorSession = stableCoordinatorSession(
-      parsedCoordinatorSession ?? inferExternalCoordinatorSession({
-        clientName: context.clientName,
-        ...(resolvedWorkspace ? { workspace: resolvedWorkspace } : { instanceId }),
-      }),
-    );
-    const startup = await prepareMcpCoordinatorStartup({
-      coordinatorSession: resolvedCoordinatorSession,
-      ...(resolvedWorkspace ? { workspace: resolvedWorkspace } : {}),
-      config: input.config,
-      state: input.state,
-      client: input.client,
-    });
-    return {
-      coordinatorSession: resolvedCoordinatorSession,
-      ...(sourceHandle ? { sourceHandle } : {}),
-      ...(startup.kind === "external-coordinator" ? { isExternalCoordinator: true } : {}),
-      ...(input.internalSessionTools && startup.kind === "existing-session" && !sourceHandle
-        ? { internalSessionTools: true }
-        : {}),
-    };
-  };
-}
-
-async function registerExternalCoordinatorOrThrow(
-  client: PrepareMcpCoordinatorStartupInput["client"],
-  input: { coordinatorSession: string; workspace?: string },
-): Promise<void> {
-  try {
-    await client.registerExternalCoordinator(input);
-  } catch (error) {
-    if (isUnavailableOrchestrationIpcError(error)) {
-      throw new Error(
-        "xacpx daemon orchestration IPC is unavailable; run `xacpx start` and check `xacpx status`",
-      );
-    }
-    if (input.workspace && isDaemonWorkspaceNotConfiguredError(error, input.workspace)) {
-      throw new Error(
-        `workspace "${input.workspace}" is not configured in the running daemon; restart it with \`xacpx stop && xacpx start\``,
-      );
-    }
-    throw error;
-  }
-}
-
-function isDaemonWorkspaceNotConfiguredError(error: unknown, workspace: string): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message === `workspace "${workspace}" is not configured`;
-}
-
-function isUnavailableOrchestrationIpcError(error: unknown): boolean {
-  const code = typeof error === "object" && error !== null && "code" in error
-    ? String((error as NodeJS.ErrnoException).code)
-    : "";
-  if (code === "ENOENT" || code === "ECONNREFUSED" || code === "ECONNRESET") {
-    return true;
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  return /connect (ENOENT|ECONNREFUSED|ECONNRESET)\b/.test(message);
-}
 
 interface StatusStopped {
   state: "stopped";
@@ -586,38 +410,6 @@ async function defaultUpdate(
   return await handleUpdateCli(args, deps);
 }
 
-/**
- * Non-daemon CLI paths have no AppLogger; surface state.json load repairs on
- * stderr so a quarantine never happens silently. The daemon path logs the same
- * report through the app logger in buildApp.
- */
-function warnStateLoadReport(
-  store: StateStore,
-  writeStderr: (text: string) => void = (text) => process.stderr.write(text),
-): void {
-  const report = store.lastLoadReport;
-  if (!report) return;
-  for (const record of report.dropped) {
-    writeStderr(
-      `[xacpx] state.record_quarantined section=${record.section}${record.key ? ` key=${record.key}` : ""} reason=${record.reason}\n`,
-    );
-  }
-  if (report.corruptPath) {
-    writeStderr(`[xacpx] state.file_corrupt unreadable state.json renamed to ${report.corruptPath}\n`);
-  }
-  if (report.quarantinePath) {
-    writeStderr(`[xacpx] state.file_quarantined original state.json backed up to ${report.quarantinePath}\n`);
-  }
-  if (report.backupError) {
-    writeStderr(`[xacpx] state.quarantine_backup_failed ${report.backupError}\n`);
-  }
-  for (const record of report.migrated ?? []) {
-    writeStderr(
-      `[xacpx] state.session_id_migrated section=${record.section}${record.key ? ` key=${record.key}` : ""} reason=${record.reason}\n`,
-    );
-  }
-}
-
 async function runOnboardingBeforeStart(input: {
   print: (line: string) => void;
   cwd: () => string;
@@ -627,13 +419,27 @@ async function runOnboardingBeforeStart(input: {
   const runtimePaths = (await import("./main")).resolveRuntimePaths();
   await ensureConfigExists(runtimePaths.configPath);
   const configStore = new ConfigStore(runtimePaths.configPath);
-  const stateStore = new StateStore(runtimePaths.statePath);
   const config = await configStore.load();
-  const state = await stateStore.load();
-  warnStateLoadReport(stateStore);
+  const dbPath = join(dirname(runtimePaths.configPath), "xacpx.sqlite");
+  let threadCount = 0;
+  try {
+    await access(dbPath);
+    const db = new SqliteDbService();
+    try {
+      db.open(dbPath);
+      threadCount = db.transaction(
+        (session) => session.get<{ count: number }>("SELECT COUNT(*) AS count FROM threads")?.count ?? 0,
+        "deferred",
+      );
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   const result = await maybeRunFirstUseOnboarding({
     config,
-    state,
+    state: { threadCount },
     saveFirstRunConfig: async ({ workspace, agent }) => {
       await configStore.upsertWorkspace(workspace.name, workspace.cwd);
       await configStore.upsertAgent(agent.name, agent.config);
@@ -799,31 +605,51 @@ async function workspaceRemove(
     return 1;
   }
 
-  // The daemon is stopped, so nothing can bind concurrently, but a stale
-  // state.json can still reference this workspace. Refuse rather than make
-  // those rows unresolvable on the next start.
-  const runtimePaths = (await import("./main")).resolveRuntimePaths();
-  let inspection;
+  // The daemon is stopped, so nothing can bind concurrently. Persisted
+  // threads/profiles still pin the workspace row until they are removed.
+  const dbPath = join(dirname(resolveConfigPathForCurrentEnv()), "xacpx.sqlite");
+  let workspaceRows: Array<{ id: string }> = [];
+  let references: string[] = [];
   try {
-    inspection = await new StateStore(runtimePaths.statePath).inspect();
+    await access(dbPath);
+    const db = new SqliteDbService();
+    try {
+      db.open(dbPath);
+      const inspection = db.transaction((session) => {
+        const rows = session.all<{ id: string }>("SELECT id FROM workspaces WHERE name = ? OR id = ?", [name, name]);
+        if (rows.length === 0) return { rows: [], references: [] };
+        const ids = rows.map((row) => row.id);
+        const placeholders = ids.map(() => "?").join(", ");
+        const threads = session.all<{ id: string }>(`SELECT id FROM threads WHERE workspace_id IN (${placeholders})`, ids);
+        const profiles = session.all<{ id: string }>(`SELECT id FROM profiles WHERE workspace_id IN (${placeholders})`, ids);
+        return { rows, references: [...threads, ...profiles].map((row) => row.id) };
+      }, "deferred");
+      workspaceRows = inspection.rows;
+      references = inspection.references;
+    } finally {
+      db.close();
+    }
   } catch (error) {
-    print(t().cli.workspaceRemoveStateReadFailed(error instanceof Error ? error.message : String(error)));
-    return 1;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      print(t().cli.workspaceRemoveStateReadFailed(error instanceof Error ? error.message : String(error)));
+      return 1;
+    }
   }
-  const references = [
-    ...Object.entries(inspection.state.sessions)
-      .filter(([, session]) => session.workspace === name)
-      .map(([alias]) => alias),
-    ...Object.entries(inspection.state.orchestration.workerBindings)
-      .filter(([, binding]) => binding.workspace === name)
-      .map(([workerSession]) => workerSession),
-  ];
   if (references.length > 0) {
     print(t().cli.workspaceRemoveStillReferenced(name, references.join(", ")));
     return 1;
   }
 
   await store.removeWorkspace(name);
+  if (workspaceRows.length > 0) {
+    const db = new SqliteDbService();
+    try {
+      db.open(dbPath);
+      db.transaction((session) => session.run("DELETE FROM workspaces WHERE name = ? OR id = ?", [name, name]), "immediate");
+    } finally {
+      db.close();
+    }
+  }
   print(t().cli.workspaceRemoved(name));
   return 0;
 }
@@ -936,51 +762,89 @@ async function handleLaterCli(
   const subcommand = args[0];
   switch (subcommand) {
     case "list":
-      if (args.length !== 1) return null;
+      if (args.length !== 1) {
+        deps.print(t().cli.laterUsage);
+        return 1;
+      }
       return await laterList(deps.print);
     case "cancel":
-      if (args.length !== 2 || !args[1]) return null;
+      if (args.length !== 2 || !args[1]) {
+        deps.print(t().cli.laterUsage);
+        return 1;
+      }
       return await laterCancel(args[1], deps.print);
     default:
-      return null;
+      deps.print(t().cli.laterUsage);
+      return 1;
   }
 }
 
+interface ScheduledJob {
+  id: string;
+  name: string;
+  nextRunAt: number;
+  enabled: boolean;
+  trigger: ScheduleTrigger;
+}
+
 async function laterList(print: (line: string) => void): Promise<number> {
-  const scheduled = await createCliScheduledTaskService();
-  // Local operator surface: the machine owner sees tasks from every chat.
-  print(renderLaterList(scheduled.listPendingAllChats(), (alias) => toDisplaySessionAlias(alias)));
+  await withCliKernel({ schedulerPlugin: { tickMs: 60_000 }, mcpPlugin: false }, async (kernel) => {
+    // Local operator surface: the machine owner sees jobs from every thread.
+    const { jobs } = await kernel.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: ScheduledJob[] };
+    if (jobs.length === 0) {
+      print(t().scheduledRender.listEmpty);
+      return;
+    }
+    print(t().scheduledRender.listHeader);
+    for (const job of jobs) {
+      const trigger = job.trigger.type === "cron" ? job.trigger.expression
+        : job.trigger.type === "interval" ? `${job.trigger.ms}ms`
+          : job.trigger.at;
+      print(`- ${job.id} | next=${new Date(job.nextRunAt).toISOString()} | enabled=${job.enabled} | trigger=${trigger} | ${job.name}`);
+    }
+  });
   return 0;
 }
 
 async function laterCancel(rawId: string, print: (line: string) => void): Promise<number> {
-  const id = normalizeId(rawId);
+  const id = rawId.trim().replace(/^#/, "").toLowerCase();
   if (id.length === 0) {
     print(t().cli.laterIdEmpty);
     return 1;
   }
 
-  const scheduled = await createCliScheduledTaskService();
-  // Local operator surface: the machine owner may cancel any chat's task.
-  const ok = await scheduled.cancelPendingAnyChat(id);
-  if (!ok) {
-    print(t().cli.laterNotFound(id));
-    print(t().cli.laterNotFoundHint);
-    return 1;
-  }
-  print(t().cli.laterCancelled(id));
-  return 0;
+  return await withCliKernel({ schedulerPlugin: { tickMs: 60_000 }, mcpPlugin: false }, async (kernel) => {
+    const { jobs } = await kernel.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: ScheduledJob[] };
+    if (!jobs.some((job) => job.id === id)) {
+      print(t().cli.laterNotFound(id));
+      print(t().cli.laterNotFoundHint);
+      return 1;
+    }
+    await kernel.rpc.dispatch("plugin.scheduler.delete", { id });
+    print(t().cli.laterCancelled(id));
+    return 0;
+  });
 }
 
-async function createCliScheduledTaskService(): Promise<ScheduledTaskService> {
-  // Keep `main` lazy-loaded like the other daemon/runtime CLI paths. Importing
-  // it eagerly pulls in transport/channel wiring that simple commands such as
-  // `xacpx --help`, `agent`, and `workspace` should not pay for.
-  const runtimePaths = (await import("./main")).resolveRuntimePaths();
-  const stateStore = new StateStore(runtimePaths.statePath);
-  const state = await stateStore.load();
-  warnStateLoadReport(stateStore);
-  return new ScheduledTaskService(state, stateStore);
+async function withCliKernel<T>(
+  options: { schedulerPlugin: false | { tickMs: number }; mcpPlugin: false | { instanceId?: string } },
+  run: (kernel: import("./kernel/bootstrap").BootedXacpxKernel) => Promise<T>,
+): Promise<T> {
+  const store = await createCliConfigStore();
+  const config = await store.load();
+  const { bootXacpxKernel } = await import("./kernel/bootstrap");
+  const kernel = await bootXacpxKernel({
+    dbPath: join(dirname(resolveConfigPathForCurrentEnv()), "xacpx.sqlite"),
+    config,
+    channels: [],
+    runtime: { createEngine: () => ({ start() {}, dispose: async () => {} }) },
+    ...options,
+  });
+  try {
+    return await run(kernel);
+  } finally {
+    await kernel.stop();
+  }
 }
 
 function resolveDaemonPathsForCurrentConfig() {
@@ -1175,27 +1039,21 @@ async function createFirstRunSession(
   runtime: Awaited<ReturnType<typeof import("./main").buildApp>>,
   plan: FirstRunOnboardingPlan,
 ): Promise<void> {
-  const session = runtime.sessions.resolveSession(plan.alias, plan.agent, plan.workspace, plan.alias);
+  const kernel = runtime.kernel;
+  if (!kernel) throw new Error("first-run onboarding requires the kernel runtime");
   try {
-    await runtime.transport.ensureSession(session);
-    const exists = await runtime.transport.hasSession(session);
-    if (!exists) {
-      throw new Error(`first-run onboarding failed to create transport session: ${plan.alias}`);
-    }
-    await runtime.sessions.attachSession(
-      plan.alias,
-      plan.agent,
-      plan.workspace,
-      session.transportSession,
-      session.agentCommand,
-      session.acpxAgent,
-      session.agentArgv,
-    );
+    await kernel.rpcGateway.dispatch("threads.create", {
+      instanceId: kernel.getInstanceId(),
+      kind: "direct",
+      agent: plan.agent,
+      workspace: plan.workspace,
+      title: plan.alias,
+    });
   } catch (error) {
     await rollbackFirstRunConfig(runtime, plan);
     throw error;
   }
-  await runtime.logger.info("onboarding.session_created", "created first-run transport session", {
+  await runtime.logger.info("onboarding.thread_created", "created first-run direct thread", {
     alias: plan.alias,
     agent: plan.agent,
     workspace: plan.workspace,
@@ -1241,71 +1099,73 @@ async function defaultManualOrphanKill() {
 }
 
 async function defaultMcpStdio(
-  args: string[],
+  _args: string[],
   deps: { stderr?: (text: string) => void } = {},
 ): Promise<number> {
-  let coordinatorSession: string;
-  let sourceHandle: string | null;
-  let endpoint: ReturnType<typeof resolveDefaultOrchestrationEndpoint>;
-  let transport!: ReturnType<typeof createOrchestrationTransport>;
-  let identityResolver: Parameters<typeof runXacpxMcpServer>[0]["resolveIdentity"] | undefined;
-  let availableAgents: string[] | undefined;
-  let internalSessionTools = false;
+  const stderr = deps.stderr ?? ((text: string) => process.stderr.write(text));
   try {
-    const parsedCoordinatorSession = parseCoordinatorSession(args, process.env);
-    sourceHandle = parseSourceHandle(args, process.env);
-    const workspace = parseCoordinatorWorkspace(args, process.env);
-    const requestedInternalSessionTools = parseInternalSessionToolsFlag(args, process.env);
-    endpoint = resolveDefaultOrchestrationEndpoint(process.env, process.platform);
-    const client = new OrchestrationClient(endpoint);
-    transport = createOrchestrationTransport(endpoint, { client });
-    const runtimePaths = (await import("./main")).resolveRuntimePaths();
-    await ensureConfigExists(runtimePaths.configPath);
-    const config = await loadConfig(runtimePaths.configPath);
-    availableAgents = Object.keys(config.agents);
-    const stateStore = new StateStore(runtimePaths.statePath);
-    const state = await stateStore.load();
-    warnStateLoadReport(stateStore, deps.stderr ?? ((text: string) => process.stderr.write(text)));
-    const resolveIdentity = createMcpStdioIdentityResolver({
-      parsedCoordinatorSession,
-      sourceHandle,
-      workspace,
-      config,
-      state,
-      client,
-      internalSessionTools: requestedInternalSessionTools,
+    await withCliKernel({ schedulerPlugin: false, mcpPlugin: { instanceId: "local" } }, async (kernel) => {
+      const readline = await import("node:readline");
+      const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+      for await (const line of lines) {
+        if (line.trim().length === 0) continue;
+        let id: string | number | null = null;
+        try {
+          const request = JSON.parse(line) as { id?: string | number | null; method?: string; params?: Record<string, unknown> };
+          id = request.id ?? null;
+          let result: unknown;
+          switch (request.method) {
+            case "initialize":
+              result = {
+                protocolVersion: typeof request.params?.protocolVersion === "string" ? request.params.protocolVersion : "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "xacpx", version: readVersion() },
+              };
+              break;
+            case "tools/list": {
+              const { tools } = await kernel.rpc.dispatch("plugin.mcp.list", {}) as {
+                tools: Array<{ name: string; description: string; inputSchema?: Record<string, unknown> }>;
+              };
+              result = { tools: tools.map((tool) => ({ ...tool, inputSchema: tool.inputSchema ?? { type: "object" } })) };
+              break;
+            }
+            case "tools/call": {
+              const name = request.params?.name;
+              if (typeof name !== "string" || name.length === 0) {
+                if (request.id !== undefined) writeJsonRpc({ jsonrpc: "2.0", id, error: { code: -32602, message: "tools/call requires a tool name" } });
+                continue;
+              }
+              const call = await kernel.rpc.dispatch("plugin.mcp.call", {
+                name,
+                ...(request.params?.arguments !== undefined ? { input: request.params.arguments } : {}),
+              }) as { result: unknown };
+              result = call.result;
+              break;
+            }
+            case "notifications/initialized":
+            case "notifications/cancelled":
+              break;
+            default:
+              if (request.id !== undefined) writeJsonRpc({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${request.method ?? ""}` } });
+              continue;
+          }
+          if (request.id !== undefined) writeJsonRpc({ jsonrpc: "2.0", id, result });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          stderr(`[xacpx:mcp] ${message}\n`);
+          writeJsonRpc({ jsonrpc: "2.0", id, error: { code: id === null ? -32700 : -32603, message } });
+        }
+      }
     });
-    const eagerIdentity = parsedCoordinatorSession
-      ? await resolveIdentity({ clientName: undefined, listRoots: async () => [] })
-      : null;
-    coordinatorSession = eagerIdentity?.coordinatorSession ?? "";
-    internalSessionTools = eagerIdentity?.internalSessionTools ?? false;
-    identityResolver = eagerIdentity ? undefined : resolveIdentity;
+    return 0;
   } catch (error) {
-    (deps.stderr ?? ((text: string) => process.stderr.write(text)))(
-      `${error instanceof Error ? error.message : String(error)}\n`,
-    );
+    stderr(`${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }
-
-  await runXacpxMcpServer({
-    transport,
-    ...(coordinatorSession ? { coordinatorSession } : {}),
-    ...(sourceHandle ? { sourceHandle } : {}),
-    ...(internalSessionTools ? { internalSessionTools: true } : {}),
-    ...(identityResolver ? { resolveIdentity: identityResolver } : {}),
-    ...(availableAgents ? { availableAgents } : {}),
-    onDiagnostic: (event, context) => {
-      const suffix = context && Object.keys(context).length > 0 ? ` ${JSON.stringify(context)}` : "";
-      (deps.stderr ?? ((text: string) => process.stderr.write(text)))(`[xacpx:mcp] ${event}${suffix}\n`);
-    },
-  });
-  return 0;
 }
 
-function isUnknownCoordinatorRequiresWorkspaceError(error: unknown, coordinatorSession: string): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message === `unknown coordinator session "${coordinatorSession}" requires --workspace <name>`;
+function writeJsonRpc(message: unknown): void {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
 }
 
 export async function restartDaemonCli(

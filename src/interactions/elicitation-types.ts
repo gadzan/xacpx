@@ -1,4 +1,4 @@
-import type { ConversationTurnCorrelation } from "../control/conversation-control-dtos";
+import type { ConversationTurnCorrelation } from "./turn-correlation";
 export type ChannelElicitationValue = string | number | boolean | string[];
 export interface ChannelElicitationOption {
   readonly value: string;

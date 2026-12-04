@@ -19,7 +19,7 @@ import {
   type AcpRuntimeEvent,
 } from "./acp-client";
 import { createAgentRegistry } from "./agent-registry";
-import { stripAgentHandoff } from "../handoff/agent-handoff";
+import { stripAgentHandoff } from "./strip-agent-handoff";
 import type { AgentCommandRegistry } from "../config/agent-catalog";
 import { AcpSessionStore, type AcpSessionMessage, type AcpSessionMessagePart } from "./acp-session-store";
 import type {

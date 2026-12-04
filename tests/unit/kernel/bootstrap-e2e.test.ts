@@ -12,8 +12,8 @@ import {
 } from "@ganglion/xacpx-relay-protocol";
 
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
-import { createControlEventBus } from "../../../src/control/control-event-bus.js";
-import type { TerminalService } from "../../../src/control/terminal-service.js";
+import { createTerminalEventBus } from "../../../src/kernel/ports/terminal-service.js";
+import type { TerminalService } from "../../../src/kernel/ports/terminal-service.js";
 import type { ChannelOutbound, BridgeRuntime, ChannelBridgeChannel } from "../../../src/kernel/channel-bridge.js";
 import type { OutboundQuota } from "../../../src/channels/outbound-quota.js";
 import type { Agent } from "../../../src/channels/chat-agent.js";
@@ -112,7 +112,7 @@ test("bootstrap assembles all 44 RPCs, threads, plugins, channels, and a clean s
     stop() { runtimeStopped += 1; },
     outboundQuota: () => quota,
   };
-  const terminalBus = createControlEventBus();
+  const terminalBus = createTerminalEventBus();
   const terminalService: TerminalService = {
     create: () => ({ terminalId: "terminal-1" }),
     attach: () => ({ ok: false }),

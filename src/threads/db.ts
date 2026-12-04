@@ -67,7 +67,7 @@ export class SqliteDbService implements DbService {
     const session: DbSession = {
       exec: (sql) => database.exec(sql),
       run: (sql, params: SqlParams = []) => database.prepare(sql).run(...params),
-      get: <T>(sql: string, params: SqlParams = []) => (database.prepare(sql).get(...params) as T | undefined),
+      get: <T>(sql: string, params: SqlParams = []) => (database.prepare(sql).get(...params) as T | null | undefined) ?? undefined,
       all: <T>(sql: string, params: SqlParams = []) => database.prepare(sql).all(...params) as unknown as T[],
     };
     try {

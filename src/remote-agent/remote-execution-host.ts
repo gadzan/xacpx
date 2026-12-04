@@ -46,7 +46,7 @@ import type {
   XacpxTurnResult,
 } from "../bridge/engine/runtime/runtime-contract";
 import { machineToolNameOf } from "../transport/machine-tool-name";
-import { stripAgentHandoff } from "../handoff/agent-handoff";
+import { stripAgentHandoff } from "../acp/strip-agent-handoff";
 import {
   materializeShadowWorkspace,
   type ProjectInstructionSnapshot,
