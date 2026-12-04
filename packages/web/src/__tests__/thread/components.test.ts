@@ -1,0 +1,154 @@
+import { createPinia, setActivePinia } from "pinia";
+import { beforeEach, describe, expect, it } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import ThreadComposer from "../../thread/ThreadComposer.vue";
+import ThreadHeader from "../../thread/ThreadHeader.vue";
+import ThreadPane from "../../thread/ThreadPane.vue";
+import ThreadTimeline from "../../thread/ThreadTimeline.vue";
+import { adapterFor, KIND_ADAPTERS } from "../../thread/kind-adapters";
+import { createThreadEngine } from "../../thread/store";
+import TranscriptRow from "../../components/TranscriptRow.vue";
+import StreamMarkdown from "../../components/StreamMarkdown.vue";
+import { fakeClient, makeEvent, makeInteraction, makeThread } from "./helpers";
+
+beforeEach(() => setActivePinia(createPinia()));
+
+describe("thread kind adapters", () => {
+  it("declares the four kinds without duplicating pane logic", () => {
+    expect(Object.keys(KIND_ADAPTERS)).toEqual(["session", "direct", "group", "topic"]);
+    expect(adapterFor("session").capabilities.participants).toBe(false);
+    expect(adapterFor("direct").capabilities.persona).toBe(true);
+    expect(adapterFor("group").capabilities.roundtable).toBe(true);
+    expect(adapterFor("group").capabilities.mentions).toBe(true);
+    expect(adapterFor("group").capabilities.stopAll).toBe(true);
+    expect(adapterFor("topic").capabilities.policies).toBe(true);
+    expect(adapterFor(undefined).kind).toBe("session");
+  });
+});
+
+describe("ThreadComposer", () => {
+  it("sends text and extracts group mentions with UTF-16 ranges", async () => {
+    const wrapper = mount(ThreadComposer, { props: { adapter: adapterFor("group") } });
+    await wrapper.get('[data-test="thread-composer-text"]').setValue("hello @alice and @bob");
+    await wrapper.get("form").trigger("submit");
+    expect(wrapper.emitted("send")?.[0]?.[0]).toEqual({
+      text: "hello @alice and @bob",
+      mentions: [
+        { range: [6, 12], handle: "alice" },
+        { range: [17, 21], handle: "bob" },
+      ],
+    });
+    expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("does not send empty text and offers stop controls while streaming", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("group"), streaming: true },
+    });
+    await wrapper.get("form").trigger("submit");
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect(wrapper.find('[data-test="thread-composer-stop"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-composer-stop-all"]').trigger("click");
+    expect(wrapper.emitted("stopAll")).toHaveLength(1);
+  });
+});
+
+describe("ThreadTimeline", () => {
+  it("reuses TranscriptRow/StreamMarkdown for messages and folds trace events", async () => {
+    const events = [
+      makeEvent("t1", 1, { payload: { text: "hello", role: "user" } }),
+      makeEvent("t1", 2, { kind: "trace", payload: { agent: "codex", summary: "ran tests" } }),
+    ];
+    const wrapper = mount(ThreadTimeline, {
+      props: { events, kind: "group", hasMore: true },
+    });
+    expect(wrapper.findAllComponents(TranscriptRow)).toHaveLength(1);
+    expect(wrapper.findComponent(StreamMarkdown).props("text")).toBe("hello");
+    expect(wrapper.find('[data-test="thread-event"]').text()).toContain("ran tests");
+    await wrapper.get('[data-test="thread-timeline-older"]').trigger("click");
+    expect(wrapper.emitted("loadOlder")).toHaveLength(1);
+  });
+
+  it("renders an empty state and hides identity for session rows", async () => {
+    const wrapper = mount(ThreadTimeline, {
+      props: { events: [], kind: "session" },
+    });
+    expect(wrapper.find('[data-test="thread-timeline-empty"]').exists()).toBe(true);
+    await wrapper.setProps({ events: [makeEvent("t1", 1)], kind: "session" });
+    expect(wrapper.findComponent(TranscriptRow).props("hideIdentityOnMobile")).toBe(true);
+  });
+});
+
+describe("ThreadHeader", () => {
+  it("shows session actions without group-only controls", () => {
+    const wrapper = mount(ThreadHeader, {
+      props: {
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread: makeThread({ id: "t1", title: "Minimal" }),
+        adapter: adapterFor("session"),
+      },
+    });
+    expect(wrapper.get('[data-test="thread-kind"]').text()).toBe("session");
+    expect(wrapper.get('[data-test="thread-title"]').text()).toBe("Minimal");
+    expect(wrapper.find('[data-test="thread-members"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-fork"]').exists()).toBe(true);
+  });
+
+  it("shows group participants and policy controls", () => {
+    const wrapper = mount(ThreadHeader, {
+      props: {
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread: makeThread({ id: "t1", kind: "group", title: "Crew" }),
+        adapter: adapterFor("group"),
+      },
+    });
+    expect(wrapper.find('[data-test="thread-members"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-roundtable"]').exists()).toBe(true);
+  });
+
+  it("shows direct persona and topic drawers only for direct panes", () => {
+    const wrapper = mount(ThreadHeader, {
+      props: {
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread: makeThread({ id: "t1", kind: "direct", title: "Helper" }),
+        adapter: adapterFor("direct"),
+      },
+    });
+    expect(wrapper.find('[data-test="thread-persona"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-topic"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(false);
+  });
+});
+
+describe("ThreadPane", () => {
+  it("routes an interaction answer through the scoped engine", async () => {
+    const fake = fakeClient({
+      "interactions.respond": () => ({
+        interaction: makeInteraction("t1", { id: "ask-1", status: "answered", answer: "yes" }),
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    const pane = store.pane(scope)!;
+    pane.thread = makeThread({ id: "t1", title: "Scoped" });
+    pane.interactions = [makeInteraction("t1", { id: "ask-1" })];
+
+    const wrapper = mount(ThreadPane, {
+      props: { scope, store, autoLoad: false },
+    });
+    await wrapper.get('[data-test="thread-interaction-answer"]').setValue("yes");
+    await wrapper.get('[data-test="thread-interaction"]').trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "interactions.respond")?.input).toMatchObject({
+      instanceId: "i1",
+      interactionId: "ask-1",
+      answer: "yes",
+    });
+    expect(store.pane(scope)?.interactions[0]?.status).toBe("answered");
+  });
+});

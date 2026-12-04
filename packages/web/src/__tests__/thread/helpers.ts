@@ -1,0 +1,165 @@
+import type {
+  Interaction,
+  Member,
+  Policy,
+  RealtimeEvent,
+  RuntimeStatus,
+  Thread,
+  ThreadEvent,
+  Turn,
+  Workspace,
+} from "@ganglion/xacpx-relay-protocol";
+import { createThreadClient, type ThreadClient, type ThreadTransport } from "../../thread/client";
+
+export function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
+  const now = "2026-12-04T00:00:00.000Z";
+  return {
+    kind: "session",
+    status: "active",
+    clearEpoch: 0,
+    nextSeq: 0,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+export function makeEvent(
+  threadId: string,
+  seq: number,
+  overrides: Partial<ThreadEvent> = {},
+): ThreadEvent {
+  return {
+    id: `event-${threadId}-${seq}`,
+    threadId,
+    seq,
+    kind: "message",
+    payload: { text: `message ${seq}`, role: "user" },
+    createdAt: "2026-12-04T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+export function makeTurn(threadId: string, overrides: Partial<Turn> = {}): Turn {
+  return {
+    id: `turn-${threadId}`,
+    threadId,
+    state: "running",
+    source: "prompt",
+    requestId: `request-${threadId}`,
+    routingGeneration: 0,
+    createdAt: "2026-12-04T00:00:00.000Z",
+    updatedAt: "2026-12-04T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+export function makeInteraction(
+  threadId: string,
+  overrides: Partial<Interaction> = {},
+): Interaction {
+  return {
+    id: `interaction-${threadId}`,
+    instanceId: "i1",
+    threadId,
+    kind: "question",
+    status: "open",
+    prompt: "Continue?",
+    createdAt: "2026-12-04T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+export function makeMember(threadId: string, overrides: Partial<Member> = {}): Member {
+  return {
+    id: `member-${threadId}`,
+    threadId,
+    profileId: "profile-1",
+    role: "member",
+    enabled: true,
+    revision: 1,
+    ...overrides,
+  };
+}
+
+export function makePolicy(overrides: Partial<Policy> = {}): Policy {
+  return {
+    routing: "lead",
+    collaboration: "roundtable",
+    memory: "on",
+    isolation: "shared",
+    ...overrides,
+  };
+}
+
+export function makeWorkspace(id = "w1"): Workspace {
+  return {
+    id,
+    name: "repo",
+    cwd: "/repo",
+    kind: "registered",
+    status: "active",
+    revision: 1,
+    createdAt: "2026-12-04T00:00:00.000Z",
+    updatedAt: "2026-12-04T00:00:00.000Z",
+  };
+}
+
+export function makeRuntimeStatus(instanceId: string, overrides: Partial<RuntimeStatus> = {}): RuntimeStatus {
+  return {
+    instanceId,
+    online: true,
+    capabilities: [],
+    ...overrides,
+  };
+}
+
+export interface RpcCall {
+  name: string;
+  input: unknown;
+}
+
+export interface FakeThreadClient {
+  client: ThreadClient;
+  calls: RpcCall[];
+  emit(event: RealtimeEvent): void;
+  subscribed(): boolean;
+}
+
+export function fakeClient(handlers: Record<string, (input: unknown) => unknown>): FakeThreadClient {
+  const calls: RpcCall[] = [];
+  let listener: ((event: RealtimeEvent) => void) | null = null;
+  const transport: ThreadTransport = {
+    async rpc(name, input) {
+      calls.push({ name, input });
+      const handler = handlers[name];
+      if (!handler) throw new Error(`unhandled RPC ${name}`);
+      return handler(input);
+    },
+    subscribe(next) {
+      listener = next;
+      return () => { listener = null; };
+    },
+  };
+  return {
+    client: createThreadClient(transport),
+    calls,
+    emit(event) { listener?.(event); },
+    subscribed: () => listener !== null,
+  };
+}
+
+export function deferred<T>(): {
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(error: unknown): void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}

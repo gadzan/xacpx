@@ -1,0 +1,1002 @@
+import { defineStore } from "pinia";
+import { shallowReactive } from "vue";
+import type {
+  CoreRpcInput,
+  CoreRpcOutput,
+  Interaction,
+  JsonValue,
+  Member,
+  Policy,
+  PluginManifest,
+  RealtimeEvent,
+  RuntimeStatus,
+  SwitchTarget,
+  Thread,
+  ThreadEvent,
+  ThreadKind,
+  Turn,
+  WorkItem,
+  Workspace,
+} from "@ganglion/xacpx-relay-protocol";
+import { randomUuid } from "../lib/random-id";
+import {
+  createBrowserThreadClient,
+  type ThreadClient,
+} from "./client";
+
+export interface ThreadScope {
+  instanceId: string;
+  threadId: string;
+}
+
+/** The only pane identity. Two panes on the same Thread are the same pane. */
+export function scopeKey(scope: ThreadScope): string {
+  return `${scope.instanceId}:${scope.threadId}`;
+}
+
+export function sameScope(left: ThreadScope, right: ThreadScope): boolean {
+  return left.instanceId === right.instanceId && left.threadId === right.threadId;
+}
+
+export type ThreadsListInput = CoreRpcInput<"threads.list">;
+export type ThreadsListPage = CoreRpcOutput<"threads.list">;
+export type ThreadTimelinePage = CoreRpcOutput<"threads.timeline.get">;
+export type ThreadRuntimeModels = CoreRpcOutput<"runtime.models.get">["models"];
+export type ThreadRuntimeCapabilities = CoreRpcOutput<"runtime.capabilities.get">;
+export type ThreadRuntimeHealth = CoreRpcOutput<"runtime.health.get">["status"];
+export type ThreadRunDetail = CoreRpcOutput<"turns.runs.get">;
+export type ThreadTracePage = CoreRpcOutput<"turns.trace.get">;
+export type ThreadRemoteAgent = CoreRpcOutput<"remote.agents.list">["agents"][number];
+export type ThreadSwitchTarget = CoreRpcInput<"threads.switch.set">["target"];
+export type ThreadPolicyPatch = DistributiveOmit<CoreRpcInput<"policies.update">, "instanceId" | "threadId">;
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export type ThreadSendDraft = DistributiveOmit<
+  CoreRpcInput<"turns.send">,
+  "instanceId" | "threadId" | "requestId"
+> & { requestId?: string };
+export type ThreadCancelDraft = DistributiveOmit<
+  CoreRpcInput<"turns.cancel">,
+  "instanceId" | "threadId"
+>;
+export type ThreadForkDraft = DistributiveOmit<
+  CoreRpcInput<"threads.fork">,
+  "instanceId" | "threadId"
+>;
+export type ThreadUpdateDraft = DistributiveOmit<
+  CoreRpcInput<"threads.update">,
+  "instanceId" | "threadId"
+>;
+export type ThreadParticipantMutation = DistributiveOmit<
+  CoreRpcInput<"participants.mutate">,
+  "instanceId" | "threadId"
+>;
+export type ThreadWorkspaceMutation = DistributiveOmit<
+  CoreRpcInput<"workspaces.mutate">,
+  "instanceId"
+>;
+
+export interface ThreadPaneState {
+  key: string;
+  instanceId: string;
+  threadId: string;
+  thread: Thread | null;
+  loadingThread: boolean;
+  timelineLoading: boolean;
+  loadingOlder: boolean;
+  events: ThreadEvent[];
+  hasMore: boolean;
+  nextSeq?: number;
+  clearEpoch: number;
+  revision: number;
+  turns: Turn[];
+  queue: WorkItem[];
+  interactions: Interaction[];
+  members: Member[];
+  policy: Policy | null;
+  runs: Turn[];
+  runsNextCursor?: string;
+  runDetail: ThreadRunDetail | null;
+  trace: ThreadTracePage | null;
+  switchPending: ThreadSwitchTarget | null;
+  switchError: string | null;
+  error: string | null;
+  timelineError: string | null;
+  epochs: Record<ThreadPaneChannel, number>;
+}
+
+type ThreadPaneChannel =
+  | "thread"
+  | "timeline"
+  | "queue"
+  | "runs"
+  | "trace"
+  | "members"
+  | "policy"
+  | "interactions"
+  | "switch";
+
+export interface ThreadListState {
+  key: string;
+  query: ThreadsListInput;
+  items: Thread[];
+  nextCursor?: string;
+  loading: boolean;
+  error: string | null;
+  epoch: number;
+}
+
+export interface ThreadRuntimeState {
+  executionInstanceId: string;
+  models?: ThreadRuntimeModels;
+  capabilities?: ThreadRuntimeCapabilities;
+  health?: ThreadRuntimeHealth;
+  driver?: string;
+  modelsLoading: boolean;
+  capabilitiesLoading: boolean;
+  healthLoading: boolean;
+  error: string | null;
+  modelsEpoch: number;
+  capabilitiesEpoch: number;
+  healthEpoch: number;
+}
+
+export interface ThreadStoreData {
+  panes: Record<string, ThreadPaneState>;
+  lists: Record<string, ThreadListState>;
+  runtimes: Record<string, ThreadRuntimeState>;
+  remoteInstances: RuntimeStatus[];
+  remoteAgents: Record<string, ThreadRemoteAgent[]>;
+  workspaces: Record<string, Workspace[]>;
+  plugins: PluginManifest[];
+  pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
+  terminals: Record<string, { generation: string; epoch: number; sequence: number; dataBase64: string }>;
+}
+
+/** Events older than this are dropped from a pane. Pagination is the source of
+ *  truth; the live buffer only needs to cover what the reader can scroll. */
+export const MAX_LIVE_EVENTS = 1_000;
+
+const emptyEpochs = (): Record<ThreadPaneChannel, number> => ({
+  thread: 0,
+  timeline: 0,
+  queue: 0,
+  runs: 0,
+  trace: 0,
+  members: 0,
+  policy: 0,
+  interactions: 0,
+  switch: 0,
+});
+
+function createPane(scope: ThreadScope): ThreadPaneState {
+  return {
+    key: scopeKey(scope),
+    instanceId: scope.instanceId,
+    threadId: scope.threadId,
+    thread: null,
+    loadingThread: false,
+    timelineLoading: false,
+    loadingOlder: false,
+    events: [],
+    hasMore: false,
+    nextSeq: undefined,
+    clearEpoch: 0,
+    revision: 0,
+    turns: [],
+    queue: [],
+    interactions: [],
+    members: [],
+    policy: null,
+    runs: [],
+    runsNextCursor: undefined,
+    runDetail: null,
+    trace: null,
+    switchPending: null,
+    switchError: null,
+    error: null,
+    timelineError: null,
+    epochs: emptyEpochs(),
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
+  const index = items.findIndex((entry) => entry.id === item.id);
+  if (index === -1) return [...items, item];
+  const next = items.slice();
+  next[index] = item;
+  return next;
+}
+
+export function mergeThreadEvent(events: readonly ThreadEvent[], event: ThreadEvent): ThreadEvent[] {
+  const index = events.findIndex((entry) => entry.id === event.id);
+  const next = events.slice();
+  if (index === -1) {
+    next.push(event);
+  } else {
+    next[index] = event;
+  }
+  next.sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id));
+  return next.length > MAX_LIVE_EVENTS ? next.slice(next.length - MAX_LIVE_EVENTS) : next;
+}
+
+function mergeThreadEvents(events: readonly ThreadEvent[]): ThreadEvent[] {
+  return events.reduce<ThreadEvent[]>((merged, event) => mergeThreadEvent(merged, event), []);
+}
+
+function mergeInteraction(interactions: readonly Interaction[], interaction: Interaction): Interaction[] {
+  return upsertById(interactions.slice(), interaction);
+}
+
+function threadListKey(query: ThreadsListInput): string {
+  return JSON.stringify([
+    query.instanceId ?? null,
+    query.kind ?? null,
+    query.cursor ?? null,
+    query.limit ?? null,
+  ]);
+}
+
+export interface ThreadRuntimeOptions {
+  agent?: string;
+  workspace?: string;
+  botId?: string;
+}
+
+export function createThreadEngine(client: ThreadClient) {
+  const data = shallowReactive<ThreadStoreData>({
+    panes: {},
+    lists: {},
+    runtimes: {},
+    remoteInstances: [],
+    remoteAgents: {},
+    workspaces: {},
+    plugins: [],
+    pluginStates: {},
+    terminals: {},
+  });
+
+  let unsubscribe: (() => void) | null = null;
+  let disposed = false;
+
+  function ensureSubscription(): void {
+    if (unsubscribe || disposed) return;
+    unsubscribe = client.subscribe(ingest);
+  }
+
+  function pane(scope: ThreadScope): ThreadPaneState | undefined {
+    return data.panes[scopeKey(scope)];
+  }
+
+  function ensurePane(scope: ThreadScope): ThreadPaneState {
+    const key = scopeKey(scope);
+    const existing = data.panes[key];
+    if (existing) return existing;
+    ensureSubscription();
+    const created = shallowReactive(createPane(scope));
+    data.panes[key] = created;
+    return created;
+  }
+
+  function ensureRuntime(executionInstanceId: string): ThreadRuntimeState {
+    let runtime = data.runtimes[executionInstanceId];
+    if (!runtime) {
+      runtime = shallowReactive({
+        executionInstanceId,
+        modelsLoading: false,
+        capabilitiesLoading: false,
+        healthLoading: false,
+        error: null,
+        modelsEpoch: 0,
+        capabilitiesEpoch: 0,
+        healthEpoch: 0,
+      });
+      data.runtimes[executionInstanceId] = runtime;
+    }
+    return runtime;
+  }
+
+  function ensureList(query: ThreadsListInput): ThreadListState {
+    const key = threadListKey(query);
+    let list = data.lists[key];
+    if (!list) {
+      list = shallowReactive({
+        key,
+        query: { ...query },
+        items: [],
+        nextCursor: undefined,
+        loading: false,
+        error: null,
+        epoch: 0,
+      });
+      data.lists[key] = list;
+    }
+    return list;
+  }
+
+  function rememberThread(thread: Thread, instanceId: string): void {
+    for (const list of Object.values(data.lists)) {
+      if (list.query.instanceId && list.query.instanceId !== instanceId) continue;
+      if (list.query.kind && list.query.kind !== thread.kind) continue;
+      const index = list.items.findIndex((item) => item.id === thread.id);
+      if (index === -1) {
+        list.items = [thread, ...list.items];
+      } else {
+        const next = list.items.slice();
+        next[index] = thread;
+        list.items = next;
+      }
+    }
+  }
+
+  function forgetThread(scope: ThreadScope): void {
+    for (const list of Object.values(data.lists)) {
+      if (list.query.instanceId && list.query.instanceId !== scope.instanceId) continue;
+      list.items = list.items.filter((thread) => thread.id !== scope.threadId);
+    }
+  }
+
+  function applyThread(p: ThreadPaneState, thread: Thread): void {
+    p.thread = thread;
+    p.revision = thread.revision;
+    p.clearEpoch = thread.clearEpoch;
+    rememberThread(thread, p.instanceId);
+  }
+
+  function executionInstanceIdFor(scope: ThreadScope): string {
+    return pane(scope)?.thread?.executionInstanceId ?? scope.instanceId;
+  }
+
+  function driverFor(scope: ThreadScope): string | undefined {
+    return pane(scope)?.thread?.executionDriver;
+  }
+
+  function modelsFor(scope: ThreadScope): ThreadRuntimeModels {
+    return data.runtimes[executionInstanceIdFor(scope)]?.models ?? [];
+  }
+
+  function capabilitiesFor(scope: ThreadScope): ThreadRuntimeCapabilities | undefined {
+    return data.runtimes[executionInstanceIdFor(scope)]?.capabilities;
+  }
+
+  function workspacesFor(scope: ThreadScope): Workspace[] {
+    return data.workspaces[executionInstanceIdFor(scope)] ?? [];
+  }
+
+  function remoteAgentsFor(executionInstanceId: string): ThreadRemoteAgent[] {
+    return data.remoteAgents[executionInstanceId] ?? [];
+  }
+
+  function ingest(event: RealtimeEvent): void {
+    if (event.type === "thread.event") {
+      for (const p of Object.values(data.panes)) {
+        if (p.instanceId !== event.instanceId || p.threadId !== event.threadId) continue;
+        p.events = mergeThreadEvent(p.events, event.event);
+        p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
+        if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, event.seq) };
+      }
+      return;
+    }
+    if (event.type === "interaction.updated") {
+      const interaction = event.interaction;
+      for (const p of Object.values(data.panes)) {
+        if (p.instanceId !== interaction.instanceId || p.threadId !== interaction.threadId) continue;
+        p.interactions = mergeInteraction(p.interactions, interaction);
+      }
+      return;
+    }
+    if (event.type === "runtime.status") {
+      const status = event.status;
+      const list = data.remoteInstances.filter((entry) => entry.instanceId !== status.instanceId);
+      data.remoteInstances = [...list, status];
+      const runtime = ensureRuntime(status.instanceId);
+      if (runtime.driver !== status.driver) {
+        runtime.models = undefined;
+        runtime.capabilities = undefined;
+      }
+      runtime.driver = status.driver;
+      runtime.health = status;
+      return;
+    }
+    if (event.type === "plugin.changed") {
+      data.pluginStates[event.pluginId] = {
+        pluginId: event.pluginId,
+        enabled: event.enabled,
+        revision: event.revision,
+      };
+      const pluginIndex = data.plugins.findIndex((plugin) => plugin.id === event.pluginId);
+      if (pluginIndex >= 0) {
+        data.plugins[pluginIndex] = {
+          ...data.plugins[pluginIndex]!,
+          enabled: event.enabled,
+          revision: event.revision,
+        };
+      }
+      return;
+    }
+    if (event.type === "terminal.output") {
+      data.terminals[event.terminalId] = {
+        generation: event.generation,
+        epoch: event.epoch,
+        sequence: event.sequence,
+        dataBase64: event.dataBase64,
+      };
+    }
+  }
+
+  async function loadThread(scope: ThreadScope): Promise<Thread> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.thread;
+    p.loadingThread = true;
+    p.error = null;
+    try {
+      const result = await client.rpc["threads.get"]({ ...scope });
+      if (p.epochs.thread === epoch) applyThread(p, result.thread);
+      return result.thread;
+    } catch (error) {
+      if (p.epochs.thread === epoch) p.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (p.epochs.thread === epoch) p.loadingThread = false;
+    }
+  }
+
+  async function loadThreads(query: ThreadsListInput = {}): Promise<ThreadsListPage> {
+    const list = ensureList(query);
+    const epoch = ++list.epoch;
+    list.loading = true;
+    list.error = null;
+    try {
+      const page = await client.rpc["threads.list"]({ ...query });
+      if (list.epoch === epoch) {
+        list.items = page.items;
+        list.nextCursor = page.nextCursor;
+      }
+      return page;
+    } catch (error) {
+      if (list.epoch === epoch) list.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (list.epoch === epoch) list.loading = false;
+    }
+  }
+
+  async function createThread(input: CoreRpcInput<"threads.create">): Promise<Thread> {
+    const result = await client.rpc["threads.create"](input);
+    rememberThread(result.thread, input.instanceId);
+    return result.thread;
+  }
+
+  async function updateThread(scope: ThreadScope, draft: ThreadUpdateDraft): Promise<Thread> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["threads.update"]({ ...scope, ...draft });
+    applyThread(p, result.thread);
+    return result.thread;
+  }
+
+  async function archiveThread(
+    scope: ThreadScope,
+    archived: boolean,
+    expectedRevision?: number,
+  ): Promise<Thread> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["threads.archive"]({
+      ...scope,
+      archived,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    });
+    applyThread(p, result.thread);
+    return result.thread;
+  }
+
+  async function deleteThread(
+    scope: ThreadScope,
+    mode: "detach" | "delete",
+    expectedRevision?: number,
+  ): Promise<void> {
+    const p = ensurePane(scope);
+    await client.rpc["threads.delete"]({
+      ...scope,
+      mode,
+      ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    });
+    delete data.panes[p.key];
+    forgetThread(scope);
+  }
+
+  async function forkThread(scope: ThreadScope, draft: ThreadForkDraft = {}): Promise<Thread> {
+    const result = await client.rpc["threads.fork"]({ ...scope, ...draft });
+    rememberThread(result.thread, scope.instanceId);
+    return result.thread;
+  }
+
+  async function clearThread(scope: ThreadScope): Promise<Thread> {
+    const p = ensurePane(scope);
+    // The Wave 3A contract intentionally has no separate clear RPC; the
+    // open-ended update settings seam carries the clear intent until Wave 2B
+    // gives it a dedicated operation.
+    const result = await client.rpc["threads.update"]({ ...scope, settings: { clear: true } });
+    applyThread(p, result.thread);
+    p.events = [];
+    p.hasMore = false;
+    p.nextSeq = undefined;
+    p.clearEpoch = result.thread.clearEpoch;
+    return result.thread;
+  }
+
+  async function loadTimeline(scope: ThreadScope, options: { limit?: number } = {}): Promise<ThreadTimelinePage> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.timeline;
+    p.timelineLoading = true;
+    p.timelineError = null;
+    try {
+      const page = await client.rpc["threads.timeline.get"]({
+        ...scope,
+        limit: options.limit ?? 100,
+      });
+      if (p.epochs.timeline === epoch) {
+        // A live event can land while this page is in flight; keep it instead
+        // of letting the older page erase the newer frame.
+        p.events = mergeThreadEvents([...page.events, ...p.events]);
+        p.hasMore = page.hasMore;
+        p.nextSeq = Math.max(page.nextSeq ?? 0, ...p.events.map((event) => event.seq));
+        p.clearEpoch = page.clearEpoch;
+        p.revision = page.revision;
+      }
+      return page;
+    } catch (error) {
+      if (p.epochs.timeline === epoch) p.timelineError = errorMessage(error);
+      throw error;
+    } finally {
+      if (p.epochs.timeline === epoch) p.timelineLoading = false;
+    }
+  }
+
+  async function loadOlder(scope: ThreadScope, limit = 100): Promise<ThreadTimelinePage | null> {
+    const p = ensurePane(scope);
+    const first = p.events[0];
+    if (!first || !p.hasMore || p.loadingOlder) return null;
+    const epoch = ++p.epochs.timeline;
+    p.loadingOlder = true;
+    p.timelineError = null;
+    try {
+      const page = await client.rpc["threads.timeline.get"]({
+        ...scope,
+        beforeSeq: first.seq,
+        limit,
+      });
+      if (p.epochs.timeline === epoch) {
+        p.events = mergeThreadEvents([...page.events, ...p.events]);
+        p.hasMore = page.hasMore;
+        p.nextSeq = page.nextSeq ?? p.nextSeq;
+        p.clearEpoch = page.clearEpoch;
+        p.revision = page.revision;
+      }
+      return page;
+    } catch (error) {
+      if (p.epochs.timeline === epoch) p.timelineError = errorMessage(error);
+      throw error;
+    } finally {
+      if (p.epochs.timeline === epoch) p.loadingOlder = false;
+    }
+  }
+
+  async function switchSet(
+    scope: ThreadScope,
+    target: ThreadSwitchTarget,
+    expectedRevision?: number,
+  ): Promise<Thread> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.switch;
+    p.switchPending = target;
+    p.switchError = null;
+    try {
+      const result = await client.rpc["threads.switch.set"]({
+        ...scope,
+        target,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+      });
+      if (p.epochs.switch === epoch) {
+        p.switchPending = null;
+        applyThread(p, result.thread);
+      }
+      return result.thread;
+    } catch (error) {
+      if (p.epochs.switch === epoch) {
+        p.switchPending = null;
+        p.switchError = errorMessage(error);
+      }
+      throw error;
+    }
+  }
+
+  async function switchCancel(scope: ThreadScope, revision: number): Promise<Thread> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.switch;
+    p.switchError = null;
+    try {
+      const result = await client.rpc["threads.switch.cancel"]({ ...scope, revision });
+      if (p.epochs.switch === epoch) {
+        p.switchPending = null;
+        applyThread(p, result.thread);
+      }
+      return result.thread;
+    } catch (error) {
+      if (p.epochs.switch === epoch) p.switchError = errorMessage(error);
+      throw error;
+    }
+  }
+
+  async function send(scope: ThreadScope, draft: ThreadSendDraft): Promise<CoreRpcOutput<"turns.send">> {
+    const p = ensurePane(scope);
+    const { requestId, ...body } = draft;
+    const result = await client.rpc["turns.send"]({
+      ...scope,
+      ...body,
+      requestId: requestId ?? randomUuid(),
+    });
+    p.turns = upsertById(p.turns, result.turn);
+    p.events = mergeThreadEvent(p.events, result.event);
+    return result;
+  }
+
+  async function cancel(scope: ThreadScope, draft: ThreadCancelDraft): Promise<Turn> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["turns.cancel"]({ ...scope, ...draft });
+    p.turns = upsertById(p.turns, result.turn);
+    return result.turn;
+  }
+
+  async function loadQueue(scope: ThreadScope): Promise<WorkItem[]> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.queue;
+    try {
+      const result = await client.rpc["turns.queue.list"]({ ...scope });
+      if (p.epochs.queue === epoch) p.queue = result.items;
+      return result.items;
+    } catch (error) {
+      if (p.epochs.queue === epoch) p.error = errorMessage(error);
+      throw error;
+    }
+  }
+
+  async function cancelQueue(scope: ThreadScope, queueItemId: string): Promise<void> {
+    const p = ensurePane(scope);
+    await client.rpc["turns.queue.cancel"]({ ...scope, queueItemId });
+    p.queue = p.queue.filter((item) => item.id !== queueItemId);
+  }
+
+  async function loadRuns(scope: ThreadScope, options: { cursor?: string; limit?: number } = {}): Promise<Turn[]> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.runs;
+    try {
+      const result = await client.rpc["turns.runs.list"]({
+        ...scope,
+        ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+        ...(options.limit === undefined ? {} : { limit: options.limit }),
+      });
+      if (p.epochs.runs === epoch) {
+        p.runs = result.items;
+        p.runsNextCursor = result.nextCursor;
+      }
+      return result.items;
+    } catch (error) {
+      if (p.epochs.runs === epoch) p.error = errorMessage(error);
+      throw error;
+    }
+  }
+
+  async function loadRun(scope: ThreadScope, runId: string): Promise<ThreadRunDetail> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["turns.runs.get"]({ ...scope, runId });
+    p.runDetail = result;
+    return result;
+  }
+
+  async function loadTrace(
+    scope: ThreadScope,
+    runId: string,
+    options: { memberTurnId?: string; attempt?: number; cursor?: number; limit?: number } = {},
+  ): Promise<ThreadTracePage> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.trace;
+    try {
+      const result = await client.rpc["turns.trace.get"]({
+        ...scope,
+        runId,
+        ...(options.memberTurnId === undefined ? {} : { memberTurnId: options.memberTurnId }),
+        ...(options.attempt === undefined ? {} : { attempt: options.attempt }),
+        ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+        ...(options.limit === undefined ? {} : { limit: options.limit }),
+      });
+      if (p.epochs.trace === epoch) p.trace = result;
+      return result;
+    } catch (error) {
+      if (p.epochs.trace === epoch) p.error = errorMessage(error);
+      throw error;
+    }
+  }
+
+  async function loadInteractions(scope: ThreadScope): Promise<Interaction[]> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.interactions;
+    try {
+      const result = await client.rpc["interactions.list"]({ instanceId: scope.instanceId, limit: 100 });
+      const interactions = result.interactions.filter((entry) => entry.threadId === scope.threadId);
+      if (p.epochs.interactions === epoch) p.interactions = interactions;
+      return interactions;
+    } catch (error) {
+      if (p.epochs.interactions === epoch) p.error = errorMessage(error);
+      throw error;
+    }
+  }
+
+  async function respondInteraction(
+    scope: ThreadScope,
+    interactionId: string,
+    answer: string | Record<string, JsonValue>,
+    requestId?: string,
+  ): Promise<Interaction> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["interactions.respond"]({
+      instanceId: scope.instanceId,
+      interactionId,
+      answer,
+      ...(requestId === undefined ? {} : { requestId }),
+    });
+    p.interactions = mergeInteraction(p.interactions, result.interaction);
+    return result.interaction;
+  }
+
+  async function loadMembers(scope: ThreadScope): Promise<Member[]> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.members;
+    try {
+      const result = await client.rpc["participants.list"]({ ...scope });
+      if (p.epochs.members === epoch) p.members = result.members;
+      return result.members;
+    } catch (error) {
+      if (p.epochs.members === epoch) p.error = errorMessage(error);
+      throw error;
+    }
+  }
+
+  async function mutateParticipant(scope: ThreadScope, mutation: ThreadParticipantMutation): Promise<Member> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["participants.mutate"]({ ...scope, ...mutation });
+    p.members = upsertById(p.members, result.member);
+    return result.member;
+  }
+
+  async function removeParticipant(scope: ThreadScope, participantId: string): Promise<void> {
+    const p = ensurePane(scope);
+    await client.rpc["participants.remove"]({ ...scope, participantId });
+    p.members = p.members.filter((member) => member.id !== participantId);
+  }
+
+  async function loadPolicy(scope: ThreadScope): Promise<Policy> {
+    const p = ensurePane(scope);
+    const epoch = ++p.epochs.policy;
+    const result = await client.rpc["policies.get"]({ ...scope });
+    if (p.epochs.policy === epoch) p.policy = result.policy;
+    return result.policy;
+  }
+
+  async function updatePolicy(scope: ThreadScope, patch: ThreadPolicyPatch): Promise<Policy> {
+    const p = ensurePane(scope);
+    const result = await client.rpc["policies.update"]({ ...scope, ...patch });
+    p.policy = result.policy;
+    return result.policy;
+  }
+
+  async function loadModels(scope: ThreadScope, options: ThreadRuntimeOptions = {}): Promise<ThreadRuntimeModels> {
+    const p = ensurePane(scope);
+    const executionInstanceId = executionInstanceIdFor(scope);
+    const runtime = ensureRuntime(executionInstanceId);
+    const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
+    const workspace = options.workspace ?? p.thread?.workspaceId;
+    if (!agent || !workspace) {
+      runtime.models = [];
+      runtime.error = "runtime target is unavailable";
+      return [];
+    }
+    const epoch = ++runtime.modelsEpoch;
+    runtime.modelsLoading = true;
+    runtime.error = null;
+    try {
+      const result = await client.rpc["runtime.models.get"]({
+        instanceId: scope.instanceId,
+        ...(executionInstanceId === scope.instanceId ? {} : { executionInstanceId }),
+        agent,
+        workspace,
+      });
+      if (runtime.modelsEpoch === epoch) runtime.models = result.models;
+      return result.models;
+    } catch (error) {
+      if (runtime.modelsEpoch === epoch) runtime.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (runtime.modelsEpoch === epoch) runtime.modelsLoading = false;
+    }
+  }
+
+  async function loadCapabilities(
+    scope: ThreadScope,
+    options: ThreadRuntimeOptions = {},
+  ): Promise<ThreadRuntimeCapabilities | undefined> {
+    const p = ensurePane(scope);
+    const executionInstanceId = executionInstanceIdFor(scope);
+    const runtime = ensureRuntime(executionInstanceId);
+    const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
+    const workspace = options.workspace ?? p.thread?.workspaceId;
+    if (!agent || !workspace) {
+      runtime.capabilities = undefined;
+      runtime.error = "runtime target is unavailable";
+      return undefined;
+    }
+    const epoch = ++runtime.capabilitiesEpoch;
+    runtime.capabilitiesLoading = true;
+    runtime.error = null;
+    try {
+      const result = await client.rpc["runtime.capabilities.get"]({
+        instanceId: scope.instanceId,
+        ...(executionInstanceId === scope.instanceId ? {} : { executionInstanceId }),
+        agent,
+        workspace,
+        ...(options.botId === undefined ? {} : { botId: options.botId }),
+      });
+      if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
+      return result;
+    } catch (error) {
+      if (runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (runtime.capabilitiesEpoch === epoch) runtime.capabilitiesLoading = false;
+    }
+  }
+
+  async function loadHealth(scope: ThreadScope): Promise<ThreadRuntimeHealth> {
+    const runtime = ensureRuntime(scope.instanceId);
+    const epoch = ++runtime.healthEpoch;
+    runtime.healthLoading = true;
+    runtime.error = null;
+    try {
+      const result = await client.rpc["runtime.health.get"]({ instanceId: scope.instanceId });
+      if (runtime.healthEpoch === epoch) runtime.health = result.status;
+      return result.status;
+    } catch (error) {
+      if (runtime.healthEpoch === epoch) runtime.error = errorMessage(error);
+      throw error;
+    } finally {
+      if (runtime.healthEpoch === epoch) runtime.healthLoading = false;
+    }
+  }
+
+  async function loadRemoteInstances(includeOffline = false): Promise<RuntimeStatus[]> {
+    const result = await client.rpc["remote.instances.list"]({ includeOffline });
+    data.remoteInstances = result.instances;
+    return result.instances;
+  }
+
+  async function loadRemoteAgents(executionInstanceId: string): Promise<ThreadRemoteAgent[]> {
+    const result = await client.rpc["remote.agents.list"]({ executionInstanceId });
+    data.remoteAgents[executionInstanceId] = result.agents;
+    return result.agents;
+  }
+
+  async function loadWorkspaces(scope: ThreadScope, executionInstanceId?: string): Promise<Workspace[]> {
+    const target = executionInstanceId ?? executionInstanceIdFor(scope);
+    const result = await client.rpc["workspaces.list"]({
+      instanceId: scope.instanceId,
+      ...(target === scope.instanceId ? {} : { executionInstanceId: target }),
+    });
+    data.workspaces[target] = result.workspaces;
+    return result.workspaces;
+  }
+
+  async function mutateWorkspace(
+    scope: ThreadScope,
+    mutation: ThreadWorkspaceMutation,
+  ): Promise<Workspace> {
+    const target = mutation.executionInstanceId ?? executionInstanceIdFor(scope);
+    const result = await client.rpc["workspaces.mutate"]({
+      ...mutation,
+      instanceId: scope.instanceId,
+      ...(target === scope.instanceId ? {} : { executionInstanceId: target }),
+    });
+    const list = data.workspaces[target] ?? [];
+    data.workspaces[target] = upsertById(list, result.workspace);
+    return result.workspace;
+  }
+
+  async function listPlugins(): Promise<PluginManifest[]> {
+    const result = await client.rpc["plugins.list"]({});
+    const plugins = result.plugins as PluginManifest[];
+    data.plugins = plugins;
+    return plugins;
+  }
+
+  async function setPlugin(pluginId: string, enabled: boolean, config?: JsonValue): Promise<PluginManifest> {
+    const result = await client.rpc["plugins.set"]({
+      pluginId,
+      enabled,
+      ...(config === undefined ? {} : { config }),
+    });
+    data.plugins = data.plugins.map((plugin) => plugin.id === pluginId ? result.plugin : plugin);
+    return result.plugin;
+  }
+
+  function dispose(): void {
+    disposed = true;
+    unsubscribe?.();
+    unsubscribe = null;
+    data.panes = {};
+    data.lists = {};
+    data.runtimes = {};
+    data.remoteInstances = [];
+    data.remoteAgents = {};
+    data.workspaces = {};
+    data.plugins = [];
+    data.pluginStates = {};
+    data.terminals = {};
+  }
+
+  return {
+    data,
+    pane,
+    ensurePane,
+    ingest,
+    loadThread,
+    loadThreads,
+    createThread,
+    updateThread,
+    archiveThread,
+    deleteThread,
+    forkThread,
+    clearThread,
+    loadTimeline,
+    loadOlder,
+    switchSet,
+    switchCancel,
+    send,
+    cancel,
+    loadQueue,
+    cancelQueue,
+    loadRuns,
+    loadRun,
+    loadTrace,
+    loadInteractions,
+    respondInteraction,
+    loadMembers,
+    mutateParticipant,
+    removeParticipant,
+    loadPolicy,
+    updatePolicy,
+    loadModels,
+    loadCapabilities,
+    loadHealth,
+    loadRemoteInstances,
+    loadRemoteAgents,
+    loadWorkspaces,
+    mutateWorkspace,
+    listPlugins,
+    setPlugin,
+    executionInstanceIdFor,
+    driverFor,
+    modelsFor,
+    capabilitiesFor,
+    workspacesFor,
+    remoteAgentsFor,
+    dispose,
+  };
+}
+
+export type ThreadEngine = ReturnType<typeof createThreadEngine>;
+
+export const useThreadStore = defineStore("thread", () =>
+  createThreadEngine(createBrowserThreadClient()));

@@ -1,0 +1,422 @@
+import { describe, expect, it } from "vitest";
+import {
+  createThreadEngine,
+  mergeThreadEvent,
+  scopeKey,
+} from "../../thread/store";
+import {
+  deferred,
+  fakeClient,
+  makeEvent,
+  makeInteraction,
+  makeMember,
+  makePolicy,
+  makeRuntimeStatus,
+  makeThread,
+  makeTurn,
+  makeWorkspace,
+} from "./helpers";
+
+const scopeA = { instanceId: "i1", threadId: "t1" };
+const scopeB = { instanceId: "i1", threadId: "t2" };
+const remoteScope = { instanceId: "i1", threadId: "remote" };
+
+describe("thread store scope isolation", () => {
+  it("uses one key per instance+thread and never shares state across panes", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return { thread: makeThread({ id: threadId, title: threadId }) };
+      },
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadThread(scopeB);
+
+    expect(scopeKey(scopeA)).toBe("i1:t1");
+    expect(store.pane(scopeA)?.key).toBe("i1:t1");
+    expect(store.pane(scopeB)?.key).toBe("i1:t2");
+    expect(store.pane(scopeA)).not.toBe(store.pane(scopeB));
+    store.ensurePane({ instanceId: "i2", threadId: "t1" });
+    expect(store.pane({ instanceId: "i2", threadId: "t1" })?.key).toBe("i2:t1");
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1),
+    });
+    expect(store.pane(scopeA)?.events).toHaveLength(1);
+    expect(store.pane(scopeB)?.events).toHaveLength(0);
+    expect(store.pane({ instanceId: "i2", threadId: "t1" })?.events).toHaveLength(0);
+  });
+
+  it("subscribes once when the first pane is created", () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    expect(fake.subscribed()).toBe(false);
+    store.ensurePane(scopeA);
+    store.ensurePane(scopeB);
+    expect(fake.subscribed()).toBe(true);
+  });
+});
+
+describe("thread store timeline", () => {
+  it("merges live streaming updates by event id and keeps seq order", () => {
+    const events = mergeThreadEvent([makeEvent("t1", 1), makeEvent("t1", 3)], makeEvent("t1", 2));
+    expect(events.map((event) => event.seq)).toEqual([1, 2, 3]);
+    const updated = mergeThreadEvent(events, makeEvent("t1", 2, { payload: { text: "updated" } }));
+    expect(updated).toHaveLength(3);
+    expect(updated[1]?.payload).toEqual({ text: "updated" });
+  });
+
+  it("loads a cold page, prepends older events and keeps the live buffer", async () => {
+    let call = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "threads.timeline.get": () => {
+        call += 1;
+        return call === 1
+          ? { events: [makeEvent("t1", 10), makeEvent("t1", 12, { kind: "trace" })], hasMore: true, nextSeq: 12, clearEpoch: 0, revision: 1 }
+          : { events: [makeEvent("t1", 8), makeEvent("t1", 9)], hasMore: false, nextSeq: 12, clearEpoch: 0, revision: 1 };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadTimeline(scopeA);
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([10, 12]);
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 13,
+      event: makeEvent("t1", 13),
+    });
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 10,
+      event: makeEvent("t1", 10, { payload: { text: "stream update" } }),
+    });
+
+    const page = await store.loadOlder(scopeA);
+    expect(page?.hasMore).toBe(false);
+    expect(fake.calls.at(-1)?.input).toMatchObject({ beforeSeq: 10, limit: 100 });
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([8, 9, 10, 12, 13]);
+    expect(store.pane(scopeA)?.events[2]?.payload).toEqual({ text: "stream update" });
+  });
+
+  it("ignores a stale timeline response that resolves after a newer one", async () => {
+    const first = deferred<Record<string, unknown>>();
+    let call = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "threads.timeline.get": () => {
+        call += 1;
+        return call === 1
+          ? first.promise
+          : { events: [makeEvent("t1", 20)], hasMore: false, nextSeq: 20, clearEpoch: 0, revision: 2 };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const older = store.loadTimeline(scopeA);
+    await store.loadTimeline(scopeA);
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([20]);
+    first.resolve({ events: [makeEvent("t1", 1)], hasMore: true, nextSeq: 1, clearEpoch: 0, revision: 1 });
+    await older;
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([20]);
+    expect(store.pane(scopeA)?.revision).toBe(2);
+  });
+});
+
+describe("thread store actions", () => {
+  it("covers list/create/update/archive/fork/clear/delete", async () => {
+    const fake = fakeClient({
+      "threads.list": () => ({ items: [makeThread({ id: "t1", title: "one" })] }),
+      "threads.create": () => ({ thread: makeThread({ id: "t2", title: "two" }) }),
+      "threads.update": (input) => {
+        const payload = input as { title?: string; settings?: { clear?: boolean } };
+        return {
+          thread: makeThread({
+            id: "t1",
+            title: payload.title ?? "one",
+            ...(payload.settings?.clear ? { clearEpoch: 2 } : {}),
+          }),
+        };
+      },
+      "threads.archive": () => ({ thread: makeThread({ id: "t1", title: "one", status: "archived" }) }),
+      "threads.fork": () => ({ thread: makeThread({ id: "t3", title: "fork" }) }),
+      "threads.delete": () => ({ ok: true }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+    });
+    const store = createThreadEngine(fake.client);
+    const page = await store.loadThreads({ instanceId: "i1" });
+    expect(page.items).toHaveLength(1);
+    expect(store.pane(scopeA)).toBeUndefined();
+
+    await store.createThread({ instanceId: "i1", kind: "session", agent: "codex" });
+    expect(store.data.lists[Object.keys(store.data.lists)[0]!]?.items.map((thread) => thread.id)).toEqual(["t2", "t1"]);
+
+    expect((await store.updateThread(scopeA, { title: "renamed" })).title).toBe("renamed");
+    expect((await store.archiveThread(scopeA, true)).status).toBe("archived");
+    const forked = await store.forkThread(scopeA);
+    expect(forked.id).toBe("t3");
+
+    await store.loadTimeline(scopeA);
+    store.ingest({ type: "thread.event", instanceId: "i1", threadId: "t1", seq: 1, event: makeEvent("t1", 1) });
+    const cleared = await store.clearThread(scopeA);
+    expect(cleared.clearEpoch).toBe(2);
+    expect(store.pane(scopeA)?.events).toEqual([]);
+    expect(fake.calls.at(-1)?.input).toMatchObject({ settings: { clear: true } });
+
+    await store.deleteThread(scopeA, "detach");
+    expect(store.pane(scopeA)).toBeUndefined();
+  });
+
+  it("applies switch CAS and ignores a stale switch failure", async () => {
+    const first = deferred<Record<string, unknown>>();
+    let call = 0;
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1", revision: 1 }) }),
+      "threads.switch.set": () => {
+        call += 1;
+        return call === 1
+          ? first.promise
+          : { thread: makeThread({ id: "t1", revision: 3, switchTarget: { agent: "claude" } }) };
+      },
+      "threads.switch.cancel": () => ({ thread: makeThread({ id: "t1", revision: 4 }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+
+    const stale = store.switchSet(scopeA, { agent: "old" }, 1);
+    await store.switchSet(scopeA, { agent: "claude" }, 1);
+    expect(fake.calls.filter((entry) => entry.name === "threads.switch.set").every((entry) => (entry.input as { expectedRevision?: number }).expectedRevision === 1)).toBe(true);
+    expect(store.pane(scopeA)?.switchPending).toBeNull();
+    first.reject(new Error("late failure"));
+    await expect(stale).rejects.toThrow("late failure");
+    expect(store.pane(scopeA)?.switchError).toBeNull();
+
+    await store.switchCancel(scopeA, 4);
+    expect(store.pane(scopeA)?.thread?.revision).toBe(4);
+  });
+
+  it("sends turns, cancels them and loads queue/run/trace state", async () => {
+    const turn = makeTurn("t1");
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "turns.send": () => ({ turn, event: makeEvent("t1", 5, { payload: { text: "hello" } }) }),
+      "turns.cancel": () => ({ turn: makeTurn("t1", { state: "terminal" }) }),
+      "turns.queue.list": () => ({ items: [] }),
+      "turns.queue.cancel": () => ({ ok: true }),
+      "turns.runs.list": () => ({ items: [turn] }),
+      "turns.runs.get": () => ({ turn, workItems: [], attempts: [] }),
+      "turns.trace.get": () => ({ events: [], hasMore: false, recordingState: "complete" }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.send(scopeA, { text: "hello" });
+    expect(store.pane(scopeA)?.turns).toHaveLength(1);
+    expect(store.pane(scopeA)?.events.map((event) => event.seq)).toEqual([5]);
+    expect((fake.calls.find((entry) => entry.name === "turns.send")?.input as { requestId: string }).requestId).toMatch(/.+/);
+
+    await store.cancel(scopeA, { runId: turn.id });
+    expect(store.pane(scopeA)?.turns[0]?.state).toBe("terminal");
+    await store.loadQueue(scopeA);
+    await store.loadRuns(scopeA);
+    expect(store.pane(scopeA)?.runs).toHaveLength(1);
+    await store.loadRun(scopeA, turn.id);
+    expect(store.pane(scopeA)?.runDetail?.turn.id).toBe(turn.id);
+    await store.loadTrace(scopeA, turn.id);
+    expect(store.pane(scopeA)?.trace?.recordingState).toBe("complete");
+  });
+
+  it("keeps remote runtime caches under the execution instance only", async () => {
+    const fake = fakeClient({
+      "threads.get": (input) => {
+        const { threadId } = input as { threadId: string };
+        return {
+          thread: threadId === "remote"
+            ? makeThread({
+              id: threadId,
+              executionInstanceId: "i2",
+              executionDriver: "claude",
+              workspaceId: "w1",
+              switchTarget: { agent: "claude", executionInstanceId: "i2" },
+            })
+            : makeThread({ id: threadId, workspaceId: "w1", switchTarget: { agent: "codex" } }),
+        };
+      },
+      "runtime.models.get": (input) => {
+        const payload = input as { instanceId: string; executionInstanceId?: string };
+        return { models: [{ modelId: payload.executionInstanceId === "i2" ? "remote-model" : "owner-model" }] };
+      },
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
+      "remote.agents.list": () => ({ agents: [{ name: "claude", driver: "claude" }] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace()] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(remoteScope);
+    store.data.runtimes.i1 = {
+      executionInstanceId: "i1",
+      models: [{ modelId: "owner-cache" }],
+      modelsLoading: false,
+      capabilitiesLoading: false,
+      healthLoading: false,
+      error: null,
+      modelsEpoch: 0,
+      capabilitiesEpoch: 0,
+      healthEpoch: 0,
+    };
+
+    const models = await store.loadModels(remoteScope);
+    expect(models.map((model) => model.modelId)).toEqual(["remote-model"]);
+    expect(fake.calls.find((entry) => entry.name === "runtime.models.get")?.input).toEqual({
+      instanceId: "i1",
+      executionInstanceId: "i2",
+      agent: "claude",
+      workspace: "w1",
+    });
+    expect(store.driverFor(remoteScope)).toBe("claude");
+    expect(store.modelsFor(remoteScope).map((model) => model.modelId)).toEqual(["remote-model"]);
+
+    await store.loadWorkspaces(remoteScope);
+    expect(store.workspacesFor(remoteScope)).toHaveLength(1);
+    expect(fake.calls.find((entry) => entry.name === "workspaces.list")?.input).toEqual({
+      instanceId: "i1",
+      executionInstanceId: "i2",
+    });
+    await store.loadRemoteAgents("i2");
+    expect(store.remoteAgentsFor("i2")).toEqual([{ name: "claude", driver: "claude" }]);
+  });
+
+  it("does not call runtime models without a resolved agent/workspace", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    const models = await store.loadModels(scopeA);
+    expect(models).toEqual([]);
+    expect(fake.calls.some((entry) => entry.name === "runtime.models.get")).toBe(false);
+  });
+
+  it("routes interaction responses to the asking thread", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "interactions.list": () => ({
+        interactions: [
+          makeInteraction("t1", { id: "open-1" }),
+          makeInteraction("t2", { id: "foreign" }),
+        ],
+      }),
+      "interactions.respond": () => ({
+        interaction: makeInteraction("t1", { id: "open-1", status: "answered", answer: "yes" }),
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    const list = await store.loadInteractions(scopeA);
+    expect(list.map((interaction) => interaction.id)).toEqual(["open-1"]);
+    const answered = await store.respondInteraction(scopeA, "open-1", "yes");
+    expect(answered.status).toBe("answered");
+    expect(store.pane(scopeA)?.interactions[0]?.status).toBe("answered");
+  });
+
+  it("loads and mutates participants and policy", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "participants.list": () => ({ members: [makeMember("t1")] }),
+      "participants.mutate": (input) => {
+        const payload = input as { action: "add" | "update"; participantId?: string };
+        return { member: makeMember("t1", { id: payload.participantId ?? "member-new", role: "lead" }) };
+      },
+      "participants.remove": () => ({ ok: true }),
+      "policies.get": () => ({ policy: makePolicy() }),
+      "policies.update": () => ({ policy: makePolicy({ memory: "off" }), revision: 2 }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadMembers(scopeA);
+    expect(store.pane(scopeA)?.members).toHaveLength(1);
+    const added = await store.mutateParticipant(scopeA, { action: "add", botId: "b1" });
+    expect(added.id).toBe("member-new");
+    await store.mutateParticipant(scopeA, { action: "update", participantId: "member-new", role: "lead" });
+    await store.removeParticipant(scopeA, "member-new");
+    expect(store.pane(scopeA)?.members.map((member) => member.id)).not.toContain("member-new");
+
+    expect((await store.loadPolicy(scopeA)).memory).toBe("on");
+    expect((await store.updatePolicy(scopeA, { memory: "off" })).memory).toBe("off");
+  });
+
+  it("merges runtime status and plugin events into global caches", () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    store.ingest({ type: "runtime.status", status: makeRuntimeStatus("i1", { driver: "codex" }) });
+    expect(store.data.remoteInstances).toEqual([makeRuntimeStatus("i1", { driver: "codex" })]);
+    expect(store.data.runtimes.i1?.health?.driver).toBe("codex");
+
+    store.ingest({ type: "plugin.changed", pluginId: "acme", enabled: true, revision: 3 });
+    expect(store.data.pluginStates.acme).toEqual({ pluginId: "acme", enabled: true, revision: 3 });
+    store.ingest({
+      type: "terminal.output",
+      instanceId: "i1",
+      terminalId: "term-1",
+      generation: "g1",
+      epoch: 2,
+      sequence: 4,
+      dataBase64: "aGk=",
+    });
+    expect(store.data.terminals["term-1"]).toEqual({ generation: "g1", epoch: 2, sequence: 4, dataBase64: "aGk=" });
+  });
+
+  it("loads remote instances, workspaces, health and plugin manifests", async () => {
+    const plugin = {
+      id: "acme",
+      name: "Acme",
+      version: "1.0.0",
+      enabled: true,
+      revision: 1,
+      rpcs: [],
+    };
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i2")] }),
+      "runtime.health.get": () => ({ status: makeRuntimeStatus("i1", { driver: "codex" }) }),
+      "workspaces.mutate": () => ({ workspace: makeWorkspace("w2") }),
+      "plugins.list": () => ({ plugins: [plugin] }),
+      "plugins.set": () => ({ plugin: { ...plugin, enabled: false, revision: 2 } }),
+    });
+    const store = createThreadEngine(fake.client);
+    expect(await store.loadRemoteInstances()).toEqual([makeRuntimeStatus("i2")]);
+    expect((await store.loadHealth(scopeA)).driver).toBe("codex");
+
+    const workspace = await store.mutateWorkspace(scopeA, {
+      action: "rename",
+      workspaceId: "w2",
+      name: "renamed",
+      executionInstanceId: "i2",
+    });
+    expect(workspace.id).toBe("w2");
+    expect(fake.calls.find((entry) => entry.name === "workspaces.mutate")?.input).toMatchObject({
+      instanceId: "i1",
+      executionInstanceId: "i2",
+      action: "rename",
+    });
+
+    expect((await store.listPlugins())[0]?.id).toBe("acme");
+    expect((await store.setPlugin("acme", false)).enabled).toBe(false);
+    expect(store.data.plugins[0]?.enabled).toBe(false);
+  });
+
+  it("unsubscribes and clears every pane on dispose", () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scopeA);
+    store.dispose();
+    expect(fake.subscribed()).toBe(false);
+    expect(store.pane(scopeA)).toBeUndefined();
+  });
+});
