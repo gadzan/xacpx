@@ -1,6 +1,7 @@
 import type { Component, Context as CordisContext, Fiber } from "cordis";
 
 import type { PluginHostService } from "./plugin-host.js";
+import type { CommandsPlugin } from "./commands-plugin.js";
 import type { RpcService } from "./rpc-service.js";
 import type { RuntimeService } from "./runtime-service.js";
 
@@ -44,6 +45,7 @@ declare module "cordis" {
     rpc: RpcService;
     runtimeEngine: RuntimeService;
     plugins: PluginHostService;
+    commands: CommandsPlugin;
   }
 
   interface Events {

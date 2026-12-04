@@ -33,4 +33,5 @@ export async function createXacpxKernel(options: CreateXacpxKernelOptions = {}):
 export * from "./plugins/index.js";
 export * from "./ports/index.js";
 export * from "./channel-bridge.js";
+export * from "./commands-plugin.js";
 export * from "./bootstrap.js";

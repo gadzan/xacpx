@@ -15,6 +15,7 @@ import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
 import { DefaultRouterPlugin } from "../threads/plugin/default-router-plugin";
+import { CommandsPlugin } from "./commands-plugin";
 import {
   ChannelBridge,
   type BridgeRuntime,
@@ -92,6 +93,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       await ctx.plugin(DefaultRouterPlugin);
+      await ctx.plugin(CommandsPlugin, { instanceId });
 
       const db = ctx.db as unknown as DbService;
       const syncWorkspace = {
