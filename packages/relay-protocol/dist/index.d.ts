@@ -15,3 +15,4 @@ export * from "./jev-settings.js";
 export * from "./type-guards.js";
 export * from "./tool-presentation.js";
 export * from "./workspace-name.js";
+export * from "./rpc/index.js";
