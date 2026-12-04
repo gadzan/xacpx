@@ -152,6 +152,8 @@ export interface ThreadStoreData {
   plugins: PluginManifest[];
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
   terminals: Record<string, { generation: string; epoch: number; sequence: number; dataBase64: string }>;
+  /** Set when the gateway rejects a call as unauthenticated. */
+  authRequired: boolean;
 }
 
 /** Events older than this are dropped from a pane. Pagination is the source of
@@ -259,14 +261,19 @@ export function createThreadEngine(client: ThreadClient) {
     plugins: [],
     pluginStates: {},
     terminals: {},
+    authRequired: false,
   });
 
   let unsubscribe: (() => void) | null = null;
+  let unsubscribeReconnect: (() => void) | null = null;
+  let unsubscribeUnauthorized: (() => void) | null = null;
   let disposed = false;
 
   function ensureSubscription(): void {
     if (unsubscribe || disposed) return;
     unsubscribe = client.subscribe(ingest);
+    unsubscribeReconnect = client.onReconnect(() => { void resync(); });
+    unsubscribeUnauthorized = client.onUnauthorized(() => { data.authRequired = true; });
   }
 
   function pane(scope: ThreadScope): ThreadPaneState | undefined {
@@ -1023,10 +1030,32 @@ export function createThreadEngine(client: ThreadClient) {
     return result.plugin;
   }
 
+  /** Re-fetch every open pane and cached list after the realtime socket returns. */
+  async function resync(): Promise<void> {
+    const lists = Object.values(data.lists);
+    const panes = Object.values(data.panes);
+    await Promise.allSettled([
+      ...lists.map((list) => loadThreads(list.query)),
+      ...panes.map((p) => loadThread(p)),
+      ...panes.map((p) => loadTimeline(p)),
+      ...panes.map((p) => loadInteractions(p)),
+    ]);
+  }
+
+  function setAuthToken(token: string | undefined): void {
+    client.setAuthToken(token);
+    if (token) data.authRequired = false;
+  }
+
   function dispose(): void {
     disposed = true;
     unsubscribe?.();
     unsubscribe = null;
+    unsubscribeReconnect?.();
+    unsubscribeReconnect = null;
+    unsubscribeUnauthorized?.();
+    unsubscribeUnauthorized = null;
+    client.dispose();
     data.panes = {};
     data.lists = {};
     data.runtimes = {};
@@ -1036,10 +1065,12 @@ export function createThreadEngine(client: ThreadClient) {
     data.plugins = [];
     data.pluginStates = {};
     data.terminals = {};
+    data.authRequired = false;
   }
 
   return {
     data,
+    client,
     pane,
     ensurePane,
     ingest,
@@ -1091,6 +1122,8 @@ export function createThreadEngine(client: ThreadClient) {
     workspacesForInstance,
     remoteAgentsFor,
     threadsFor,
+    resync,
+    setAuthToken,
     dispose,
   };
 }

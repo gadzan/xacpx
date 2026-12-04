@@ -1,5 +1,23 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+
+vi.mock("../../lib/terminal-adapter", () => ({
+  createTerminalAdapter: () => ({
+    ready: async () => {},
+    write: async () => {},
+    resize: () => {},
+    resetAndReplay: async () => {},
+    dispose: () => {},
+    focus: () => {},
+    getSelection: () => "",
+    setTheme: () => {},
+    scrollLines: () => {},
+    fit: () => ({ cols: 80, rows: 24 }),
+    localGeometry: () => null,
+    cols: () => 80,
+    rows: () => 24,
+  }),
+}));
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
@@ -99,6 +117,34 @@ describe("WorkbenchShell", () => {
     expect(wrapper.get('[data-test="workbench-tool-panel-terminal"]').text()).toContain("terminal surface");
     await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-tool-panel-desktop"]').text()).toContain("desktop surface");
+  });
+
+  it("mounts the built-in terminal and desktop panels when no host slot overrides them", async () => {
+    const { wrapper } = await mountShell();
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
+  });
+
+  it("forwards an auth token to the transport and toggles the workbench locale", async () => {
+    const { fake, store } = setup();
+    const wrapper = mount(WorkbenchShell, {
+      props: {
+        store,
+        initialPanes: [{ instanceId: "i1", threadId: "t1" }],
+        autoLoad: false,
+        authToken: "relay-token",
+      },
+    });
+    await flushPromises();
+    expect(fake.tokens).toEqual(["relay-token"]);
+
+    await wrapper.get('[data-test="workbench-language-toggle"]').trigger("click");
+    expect(wrapper.emitted("locale-change")?.at(-1)).toEqual(["zh"]);
   });
 
   it("switches to one-pane tabs and a drawer on narrow screens", async () => {

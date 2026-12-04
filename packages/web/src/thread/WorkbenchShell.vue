@@ -1,13 +1,20 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { Blocks, PanelLeftClose, PanelLeftOpen, Plus, TerminalSquare, X } from "lucide-vue-next";
+import { computed, onMounted, ref, watch } from "vue";
+import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
 import { useIsMobile } from "../lib/use-dropdown";
+import { useAuthStore } from "../stores/auth";
+import { useRuntimeStore } from "../stores/runtime";
+import LoginView from "../views/LoginView.vue";
 import ThreadPane from "./ThreadPane.vue";
 import ThreadSidebar from "./ThreadSidebar.vue";
 import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
+import ThreadTerminal from "./ThreadTerminal.vue";
+import ThreadDesktop from "./ThreadDesktop.vue";
+import { i18n } from "../i18n";
+import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 type CreateKind = "session" | "direct" | "group";
 type ToolKind = "terminal" | "desktop";
@@ -16,15 +23,85 @@ const props = defineProps<{
   store?: ThreadEngine;
   initialPanes?: ThreadScope[];
   autoLoad?: boolean;
+  /** Render the login gate and refresh the session before the workbench. */
+  authenticate?: boolean;
+  /** Optional relay access token forwarded to the RPC transport. */
+  authToken?: string;
+  /** Locale override; otherwise the stored app locale is used. */
+  locale?: ThreadLocale | string;
 }>();
 
 const emit = defineEmits<{
   "active-scope": [scope: ThreadScope | null];
+  "locale-change": [locale: ThreadLocale];
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
-const isMobile = useIsMobile();
 const panes = ref<ThreadScope[]>(props.initialPanes ? [...props.initialPanes] : []);
+const auth = props.authenticate ? useAuthStore() : null;
+const runtime = props.authenticate ? useRuntimeStore() : null;
+const authReady = ref(!props.authenticate);
+const activeLocale = ref<ThreadLocale>(resolveThreadLocale(props.locale));
+function syncGlobalLocale(next: ThreadLocale): void {
+  i18n.global.locale.value = next === "zh" ? "zh-CN" : "en";
+  if (typeof document !== "undefined") document.documentElement.lang = next;
+}
+syncGlobalLocale(activeLocale.value);
+const dark = ref(typeof document === "undefined" ? true : document.documentElement.classList.contains("dark"));
+const t = (key: Parameters<typeof threadText>[0]) => threadText(key, activeLocale.value);
+
+const authGate = computed(() => Boolean(
+  props.authenticate
+  && (!authReady.value || !auth?.account || store.data.authRequired),
+));
+
+function applyTheme(next: boolean): void {
+  dark.value = next;
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("dark", next);
+  document.documentElement.style.colorScheme = next ? "dark" : "light";
+  try { localStorage.setItem("relay-theme", next ? "dark" : "light"); } catch { /* blocked storage */ }
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+    meta.setAttribute("content", next ? "#0E0F12" : "#F5F6F8");
+  });
+}
+
+function toggleTheme(): void {
+  applyTheme(!dark.value);
+}
+
+function toggleLocale(): void {
+  const next: ThreadLocale = activeLocale.value === "zh" ? "en" : "zh";
+  activeLocale.value = next;
+  syncGlobalLocale(next);
+  try { localStorage.setItem("relay-locale", next); } catch { /* blocked storage */ }
+  emit("locale-change", next);
+}
+
+watch(() => props.locale, (value) => {
+  if (value) {
+    activeLocale.value = resolveThreadLocale(value);
+    syncGlobalLocale(activeLocale.value);
+  }
+});
+watch(() => props.authToken, (token) => store.setAuthToken(token), { immediate: true });
+watch(() => auth?.account, (account) => {
+  if (account) store.data.authRequired = false;
+  if (props.authenticate) authReady.value = true;
+});
+
+onMounted(async () => {
+  if (!auth || !runtime) return;
+  try {
+    await runtime.ensure();
+    await auth.fetchMe();
+  } catch {
+    // A failed probe must leave the login form available, not a blank shell.
+  } finally {
+    authReady.value = true;
+  }
+});
+const isMobile = useIsMobile();
 const focused = ref(0);
 const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
@@ -117,7 +194,10 @@ function openTool(next: ToolKind): void {
 </script>
 
 <template>
-  <div class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile }">
+  <div v-if="authGate" data-test="workbench-auth">
+    <LoginView />
+  </div>
+  <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile }">
     <div
       v-if="isMobile && mobileSidebarOpen"
       class="workbench-backdrop"
@@ -128,6 +208,7 @@ function openTool(next: ToolKind): void {
       <ThreadSidebar
         :store="store"
         :active-scope="activeScope"
+        :locale="activeLocale"
         @open="openScope($event.scope, $event.split)"
         @create="openCreate($event.kind, $event.instanceId)"
       />
@@ -140,7 +221,7 @@ function openTool(next: ToolKind): void {
             type="button"
             class="workbench-icon"
             data-test="workbench-sidebar-toggle"
-            :aria-label="sidebarVisible ? 'Hide sidebar' : 'Show sidebar'"
+            :aria-label="sidebarVisible ? t('hideSidebar') : t('showSidebar')"
             @click="isMobile ? mobileSidebarOpen = !mobileSidebarOpen : sidebarCollapsed = !sidebarCollapsed"
           >
             <PanelLeftClose v-if="sidebarVisible" :size="17" />
@@ -149,7 +230,7 @@ function openTool(next: ToolKind): void {
           <span class="workbench-title" data-test="workbench-title">{{ activeTitle }}</span>
         </div>
 
-        <nav v-if="panes.length > 1" class="workbench-pane-tabs" aria-label="Open panes">
+        <nav v-if="panes.length > 1" class="workbench-pane-tabs" :aria-label="t('openPanes')">
           <button
             v-for="(scope, index) in panes"
             :key="scopeKey(scope)"
@@ -165,21 +246,21 @@ function openTool(next: ToolKind): void {
 
         <div class="workbench-toolbar-group">
           <button
-            v-if="$slots.terminal"
+            v-if="activeScope || $slots.terminal"
             type="button"
             class="workbench-icon"
             :class="{ active: tool === 'terminal' }"
             data-test="workbench-tool-terminal"
-            aria-label="Toggle terminal"
+            :aria-label="t('toggleTerminal')"
             @click="openTool('terminal')"
           ><TerminalSquare :size="16" /></button>
           <button
-            v-if="$slots.desktop"
+            v-if="activeScope || $slots.desktop"
             type="button"
             class="workbench-icon"
             :class="{ active: tool === 'desktop' }"
             data-test="workbench-tool-desktop"
-            aria-label="Toggle desktop"
+            :aria-label="t('toggleDesktop')"
             @click="openTool('desktop')"
           ><Blocks :size="16" /></button>
           <button
@@ -187,23 +268,37 @@ function openTool(next: ToolKind): void {
             class="workbench-icon"
             :class="{ active: pluginsOpen }"
             data-test="workbench-plugins-toggle"
-            aria-label="Toggle plugins panel"
+            :aria-label="t('togglePlugins')"
             @click="pluginsOpen = !pluginsOpen"
           ><Blocks :size="16" /></button>
+          <button
+            type="button"
+            class="workbench-icon"
+            data-test="workbench-theme-toggle"
+            :aria-label="t('switchTheme')"
+            @click="toggleTheme"
+          ><Sun v-if="dark" :size="16" /><Moon v-else :size="16" /></button>
+          <button
+            type="button"
+            class="workbench-icon"
+            data-test="workbench-language-toggle"
+            :aria-label="t('switchLanguage')"
+            @click="toggleLocale"
+          ><Languages :size="16" /></button>
           <button type="button" class="workbench-new" data-test="workbench-new" @click="openCreate('session')">
-            <Plus :size="15" /> New
+            <Plus :size="15" /> {{ t('newThread') }}
           </button>
         </div>
       </header>
 
       <div class="workbench-body">
-        <div v-if="!hasPanes" class="workbench-empty" data-test="workbench-empty">
-          <h2>Open a thread</h2>
-          <p>Choose a thread from the sidebar, or start a new one.</p>
-          <button type="button" class="workbench-new" @click="openCreate('session')"><Plus :size="15" /> New session</button>
+        <div v-if="!hasPanes && !tool" class="workbench-empty" data-test="workbench-empty">
+          <h2>{{ t('emptyTitle') }}</h2>
+          <p>{{ t('emptyBody') }}</p>
+          <button type="button" class="workbench-new" @click="openCreate('session')"><Plus :size="15" /> {{ t('newSession') }}</button>
         </div>
 
-        <div v-else class="workbench-panes" :class="{ 'is-mobile': isMobile }">
+        <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile }">
           <section
             v-for="(scope, index) in panes"
             :key="scopeKey(scope)"
@@ -226,29 +321,41 @@ function openTool(next: ToolKind): void {
                 type="button"
                 class="workbench-icon danger"
                 :data-test="`workbench-pane-close-${index}`"
-                aria-label="Close pane"
+                :aria-label="t('closePane')"
                 @click.stop="closePane(index)"
               ><X :size="14" /></button>
             </header>
-            <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad" />
+            <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad" :locale="activeLocale" />
           </section>
         </div>
 
         <section v-if="tool" class="workbench-tool-panel" :data-test="`workbench-tool-panel-${tool}`">
           <header class="workbench-tool-panel-header">
-            <strong>{{ tool === "terminal" ? "Terminal" : "Desktop" }}</strong>
-            <button type="button" class="workbench-icon" aria-label="Close tool panel" @click="tool = null"><X :size="14" /></button>
+            <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
+            <button type="button" class="workbench-icon" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
           </header>
           <div class="workbench-tool-panel-body">
-            <slot v-if="tool === 'terminal'" name="terminal" :scope="activeScope" />
-            <slot v-else name="desktop" :scope="activeScope" />
+            <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
+            <ThreadTerminal
+              v-else-if="tool === 'terminal' && activeScope"
+              :store="store"
+              :scope="activeScope"
+              :locale="activeLocale"
+            />
+            <slot v-else-if="tool === 'desktop' && $slots.desktop" name="desktop" :scope="activeScope" />
+            <ThreadDesktop
+              v-else-if="tool === 'desktop' && activeScope"
+              :store="store"
+              :scope="activeScope"
+              :locale="activeLocale"
+            />
           </div>
         </section>
       </div>
     </main>
 
     <aside v-if="pluginsOpen" class="workbench-plugins" data-test="workbench-plugins">
-      <button type="button" class="workbench-plugins-close" aria-label="Close plugins panel" @click="pluginsOpen = false">
+      <button type="button" class="workbench-plugins-close" :aria-label="t('closePlugins')" @click="pluginsOpen = false">
         <X :size="16" />
       </button>
       <PluginsPanel :store="store" :instance-id="activeScope?.instanceId" />
@@ -259,6 +366,7 @@ function openTool(next: ToolKind): void {
       :kind="dialogKind"
       :instance-id="dialogInstanceId || undefined"
       :store="store"
+      :locale="activeLocale"
       @close="dialogOpen = false"
       @created="created"
     />
@@ -482,10 +590,10 @@ function openTool(next: ToolKind): void {
   cursor: pointer;
 }
 .workbench-tool-panel {
-  flex: none;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  height: min(22rem, 42%);
+  min-height: 0;
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
@@ -532,7 +640,7 @@ function openTool(next: ToolKind): void {
     width: min(26rem, 92vw);
   }
   .workbench-tool-panel {
-    height: 45%;
+    height: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {

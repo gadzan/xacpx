@@ -4,6 +4,7 @@ import { LoaderCircle, X } from "lucide-vue-next";
 import type { Policy, Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels, ThreadRemoteAgent } from "./store";
 import { useThreadStore } from "./store";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
 type CreateKind = "session" | "direct" | "group";
 
@@ -12,6 +13,7 @@ const props = defineProps<{
   kind: CreateKind;
   instanceId?: string;
   store?: ThreadEngine;
+  locale?: ThreadLocale | string;
 }>();
 
 const emit = defineEmits<{
@@ -20,6 +22,7 @@ const emit = defineEmits<{
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const instanceId = ref(props.instanceId ?? "");
 const executionInstanceId = ref("");
 const title = ref("");
@@ -269,11 +272,11 @@ function close(): void {
 
 <template>
   <div v-if="open" class="thread-dialog-backdrop" data-test="thread-dialog" @click.self="close" @keydown.esc="close">
-    <section class="thread-dialog" role="dialog" aria-modal="true" :aria-label="`New ${kind}`">
+    <section class="thread-dialog" role="dialog" aria-modal="true" :aria-label="t('newThreadAria')">
       <header class="thread-dialog-header">
         <div>
-          <p class="thread-dialog-eyebrow">New Thread</p>
-          <h2 class="thread-dialog-title">{{ kind === "session" ? "Session" : kind === "direct" ? "Direct" : "Group" }}</h2>
+          <p class="thread-dialog-eyebrow">{{ t('dialogEyebrow') }}</p>
+          <h2 class="thread-dialog-title">{{ kind === "session" ? t('kindSession') : kind === "direct" ? t('kindDirect') : t('kindGroup') }}</h2>
         </div>
         <button type="button" class="thread-dialog-close" data-test="thread-dialog-close" aria-label="Close" :disabled="submitting" @click="close">
           <X :size="18" />
@@ -284,14 +287,14 @@ function close(): void {
         <p v-if="error" class="thread-dialog-error" role="alert">{{ error }}</p>
 
         <label class="thread-field">
-          <span>Instance</span>
+          <span>{{ t('instance') }}</span>
           <select v-model="instanceId" data-test="thread-dialog-instance" :disabled="Boolean(props.instanceId)" @change="executionInstanceId = instanceId">
             <option v-for="id in machineOptions" :key="id" :value="id">{{ id }}</option>
           </select>
         </label>
 
         <label class="thread-field">
-          <span>Execution machine</span>
+          <span>{{ t('executionMachine') }}</span>
           <select v-model="executionInstanceId" data-test="thread-dialog-execution">
             <option v-for="id in machineOptions" :key="id" :value="id" :disabled="!onlineMachines.has(id) && id !== targetInstance">
               {{ id }}
@@ -300,7 +303,7 @@ function close(): void {
         </label>
 
         <label class="thread-field">
-          <span>Agent</span>
+          <span>{{ t('agent') }}</span>
           <input v-model="agent" data-test="thread-dialog-agent" list="thread-agent-options" placeholder="Agent name" />
           <datalist id="thread-agent-options">
             <option v-for="option in agents" :key="option.name" :value="option.name">{{ option.driver }}</option>
@@ -308,105 +311,105 @@ function close(): void {
         </label>
 
         <label class="thread-field">
-          <span>Workspace</span>
+          <span>{{ t('workspace') }}</span>
           <select v-model="workspaceId" data-test="thread-dialog-workspace">
-            <option value="" disabled>Select a workspace</option>
+            <option value="" disabled>{{ t('selectWorkspace') }}</option>
             <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }} — {{ workspace.cwd }}</option>
           </select>
         </label>
 
         <div class="thread-field-grid">
           <label class="thread-field">
-            <span>Model</span>
+            <span>{{ t('model') }}</span>
             <select v-if="models.length" v-model="model" data-test="thread-dialog-model">
-              <option value="">Default</option>
+              <option value="">{{ t('defaultOption') }}</option>
               <option v-for="option in models" :key="option.modelId" :value="option.modelId">{{ option.name ?? option.modelId }}</option>
             </select>
-            <input v-else v-model="model" data-test="thread-dialog-model" placeholder="Default" />
+            <input v-else v-model="model" data-test="thread-dialog-model" :placeholder="t('defaultOption')" />
           </label>
           <label class="thread-field">
-            <span>Effort</span>
+            <span>{{ t('effort') }}</span>
             <select v-if="efforts.length" v-model="effort" data-test="thread-dialog-effort">
-              <option value="">Default</option>
+              <option value="">{{ t('defaultOption') }}</option>
               <option v-for="option in efforts" :key="option" :value="option">{{ option }}</option>
             </select>
-            <input v-else v-model="effort" data-test="thread-dialog-effort" placeholder="Default" />
+            <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" />
           </label>
         </div>
 
         <label class="thread-field">
-          <span>Title</span>
+          <span>{{ t('title') }}</span>
           <input v-model="title" data-test="thread-dialog-title" maxlength="500" placeholder="Optional title" />
         </label>
 
         <template v-if="isDirect">
           <label class="thread-field">
-            <span>Bot profile</span>
+            <span>{{ t('botProfile') }}</span>
             <input v-model="botId" data-test="thread-dialog-bot" placeholder="Bot id (optional)" />
           </label>
           <label class="thread-field">
-            <span>Persona</span>
+            <span>{{ t('persona') }}</span>
             <input v-model="persona" data-test="thread-dialog-persona" placeholder="Short persona" />
           </label>
           <label class="thread-field">
-            <span>Avatar</span>
+            <span>{{ t('avatar') }}</span>
             <input v-model="avatar" data-test="thread-dialog-avatar" placeholder="Emoji, URL, or JSON" />
           </label>
           <label class="thread-field">
-            <span>Instructions</span>
+            <span>{{ t('instructions') }}</span>
             <textarea v-model="instructions" data-test="thread-dialog-instructions" rows="3" placeholder="System instructions" />
           </label>
         </template>
 
         <template v-if="isGroup">
           <label class="thread-field">
-            <span>Group profile</span>
+            <span>{{ t('groupProfile') }}</span>
             <input v-model="groupId" data-test="thread-dialog-group" placeholder="Group id (optional)" />
           </label>
           <label class="thread-field">
-            <span>Members</span>
+            <span>{{ t('members') }}</span>
             <textarea v-model="memberIds" data-test="thread-dialog-members" rows="2" placeholder="Bot ids, separated by commas or spaces" />
           </label>
           <div class="thread-field-grid">
             <label class="thread-field">
-              <span>Routing</span>
+              <span>{{ t('routing') }}</span>
               <select v-model="policy.routing" data-test="thread-dialog-routing">
-                <option value="lead">Lead</option>
-                <option value="automatic">Automatic</option>
-                <option value="manual">Manual</option>
+                <option value="lead">{{ t('routingLead') }}</option>
+                <option value="automatic">{{ t('routingAutomatic') }}</option>
+                <option value="manual">{{ t('routingManual') }}</option>
               </select>
             </label>
             <label class="thread-field">
-              <span>Collaboration</span>
+              <span>{{ t('collaboration') }}</span>
               <select v-model="policy.collaboration" data-test="thread-dialog-collaboration">
-                <option value="none">None</option>
-                <option value="roundtable">Roundtable</option>
-                <option value="dispatch">Dispatch</option>
+                <option value="none">{{ t('collaborationNone') }}</option>
+                <option value="roundtable">{{ t('collaborationRoundtable') }}</option>
+                <option value="dispatch">{{ t('collaborationDispatch') }}</option>
               </select>
             </label>
             <label class="thread-field">
-              <span>Memory</span>
+              <span>{{ t('memory') }}</span>
               <select v-model="policy.memory" data-test="thread-dialog-memory">
-                <option value="on">On</option>
-                <option value="off">Off</option>
+                <option value="on">{{ t('memoryOn') }}</option>
+                <option value="off">{{ t('memoryOff') }}</option>
               </select>
             </label>
             <label class="thread-field">
-              <span>Isolation</span>
+              <span>{{ t('isolation') }}</span>
               <select v-model="policy.isolation" data-test="thread-dialog-isolation">
-                <option value="shared">Shared</option>
-                <option value="dedicated">Dedicated</option>
-                <option value="worktree">Worktree</option>
+                <option value="shared">{{ t('isolationShared') }}</option>
+                <option value="dedicated">{{ t('isolationDedicated') }}</option>
+                <option value="worktree">{{ t('isolationWorktree') }}</option>
               </select>
             </label>
           </div>
         </template>
 
         <footer class="thread-dialog-footer">
-          <button type="button" class="thread-dialog-secondary" :disabled="submitting" @click="close">Cancel</button>
+          <button type="button" class="thread-dialog-secondary" :disabled="submitting" @click="close">{{ t('cancel') }}</button>
           <button type="submit" class="thread-dialog-primary" data-test="thread-dialog-submit" :disabled="!canCreate">
             <LoaderCircle v-if="submitting || loading || loadingModels" :size="15" class="spinning" />
-            Create
+            {{ submitting ? t('creating') : t('create') }}
           </button>
         </footer>
       </form>

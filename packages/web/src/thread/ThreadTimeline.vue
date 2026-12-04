@@ -4,6 +4,7 @@ import type { ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
 import { adapterFor } from "./kind-adapters";
+import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
   events: ThreadEvent[];
@@ -12,10 +13,12 @@ const props = defineProps<{
   loading?: boolean;
   loadingOlder?: boolean;
   hasMore?: boolean;
+  locale?: ThreadLocale | string;
 }>();
 
 const emit = defineEmits<{ loadOlder: [] }>();
 const adapter = computed(() => adapterFor(props.kind));
+const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 
 function payload(event: ThreadEvent): Record<string, unknown> {
   return typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload)
@@ -73,13 +76,13 @@ function streaming(event: ThreadEvent, index: number): boolean {
       data-test="thread-timeline-older"
       :disabled="loadingOlder"
       @click="emit('loadOlder')"
-    >{{ loadingOlder ? "Loading…" : "Load earlier" }}</button>
+    >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
 
     <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
-      Loading…
+      {{ t('loading') }}
     </div>
     <div v-else-if="events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-empty">
-      No messages yet.
+      {{ t('noMessages') }}
     </div>
 
     <ol v-else class="thread-timeline-list">
