@@ -5,7 +5,7 @@ import { buildXacpxMcpToolRegistry } from "../../../src/mcp/xacpx-mcp-tools";
 import { createMemoryTransport } from "../../../src/mcp/xacpx-mcp-transport";
 import type { OrchestrationTaskRecord } from "../../../src/orchestration/orchestration-types";
 import { AgentMessagingError } from "../../../src/orchestration/agent-messaging-error";
-import { QuotaDeferredError } from "../../../src/weixin/messaging/quota-errors";
+import { QuotaDeferredError } from "../../../src/channels/outbound-quota";
 
 function makeTaskRecord(overrides: Partial<OrchestrationTaskRecord> = {}): OrchestrationTaskRecord {
   return {

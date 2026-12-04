@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { executeDryRun, parseDryRunArgs, runDryRun } from "../../src/dry-run";
-import type { WechatAgent } from "../../src/wechat-types";
+import type { Agent } from "../../src/channels/chat-agent";
 
 test("parses chat key and messages from dry-run args", () => {
   expect(parseDryRunArgs(["--chat-key", "wx:test", "/help", "hello"])).toEqual({
@@ -46,7 +46,7 @@ test("supports switching chat keys within one dry-run invocation", () => {
 
 test("replays a transcript through the shared agent interface", async () => {
   const seen: Array<{ accountId: string; conversationId: string; text: string }> = [];
-  const agent: WechatAgent = {
+  const agent: Agent = {
     async chat(request) {
       seen.push(request);
       return { text: `reply:${request.text}` };

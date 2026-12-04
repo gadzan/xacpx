@@ -7,6 +7,9 @@ export const channelCli: ChannelCliMessages = {
 
   // showChannel / showChannelAccount
   channelNotFound: (type) => `Channel not found: ${type}`,
+  channelLoginUnsupported: (type) => `Channel ${type} does not support interactive login.`,
+  channelLoginFailed: (type, error) => `Channel ${type} login failed: ${error}`,
+  channelLogoutFailed: (type, error) => `Channel ${type} logout failed: ${error}`,
   channelHeader: (id) => `Channel ${id}:`,
   channelNoMultiAccount: (type) => `Channel ${type} does not support --account (multi-account CLI).`,
   channelAccountNotFound: (type, accountId) => `Account ${accountId} does not exist on channel ${type}.`,

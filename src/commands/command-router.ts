@@ -7,11 +7,11 @@ import type { SessionService } from "../sessions/session-service";
 import type { AgentCommand, PromptMediaInput, PromptUsage, SessionTransport } from "../transport/types";
 import type { AgentSession, ResolvedSession } from "../transport/types";
 import type { PerfSpan } from "../perf/perf-tracer";
-import type { QuotaManager } from "../weixin/messaging/quota-manager.js";
+import type { OutboundQuota } from "../channels/outbound-quota.js";
 import { resolveSessionAgentCommandFromRecord, type SessionAgentCommandResolver } from "../transport/session-agent-command";
 import { parseCommand } from "./parse-command";
 import { authorizeCommandForChat, renderCommandAccessDenied, withEffectiveOwner } from "./command-policy";
-import type { ChatRequestMetadata } from "../weixin/agent/interface";
+import type { ChatRequestMetadata } from "../channels/chat-agent";
 import type { ConversationTurnCorrelation } from "../control/conversation-control-dtos";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
 import { isRestartRequiredTransportChange } from "../config/transport-topology.js";
@@ -116,7 +116,7 @@ export class CommandRouter {
     logger?: AppLogger,
     private readonly resolveSessionAgentCommand: SessionAgentCommandResolver = resolveSessionAgentCommandFromRecord,
     private readonly orchestration?: OrchestrationRouterOps,
-    private readonly quota?: QuotaManager,
+    private readonly resolveOutboundQuota?: (chatKey: string) => OutboundQuota | undefined,
     private readonly scheduled?: ScheduledRouterOps,
     private readonly scheduledDelivery?: ScheduledDeliveryCapabilityOps,
     private readonly resolveNativeSessionListFormat?: (chatKey: string) => "cards" | "table",
@@ -481,7 +481,7 @@ export class CommandRouter {
             );
           }
           return await handlePrompt(
-            sessionContext,
+            this.createSessionHandlerContext(reply, perfSpan, chatKey),
             chatKey,
             command.text,
             reply,
@@ -503,7 +503,8 @@ export class CommandRouter {
     });
   }
 
-  private createHandlerContext(): CommandRouterContext {
+  private createHandlerContext(chatKey?: string): CommandRouterContext {
+    const quota = chatKey ? this.resolveOutboundQuota?.(chatKey) : undefined;
     return {
       sessions: this.sessions,
       transport: this.transport,
@@ -515,15 +516,15 @@ export class CommandRouter {
       ...(this.controlEvents ? { controlEvents: this.controlEvents } : {}),
       configMutationMutex: this.configMutationMutex,
       ...(this.activeTurns ? { activeTurns: this.activeTurns } : {}),
-      ...(this.quota ? { quota: this.quota } : {}),
+      ...(quota ? { quota } : {}),
       ...(this.permissionInteractionCapable ? { permissionInteractionCapable: true as const } : {}),
       ...(this.resolveNativeSessionListFormat ? { resolveNativeSessionListFormat: this.resolveNativeSessionListFormat } : {}),
     };
   }
 
-  private createSessionHandlerContext(reply?: (text: string) => Promise<void>, perfSpan?: PerfSpan): SessionHandlerContext {
+  private createSessionHandlerContext(reply?: (text: string) => Promise<void>, perfSpan?: PerfSpan, chatKey?: string): SessionHandlerContext {
     return {
-      ...this.createHandlerContext(),
+      ...this.createHandlerContext(chatKey),
       lifecycle: this.createSessionLifecycleOps(reply, perfSpan),
       interaction: this.createSessionInteractionOps(perfSpan),
       recovery: this.createSessionRenderRecoveryOps(),

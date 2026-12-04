@@ -46,7 +46,6 @@ function sweepableHarness(dirty: string[]) {
     + `${isolatedDeclaration("assertReleaseTreeIsSweepable")}\n({ assertReleaseTreeIsSweepable });`,
     {
       dirtyPaths: () => dirty,
-      COMPAT_MANIFEST: releaseLib.COMPAT_MANIFEST,
       PACKAGE_REGISTRY: releaseLib.PACKAGE_REGISTRY,
       CORE_FLOOR_TRACKERS: releaseLib.CORE_FLOOR_TRACKERS,
     },

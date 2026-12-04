@@ -8,6 +8,7 @@ export const misc: MiscMessages = {
   defaultHomeWorkspaceDescription: "Home directory",
 
   // plugins/known-plugins: channel descriptions
+  pluginChannelWeixin: "WeChat channel",
   pluginChannelFeishu: "Feishu channel",
   pluginChannelYuanbao: "Tencent Yuanbao channel",
   pluginChannelDiscord: "Discord channel",
@@ -47,36 +48,6 @@ export const misc: MiscMessages = {
   quotaHeadsUp: "—\n⏳ Push limit reached. Reply /jx to continue watching, or wait for the final result.",
   quotaOverflowSummary: (count: number) =>
     `(${count} progress updates omitted due to message limit; see final result below)`,
-
-  // weixin/messaging/final-heads-up
-  finalHeadsUp: (total: number, sentSoFar: number, remaining: number) =>
-    `—\n📄 Result: ${total} parts total, ${sentSoFar} sent. Reply /jx to see the next ${remaining} parts.`,
-
-  // weixin/messaging/handle-weixin-message-turn: all pages parked
-  finalAllParked: (count: number) =>
-    `📄 Message limit reached: the result (${count} parts) is parked. Reply /jx to receive it.`,
-
-  // weixin/messaging/inbound: quoted message prefix
-  quotedMessagePrefix: (parts: string) => `[Quote: ${parts}]`,
-
-  // weixin/messaging/scheduled-turn: execution failed
-  scheduledTaskFailed: (message: string) => `Scheduled task failed: ${message}`,
-
-  // weixin/messaging/send-orchestration-notice: task notices
-  orchestrationTaskCompleted: (taskId: string, workerSession: string, result: string) =>
-    `Delegation task "${taskId}" completed\n- worker: ${workerSession}\n- result: ${result}`,
-  orchestrationTaskFailed: (taskId: string, workerSession: string, reason: string) =>
-    `Delegation task "${taskId}" failed\n- worker: ${workerSession}\n- reason: ${reason}`,
-  workerUnassigned: "unassigned",
-
-  // weixin/messaging/completion-notice: background session done/error
-  bgSessionDone: (display: string) =>
-    `✅ ${display} finished, /use ${display} to view result`,
-  bgSessionError: (display: string) =>
-    `⚠️ ${display} failed, /use ${display} to view details`,
-
-  // weixin/messaging/handle-weixin-message-turn: execution error
-  executionError: (message: string) => `⚠️ Execution error: ${message}`,
 
   // onboarding
   onboardingFirstUsePrompt: (workspaceName: string) =>
@@ -126,13 +97,4 @@ export const misc: MiscMessages = {
     `Running scheduled task #${taskId}\nSession: ${sessionDisplay}\nContent: ${preview}`,
   scheduledDispatchNoticeTemp: (taskId: string, workspace: string, agent: string, preview: string) =>
     `Running scheduled task #${taskId}\nSession: temporary (${workspace} · ${agent})\nContent: ${preview}`,
-
-  // channels/weixin-channel: no login credentials
-  weixinNoCredentials: "[xacpx] No login credentials detected, starting QR code login...",
-
-  // weixin/bot.ts: multi-account log
-  weixinMultipleAccounts: (accountId: string) =>
-    `[weixin] Multiple accounts detected, using first: ${accountId}`,
-  weixinBotStarting: (accountId: string) =>
-    `[weixin] Starting bot, account=${accountId}`,
 };

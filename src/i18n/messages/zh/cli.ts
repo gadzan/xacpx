@@ -4,15 +4,13 @@ export const cli: CliMessages = {
   // HELP_LINES — usage text printed by --help and on unknown commands
   helpLines: [
     "用法：",
-    "xacpx login  - 微信登录",
-    "xacpx logout - 退出登录",
     "xacpx run    - 前台运行",
     "xacpx start  - 后台启动",
     "xacpx status - 查看状态",
     "xacpx stop   - 停止服务",
     "xacpx restart - 重启后台服务",
     "xacpx update [--all|<name>] - 更新 xacpx 和已安装插件",
-    "xacpx channel|ch list|show|add|rm|enable|disable [--account <id>] - 管理消息频道（多 bot 用 --account）",
+    "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - 管理消息频道（多 bot 用 --account）",
     "xacpx plugin list|add|update|remove|enable|disable|doctor|known - 管理插件",
     "xacpx doctor - 运行诊断",
     "xacpx version - 查看版本",

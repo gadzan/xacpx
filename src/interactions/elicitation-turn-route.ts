@@ -33,7 +33,7 @@ import {
   resolveTurnInteractionRoute,
 } from "../permissions/permission-turn-route.js";
 import type { PermissionInteractionOrigin, TurnInteractionContext } from "../permissions/permission-types.js";
-import type { ChatRequestMetadata } from "../weixin/agent/interface.js";
+import type { ChatRequestMetadata } from "../channels/chat-agent.js";
 
 /** What a Direct Conversation turn supplies so an elicitation can be routed. */
 export interface ElicitationRouteInput {

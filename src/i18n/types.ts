@@ -729,7 +729,6 @@ export interface ConfigMessages {
   showExamplesHeader: string;
 
   // handleConfigShow — legacy path display strings
-  legacyWechatReplyMode: string;
   legacyChannelType: string;
   legacyChannels: string;
 
@@ -770,12 +769,6 @@ export interface ConfigMessages {
   channelReplyModeInvalid: string;
   channelRuntimeNotFound: (id: string) => string;
   channelRuntimeReplyModeInvalid: (id: string) => string;
-
-  // applySupportedConfigUpdate — wechat.replyMode (legacy)
-  wechatReplyModeInvalid: string;
-
-  // applySupportedConfigUpdate — wechat.replyMode mapped renderedValue
-  wechatReplyModeMapped: (value: string) => string;
 
   // applySupportedConfigUpdate — dynamic path: agent not found
   agentNotFound: (name: string) => string;
@@ -1026,6 +1019,9 @@ export interface ChannelCliMessages {
 
   // showChannel / showChannelAccount
   channelNotFound: (type: string) => string;
+  channelLoginUnsupported: (type: string) => string;
+  channelLoginFailed: (type: string, error: string) => string;
+  channelLogoutFailed: (type: string, error: string) => string;
   channelHeader: (id: string) => string;
   channelNoMultiAccount: (type: string) => string;
   channelAccountNotFound: (type: string, accountId: string) => string;
@@ -1166,110 +1162,6 @@ export interface PluginCliMessages {
   compatCompatibleVersionsNotSatisfied: (packageName: string, requirement: string, currentVersion: string) => string;
 }
 
-export interface LoginMessages {
-  // startWeixinLoginWithQr — existing session reused
-  qrReady: string;
-
-  // startWeixinLoginWithQr — new session started
-  qrScanToConnect: string;
-
-  // waitForWeixinLogin — no active login
-  noActiveLogin: string;
-
-  // waitForWeixinLogin — QR already expired before polling
-  qrExpiredBeforeStart: string;
-
-  // waitForWeixinLogin — too many QR expiries
-  loginTimeoutTooManyExpiries: string;
-
-  // refreshQRCode — new QR generated (written to stdout)
-  newQrGenerated: string;
-
-  // refreshQRCode — browser fallback after successful generation
-  qrBrowserFallback: string;
-
-  // refreshQRCode — browser fallback when qrcode-terminal fails to load
-  qrLoadFailed: string;
-
-  // refreshQRCode — refresh API call failed
-  qrRefreshFailed: (detail: string) => string;
-
-  // waitForWeixinLogin — scanned status (written to stdout)
-  scanned: string;
-
-  // waitForWeixinLogin — QR expired during polling (written to stdout)
-  qrExpiringRefresh: (current: number, max: number) => string;
-
-  // waitForWeixinLogin — verify code: wrong input
-  verifyCodeMismatch: string;
-
-  // waitForWeixinLogin — verify code: first prompt
-  verifyCodePrompt: string;
-
-  // waitForWeixinLogin — verify code: no TTY available
-  verifyCodeNoTty: string;
-
-  // waitForWeixinLogin — verify code blocked (written to stdout)
-  verifyCodeBlocked: string;
-
-  // waitForWeixinLogin — verify code blocked, max retries reached
-  verifyCodeBlockedStop: string;
-
-  // waitForWeixinLogin — confirmed but missing ilink_bot_id
-  loginMissingBotId: string;
-
-  // waitForWeixinLogin — confirmed success
-  loginSuccess: string;
-
-  // waitForWeixinLogin — overall timeout
-  loginTimeout: string;
-
-  // bot.login — starting
-  startingLogin: string;
-
-  // bot.login — scan instruction (printed before QR)
-  scanInstruction: string;
-
-  // bot.login — QR link fallback (when qrcode-terminal not available)
-  qrLinkFallback: (url: string) => string;
-
-  // bot.login — waiting for scan
-  waitingForScan: string;
-
-  // bot.login — overall success (printed after connect)
-  loginSuccessLine: string;
-
-  // bot.logout — no accounts
-  noAccountsLoggedIn: string;
-
-  // bot.logout — success
-  logoutSuccess: string;
-
-  // bot.start — no accounts (Error message)
-  noAccountsError: string;
-
-  // bot.start — account not configured (Error message)
-  accountNotConfigured: (accountId: string) => string;
-}
-
-export interface WeixinMessages {
-  // handleEcho — timing block header and rows
-  echoTimingHeader: string;
-  echoTimingEventTime: (iso: string) => string;
-  echoTimingPlatformDelay: (delay: string) => string;
-  echoTimingPluginDelay: (ms: number) => string;
-
-  // /toggle-debug
-  debugEnabled: string;
-  debugDisabled: string;
-
-  // /clear
-  sessionCleared: string;
-
-  // handleSlashCommand — command execution error
-  commandFailed: (detail: string) => string;
-}
-
 export interface MigrateMessages {
   // migrateCoreHome — legacy daemon still alive
   daemonRunning: (pid: number, legacy: string, primary: string) => string;
@@ -1295,6 +1187,7 @@ export interface MiscMessages {
   defaultHomeWorkspaceDescription: string;
 
   // plugins/known-plugins: channel descriptions
+  pluginChannelWeixin: string;
   pluginChannelFeishu: string;
   pluginChannelYuanbao: string;
   pluginChannelDiscord: string;
@@ -1324,31 +1217,6 @@ export interface MiscMessages {
   // transport/quota-gated-reply-sink
   quotaHeadsUp: string;
   quotaOverflowSummary: (count: number) => string;
-
-  // weixin/messaging/final-heads-up
-  finalHeadsUp: (total: number, sentSoFar: number, remaining: number) => string;
-
-  // weixin/messaging/handle-weixin-message-turn: standalone notice when the
-  // final quota is exhausted and every page had to be parked
-  finalAllParked: (count: number) => string;
-
-  // weixin/messaging/inbound
-  quotedMessagePrefix: (parts: string) => string;
-
-  // weixin/messaging/scheduled-turn
-  scheduledTaskFailed: (message: string) => string;
-
-  // weixin/messaging/send-orchestration-notice
-  orchestrationTaskCompleted: (taskId: string, workerSession: string, result: string) => string;
-  orchestrationTaskFailed: (taskId: string, workerSession: string, reason: string) => string;
-  workerUnassigned: string;
-
-  // weixin/messaging/completion-notice
-  bgSessionDone: (display: string) => string;
-  bgSessionError: (display: string) => string;
-
-  // weixin/messaging/handle-weixin-message-turn
-  executionError: (message: string) => string;
 
   // onboarding
   onboardingFirstUsePrompt: (workspaceName: string) => string;
@@ -1385,13 +1253,6 @@ export interface MiscMessages {
   // scheduled/scheduled-dispatch
   scheduledDispatchNoticeBound: (taskId: string, sessionDisplay: string, preview: string) => string;
   scheduledDispatchNoticeTemp: (taskId: string, workspace: string, agent: string, preview: string) => string;
-
-  // channels/weixin-channel
-  weixinNoCredentials: string;
-
-  // weixin/bot.ts
-  weixinMultipleAccounts: (accountId: string) => string;
-  weixinBotStarting: (accountId: string) => string;
 }
 
 export interface Messages {
@@ -1418,8 +1279,6 @@ export interface Messages {
   cliUpdate: CliUpdateMessages;
   channelCli: ChannelCliMessages;
   pluginCli: PluginCliMessages;
-  login: LoginMessages;
-  weixin: WeixinMessages;
   migrate: MigrateMessages;
   misc: MiscMessages;
 }

@@ -5,7 +5,7 @@
 // It is a layer rather than part of HumanQuestionService so those callers do not form a
 // backwards dependency. The facade constructs one and injects it everywhere.
 import type { AppState } from "../../state/types";
-import { isQuotaDeferredError } from "../../weixin/messaging/quota-errors";
+import { isQuotaDeferredError } from "../../channels/outbound-quota";
 import { sameCoordinatorSession } from "../coordinator-identity";
 import type {
   OrchestrationCoordinatorRouteContextRecord,

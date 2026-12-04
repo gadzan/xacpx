@@ -3,7 +3,7 @@ import type { SessionTransportEngine } from "../state/types";
 import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
 import type { EnforcedExecutionPolicy } from "../adapters/conversation-effect-policy";
 import type { NativeHistoryMessage } from "./native-session-history";
-import type { QuotaManager } from "../weixin/messaging/quota-manager.js";
+import type { OutboundQuota } from "../channels/outbound-quota.js";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
 import type { ToolEventMode } from "./tool-event-mode.js";
 import type {
@@ -54,7 +54,7 @@ export interface AgentCommand {
 
 export interface ReplyQuotaContext {
   chatKey: string;
-  quota: QuotaManager;
+  quota: OutboundQuota;
 }
 
 export interface PromptMedia {

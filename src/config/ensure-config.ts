@@ -16,9 +16,9 @@ const BUILTIN_DEFAULT_CONFIG_TEMPLATE = {
     type: "acpx-bridge",
   },
   channel: {
-    type: "weixin",
     replyMode: "verbose",
   },
+  channels: [],
   agents: {
     codex: { driver: "codex" },
     claude: { driver: "claude" },
@@ -90,10 +90,7 @@ export function normalizeDefaultConfigTemplate(raw: unknown): Record<string, unk
     transport: {
       type: template.transport.type,
     },
-    channel: {
-      type: template.channel.type,
-      replyMode: template.channel.replyMode,
-    },
+    channels: [],
     agents: Object.fromEntries(
       Object.entries(template.agents).map(([name, agent]) => [
         name,

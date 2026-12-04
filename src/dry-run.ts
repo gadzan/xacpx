@@ -1,5 +1,5 @@
 import { buildApp, resolveRuntimePaths } from "./main";
-import type { WechatAgent } from "./wechat-types";
+import type { Agent } from "./channels/chat-agent";
 
 interface DryRunOptions {
   turns: DryRunInputTurn[];
@@ -16,7 +16,7 @@ interface DryRunTurn {
 }
 
 interface DryRunRuntime {
-  agent: WechatAgent;
+  agent: Agent;
   dispose(): Promise<void>;
 }
 
@@ -44,7 +44,7 @@ export function parseDryRunArgs(args: string[]): DryRunOptions {
   return { turns };
 }
 
-export async function runDryRun(agent: WechatAgent, options: DryRunOptions): Promise<DryRunTurn[]> {
+export async function runDryRun(agent: Agent, options: DryRunOptions): Promise<DryRunTurn[]> {
   const transcript: DryRunTurn[] = [];
 
   for (const turn of options.turns) {

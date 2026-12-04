@@ -1,10 +1,9 @@
-import type { Agent, ChatRequest, ChatResponse } from "../weixin/agent/interface";
+import type { Agent, ChatRequest, ChatResponse } from "../channels/chat-agent";
 import type { ConversationRuntime } from "../conversations/conversation-composition";
 import type { ControlEventBus } from "../control/control-event-bus";
 import { ConversationError } from "../conversations/conversation-error";
 import type { ConversationRouteSnapshot } from "../conversations/conversation-bindings";
 import type { ConversationChannelAgent, ConversationIngressPreparation } from "./types";
-import { isLocalWeixinSlashCommand } from "../weixin/messaging/slash-commands";
 
 function preparedAgent(execute: (request: ChatRequest, admitted: (result?: ConversationIngressPreparation) => void) => Promise<ChatResponse>): ConversationChannelAgent {
   let prepared: { request: ChatRequest; identity: string; admission: Promise<ConversationIngressPreparation | void>; response: Promise<ChatResponse> } | undefined;
@@ -33,7 +32,8 @@ function preparedAgent(execute: (request: ChatRequest, admitted: (result?: Conve
 
 /** Select before Session binding. The ordinary Agent is never wrapped. */
 export function createConversationChannelRouter(channelId: string, agent: Agent,
-  runtime: ConversationRuntime, events: ControlEventBus, daemonSignal: AbortSignal): (request: ChatRequest) => ConversationChannelAgent | undefined {
+  runtime: ConversationRuntime, events: ControlEventBus, daemonSignal: AbortSignal,
+  isLocalSlashCommand?: (text: string) => boolean): (request: ChatRequest) => ConversationChannelAgent | undefined {
   const conversationAgent = (selected: ConversationRouteSnapshot) => preparedAgent(async (request, admitted) => {
       const accepted = await runtime.withOperation(() => runtime.bindings.accept(channelId, request, daemonSignal, selected));
       if (!accepted) throw new ConversationError("binding_changed", "selected Conversation binding is no longer available");
@@ -108,7 +108,8 @@ export function createConversationChannelRouter(channelId: string, agent: Agent,
       if (kind === "prompt" || kind === "rejection") return conversationAgent({ chatKey: request.conversationId });
       if (kind === "stop") return stopAgent(request);
       const knownCommand = agent.isKnownCommand?.(request.text)
-        || (channelId === "weixin" && isLocalWeixinSlashCommand(request.text));
+        || isLocalSlashCommand?.(request.text)
+        || false;
       if (!humanStop && knownCommand) return undefined;
       runtime.assertOpen();
       if (humanStop) {

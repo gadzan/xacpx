@@ -21,7 +21,7 @@ import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { SqliteConversationStore } from "../../../src/conversations/sqlite-conversation-store";
 import { createEmptyState, type AppState, type LogicalSession } from "../../../src/state/types";
-import type { Agent } from "../../../src/weixin/agent/interface";
+import type { Agent } from "../../../src/channels/chat-agent";
 
 registerKnownChannelId("relay");
 

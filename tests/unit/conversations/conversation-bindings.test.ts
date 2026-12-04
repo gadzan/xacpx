@@ -16,7 +16,7 @@ import { createDirectConversationId } from "../../../src/domain/ids";
 import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState } from "../../../src/state/types";
-import type { Agent, ChatRequest } from "../../../src/weixin/agent/interface";
+import type { Agent, ChatRequest } from "../../../src/channels/chat-agent";
 import { DiscordChannel } from "../../../packages/channel-discord/src/channel";
 import { FeishuChannel } from "../../../packages/channel-feishu/src/channel";
 import { YuanbaoChannel } from "../../../packages/channel-yuanbao/src/channel";

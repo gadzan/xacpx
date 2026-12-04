@@ -11,7 +11,7 @@ import {
 } from "../../../src/orchestration/task-watch-timeouts";
 import { createEmptyState, type AppState } from "../../../src/state/types";
 import type { AppConfig } from "../../../src/config/types";
-import { QuotaDeferredError } from "../../../src/weixin/messaging/quota-errors";
+import { QuotaDeferredError } from "../../../src/channels/outbound-quota";
 
 function cloneState(state: AppState): AppState {
   return JSON.parse(JSON.stringify(state)) as AppState;

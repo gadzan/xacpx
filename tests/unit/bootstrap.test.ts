@@ -20,6 +20,7 @@ test("the direct source entry reaches the guarded default runtime without a TLA 
   await writeFile(configPath, JSON.stringify({
     transport: { type: "acpx-bridge" },
     channel: { type: "weixin" },
+    channels: [],
     agents: { codex: { driver: "codex" } },
     workspaces: { home: { cwd: root } },
   }));

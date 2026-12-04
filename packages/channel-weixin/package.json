@@ -1,0 +1,44 @@
+{
+  "name": "@ganglion/xacpx-channel-weixin",
+  "version": "0.24.11-beta.0",
+  "description": "WeChat channel plugin for xacpx.",
+  "license": "MIT",
+  "keywords": [
+    "xacpx",
+    "weixin",
+    "wechat",
+    "channel",
+    "plugin"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gadzan/xacpx.git",
+    "directory": "packages/channel-weixin"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "peerDependencies": {
+    "xacpx": ">=0.24.11-beta.0"
+  },
+  "peerDependenciesMeta": {
+    "xacpx": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0"
+  }
+}

@@ -7,7 +7,7 @@ import { bindGroupExecutionMetadata, GroupExecutionOutcomeUnknownError } from ".
 import type { ScheduledOrigin } from "./control-event-bus";
 import type { PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
 import type { ToolUseEvent } from "../channels/types";
-import type { ChatRequest } from "../weixin/agent/interface.js";
+import type { ChatRequest } from "../channels/chat-agent.js";
 import { ToolEventBatcher } from "./tool-event-batcher";
 import type { AgentMessageCompletion } from "../orchestration/agent-messaging-types";
 import type { PermissionInteractionOrigin } from "../permissions/permission-types.js";

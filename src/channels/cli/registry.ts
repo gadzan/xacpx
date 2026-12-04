@@ -1,8 +1,6 @@
 import type { ChannelCliProvider } from "./provider";
-import { weixinCliProvider } from "./weixin-provider";
 
 const cliProviders = new Map<string, ChannelCliProvider>();
-let builtinProvidersRegistered = false;
 
 export function registerChannelCliProvider(provider: ChannelCliProvider): void {
   const type = provider.type.trim();
@@ -29,9 +27,7 @@ export function getRegisteredChannelCliProviderTypes(): string[] {
 }
 
 export function bootstrapBuiltinChannelCliProviders(): void {
-  if (builtinProvidersRegistered) return;
-  builtinProvidersRegistered = true;
-  if (!cliProviders.has(weixinCliProvider.type)) registerChannelCliProvider(weixinCliProvider);
+  // Channel CLI providers are registered by plugins; core ships none.
 }
 
 export function listChannelCliProviders(): ChannelCliProvider[] {

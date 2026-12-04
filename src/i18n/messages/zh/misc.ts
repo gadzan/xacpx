@@ -8,6 +8,7 @@ export const misc: MiscMessages = {
   defaultHomeWorkspaceDescription: "用户主目录",
 
   // plugins/known-plugins: channel descriptions
+  pluginChannelWeixin: "微信频道",
   pluginChannelFeishu: "飞书频道",
   pluginChannelYuanbao: "腾讯元宝频道",
   pluginChannelDiscord: "Discord 频道",
@@ -47,36 +48,6 @@ export const misc: MiscMessages = {
   quotaHeadsUp: "—\n⏳ 推送已达上限。回复 /jx 续看进度，或等待最终结果。",
   quotaOverflowSummary: (count: number) =>
     `（因消息次数限制省略 ${count} 条进度，请继续查看下方最终结果）`,
-
-  // weixin/messaging/final-heads-up
-  finalHeadsUp: (total: number, sentSoFar: number, remaining: number) =>
-    `—\n📄 结果共 ${total} 段，已发 ${sentSoFar} 段。回复 /jx 续看后 ${remaining} 段。`,
-
-  // weixin/messaging/handle-weixin-message-turn: all pages parked
-  finalAllParked: (count: number) =>
-    `📄 已达消息上限：结果共 ${count} 段已暂存。回复 /jx 接收。`,
-
-  // weixin/messaging/inbound: quoted message prefix
-  quotedMessagePrefix: (parts: string) => `[引用: ${parts}]`,
-
-  // weixin/messaging/scheduled-turn: execution failed
-  scheduledTaskFailed: (message: string) => `定时任务执行失败：${message}`,
-
-  // weixin/messaging/send-orchestration-notice: task notices
-  orchestrationTaskCompleted: (taskId: string, workerSession: string, result: string) =>
-    `委派任务「${taskId}」已完成\n- worker：${workerSession}\n- 结果：${result}`,
-  orchestrationTaskFailed: (taskId: string, workerSession: string, reason: string) =>
-    `委派任务「${taskId}」执行失败\n- worker：${workerSession}\n- 原因：${reason}`,
-  workerUnassigned: "未分配",
-
-  // weixin/messaging/completion-notice: background session done/error
-  bgSessionDone: (display: string) =>
-    `✅ ${display} 已完成，/use ${display} 查看结果`,
-  bgSessionError: (display: string) =>
-    `⚠️ ${display} 失败，/use ${display} 查看详情`,
-
-  // weixin/messaging/handle-weixin-message-turn: execution error
-  executionError: (message: string) => `⚠️ 执行出错：${message}`,
 
   // onboarding
   onboardingFirstUsePrompt: (workspaceName: string) =>
@@ -124,13 +95,4 @@ export const misc: MiscMessages = {
     `执行定时任务 #${taskId}\n会话：${sessionDisplay}\n内容：${preview}`,
   scheduledDispatchNoticeTemp: (taskId: string, workspace: string, agent: string, preview: string) =>
     `执行定时任务 #${taskId}\n会话：临时会话（${workspace} · ${agent}）\n内容：${preview}`,
-
-  // channels/weixin-channel: no login credentials
-  weixinNoCredentials: "[xacpx] 未检测到登录凭证，正在启动扫码登录...",
-
-  // weixin/bot.ts: multi-account log (dev logs - English preferred but keeping localized for UX)
-  weixinMultipleAccounts: (accountId: string) =>
-    `[weixin] Multiple accounts detected, using first: ${accountId}`,
-  weixinBotStarting: (accountId: string) =>
-    `[weixin] Starting bot, account=${accountId}`,
 };

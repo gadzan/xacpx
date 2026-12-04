@@ -11,6 +11,12 @@ type KnownPluginTemplate = Omit<KnownPlugin, "description"> & { descriptionKey: 
 
 const KNOWN_PLUGIN_TEMPLATES: ReadonlyArray<KnownPluginTemplate> = [
   {
+    packageName: "@ganglion/xacpx-channel-weixin",
+    channels: ["weixin"],
+    descriptionKey: "pluginChannelWeixin",
+    official: true,
+  },
+  {
     packageName: "@ganglion/xacpx-channel-feishu",
     channels: ["feishu"],
     descriptionKey: "pluginChannelFeishu",

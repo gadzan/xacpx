@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { ConversationBindingService } from "../../../src/conversations/conversation-bindings";
 import { ConversationIngressRejection } from "../../../src/conversations/conversation-ingress-rejection";
-import type { ChatRequest } from "../../../src/weixin/agent/interface";
+import type { ChatRequest } from "../../../src/channels/chat-agent";
 
 function harness(options: { leadBotId?: string } = {}) {
   const accepted: Array<{ text: string; target?: unknown }> = [];

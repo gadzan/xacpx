@@ -42,6 +42,7 @@ export type {
   ScheduledChannelMessageInput,
   OrchestrationDeliveryCallbacks,
   OutboundQuota,
+  PendingFinalChunk,
   PlanEntry,
   PlanEntryStatus,
   ToolUseEvent,
@@ -71,8 +72,23 @@ export type {
   ChannelDoctorFindingLevel,
 } from "./channels/cli/provider.js";
 export type { ChannelRuntimeConfig } from "./config/types.js";
+export { QuotaDeferredError, isQuotaDeferredError } from "./channels/outbound-quota.js";
 export type { CommandHint } from "./commands/command-hints.js";
 export type { AppLogger } from "./logging/app-logger.js";
+export type { PerfTracer } from "./perf/perf-tracer.js";
+export { createNoopPerfTracer } from "./perf/perf-tracer.js";
+export type { OrchestrationTaskRecord } from "./orchestration/orchestration-types.js";
+export type {
+  ChannelMediaAttachment,
+  ChannelMediaKind,
+  OutboundChannelMedia,
+} from "./channels/media-types.js";
+export { readVersion } from "./version.js";
+export {
+  acquireIpcGuard,
+  IpcGuardBusyError,
+} from "./process/ipc-guard.js";
+export { probePosixProcessIdentity } from "./process/posix-process-identity.js";
 export type { WeacpxPlugin, XacpxPlugin } from "./plugins/types.js";
 export {
   XACPX_PLUGIN_API_VERSION,
@@ -100,7 +116,7 @@ export { toDisplaySessionAlias } from "./channels/channel-scope.js";
 export { isDirectConversationChatKey, parseDirectConversationChatKey } from "./domain/ids.js";
 export type { SessionService } from "./sessions/session-service.js";
 export type { BackgroundResult } from "./state/types.js";
-export type { Agent as ChatAgent, ChatRequest, ChatResponse, ChatRequestMetadata } from "./weixin/agent/interface.js";
+export type { Agent, Agent as ChatAgent, ChatRequest, ChatResponse, ChatRequestMetadata } from "./channels/chat-agent.js";
 
 // Localization: the resolved runtime locale and its type, so channel plugins can
 // select language for their own per-package string catalogs. Plugins keep their

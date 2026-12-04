@@ -6,8 +6,8 @@ import {
   createVerbatimReplySink,
   getDefaultHeadsUpText,
 } from "../../../src/transport/quota-gated-reply-sink";
-import { QuotaDeferredError } from "../../../src/weixin/messaging/quota-errors";
-import { QuotaManager } from "../../../src/weixin/messaging/quota-manager";
+import { QuotaDeferredError } from "../../../src/channels/outbound-quota";
+import { QuotaManager } from "../../../packages/channel-weixin/src/weixin/messaging/quota-manager";
 import { setLocale } from "../../../src/i18n";
 
 beforeEach(() => {

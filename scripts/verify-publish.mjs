@@ -29,6 +29,9 @@ export const DEFAULT_PACKAGES = [
       "^dist/channels/cli/feishu-provider",
       "^dist/channels/yuanbao/",
       "^dist/channels/cli/yuanbao-provider",
+      "^dist/weixin/",
+      "^dist/channels/weixin-channel",
+      "^dist/channels/cli/weixin-provider",
     ],
   },
   {
@@ -57,6 +60,15 @@ export const DEFAULT_PACKAGES = [
     requiredPeer: "xacpx",
     forbiddenPeer: "weacpx",
     expectedExportedName: "@ganglion/xacpx-channel-discord",
+  },
+  {
+    id: "channel-weixin",
+    dir: "packages/channel-weixin",
+    expectedName: "@ganglion/xacpx-channel-weixin",
+    requiredFiles: ["dist/index.js", "dist/index.d.ts", "package.json"],
+    requiredPeer: "xacpx",
+    forbiddenPeer: "weacpx",
+    expectedExportedName: "@ganglion/xacpx-channel-weixin",
   },
   {
     id: "relay-protocol",

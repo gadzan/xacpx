@@ -30,12 +30,19 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const REPO = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+const REPO = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const KEEP = process.argv.includes("--keep-stage");
 
 function sh(cmd, args, options) {
-  return execFileSync(cmd, args, { stdio: "pipe", encoding: "utf8", timeout: 600_000, ...options });
+  return execFileSync(cmd, args, {
+    stdio: "pipe",
+    encoding: "utf8",
+    timeout: 600_000,
+    ...(process.platform === "win32" ? { shell: true } : {}),
+    ...options,
+  });
 }
 
 const stage = mkdtempSync(join(tmpdir(), "xacpx-release-plan-"));

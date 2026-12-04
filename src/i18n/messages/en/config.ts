@@ -14,7 +14,6 @@ export const config: ConfigMessages = {
   showExamplesHeader: "Examples:",
 
   // handleConfigShow — legacy path display strings (full display entry including path identifier)
-  legacyWechatReplyMode: "wechat.replyMode (deprecated, use channel.replyMode instead)",
   legacyChannelType: "channel.type (write disabled; use xacpx channel ... to manage channels[])",
   legacyChannels: "channels[] (multi-channel config, edit JSON directly)",
 
@@ -58,12 +57,6 @@ export const config: ConfigMessages = {
   // applySupportedConfigUpdate — channels.<id>.replyMode (per-channel default)
   channelRuntimeNotFound: (id) => `Channel "${id}" does not exist; add it first with \`xacpx channel add ${id}\`.`,
   channelRuntimeReplyModeInvalid: (id) => `channels.${id}.replyMode only supports: stream, final, verbose`,
-
-  // applySupportedConfigUpdate — wechat.replyMode (legacy)
-  wechatReplyModeInvalid: "wechat.replyMode only supports: stream, final, verbose",
-
-  // applySupportedConfigUpdate — wechat.replyMode mapped renderedValue
-  wechatReplyModeMapped: (value) => `${value} (mapped to channel.replyMode)`,
 
   // applySupportedConfigUpdate — dynamic path: agent not found
   agentNotFound: (name) => `Agent "${name}" does not exist. Create it first.`,

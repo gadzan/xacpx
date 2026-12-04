@@ -36,7 +36,6 @@ const LIB = await import(pathToFileURL(join(ROOT, "scripts/release-lib.mjs")).hr
 const {
   PACKAGE_REGISTRY,
   CHANGELOG_HEADER,
-  COMPAT_MANIFEST,
   CORE_FLOOR_TRACKERS,
   RELEASE_ARTIFACTS,
   assignPrsToPackages,
@@ -78,7 +77,6 @@ const TOOL_OWNED_PATHS = [
   "package-lock.json",
   "bun.lock",
   "package.json",
-  COMPAT_MANIFEST,
   ...PACKAGE_REGISTRY.map((pkg) => pkg.manifestPath),
   ...CORE_FLOOR_TRACKERS.map((id) => `packages/${id}/src/index.ts`),
   "tests/unit/packages/package-metadata.test.ts",
@@ -86,6 +84,7 @@ const TOOL_OWNED_PATHS = [
   "tests/unit/packages/channel-web/plugin.test.ts",
   "tests/unit/packages/channel-feishu/feishu-plugin.test.ts",
   "tests/unit/packages/channel-discord/discord-plugin.test.ts",
+  "tests/unit/packages/channel-weixin/weixin-plugin.test.ts",
   ...PACKAGE_REGISTRY.filter((pkg) => pkg.pluginEntryPath).map((pkg) => pkg.pluginEntryPath),
   "packages/relay-protocol/dist",
 ];
@@ -303,7 +302,7 @@ function buildPlan(options) {
   const { releases: releaseIds, floorTrackers, webFollowers, bridgeFollowers, channelRelayFollowers } = expandReleaseSet({ changed });
 
   // Versions are decided from the ORIGINAL manifests, then written together, so
-  // a derived edit (compat mirrors core) has both endpoints available.
+  // every derived edit has both endpoints available.
   const releases = [];
   const nextVersions = { ...current };
   for (const id of releaseIds) {
@@ -439,7 +438,6 @@ function changelogBullets({ releases, changedPaths, lastTags, sinceById }) {
 function readAllManifests() {
   const manifests = {};
   for (const pkg of PACKAGE_REGISTRY) manifests[pkg.manifestPath] = readJson(pkg.manifestPath);
-  manifests[COMPAT_MANIFEST] = readJson(COMPAT_MANIFEST);
   for (const id of CORE_FLOOR_TRACKERS) {
     const source = readFileSync(join(ROOT, `packages/${id}/src/index.ts`), "utf8");
     manifests[`${id}:minXacpxVersion`] = /minXacpxVersion:\s*"([^"]+)"/.exec(source)?.[1];

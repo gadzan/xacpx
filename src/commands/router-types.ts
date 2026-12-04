@@ -6,7 +6,7 @@ import type { OrchestrationService } from "../orchestration/orchestration-servic
 import type { ResolveSessionOptions, SessionService } from "../sessions/session-service";
 import type { AgentCommand, PromptMediaInput, PromptUsage, ReplyQuotaContext, SessionTransport } from "../transport/types";
 import type { SessionModelReadOptions } from "../transport/session-model-catalog";
-import type { QuotaManager } from "../weixin/messaging/quota-manager.js";
+import type { OutboundQuota } from "../channels/outbound-quota.js";
 import type { PlanEntry, ToolUseEvent } from "../channels/types.js";
 import type { PerfSpan } from "../perf/perf-tracer";
 
@@ -97,7 +97,7 @@ export interface CommandRouterContext {
    * the daemon reload path holds the same instance.
    */
   configMutationMutex: ConfigMutationMutex;
-  quota?: QuotaManager;
+  quota?: OutboundQuota;
   /**
    * Resolves the render format for a chat's `/ssn` native session list. Backed
    * by the channel's declared capability (see MessageChannelRuntime

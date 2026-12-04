@@ -94,15 +94,6 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      # Deprecated forwarding shim for the old `weacpx` package name. Published
-      # after xacpx (it depends on xacpx) and only for stable releases.
-      - name: Publish deprecated weacpx compat shim to npm
-        if: steps.meta.outputs.prerelease == 'false'
-        working-directory: weacpx-compat
-        run: npm publish --tag latest --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

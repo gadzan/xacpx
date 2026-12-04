@@ -14,7 +14,6 @@ export const config: ConfigMessages = {
   showExamplesHeader: "示例：",
 
   // handleConfigShow — legacy path display strings (full display entry including path identifier)
-  legacyWechatReplyMode: "wechat.replyMode（已弃用，请使用 channel.replyMode）",
   legacyChannelType: "channel.type（已禁用写入；请使用 xacpx channel ... 管理 channels[]）",
   legacyChannels: "channels[]（多频道运行配置，请编辑 JSON）",
 
@@ -58,12 +57,6 @@ export const config: ConfigMessages = {
   // applySupportedConfigUpdate — channels.<id>.replyMode (per-channel default)
   channelRuntimeNotFound: (id) => `频道「${id}」不存在；请先用 \`xacpx channel add ${id}\` 添加。`,
   channelRuntimeReplyModeInvalid: (id) => `channels.${id}.replyMode 只支持：stream、final、verbose`,
-
-  // applySupportedConfigUpdate — wechat.replyMode (legacy)
-  wechatReplyModeInvalid: "wechat.replyMode 只支持：stream、final、verbose",
-
-  // applySupportedConfigUpdate — wechat.replyMode mapped renderedValue
-  wechatReplyModeMapped: (value) => `${value}（已映射到 channel.replyMode）`,
 
   // applySupportedConfigUpdate — dynamic path: agent not found
   agentNotFound: (name) => `Agent「${name}」不存在，请先创建。`,

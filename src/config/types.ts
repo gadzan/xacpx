@@ -5,8 +5,6 @@ import type { ClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
 export type PermissionMode = "approve-all" | "approve-reads" | "deny-all";
 export type NonInteractivePermissions = "deny" | "fail";
 export type ReplyMode = "stream" | "final" | "verbose";
-/** @deprecated Use ReplyMode. */
-export type WechatReplyMode = ReplyMode;
 
 export interface ChannelConfig {
   type: string;

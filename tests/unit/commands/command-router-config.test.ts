@@ -244,10 +244,10 @@ test("rejects config set with invalid typed values", async () => {
   const transport = createTransport();
   const router = new CommandRouter(sessions, transport, config, new MemoryConfigStore(config));
 
-  const modeReply = await router.handle("wx:user", "/config set wechat.replyMode maybe");
+  const replyModeReply = await router.handle("wx:user", "/config set channel.replyMode maybe");
   const numberReply = await router.handle("wx:user", "/config set logging.maxFiles 0");
 
-  expect(modeReply.text).toBe(t().config.wechatReplyModeInvalid);
+  expect(replyModeReply.text).toBe(t().config.channelReplyModeInvalid);
   expect(numberReply.text).toBe(t().config.mustBePositiveNumber("logging.maxFiles"));
 });
 
@@ -288,7 +288,7 @@ test("does not report success for ineffective channel type changes", async () =>
   expect(config.channels).toEqual([{ id: "weixin", type: "weixin", enabled: true }]);
 });
 
-test("maps legacy wechat reply mode config command to channel reply mode", async () => {
+test("rejects the removed legacy wechat reply mode config path", async () => {
   const config = createConfig();
   const sessions = new SessionService(config, new MemoryStateStore(), createEmptyState());
   const transport = createTransport();
@@ -296,7 +296,7 @@ test("maps legacy wechat reply mode config command to channel reply mode", async
 
   const response = await router.handle("wx:user", "/config set wechat.replyMode stream");
 
-  expect(response.text).toBe(t().config.updated("wechat.replyMode", t().config.wechatReplyModeMapped("stream")));
+  expect(response.text).toBe(t().config.pathNotSupported("wechat.replyMode"));
   expect(config.channel.replyMode).toBe("stream");
 });
 
@@ -310,7 +310,6 @@ test("shows channel config paths and legacy compatibility paths", async () => {
 
   expect(response.text).toContain("- channel.replyMode");
   expect(response.text).toContain(t().config.showLegacyHeader);
-  expect(response.text).toContain(`- ${t().config.legacyWechatReplyMode}`);
   expect(response.text).toContain(`- ${t().config.legacyChannelType}`);
   expect(response.text).toContain(`- ${t().config.legacyChannels}`);
 });

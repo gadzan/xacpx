@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { createNoopAppLogger } from "../../src/logging/app-logger";
 import { runConsole } from "../../src/run-console";
-import { ActiveWeixinConsumerLockError } from "../../src/weixin/monitor/consumer-lock";
+import { ActiveConsumerLockError } from "../../src/channels/types";
 
 function createScheduledRuntime() {
   return {
@@ -249,7 +249,7 @@ test("logs active lock holder diagnostics when another consumer already owns the
         },
         consumerLock: {
           acquire: async () => {
-            throw new ActiveWeixinConsumerLockError("/runtime/weixin-consumer.lock.json", {
+            throw new ActiveConsumerLockError("runtime ownership lock is already held by another process", "/runtime/weixin-consumer.lock.json", {
               pid: 123,
               mode: "daemon",
               startedAt: "2026-04-06T00:00:00.000Z",
@@ -261,7 +261,7 @@ test("logs active lock holder diagnostics when another consumer already owns the
         },
       },
     ),
-  ).rejects.toThrow("xacpx Weixin consumer is already running.");
+  ).rejects.toThrow("runtime ownership lock is already held by another process");
 
   expect(logs.some((line) => line.includes("info:runtime.consumer_lock.acquire_attempt"))).toBe(true);
   expect(logs.some((line) => line.includes("error:runtime.consumer_lock.acquire_failed"))).toBe(true);

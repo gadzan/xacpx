@@ -28,7 +28,7 @@ import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createBotDirectOwner } from "../../../src/state/types";
 import { createEmptyState, type AppState } from "../../../src/state/types";
-import type { ChatRequest } from "../../../src/weixin/agent/interface";
+import type { ChatRequest } from "../../../src/channels/chat-agent";
 
 const NOW = "2026-09-16T12:00:00.000Z";
 

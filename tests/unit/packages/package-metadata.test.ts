@@ -25,8 +25,10 @@ test("root package version is 0.24.11-beta.0", () => {
 test("first-party channel plugins peer depend on xacpx", () => {
   const feishu = readJson("packages/channel-feishu/package.json");
   const yuanbao = readJson("packages/channel-yuanbao/package.json");
+  const discord = readJson("packages/channel-discord/package.json");
+  const weixin = readJson("packages/channel-weixin/package.json");
 
-  for (const pkg of [feishu, yuanbao]) {
+  for (const pkg of [feishu, yuanbao, discord, weixin]) {
     expect(pkg.peerDependencies.weacpx).toBeUndefined();
     expect(pkg.peerDependenciesMeta.xacpx.optional).toBe(true);
     expect(pkg.peerDependenciesMeta.weacpx).toBeUndefined();
@@ -34,6 +36,12 @@ test("first-party channel plugins peer depend on xacpx", () => {
   }
   expect(feishu.peerDependencies.xacpx).toBe(">=0.24.11-beta.0");
   expect(yuanbao.peerDependencies.xacpx).toBe(">=0.17.0");
+  expect(discord.peerDependencies.xacpx).toBe(">=0.24.11-beta.0");
+  expect(weixin.peerDependencies.xacpx).toBe(">=0.24.11-beta.0");
+  expect(weixin.dependencies["qrcode-terminal"]).toBe("^0.12.0");
+  expect(readJson("package.json").dependencies["qrcode-terminal"]).toBeUndefined();
+  expect(readJson("package.json").dependencies.protobufjs).toBeUndefined();
+  expect(yuanbao.dependencies.protobufjs).toBeDefined();
 });
 
 test("plugins importing a runtime plugin-api export floor their peer above it", () => {
@@ -55,20 +63,6 @@ test("plugins importing a runtime plugin-api export floor their peer above it", 
     if (!importsRuntimeExport) continue;
     expect(pkg.peerDependencies.xacpx).toBe(`>=${rootVersion}`);
   }
-});
-
-test("deprecated weacpx compat shim forwards plugin-api to xacpx", () => {
-  const root = readJson("package.json");
-  const shim = readJson("weacpx-compat/package.json");
-
-  expect(shim.name).toBe("weacpx");
-  expect(shim.version).toBe(root.version);
-  expect(shim.bin).toBeUndefined();
-  expect(shim.dependencies["@ganglion/xacpx"]).toBe(`^${root.version}`);
-  expect(shim.exports["./plugin-api"]).toEqual({
-    types: "./plugin-api.d.ts",
-    default: "./plugin-api.js",
-  });
 });
 
 const RELAY_PROTOCOL = "@ganglion/xacpx-relay-protocol";

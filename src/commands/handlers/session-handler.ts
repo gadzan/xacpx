@@ -11,7 +11,7 @@ import type { ReplyMode } from "../../config/types";
 import type { PlanEntry, ToolUseEvent } from "../../channels/types.js";
 import type { PerfSpan } from "../../perf/perf-tracer";
 import type { HelpTopicMetadata } from "../help/help-types";
-import type { ChatRequestMetadata } from "../../weixin/agent/interface";
+import type { ChatRequestMetadata } from "../../channels/chat-agent";
 import type { ConversationTurnCorrelation } from "../../control/conversation-control-dtos";
 import { buildCoordinatorPrompt } from "../../orchestration/build-coordinator-prompt";
 import { stableCoordinatorSession } from "../../orchestration/coordinator-identity";
@@ -1106,7 +1106,7 @@ async function promptWithSession(
     accountId,
   );
   try {
-    const replyContext = transportReply && context.quota && getChannelIdFromChatKey(chatKey) === "weixin"
+    const replyContext = transportReply && context.quota
       ? { chatKey, quota: context.quota }
       : undefined;
     // Explicit provenance only (Control paths always set metadata.origin);

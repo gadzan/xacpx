@@ -1,7 +1,6 @@
 import type { ChannelConfig, ChannelRuntimeConfig } from "../config/types.js";
 import type { MessageChannelRuntime } from "./types.js";
 import type { RuntimeMediaStore } from "./media-store.js";
-import { WeixinChannel } from "./weixin-channel.js";
 import { registerKnownChannelId, unregisterKnownChannelId } from "./channel-scope.js";
 import { normalizeChannelType } from "./channel-type.js";
 import { getMovedChannelInstallHint as getKnownMovedChannelInstallHint } from "../plugins/known-plugins.js";
@@ -22,7 +21,6 @@ export interface CreateChannelDeps {
 export type ChannelFactory = (options: Record<string, unknown> | undefined, deps?: CreateChannelDeps) => MessageChannelRuntime;
 
 const channelFactories = new Map<string, ChannelFactory>();
-let builtinFactoriesRegistered = false;
 
 export function registerChannelFactory(type: string, factory: ChannelFactory): void {
   const normalized = normalizeChannelType(type);
@@ -56,11 +54,7 @@ export function getRegisteredChannelTypes(): string[] {
 }
 
 export function bootstrapBuiltinChannelFactories(): void {
-  if (builtinFactoriesRegistered) return;
-  builtinFactoriesRegistered = true;
-  if (!channelFactories.has("weixin")) {
-    registerChannelFactory("weixin", (_options, deps) => new WeixinChannel(deps?.mediaStore, deps?.allowedMediaRoots));
-  }
+  // All message channels are plugins; core deliberately auto-registers none.
 }
 
 export function createMessageChannel(type: string, config?: Partial<ChannelConfig>, deps?: CreateChannelDeps): MessageChannelRuntime {

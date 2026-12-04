@@ -17,7 +17,7 @@ import {
 import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState, type LogicalSession } from "../../../src/state/types";
-import type { Agent } from "../../../src/weixin/agent/interface";
+import type { Agent } from "../../../src/channels/chat-agent";
 import { registerKnownChannelId } from "../../../src/channels/channel-scope";
 
 // Mirror the daemon, where the relay plugin registers its channel id on load.

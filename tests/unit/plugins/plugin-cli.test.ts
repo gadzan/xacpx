@@ -363,10 +363,10 @@ test("plugin rm refuses when validation fails and non-weixin channels are config
   expect(harness.lines.some((line) => line.includes("@ganglion/xacpx-channel-yuanbao") && line.includes("xacpx channel rm"))).toBe(true);
 });
 
-test("plugin rm proceeds when validation fails but only built-in channels are configured", async () => {
+test("plugin rm proceeds when no configured channel depends on it", async () => {
   const harness = createHarness(baseConfig({
     plugins: [{ name: "@ganglion/xacpx-channel-yuanbao", enabled: true }],
-    channels: [{ id: "weixin", type: "weixin", enabled: true }],
+    channels: [],
   }));
   harness.validateErrors.set("@ganglion/xacpx-channel-yuanbao", new Error("plugin module missing"));
 
@@ -623,7 +623,7 @@ test("plugin known lists official Feishu and Yuanbao plugin packages", async () 
   expect(output).toContain("@ganglion/xacpx-channel-feishu");
   expect(output).toContain("@ganglion/xacpx-channel-yuanbao");
   expect(output).toContain("xacpx plugin add <package>");
-  expect(output).not.toContain("weixin");
+  expect(output).toContain("@ganglion/xacpx-channel-weixin");
 });
 
 test("plugin known --json outputs stable machine-readable JSON", async () => {
@@ -641,7 +641,6 @@ test("plugin known --json outputs stable machine-readable JSON", async () => {
   for (const entry of payload) {
     expect(entry.official).toBe(true);
     expect(Array.isArray(entry.channels)).toBe(true);
-    expect(entry.channels).not.toContain("weixin");
   }
 });
 

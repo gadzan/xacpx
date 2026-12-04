@@ -38,7 +38,7 @@ import { SessionService } from "../../../src/sessions/session-service";
 import { createStrictOwnedSessionRelease } from "../../../src/sessions/owned-session-release";
 import { parseState, type StateStore } from "../../../src/state/state-store";
 import { createEmptyState, type AppState } from "../../../src/state/types";
-import type { ChatRequest, ChatResponse } from "../../../src/weixin/agent/interface";
+import type { ChatRequest, ChatResponse } from "../../../src/channels/chat-agent";
 
 const NOW = "2026-09-15T12:00:00.000Z";
 const BOT_ID = "bot_reviewer";

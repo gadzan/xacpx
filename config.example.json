@@ -20,13 +20,7 @@
   "channel": {
     "replyMode": "stream"
   },
-  "channels": [
-    {
-      "id": "weixin",
-      "type": "weixin",
-      "enabled": true
-    }
-  ],
+  "channels": [],
   "agents": {
     "codex": {
       "driver": "codex"

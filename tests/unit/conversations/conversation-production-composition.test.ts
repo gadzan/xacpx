@@ -20,7 +20,7 @@ import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState } from "../../../src/state/types";
 import type { ConversationRouter, RoutingDecision } from "../../../src/conversations/conversation-router-types";
-import type { Agent } from "../../../src/weixin/agent/interface";
+import type { Agent } from "../../../src/channels/chat-agent";
 import { ConsoleAgent } from "../../../src/console-agent";
 import { CommandRouter } from "../../../src/commands/command-router";
 import type { SessionTransport, ResolvedSession } from "../../../src/transport/types";

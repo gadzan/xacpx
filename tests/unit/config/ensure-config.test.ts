@@ -43,7 +43,7 @@ test("builds a slim raw seed: validated by the shared parser, no pinned defaults
   // future default changes reach existing installs.
   expect(seed).toEqual({
     transport: { type: "acpx-bridge" },
-    channel: { type: "weixin", replyMode: "verbose" },
+    channels: [],
     agents: {
       codex: { driver: "codex" },
     },

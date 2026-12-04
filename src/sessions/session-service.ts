@@ -14,7 +14,7 @@ import { isDefaultHermesCommand, isHermesShimCommand } from "../adapters/hermes-
 import { deriveAgentAlias, isDerivedAgentArgv, renderAgentArgvIdentity, type AgentLaunchSpec } from "../config/agent-launch";
 import { resolveConfigPathForCurrentEnv } from "../config/config-path";
 import { ENFORCED_READ_ONLY_EXECUTOR_VERSION } from "../adapters/conversation-effect-policy";
-import type { AgentConfig, AppConfig, WechatReplyMode } from "../config/types";
+import type { AgentConfig, AppConfig } from "../config/types";
 import { t } from "../i18n/index.js";
 import { assertEligibleForRuntimePermissionChange } from "../bridge/engine/runtime/runtime-permission-policy";
 import { AsyncMutex } from "../orchestration/async-mutex";

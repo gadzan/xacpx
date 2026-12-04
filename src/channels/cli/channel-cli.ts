@@ -34,6 +34,10 @@ export interface ChannelCliDeps extends ChannelCliIo {
    * Failures are logged but do not block the config mutation.
    */
   retireChannel?: (channel: ChannelRuntimeConfig, reason: "disabled" | "removed") => Promise<void>;
+  /** Interactive channel login through the channel runtime (e.g. WeChat QR). */
+  loginChannel?: (channel: ChannelRuntimeConfig) => Promise<void>;
+  /** Destructive credential logout through the channel runtime. */
+  logoutChannel?: (channel: ChannelRuntimeConfig) => Promise<void>;
 }
 
 export async function handleChannelCli(args: string[], deps: ChannelCliDeps): Promise<number | null> {
@@ -57,6 +61,12 @@ export async function handleChannelCli(args: string[], deps: ChannelCliDeps): Pr
     case "disable":
       if (args.length < 2 || !args[1]) return null;
       return await dispatchSetEnabled(args[1], false, args.slice(2), deps);
+    case "login":
+      if (args.length !== 2 || !args[1]) return null;
+      return await loginChannel(args[1], deps);
+    case "logout":
+      if (args.length !== 2 || !args[1]) return null;
+      return await logoutChannel(args[1], deps);
     case "set-reply-mode":
       if (args.length < 3 || !args[1] || !args[2]) return null;
       return await setChannelReplyMode(args[1], args[2], args.slice(3), deps);
@@ -154,8 +164,59 @@ async function listChannels(deps: ChannelCliDeps): Promise<number> {
   return 0;
 }
 
-async function showChannel(type: string, deps: ChannelCliDeps): Promise<number> {
+async function loginChannel(type: string, deps: ChannelCliDeps): Promise<number> {
   const config = await deps.loadConfig();
+  ensureChannelsArray(config);
+  const channel = findChannel(config.channels, type);
+  if (!channel) {
+    deps.print(t().channelCli.channelNotFound(type));
+    return 1;
+  }
+  const provider = getChannelCliProvider(channel.type);
+  if (!provider?.supportsLogin) {
+    deps.print(t().channelCli.channelLoginUnsupported(type));
+    return 1;
+  }
+  if (!deps.loginChannel) {
+    deps.print(t().channelCli.channelLoginUnsupported(type));
+    return 1;
+  }
+  try {
+    await deps.loginChannel(channel);
+    return 0;
+  } catch (error) {
+    deps.print(t().channelCli.channelLoginFailed(type, error instanceof Error ? error.message : String(error)));
+    return 1;
+  }
+}
+
+async function logoutChannel(type: string, deps: ChannelCliDeps): Promise<number> {
+  const config = await deps.loadConfig();
+  ensureChannelsArray(config);
+  const channel = findChannel(config.channels, type);
+  if (!channel) {
+    deps.print(t().channelCli.channelNotFound(type));
+    return 1;
+  }
+  const provider = getChannelCliProvider(channel.type);
+  if (!provider?.supportsLogin) {
+    deps.print(t().channelCli.channelLoginUnsupported(type));
+    return 1;
+  }
+  if (!deps.logoutChannel) {
+    deps.print(t().channelCli.channelLoginUnsupported(type));
+    return 1;
+  }
+  try {
+    await deps.logoutChannel(channel);
+    return 0;
+  } catch (error) {
+    deps.print(t().channelCli.channelLogoutFailed(type, error instanceof Error ? error.message : String(error)));
+    return 1;
+  }
+}
+
+async function showChannel(type: string, deps: ChannelCliDeps): Promise<number> {  const config = await deps.loadConfig();
   ensureChannelsArray(config);
   const channel = findChannel(config.channels, type);
   if (!channel) {

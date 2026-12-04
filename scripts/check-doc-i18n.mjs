@@ -50,7 +50,7 @@ export const ZH_EXEMPT = [
 
 /** Legacy identifiers that legitimately contain "weacpx". */
 const LEGACY_IDENT =
-  /WEACPX_[A-Za-z0-9_<]*|weacpx-compat|\b(?:WeacpxPlugin|minWeacpxVersion|compatibleWeacpxVersions|validateWeacpxPlugin)\b|weacpxplugin|2026-03-25-weacpx-acpx-bridge-design\.md|2026-04-13-weacpx-orchestration-design\.md/gi;
+  /WEACPX_[A-Za-z0-9_<]*|\b(?:WeacpxPlugin|minWeacpxVersion|compatibleWeacpxVersions|validateWeacpxPlugin)\b|weacpxplugin|2026-03-25-weacpx-acpx-bridge-design\.md|2026-04-13-weacpx-orchestration-design\.md/gi;
 
 /** A line framed as legacy/migration context may mention the old brand. */
 const LEGACY_CONTEXT =
@@ -110,7 +110,7 @@ function walk(dir, out = []) {
  * Every markdown file the brand guard scans: docs/, the VitePress site, and
  * all package trees (the site mirrors the channel package READMEs, so a stale
  * brand there contradicts its own site page). Historical record directories
- * and the compat package legitimately quote the old brand.
+ * and historical record directories legitimately quote the old brand.
  */
 export function collectBrandFiles() {
   const BRAND_SKIP = [
@@ -119,7 +119,6 @@ export function collectBrandFiles() {
     "docs/research/**",
     "docs/agents/**",
     "packages/docs/node_modules/**",
-    "weacpx-compat/**",
   ];
   return [...walk(DOCS), ...walk(path.join(ROOT, "packages", "docs")), ...walk(path.join(ROOT, "packages"))].filter(
     (f) => !matchesAny(f, BRAND_SKIP),
