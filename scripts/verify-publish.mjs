@@ -24,6 +24,7 @@ export const DEFAULT_PACKAGES = [
     dir: ".",
     expectedName: "@ganglion/xacpx",
     requiredFiles: ["dist/cli.js", "dist/bridge/bridge-main.js", "dist/adapters/hermes-acp-shim.js", "dist/adapters/acp-output-guard-main.js", "dist/adapters/acp-read-only-guard-main.js", "dist/conversations/default-router-main.js", "dist/plugin-api.js", "dist/plugin-api.d.ts", "README.md", "config.example.json", "package.json"],
+    requiredDependencies: ["@ganglion/xacpx-channel-web"],
     forbiddenPathPatterns: [
       "^dist/channels/feishu/",
       "^dist/channels/cli/feishu-provider",

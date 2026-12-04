@@ -12,15 +12,12 @@ import {
 } from "@ganglion/xacpx-relay-protocol";
 import type { SessionResourceCatalog } from "xacpx/plugin-api";
 
-import {
+import type {
   DefaultRelayTerminalRuntime,
   RmuxSidecarSupervisor,
-  SupervisedRmuxDriver,
+  RmuxTerminalDriver,
   TerminalRegistryStore,
-  missingRequiredRmuxBridgeCapabilities,
-  parseRelayTerminalConfig,
-  type RmuxTerminalDriver,
-  type TerminalViewerEvent,
+  TerminalViewerEvent,
 } from "@ganglion/xacpx-channel-relay/terminal";
 
 import { LOCAL_INSTANCE_ID } from "./config.js";
@@ -56,6 +53,18 @@ export class LocalTerminal {
   ) {}
 
   async start(): Promise<void> {
+    // The relay terminal is optional: loading it requires the core plugin-api
+    // shim, and the zero-config local workbench must start even when the
+    // operator has never installed a channel plugin. Only an explicitly
+    // enabled terminal pays for (and needs) this dependency.
+    const {
+      DefaultRelayTerminalRuntime,
+      RmuxSidecarSupervisor,
+      SupervisedRmuxDriver,
+      TerminalRegistryStore,
+      missingRequiredRmuxBridgeCapabilities,
+      parseRelayTerminalConfig,
+    } = await import("@ganglion/xacpx-channel-relay/terminal");
     const config = parseRelayTerminalConfig({ enabled: true });
     const registry = new TerminalRegistryStore({ dir: this.registryDir, exclusiveWriter: true });
     let driver: RmuxTerminalDriver;

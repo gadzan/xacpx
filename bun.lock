@@ -6,6 +6,7 @@
       "name": "@ganglion/xacpx",
       "dependencies": {
         "@agentclientprotocol/sdk": "1.9.0",
+        "@ganglion/xacpx-channel-web": "^0.1.1-beta.0",
         "@modelcontextprotocol/sdk": "^1.29.0",
         "ajv": "^8.17.1",
         "ajv-formats": "^3.0.1",
@@ -593,6 +594,16 @@
     "@ganglion/xacpx-relay": ["@ganglion/xacpx-relay@workspace:packages/relay"],
 
     "@ganglion/xacpx-relay-protocol": ["@ganglion/xacpx-relay-protocol@workspace:packages/relay-protocol"],
+
+    "@ganglion/xacpx-rmux-bridge-darwin-arm64": ["@ganglion/xacpx-rmux-bridge-darwin-arm64@0.7.10-beta.0", "", { "os": "darwin", "cpu": "arm64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-GuHN9tXXBVVTNhuTwbJwxSmMpRIfh69B0U5nGoUgEXK60T9MOq0QIp0RfWp3STvRhbdRlIzO6gZtY1RLlpophQ=="],
+
+    "@ganglion/xacpx-rmux-bridge-darwin-x64": ["@ganglion/xacpx-rmux-bridge-darwin-x64@0.7.10-beta.0", "", { "os": "darwin", "cpu": "x64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-yVVgfc3T2IJOFo1SpsAEIg9qkrwYlRkttVzbGfd7XC/OxH4N+4jc94ekI1SQl5Bl6rWT9bxaCq6DJKXfIqSHDA=="],
+
+    "@ganglion/xacpx-rmux-bridge-linux-arm64": ["@ganglion/xacpx-rmux-bridge-linux-arm64@0.7.10-beta.0", "", { "os": "linux", "cpu": "arm64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-Lb+x0sm6znoXnGl0XgWab7y9rp/7GQsi5eTZHi0lmldryYVNn3WsVwPjSggY0qYYEyCQHdUCu12uX61YrgLnCg=="],
+
+    "@ganglion/xacpx-rmux-bridge-linux-x64": ["@ganglion/xacpx-rmux-bridge-linux-x64@0.7.10-beta.0", "", { "os": "linux", "cpu": "x64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-zshPA24EM3MUvVqVd25cHRuLyjrkcC+27Bj1UFXNeZ0ZlsZXahEYj64GgxrSRY2k8LUv7gd2yr5ckHBGPtAu2g=="],
+
+    "@ganglion/xacpx-rmux-bridge-win32-x64": ["@ganglion/xacpx-rmux-bridge-win32-x64@0.7.10-beta.0", "", { "os": "win32", "cpu": "x64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge.exe" } }, "sha512-1N9Qx29GtknE0m6W/0OLahSA3yiZEWCSrDqBbufHjqgWBhKpf68pK0OK0Z33OeHeW3Z7X81nexL5JViel/wpOw=="],
 
     "@ganglion/xacpx-web": ["@ganglion/xacpx-web@workspace:packages/web"],
 

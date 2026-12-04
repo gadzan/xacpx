@@ -168,6 +168,7 @@ export function daemonEnv(paths) {
     WEACPX_CONFIG: paths.config,
     WEACPX_STATE: paths.state,
     XACPX_PLUGIN_HOME: paths.plugins,
+    XACPX_NO_DEFAULT_WEB: "1",
     HOME: paths.home,
     // acpx resolves its own config through USERPROFILE on Windows, not HOME; without
     // this the daemon reads the operator's real ~/.acpx agent argv and every

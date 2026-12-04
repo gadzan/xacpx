@@ -22,6 +22,13 @@ test("root package version is 0.24.11-beta.0", () => {
   expect(pkg.version).toBe("0.24.11-beta.0");
 });
 
+test("root package ships the local web workbench plugin", () => {
+  const pkg = readJson("package.json");
+  const web = readJson("packages/channel-web/package.json");
+
+  expect(pkg.dependencies["@ganglion/xacpx-channel-web"]).toBe(`^${web.version}`);
+});
+
 test("first-party channel plugins peer depend on xacpx", () => {
   const feishu = readJson("packages/channel-feishu/package.json");
   const yuanbao = readJson("packages/channel-yuanbao/package.json");

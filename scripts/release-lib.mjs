@@ -67,20 +67,23 @@ export const PACKAGE_REGISTRY = [
     wave: 3,
   },
   {
-    id: "core",
-    npmName: "@ganglion/xacpx",
-    tagPrefix: "v",
-    manifestPath: "package.json",
-    sourcePaths: ["src/", "patches/"],
-    wave: 4,
-  },
-  {
     id: "channel-web",
     npmName: "@ganglion/xacpx-channel-web",
     tagPrefix: "channel-web-v",
     manifestPath: "packages/channel-web/package.json",
     sourcePaths: ["packages/channel-web/src/"],
     pluginEntryPath: "packages/channel-web/src/index.ts",
+    // The root package depends on this plugin to ship the default local web
+    // workbench. It must publish before core in the same wave so `npm i -g`
+    // resolves the range written into the core manifest.
+    wave: 4,
+  },
+  {
+    id: "core",
+    npmName: "@ganglion/xacpx",
+    tagPrefix: "v",
+    manifestPath: "package.json",
+    sourcePaths: ["src/", "patches/"],
     wave: 4,
   },
   {
@@ -204,7 +207,16 @@ export function gateScope(releaseIds) {
  * `channel-yuanbao` is deliberately absent: its floor is `0.17.0` and it does
  * not import the newer runtime exports.
  */
-export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"];
+export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-feishu", "channel-discord", "channel-weixin"];
+
+/**
+ * The root package ships `@ganglion/xacpx-channel-web` so a plain global
+ * install has the local web workbench. A channel-web release therefore has to
+ * republish core with the matching caret range. Core is deliberately NOT a
+ * floor tracker for channel-web: that would form a release cycle, and an older
+ * verified channel-web keeps working against a newer core.
+ */
+export const CHANNEL_WEB_RANGE_FOLLOWERS = ["core"];
 
 /** Every consumer whose protocol dependency range must equal the protocol version. */
 export const PROTOCOL_CONSUMERS = ["relay", "web", "channel-relay", "channel-web", "control-bridge"];
@@ -489,6 +501,7 @@ export function expandReleaseSet({ changed }) {
   const webReleased = changedSet.has("web");
   const bridgeReleased = changedSet.has("control-bridge");
   const channelRelayReleased = changedSet.has("channel-relay");
+  const channelWebReleased = changedSet.has("channel-web");
   const floorTrackers = coreReleased ? CORE_FLOOR_TRACKERS.filter((id) => !changedSet.has(id)) : [];
   const webFollowers = webReleased ? WEB_RANGE_FOLLOWERS.filter((id) => !changedSet.has(id)) : [];
   const bridgeFollowers = bridgeReleased ? BRIDGE_RANGE_FOLLOWERS.filter((id) => !changedSet.has(id)) : [];
@@ -507,6 +520,7 @@ export function expandReleaseSet({ changed }) {
   if (webReleased) for (const id of WEB_RANGE_FOLLOWERS) all.add(id);
   if (bridgeReleased) for (const id of BRIDGE_RANGE_FOLLOWERS) all.add(id);
   if (channelRelayReleased) for (const id of CHANNEL_RELAY_RANGE_FOLLOWERS) all.add(id);
+  if (channelWebReleased) for (const id of CHANNEL_WEB_RANGE_FOLLOWERS) all.add(id);
 
   // A protocol release bumps the range in all three consumers, but a consumer
   // only gets republished if it has changes of its own: the range bump alone
@@ -674,6 +688,18 @@ export function collectFloorViolations({ versions, manifests }) {
     }
   }
 
+  const channelWeb = versions["channel-web"];
+  if (channelWeb) {
+    const expected = `^${channelWeb}`;
+    for (const id of CHANNEL_WEB_RANGE_FOLLOWERS) {
+      const manifest = manifests[registryEntry(id).manifestPath];
+      const range = manifest?.dependencies?.["@ganglion/xacpx-channel-web"];
+      if (manifest && range !== expected) {
+        violations.push(`${registryEntry(id).manifestPath}: channel-web range ${range} != ${expected}`);
+      }
+    }
+  }
+
   return violations;
 }
 
@@ -798,6 +824,21 @@ export function collectEdits({ releases, versions, previousVersions }) {
         from,
         to,
         reason: "npm excludes prereleases from a caret range, so the follower must name this channel-relay version",
+      });
+    }
+  }
+
+  if (released.has("channel-web")) {
+    const from = `^${previousVersions["channel-web"]}`;
+    const to = `^${versions["channel-web"]}`;
+    for (const id of CHANNEL_WEB_RANGE_FOLLOWERS) {
+      edits.push({
+        kind: "json-value",
+        file: registryEntry(id).manifestPath,
+        path: ["dependencies", "@ganglion/xacpx-channel-web"],
+        from,
+        to,
+        reason: "core ships the default local web workbench, so its dependency must name this channel-web version",
       });
     }
   }

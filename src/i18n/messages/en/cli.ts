@@ -23,6 +23,9 @@ export const cli: CliMessages = {
     "xacpx session inspect <alias> | recover <alias> --expected-generation <gen> [--accept-legacy-orphan-risk] - Inspect or recover a stuck runtime session fence",
   ],
 
+  localWebReady: (url, tokenRequired) =>
+    `Local web workbench: ${url}${tokenRequired ? " (access token required)" : ""}`,
+
   // start command
   alreadyRunning: "xacpx is already running in the background",
   started: "xacpx started in the background",
