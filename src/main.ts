@@ -572,6 +572,7 @@ export async function buildApp(
     );
   }
   const runtimeRoot = dirname(paths.configPath);
+  const remoteExecutionState = deps.remoteExecutionState ?? {};
   const remoteAgentOverrides: Record<string, string | string[]> = {};
   const remoteAgentDrivers: Record<string, string | undefined> = {};
   for (const [name, agent] of Object.entries(config.agents)) {
@@ -674,6 +675,7 @@ export async function buildApp(
   const sessions = new SessionService(config, debouncedStateStore, state, {
     stateMutex,
     runtimeRoot,
+    localInstanceId: () => remoteExecutionState.instanceId ?? "local",
     // True capability only: escalation MAY be Runtime-routed somewhere.
     // Per-request fail-closed still applies for unsupported channels and
     // non-human turns.
@@ -866,7 +868,6 @@ export async function buildApp(
               }),
             ),
           ));
-  const remoteExecutionState = deps.remoteExecutionState ?? {};
   const routedTransport = new RemoteExecutionRouter({
     localTransport: baseTransport,
     getRemoteTransport: () => remoteExecutionState.transport,

@@ -69,7 +69,8 @@ test("remote sessions may use an agent that exists only on the target instance",
   const state = createEmptyState();
   const sessions = new SessionService(config(), new MemoryStore(), state);
   const remote = await sessions.createSession("relay:b-only", "b-only", "backend", { executionInstanceId: "instance-b" });
-  expect(remote).toMatchObject({ agent: "b-only", driver: "b-only", agentCommand: "b-only", executionInstanceId: "instance-b" });
+  expect(remote).toMatchObject({ agent: "b-only", agentCommand: "b-only", executionInstanceId: "instance-b" });
+  expect(remote.driver).toBeUndefined();
   expect(sessions.getLogicalSessionRecord(remote.alias)?.execution_instance_id).toBe("instance-b");
 });
 
