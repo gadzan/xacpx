@@ -15,8 +15,8 @@ beforeEach(() => { setLocale("zh"); });
 afterAll(() => { setLocale("en"); });
 
 interface TestBuildAppDeps {
-  createBridgeTransport?: (command: string) => SessionTransport;
-  createBridgeTransport?: () => Promise<SessionTransport>;
+  createRuntimeTransport?: (command: string) => SessionTransport;
+  createRuntimeTransport?: () => Promise<SessionTransport>;
 }
 
 const buildApp = (paths: RuntimePaths, deps: TestBuildAppDeps = {}): Promise<AppRuntime> =>
@@ -88,7 +88,7 @@ test("external edit to config.json propagates permission policy update to transp
 
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: () => mockTransport },
+    { createRuntimeTransport: () => mockTransport },
   );
 
   try {
@@ -160,7 +160,7 @@ test("ineligible policy update is rejected when active runtime sessions exist, p
   const loggedErrors: Array<{ event: string; message: string }> = [];
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: async () => mockTransport },
+    { createRuntimeTransport: async () => mockTransport },
   );
 
   // Spy on logger
@@ -248,7 +248,7 @@ test("reload policy-commit failure leaves the live config on the old permission"
   const app = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: async () => ({
+      createRuntimeTransport: async () => ({
         prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
         updatePermissionPolicy: mock(async () => {
           throw new Error("policy commit boom");
@@ -306,7 +306,7 @@ test("startup fails closed when state has runtime sessions but config is runtime
   await expect(
     buildApp(
       { configPath, statePath },
-      { createBridgeTransport: async () => mockTransport },
+      { createRuntimeTransport: async () => mockTransport },
     ),
   ).rejects.toThrow(/persisted runtime bindings/);
   // Failed startup must not mutate the state file.
@@ -338,7 +338,7 @@ test("startup fails closed when persisted runtime bindings meet a malformed inli
   await expect(
     buildApp(
       { configPath, statePath },
-      { createBridgeTransport: async () => mockTransport },
+      { createRuntimeTransport: async () => mockTransport },
     ),
   ).rejects.toThrow(/refusing startup/);
   expect(await readFile(statePath, "utf8")).toBe(rawState);
@@ -367,7 +367,7 @@ test("startup fails closed when persisted runtime bindings meet an unreadable po
   await expect(
     buildApp(
       { configPath, statePath },
-      { createBridgeTransport: async () => mockTransport },
+      { createRuntimeTransport: async () => mockTransport },
     ),
   ).rejects.toThrow(/refusing startup/);
   expect(await readFile(statePath, "utf8")).toBe(rawState);
@@ -404,7 +404,7 @@ test("eligible permission update succeeds when runtime sessions exist", async ()
 
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: async () => mockTransport },
+    { createRuntimeTransport: async () => mockTransport },
   );
 
   try {
@@ -463,7 +463,7 @@ test("permission diffing does not trigger transport update when permission tuple
 
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: () => mockTransport },
+    { createRuntimeTransport: () => mockTransport },
   );
 
   try {
@@ -518,7 +518,7 @@ test("/config set rejects ineligible nonInteractivePermissions when runtime sess
 
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: async () => mockTransport },
+    { createRuntimeTransport: async () => mockTransport },
   );
 
   try {
@@ -606,7 +606,7 @@ test("ineligible policy update is rejected when only a worker binding is runtime
   };
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: async () => mockTransport },
+    { createRuntimeTransport: async () => mockTransport },
   );
   try {
     await writeFile(
@@ -659,7 +659,7 @@ test("startup fails closed when only a worker binding is runtime and config is i
     buildApp(
       { configPath, statePath },
       {
-        createBridgeTransport: async () => ({
+        createRuntimeTransport: async () => ({
           prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
         }),
       },
@@ -689,7 +689,7 @@ test("reload applies the permission tuple to the live transport", async () => {
   const app = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
         updatePermissionPolicy,
       }),
@@ -761,7 +761,7 @@ test("/config set hot-applies permission fields on the single transport", async 
   const app = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         prompt: mock(async () => ({ text: "ok", stopReason: "end_turn" })),
         updatePermissionPolicy: mock(async () => {}),
       }),
@@ -853,7 +853,7 @@ test("stale watcher reload cannot commit a rolled-back permission after handler 
 
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: async () => mockTransport },
+    { createRuntimeTransport: async () => mockTransport },
   );
   try {
     const routerView = viewRouterConfig(app.router);
@@ -948,7 +948,7 @@ test("queued permission transaction rolls back to predecessor commit, not stale 
 
   const app = await buildApp(
     { configPath, statePath },
-    { createBridgeTransport: async () => mockTransport },
+    { createRuntimeTransport: async () => mockTransport },
   );
   try {
     const routerView = viewRouterConfig(app.router);

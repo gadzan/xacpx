@@ -940,8 +940,8 @@ windowsTest("real worker kills a child whose CIM image path differs from the han
 }, 60_000);
 
 // Same defect class, second stage: the descendants worker reports a killed
-// descendant's identity, and worker-eof spools every unsafe outcome/leftover as
-// a durable residual. The reaper then feeds that residual's executablePath back
+// descendant's identity, and the residual spool records every unsafe
+// outcome/leftover as durable evidence. The reaper then feeds that residual's executablePath back
 // to terminateWindowsProcessTree as a strictly-compared ROOT fingerprint
 // ($cim=$false). If the descendants worker reports the CIM create-time alias
 // instead of the handle-derived image, the reaper condemns the record

@@ -159,7 +159,7 @@ export class TransportInvoker {
     reply?: (text: string) => Promise<void>,
     perfSpan?: PerfSpan,
   ): Promise<void> {
-    // Runtime workers treat MCP identity as immutable construction state. Bind
+    // Runtime sessions treat MCP identity as immutable construction state. Bind
     // the coordinator before the first ensure so the first prompt does not
     // rotate an otherwise-empty agent session and then try to resume it. Keep
     // the binding transport-local so it does not leak into logical session DTOs.
@@ -222,9 +222,9 @@ export class TransportInvoker {
     onCommands?: (commands: AgentCommand[]) => void | Promise<void>,
     interactionId?: string,
   ) {
-    // Same invariant as ensure, kept transport-local: the bridge boundary is
-    // the authoritative default, but non-bridge transports (and the abort
-    // cancel below) must see the identical identity for this call.
+    // Same invariant as ensure, kept transport-local: the runtime boundary is
+    // the authoritative default, but other transports (and the abort cancel
+    // below) must see the identical identity for this call.
     const promptSession: ResolvedSession = withDefaultMcpIdentity(session);
     // `done` closes the race window between prompt resolving and the abort
     // listener firing: once we're in finally we suppress any late abort so

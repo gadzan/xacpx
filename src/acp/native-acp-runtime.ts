@@ -842,7 +842,7 @@ export async function mapResult(result: Promise<PromptResponse>): Promise<XacpxT
         // ("incoming data exceeds the configured N byte limit") is accurate but
         // not actionable on its own.
         message: error instanceof Error && error.name === "MessageTooLargeError"
-          ? `ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (${String(details?.maxMessageBytes ?? "unknown")} bytes). The limit is read at worker startup — raise it and recycle the worker.`
+          ? `ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (${String(details?.maxMessageBytes ?? "unknown")} bytes). The limit is read at runtime startup — raise it and restart the runtime.`
           : error instanceof Error ? error.message : String(error),
         ...(typeof details?.code === "string" ? { code: details.code } : {}),
         ...(typeof details?.detailCode === "string" ? { detailCode: details.detailCode } : {}),

@@ -820,7 +820,7 @@ test("a refresh on a transport without a probe fails loudly, not silently stale"
   expect(calls).toEqual([]);
 });
 
-test("a native-session restore failure falls back to the exact-launch probe", async () => {
+test("a native-session restore failure is rethrown without the removed OMP recovery fallback", async () => {
   const { deps, calls, probeRequests } = makeRefreshDeps(() => ({
     ok: true,
     models: [{ modelId: "fresh-a", name: "Fresh A" }],
@@ -832,19 +832,11 @@ test("a native-session restore failure falls back to the exact-launch probe", as
   };
   const control = new ControlService(deps as never);
 
-  const r = await control.getSessionModel("relay:acc", "backend");
-  expect(r).toEqual({ current: "gpt-5.2[high]", available: ["fresh-a"] });
+  await expect(control.getSessionModel("relay:acc", "backend")).rejects.toThrow(
+    "Could not restore model provider/openai/gpt-5.2 for session internal-backend",
+  );
   expect(calls).toEqual(["native-read"]);
-  expect(probeRequests).toEqual([{
-    agent: "codex",
-    cwd: "/c",
-    driver: "codex-acp",
-    settingsPolicy: "isolated",
-    agentCommand: "/usr/local/bin/acpx codex",
-    acpxAgent: "overlay-alias",
-    rawCommand: "codex",
-    agentArgv: ["--resume", "abc"],
-  }]);
+  expect(probeRequests).toEqual([]);
 });
 
 test("an unrelated native-session read error is rethrown unchanged", async () => {

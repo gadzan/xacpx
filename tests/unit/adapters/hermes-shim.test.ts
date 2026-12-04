@@ -84,7 +84,7 @@ function shimEntry(posixModulePath: string): string {
 test("resolveHermesAcpShimEntry anchors on the last /dist/ segment for bundled builds", () => {
   expect(shimEntry("/opt/xacpx/dist/cli.js"))
     .toBe(`${DRIVE}/opt/xacpx/dist/adapters/hermes-acp-shim.js`);
-  expect(shimEntry("/opt/xacpx/dist/bridge/bridge-main.js"))
+  expect(shimEntry("/opt/xacpx/dist/adapters/acp-output-guard-main.js"))
     .toBe(`${DRIVE}/opt/xacpx/dist/adapters/hermes-acp-shim.js`);
   // Unbundled dev run: the sibling .ts source next to the module.
   expect(shimEntry("/repo/src/adapters/hermes-shim.ts"))

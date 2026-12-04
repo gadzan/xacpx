@@ -207,7 +207,7 @@ describe("ACP process lifecycle and diagnostics", () => {
     expect(failure?.error).toBeInstanceOf(AgentSpawnError);
   });
 
-  test("kills a spawned-but-rejected child before returning and still reports its exit", async () => {
+  test("cleans up a spawned-but-rejected child before returning and still reports its exit", async () => {
     const rejection = new Error("spawn admission rejected");
     let exit: AcpProcessExit | undefined;
     await expect(spawnAcpProcess({
@@ -221,7 +221,18 @@ describe("ACP process lifecycle and diagnostics", () => {
     })).rejects.toBe(rejection);
     expect(exit).toBeDefined();
     expect(exit!.pid).toBeGreaterThan(0);
-    expect(exit!.signal).toBe("SIGKILL");
+    if (process.platform !== "win32") expect(exit!.signal).toBe("SIGKILL");
+  });
+
+  test("terminateTree releases the ACP root through the platform tree-cleanup path", async () => {
+    const acpProcess = await spawnAcpProcess({
+      command: process.execPath,
+      args: ["-e", "setTimeout(() => {}, 10000)"],
+      cwd: process.cwd(),
+    });
+    await acpProcess.terminateTree("SIGKILL");
+    const exit = await acpProcess.waitForExit();
+    expect(exit.pid).toBe(acpProcess.started.pid);
   });
 
   test("failure/exit observer errors do not replace process outcomes", async () => {

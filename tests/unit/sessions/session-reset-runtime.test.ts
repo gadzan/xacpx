@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import type { BridgeEngine, EnginePromptResult, EngineSessionInput } from "../../../src/bridge/engine/bridge-engine";
+import type { RuntimeEngineContract, EnginePromptResult, EngineSessionInput } from "../../../src/bridge/engine/runtime-engine-contract";
 import { CommandRouter } from "../../../src/commands/command-router";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState } from "../../../src/state/types";
@@ -49,7 +49,7 @@ class MemoryStateStore {
 }
 
 /** The single Runtime engine, recording every call it receives. */
-function createMockEngine(calls: string[]): BridgeEngine {
+function createMockEngine(calls: string[]): RuntimeEngineContract {
   return {
     kind: "runtime",
     async hasSession(input: EngineSessionInput) {
@@ -107,7 +107,7 @@ function createMockEngine(calls: string[]): BridgeEngine {
   };
 }
 
-function createEngineTransport(engine: BridgeEngine): SessionTransport {
+function createEngineTransport(engine: RuntimeEngineContract): SessionTransport {
   const toInput = (session: ResolvedSession) => ({
     name: session.transportSession,
     agent: session.agent,

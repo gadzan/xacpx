@@ -122,11 +122,6 @@ export const cli = {
   laterNotFound: (id: string) => `Pending scheduled task #${id} not found.`,
   laterNotFoundHint: "Run xacpx later list to see current pending tasks.",
   laterCancelled: (id: string) => `Scheduled task #${id} cancelled`,
-
-  // session fence recovery
-  recoverLockBusy: "xacpx runtime is active; stop the daemon before recovery.",
-  recoverLockBusyHint: "Run `xacpx stop` and retry, or review the active consumer lock.",
-  recoverWindowsOnly: "session recovery requires Windows: it proves ownership through a generation-bound Job and Windows process identity.",
 };
 
 export const cliUpdate = {

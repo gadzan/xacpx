@@ -1,0 +1,102 @@
+import type { XacpxPermissionMode } from "./runtime-contract";
+
+/** In-process Runtime session payloads. No wire encoding belongs here. */
+export interface RuntimeSessionEnsureParams {
+  logicalSessionId?: string;
+  sessionKey: string;
+  agent: string;
+  cwd?: string;
+  stateDir: string;
+  permissionMode: XacpxPermissionMode;
+  nonInteractivePermissions?: "deny" | "fail";
+  permissionPolicy?: unknown;
+  agentOverrides?: Record<string, string | string[]>;
+  resumeSessionId?: string;
+  model?: string;
+  effort?: string;
+  permissionGeneration?: number;
+  mcpCoordinatorSession?: string;
+  mcpSourceHandle?: string;
+  agentProcessEnv?: Record<string, string>;
+  agentProcessEnvAllow?: readonly string[];
+  agentProcessEnvBlock?: readonly string[];
+  workerGeneration?: string;
+  elicitationModes?: readonly ("form" | "url")[];
+}
+
+export function agentProcessEnvIdentityKey(
+  env: Record<string, string> | undefined,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (env === undefined) return null;
+  if (platform === "win32") {
+    const folded = new Map<string, string>();
+    for (const [key, value] of Object.entries(env)) folded.set(key.toUpperCase(), value);
+    return JSON.stringify([...folded.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  }
+  return JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+export function agentEnvListIdentityKey(list: readonly string[] | undefined): string | null {
+  if (list === undefined) return null;
+  return JSON.stringify([...list].sort());
+}
+
+export interface RuntimeSessionPromptParams {
+  text: string;
+  attachments?: Array<{ mediaType: string; data: string }>;
+  interactionId?: string;
+  requestingAgentName?: string;
+}
+
+export interface RuntimeSessionPermissionUpdate {
+  generation: number;
+  permissionMode?: XacpxPermissionMode;
+  nonInteractivePermissions?: "deny" | "fail";
+  permissionPolicy?: unknown | null;
+  clearPermissionPolicy?: boolean;
+}
+
+export interface RuntimeSessionPermissionRequestPayload {
+  logicalSessionId: string;
+  sessionKey: string;
+  requestId: string;
+  toolCallId: string;
+  title?: string;
+  kind?: string;
+  rawInput?: unknown;
+  policyGeneration: number;
+  workerGeneration: string;
+  interactionId?: string;
+  availableOutcomes?: Array<"allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel">;
+}
+
+export interface RuntimeSessionPermissionDecisionParams {
+  requestId: string;
+  toolCallId: string;
+  policyGeneration: number;
+  decision: { outcome: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel" };
+}
+
+export interface RuntimeSessionElicitationRequestPayload {
+  logicalSessionId: string;
+  sessionKey: string;
+  promptRequestId: string;
+  elicitationRequestId: string;
+  interactionId?: string;
+  agentName?: string;
+  acpRequestId: string | number | null;
+  request: unknown;
+  workerGeneration: string;
+}
+
+export type RuntimeElicitationDecision =
+  | { action: "accept"; content?: Record<string, string | number | boolean | string[]> | null }
+  | { action: "decline" }
+  | { action: "cancel" };
+
+export interface RuntimeSessionElicitationDecisionParams {
+  promptRequestId: string;
+  elicitationRequestId: string;
+  decision: RuntimeElicitationDecision;
+}

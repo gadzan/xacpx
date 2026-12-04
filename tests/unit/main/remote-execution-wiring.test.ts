@@ -56,7 +56,7 @@ function fakeTransport() {
 test("buildApp exposes a remote host only when explicitly enabled", async () => {
   const p = await paths();
   try {
-    const enabled = await buildApp(p, { createBridgeTransport: async () => fakeTransport().transport });
+    const enabled = await buildApp(p, { createRuntimeTransport: async () => fakeTransport().transport });
     expect(enabled.remoteAgentHost).toBeDefined();
     await enabled.dispose();
   } finally {
@@ -68,7 +68,7 @@ test("buildApp omits the remote host when remote execution is disabled", async (
   const p = await paths();
   await writeFile(p.configPath, JSON.stringify(config({ enabled: false, allowedAgents: ["codex"] })));
   try {
-    const disabled = await buildApp(p, { createBridgeTransport: async () => fakeTransport().transport });
+    const disabled = await buildApp(p, { createRuntimeTransport: async () => fakeTransport().transport });
     expect(disabled.remoteAgentHost).toBeUndefined();
     await disabled.dispose();
   } finally {
@@ -81,7 +81,7 @@ test("production Direct turns persist the real native agent session identity", a
   const fake = fakeTransport();
   try {
     const runtime = await buildApp(p, {
-      createBridgeTransport: async () => fake.transport,
+      createRuntimeTransport: async () => fake.transport,
       remoteExecutionState: { instanceId: "instance-a" },
     });
     const bot = await runtime.conversations.bots.createBot({ name: "Reviewer", agent: "codex", workspace: "backend" });
@@ -109,7 +109,7 @@ test("buildApp wires production Direct eager resume and rolls back on failure", 
   const fake = fakeTransport();
   try {
     const runtime = await buildApp(p, {
-      createBridgeTransport: async () => fake.transport,
+      createRuntimeTransport: async () => fake.transport,
       remoteExecutionState: { instanceId: "instance-a" },
     });
     const bot = await runtime.conversations.bots.createBot({ name: "Reviewer", agent: "codex", workspace: "backend" });

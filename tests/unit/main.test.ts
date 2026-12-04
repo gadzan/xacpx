@@ -92,7 +92,7 @@ test("buildApp persists one stable messaging node identity beside config", async
     agents: { codex: { driver: "codex" } },
     workspaces: {},
   }));
-  const createBridgeTransport = () => ({
+  const createRuntimeTransport = () => ({
     ensureSession: async () => {},
     prompt: async () => ({ text: "ok" }),
     cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -100,11 +100,11 @@ test("buildApp persists one stable messaging node identity beside config", async
     listSessions: async () => [],
   });
 
-  const first = await buildApp({ configPath, statePath }, { createBridgeTransport });
+  const first = await buildApp({ configPath, statePath }, { createRuntimeTransport });
   await first.dispose();
   const firstIdentity = await readFile(join(dir, "agent-messaging", "node.json"), "utf8");
 
-  const second = await buildApp({ configPath, statePath }, { createBridgeTransport });
+  const second = await buildApp({ configPath, statePath }, { createRuntimeTransport });
   await second.dispose();
   const secondIdentity = await readFile(join(dir, "agent-messaging", "node.json"), "utf8");
 
@@ -140,7 +140,7 @@ test("an unowned runtime cannot sweep the active daemon's orphan registry during
     },
     orphanRegistry: registry,
     canReapQueueOwners: () => false,
-    createBridgeTransport: () => ({
+    createRuntimeTransport: () => ({
       ensureSession: async () => {},
       prompt: async () => ({ text: "ok" }),
       cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -184,7 +184,7 @@ test("buildApp exposes orchestration IPC runtime state", async () => {
       orchestrationSocketPath: join(dir, "runtime", "orchestration.sock"),
     },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -227,7 +227,7 @@ test("external coordinator delegation sees agents added after daemon startup", a
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -322,7 +322,7 @@ test("buildApp keeps session and orchestration mutations on the same runtime sta
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -375,7 +375,7 @@ test("buildApp serializes external coordinator registration against logical sess
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -462,7 +462,7 @@ test("buildApp reserves logical session transport before session creation side e
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {
           ensureStarted.resolve();
           await releaseEnsure.promise;
@@ -540,7 +540,7 @@ test("buildApp reserves attached logical session transport before attach side ef
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -610,7 +610,7 @@ test("buildApp reserves reset logical session transport before reset side effect
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async (session) => {
           if (session.transportSession.includes(":reset-")) {
             resetTransportSession = session.transportSession;
@@ -689,7 +689,7 @@ test("wires orchestration into the runtime router so /delegate creates and persi
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -835,7 +835,7 @@ test("dispatches worker tasks asynchronously, records completion, and notifies t
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -967,7 +967,7 @@ test("external coordinator worker completion does not wake coordinator transport
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -1041,7 +1041,7 @@ test("pathless external coordinator dispatches workers in the requested cwd", as
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1144,7 +1144,7 @@ test("keeps the previous orchestration snapshot visible until task completion is
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "worker finished" }),
         setMode: async () => {},
@@ -1247,7 +1247,7 @@ test("does not notify delegated task completion when the originating reply conte
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1309,7 +1309,7 @@ test("buildApp dispose waits for in-flight worker dispatches to settle", async (
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async (session) => {
           if (session.alias === "backend:claude:backend:main") {
@@ -1370,7 +1370,7 @@ test("buildApp dispose awaits logger flush before returning", async () => {
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         setMode: async () => {},
@@ -1438,7 +1438,7 @@ test("persists delegated task completion even when sending the completion notice
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1549,7 +1549,7 @@ test("replays pending orchestration notices during runtime startup", async () =>
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         setMode: async () => {},
@@ -1639,7 +1639,7 @@ test("propagates running task cancellation to the worker transport and completes
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession,
         prompt,
         setMode: async () => {},
@@ -1751,7 +1751,7 @@ test("records cancellation errors when worker transport cancel is not acknowledg
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         setMode: async () => {},
@@ -1808,7 +1808,7 @@ test("creates a default config on first run when the config file is missing", as
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: async () => ({
+      createRuntimeTransport: async () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -1843,7 +1843,7 @@ test("creates a default config on first run when the config file is missing", as
   await rm(dir, { recursive: true, force: true });
 });
 
-test("builds the bridge transport when transport.type is acpx-bridge", async () => {
+test("builds the in-process runtime transport when transport.type is acpx-bridge", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-app-"));
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
@@ -1865,7 +1865,7 @@ test("builds the bridge transport when transport.type is acpx-bridge", async () 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: async () => ({
+      createRuntimeTransport: async () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -1881,7 +1881,7 @@ test("builds the bridge transport when transport.type is acpx-bridge", async () 
   await rm(dir, { recursive: true, force: true });
 });
 
-test("defaults to the bridge transport when transport.type is omitted", async () => {
+test("defaults to the in-process runtime transport when transport.type is omitted", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-app-"));
   const configPath = join(dir, "config.json");
   const statePath = join(dir, "state.json");
@@ -1903,7 +1903,7 @@ test("defaults to the bridge transport when transport.type is omitted", async ()
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: async () => ({
+      createRuntimeTransport: async () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -1981,7 +1981,7 @@ test("extracts [PROGRESS] markers from worker output and sends progress notifica
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async (_session, _text, reply, _replyContext, options) => {
           if (reply) {
@@ -2070,7 +2070,7 @@ test("buildApp logs quarantined state records at error level with the quarantine
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -2121,7 +2121,7 @@ test("buildApp cleans stale rotated app logs and can default logging to debug", 
     {
       defaultLoggingLevel: "debug",
       loggerNow: () => new Date("2026-03-27T00:00:00.000Z"),
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -2168,7 +2168,7 @@ test("workerRaiseQuestion auto-wakes the preferred coordinator session with a bl
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2241,7 +2241,7 @@ test("workerRaiseQuestion wake prefers the canonical alias over a more recently 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2309,7 +2309,7 @@ test("coordinatorRequestHumanInput sends a proactive package through the latest 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async (session) =>
           session.alias === "backend:claude:backend:main" ? await workerPrompt.promise : { text: "ok" },
@@ -2397,7 +2397,7 @@ test("worker prompt return after workerRaiseQuestion leaves the task blocked ins
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2481,7 +2481,7 @@ test("coordinatorAnswerQuestion resumes asynchronously and persists the resumed 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt,
         setMode: async () => {},
@@ -2587,7 +2587,7 @@ test("releaseWorkerSession dep releases the resolved worker session through the 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -2680,7 +2680,7 @@ test("legacy ephemeral close keeps the unguarded launch identity after binding d
   const removeSession = mock(async () => {});
   const releaseLogicalSession = mock(async () => {});
   const runtime = await buildApp({ configPath, statePath }, {
-    createBridgeTransport: () => ({
+    createRuntimeTransport: () => ({
       ensureSession: async () => {},
       prompt: async () => ({ text: "ok" }),
       cancel: async () => ({ cancelled: true, message: "cancelled" }),
@@ -2722,7 +2722,7 @@ test("reconcileParallelSlots is called after a worker turn completes", async () 
   const runtime = await buildApp(
     { configPath, statePath },
     {
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "done" }),
         cancel: async () => ({ cancelled: true, message: "cancelled" }),

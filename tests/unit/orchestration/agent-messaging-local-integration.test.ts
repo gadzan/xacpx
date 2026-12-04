@@ -58,7 +58,7 @@ test("a managed worker lists and queues a one-way message to its peer through da
     {
       stateSaveDebounceMs: 0,
       provisionAgentOverlays: async () => ({ outcomes: {}, raced: false }),
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         injectMessage,
@@ -203,7 +203,7 @@ test("Phase 6: router-level local send with completion 'none' attaches exact pee
     {
       stateSaveDebounceMs: 0,
       provisionAgentOverlays: async () => ({ outcomes: {}, raced: false }),
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         injectMessage: async () => ({ status: "queued", modeUsed: "queue" }),
@@ -344,7 +344,7 @@ test("Phase 7: end-to-end local peer turn completion delivery routes back to sou
     {
       stateSaveDebounceMs: 0,
       provisionAgentOverlays: async () => ({ outcomes: {}, raced: false }),
-      createBridgeTransport: () => ({
+      createRuntimeTransport: () => ({
         ensureSession: async () => {},
         prompt: async () => ({ text: "ok" }),
         injectMessage: async () => ({ status: "queued", modeUsed: "queue" }),

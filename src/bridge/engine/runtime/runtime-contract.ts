@@ -120,7 +120,7 @@ export interface XacpxRuntimeSessionHandle {
 }
 
 /** Stable xacpx-internal error codes — never expose upstream detailCodes. */
-export type RuntimeBridgeErrorCode =
+export type RuntimeErrorCode =
   | "RUNTIME_SESSION_MISSING"
   | "RUNTIME_INIT_FAILED"
   | "RUNTIME_TURN_FAILED"
@@ -133,7 +133,7 @@ export type RuntimeBridgeErrorCode =
   | "RUNTIME_QUEUE_OVERFLOW"
   | "RUNTIME_ENGINE_UNSUPPORTED";
 
-export function mapRuntimeError(err: unknown): { code: RuntimeBridgeErrorCode; message: string } {
+export function mapRuntimeError(err: unknown): { code: RuntimeErrorCode; message: string } {
   const message = err instanceof Error ? err.message : String(err);
   const rawCode = (err as { code?: unknown } | null)?.code;
   const detailCode = (err as { detailCode?: unknown } | null)?.detailCode;
@@ -178,7 +178,7 @@ export function mapRuntimeError(err: unknown): { code: RuntimeBridgeErrorCode; m
       code: "RUNTIME_TURN_FAILED",
       message: /recycle/i.test(message)
         ? message
-        : `${message} (xacpx: the limit is read at Runtime worker/queue-owner startup — raise ACPX_MAX_ACP_MESSAGE_BYTES and recycle the worker for it to apply; do not default it to 0)`,
+        : `${message} (xacpx: the limit is read at runtime startup — raise ACPX_MAX_ACP_MESSAGE_BYTES and restart the runtime for it to apply; do not default it to 0)`,
     };
   }
    if (name === "AcpRuntimeError" || /runtime|init|backend/i.test(message) || codeText === "RUNTIME_INIT_FAILED") {

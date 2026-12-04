@@ -12,7 +12,6 @@ import { WorktreeIntegrationService } from "../../../src/conversations/worktree-
 import { createSqlDriver } from "../../../src/conversations/sql-driver";
 import { worktreeStatus } from "../../../src/conversations/conversation-worktree-types";
 import { RuntimeEngine } from "../../../src/bridge/engine/runtime-engine";
-import { buildTestRuntimeWorker, assertExternalsResolveFrom, classifyPreflightFailure, runEsmPreflight, TEST_ARTIFACT_ROOT, RuntimeWorkerBuildError } from "../../helpers/build-test-runtime-worker";
 import { GroupHandoffService } from "../../../src/conversations/group-handoff";
 import { parseState } from "../../../src/state/state-store";
 
@@ -548,25 +547,16 @@ test("the single engine launches a real ACP child in the verified member worktre
   const a = await h.accept("physical-runtime", 2); const drain = h.dispatcher.kick(); await wait(() => h.runner.calls.length === 2);
   const sessions = h.runner.calls.map(c => h.sessions.getResolvedSessionByInternalAlias(c.sessionAlias)!);
   expect(sessions.every(s => s.transportEngine === "runtime")).toBe(true);
-  // The worker bundle must sit inside the repository's package scope: its
-  // external dependencies resolve from the bundle's own location, and the OS
-  // temp directory has no `node_modules` ancestor. The helper builds it there
-  // and preflights that resolution before the engine starts.
-  const worker = await buildTestRuntimeWorker();
-  const runtime = new RuntimeEngine({ workerEntryPath: worker.entryPath, stateDir: join(h.dir, "runtime-state", "sessions"),
-    durableRootDir: join(h.dir, "runtime-durable"), permissionMode: "approve-all" });
+  const runtime = new RuntimeEngine({ stateDir: join(h.dir, "runtime-state", "sessions"),
+    durableRootDir: join(h.dir, "runtime-durable"), permissionMode: "approve-all" }).start();
   let texts: string[] = [];
   try {
     texts = await Promise.all(sessions.map(async (s, n) => (await runtime.prompt({ agent: s.agent, agentCommand: s.agentCommand, acpxAgent: s.acpxAgent,
       agentArgv: s.agentArgv, cwd: s.cwd, name: s.transportSession, logicalSessionId: s.logicalSessionId,
       text: `worktree-write:runtime-${n}` }, async () => {})).text));
   } finally {
-    // A failed teardown is a real failure: the durable ownership fence and
-    // the Windows descendant tree must be provably released, and this test
-    // asserts safe release. Swallowing it would hide an unsafe teardown.
+    // The ACP child processes and all runtime handles must be released.
     await runtime.shutdown();
-    // The worker exited safely, so its bundle is no longer needed.
-    await worker.release();
   }
   for (let n = 0; n < sessions.length; n++) {
     expect(texts[n]!.replaceAll("\\", "/")).toContain(`cwd=${sessions[n]!.cwd.replaceAll("\\", "/")}`);
@@ -577,111 +567,4 @@ test("the single engine launches a real ACP child in the verified member worktre
   expect(await readFile(join(h.source, "same.txt"), "utf8")).toBe("first\nsecond\nthird\n");
   await drain; h.store.close();
 }, 90_000);
-
-// The real-worker run above depends on the built bundle resolving its external
-// dependencies. These cases pin the helper that guarantees it, so a regression
-// in artifact placement fails here with a named stage instead of surfacing as a
-// bare "worker crashed (code 1)".
-test("the runtime worker build preflights its externals and releases only its own artifacts", async () => {
-  const first = await buildTestRuntimeWorker();
-  const second = await buildTestRuntimeWorker();
-  try {
-    // Unique directories: concurrent builds can never share or overwrite an entry.
-    expect(first.artifactDir).not.toBe(second.artifactDir);
-    expect(first.entryPath).not.toBe(second.entryPath);
-    for (const worker of [first, second]) {
-      expect(worker.artifactDir.startsWith(TEST_ARTIFACT_ROOT)).toBe(true);
-      expect(await readFile(worker.entryPath).then(() => true, () => false)).toBe(true);
-    }
-    // Releasing one build must not touch a sibling, dist/, or node_modules/.
-    await first.release();
-    expect(await readFile(second.entryPath).then(() => true, () => false)).toBe(true);
-    expect(existsSync(join(second.artifactDir, "esm-preflight.mjs"))).toBe(true);
-    expect(existsSync(resolve("node_modules/write-file-atomic/package.json"))).toBe(true);
-  } finally { await second.release(); }
-  // Artifacts are build output and must never reach version control.
-  expect(execFileSync("git", ["check-ignore", "-q", join(TEST_ARTIFACT_ROOT, "runtime-worker-x", "runtime-worker-main.js")]).length).toBe(0);
-}, 60_000);
-
-test("the ESM preflight rejects an unresolvable dependency instead of reporting success", async () => {
-  const negativeDir = await mkdtemp(join(tmpdir(), "xacpx-preflight-neg-"));
-  const probe = join(negativeDir, "neg.mjs");
-  try {
-    await writeFile(probe, `import { missing } from "acpx-definitely-not-installed-xyz";\nconsole.log("unreachable");\n`, "utf8");
-    const preflight = await runEsmPreflight(probe);
-    expect(preflight.ok).toBe(false);
-    expect(classifyPreflightFailure(preflight.detail)).toBe("esm-resolve");
-  } finally {
-    // Remove the whole scratch directory, not just the probe file inside it.
-    await rm(negativeDir, { recursive: true, force: true });
-  }
-  // The real probe source resolves and exports the factory the worker needs.
-  const built = await buildTestRuntimeWorker();
-  try {
-    const real = await runEsmPreflight(join(built.artifactDir, "esm-preflight.mjs"));
-    expect(real.ok).toBe(true);
-    expect(real.spawnFailed).toBeUndefined();
-    const report = JSON.parse(real.detail.split("\n").at(-1) ?? "{}") as { outcome?: string; resolved?: string };
-    expect(report.outcome).toBe("ok");
-    // Resolution must come from the repository's own node_modules.
-    expect(report.resolved).toContain("node_modules/write-file-atomic");
-  } finally { await built.release(); }
-}, 60_000);
-
-test("the preflight reports a spawn failure as its own stage instead of a load failure", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "xacpx-preflight-stage-"));
-  const probe = join(scratch, "noisy.mjs");
-  try {
-    // A probe that exits 0 but prints nothing the caller can parse is an
-    // unreadable-output failure, distinct from a resolution failure.
-    await writeFile(probe, `console.log("not json");\n`, "utf8");
-    const outcome = await runEsmPreflight(probe);
-    expect(outcome.ok).toBe(true);
-    expect(outcome.spawnFailed).toBeUndefined();
-    expect(classifyPreflightFailure(outcome.detail)).toBe("esm-import");
-
-    // An unspawnable runtime must be reported as preflight-spawn, never as a
-    // module-resolution failure, and must preserve the original cause. The probe
-    // is valid; only the runtime is missing, so this isolates the spawn stage.
-    const bad = await runEsmPreflight(probe, { runtime: "C:\\definitely\\not\\a\\runtime.exe", deadlineMs: 15_000 });
-    expect(bad.ok).toBe(false);
-    expect(bad.spawnFailed).toBeDefined();
-    // The original throwable must survive with its structured fields: a string
-    // copy would keep only the message and drop the errno that distinguishes
-    // "runtime not installed" from "runtime exists but is not executable".
-    const cause = bad.spawnFailed!.cause;
-    expect(cause).toBeInstanceOf(Error);
-    expect((cause as NodeJS.ErrnoException).errno).toBeDefined();
-    expect((cause as NodeJS.ErrnoException).code).toBeDefined();
-    // The detail must not be mistaken for a resolution failure.
-    expect(bad.detail).not.toMatch(/Cannot find package|ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED/i);
-  } finally { await rm(scratch, { recursive: true, force: true }); }
-}, 60_000);
-
-test("the preflight caller forwards the original spawn throwable into its error cause", async () => {
-  // Build a real worker so the genuine probe source exists beside the bundle.
-  const built = await buildTestRuntimeWorker();
-  try {
-    // Happy path with the real runtime: the probe loads and no error is raised.
-    await assertExternalsResolveFrom(built.artifactDir);
-
-    // Now run the same genuine probe source against an unspawnable runtime.
-    // This exercises the full path the production build takes, not just the
-    // probe runner, and isolates the spawn stage from module resolution.
-    const failure = await assertExternalsResolveFrom(built.artifactDir, "C:\\definitely\\not\\a\\runtime.exe").then(
-      () => undefined,
-      (e: unknown) => e as RuntimeWorkerBuildError,
-    );
-    expect(failure).toBeInstanceOf(RuntimeWorkerBuildError);
-    expect(failure!.stage).toBe("preflight-spawn");
-    // The cause must be the original Error, not a re-wrapped copy: a fresh
-    // Error(message) would flatten code/errno into a bare string, which is the
-    // exact information needed to tell "runtime not installed" from "runtime
-    // exists but is not executable".
-    expect(failure!.cause).toBeInstanceOf(Error);
-    const cause = failure!.cause as NodeJS.ErrnoException;
-    expect(cause.errno).toBeDefined();
-    expect(cause.code).toBeDefined();
-  } finally { await built.release(); }
-}, 60_000);
 

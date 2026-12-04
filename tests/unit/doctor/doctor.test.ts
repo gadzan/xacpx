@@ -221,10 +221,9 @@ test("daemon check fails gracefully when status files are broken", async () => {
   }
 });
 
-test("bridge check passes when the bridge client starts one native engine", async () => {
-  let disposed = false;
-
+test("bridge check reports the in-process runtime configuration", async () => {
   const result = await checkBridge({
+    verbose: true,
     loadConfig: async () => ({
       transport: {
         type: "acpx-bridge",
@@ -232,50 +231,24 @@ test("bridge check passes when the bridge client starts one native engine", asyn
         nonInteractivePermissions: "deny",
       },
     }) as any,
-    resolveBridgeEntryPath: () => "/resolved/bridge-main.ts",
-    spawnBridgeClient: async (options) => {
-      expect(options).toMatchObject({
-        bridgeEntryPath: "/resolved/bridge-main.ts",
-        permissionMode: "approve-all",
-        nonInteractivePermissions: "deny",
-      });
-
-      return {
-        waitUntilReady: async () => {},
-        dispose: async () => {
-          disposed = true;
-        },
-        request: async () => ({}) as never,
-        handleLine() {},
-        handleExit() {},
-      } as any;
-    },
   });
 
   expect(result.severity).toBe("pass");
-  expect(result.summary).toContain("responded to ping");
-  expect(result.metadata).toMatchObject({
-    bridgeEntryPath: "/resolved/bridge-main.ts",
-  });
-  expect(disposed).toBe(true);
+  expect(result.label).toBe("Runtime");
+  expect(result.summary).toContain("in-process runtime configured");
+  expect(result.details?.join("\n") ?? "").toContain("permission mode: approve-all");
+  expect(result.details?.join("\n") ?? "").toContain("native ACP runtime (in-process)");
 });
 
-test("bridge check fails when bridge startup fails", async () => {
+test("bridge check fails when runtime configuration cannot be loaded", async () => {
   const result = await checkBridge({
-    loadConfig: async () => ({
-      transport: {
-        type: "acpx-bridge",
-        permissionMode: "approve-all",
-        nonInteractivePermissions: "deny",
-      },
-    }) as any,
-    spawnBridgeClient: async () => {
-      throw new Error("spawn exploded");
+    loadConfig: async () => {
+      throw new Error("config exploded");
     },
   });
 
   expect(result.severity).toBe("fail");
-  expect(result.details?.join("\n") ?? "").toContain("spawn exploded");
+  expect(result.details?.join("\n") ?? "").toContain("config exploded");
 });
 
 function createRuntimeProbe(options: {

@@ -1,45 +1,42 @@
 import { access, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { statSync } from "node:fs";
-import { join, resolve as resolvePath, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { coreHomeDir } from "../../runtime/core-home";
 import { raceWithTimeout } from "../../util/async.js";
 import { normalizePathForComparison, physicalFenceKeyForSession } from "./runtime/physical-session-identity";
 
 import { AcpSessionStore, defaultAcpStateDir, type AcpSessionRecord } from "../../acp/acp-session-store";
-import { recoverOmpSessionModel, modelRestoreFailure } from "../../transport/omp-model-recovery";
-import { resolveOmpRecoveryLaunch } from "../../transport/omp-recovery-launch";
+import type { AcpClientFactory } from "../../acp/native-acp-runtime";
 import { isModelNotAdvertisedError } from "../../transport/model-not-advertised";
 import { isEffortNotAdvertisedError } from "../../transport/model-not-advertised";
+import { resolveHostPolicyEnv } from "../../transport/host-policy";
 import type {
   AgentSessionListResult,
   SessionEffortState,
   SessionModelState,
 } from "../../transport/types";
 import type { NonInteractivePermissions, PermissionMode } from "../../config/types";
-import type { BridgeEngine, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput } from "./bridge-engine";
+import type { RuntimeEngineContract, EngineInjectInput, EngineListInput, EnginePromptInput, EnginePromptStreamEvent, EngineSessionInput } from "./runtime-engine-contract";
 import type { PlanEntry, ToolUseEvent, ToolUseKind, ToolUseStatus } from "../../channels/types.js";
 import { formatToolUseEventForText } from "../../transport/tool-use-text-format.js";
 import { summarizeToolInput, summarizeToolOutput } from "../../transport/tool-summary.js";
 import { readImageFileBounded } from "../../transport/prompt-media.js";
 import { parseSessionEffortRecord } from "../../transport/session-effort.js";
 import type { PromptMediaInput } from "../../transport/types.js";
-import { mapRuntimeError, type XacpxRuntimeEvent, type XacpxTurnResult, type RuntimeBridgeErrorCode } from "./runtime/runtime-contract";
-import { WorkerCrashError, WorkerRpcError, WorkerBootstrapError } from "./runtime/runtime-worker-client";
-import type { RuntimeWorkerClient, RuntimeWorkerClientDeps } from "./runtime/runtime-worker-client";
-import { RuntimeWorkerManager, WorkerTeardownPendingError } from "./runtime/runtime-worker-manager";
+import { mapRuntimeError, type XacpxRuntimeEvent, type XacpxTurnResult, type RuntimeErrorCode } from "./runtime/runtime-contract";
+import { RuntimeSession } from "./runtime/runtime-session";
+import { RuntimeSessionPool } from "./runtime/runtime-session-pool";
+import { RuntimeSessionCrashError, RuntimeSessionRpcError, RuntimeSessionBootstrapError, RuntimeSessionTeardownPendingError } from "./runtime/runtime-session-errors";
 import { RuntimeQueueStore } from "./runtime/runtime-queue";
 import type { RuntimeQueueRecord } from "./runtime/runtime-queue";
 import { isEligibleForRuntime, parseXacpxPermissionPolicy } from "./runtime/runtime-permission-policy";
 import { RuntimePermissionResolver, type RuntimePermissionRequest } from "./runtime/runtime-permission-resolver";
 import { narrowToAgentProcessEnvOverlay, resolveClaudeAgentProcessEnv, type ClaudeExecutionSettings } from "../../adapters/claude-settings-policy";
-import { agentEnvListIdentityKey, agentProcessEnvIdentityKey } from "./runtime/runtime-worker-protocol";
+import { agentEnvListIdentityKey, agentProcessEnvIdentityKey } from "./runtime/runtime-session-types";
 import type {
-  RuntimeWorkerElicitationRequestPayload,
+  RuntimeSessionElicitationRequestPayload,
   RuntimeElicitationDecision,
-} from "./runtime/runtime-worker-protocol";
-import { resolveHostPolicyEnv } from "../../transport/host-policy";
+} from "./runtime/runtime-session-types";
 import { ELICITATION_RPC_TIMEOUT_MS } from "../../interactions/elicitation-interaction-broker.js";
 
 function sleep(ms: number): Promise<void> {
@@ -47,27 +44,20 @@ function sleep(ms: number): Promise<void> {
   setTimeout(resolve, ms);
   return promise;
 }
-function fileExists(p: string): boolean {
-  try {
-    return statSync(p).isFile();
-  } catch {
-    return false;
-  }
-}
 function isEnoent(err: unknown): boolean {
   return typeof err === "object" && err !== null && "code" in err && (err as { code?: unknown }).code === "ENOENT";
 }
 
 /** Model/effort metadata is cheap to re-read but expensive to wait for: a runtime
- *  worker `status` can queue behind a cold supervisor handshake (~60s) or a stale
+ *  session `status` can queue behind a cold supervisor handshake (~60s) or a stale
  *  fence discharge. Reads therefore serve this cache and refresh off-path. */
 const SESSION_METADATA_TTL_MS = 60_000;
 /** After a failed refresh, do not restart a `status` read on every watcher tick. */
 const SESSION_METADATA_RETRY_BACKOFF_MS = 5_000;
 
 interface SessionMetadataSnapshot {
-  /** Worker whose lifecycle the snapshot belongs to; any rotation invalidates it. */
-  client: RuntimeWorkerClient;
+  /** Session whose lifecycle the snapshot belongs to; any rotation invalidates it. */
+  client: RuntimeSession;
   model?: string;
   availableModels?: string[];
   effort?: string;
@@ -133,7 +123,7 @@ export function matchSessionRecord(
 }
 
 /**
- * Resolves the stored record for one logical session without spawning a worker
+ * Resolves the stored record for one logical session without spawning a session
  * (plan §39). Only an unreadable store is a failure — identity mismatches are
  * absence, never a guess.
  */
@@ -320,8 +310,6 @@ async function findTombstoneRecordId(
   );
 }
 export interface RuntimeEngineOptions {
-  /** Resolved worker entry; defaults to the bundled dist output. */
-  workerEntryPath?: string;
   /**
    * Override for the acpx sessions directory (tests / isolated daemons).
    * CONTRACT: this is the SESSIONS directory — the directory whose basename
@@ -346,8 +334,8 @@ export interface RuntimeEngineOptions {
   /**
    * ACP agent-child env allowlist/blocklist (acpx 0.21 agentProcessEnvAllow/
    * Block). Runtime-construction policy: snapshotted by upstream at
-   * createAcpRuntime, forwarded to every worker's ensure params and part of
-   * the construction identity, so a config change recycles warm workers.
+   * createNativeAcpRuntime, forwarded to every session's ensure params and part of
+   * the construction identity, so a config change recycles warm sessions.
    * Absent (both) keeps upstream's inherit-everything default; an empty
    * allowlist is meaningful and must survive as set.
    */
@@ -355,33 +343,25 @@ export interface RuntimeEngineOptions {
   agentEnvBlock?: readonly string[];
   /**
    * Advanced acpx host ceilings (plan B5). `null`/absent follows upstream
-   * defaults. Merged into the Runtime worker HOST process env at spawn;
-   * warm workers keep their startup values until recycled.
+   * defaults. Merged into the Runtime session HOST process env at spawn;
+   * warm sessions keep their startup values until recycled.
    */
   acpxMaxIncomingMessageBytes?: number | null;
   acpxTerminalMaxOutputBytes?: number | null;
 
-  /** Idle TTL in seconds for warm worker processes (plan §16). Set to 0 to disable. */
+  /** Test/Cordis seam: replace the ACP client factory (no child process in tests). */
+  clientFactory?: AcpClientFactory;
+  /** Idle TTL in seconds for warm sessions (plan §16). Set to 0 to disable. */
   queueOwnerTtlSeconds?: number;
   idleTtlMs?: number;
   /** Delay before a failed metadata refresh may be retried (tests override). */
   metadataRefreshFailureBackoffMs?: number;
-  /** Optional dependency overrides for tests (e.g. Windows termination / identity mocks). */
-  workerClientDeps?: RuntimeWorkerClientDeps;
-  /** Override for the durable worker-ownership fence directory (tests). Defaults to `<durable root>/worker-fences`. */
-  fenceDir?: string;
   /** Override for the durable runtime queue directory (tests). Defaults to `<durable root>/runtime-queue`. */
   queueDir?: string;
-  /**
-   * Override for the xacpx-owned durable root that hosts the queue and fence
-   * directories (tests / isolated daemons). Defaults to
-   * `<xacpx home>/runtime` (via coreHomeDir). This is deliberately NOT the
-   * acpx sessions root: queue journals and worker fences are xacpx-private
-   * coordination state and must never live inside upstream acpx internals.
-   */
+  /** Override for the xacpx-owned durable root that hosts the runtime queue (tests / isolated daemons). */
   durableRootDir?: string;
-  /** Quiescence timeout in ms for deleteSession / worker shutdown (tests). Defaults to 8,000. */
-  workerQuiescenceTimeoutMs?: number;
+  /** Quiescence timeout in ms for deleteSession / session shutdown (tests). Defaults to 8,000. */
+  sessionQuiescenceTimeoutMs?: number;
   /**
    * Host-side permission UI timeout in ms. Defaults to 125_000 (broker owns
    * the 120s business deadline; this watchdog sits just above it). Tests
@@ -403,11 +383,11 @@ export interface RuntimeEngineOptions {
   permissionInteractionCapable?: boolean;
   /**
    * PR9-C/M1: Host-side handler for ACP elicitation requests forwarded from
-   * the worker (exact turn identity + raw ACP request). Must return one of
+   * the session (exact turn identity + raw ACP request). Must return one of
    * the three ACP actions; every failure path here is `cancel`.
    */
   onElicitationRequest?: (
-    payload: RuntimeWorkerElicitationRequestPayload,
+    payload: RuntimeSessionElicitationRequestPayload,
     signal?: AbortSignal,
   ) => Promise<RuntimeElicitationDecision>;
   /**
@@ -420,31 +400,7 @@ export interface RuntimeEngineOptions {
   /** Host-side elicitation watchdog in ms. Defaults to 305_000. */
   elicitationRequestTimeoutMs?: number;
 }
-export function defaultWorkerEntryCandidates(fromUrl = import.meta.url): string[] {
-  const here = dirname(fileURLToPath(fromUrl));
-  return [
-    // 1. When bundled into dist/bridge/bridge-main.js -> dist/bridge/engine/runtime/runtime-worker-main.js
-    resolvePath(here, "./engine/runtime/runtime-worker-main.js"),
-    // 2. When evaluated from dist/bridge/engine/ -> dist/bridge/engine/runtime/runtime-worker-main.js
-    resolvePath(here, "./runtime/runtime-worker-main.js"),
-    // 3. When evaluated directly from source at src/bridge/engine/runtime-engine.ts
-    resolvePath(here, "../../../dist/bridge/engine/runtime/runtime-worker-main.js"),
-    // 4. When evaluated from root / testing directory
-    resolvePath(process.cwd(), "dist/bridge/engine/runtime/runtime-worker-main.js"),
-  ];
-}
 
-export function defaultWorkerEntry(fromUrl?: string): string {
-  const candidates = defaultWorkerEntryCandidates(fromUrl);
-  for (const candidate of candidates) {
-    try {
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      /* keep looking */
-    }
-  }
-  return candidates[0]!;
-}
 /**
  * Deterministic physical session fence key (G2). Hash of the normalized
  * physical acpx identity — sessionKey (transport name), cwd, and the
@@ -460,9 +416,9 @@ export function defaultWorkerEntry(fromUrl?: string): string {
  */
 export { physicalFenceKeyForSession } from "./runtime/physical-session-identity";
 
-export class RuntimeEngine implements BridgeEngine {
+export class RuntimeEngine implements RuntimeEngineContract {
   readonly kind = "runtime" as const;
-  private readonly manager?: RuntimeWorkerManager;
+  private readonly manager: RuntimeSessionPool;
   private readonly activeTurns = new Map<string, number>();
   private readonly inFlightBusinessOps = new Map<string, number>();
   private hasActiveTurn(key: string): boolean { return (this.activeTurns.get(key) ?? 0) > 0; }
@@ -499,7 +455,7 @@ export class RuntimeEngine implements BridgeEngine {
       if (remaining <= 0) {
         throw new RuntimeError(
           "RUNTIME_WORKER_TEARDOWN_PENDING",
-          `cannot hard delete session "${key}" while worker acquisition in flight`,
+          `cannot hard delete session "${key}" while session acquisition in flight`,
         );
       }
       const pending = this.acquiring.get(key)!;
@@ -521,33 +477,33 @@ export class RuntimeEngine implements BridgeEngine {
         pending.catch(() => {});
         throw new RuntimeError(
           "RUNTIME_WORKER_TEARDOWN_PENDING",
-          `cannot hard delete session "${key}" while worker acquisition in flight`,
+          `cannot hard delete session "${key}" while session acquisition in flight`,
         );
       }
       if (result.status === "rejected") {
         const err = (result as { status: "rejected"; error: unknown }).error;
-        if (err instanceof WorkerTeardownPendingError) {
+        if (err instanceof RuntimeSessionTeardownPendingError) {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `cannot hard delete session "${key}" while worker acquisition failed: ${err.message}`,
+            `cannot hard delete session "${key}" while session acquisition failed: ${err.message}`,
           );
         }
         if (err instanceof RuntimeError && err.code === "RUNTIME_WORKER_TEARDOWN_PENDING") throw err;
         throw new RuntimeError(
           "RUNTIME_WORKER_TEARDOWN_PENDING",
-          `cannot hard delete session "${key}" while worker acquisition in flight: ${err instanceof Error ? err.message : String(err)}`,
+          `cannot hard delete session "${key}" while session acquisition in flight: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
       // done — loop again to check for new acquiring
     }
   }
-  private async waitForWorkerQuiescence(
+  private async waitForSessionQuiescence(
     logicalKey: string,
     physicalKey: string,
-    timeoutMs = this.options.workerQuiescenceTimeoutMs ?? 8_000,
+    timeoutMs = this.options.sessionQuiescenceTimeoutMs ?? 8_000,
     options: { allowDeletingFence?: boolean; selfDischargeWaitMs?: number } = {},
   ): Promise<void> {
-    // G4: ensure no worker, no acquiring, no retained fence — all part of same ownership transaction
+    // G4: ensure no session, no acquiring, no retained fence — all part of same ownership transaction
     const start = Date.now();
     while (true) {
       const hasAcquiring = this.acquiring.has(logicalKey);
@@ -567,23 +523,23 @@ export class RuntimeEngine implements BridgeEngine {
 
       const remaining = timeoutMs - (Date.now() - start);
       if (remaining <= 0) {
-        if (ownershipError instanceof WorkerTeardownPendingError) {
+        if (ownershipError instanceof RuntimeSessionTeardownPendingError) {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `cannot hard delete session "${logicalKey}" while worker ownership not quiesced: ${ownershipError.message}`,
+            `cannot hard delete session "${logicalKey}" while session ownership not quiesced: ${ownershipError.message}`,
           );
         }
         if (ownershipError instanceof RuntimeError) throw ownershipError;
         if (ownershipError) {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `cannot hard delete session "${logicalKey}" while worker ownership not quiesced: ${ownershipError instanceof Error ? ownershipError.message : String(ownershipError)}`,
+            `cannot hard delete session "${logicalKey}" while session ownership not quiesced: ${ownershipError instanceof Error ? ownershipError.message : String(ownershipError)}`,
           );
         }
         if (hasAcquiring) {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `cannot hard delete session "${logicalKey}" while worker acquisition in flight`,
+            `cannot hard delete session "${logicalKey}" while session acquisition in flight`,
           );
         }
       }
@@ -609,10 +565,10 @@ export class RuntimeEngine implements BridgeEngine {
         }
         if (result.status === "rejected") {
           const err = result.error;
-          if (err instanceof WorkerTeardownPendingError || (err instanceof RuntimeError && err.code === "RUNTIME_WORKER_TEARDOWN_PENDING")) {
+          if (err instanceof RuntimeSessionTeardownPendingError || (err instanceof RuntimeError && err.code === "RUNTIME_WORKER_TEARDOWN_PENDING")) {
             throw new RuntimeError(
               "RUNTIME_WORKER_TEARDOWN_PENDING",
-              `cannot hard delete session "${logicalKey}" while worker acquisition failed: ${err instanceof Error ? err.message : String(err)}`,
+              `cannot hard delete session "${logicalKey}" while session acquisition failed: ${err instanceof Error ? err.message : String(err)}`,
             );
           }
           throw err;
@@ -629,23 +585,17 @@ export class RuntimeEngine implements BridgeEngine {
   private readonly coolPending = new Set<string>();
   /** Resolved native identity per logical key (omp model restore recovery input). */
   private readonly recordNativeIds = new Map<string, { recordId: string; agentSessionId: string }>();
-  /** In-flight worker acquisitions (fence discharge + spawn), keyed by session. */
-  private readonly acquiring = new Map<string, Promise<RuntimeWorkerClient>>();
+  /** In-flight session acquisitions (fence discharge + spawn), keyed by session. */
+  private readonly acquiring = new Map<string, Promise<RuntimeSession>>();
   private readonly recordIds = new Map<string, string>();
-  private readonly recoveringModels = new Set<string>();
   private readonly physicalBusinessOps = new Map<string, number>();
-  /** Per-session model/effort snapshots served without touching the worker. */
+  /** Per-session model/effort snapshots served without touching the session. */
   private readonly sessionMetadataCache = new Map<string, SessionMetadataSnapshot>();
   private readonly sessionMetadataRefreshing = new Set<string>();
   /** Epoch ms of the last failed refresh, so watcher polls do not restart a
    *  fast-failing `status` read once per tick. */
   private readonly sessionMetadataRefreshFailedAt = new Map<string, number>();
 
-  private assertModelRecoveryIdle(input: EngineSessionInput): void {
-    if (this.recoveringModels.has(this.physicalFenceKeyForInput(input))) {
-      throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `model recovery for session "${this.workerKey(input)}" is in progress; retry after it settles`);
-    }
-  }
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly idleTtlMs: number;
   private policyTransitionLock?: Promise<void>;
@@ -653,12 +603,12 @@ export class RuntimeEngine implements BridgeEngine {
   private permissionGeneration = 0;
   /**
    * Explicit fail-closed latch for the permission plane. Set when a policy
-   * fan-out observed a worker on the new generation but that worker's
+   * fan-out observed a session on the new generation but that session's
    * teardown could not be verified: some live process may still enforce the
    * unpublished policy, so no new turn or transition is admitted until a
    * daemon restart re-establishes a single known policy. This is the
    * "explicit global fail-closed" terminal state — never a silent mixed
-   * plane where config says old and a worker enforces new.
+   * plane where config says old and a session enforces new.
    */
   private permissionPoisoned?: string;
   /**
@@ -688,14 +638,16 @@ export class RuntimeEngine implements BridgeEngine {
   private readonly deleting = new Set<string>();
   private readonly deleteGenerations = new Map<string, number>();
   private shuttingDown = false;
+  private lifecycle: "new" | "started" | "disposed" = "new";
+  private shutdownPromise?: Promise<Record<string, never>>;
   /** Authoritative session catalog for bridge restart recovery (logicalSessionId -> input). */
   private sessionCatalog = new Map<string, EngineSessionInput>();
   private readonly lastMcpIdentity = new Map<string, { mcpCoordinatorSession?: string; mcpSourceHandle?: string }>();
   /**
-   * Last worker-accepted Runtime construction identity per logical key —
-   * isomorphic to the worker's ensureIdentityKey (sessionKey, runtime agent
-   * name, cwd, stateDir, agentOverrides, MCP pair). Set only after a worker
-   * ensure succeeds; cleared whenever the worker mapping is dropped. The
+   * Last session-accepted Runtime construction identity per logical key —
+   * isomorphic to the session's ensureIdentityKey (sessionKey, runtime agent
+   * name, cwd, stateDir, agentOverrides, MCP pair). Set only after a session
+   * ensure succeeds; cleared whenever the session mapping is dropped. The
    * physical fence key is NOT this: it hashes a different agent projection
    * (agentCommand-first) and cannot see driver/acpxAgent drift.
    */
@@ -704,9 +656,9 @@ export class RuntimeEngine implements BridgeEngine {
    * Construction identity of the currently-executing first ensure RPC per
    * logical key. Set synchronously when ensureSessionHandle issues the RPC
    * (before the first await) and cleared when it settles: it bridges the
-   * window where the worker is already warm/busy but the accepted identity
+   * window where the session is already warm/busy but the accepted identity
    * is not registered yet. Without it, a drifted concurrent op in that
-   * window would see "no identity" and warm-reuse into a guaranteed worker
+   * window would see "no identity" and warm-reuse into a guaranteed session
    * mismatch instead of failing fast like the settled path.
    */
   private readonly ensureInFlightIdentity = new Map<string, string>();
@@ -722,35 +674,10 @@ export class RuntimeEngine implements BridgeEngine {
 
   constructor(private readonly options: RuntimeEngineOptions) {
     this.idleTtlMs = options.idleTtlMs ?? (options.queueOwnerTtlSeconds !== undefined ? options.queueOwnerTtlSeconds * 1000 : 60_000);
-    const entry = options.workerEntryPath ?? defaultWorkerEntryCandidates().find(fileExists);
-    if (entry && fileExists(entry)) {
-      const fenceDir: string | (() => string) | undefined = this.options.fenceDir ?? (() => join(this.durableRoot(), "worker-fences"));
-      const permissionDeps: RuntimeWorkerClientDeps = {
-        ...(options.workerClientDeps ?? {}),
-        ...(options.permissionRequestTimeoutMs !== undefined
-          ? options.workerClientDeps?.permissionTimeoutMs === undefined
-            ? { permissionTimeoutMs: options.permissionRequestTimeoutMs }
-            : {}
-          : {}),
-        // Plan B5: acpx host ceilings ride the worker HOST process env (read
-        // by the embedding client at Runtime construction). Explicit test
-        // spawnEnv still wins on collision; unset policy contributes nothing.
-        spawnEnv: {
-          ...resolveHostPolicyEnv({
-            acpxMaxIncomingMessageBytes: options.acpxMaxIncomingMessageBytes,
-            acpxTerminalMaxOutputBytes: options.acpxTerminalMaxOutputBytes,
-          }),
-          ...(options.workerClientDeps?.spawnEnv ?? {}),
-        },
-        resolvePermissionRequest: (payload) => this.handlePermissionRequest(payload),
-        resolveElicitationRequest: (payload, signal) => this.handleElicitationRequest(payload, signal),
-      };
-      this.manager = new RuntimeWorkerManager({
-        entryPath: entry,
-        clientDeps: permissionDeps,
-        ...(fenceDir ? { fenceDir } : {}),
-      });
-    }
+    this.manager = new RuntimeSessionPool({
+      resolvePermissionRequest: (payload) => this.handlePermissionRequest(payload),
+      resolveElicitationRequest: (payload, signal) => this.handleElicitationRequest(payload, signal),
+    }, this.options.clientFactory);
     if (options.queueDir) {
       this.queueStore = new RuntimeQueueStore(options.queueDir);
     } else {
@@ -760,17 +687,31 @@ export class RuntimeEngine implements BridgeEngine {
     }
   }
 
+  /** Explicit service lifecycle: construction is inert until start(). */
+  start(): this {
+    if (this.lifecycle === "disposed") {
+      throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine has been disposed");
+    }
+    Object.assign(process.env, resolveHostPolicyEnv(this.options));
+    this.lifecycle = "started";
+    return this;
+  }
+
+  async dispose(): Promise<void> {
+    await this.shutdown();
+  }
+
   private durableRoot(): string {
     return this.options.durableRootDir ?? join(coreHomeDir(homedir()), "runtime");
   }
 
-  private workerKey(input: EngineSessionInput): string {
+  private sessionKey(input: EngineSessionInput): string {
     return input.logicalSessionId ?? input.name;
   }
 
   /**
    * xacpx-owned ACP session store directory: one JSON record per logical
-   * session, keyed by sessionKey. Shared verbatim with the worker and with the
+   * session, keyed by sessionKey. Shared verbatim with the session and with the
    * native-history reader, so a record written by one is readable by the other.
    */
   private sessionsDir(): string {
@@ -789,7 +730,7 @@ export class RuntimeEngine implements BridgeEngine {
     return this.queueStore;
   }
 
-  private scheduleIdleTtl(key: string, client: RuntimeWorkerClient): void {
+  private scheduleIdleTtl(key: string, client: RuntimeSession): void {
     const existing = this.idleTimers.get(key);
     if (existing) clearTimeout(existing);
     if (this.idleTtlMs <= 0) return;
@@ -806,7 +747,7 @@ export class RuntimeEngine implements BridgeEngine {
           return;
         }
       } catch {
-        // fail closed: if queue unreadable, do not cool — keep worker and surface on next operation
+        // fail closed: if queue unreadable, do not cool — keep session and surface on next operation
         return;
       }
       if (client.alive && (client.lifecycle === "idle" || client.lifecycle === "ready") && !this.hasActiveTurn(key)) {
@@ -828,7 +769,7 @@ export class RuntimeEngine implements BridgeEngine {
     options: { onEvent?: (event: EnginePromptStreamEvent) => void; media?: PromptMediaInput; toolEventMode?: string; toolEvents?: boolean; interactionId?: string },
   ): Promise<{ text: string }> {
     this.assertPermissionPlaneHealthy();
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const toolEventMode = options.toolEventMode ?? (options.toolEvents ? "structured" : "text");
     const renderText = toolEventMode === "text" || toolEventMode === "both";
     const renderStructured = toolEventMode === "structured" || toolEventMode === "both" || options.toolEvents === true;
@@ -839,7 +780,7 @@ export class RuntimeEngine implements BridgeEngine {
         const attachments = await buildRuntimeAttachments(options.media);
         // The user-facing Agent alias (input.agent), NOT the transport
         // selector (input.acpxAgent ?? input.agent) that buildEnsureParams
-        // uses for worker construction. ACP requires the client to identify
+        // uses for session construction. ACP requires the client to identify
         // the requesting Agent in terms the user recognises.
         const requestingAgentName = input.agent;
         const outcome = await client.request<{ result: XacpxTurnResult; finalText: string }>(
@@ -903,8 +844,7 @@ export class RuntimeEngine implements BridgeEngine {
 
   private kickDrain(input: EngineSessionInput): Promise<void> {
     if (this.shuttingDown) return Promise.resolve();
-    const key = this.workerKey(input);
-    if (this.recoveringModels.has(this.physicalFenceKeyForInput(input))) return Promise.resolve();
+    const key = this.sessionKey(input);
     if (this.queueSuspended.has(key)) return Promise.resolve();
     const existing = this.draining.get(key);
     if (existing) return existing;
@@ -927,7 +867,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   private async drainLoop(input: EngineSessionInput): Promise<void> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     if (this.queueSuspended.has(key)) {
       await this.consumeSuspendCool(key);
       return;
@@ -1000,12 +940,12 @@ export class RuntimeEngine implements BridgeEngine {
             if (cl.lifecycle === "stopped") {
               await this.manager?.release(key, cl).catch((e) => { throw toTeardownError(key, e); });
             } else {
-              throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP worker for "${key}" did not reach stopped after shutdown`);
+              throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP session for "${key}" did not reach stopped after shutdown`);
             }
             return;
           }
           if (cl.lifecycle === "stopped") await this.manager?.release(key, cl).catch((e) => { throw toTeardownError(key, e); });
-          else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP worker for "${key}" did not reach stopped after shutdown`);
+          else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP session for "${key}" did not reach stopped after shutdown`);
           this.lastMcpIdentity.delete(key);
           this.lastConstructionIdentity.delete(key);
           this.staleAfterTurn.delete(key);
@@ -1039,29 +979,8 @@ export class RuntimeEngine implements BridgeEngine {
         await this.executeRuntimeTurn(catalogInput, head.text, {});
         isTerminal = true;
       } catch (err) {
-        // Exact native omp model restore failure during a queued turn: every
-        // remaining FIFO head would hit the same native restore error. Persist-
-        // first suspend so the queue cannot spin through the failure; the next
-        // direct prompt is the resume path (accepted UX). The failed head stays
-        // for replay (non-terminal), never silently dropped. The restore error
-        // is retained as the suspend reason so users can see WHY the queue
-        // stalled (the drain loop itself is fire-and-forget: kickDrain swallows
-        // rejections, so without this the failure would be silent).
-        if (modelRestoreFailure(err) && resolveOmpRecoveryLaunch(catalogInput)) {
-          try {
-            await this.getQueueStore().setSuspended(key, true);
-            this.queueSuspended.add(key);
-            this.queueSuspendReasons.set(
-              key,
-              err instanceof Error ? err.message : String(err),
-            );
-          } catch (suspendErr) {
-            turnError = suspendErr;
-          }
-          isTerminal = false;
-        }
         // Only terminal turn results should dequeue (no acked loss). Crash/ambiguous (no terminal result) must keep head for replay.
-        else if (err instanceof RuntimeError) {
+        if (err instanceof RuntimeError) {
           const code = err.code;
           if (code === "RUNTIME_TURN_CANCELLED" || code === "RUNTIME_TURN_FAILED" || code === "RUNTIME_PERMISSION_DENIED") {
             isTerminal = true;
@@ -1124,9 +1043,9 @@ export class RuntimeEngine implements BridgeEngine {
     const key = payload.logicalSessionId;
     if (this.deleting.has(key) || this.shuttingDown) return { outcome: "reject_once" };
     if (payload.policyGeneration !== this.permissionGeneration) return { outcome: "reject_once" };
-    const worker = this.manager?.get(key);
-    if (!worker || !worker.alive) return { outcome: "reject_once" };
-    if (payload.workerGeneration !== worker.ref.generation) return { outcome: "reject_once" };
+    const session = this.manager?.get(key);
+    if (!session || !session.alive) return { outcome: "reject_once" };
+    if (payload.workerGeneration !== session.ref.generation) return { outcome: "reject_once" };
     if (this.options.onPermissionRequest) {
       try {
         const timeoutMs = this.options.permissionRequestTimeoutMs ?? 125_000;
@@ -1134,8 +1053,8 @@ export class RuntimeEngine implements BridgeEngine {
         // Re-check fencing after await (G → G+1 race)
         if (this.deleting.has(key) || this.shuttingDown) return { outcome: "reject_once" };
         if (payload.policyGeneration !== this.permissionGeneration) return { outcome: "reject_once" };
-        const curWorker = this.manager?.get(key);
-        if (!curWorker || curWorker.ref.generation !== payload.workerGeneration) return { outcome: "reject_once" };
+        const currentSession = this.manager?.get(key);
+        if (!currentSession || currentSession.ref.generation !== payload.workerGeneration) return { outcome: "reject_once" };
         const outcome = res?.outcome;
         if (outcome !== "allow_once" && outcome !== "allow_always" && outcome !== "reject_once" && outcome !== "reject_always" && outcome !== "cancel") {
           return { outcome: "reject_once" };
@@ -1161,14 +1080,14 @@ export class RuntimeEngine implements BridgeEngine {
     }
   }
 
-  private async handleElicitationRequest(payload: RuntimeWorkerElicitationRequestPayload, signal?: AbortSignal): Promise<RuntimeElicitationDecision> {
+  private async handleElicitationRequest(payload: RuntimeSessionElicitationRequestPayload, signal?: AbortSignal): Promise<RuntimeElicitationDecision> {
     const key = payload.logicalSessionId;
     if (this.deleting.has(key) || this.shuttingDown) return { action: "cancel" };
-    const worker = this.manager?.get(key);
-    if (!worker || !worker.alive) return { action: "cancel" };
-    // Worker-generation fencing: a decision for a recycled worker must never
+    const session = this.manager?.get(key);
+    if (!session || !session.alive) return { action: "cancel" };
+    // Session-generation fencing: a decision for a recycled session must never
     // reach the live prompt.
-    if (payload.workerGeneration !== worker.ref.generation) return { action: "cancel" };
+    if (payload.workerGeneration !== session.ref.generation) return { action: "cancel" };
     if (this.options.onElicitationRequest) {
       // The outbound call is cancellable by request id: when the agent
       // withdraws this single elicitation/create the bridge aborts the
@@ -1187,10 +1106,10 @@ export class RuntimeEngine implements BridgeEngine {
           timeoutMs,
           () => new Error("elicitation UI timeout"),
         );
-        // Re-check fencing after the await (worker/generation/shutdown race).
+        // Re-check fencing after the await (session/generation/shutdown race).
         if (this.deleting.has(key) || this.shuttingDown) return { action: "cancel" };
-        const curWorker = this.manager?.get(key);
-        if (!curWorker || curWorker.ref.generation !== payload.workerGeneration) return { action: "cancel" };
+        const currentSession = this.manager?.get(key);
+        if (!currentSession || currentSession.ref.generation !== payload.workerGeneration) return { action: "cancel" };
         if (
           !decision
           || (decision.action !== "accept" && decision.action !== "decline" && decision.action !== "cancel")
@@ -1212,12 +1131,12 @@ export class RuntimeEngine implements BridgeEngine {
     return (last.mcpCoordinatorSession ?? null) !== (requested.mcpCoordinatorSession ?? null) || (last.mcpSourceHandle ?? null) !== (requested.mcpSourceHandle ?? null);
   }
 
-  private isStaleActiveForDrain(client: RuntimeWorkerClient | undefined): boolean {
+  private isStaleActiveForDrain(client: RuntimeSession | undefined): boolean {
     if (!client) return false;
     return client.lifecycle === "busy" || !!client.hasInFlight;
   }
 
-  private isStaleActiveForInjectOrCheck(key: string, client: RuntimeWorkerClient | undefined, excludeCurrentTurn = false): boolean {
+  private isStaleActiveForInjectOrCheck(key: string, client: RuntimeSession | undefined, excludeCurrentTurn = false): boolean {
     const activeCount = this.activeTurns.get(key) ?? 0;
     const hasActive = excludeCurrentTurn ? activeCount > 1 : activeCount > 0;
     if (hasActive || this.draining.has(key)) return true;
@@ -1226,7 +1145,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   private async checkMcpStaleAndRotate(input: EngineSessionInput, forPromptActiveCheck: boolean): Promise<boolean> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const requestedMcp = { mcpCoordinatorSession: input.mcpCoordinatorSession, mcpSourceHandle: input.mcpSourceHandle };
     const lastMcp = this.lastMcpIdentity.get(key);
     const isMcpStale = this.isMcpStale(lastMcp, requestedMcp);
@@ -1243,9 +1162,9 @@ export class RuntimeEngine implements BridgeEngine {
     }
     await existingClient.shutdown().catch((e) => { throw toTeardownError(key, e); });
     if (existingClient.lifecycle === "stopped") await this.manager?.release(key, existingClient).catch((e) => { throw toTeardownError(key, e); });
-    else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP worker for "${key}" did not reach stopped after shutdown`);
+    else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP session for "${key}" did not reach stopped after shutdown`);
     this.lastMcpIdentity.delete(key);
-    // The replacement worker re-registers its (new-MCP) construction
+    // The replacement session re-registers its (new-MCP) construction
     // identity on its first accepted ensure; drop the stale entry so the
     // construction check cannot double-rotate behind the MCP rotation.
     this.lastConstructionIdentity.delete(key);
@@ -1260,13 +1179,13 @@ export class RuntimeEngine implements BridgeEngine {
    * for xacpx-owned control keys it removed) cross into agentProcessEnv.
    * The inherited parent remainder stays out, so persisted session env
    * keeps its upstream precedence. `undefined` for drivers with no overlay
-   * — the common case, and the only one with zero worker-recycle churn on
+   * — the common case, and the only one with zero session-recycle churn on
    * host env drift. Upstream snapshots this at Runtime construction; it is
-   * part of the immutable construction identity on both sides of the worker
+   * part of the immutable construction identity on both sides of the session
    * boundary.
    */
   private resolveAgentProcessEnv(input: EngineSessionInput): Record<string, string> | undefined {
-    // One resolver invocation per call (see withWorker's single snapshot).
+    // One resolver invocation per call (see withSession's single snapshot).
     // The default path resolves overlay + provenance together, so even a
     // same-value intentional write (e.g. an explicit session model matching
     // an inherited ANTHROPIC_MODEL) rides above persisted session env. An
@@ -1287,11 +1206,11 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   /**
-   * Host-side mirror of the worker's ensureIdentityKey (plan §3-R1): the
-   * exact Runtime-construction fields the worker treats as immutable launch
+   * Host-side mirror of the session's ensureIdentityKey (plan §3-R1): the
+   * exact Runtime-construction fields the session treats as immutable launch
    * identity. Derived with the same rules as buildEnsureParams (runtime
    * agent name = acpxAgent ?? agent; overrides from agentArgv ?? rawCommand;
-   * stateDir = runtimeStateRoot), so a key the worker would accept always
+   * stateDir = runtimeStateRoot), so a key the session would accept always
    * matches the stored key. B1: the resolved agentProcessEnv overlay joins
    * the identity on both sides (via agentProcessEnvIdentityKey). The caller
    * MUST pass the same snapshot that buildEnsureParams receives for this
@@ -1299,7 +1218,7 @@ export class RuntimeEngine implements BridgeEngine {
    * the recorded identity from the sent params. Mutable per-invocation
    * parameters (effort, resumeSessionId, permission snapshot) are excluded
    * on both sides; model feeds env resolution, so a model change that
-   * alters the overlay recycles the worker.
+   * alters the overlay recycles the session.
    */
   private constructionIdentityForInput(input: EngineSessionInput, agentProcessEnv: Record<string, string> | undefined): string {
     const runtimeAgentName = input.acpxAgent ?? input.agent;
@@ -1319,27 +1238,27 @@ export class RuntimeEngine implements BridgeEngine {
       input.mcpSourceHandle ?? null,
       agentProcessEnvIdentityKey(agentProcessEnv),
       // acpx 0.21: the agent-child env policy is Runtime-construction state
-      // on the engine side; a config change must recycle warm workers.
+      // on the engine side; a config change must recycle warm sessions.
       agentEnvListIdentityKey(this.options.agentEnvAllow),
       agentEnvListIdentityKey(this.options.agentEnvBlock),
     ]);
   }
 
   private async checkConstructionStaleAndRotate(input: EngineSessionInput, agentProcessEnv: Record<string, string> | undefined): Promise<boolean> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const requested = this.constructionIdentityForInput(input, agentProcessEnv);
     // Accepted identity wins; while the first ensure RPC is still
     // outstanding, fall back to its synchronously-published in-flight
     // identity so a drifted concurrent op fails fast exactly like the
-    // settled path (the worker itself would reject it), while an
-    // identical op joins. Without the fallback the window between "worker
+    // settled path (the session itself would reject it), while an
+    // identical op joins. Without the fallback the window between "session
     // alive/busy" and "ensure accepted" would look identity-free and let
-    // drifted reuse slip through to a guaranteed worker mismatch.
+    // drifted reuse slip through to a guaranteed session mismatch.
     const registered = this.lastConstructionIdentity.get(key) ?? this.ensureInFlightIdentity.get(key);
     if (!registered || registered === requested) return false;
     const existingClient = this.manager?.get(key);
-    // Registered identity without a live worker heals on the next ensure
-    // (ensureSessionHandle re-registers after the worker accepts).
+    // Registered identity without a live session heals on the next ensure
+    // (ensureSessionHandle re-registers after the session accepts).
     if (!existingClient) return false;
     const isActive = this.isStaleActiveForInjectOrCheck(key, existingClient, false);
     if (isActive) {
@@ -1348,7 +1267,7 @@ export class RuntimeEngine implements BridgeEngine {
     }
     await existingClient.shutdown().catch((e) => { throw toTeardownError(key, e); });
     if (existingClient.lifecycle === "stopped") await this.manager?.release(key, existingClient).catch((e) => { throw toTeardownError(key, e); });
-    else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale construction worker for "${key}" did not reach stopped after shutdown`);
+    else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale construction session for "${key}" did not reach stopped after shutdown`);
     this.lastConstructionIdentity.delete(key);
     this.staleAfterTurn.delete(key);
     return true;
@@ -1358,42 +1277,43 @@ export class RuntimeEngine implements BridgeEngine {
    * Local sibling-alias handoff for one shared physical acpx session. Two
    * logical aliases with the same sessionKey/cwd/agent identity share one
    * physical fence by design ("shared-physical aliases contend for one
-   * fence"), but the worker registry is logical-keyed and cannot tell "my
+   * fence"), but the session registry is logical-keyed and cannot tell "my
    * own sibling's live admitted fence" from cross-host stale ownership —
    * without this check the newcomer burns the cross-host self-discharge
    * wait (up to 90s) and refuses, even though the owner is provably our
-   * own worker. The fence itself is never relaxed and no second owner is
+   * own session. The fence itself is never relaxed and no second owner is
    * ever spawned: idle sibling → verified shutdown + release under the
    * sibling's mapping (retires the shared fence generation-guarded) before
    * this key acquires; busy sibling → fail fast so the caller retries after
    * the sibling settles, at which point the idle path hands off.
    */
   private async checkSiblingPhysicalOwnerAndHandoff(input: EngineSessionInput): Promise<boolean> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const requested = this.physicalFenceKeyForInput(input);
-    this.assertModelRecoveryIdle(input);
     const sibling = this.manager?.findSiblingPhysicalOwner(requested, key);
     if (!sibling) return false;
     const siblingActive =
       this.isStaleActiveForInjectOrCheck(sibling.logicalKey, sibling.client, false) ||
       sibling.client.lifecycle === "cooling";
     if (siblingActive) {
-      throw new RuntimeError("RUNTIME_PHYSICAL_OWNER_BUSY", `physical session for "${key}" is owned by warm sibling worker "${sibling.logicalKey}" with an active turn; retry after it settles`);
+      throw new RuntimeError("RUNTIME_PHYSICAL_OWNER_BUSY", `physical session for "${key}" is owned by warm sibling session "${sibling.logicalKey}" with an active turn; retry after it settles`);
     }
     await sibling.client.shutdown().catch((e) => { throw toTeardownError(key, e); });
     if (sibling.client.lifecycle === "stopped") await this.manager?.release(sibling.logicalKey, sibling.client).catch((e) => { throw toTeardownError(key, e); });
-    else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `sibling worker for "${key}" did not reach stopped after shutdown`);
+    else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `sibling session for "${key}" did not reach stopped after shutdown`);
     this.lastConstructionIdentity.delete(sibling.logicalKey);
     return true;
   }
 
-  private async ensureWorker(input: EngineSessionInput, modelRecoverySync = false): Promise<RuntimeWorkerClient> {
-    if (!modelRecoverySync) this.assertModelRecoveryIdle(input);
+  private async ensureRuntimeSession(input: EngineSessionInput): Promise<RuntimeSession> {
+    if (this.lifecycle !== "started") {
+      throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is not started");
+    }
     if (!this.isRuntimeEligible()) {
       throw new RuntimeError("RUNTIME_ENGINE_UNSUPPORTED", "runtime ineligible: nonInteractivePermissions=fail or escalate policy requires CLI");
     }
     if (!this.manager) {
-      throw new WorkerUnavailableError("RuntimeEngine has no worker manager (worker entry not built)");
+      throw new RuntimeSessionUnavailableError("RuntimeEngine has no session manager (session entry not built)");
     }
     // G2 physical single-owner (plan §43 / review G2): STABLE physical fence key.
     // The durable ownership fence MUST be stable across:
@@ -1405,7 +1325,7 @@ export class RuntimeEngine implements BridgeEngine {
     // adapter tree is still unverified. Fix: hash the normalized physical
     // identity (sessionKey + cwd + agentCommand) — computable before the
     // record exists and identical after.
-    const logicalKey = this.workerKey(input);
+    const logicalKey = this.sessionKey(input);
     const existing = this.acquiring.get(logicalKey);
     if (existing) return existing;
 
@@ -1417,7 +1337,7 @@ export class RuntimeEngine implements BridgeEngine {
     // Also note the identity-guarded delete below: without it an earlier
     // settle could erase a newer caller's entry and widen the race.
     const manager = this.manager;
-    const acquire = (async (): Promise<RuntimeWorkerClient> => {
+    const acquire = (async (): Promise<RuntimeSession> => {
       // Fail-closed validation: an unreadable store blocks spawn (G4). This
       // runs before the fence claim so we never spawn over unverifiable
       // ownership evidence.
@@ -1429,7 +1349,6 @@ export class RuntimeEngine implements BridgeEngine {
         );
       }
       const physicalFenceKey = this.physicalFenceKeyForInput(input);
-      if (!modelRecoverySync) this.assertModelRecoveryIdle(input);
       const client = await manager.acquire(logicalKey, physicalFenceKey);
       if (recordLookup.kind === "found") {
         this.recordIds.set(logicalKey, recordLookup.recordId);
@@ -1452,24 +1371,22 @@ export class RuntimeEngine implements BridgeEngine {
   private physicalFenceKeyForInput(input: EngineSessionInput): string {
     return physicalFenceKeyForSession(input);
   }
-  private async withWorker<T>(input: EngineSessionInput, run: (client: RuntimeWorkerClient, agentProcessEnv: Record<string, string> | undefined) => Promise<T>): Promise<T> {
-    const key = this.workerKey(input);
-    this.assertModelRecoveryIdle(input);
+  private async withSession<T>(input: EngineSessionInput, run: (client: RuntimeSession, agentProcessEnv: Record<string, string> | undefined) => Promise<T>): Promise<T> {
+    const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
     this.assertLifecycleEpoch(key, _lifecycleEpochAtEntry);
-    this.assertModelRecoveryIdle(input);
     const physicalKey = this.physicalFenceKeyForInput(input);
     this.physicalBusinessOps.set(physicalKey, (this.physicalBusinessOps.get(physicalKey) ?? 0) + 1);
     this.incBusinessOp(key);
-    let client: RuntimeWorkerClient | undefined;
+    let client: RuntimeSession | undefined;
     try {
       // Single construction snapshot per op: the rotation check, the ensure
       // params, and the recorded identity all observe this one resolution, so
       // a mid-flight settings mutation cannot split the recorded identity
-      // from the params the worker snapshots. Resolved INSIDE the balance
+      // from the params the session snapshots. Resolved INSIDE the balance
       // scope: a throwing resolver (e.g. failed Claude profile FS work) must
       // still reach the finally below, or its phantom count would block every
       // later permission policy transition with RUNTIME_PERMISSION_BUSY.
@@ -1477,7 +1394,7 @@ export class RuntimeEngine implements BridgeEngine {
       try {
         await this.checkMcpStaleAndRotate(input, false);
         // Construction-identity drift (hot-updated agent command / workspace
-        // cwd) rotates the warm worker BEFORE acquire: the worker would
+        // cwd) rotates the warm session BEFORE acquire: the session would
         // otherwise fail closed on every subsequent ensure until TTL.
         await this.checkConstructionStaleAndRotate(input, agentProcessEnv);
         // owned by another local logical key must be handed off BEFORE
@@ -1491,35 +1408,35 @@ export class RuntimeEngine implements BridgeEngine {
           this.idleTimers.delete(key);
         }
         this.assertLifecycleEpoch(key, _lifecycleEpochAtEntry);
-        client = await this.ensureWorker(input);
+        client = await this.ensureRuntimeSession(input);
         if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
           try {
             await client.terminate().catch((e) => { throw toTeardownError(key, e); });
             if (client.lifecycle === "stopped") {
               await this.manager?.release(key, client).catch((e) => { throw toTeardownError(key, e); });
             } else {
-              throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost worker for "${key}" did not reach stopped after terminate`);
+              throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost session for "${key}" did not reach stopped after terminate`);
             }
           } catch (termErr) {
             if (termErr instanceof RuntimeError && termErr.code === "RUNTIME_WORKER_TEARDOWN_PENDING") throw termErr;
-            throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost worker teardown failed for "${key}": ${termErr instanceof Error ? termErr.message : String(termErr)}`);
+            throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost session teardown failed for "${key}": ${termErr instanceof Error ? termErr.message : String(termErr)}`);
           }
           throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
         }
         this.lastMcpIdentity.set(key, { mcpCoordinatorSession: input.mcpCoordinatorSession, mcpSourceHandle: input.mcpSourceHandle });
       } catch (error) {
         if (error instanceof RuntimeError) throw error;
-        if (error instanceof WorkerTeardownPendingError) {
+        if (error instanceof RuntimeSessionTeardownPendingError) {
           this.assertLifecycleEpoch(key, _lifecycleEpochAtEntry);
-          // A cooling worker needs room to finish stopping before the retry
-          // proceeds or fails closed. freeWarmProcess returns while its worker
+          // A cooling session needs room to finish stopping before the retry
+          // proceeds or fails closed. freeWarmProcess returns while its session
           // still cools, and Windows Job teardown costs an order of magnitude
           // more than a POSIX process-group signal. The flat 300ms budget
           // expired mid-teardown and failed the prompt that follows an archive.
-          // Windows waits on the bound waitForWorkerQuiescence already uses;
+          // Windows waits on the bound waitForSessionQuiescence already uses;
           // POSIX keeps 300ms.
           const graceMs =
-            process.platform === "win32" ? (this.options.workerQuiescenceTimeoutMs ?? 8_000) : 300;
+            process.platform === "win32" ? (this.options.sessionQuiescenceTimeoutMs ?? 8_000) : 300;
           const start = Date.now();
           while (Date.now() - start < graceMs) {
             const existing = this.manager?.get(key);
@@ -1534,31 +1451,31 @@ export class RuntimeEngine implements BridgeEngine {
           }
           this.assertLifecycleEpoch(key, _lifecycleEpochAtEntry);
           try {
-            client = await this.ensureWorker(input);
+            client = await this.ensureRuntimeSession(input);
             if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
               try {
                 await client.terminate().catch((e) => { throw toTeardownError(key, e); });
                 if (client.lifecycle === "stopped") {
                   await this.manager?.release(key, client).catch((e) => { throw toTeardownError(key, e); });
                 } else {
-                  throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost worker for "${key}" did not reach stopped after terminate`);
+                  throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost session for "${key}" did not reach stopped after terminate`);
                 }
               } catch (termErr) {
                 if (termErr instanceof RuntimeError && termErr.code === "RUNTIME_WORKER_TEARDOWN_PENDING") throw termErr;
-                throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost worker teardown failed for "${key}": ${termErr instanceof Error ? termErr.message : String(termErr)}`);
+                throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `ghost session teardown failed for "${key}": ${termErr instanceof Error ? termErr.message : String(termErr)}`);
               }
               throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
             }
             this.lastMcpIdentity.set(key, { mcpCoordinatorSession: input.mcpCoordinatorSession, mcpSourceHandle: input.mcpSourceHandle });
           } catch (retryError) {
             if (retryError instanceof RuntimeError) throw retryError;
-            if (retryError instanceof WorkerTeardownPendingError) {
+            if (retryError instanceof RuntimeSessionTeardownPendingError) {
               throw new RuntimeError(retryError.code, retryError.message);
             }
-            throw new WorkerUnavailableError(retryError instanceof Error ? retryError.message : String(retryError));
+            throw new RuntimeSessionUnavailableError(retryError instanceof Error ? retryError.message : String(retryError));
           }
         } else {
-          throw new WorkerUnavailableError(error instanceof Error ? error.message : String(error));
+          throw new RuntimeSessionUnavailableError(error instanceof Error ? error.message : String(error));
         }
       }
       try {
@@ -1566,15 +1483,15 @@ export class RuntimeEngine implements BridgeEngine {
         const result = await run(client, agentProcessEnv);
         return result;
       } catch (error) {
-        if (error instanceof WorkerCrashError) {
+        if (error instanceof RuntimeSessionCrashError) {
           if (client) client.lifecycle = "failed";
-        } else if (error instanceof WorkerRpcError && error.code === "RUNTIME_WORKER_POISONED_INIT") {
-          // Poisoned-init (worker refuses every future ensure after its first
+        } else if (error instanceof RuntimeSessionRpcError && error.code === "RUNTIME_WORKER_POISONED_INIT") {
+          // Poisoned-init (session refuses every future ensure after its first
           // initialization failed): warm reuse would break the session until
-          // TTL/daemon restart. Recycle the worker — terminate + release under
+          // TTL/daemon restart. Recycle the session — terminate + release under
           // the existing fence lifecycle — so the next request spawns a fresh
-          // worker. The original poisoned error still propagates to the caller.
-          await this.recyclePoisonedWorker(key, client);
+          // session. The original poisoned error still propagates to the caller.
+          await this.recyclePoisonedSession(key, client);
         }
         throw toStableRuntimeError(error);
       } finally {
@@ -1603,7 +1520,7 @@ export class RuntimeEngine implements BridgeEngine {
                 staleError = toTeardownError(key, e);
               }
             } else {
-              staleError = new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP worker for "${key}" did not reach stopped after shutdown`);
+              staleError = new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP session for "${key}" did not reach stopped after shutdown`);
             }
           }
           if (!staleError) this.lastMcpIdentity.delete(key);
@@ -1625,15 +1542,15 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   /**
-   * Recycle a worker whose runtime initialization poisoned it: the worker
+   * Recycle a session whose runtime initialization poisoned it: the session
    * sets initFailed and refuses every subsequent ensure, so the only healthy
    * path is terminate + release (under the existing fence lifecycle) and a
-   * fresh worker on the next request. Best-effort by design — a concurrent
+   * fresh session on the next request. Best-effort by design — a concurrent
    * caller may already have terminated/released the same client, and a
-   * cooling worker self-heals through the WorkerTeardownPending retry path
-   * in withWorker. The caller's original error is unaffected either way.
+   * cooling session self-heals through the RuntimeSessionTeardownPending retry path
+   * in withSession. The caller's original error is unaffected either way.
    */
-  private async recyclePoisonedWorker(key: string, client: RuntimeWorkerClient | undefined): Promise<void> {
+  private async recyclePoisonedSession(key: string, client: RuntimeSession | undefined): Promise<void> {
     if (!client || !client.alive) return;
     try {
       await client.terminate();
@@ -1657,10 +1574,10 @@ export class RuntimeEngine implements BridgeEngine {
           ? input.rawCommand
           : undefined;
     // agentProcessEnv arrives as the op's single construction snapshot (see
-    // withWorker): never re-resolve here, or params could split from the
+    // withSession): never re-resolve here, or params could split from the
     // recorded identity under a mid-flight settings mutation.
     return {
-      logicalSessionId: this.workerKey(input),
+      logicalSessionId: this.sessionKey(input),
       sessionKey: input.name,
       agent: runtimeAgentName,
       cwd: input.cwd,
@@ -1675,15 +1592,15 @@ export class RuntimeEngine implements BridgeEngine {
       ...(this.permissionGeneration > 0 ? { permissionGeneration: this.permissionGeneration } : {}),
       ...(input.mcpCoordinatorSession ? { mcpCoordinatorSession: input.mcpCoordinatorSession } : {}),
       ...(input.mcpSourceHandle ? { mcpSourceHandle: input.mcpSourceHandle } : {}),
-      // G9 truthful capability: the worker advertises ACP form elicitation
+      // G9 truthful capability: the session advertises ACP form elicitation
       // ONLY when the daemon has a real form-capable channel. Otherwise the
-      // worker advertises nothing and the agent is never told it can ask.
+      // session advertises nothing and the agent is never told it can ask.
       ...(this.options.elicitationInteractionCapable === true ? { elicitationModes: ["form"] as const } : { elicitationModes: [] as const }),
       // B1: child-only overlay, resolved once above so params and the
       // identity mirror observe the same snapshot.
       ...(agentProcessEnv ? { agentProcessEnv } : {}),
       // acpx 0.21 agent-child env policy: engine-level and constant for the
-      // engine's lifetime, forwarded to every worker so the Runtime
+      // engine's lifetime, forwarded to every session so the Runtime
       // construction and the identity mirror agree.
       ...(this.options.agentEnvAllow !== undefined ? { agentProcessEnvAllow: this.options.agentEnvAllow } : {}),
       ...(this.options.agentEnvBlock !== undefined ? { agentProcessEnvBlock: this.options.agentEnvBlock } : {}),
@@ -1692,17 +1609,17 @@ export class RuntimeEngine implements BridgeEngine {
 
   private async ensureSessionHandle(
     input: EngineSessionInput,
-    client: RuntimeWorkerClient,
+    client: RuntimeSession,
     agentProcessEnv: Record<string, string> | undefined,
     options?: { resumeSessionId?: string },
   ): Promise<{ acpxRecordId?: string }> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     // Same snapshot as the params below: the recorded identity always
-    // describes what this RPC actually sends the worker.
+    // describes what this RPC actually sends the session.
     const identity = this.constructionIdentityForInput(input, agentProcessEnv);
     // Visible synchronously to concurrent rotation checks: the accepted
     // entry below only lands after the ensure RPC round-trips, but the
-    // worker is already alive/busy by then.
+    // session is already alive/busy by then.
     this.ensureInFlightIdentity.set(key, identity);
     try {
       const handle = await client.request<{ sessionKey: string; acpxRecordId?: string; agentSessionId?: string }>(
@@ -1715,9 +1632,9 @@ export class RuntimeEngine implements BridgeEngine {
       if (handle.acpxRecordId) {
         this.recordIds.set(key, handle.acpxRecordId);
       }
-      // The worker accepted these params: record the construction identity it
+      // The session accepted these params: record the construction identity it
       // now owns, so later warm reuse can detect drift without asking the
-      // worker (which would fail closed on every call until TTL).
+      // session (which would fail closed on every call until TTL).
       this.lastConstructionIdentity.set(key, identity);
       return handle;
     } finally {
@@ -1729,7 +1646,7 @@ export class RuntimeEngine implements BridgeEngine {
 
   async hasSession(input: EngineSessionInput): Promise<{ exists: boolean }> {
     // Record lookup must NOT heat a cold session (plan §39).
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     if (this.manager?.isWarm(key)) {
       return { exists: true };
     }
@@ -1774,7 +1691,7 @@ export class RuntimeEngine implements BridgeEngine {
 
   /**
    * Agent-level discovery: the live session's own ACP `session/list` when a
-   * worker is warm, otherwise the sessions this daemon already knows for the
+   * session is warm, otherwise the sessions this daemon already knows for the
    * requested workspace. Returning undefined means "nothing native to list",
    * so the caller keeps serving the query from the legacy CLI lane.
    */
@@ -1837,7 +1754,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   /**
-   * Run one worker operation that first ensures the session, dropping a saved model or
+   * Run one session operation that first ensures the session, dropping a saved model or
    * reasoning effort the agent does not advertise.
    *
    * Both are per-session overrides the Runtime replays on a cold session. A Bot (or a
@@ -1846,21 +1763,21 @@ export class RuntimeEngine implements BridgeEngine {
    * either one otherwise makes the session permanently uncreatable. Retrying without
    * the rejected override lets the agent use its own default instead.
    *
-   * The model retry must go back through `withWorker`: a failed model application
-   * poisons that worker (`RUNTIME_WORKER_POISONED_INIT`) because the adapter may retain a
-   * native ACP owner it cannot prove dead, and `withWorker` recycles it so the retry
+   * The model retry must go back through `withSession`: a failed model application
+   * poisons that session (`RUNTIME_WORKER_POISONED_INIT`) because the adapter may retain a
+   * native ACP owner it cannot prove dead, and `withSession` recycles it so the retry
    * lands on a fresh one.
    */
   private async withEnsuredSession<T>(
     input: EngineSessionInput,
-    run: (client: RuntimeWorkerClient, agentProcessEnv: Record<string, string> | undefined) => Promise<T>,
+    run: (client: RuntimeSession, agentProcessEnv: Record<string, string> | undefined) => Promise<T>,
     options?: { resumeSessionId?: string },
   ): Promise<T> {
     const attempt = (overrides: { model?: string; effort?: string }) => {
       // Spread `overrides` LAST and always carry both keys: `{...input, model}` would keep
       // `input.effort` (the very value being rejected) and the retry would fail again.
       const attemptInput: EngineSessionInput = { ...input, model: overrides.model, effort: overrides.effort };
-      return this.withWorker(attemptInput, async (client, agentProcessEnv) => {
+      return this.withSession(attemptInput, async (client, agentProcessEnv) => {
         await this.ensureSessionHandle(attemptInput, client, agentProcessEnv, options);
         return await run(client, agentProcessEnv);
       });
@@ -1889,11 +1806,11 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async ensureSession(input: EngineSessionInput): Promise<Record<string, never>> {
-    this.sessionCatalog.set(this.workerKey(input), input);
+    this.sessionCatalog.set(this.sessionKey(input), input);
     await this.withEnsuredSession(input, async () => ({}));
     // PR6: after ensure, if durable queue has pending items (bridge restart recovery), kick drain
     try {
-      if (this.queueStore && await this.queueStore.hasPending(this.workerKey(input))) {
+      if (this.queueStore && await this.queueStore.hasPending(this.sessionKey(input))) {
         this.kickDrain(input).catch(() => {});
       }
     } catch {}
@@ -1901,7 +1818,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async resumeAgentSession(input: EngineSessionInput & { agentSessionId: string }): Promise<Record<string, never>> {
-    this.sessionCatalog.set(this.workerKey(input), input);
+    this.sessionCatalog.set(this.sessionKey(input), input);
     await this.withEnsuredSession(input, async () => ({}), { resumeSessionId: input.agentSessionId });
     return {};
   }
@@ -1910,13 +1827,11 @@ export class RuntimeEngine implements BridgeEngine {
     onEvent?: (event: EnginePromptStreamEvent) => void,
   ): Promise<{ text: string }> {
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
-    this.assertModelRecoveryIdle(input);
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
-    this.assertModelRecoveryIdle(input);
     if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
       throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
     }
@@ -1960,7 +1875,7 @@ export class RuntimeEngine implements BridgeEngine {
     } finally {
       try {
         this.decActiveTurn(key);
-      // PR8: retire stale MCP worker after the active turn has truly settled (activeTurns cleared) — fail-closed on teardown uncertainty
+      // PR8: retire stale MCP session after the active turn has truly settled (activeTurns cleared) — fail-closed on teardown uncertainty
       if (this.staleAfterTurn.has(key)) {
         this.lastConstructionIdentity.delete(key);
         this.staleAfterTurn.delete(key);
@@ -1968,7 +1883,7 @@ export class RuntimeEngine implements BridgeEngine {
         if (staleClient) {
           await staleClient.shutdown().catch((e) => { throw toTeardownError(key, e); });
           if (staleClient.lifecycle === "stopped") await this.manager?.release(key, staleClient).catch((e) => { throw toTeardownError(key, e); });
-          else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP worker for "${key}" did not reach stopped after shutdown`);
+          else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP session for "${key}" did not reach stopped after shutdown`);
           this.lastMcpIdentity.delete(key);
         }
       }
@@ -2003,13 +1918,11 @@ export class RuntimeEngine implements BridgeEngine {
   async injectMessage(input: EngineInjectInput): Promise<{ status: "queued"; modeUsed: "queue"; queueItemId: string }> {
     this.assertPermissionPlaneHealthy();
     if (this.shuttingDown) throw new RuntimeError("RUNTIME_INIT_FAILED", "runtime engine is shutting down");
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const _lifecycleEpochAtEntry = this.deleteGenerations.get(key) ?? 0;
-    this.assertModelRecoveryIdle(input);
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
-    this.assertModelRecoveryIdle(input);
     if (this.deleting.has(key) || (this.deleteGenerations.get(key) ?? 0) !== _lifecycleEpochAtEntry) {
       throw new RuntimeError("RUNTIME_INIT_FAILED", `session "${key}" is being deleted`);
     }
@@ -2031,7 +1944,7 @@ export class RuntimeEngine implements BridgeEngine {
       mcpCoordinatorSession: (input as unknown as EngineSessionInput).mcpCoordinatorSession,
       mcpSourceHandle: (input as unknown as EngineSessionInput).mcpSourceHandle,
     } as EngineSessionInput);
-    // PR8: stale MCP check for inject — never execute B on A worker (converged via isMcpStale)
+    // PR8: stale MCP check for inject — never execute B on A session (converged via isMcpStale)
     {
       const lastMcp = this.lastMcpIdentity.get(key);
       const reqMcp = { mcpCoordinatorSession: (input as unknown as EngineSessionInput).mcpCoordinatorSession, mcpSourceHandle: (input as unknown as EngineSessionInput).mcpSourceHandle };
@@ -2044,7 +1957,7 @@ export class RuntimeEngine implements BridgeEngine {
         } else if (cl) {
           await cl.shutdown().catch((e) => { throw toTeardownError(key, e); });
           if (cl.lifecycle === "stopped") await this.manager?.release(key, cl).catch((e) => { throw toTeardownError(key, e); });
-          else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP worker for "${key}" did not reach stopped after shutdown`);
+          else throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `stale MCP session for "${key}" did not reach stopped after shutdown`);
           this.lastMcpIdentity.delete(key);
           this.lastConstructionIdentity.delete(key);
           this.staleAfterTurn.delete(key);
@@ -2065,7 +1978,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async setMode(input: EngineSessionInput & { modeId: string }) {
-    await this.withWorker(input, async (client, agentProcessEnv) => {
+    await this.withSession(input, async (client, agentProcessEnv) => {
       await this.ensureSessionHandle(input, client, agentProcessEnv);
       await client.request("setMode", { mode: input.modeId });
       return {};
@@ -2074,134 +1987,20 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async setModel(input: EngineSessionInput & { modelId: string }) {
-    const sessionKey = this.workerKey(input);
-    await this.withWorker(input, async (client, agentProcessEnv) => {
+    const sessionKey = this.sessionKey(input);
+    await this.withSession(input, async (client, agentProcessEnv) => {
       try {
         await this.ensureSessionHandle(input, client, agentProcessEnv);
         await client.request("setModel", { model: input.modelId });
       } catch (error) {
         // Failed (often timed-out) mutation: authoritative value is unknown.
         this.markSessionMetadataStale(sessionKey);
-        if (!modelRestoreFailure(error) || !resolveOmpRecoveryLaunch(input)) throw error;
-        await this.recoverNativeModelRestore(input, error, agentProcessEnv);
+        throw error;
       }
       this.patchSessionMetadata(sessionKey, { model: input.modelId });
       return {};
     });
     return {};
-  }
-
-  /**
-   * Explicit omp model restore recovery (accepted UX): the warm worker's resume
-   * failed with the exact `Could not restore model <id>` error. Stop the worker
-   * (fence RETAINED — no release, so no second owner can admit while the native
-   * helper runs), prove no acpx queue owner remains, relaunch omp natively to
-   * persist the requested model, then recreate the worker and re-apply the model
-   * through the normal setConfigOption path. Never replays a prompt and never
-   * releases the durable queue: the queue stays suspended until the next direct
-   * prompt resumes it.
-   */
-  private async recoverNativeModelRestore(input: EngineSessionInput & { modelId: string }, cause: unknown, agentProcessEnv: Record<string, string> | undefined): Promise<void> {
-    const key = this.workerKey(input);
-    const epoch = this.deleteGenerations.get(key) ?? 0;
-    const physicalKey = this.physicalFenceKeyForInput(input);
-    this.assertModelRecoveryIdle(input);
-    // One native writer: refuse an active turn or drain instead of killing it.
-    if (this.hasActiveTurn(key) || this.draining.has(key) || (this.physicalBusinessOps.get(physicalKey) ?? 0) > 1) {
-      throw new RuntimeError(
-        "RUNTIME_WORKER_TEARDOWN_PENDING",
-        `cannot restore model for session "${key}" while a turn or queue drain is active; retry after it settles`,
-      );
-    }
-    for (const [otherKey, session] of this.sessionCatalog) {
-      if (otherKey !== key && this.physicalFenceKeyForInput(session) === physicalKey && (this.hasActiveTurn(otherKey) || this.draining.has(otherKey) || this.acquiring.has(otherKey))) {
-        throw new RuntimeError("RUNTIME_PHYSICAL_OWNER_BUSY", `physical session for "${key}" has operations in flight for "${otherKey}"; retry after they settle`);
-      }
-    }
-    this.recoveringModels.add(physicalKey);
-    let releaseTurn: (() => void) | undefined;
-    try {
-      releaseTurn = await this.acquireTurnLease(key);
-      this.assertLifecycleEpoch(key, epoch);
-      // Native id resolved from the persisted acpx record only — never through
-      // an ensure/status on the broken native session.
-      const native = await this.resolveNativeAgentSessionId(input);
-      if (!native) {
-        throw new RuntimeError(
-          "RUNTIME_INIT_FAILED",
-          `cannot restore model for session "${key}": acpx record with a native session id was not found on disk`,
-        );
-      }
-      const { recordId: acpxRecordId, agentSessionId } = native;
-      // Persist-first suspend so no queued head spins through the failing
-      // restore; stays suspended after recovery (direct prompt resumes).
-      await this.getQueueStore().setSuspended(key, true);
-      this.queueSuspended.add(key);
-      // Stop the verified worker but KEEP its fence + recordIds + construction
-      // identity: an absent fence would admit a foreign owner over the native
-      // helper window, while our own re-acquire below discharges our own dead
-      // fence quickly.
-      const client = this.manager?.get(key);
-      if (client) {
-        if (client.alive) {
-          await client.shutdown().catch((e) => { throw toTeardownError(key, e); });
-        }
-        if (client.lifecycle !== "stopped") {
-          await client.terminate().catch((e) => { throw toTeardownError(key, e); });
-        }
-        if (client.lifecycle !== "stopped") {
-          throw new RuntimeError("RUNTIME_WORKER_TEARDOWN_PENDING", `runtime worker for "${key}" did not reach stopped before native model restore`);
-        }
-      }
-      this.assertLifecycleEpoch(key, epoch);
-      // Exclusive ownership before the helper launch is already proven the
-      // xacpx way: the worker is stopped and its fence is deliberately RETAINED,
-      // so no second owner can admit over the native helper window. There is no
-      // acpx CLI queue owner in this lane to consult.
-      const launch = resolveOmpRecoveryLaunch(input);
-      if (!launch) {
-        throw new RuntimeError("RUNTIME_INIT_FAILED", `cannot restore model for session "${key}": unsupported omp launch configuration`);
-      }
-      try {
-        await recoverOmpSessionModel({
-          command: launch.command,
-          args: launch.args,
-          cwd: input.cwd,
-          agentSessionId,
-          modelId: input.modelId,
-          ...(agentProcessEnv && Object.keys(agentProcessEnv).length > 0 ? { env: { ...process.env, ...agentProcessEnv } } : {}),
-          timeoutMs: 30_000,
-        });
-      } catch (nativeError) {
-        throw new RuntimeError(
-          "RUNTIME_INIT_FAILED",
-          `native model restore for session "${key}" (model "${input.modelId}") did not finish: ${nativeError instanceof Error ? nativeError.message : String(nativeError)}; retry the model change to reconcile the saved selection`,
-        );
-      }
-      // Sync: fresh worker + normal set-model under the chosen model.
-      // Partial success (native saved but sync failed) must report the truth
-      // and stay retry-forward.
-      try {
-        this.assertLifecycleEpoch(key, epoch);
-        const fresh = await this.ensureWorker(input, true);
-        await this.ensureSessionHandle(input, fresh, agentProcessEnv);
-        await fresh.request("setModel", { model: input.modelId });
-        fresh.lifecycle = fresh.isBootstrapVerified ? "ready" : "starting";
-        this.scheduleIdleTtl(key, fresh);
-      } catch (syncError) {
-        throw new RuntimeError(
-          "RUNTIME_INIT_FAILED",
-          `native model for session "${key}" was saved but acpx/logical synchronization is incomplete (${syncError instanceof Error ? syncError.message : String(syncError)}); retry the model change to re-sync`,
-        );
-      }
-    } finally {
-      // The native session id is unchanged by design, but never trust a
-      // pre-recovery snapshot afterwards: force the next recovery to re-read
-      // the record from disk.
-      this.recordNativeIds.delete(key);
-      this.recoveringModels.delete(physicalKey);
-      releaseTurn?.();
-    }
   }
 
   async probeAgentCapabilities(): Promise<import("../../transport/types").AgentCapabilityProbeResult> {
@@ -2213,7 +2012,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async prepareSessionCommands(input: EngineSessionInput): Promise<import('../../transport/types').AgentCommand[] | undefined> {
-    return this.withWorker(input, async (client, env) => {
+    return this.withSession(input, async (client, env) => {
       await this.ensureSessionHandle(input, client, env);
       const status = await client.request<{availableCommands?: import('../../transport/types').AgentCommand[]}>('status');
       return status?.availableCommands?.map(c => ({name:c.name, ...(c.description ? {description:c.description} : {}), ...(c.hasInput !== undefined ? {hasInput:c.hasInput} : {}), ...(c.kind === 'skill' || c.kind === 'command' ? {kind:c.kind} : {})}));
@@ -2225,7 +2024,7 @@ export class RuntimeEngine implements BridgeEngine {
       const snapshot = await this.readSessionMetadata(input);
       return { current: snapshot.model, available: snapshot.availableModels ?? [] };
     }
-    const cached = this.liveSessionMetadata(this.workerKey(input));
+    const cached = this.liveSessionMetadata(this.sessionKey(input));
     if (cached) {
       if (Date.now() - cached.refreshedAt >= SESSION_METADATA_TTL_MS) {
         // Last known values keep the picker responsive; `pending` says they are
@@ -2235,7 +2034,7 @@ export class RuntimeEngine implements BridgeEngine {
       }
       return { current: cached.model, available: cached.availableModels ?? [] };
     }
-    // Never block a cold read on the worker handshake: refresh off-path and report
+    // Never block a cold read on the session handshake: refresh off-path and report
     // "unknown" rather than "this agent has no models".
     this.refreshSessionMetadataInBackground(input);
     return { available: [], pending: true };
@@ -2246,8 +2045,8 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   private async applyConfigOption(input: EngineSessionInput, key: string, value: string): Promise<Record<string, never>> {
-    const sessionKey = this.workerKey(input);
-    await this.withWorker(input, async (client, agentProcessEnv) => {
+    const sessionKey = this.sessionKey(input);
+    await this.withSession(input, async (client, agentProcessEnv) => {
       try {
         await this.ensureSessionHandle(input, client, agentProcessEnv);
         await client.request("setConfigOption", { key, value });
@@ -2267,7 +2066,7 @@ export class RuntimeEngine implements BridgeEngine {
       const snapshot = await this.readSessionMetadata(input);
       return { current: snapshot.effort, available: snapshot.availableEfforts ?? [] };
     }
-    const cached = this.liveSessionMetadata(this.workerKey(input));
+    const cached = this.liveSessionMetadata(this.sessionKey(input));
     if (cached) {
       if (Date.now() - cached.refreshedAt >= SESSION_METADATA_TTL_MS) {
         this.refreshSessionMetadataInBackground(input);
@@ -2279,13 +2078,13 @@ export class RuntimeEngine implements BridgeEngine {
     return { available: [], pending: true };
   }
 
-  /** Direct worker read: ensure + status, then replace the cached snapshot.
+  /** Direct session read: ensure + status, then replace the cached snapshot.
    *  Public acpx Runtime exposes config options via status.details.configOptions
    *  (same shape as the CLI record's acpx.config_options) — reuse the shared
    *  CLI effort resolver instead of a fabricated top-level field. */
   private async readSessionMetadata(input: EngineSessionInput): Promise<SessionMetadataSnapshot> {
-    const sessionKey = this.workerKey(input);
-    return await this.withWorker(input, async (client, agentProcessEnv) => {
+    const sessionKey = this.sessionKey(input);
+    return await this.withSession(input, async (client, agentProcessEnv) => {
       await this.ensureSessionHandle(input, client, agentProcessEnv);
       const status = (await client.request<{
         details?: { configOptions?: unknown };
@@ -2309,7 +2108,7 @@ export class RuntimeEngine implements BridgeEngine {
 
   /** Fire-and-forget refresh used by cache hits (TTL expiry) and cache misses. */
   private refreshSessionMetadataInBackground(input: EngineSessionInput): void {
-    const sessionKey = this.workerKey(input);
+    const sessionKey = this.sessionKey(input);
     if (this.sessionMetadataRefreshing.has(sessionKey)) return;
     const failedAt = this.sessionMetadataRefreshFailedAt.get(sessionKey);
     const backoff = this.options.metadataRefreshFailureBackoffMs ?? SESSION_METADATA_RETRY_BACKOFF_MS;
@@ -2319,7 +2118,7 @@ export class RuntimeEngine implements BridgeEngine {
       try {
         const snapshot = await this.readSessionMetadata(input);
         this.sessionMetadataRefreshFailedAt.delete(sessionKey);
-        if (!this.isLiveWorkerClient(sessionKey, snapshot.client)) {
+        if (!this.isLiveSession(sessionKey, snapshot.client)) {
           this.dropSessionMetadata(sessionKey);
         }
       } catch {
@@ -2333,11 +2132,11 @@ export class RuntimeEngine implements BridgeEngine {
     void task;
   }
 
-  /** Cached snapshot that still belongs to the session's current live worker. */
+  /** Cached snapshot that still belongs to the session's current live session. */
   private liveSessionMetadata(sessionKey: string): SessionMetadataSnapshot | undefined {
     const entry = this.sessionMetadataCache.get(sessionKey);
     if (!entry) return undefined;
-    if (!this.isLiveWorkerClient(sessionKey, entry.client)) {
+    if (!this.isLiveSession(sessionKey, entry.client)) {
       this.dropSessionMetadata(sessionKey);
       return undefined;
     }
@@ -2345,13 +2144,13 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   /** Drop a snapshot together with its failed-refresh backoff: a rotated or
-   *  removed session must be able to refresh its new worker immediately. */
+   *  removed session must be able to refresh its new session immediately. */
   private dropSessionMetadata(sessionKey: string): void {
     this.sessionMetadataCache.delete(sessionKey);
     this.sessionMetadataRefreshFailedAt.delete(sessionKey);
   }
 
-  private isLiveWorkerClient(sessionKey: string, client: RuntimeWorkerClient): boolean {
+  private isLiveSession(sessionKey: string, client: RuntimeSession): boolean {
     return (
       this.manager?.get(sessionKey) === client &&
       client.alive &&
@@ -2367,8 +2166,8 @@ export class RuntimeEngine implements BridgeEngine {
     patch: { model?: string; effort?: string },
   ): void {
     const client = this.manager?.get(sessionKey);
-    if (!client || !this.isLiveWorkerClient(sessionKey, client)) {
-      // The worker rotated; a stale snapshot would describe the wrong process.
+    if (!client || !this.isLiveSession(sessionKey, client)) {
+      // The session rotated; a stale snapshot would describe the wrong process.
       this.dropSessionMetadata(sessionKey);
       return;
     }
@@ -2397,7 +2196,7 @@ export class RuntimeEngine implements BridgeEngine {
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     this.sessionCatalog.set(key, input);
     const client = this.manager?.get(key);
     let cancelledActive = false;
@@ -2410,13 +2209,13 @@ export class RuntimeEngine implements BridgeEngine {
     // PR6: cancel is active-turn only — pending queue remains. Do NOT kick drain here;
     // drainLoop and direct prompt's finally will re-kick when appropriate. Kicking from cancel
     // would wake a queue that archive just suspended (suspend must win).
-    if (cancelledActive) return { cancelled: true, message: "cancel delivered to runtime worker" };
-    if (!client || !client.alive) return { cancelled: false, message: "no active runtime worker for session" };
-    return { cancelled: false, message: "cancel delivered to runtime worker" };
+    if (cancelledActive) return { cancelled: true, message: "cancel delivered to runtime session" };
+    if (!client || !client.alive) return { cancelled: false, message: "no active runtime session for session" };
+    return { cancelled: false, message: "cancel delivered to runtime session" };
   }
   async removeSession(input: EngineSessionInput): Promise<Record<string, never>> {
     // Soft close (CLI `sessions close` parity, proven in runtime-close-parity.test.ts):
-    // terminate the warm worker, mark the persistent record closed (history
+    // terminate the warm session, mark the persistent record closed (history
     // preserved, journal preserved), and verify physical ownership quiesced.
     // Unlike deleteSession this never unlinks record files or the tombstone
     // namespace, and never bumps the delete generation.
@@ -2424,7 +2223,7 @@ export class RuntimeEngine implements BridgeEngine {
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     this.dropSessionMetadata(key);
     const physicalFenceKey = this.physicalFenceKeyForInput(input);
     try {
@@ -2435,7 +2234,7 @@ export class RuntimeEngine implements BridgeEngine {
         if (!client.alive && client.lifecycle !== "stopped") {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `runtime worker for session "${key}" crashed and ownership cleanup was never verified; refusing soft close`,
+            `runtime session for session "${key}" crashed and ownership cleanup was never verified; refusing soft close`,
           );
         }
         if (client.alive) {
@@ -2456,7 +2255,7 @@ export class RuntimeEngine implements BridgeEngine {
             await this.manager?.release(key, client);
           }
         } else {
-          this.manager?.deleteWorker(key, client);
+          this.manager?.deleteSession(key, client);
         }
       }
       if (recordId) {
@@ -2476,7 +2275,7 @@ export class RuntimeEngine implements BridgeEngine {
           }
         }
       }
-      await this.waitForWorkerQuiescence(key, physicalFenceKey, undefined, { selfDischargeWaitMs: 0 });
+      await this.waitForSessionQuiescence(key, physicalFenceKey, undefined, { selfDischargeWaitMs: 0 });
       this.clearActiveTurn(key);
       this.coolPending.delete(key);
       this.recordIds.delete(key);
@@ -2495,7 +2294,7 @@ export class RuntimeEngine implements BridgeEngine {
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     this.dropSessionMetadata(key);
     const physicalFenceKey = this.physicalFenceKeyForInput(input);
     try {
@@ -2510,7 +2309,7 @@ export class RuntimeEngine implements BridgeEngine {
       // 1. Resolve REAL record id (plan §19 order). Never fallback to logicalSessionId.
       const recordId = await this.resolveRecordId(input, client);
 
-      // 2. If no record exists on disk or memory, idempotent success (G4) — but still terminate warm worker.
+      // 2. If no record exists on disk or memory, idempotent success (G4) — but still terminate warm session.
       // G4: must not return success while turn still active and journal still there. Wait for active turn to settle.
       if (!recordId) {
         if (this.hasActiveTurn(key)) {
@@ -2525,7 +2324,7 @@ export class RuntimeEngine implements BridgeEngine {
             );
           }
           if (refreshed) {
-            // Wait briefly for ghost worker to reach stopped if it's in transitional not-alive state
+            // Wait briefly for ghost session to reach stopped if it's in transitional not-alive state
             if (!refreshed.alive && (refreshed.lifecycle as string) !== "stopped") {
               const start = Date.now();
               while (!refreshed.alive && (refreshed.lifecycle as string) !== "stopped" && Date.now() - start < 500) {
@@ -2536,7 +2335,7 @@ export class RuntimeEngine implements BridgeEngine {
               if (!refreshed.alive && (refreshed.lifecycle as string) !== "stopped") {
                 throw new RuntimeError(
                   "RUNTIME_WORKER_TEARDOWN_PENDING",
-                  `runtime worker for session "${key}" crashed and ownership cleanup was never verified; refusing hard delete`,
+                  `runtime session for session "${key}" crashed and ownership cleanup was never verified; refusing hard delete`,
                 );
               }
             }
@@ -2555,7 +2354,7 @@ export class RuntimeEngine implements BridgeEngine {
                 await this.manager?.release(key, refreshed);
               }
             } else {
-              this.manager?.deleteWorker(key, refreshed);
+              this.manager?.deleteSession(key, refreshed);
             }
           }
         } else if (client) {
@@ -2569,7 +2368,7 @@ export class RuntimeEngine implements BridgeEngine {
             if (!client.alive && (client.lifecycle as string) !== "stopped") {
               throw new RuntimeError(
                 "RUNTIME_WORKER_TEARDOWN_PENDING",
-                `runtime worker for session "${key}" crashed and ownership cleanup was never verified; refusing hard delete`,
+                `runtime session for session "${key}" crashed and ownership cleanup was never verified; refusing hard delete`,
               );
             }
           }
@@ -2588,10 +2387,10 @@ export class RuntimeEngine implements BridgeEngine {
               await this.manager?.release(key, client);
             }
           } else {
-            this.manager?.deleteWorker(key, client);
+            this.manager?.deleteSession(key, client);
           }
         }
-        await this.waitForWorkerQuiescence(key, physicalFenceKey, undefined, { allowDeletingFence: true, selfDischargeWaitMs: 0 });
+        await this.waitForSessionQuiescence(key, physicalFenceKey, undefined, { allowDeletingFence: true, selfDischargeWaitMs: 0 });
         this.clearActiveTurn(key);
         this.coolPending.delete(key);
         this.recordIds.delete(key);
@@ -2646,7 +2445,7 @@ export class RuntimeEngine implements BridgeEngine {
     const sessionsDir = this.sessionsDir();
 
     // 3. STRICT TRANSACTION BOUNDARY (G4): persist delete intent BEFORE any destructive operations!
-    // If tombstone write fails, deleteSession aborts immediately without touching worker or files.
+    // If tombstone write fails, deleteSession aborts immediately without touching session or files.
     await writeTombstoneStrict(sessionsDir, safeId, {
       logicalSessionId: input.logicalSessionId,
       name: input.name,
@@ -2655,7 +2454,7 @@ export class RuntimeEngine implements BridgeEngine {
       recordId,
     });
 
-    // 4. Terminate live worker (close with discard) — if active turn, wait for settle (fail-closed).
+    // 4. Terminate live session (close with discard) — if active turn, wait for settle (fail-closed).
     // G4: do not delete record/journal while turn still active.
     // Note: tombstone already persisted before this wait; on timeout we leave tombstone for retry (G4).
     if (this.hasActiveTurn(key)) {
@@ -2681,7 +2480,7 @@ export class RuntimeEngine implements BridgeEngine {
         if (!client.alive && (client.lifecycle as string) !== "stopped") {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `runtime worker for session "${key}" crashed and ownership cleanup was never verified; refusing hard delete`,
+            `runtime session for session "${key}" crashed and ownership cleanup was never verified; refusing hard delete`,
           );
         }
       }
@@ -2700,14 +2499,14 @@ export class RuntimeEngine implements BridgeEngine {
           await this.manager?.release(key, client);
         }
       } else {
-        this.manager?.deleteWorker(key, client);
+        this.manager?.deleteSession(key, client);
       }
     }
-    // Final G4 ownership quiescence: hard delete success must imply no worker, no acquiring, no fence.
+    // Final G4 ownership quiescence: hard delete success must imply no session, no acquiring, no fence.
     // allowDeletingFence: a pre-existing "deleting" fence is another
     // deleter's barrier — quiescence must not brick on it; the claim below
     // decides (refuse if its owner lives, take over if proven dead).
-    await this.waitForWorkerQuiescence(key, physicalFenceKey, undefined, { allowDeletingFence: true, selfDischargeWaitMs: 0 });
+    await this.waitForSessionQuiescence(key, physicalFenceKey, undefined, { allowDeletingFence: true, selfDischargeWaitMs: 0 });
     this.clearActiveTurn(key);
     this.coolPending.delete(key);
 
@@ -2754,7 +2553,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async freeWarmProcess(input: EngineSessionInput): Promise<Record<string, never>> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     this.dropSessionMetadata(key);
     this.sessionCatalog.set(key, input);
     const timer = this.idleTimers.get(key);
@@ -2786,7 +2585,7 @@ export class RuntimeEngine implements BridgeEngine {
       // Archive may catch this best-effort, but the bridge RPC must reject.
       throw new RuntimeError(
         "RUNTIME_WORKER_TEARDOWN_PENDING",
-        `runtime worker for session "${key}" crashed and ownership cleanup was never verified; refusing freeWarmProcess`,
+        `runtime session for session "${key}" crashed and ownership cleanup was never verified; refusing freeWarmProcess`,
       );
     }
     if (this.hasActiveTurn(key)) {
@@ -2807,7 +2606,7 @@ export class RuntimeEngine implements BridgeEngine {
   /**
    * Release one logical alias's engine-side state WITHOUT touching the
    * shared physical session: used when removing a non-last shared alias.
-   * Terminates/releases its worker (cooperative shutdown — the persistent
+   * Terminates/releases its session (cooperative shutdown — the persistent
    * record and history belong to the surviving sibling), retires its fence
    * ownership, drops its queue journal, and clears its timers/catalog/
    * recordIds/MCP/stale state. Fails closed while the alias has an active
@@ -2819,7 +2618,7 @@ export class RuntimeEngine implements BridgeEngine {
     if (this.policyTransitionLock) {
       await this.policyTransitionLock;
     }
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     try {
       // Lifecycle boundary like deleteSession: reject new alias enqueue and
       // abort in-flight alias ops instead of resurrecting state mid-teardown.
@@ -2831,7 +2630,7 @@ export class RuntimeEngine implements BridgeEngine {
         if (!client.alive && client.lifecycle !== "stopped") {
           throw new RuntimeError(
             "RUNTIME_WORKER_TEARDOWN_PENDING",
-            `runtime worker for session "${key}" crashed and ownership cleanup was never verified; refusing logical release`,
+            `runtime session for session "${key}" crashed and ownership cleanup was never verified; refusing logical release`,
           );
         }
         if (client.alive) {
@@ -2851,16 +2650,16 @@ export class RuntimeEngine implements BridgeEngine {
           } else {
             throw new RuntimeError(
               "RUNTIME_WORKER_TEARDOWN_PENDING",
-              `logical worker for session "${key}" did not reach stopped after shutdown`,
+              `logical session for session "${key}" did not reach stopped after shutdown`,
             );
           }
         } else {
-          this.manager?.deleteWorker(key, client);
+          this.manager?.deleteSession(key, client);
         }
       }
       // Validate BEFORE touching the durable journal: a reported-failed
       // release must not have irreversibly deleted queued work. Logical
-      // quiescence requires only THIS alias to hold no worker, no
+      // quiescence requires only THIS alias to hold no session, no
       // in-flight acquisition, and no fence mapping — a surviving sibling
       // may legitimately keep owning the shared physical fence, so the
       // physical-namespace check used by destructive hard delete does NOT
@@ -2868,7 +2667,7 @@ export class RuntimeEngine implements BridgeEngine {
       if (this.acquiring.has(key)) {
         throw new RuntimeError(
           "RUNTIME_WORKER_TEARDOWN_PENDING",
-          `cannot release logical session "${key}" while worker acquisition in flight`,
+          `cannot release logical session "${key}" while session acquisition in flight`,
         );
       }
       try {
@@ -2906,13 +2705,13 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async isSessionWarm(input: EngineSessionInput): Promise<{ warm: boolean }> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     return { warm: this.manager?.isWarm(key) === true };
   }
 
   /** PR6: Bridge restart recovery — enumerate queue journals and kick drain for authoritative runtime-bound sessions. Fail-closed on corrupt/unreadable. */
   async primeQueuesFromCatalog(sessions: EngineSessionInput[]): Promise<void> {
-    for (const s of sessions) this.sessionCatalog.set(this.workerKey(s), s);
+    for (const s of sessions) this.sessionCatalog.set(this.sessionKey(s), s);
     if (!this.queueStore) return;
     const ids = await this.queueStore.listLogicalSessionIds();
     for (const id of ids) {
@@ -2931,11 +2730,11 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   /** Obtains the real acpx record id without creating phantom records on cold delete. */
-  private async resolveRecordId(input: EngineSessionInput, client?: RuntimeWorkerClient): Promise<string | undefined> {
-    const key = this.workerKey(input);
+  private async resolveRecordId(input: EngineSessionInput, client?: RuntimeSession): Promise<string | undefined> {
+    const key = this.sessionKey(input);
     const cached = this.recordIds.get(key);
     if (cached) return cached;
-    // Live worker: ask status directly.
+    // Live session: ask status directly.
     if (client && client.alive) {
       try {
         const status = (await client.request<{ acpxRecordId?: string }>("status")) ?? {};
@@ -2965,7 +2764,7 @@ export class RuntimeEngine implements BridgeEngine {
       return tombstoneId;
     }
 
-    // Cold worker / post-restart: resolve the record without spawning a worker.
+    // Cold session / post-restart: resolve the record without spawning a session.
     const lookup = await findAcpSessionRecordId(
       {
         name: input.name,
@@ -2991,12 +2790,12 @@ export class RuntimeEngine implements BridgeEngine {
 
   /**
    * Native full session id for one logical session WITHOUT loading the (possibly
-   * broken) native session: no worker ensure, no status RPC, no resume. Serves the
+   * broken) native session: no session ensure, no status RPC, no resume. Serves the
    * explicit omp model restore recovery, which must relaunch the native CLI without
    * first creating a second native owner or replaying any prompt.
    */
   private async resolveNativeAgentSessionId(input: EngineSessionInput): Promise<{ recordId: string; agentSessionId: string } | undefined> {
-    const key = this.workerKey(input);
+    const key = this.sessionKey(input);
     const recordId = this.recordIds.get(key);
     if (!recordId) {
       const lookup = await findAcpSessionRecordId(
@@ -3092,7 +2891,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
 
   async getAgentSessionId(input: EngineSessionInput): Promise<{ agentSessionId: string | undefined }> {
-    return await this.withWorker(input, async (client, agentProcessEnv) => {
+    return await this.withSession(input, async (client, agentProcessEnv) => {
       await this.ensureSessionHandle(input, client, agentProcessEnv);
       const status = (await client.request<{ acpxRecordId?: string; agentSessionId?: string }>("status")) ?? {};
       return { agentSessionId: status.agentSessionId };
@@ -3117,15 +2916,15 @@ export class RuntimeEngine implements BridgeEngine {
    * Transactional prepare (plan §32):
    * 1. Acquire transition lock to serialize updates and block new prompts.
    * 2. Preflight: if ANY session is active/busy, fail closed immediately.
-   * 3. Rotation: terminate all idle warm workers so no worker running the old
-  *    policy survives. (Workers exit cleanly without closing the session record).
+   * 3. Rotation: terminate all idle warm sessions so no session running the old
+  *    policy survives. (Sessions exit cleanly without closing the session record).
    */
   async preparePolicyTransition(): Promise<void> {
     this.assertPermissionPlaneHealthy();
     await this.acquirePolicyLock();
     try {
       // Global fail-closed preflight (plan §32): an active turn or an
-      // in-flight worker acquisition on ANY session races the policy
+      // in-flight session acquisition on ANY session races the policy
       // rotation — the transition must not cross that boundary.
       if (this.hasAnyActiveTurn() || this.hasAnyBusinessOp()) {
         throw new RuntimeError(
@@ -3136,41 +2935,41 @@ export class RuntimeEngine implements BridgeEngine {
       if (this.acquiring.size > 0) {
         throw new RuntimeError(
           "RUNTIME_PERMISSION_BUSY",
-          `cannot update permission policy while worker acquisition(s) for session(s) "${[...this.acquiring.keys()].join(", ")}" are in flight (fail closed)`,
+          `cannot update permission policy while session acquisition(s) for session(s) "${[...this.acquiring.keys()].join(", ")}" are in flight (fail closed)`,
         );
       }
-      const live = this.manager?.workers() ?? [];
-      for (const worker of live) {
+      const live = this.manager?.list() ?? [];
+      for (const session of live) {
         if (
-          (worker.lifecycle !== "idle" && worker.lifecycle !== "ready") ||
-          worker.hasInFlight ||
-          !worker.isBootstrapVerified
+          (session.lifecycle !== "idle" && session.lifecycle !== "ready") ||
+          session.hasInFlight ||
+          !session.isBootstrapVerified
         ) {
           throw new RuntimeError(
             "RUNTIME_PERMISSION_BUSY",
-            `cannot update permission policy while session "${worker.ref.logicalSessionId}" has in-flight operations (fail closed)`,
+            `cannot update permission policy while session "${session.ref.logicalSessionId}" has in-flight operations (fail closed)`,
           );
         }
       }
-      // Do NOT terminate healthy idle workers — next commit will live-update them
+      // Do NOT terminate healthy idle sessions — next commit will live-update them
     } catch (error) {
       this.releasePolicyLock();
       throw error;
     }
   }
   /**
-   * Fence every worker that may have observed the unpublished new policy:
-   * verified-terminate ALL currently live workers, then restore the previous
-   * global snapshot. Returns the workers whose teardown could NOT be
+   * Fence every session that may have observed the unpublished new policy:
+   * verified-terminate ALL currently live sessions, then restore the previous
+   * global snapshot. Returns the sessions whose teardown could NOT be
    * verified — the caller must poison the permission plane for those.
    * The transition lock is NOT released here (caller owns it).
    */
-  private async fenceWorkersOnNewPolicy(
+  private async fenceSessionsOnNewPolicy(
     prev: { permissionMode: PermissionMode; nonInteractivePermissions: NonInteractivePermissions | undefined; permissionPolicy?: string; generation: number },
-  ): Promise<RuntimeWorkerClient[]> {
-    const targets = this.manager?.workers() ?? [];
+  ): Promise<RuntimeSession[]> {
+    const targets = this.manager?.list() ?? [];
     const termResults = await Promise.allSettled(targets.map((w) => w.terminate()));
-    const unverified: RuntimeWorkerClient[] = [];
+    const unverified: RuntimeSession[] = [];
     for (let i = 0; i < targets.length; i++) {
       const w = targets[i]!;
       const tr = termResults[i]!;
@@ -3192,7 +2991,7 @@ export class RuntimeEngine implements BridgeEngine {
   }
   /**
    * Stage a policy transition: validate, snapshot, mutate globals, fan out
-   * to workers (all-ACKed / benign-partial-compensated / poison forks as
+   * to sessions (all-ACKed / benign-partial-compensated / poison forks as
    * documented on commitPolicyTransition). HOLDS the transition lock on
    * every path — the caller must settle the downstream commit (CLI engine)
    * and then call finalizePolicyTransition, or rollbackPolicyTransition on
@@ -3219,7 +3018,7 @@ export class RuntimeEngine implements BridgeEngine {
       generation: this.permissionGeneration,
     };
     const nextGeneration = this.permissionGeneration + 1;
-    const live = this.manager?.workers() ?? [];
+    const live = this.manager?.list() ?? [];
     this.options.permissionMode = policy.permissionMode;
     this.options.nonInteractivePermissions = policy.nonInteractivePermissions;
     this.options.permissionPolicy = policy.permissionPolicy;
@@ -3247,9 +3046,9 @@ export class RuntimeEngine implements BridgeEngine {
     if (failed.length === 0) {
       return;
     }
-    // Partial fan-out. An ACKed worker runs the new policy, which stays
+    // Partial fan-out. An ACKed session runs the new policy, which stays
     // consistent: the outer layer publishes the new config on success, so
-    // the end state is all-new (never mixed). Only workers that REJECTED
+    // the end state is all-new (never mixed). Only sessions that REJECTED
     // the update are fenced here. If any of those cannot be
     // verified-terminated, an unverified process may enforce the new policy
     // while everything else must stay old — that forks to the explicit
@@ -3267,14 +3066,14 @@ export class RuntimeEngine implements BridgeEngine {
     if (failedUnverified.length === 0) {
       return;
     }
-    const stillUnverified = await this.fenceWorkersOnNewPolicy(prev);
+    const stillUnverified = await this.fenceSessionsOnNewPolicy(prev);
     this.lastStagedPrevSnapshot = undefined;
     this.poisonPermissionPlane(
       `policy fan-out failed for ${failed.map((w) => `"${w.ref.logicalSessionId}"`).join(", ")} and teardown is unverified for ${stillUnverified.map((w) => `"${w.ref.logicalSessionId}"`).join(", ")}`,
     );
     throw new RuntimeError(
       "RUNTIME_WORKER_TEARDOWN_PENDING",
-      `permission update failed for session(s) ${failed.map((w) => `"${w.ref.logicalSessionId}"`).join(", ")} and worker teardown is unverified; runtime permission plane is failed closed`,
+      `permission update failed for session(s) ${failed.map((w) => `"${w.ref.logicalSessionId}"`).join(", ")} and session teardown is unverified; runtime permission plane is failed closed`,
     );
   }
   /**
@@ -3308,21 +3107,21 @@ export class RuntimeEngine implements BridgeEngine {
    * (CLI engine) failed, so the new policy must never go live anywhere.
    * Runs WITH the transition lock held (no new turn could have executed
    * under the staged policy): restores the staged snapshot and fences every
-   * live worker (a worker spawned after the stage also inherited the
+   * live session (a session spawned after the stage also inherited the
    * unpublished policy). Unverified teardown poisons the plane.
    */
   private async abortStagedPolicyTransition(): Promise<void> {
     const prev = this.lastStagedPrevSnapshot;
     this.lastStagedPrevSnapshot = undefined;
     if (!prev) return;
-    const unverified = await this.fenceWorkersOnNewPolicy(prev);
+    const unverified = await this.fenceSessionsOnNewPolicy(prev);
     if (unverified.length > 0) {
       this.poisonPermissionPlane(
         `post-commit abort left unverified teardown for ${unverified.map((w) => `"${w.ref.logicalSessionId}"`).join(", ")}`,
       );
       throw new RuntimeError(
         "RUNTIME_WORKER_TEARDOWN_PENDING",
-        `post-commit abort left unverified worker teardown; runtime permission plane is failed closed`,
+        `post-commit abort left unverified session teardown; runtime permission plane is failed closed`,
       );
     }
   }
@@ -3330,7 +3129,7 @@ export class RuntimeEngine implements BridgeEngine {
    * Transactional rollback: abort a staged (or committed-then-CLI-failed)
    * snapshot back to exact all-old and release the admission lock. Runs
    * with the lock held, so no turn could have executed under the staged
-   * policy. End state is exact all-old — or, only when a worker teardown
+   * policy. End state is exact all-old — or, only when a session teardown
    * cannot be verified, the explicit failed-closed latch.
    */
   async rollbackPolicyTransition(): Promise<void> {
@@ -3350,7 +3149,12 @@ export class RuntimeEngine implements BridgeEngine {
     await this.commitPolicyTransition(policy);
     return {};
   }
-  async shutdown(): Promise<Record<string, never>> {
+  shutdown(): Promise<Record<string, never>> {
+    this.shutdownPromise ??= this.performShutdown();
+    return this.shutdownPromise;
+  }
+
+  private async performShutdown(): Promise<Record<string, never>> {
     this.shuttingDown = true;
     for (const timer of this.idleTimers.values()) {
       clearTimeout(timer);
@@ -3369,17 +3173,21 @@ export class RuntimeEngine implements BridgeEngine {
         if (_shutdownTimer) clearTimeout(_shutdownTimer);
       }
     }
-    await this.manager?.shutdownAll();
+    try {
+      await this.manager?.shutdownAll();
+    } finally {
+      this.lifecycle = "disposed";
+    }
     return {};
   }
 }
 export class RuntimeError extends Error {
-  constructor(readonly code: RuntimeBridgeErrorCode | string, message: string) {
+  constructor(readonly code: RuntimeErrorCode | string, message: string) {
     super(message);
   }
 }
 
-export class WorkerUnavailableError extends RuntimeError {
+export class RuntimeSessionUnavailableError extends RuntimeError {
   constructor(message: string) {
     super("RUNTIME_ENGINE_UNSUPPORTED", message);
   }
@@ -3387,31 +3195,31 @@ export class WorkerUnavailableError extends RuntimeError {
 
 /**
  * Single stable error boundary (plan §42/§43): EVERY error escaping the
- * RuntimeEngine carries a stable RuntimeBridgeErrorCode, so the BridgeServer
- * error boundary never flattens a typed worker failure into
+ * RuntimeEngine carries a stable RuntimeErrorCode, so the BridgeServer
+ * error boundary never flattens a typed session failure into
  * BRIDGE_INTERNAL_ERROR.
  */
 export function toStableRuntimeError(error: unknown): Error {
   if (error instanceof RuntimeError) return error;
-  if (error instanceof WorkerRpcError) {
-    // Worker RPC errors are already mapped to contract codes worker-side
-    // (mapRuntimeError in runtime-worker-main) — carry the code 1:1.
+  if (error instanceof RuntimeSessionRpcError) {
+    // Session RPC errors are already mapped to contract codes session-side
+    // (mapRuntimeError in the engine boundary) — carry the code 1:1.
     return new RuntimeError(error.code, error.message);
   }
-  if (error instanceof WorkerCrashError) {
+  if (error instanceof RuntimeSessionCrashError) {
     return new RuntimeError("RUNTIME_WORKER_CRASHED", error.message);
   }
-  if (error instanceof WorkerBootstrapError) {
+  if (error instanceof RuntimeSessionBootstrapError) {
     return new RuntimeError("RUNTIME_INIT_FAILED", error.message);
   }
-  if (error instanceof WorkerTeardownPendingError) {
+  if (error instanceof RuntimeSessionTeardownPendingError) {
     return new RuntimeError(error.code, error.message);
   }
   return error instanceof Error ? error : new Error(String(error));
 }
 
 /**
- * Wraps a teardown/terminate failure: the worker tree was NOT verifiably
+ * Wraps a teardown/terminate failure: the session tree was NOT verifiably
  * discharged, so the RPC must reject with the stable teardown-pending code —
  * never leak a raw process-tree error into BRIDGE_INTERNAL_ERROR.
  */
@@ -3420,12 +3228,12 @@ function toTeardownError(key: string, error: unknown): RuntimeError {
   if (stable instanceof RuntimeError && stable.code === "RUNTIME_WORKER_TEARDOWN_PENDING") return stable;
   return new RuntimeError(
     "RUNTIME_WORKER_TEARDOWN_PENDING",
-    `runtime worker for session "${key}" teardown did not verify: ${stable.message}`,
+    `runtime session for session "${key}" teardown did not verify: ${stable.message}`,
   );
 }
 
 // Re-exported so callers can instanceof without importing two modules.
-export { WorkerCrashError };
+export { RuntimeSessionCrashError };
 const MAX_RUNTIME_IMAGE_BYTES = 100 * 1024 * 1024;
 
 /** PR4: convert xacpx prompt media into ACP binary attachments (image/audio)
@@ -3473,7 +3281,7 @@ const PROMPT_PLAN_STATUSES: ReadonlySet<string> = new Set(["pending", "in_progre
 const PROMPT_PLAN_PRIORITIES: ReadonlySet<string> = new Set(["high", "medium", "low"]);
 
 /**
- * Validate worker-supplied plan entries at the process boundary (worker
+ * Validate session-supplied plan entries at the process boundary (session
  * speaks JSON over stdio — shape is not trusted). Returns undefined unless
  * the payload is a list; an empty list is a valid explicit replacement,
  * while a non-empty list with zero usable entries is absence (mapping it

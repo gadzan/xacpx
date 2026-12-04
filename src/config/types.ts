@@ -59,8 +59,8 @@ export interface TransportConfig {
    * agent → acpx inbound ACP messages (`0` = unlimited — avoid unless a real
    * workload needs it); `acpxTerminalMaxOutputBytes` caps retained
    * terminal stdout+stderr bytes. `null`/absent = follow upstream defaults.
-   * Both apply to the CLI queue-owner lane and the Runtime worker lane.
-   * Changing either requires recycling warm queue owners / Runtime workers:
+   * Both apply to the CLI queue-owner lane and the runtime session lane.
+   * Changing either requires recycling warm queue owners / Runtime sessions:
    * the limit is read once at owner startup.
    */
   acpxMaxIncomingMessageBytes?: number | null;

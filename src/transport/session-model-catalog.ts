@@ -4,7 +4,6 @@ import type {
   ResolvedSession,
   SessionModelState,
 } from "./types";
-import { modelRestoreFailure } from "./omp-model-recovery";
 
 /** Probe seam: the transport's `probeAgentCapabilities`, nothing more. */
 export type AgentCapabilityProbe = (
@@ -206,17 +205,7 @@ export async function readSessionModelCatalog(input: {
     // Transport can't query the session; fall back to the resolved model.
     return { current: session.model, available: [] };
   }
-  let observed: { current?: string; available: string[] };
-  try {
-    observed = await read();
-  } catch (error) {
-    if (!probe || !modelRestoreFailure(error)) throw error;
-    try {
-      return await probeSessionModelCatalog(probe, session);
-    } catch {
-      throw error; // report the original native-session failure
-    }
-  }
+  const observed: { current?: string; available: string[] } = await read();
   if (input.coldFallbackWhenEmpty && probe && observed.available.length === 0) {
     try {
       const probed = await probeSessionModelCatalog(probe, session);

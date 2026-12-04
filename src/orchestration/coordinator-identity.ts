@@ -19,7 +19,7 @@ export function stableCoordinatorSession(transportSession: string): string {
 /**
  * Unified transport-boundary default for the stable coordinator identity.
  *
- * Runtime workers treat `mcpCoordinatorSession + mcpSourceHandle` as immutable
+ * Runtime sessions treat `mcpCoordinatorSession + mcpSourceHandle` as immutable
  * construction identity: `none -> coordinator` and `coordinator -> none` both
  * rotate the worker. A plain logical session (no explicit worker binding) must
  * therefore default to the stable coordinator identity on EVERY session-scoped

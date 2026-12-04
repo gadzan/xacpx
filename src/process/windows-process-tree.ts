@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 
 import { parseCanonicalFileTime } from "./windows-process-identity";
-import type { ProcessIdentity } from "../bridge/engine/runtime/worker-eof";
 
 export interface BatchTarget {
   pid: number;
@@ -84,7 +83,7 @@ export interface WindowsDescendantOutcome {
    * it replaced, and the next round could bridge a different pid incarnation
    * into the identity through the tolerance window.
    */
-  identityPrints?: readonly ProcessIdentity[];
+  identityPrints?: readonly WindowsProcessIdentity[];
 }
 
 /** A process still present after convergence, parented by the worker itself or by a killed descendant. */
@@ -96,7 +95,7 @@ export interface WindowsDescendantLeftover {
   executablePath: string | null;
   fingerprintSource?: WindowsDescendantFingerprintSource;
   /** INTERNAL bookkeeping — see `WindowsDescendantOutcome.identityPrints`. */
-  identityPrints?: readonly ProcessIdentity[];
+  identityPrints?: readonly WindowsProcessIdentity[];
 }
 
 export interface TerminateDescendantsResult {
@@ -580,7 +579,7 @@ async function runPowerShellWorker(request: WindowsWorkerRequest, deadlineMs: nu
 // Why it is needed: a PID recycled by a PROTECTED process (svchost, csrss,
 // security agents) answers OpenProcess with access-denied, so the handle-based
 // identity action can only say "unavailable". Every consumer of that answer is
-// fail-closed, so a durable worker fence whose `pid` was recycled that way
+// fail-closed, so a durable session ownership record whose `pid` was recycled that way
 // could never prove its worker gone: hard delete / logical release failed on
 // every retry and neither the online discharge nor `xacpx session recover`
 // could lift it. CIM still enumerates protected processes, and the caller
@@ -741,7 +740,7 @@ $selfPid=[int]$PID
 $out=@();$sn=@{};$fr=@($pp);$open=@{};$ov=@{};$cl=@();$pok=$true
 # The PowerShell controller is an implementation detail of this cleanup
 # transaction. It is a direct child of $pp, but must never be attributed as
-# part of the Runtime worker's owned adapter subtree.
+# part of the Runtime session's owned adapter subtree.
 $sn[$selfPid]=$true
 # G10 round 30 Blocking 3: the parent identity gate runs INSIDE this kill
 # transaction. An expected creation date is verified against a RETAINED

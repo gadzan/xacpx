@@ -24,7 +24,7 @@ export const DEFAULT_MANAGEMENT_COMMAND_TIMEOUT_MS = 30_000;
 export const DEFAULT_SESSION_INIT_TIMEOUT_MS = 120_000;
 
 /**
- * Grace added on top of the subprocess-side timeout for the bridge client's
+ * Grace added on top of the subprocess-side timeout for the transport client's
  * per-request timeout, so the subprocess-side timeout (which carries the
  * better error message and kills the hung process tree) always fires first
  * and the client-side timeout is only a backstop for lost/undecodable

@@ -47,31 +47,6 @@ if (channelRelayBuildCode !== 0) {
   process.exit(channelRelayBuildCode ?? 1);
 }
 
-const runtimeWorkerBuildCode = await runOne("bun", [
-  "build",
-  "./src/bridge/engine/runtime/runtime-worker-main.ts",
-  "./src/bridge/bridge-main.ts",
-  "--outdir",
-  "./dist",
-  // Same root as `bun run build`: without it the two entrypoints land at
-  // dist/engine/runtime/... instead of dist/bridge/engine/runtime/..., and a
-  // source-spawned bridge cannot find its worker entry.
-  "--root",
-  "./src",
-  "--target",
-  "node",
-  "--external",
-  "node-pty",
-  "--external",
-  "fs-ext",
-  "--external",
-  "write-file-atomic",
-]);
-if (runtimeWorkerBuildCode !== 0) {
-  process.exit(runtimeWorkerBuildCode ?? 1);
-}
-
-
 const plan = buildTestPlan(root);
 
 for (const step of plan) {

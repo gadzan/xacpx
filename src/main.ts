@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { coreHomeDir } from "./runtime/core-home";
 import { coreEnv } from "./runtime/core-env";
@@ -74,7 +73,6 @@ import {
 } from "./scheduled/scheduled-route-manage";
 import {
   SessionService,
-  type SessionLockedTransaction,
 } from "./sessions/session-service";
 import { CoreSessionResourceCatalog } from "./sessions/session-resource-catalog";
 import type { SessionResourceCatalog } from "./sessions/session-resource-catalog";
@@ -88,8 +86,8 @@ import type { AppState } from "./state/types";
 import { isHiddenProductSessionOwner } from "./state/types";
 import { toDisplaySessionAlias, toInternalSessionAlias, listKnownChannelIds } from "./channels/channel-scope";
 import { createStateCapabilityCache } from "./agents/capability-cache";
-import { spawnBridgeClient } from "./transport/bridge/bridge-client";
-import { BridgeTransport } from "./transport/bridge/bridge-transport";
+import { RuntimeEngine } from "./bridge/engine/runtime-engine";
+import { RuntimeTransport } from "./transport/runtime-transport";
 import { createBackgroundFollowupTransport } from "./transport/background-followup-transport";
 import type { ResolvedSession, SessionTransport } from "./transport/types";
 import { RemoteHostService } from "./remote-agent/remote-host-service";
@@ -151,14 +149,6 @@ import type {
 } from "./transport/orphan-registry";
 import { sweepWindowsOrphans } from "./transport/windows-orphan-reaper";
 import { replaceRuntimeState } from "./state/replace-runtime-state";
-import { LaunchIntentCoordinator } from "./transport/launch-intent-coordinator";
-import { withAdapterOperationLock } from "./adapters/adapter-locks";
-import { validateAndReResolveAdapterCommand } from "./adapters/adapter-preinstall";
-import { classifyPreinstalledAdapterCommandShape } from "./adapters/adapter-catalog";
-import {
-  probeWindowsProcessIdentity,
-  snapshotWindowsProcessesByToken,
-} from "./process/windows-process-tree";
 import {
   assertEligibleForRuntimePermissionChange,
 } from "./bridge/engine/runtime/runtime-permission-policy";
@@ -264,7 +254,6 @@ export interface AppRuntime {
   remoteAgentHost?: RemoteHostService;
   daemonIdentity?: DaemonIdentity;
   orphanRegistry?: OrphanRegistry;
-  launchIntentCoordinator?: LaunchIntentCoordinator;
   orchestration: {
     service: OrchestrationService;
     server: OrchestrationServer;
@@ -306,7 +295,7 @@ export interface RemoteExecutionState {
 }
 
 export interface RuntimeDeps {
-  createBridgeTransport?: () => Promise<SessionTransport>;
+  createRuntimeTransport?: () => Promise<SessionTransport>;
   /** Mutable A-side Relay transport slot populated when the channel connects. */
   remoteExecutionState?: RemoteExecutionState;
   /**
@@ -707,54 +696,6 @@ export async function buildApp(
   sessions.setSessionResourceLifecyclePublisher((transition) =>
     sessionResources.publishLifecycleEvent(transition),
   );
-  const launchIntentCoordinator =
-    new LaunchIntentCoordinator<SessionLockedTransaction>({
-      platform: process.platform,
-      runtimeRoot,
-      configRoot: runtimeRoot,
-      generationId: deps.daemonIdentity?.generationId ?? randomUUID(),
-      ...(deps.orphanRegistry ? { registry: deps.orphanRegistry } : {}),
-      classifyAdapter: (command) =>
-        classifyPreinstalledAdapterCommandShape(command),
-      resolveAdapter: async (command) =>
-        (await validateAndReResolveAdapterCommand(runtimeRoot, command))
-          .agentCommand,
-      withSessionLock: (critical) => sessions.withSessionLock(critical),
-      withAdapterLock: (id, critical) =>
-        withAdapterOperationLock({ id, runtimeRoot }, critical),
-      persistCommand: (locked, sessionKey, command) =>
-        locked.setTransportAgentCommandDurably(sessionKey, command),
-      queryLauncherIdentity: async (pid) => {
-        const identity = await probeWindowsProcessIdentity(pid);
-        return identity.status === "found"
-          ? { creationDate: identity.identity.creationDate }
-          : null;
-      },
-      verifyOwner: async (pid, token) => {
-        const snapshot = await snapshotWindowsProcessesByToken(token);
-        const candidate = snapshot?.find((item) => item.pid === pid);
-        if (!candidate) return null;
-        const identity = await probeWindowsProcessIdentity(pid);
-        if (identity.status !== "found") return null;
-        const delta =
-          BigInt(identity.identity.creationDate) -
-          BigInt(candidate.creationDate);
-        if ((delta < 0n ? -delta : delta) > 9n) return null;
-        return {
-          creationDate: identity.identity.creationDate,
-          commandLine: candidate.commandLine,
-          executablePath: identity.identity.executablePath,
-        };
-      },
-      snapshotToken: (token) => snapshotWindowsProcessesByToken(token),
-      onWarning: (message, context) => {
-        void logger
-          .info("transport.launch_intent.warning", message, {
-            ...(context ? { context: JSON.stringify(context) } : {}),
-          })
-          .catch(() => {});
-      },
-    });
   // One shared, non-persisted registry of in-flight (chatKey, alias) turns. The
   // monitor marks turns active/inactive around dispatch; the command router can
   // later read it to tell the user "session X is still running".
@@ -766,103 +707,57 @@ export async function buildApp(
   );
   const pendingWorkerDispatches = new Set<Promise<void>>();
   const loadAgentRegistry = createAcpxAgentRegistryLoader({ logger });
-  const baseTransport =
-    await (deps.createBridgeTransport?.() ??
-      Promise.resolve(
-        new BridgeTransport(
-          await spawnBridgeClient({
-            bridgeEntryPath: resolveBridgeEntryPath(),
-            permissionInteractionCapable,
-            // Read live at spawn time, not from the pre-start snapshot.
-            elicitationFormCapable: isElicitationFormCapable(),
-            permissionMode: config.transport.permissionMode,
-            nonInteractivePermissions:
-              config.transport.nonInteractivePermissions,
-            ...(typeof config.transport.permissionPolicy === "string"
-              ? { permissionPolicy: config.transport.permissionPolicy }
-              : {}),
-            ...(typeof config.transport.acpxMaxIncomingMessageBytes === "number"
-              ? { acpxMaxIncomingMessageBytes: config.transport.acpxMaxIncomingMessageBytes }
-              : {}),
-            ...(typeof config.transport.acpxTerminalMaxOutputBytes === "number"
-              ? { acpxTerminalMaxOutputBytes: config.transport.acpxTerminalMaxOutputBytes }
-              : {}),
-            ...(typeof config.transport.sessionInitTimeoutMs === "number"
-              ? {
-                  sessionInitTimeoutMs:
-                    config.transport.sessionInitTimeoutMs,
-                }
-              : {}),
-            ...(Array.isArray(config.transport.agentEnvAllow)
-              ? { agentEnvAllow: config.transport.agentEnvAllow }
-              : {}),
-            ...(Array.isArray(config.transport.agentEnvBlock)
-              ? { agentEnvBlock: config.transport.agentEnvBlock }
-              : {}),
-            ...(deps.orphanRegistry
-              ? {
-                  generationFilePath: join(
-                    deps.orphanRegistry.root,
-                    "generation.json",
-                  ),
-                }
-              : {}),
-            // A dropped (undecodable) bridge stdout line can be a lost
-            // response; the client-side request timeout unblocks the
-            // caller, but the corruption itself must be visible in logs.
-            onMalformedLine: (line) => {
-              void logger.error(
-                    "bridge.protocol.malformed_line",
-                    "dropped undecodable bridge output line",
-                    {
-                      line: line.length > 500 ? `${line.slice(0, 500)}…` : line,
-                    },
-                  );
-                },
-                onBridgeRequest: async (method, params, context) => {
-                  if (method === "resolvePermissionRequest") {
-                    try {
-                      const result = await permissionBroker.requestPermission(
-                        params as unknown as RuntimePermissionInteractionRequest,
-                      );
-                      return { outcome: result.outcome };
-                    } catch {
-                      return { outcome: "reject_once" };
-                    }
-                  }
-                  if (method === "resolveElicitationRequest") {
-                    const broker = elicitationBroker;
-                    if (!broker) return { action: "cancel" };
-                    try {
-                      const request: RuntimeElicitationRequest = {
-                        promptRequestId: (params as { promptRequestId?: unknown }).promptRequestId as string,
-                        elicitationRequestId: (params as { elicitationRequestId?: unknown }).elicitationRequestId as string,
-                        ...(typeof (params as { interactionId?: unknown }).interactionId === "string"
-                          ? { interactionId: (params as { interactionId: string }).interactionId }
-                          : {}),
-                        // Trusted agent identity for the ACP "identify the
-                        // requesting Agent" requirement, carried from the
-                        // EXACT prompt turn's own params (`input.agent`).
-                        // Never from the worker's ensure identity (round 7
-                        // Blocking: that is a pooled worker, not the agent
-                        // this user chose) and never from a session-alias
-                        // lookup a concurrent turn could change.
-                        ...(typeof (params as { agentName?: unknown }).agentName === "string"
-                          ? { agentName: (params as { agentName: string }).agentName }
-                          : {}),
-                        request: (params as { request?: unknown }).request,
-                      };
-                      return await broker.resolveElicitation(request, context.signal);
-                    } catch {
-                      return { action: "cancel" };
-                    }
-                  }
-                  return await launchIntentCoordinator.handle(method as never, params as never, context);
-                },
-                onBridgeDisconnect: () => launchIntentCoordinator.disconnect(),
-              }),
-            ),
-          ));
+  const runtimeEngine = deps.createRuntimeTransport ? undefined : new RuntimeEngine({
+    permissionMode: config.transport.permissionMode,
+    nonInteractivePermissions:
+      config.transport.nonInteractivePermissions,
+    ...(typeof config.transport.permissionPolicy === "string"
+      ? { permissionPolicy: config.transport.permissionPolicy }
+      : {}),
+    ...(Array.isArray(config.transport.agentEnvAllow)
+      ? { agentEnvAllow: config.transport.agentEnvAllow }
+      : {}),
+    ...(Array.isArray(config.transport.agentEnvBlock)
+      ? { agentEnvBlock: config.transport.agentEnvBlock }
+      : {}),
+    ...(typeof config.transport.acpxMaxIncomingMessageBytes === "number"
+      ? { acpxMaxIncomingMessageBytes: config.transport.acpxMaxIncomingMessageBytes }
+      : {}),
+    ...(typeof config.transport.acpxTerminalMaxOutputBytes === "number"
+      ? { acpxTerminalMaxOutputBytes: config.transport.acpxTerminalMaxOutputBytes }
+      : {}),
+    permissionInteractionCapable,
+    elicitationInteractionCapable: isElicitationFormCapable(),
+    onPermissionRequest: async (payload) => {
+      try {
+        const result = await permissionBroker.requestPermission(
+          payload as unknown as RuntimePermissionInteractionRequest,
+        );
+        return { outcome: result.outcome };
+      } catch {
+        return { outcome: "reject_once" };
+      }
+    },
+    onElicitationRequest: async (payload, signal) => {
+      const broker = elicitationBroker;
+      if (!broker) return { action: "cancel" };
+      try {
+        const request: RuntimeElicitationRequest = {
+          promptRequestId: payload.promptRequestId,
+          elicitationRequestId: payload.elicitationRequestId,
+          ...(payload.interactionId ? { interactionId: payload.interactionId } : {}),
+          ...(payload.agentName ? { agentName: payload.agentName } : {}),
+          request: payload.request,
+        };
+        return await broker.resolveElicitation(request, signal);
+      } catch {
+        return { action: "cancel" };
+      }
+    },
+  });
+  runtimeEngine?.start();
+  const baseTransport = await (deps.createRuntimeTransport?.() ??
+    Promise.resolve(new RuntimeTransport(runtimeEngine!)));
   const routedTransport = new RemoteExecutionRouter({
     localTransport: baseTransport,
     getRemoteTransport: () => remoteExecutionState.transport,
@@ -901,30 +796,6 @@ export async function buildApp(
     logger,
     resolveDriver: (agent) => config.agents[agent]?.driver,
   });
-  // There is exactly one engine (the native ACP Runtime), so a Bridge host that
-  // cannot load it is a broken install, not a reason to route elsewhere. The
-  // probe still runs so the failure is visible in the log instead of surfacing
-  // only on the first session.
-  try {
-    const maybeCapable = baseTransport as unknown as { getEngineCapabilities?: () => Promise<{ runtimeAvailable?: boolean; runtimeImportOk?: boolean; contractProbeOk?: boolean; reason?: string }> };
-    if (typeof maybeCapable.getEngineCapabilities === "function") {
-      const capabilities = await maybeCapable.getEngineCapabilities();
-      await logger.info("transport.engine.capabilities", "Bridge engine capabilities", {
-        runtimeAvailable: capabilities.runtimeAvailable,
-        runtimeImportOk: capabilities.runtimeImportOk,
-        contractProbeOk: capabilities.contractProbeOk,
-      }).catch(() => {});
-      if (capabilities.runtimeAvailable !== true) {
-        await logger.warn("transport.engine.unavailable", "the Bridge host cannot run the native runtime; sessions will fail until this is fixed", {
-          reason: capabilities.reason,
-        }).catch(() => {});
-      }
-    }
-  } catch (error) {
-    await logger.warn("transport.engine.capabilities_failed", "Bridge capability probe failed", {
-      error: error instanceof Error ? error.message : String(error),
-    }).catch(() => {});
-  }
   const applyPermissionConfig = async (
     nextConfig: AppConfig,
   ): Promise<AppConfig> => {
@@ -2889,7 +2760,6 @@ export async function buildApp(
     ...(remoteAgentHost ? { remoteAgentHost } : {}),
     ...(deps.daemonIdentity ? { daemonIdentity: deps.daemonIdentity } : {}),
     ...(deps.orphanRegistry ? { orphanRegistry: deps.orphanRegistry } : {}),
-    launchIntentCoordinator,
     orchestration: {
       service: orchestration,
       server: orchestrationServer,
@@ -3118,14 +2988,6 @@ export function resolveRuntimePaths(): RuntimePaths {
       coreEnv("ORCHESTRATION_SOCKET") ??
       resolveDaemonOrchestrationSocketPath(runtimeDir),
   };
-}
-
-export function resolveBridgeEntryPath(): string {
-  if (import.meta.url.includes("/dist/")) {
-    return fileURLToPath(new URL("./bridge/bridge-main.js", import.meta.url));
-  }
-
-  return fileURLToPath(new URL("./bridge/bridge-main.ts", import.meta.url));
 }
 
 function resolveAppLogPath(configPath: string): string {

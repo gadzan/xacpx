@@ -252,8 +252,8 @@ test("smoke check warns when prompt succeeds with a non-ideal reply", async () =
 });
 
 
-test("smoke check passes the real bridge entry path when using acpx-bridge transport", async () => {
-  let spawnOptions: Record<string, unknown> | undefined;
+test("smoke check drives the in-process runtime transport", async () => {
+  const calls: string[] = [];
 
   const result = await checkSmoke(
     { smoke: true },
@@ -266,30 +266,23 @@ test("smoke check passes the real bridge entry path when using acpx-bridge trans
             nonInteractivePermissions: "deny",
           },
         }),
-      resolveBridgeEntryPath: () => "/resolved/bridge-main.ts",
-      spawnBridgeClient: async (options) => {
-        spawnOptions = options as Record<string, unknown>;
-        return {
-          request: async (method) => {
-            if (method === "ensureSession") return undefined as never;
-            if (method === "prompt") return { text: "ok" } as never;
-            throw new Error(`unexpected method: ${method}`);
-          },
-          waitUntilReady: async () => {},
-          dispose: async () => {},
-          handleLine() {},
-          handleExit() {},
-        } as any;
-      },
+      createTransport: async () => ({
+        ensureSession: async () => {
+          calls.push("ensureSession");
+        },
+        prompt: async () => {
+          calls.push("prompt");
+          return { text: "ok" } as never;
+        },
+        dispose: async () => {
+          calls.push("dispose");
+        },
+      }) as never,
     },
   );
 
   expect(result.severity).toBe("pass");
-  expect(spawnOptions).toMatchObject({
-    bridgeEntryPath: "/resolved/bridge-main.ts",
-    permissionMode: "approve-all",
-    nonInteractivePermissions: "deny",
-  });
+  expect(calls).toEqual(["ensureSession", "prompt", "dispose"]);
 });
 
 test("smoke check fails when transport ensureSession or prompt fails", async () => {
