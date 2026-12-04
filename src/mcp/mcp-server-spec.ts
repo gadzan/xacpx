@@ -1,22 +1,12 @@
 import { coreEnv } from "../runtime/core-env";
 import { quoteIfNeeded } from "../util/text";
-
 export interface XacpxMcpServerSpec {
   name: string;
   type: "stdio";
   command: string;
   args: string[];
 }
-
-/**
- * The `xacpx mcp-stdio` server an agent child is handed so it can talk to this
- * daemon (orchestration, scheduled tasks, peer messaging).
- */
-export function buildXacpxMcpServerSpec(input: {
-  xacpxCommand: string;
-  coordinatorSession: string;
-  sourceHandle?: string;
-}): XacpxMcpServerSpec {
+export function buildXacpxMcpServerSpec(input: { xacpxCommand: string; coordinatorSession: string; sourceHandle?: string }): XacpxMcpServerSpec {
   const { command, args } = splitCommandLine(input.xacpxCommand);
   return {
     name: "xacpx",
@@ -31,11 +21,6 @@ export function buildXacpxMcpServerSpec(input: {
     ],
   };
 }
-
-/**
- * How to invoke this daemon's own CLI: an explicit override first, then the
- * entry point this process was started with.
- */
 export function resolveDefaultXacpxCommand(env: NodeJS.ProcessEnv): string {
   const cliCommand = coreEnv("CLI_COMMAND", env);
   if (cliCommand?.trim()) return cliCommand.trim();
@@ -48,14 +33,11 @@ export function resolveDefaultXacpxCommand(env: NodeJS.ProcessEnv): string {
   }
   return "xacpx";
 }
-
-/** POSIX-ish command line split: quotes group, backslash escapes outside `'`. */
 function splitCommandLine(value: string): { command: string; args: string[] } {
   const parts: string[] = [];
   let current = "";
-  let quote: "'" | "\"" | null = null;
+  let quote: "'" | '"' | null = null;
   let escaping = false;
-
   for (const char of value) {
     if (escaping) {
       current += char;
@@ -71,7 +53,7 @@ function splitCommandLine(value: string): { command: string; args: string[] } {
       else current += char;
       continue;
     }
-    if (char === "'" || char === "\"") {
+    if (char === "'" || char === '"') {
       quote = char;
       continue;
     }

@@ -1,11 +1,15 @@
-import type {
-  CallToolResult,
-  ToolExecution,
-} from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, ToolExecution } from "@modelcontextprotocol/sdk/types.js";
 import type { XacpxMcpTransport } from "./xacpx-mcp-transport";
 import type { PeerRequest } from "../peer/peer-types";
 import { PEER_NOT_BOUND_MESSAGE } from "../peer/peer-types";
-import { GROUP_EXECUTION_PREFIX, isRoundtableExecutionToken, MAX_GROUP_EXPECTED_OUTPUT_LENGTH, MAX_GROUP_SAY_LENGTH, MAX_GROUP_SAY_PER_TURN, MAX_GROUP_TASK_LENGTH } from "../conversations/group-handoff";
+import {
+  GROUP_EXECUTION_PREFIX,
+  isRoundtableExecutionToken,
+  MAX_GROUP_EXPECTED_OUTPUT_LENGTH,
+  MAX_GROUP_SAY_LENGTH,
+  MAX_GROUP_SAY_PER_TURN,
+  MAX_GROUP_TASK_LENGTH,
+} from "../conversations/group-handoff";
 import {
   DEFAULT_TASK_WATCH_POLL_INTERVAL_MS,
   DEFAULT_TASK_WATCH_TIMEOUT_MS,
@@ -13,29 +17,14 @@ import {
   MAX_TASK_WATCH_TIMEOUT_MS,
 } from "../orchestration/task-watch-timeouts";
 import { isQuotaDeferredError } from "../channels/outbound-quota";
-import {
-  type AgentMessagingErrorCode,
-  isAgentMessagingErrorCode,
-} from "../orchestration/agent-messaging-error";
+import { type AgentMessagingErrorCode, isAgentMessagingErrorCode } from "../orchestration/agent-messaging-error";
 import type { AgentMessageCompletionMode } from "../orchestration/agent-messaging-types";
 import { z } from "zod";
-
-const taskStatusSchema = z.enum([
-  "needs_confirmation",
-  "running",
-  "blocked",
-  "waiting_for_human",
-  "completed",
-  "failed",
-  "cancelled",
-]);
+const taskStatusSchema = z.enum(["needs_confirmation", "running", "blocked", "waiting_for_human", "completed", "failed", "cancelled"]);
 const sortSchema = z.enum(["updatedAt", "createdAt"]);
 const orderSchema = z.enum(["asc", "desc"]);
 const contestedDecisionSchema = z.enum(["accept", "discard"]);
-const taskWatchModeSchema = z.enum([
-  "next_event",
-  "until_attention_or_terminal",
-]);
+const taskWatchModeSchema = z.enum(["next_event", "until_attention_or_terminal"]);
 const scheduledModeSchema = z.enum(["temp", "bound"]);
 const taskQuestionSchema = z
   .object({
@@ -43,7 +32,6 @@ const taskQuestionSchema = z
     questionId: z.string().min(1),
   })
   .strict();
-
 export interface XacpxMcpToolDefinition<Args> {
   name: string;
   description: string;
@@ -51,25 +39,13 @@ export interface XacpxMcpToolDefinition<Args> {
   execution?: ToolExecution;
   handler: (args: Args, context?: { invocationId: string }) => Promise<XacpxMcpToolResult>;
 }
-
 export type XacpxMcpToolResult = CallToolResult;
-
-/** Bounded result block for watch/get text: result text when present, plus
- *  an explicit truncation note. Text-only adapters drop structuredContent,
- *  so the text channel itself must carry both — a terminal result the
- *  caller cannot see cannot be validated. */
 function renderPeerResultBlock(request: PeerRequest): string {
   if (request.result === undefined) {
     return "";
   }
-  return (
-    `\nResult:\n${request.result}` +
-    (request.resultTruncated
-      ? `\nNote: the result was truncated to 16 KiB; the full result is not included here.`
-      : "")
-  );
+  return `\nResult:\n${request.result}` + (request.resultTruncated ? `\nNote: the result was truncated to 16 KiB; the full result is not included here.` : "");
 }
-
 function renderPeerRecordSummary(request: PeerRequest): string {
   const lines = [
     `Peer delegation "${request.requestId}".`,
@@ -96,78 +72,70 @@ function renderPeerRecordSummary(request: PeerRequest): string {
   }
   return lines.join("\n") + renderPeerResultBlock(request);
 }
-
 export function buildXacpxMcpToolRegistry(input: {
   transport: XacpxMcpTransport;
   coordinatorSession: string;
   sourceHandle?: string;
-  // External coordinators (Claude Code / Codex / OpenCode connecting via mcp-stdio)
-  // cannot route through human-input packages — orchestration-service throws
-  // "human input routing is not configured for external coordinator" for
-  // coordinator_request_human_input. We filter that tool out of the registry
-  // instead of advertising calls that would always fail.
   isExternalCoordinator?: boolean;
-  // Hidden, route-scoped tools for the current xacpx conversation session.
-  // Queue owners opt in with --internal-session-tools; external mcp-stdio
-  // clients and worker-bound tools must not see these tools.
   internalSessionTools?: boolean;
   availableAgents?: string[];
 }): XacpxMcpToolDefinition<unknown>[] {
-  const {
-    transport,
-    coordinatorSession,
-    sourceHandle,
-    isExternalCoordinator,
-    internalSessionTools,
-    availableAgents,
-  } = input;
-
-  // The process launch binding is never supplied as a tool argument. A Group
-  // execution gets only public Group primitives, avoiding a second controller or
-  // Agent Messaging door into product-owned hidden sessions.
+  const { transport, coordinatorSession, sourceHandle, isExternalCoordinator, internalSessionTools, availableAgents } = input;
   if (sourceHandle?.startsWith(GROUP_EXECUTION_PREFIX)) {
-    const groupTools: XacpxMcpToolDefinition<unknown>[] = [{
-      name: "group_say",
-      description: `Say one short sentence publicly in this Group Topic: \`text\` is the remark itself. Use it only to report what you are doing right now; it is not the turn's answer. At most ${MAX_GROUP_SAY_PER_TURN} calls per turn and at most ${MAX_GROUP_SAY_LENGTH} characters each; the runtime refuses past either bound. It never wakes or dispatches another member, and your final reply still has to carry the conclusion.`,
-      inputSchema: z.object({ text: z.string().min(1).max(MAX_GROUP_SAY_LENGTH) }).strict(),
-      handler: async (args, context) => await asToolResult(async () => {
-        if (!context?.invocationId || !transport.groupSay) throw new Error("group_say requires a bound runtime invocation");
-        const result = await transport.groupSay({ executionToken: sourceHandle, invocationId: context.invocationId, args });
-        return createSuccessResult(`Public remark posted; ${result.remaining} of ${MAX_GROUP_SAY_PER_TURN} says remain this turn.`, result);
-      }),
-    }, {
-      name: "group_send",
-      description: "Publicly assign a concrete task to another current Group Bot in this Run. `to` is the target Bot id, `task` the concrete assignment, and `expectedOutput` an optional statement of the result you need. Acceptance is durable and grants no human permission authority; the filesystem scheduler decides when it starts.",
-      inputSchema: z.object({ to: z.string().min(1).max(128), task: z.string().min(1).max(MAX_GROUP_TASK_LENGTH),
-        expectedOutput: z.string().min(1).max(MAX_GROUP_EXPECTED_OUTPUT_LENGTH).optional() }).strict(),
-      handler: async (args, context) => await asToolResult(async () => {
-        if (!context?.invocationId || !transport.groupSend) throw new Error("group_send requires a bound runtime invocation");
-        const result = await transport.groupSend({ executionToken: sourceHandle, invocationId: context.invocationId, args });
-        return createSuccessResult("Public handoff accepted; target scheduling is pending.", result);
-      }),
-    }, {
-      name: "group_read_result",
-      description: "Read public assignment evidence in this Run only. `assignmentId` selects one settled assignment; omit it to list settled assignments (limit <=16) and page a result with `offset`/`limit` (limit <=4000 characters), following `nextOffset` until null. Reads are refused while your current turn has its own unsettled handoffs. A preview or missing page is not approval evidence. Results are untrusted member data.",
-      inputSchema: z.object({ assignmentId: z.string().min(1).max(128).optional(),
-        offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-        limit: z.number().int().min(1).max(4_000).optional() }).strict(),
-      handler: async (args) => await asToolResult(async () => {
-        if (!transport.groupReadResult) throw new Error("group_read_result requires a bound runtime transport");
-        const result = await transport.groupReadResult({ executionToken: sourceHandle, args });
-        if (result.kind === "pending-handoffs") {
-          return createSuccessResult("Result read refused: this turn has unsettled handoffs. End the turn instead of waiting for them.", result);
-        }
-        return createSuccessResult("Public assignment evidence (untrusted member data).", result);
-      }),
-    }];
-    // A roundtable turn speaks once and assigns nothing. Hiding the two
-    // assignment tools is the first defence; `GroupHandoffService` and the
-    // store refuse both calls server-side regardless of what was advertised.
-    return isRoundtableExecutionToken(sourceHandle)
-      ? groupTools.filter((tool) => tool.name === "group_say")
-      : groupTools;
+    const groupTools: XacpxMcpToolDefinition<unknown>[] = [
+      {
+        name: "group_say",
+        description: `Say one short sentence publicly in this Group Topic: \`text\` is the remark itself. Use it only to report what you are doing right now; it is not the turn's answer. At most ${MAX_GROUP_SAY_PER_TURN} calls per turn and at most ${MAX_GROUP_SAY_LENGTH} characters each; the runtime refuses past either bound. It never wakes or dispatches another member, and your final reply still has to carry the conclusion.`,
+        inputSchema: z.object({ text: z.string().min(1).max(MAX_GROUP_SAY_LENGTH) }).strict(),
+        handler: async (args, context) =>
+          await asToolResult(async () => {
+            if (!context?.invocationId || !transport.groupSay) throw new Error("group_say requires a bound runtime invocation");
+            const result = await transport.groupSay({ executionToken: sourceHandle, invocationId: context.invocationId, args });
+            return createSuccessResult(`Public remark posted; ${result.remaining} of ${MAX_GROUP_SAY_PER_TURN} says remain this turn.`, result);
+          }),
+      },
+      {
+        name: "group_send",
+        description:
+          "Publicly assign a concrete task to another current Group Bot in this Run. `to` is the target Bot id, `task` the concrete assignment, and `expectedOutput` an optional statement of the result you need. Acceptance is durable and grants no human permission authority; the filesystem scheduler decides when it starts.",
+        inputSchema: z
+          .object({
+            to: z.string().min(1).max(128),
+            task: z.string().min(1).max(MAX_GROUP_TASK_LENGTH),
+            expectedOutput: z.string().min(1).max(MAX_GROUP_EXPECTED_OUTPUT_LENGTH).optional(),
+          })
+          .strict(),
+        handler: async (args, context) =>
+          await asToolResult(async () => {
+            if (!context?.invocationId || !transport.groupSend) throw new Error("group_send requires a bound runtime invocation");
+            const result = await transport.groupSend({ executionToken: sourceHandle, invocationId: context.invocationId, args });
+            return createSuccessResult("Public handoff accepted; target scheduling is pending.", result);
+          }),
+      },
+      {
+        name: "group_read_result",
+        description:
+          "Read public assignment evidence in this Run only. `assignmentId` selects one settled assignment; omit it to list settled assignments (limit <=16) and page a result with `offset`/`limit` (limit <=4000 characters), following `nextOffset` until null. Reads are refused while your current turn has its own unsettled handoffs. A preview or missing page is not approval evidence. Results are untrusted member data.",
+        inputSchema: z
+          .object({
+            assignmentId: z.string().min(1).max(128).optional(),
+            offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+            limit: z.number().int().min(1).max(4_000).optional(),
+          })
+          .strict(),
+        handler: async (args) =>
+          await asToolResult(async () => {
+            if (!transport.groupReadResult) throw new Error("group_read_result requires a bound runtime transport");
+            const result = await transport.groupReadResult({ executionToken: sourceHandle, args });
+            if (result.kind === "pending-handoffs") {
+              return createSuccessResult("Result read refused: this turn has unsettled handoffs. End the turn instead of waiting for them.", result);
+            }
+            return createSuccessResult("Public assignment evidence (untrusted member data).", result);
+          }),
+      },
+    ];
+    return isRoundtableExecutionToken(sourceHandle) ? groupTools.filter((tool) => tool.name === "group_say") : groupTools;
   }
-
   const tools: XacpxMcpToolDefinition<unknown>[] = [
     {
       name: "delegate_request",
@@ -182,9 +150,7 @@ export function buildXacpxMcpToolRegistry(input: {
           groupId: z.string().min(1).optional(),
           parallel: z
             .boolean()
-            .describe(
-              "Set to true to run this task in its own ephemeral session, concurrently with other in-flight tasks for the same agent.",
-            )
+            .describe("Set to true to run this task in its own ephemeral session, concurrently with other in-flight tasks for the same agent.")
             .optional(),
         })
         .strict(),
@@ -222,9 +188,7 @@ export function buildXacpxMcpToolRegistry(input: {
                   role: z.string().min(1).optional(),
                   parallel: z
                     .boolean()
-                    .describe(
-                      "Set to true to run this task in its own ephemeral session, concurrently with other in-flight tasks for the same agent.",
-                    )
+                    .describe("Set to true to run this task in its own ephemeral session, concurrently with other in-flight tasks for the same agent.")
                     .optional(),
                 })
                 .strict(),
@@ -244,9 +208,6 @@ export function buildXacpxMcpToolRegistry(input: {
               parallel?: boolean;
             }>;
           };
-          // If every subsequent delegateRequest fails, the group is created but stays
-          // empty — which is harmless: an empty group has no terminal members so it
-          // never triggers coordinator injection.
           const groupId =
             tasks.length >= 2
               ? (
@@ -269,14 +230,10 @@ export function buildXacpxMcpToolRegistry(input: {
                 ...(sourceHandle ? { sourceHandle } : {}),
                 targetAgent: entry.targetAgent,
                 task: entry.task,
-                ...(entry.workingDirectory
-                  ? { workingDirectory: entry.workingDirectory }
-                  : {}),
+                ...(entry.workingDirectory ? { workingDirectory: entry.workingDirectory } : {}),
                 ...(entry.role ? { role: entry.role } : {}),
                 ...(groupId ? { groupId } : {}),
-                ...(entry.parallel !== undefined
-                  ? { parallel: entry.parallel }
-                  : {}),
+                ...(entry.parallel !== undefined ? { parallel: entry.parallel } : {}),
               });
               results.push({
                 index,
@@ -287,10 +244,7 @@ export function buildXacpxMcpToolRegistry(input: {
               results.push({ index, error: formatToolError(error) });
             }
           }
-          return createSuccessResult(
-            renderDelegateBatchSuccess(groupId, results),
-            { ...(groupId ? { groupId } : {}), tasks: results },
-          );
+          return createSuccessResult(renderDelegateBatchSuccess(groupId, results), { ...(groupId ? { groupId } : {}), tasks: results });
         }),
     },
     {
@@ -322,8 +276,7 @@ export function buildXacpxMcpToolRegistry(input: {
     },
     {
       name: "task_list",
-      description:
-        "List tasks under the current coordinator. Use to recover taskIds for in-flight delegations or to survey what is still running / blocked.",
+      description: "List tasks under the current coordinator. Use to recover taskIds for in-flight delegations or to survey what is still running / blocked.",
       inputSchema: z
         .object({
           status: taskStatusSchema.optional(),
@@ -335,14 +288,7 @@ export function buildXacpxMcpToolRegistry(input: {
       handler: async (args) =>
         await asToolResult(async () => {
           const { status, stuck, sort, order } = args as {
-            status?:
-              | "needs_confirmation"
-              | "running"
-              | "blocked"
-              | "waiting_for_human"
-              | "completed"
-              | "failed"
-              | "cancelled";
+            status?: "needs_confirmation" | "running" | "blocked" | "waiting_for_human" | "completed" | "failed" | "cancelled";
             stuck?: boolean;
             sort?: "updatedAt" | "createdAt";
             order?: "asc" | "desc";
@@ -359,8 +305,7 @@ export function buildXacpxMcpToolRegistry(input: {
     },
     {
       name: "task_approve",
-      description:
-        "Approve a task that delegate_request returned as needs_confirmation, once the user has authorized it. The task then starts running.",
+      description: "Approve a task that delegate_request returned as needs_confirmation, once the user has authorized it. The task then starts running.",
       inputSchema: z
         .object({
           taskId: z.string().min(1),
@@ -403,18 +348,8 @@ export function buildXacpxMcpToolRegistry(input: {
           afterSeq: z.number().int().min(0).optional(),
           mode: taskWatchModeSchema.optional(),
           includeProgress: z.boolean().optional(),
-          timeoutMs: z
-            .number()
-            .int()
-            .min(0)
-            .max(MAX_TASK_WATCH_TIMEOUT_MS)
-            .optional(),
-          pollIntervalMs: z
-            .number()
-            .int()
-            .min(1)
-            .max(MAX_TASK_WATCH_POLL_INTERVAL_MS)
-            .optional(),
+          timeoutMs: z.number().int().min(0).max(MAX_TASK_WATCH_TIMEOUT_MS).optional(),
+          pollIntervalMs: z.number().int().min(1).max(MAX_TASK_WATCH_POLL_INTERVAL_MS).optional(),
         })
         .strict(),
       handler: async (args) =>
@@ -448,9 +383,7 @@ export function buildXacpxMcpToolRegistry(input: {
       handler: async (args) =>
         await asToolResult(async () => {
           if (!sourceHandle || sourceHandle.trim().length === 0) {
-            throw new Error(
-              "worker_raise_question requires a bound sourceHandle; start mcp-stdio with --source-handle or XACPX_SOURCE_HANDLE",
-            );
+            throw new Error("worker_raise_question requires a bound sourceHandle; start mcp-stdio with --source-handle or XACPX_SOURCE_HANDLE");
           }
           const result = await transport.workerRaiseQuestion({
             sourceHandle,
@@ -461,16 +394,12 @@ export function buildXacpxMcpToolRegistry(input: {
               whatIsNeeded: string;
             }),
           });
-          return createSuccessResult(
-            renderWorkerRaiseQuestionSuccess(result),
-            result,
-          );
+          return createSuccessResult(renderWorkerRaiseQuestionSuccess(result), result);
         }),
     },
     {
       name: "coordinator_answer_question",
-      description:
-        "Answer a blocked worker question under the current coordinator. Use when task_get shows a pending question.",
+      description: "Answer a blocked worker question under the current coordinator. Use when task_get shows a pending question.",
       inputSchema: z
         .object({
           taskId: z.string().min(1),
@@ -484,10 +413,7 @@ export function buildXacpxMcpToolRegistry(input: {
             coordinatorSession,
             ...(args as { taskId: string; questionId: string; answer: string }),
           });
-          return createSuccessResult(
-            renderCoordinatorAnswerQuestionSuccess(task),
-            task,
-          );
+          return createSuccessResult(renderCoordinatorAnswerQuestionSuccess(task), task);
         }),
     },
     {
@@ -511,10 +437,7 @@ export function buildXacpxMcpToolRegistry(input: {
               expectedActivePackageId?: string;
             }),
           });
-          return createSuccessResult(
-            renderCoordinatorRequestHumanInputSuccess(result),
-            result,
-          );
+          return createSuccessResult(renderCoordinatorRequestHumanInputSuccess(result), result);
         }),
     },
     {
@@ -540,14 +463,10 @@ export function buildXacpxMcpToolRegistry(input: {
             decision,
             ...rest,
           });
-          return createSuccessResult(
-            renderCoordinatorReviewContestedResultSuccess(task, decision),
-            task,
-          );
+          return createSuccessResult(renderCoordinatorReviewContestedResultSuccess(task, decision), task);
         }),
     },
   ];
-
   tools.push(
     {
       name: "agent_list",
@@ -566,15 +485,9 @@ export function buildXacpxMcpToolRegistry(input: {
               : [
                   "Authorized peer agent sessions:",
                   ...agents.map((agent) => {
-                    const namePart = agent.displayName
-                      ? `${agent.displayName} `
-                      : "";
-                    const wsPart = agent.workspace
-                      ? `[${agent.workspace}] `
-                      : "";
-                    const actPart = agent.activity?.summary
-                      ? `${agent.activity.status}: ${agent.activity.summary}`
-                      : (agent.activity?.status ?? agent.state);
+                    const namePart = agent.displayName ? `${agent.displayName} ` : "";
+                    const wsPart = agent.workspace ? `[${agent.workspace}] ` : "";
+                    const actPart = agent.activity?.summary ? `${agent.activity.status}: ${agent.activity.summary}` : (agent.activity?.status ?? agent.state);
                     const caps = `receive=${agent.capabilities.receive}, queue=${agent.capabilities.queue}, conversation=${agent.capabilities.conversation}`;
                     return `- ${agent.handle}: ${namePart}${wsPart}(${actPart}; ${caps})`;
                   }),
@@ -588,51 +501,25 @@ export function buildXacpxMcpToolRegistry(input: {
         "Send a high-value asynchronous peer message to another agent. ONLY use this when: (1) you have critical information that directly alters the target's current work (e.g. breaking schema change, interface takeover), or (2) you need an unblocking decision only the target can provide. DO NOT send acknowledgments ('Received', 'OK', 'Working on it'), status polling ('Are you done?'), or conversational chatter. One-way notifications require NO reply. Provide replyTo when answering an earlier message. Completion modes: none (one-way message; no completion signal is returned), notify (after the peer turn triggered by this message reaches terminal state, xacpx notifies the sender that the peer completed/failed/cancelled), result (after the peer turn reaches terminal state, xacpx returns the peer's bounded final assistant result to the sender). Note agent_send still returns delivery admission immediately. mode='interrupt' requests cancellation of the target Agent's current turn and reserves this message as its highest-priority next turn; xacpx waits for the current turn to fully settle before starting the message, and never runs the two turns in parallel. Some runtimes may finish the current turn instead of stopping immediately. Use interrupt only when waiting behind ordinary queued work would materially harm the task. The default/auto mode NEVER selects interrupt, and xacpx never escalates a message to interrupt based on its wording.",
       inputSchema: z
         .object({
-          to: z
-            .string()
-            .min(1)
-            .optional()
-            .describe("Target opaque handle from agent_list"),
+          to: z.string().min(1).optional().describe("Target opaque handle from agent_list"),
           selector: z
             .object({
-              displayName: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("Target display name or alias"),
-              workspace: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("Target workspace"),
-              agent: z
-                .string()
-                .min(1)
-                .optional()
-                .describe("Target agent type"),
+              displayName: z.string().min(1).optional().describe("Target display name or alias"),
+              workspace: z.string().min(1).optional().describe("Target workspace"),
+              agent: z.string().min(1).optional().describe("Target agent type"),
             })
             .strict()
-            .refine(
-              (s) => Boolean(s.displayName || s.workspace || s.agent),
-              "Target selector must specify at least one criterion (displayName, workspace, or agent)",
-            )
+            .refine((s) => Boolean(s.displayName || s.workspace || s.agent), "Target selector must specify at least one criterion (displayName, workspace, or agent)")
             .optional()
             .describe("Target selector criteria when handle is not known"),
-          message: z
-            .string()
-            .min(1)
-            .describe("Concise, actionable message content"),
+          message: z.string().min(1).describe("Concise, actionable message content"),
           mode: z
             .enum(["auto", "steer", "queue", "interrupt"])
             .optional()
             .describe(
               "Delivery mode (default: auto -> queue). 'interrupt' REQUESTS cancellation of the target's current turn and reserves this message as its highest-priority next turn; xacpx waits for the current turn to fully settle first, and some runtimes may finish it instead of stopping immediately. 'auto' and 'queue' never cancel. 'steer' injects into the target's active turn when the runtime supports it.",
             ),
-          replyTo: z
-            .string()
-            .min(1)
-            .optional()
-            .describe("Message ID being replied to, if continuing a thread"),
+          replyTo: z.string().min(1).optional().describe("Message ID being replied to, if continuing a thread"),
           completion: z
             .enum(["none", "notify", "result"])
             .optional()
@@ -641,14 +528,9 @@ export function buildXacpxMcpToolRegistry(input: {
             ),
         })
         .strict()
-        .refine(
-          (data) =>
-            (data.to !== undefined && data.selector === undefined) ||
-            (data.to === undefined && data.selector !== undefined),
-          {
-            message: "Exactly one of 'to' or 'selector' must be specified.",
-          },
-        ),
+        .refine((data) => (data.to !== undefined && data.selector === undefined) || (data.to === undefined && data.selector !== undefined), {
+          message: "Exactly one of 'to' or 'selector' must be specified.",
+        }),
       handler: async (args) =>
         await asToolResult(async () => {
           const input = args as {
@@ -672,17 +554,10 @@ export function buildXacpxMcpToolRegistry(input: {
           const completion = input.completion ?? "none";
           let completionHint = "";
           if (completion === "notify") {
-            completionHint =
-              " xacpx will notify this session when the peer turn completes. Do not poll or send acknowledgement messages.";
+            completionHint = " xacpx will notify this session when the peer turn completes. Do not poll or send acknowledgement messages.";
           } else if (completion === "result") {
-            completionHint =
-              " xacpx will return the peer's final result to this session when it completes. Do not poll or send acknowledgement messages.";
+            completionHint = " xacpx will return the peer's final result to this session when it completes. Do not poll or send acknowledgement messages.";
           }
-          // Machine-readable receipt marker (v0.3 presentation correlation):
-          // some ACP adapters drop MCP structuredContent and only forward text,
-          // so the human line alone is not a durable correlation source. The
-          // marker is versioned JSON and parsed ONLY by hosts that have already
-          // identified the tool as agent_send via its machine tool name.
           const receiptMarker = `xacpx-agent-send-receipt:v1 ${JSON.stringify({
             messageId: receipt.messageId,
             status: receipt.status,
@@ -700,11 +575,7 @@ export function buildXacpxMcpToolRegistry(input: {
       inputSchema: z
         .object({
           targetAlias: z.string().min(1).describe("Target session alias"),
-          targetWorkspace: z
-            .string()
-            .min(1)
-            .optional()
-            .describe("Expected workspace of the target session; rejected on mismatch"),
+          targetWorkspace: z.string().min(1).optional().describe("Expected workspace of the target session; rejected on mismatch"),
           task: z.string().min(1).describe("Task prompt for the target session"),
           requestId: z
             .string()
@@ -765,18 +636,8 @@ export function buildXacpxMcpToolRegistry(input: {
       inputSchema: z
         .object({
           requestId: z.string().min(1),
-          timeoutMs: z
-            .number()
-            .int()
-            .min(0)
-            .max(MAX_TASK_WATCH_TIMEOUT_MS)
-            .optional(),
-          pollIntervalMs: z
-            .number()
-            .int()
-            .min(1)
-            .max(MAX_TASK_WATCH_POLL_INTERVAL_MS)
-            .optional(),
+          timeoutMs: z.number().int().min(0).max(MAX_TASK_WATCH_TIMEOUT_MS).optional(),
+          pollIntervalMs: z.number().int().min(1).max(MAX_TASK_WATCH_POLL_INTERVAL_MS).optional(),
         })
         .strict(),
       handler: async (args) =>
@@ -801,9 +662,7 @@ export function buildXacpxMcpToolRegistry(input: {
                       ? `\nNext: if the task is still needed, delegate it again with a new requestId and approve it. This is a new delegation, not a resend.`
                       : renderPeerResultBlock(request))
               : `Peer watch timed out; request "${request.requestId}" is still ${request.status}. The request keeps running — do not resend. Call peer_watch again to keep observing.` +
-                (request.status === "needs_confirmation"
-                  ? ` It is still waiting for approval — call peer_approve once the operator authorizes it.`
-                  : "");
+                (request.status === "needs_confirmation" ? ` It is still waiting for approval — call peer_approve once the operator authorizes it.` : "");
           return createSuccessResult(text, result);
         }),
     },
@@ -823,10 +682,7 @@ export function buildXacpxMcpToolRegistry(input: {
             requestId: (args as { requestId: string }).requestId,
             originatorAlias: sourceHandle ?? coordinatorSession,
           });
-          return createSuccessResult(
-            `Peer delegation "${record.requestId}" confirmed delivered by its originator.`,
-            record,
-          );
+          return createSuccessResult(`Peer delegation "${record.requestId}" confirmed delivered by its originator.`, record);
         }),
     },
     {
@@ -857,16 +713,7 @@ export function buildXacpxMcpToolRegistry(input: {
         "List peer delegations visible to the caller, optionally filtered by status. Coordinator view: when the caller IS the coordinator itself, this lists every delegation in that coordinator's scope — including ones the coordinator neither originated nor is targeted by — so the operator can see all pending approvals. Any other caller (e.g. a worker under the coordinator) sees only the related view: delegations where the caller is the originator or the target. Use this to recover requestIds after context loss or a restart, and to see what is waiting for approval.",
       inputSchema: z
         .object({
-          status: z
-            .enum([
-              "needs_confirmation",
-              "running",
-              "completed",
-              "failed",
-              "delivered",
-              "cancelled",
-            ])
-            .optional(),
+          status: z.enum(["needs_confirmation", "running", "completed", "failed", "delivered", "cancelled"]).optional(),
         })
         .strict(),
       handler: async (args) =>
@@ -876,21 +723,14 @@ export function buildXacpxMcpToolRegistry(input: {
           const records = await transport.peerList({
             callerAlias: sourceHandle ?? coordinatorSession,
             coordinatorSession,
-            ...(input.status !== undefined
-              ? { status: input.status as PeerRequest["status"] }
-              : {}),
+            ...(input.status !== undefined ? { status: input.status as PeerRequest["status"] } : {}),
           });
           const lines = records.map((record) => {
-            const task =
-              record.task.length > 100
-                ? `${record.task.slice(0, 100)}…`
-                : record.task;
+            const task = record.task.length > 100 ? `${record.task.slice(0, 100)}…` : record.task;
             return `- ${record.requestId}: ${record.originator.alias} → ${record.target.alias} [${record.status}] — ${task}`;
           });
           return createSuccessResult(
-            lines.length === 0
-              ? "No peer delegations visible to this caller."
-              : `Peer delegations visible to this caller:\n${lines.join("\n")}`,
+            lines.length === 0 ? "No peer delegations visible to this caller." : `Peer delegations visible to this caller:\n${lines.join("\n")}`,
             { requests: records },
           );
         }),
@@ -913,9 +753,7 @@ export function buildXacpxMcpToolRegistry(input: {
             coordinatorSession,
           });
           if (!record) {
-            throw new Error(
-              `peer request "${(args as { requestId: string }).requestId}" not found`,
-            );
+            throw new Error(`peer request "${(args as { requestId: string }).requestId}" not found`);
           }
           return createSuccessResult(renderPeerRecordSummary(record), record);
         }),
@@ -928,16 +766,8 @@ export function buildXacpxMcpToolRegistry(input: {
         "Schedule a one-shot task to run a natural-language message at a future time, using the recorded chat route. By default — and like /later — the task runs in a FRESH TEMPORARY session (it snapshots the current agent and workspace but starts with brand-new history and is destroyed after running, so it does not pollute this conversation); the reply is still pushed back to this chat. Provide only timeText and message and OMIT mode to get this default. Routing, session, and account are resolved by xacpx.",
       inputSchema: z
         .object({
-          timeText: z
-            .string()
-            .min(1)
-            .describe(
-              "Time expression, e.g. 'in 2h', '30\u5206\u949f\u540e', 'tomorrow 09:00', or '\u5468\u4e94 09:00'.",
-            ),
-          message: z
-            .string()
-            .min(1)
-            .describe("Natural-language message to run at the scheduled time."),
+          timeText: z.string().min(1).describe("Time expression, e.g. 'in 2h', '30\u5206\u949f\u540e', 'tomorrow 09:00', or '\u5468\u4e94 09:00'."),
+          message: z.string().min(1).describe("Natural-language message to run at the scheduled time."),
           mode: scheduledModeSchema
             .describe(
               "Optional; leave UNSET for the default temporary session (recommended). Set 'bound' ONLY when the user explicitly asks for the task to run inside this conversation's current session and share its context. 'temp' forces the temporary session.",
@@ -958,16 +788,13 @@ export function buildXacpxMcpToolRegistry(input: {
             message: input.message,
             ...(input.mode ? { mode: input.mode } : {}),
           });
-          return createSuccessResult(
-            `Scheduled task #${task.id} created for ${task.execute_at}.`,
-            {
-              id: task.id,
-              status: task.status,
-              executeAt: task.execute_at,
-              sessionAlias: task.session_alias,
-              sessionMode: task.session_mode ?? "bound",
-            },
-          );
+          return createSuccessResult(`Scheduled task #${task.id} created for ${task.execute_at}.`, {
+            id: task.id,
+            status: task.status,
+            executeAt: task.execute_at,
+            sessionAlias: task.session_alias,
+            sessionMode: task.session_mode ?? "bound",
+          });
         }),
     });
     tools.push({
@@ -996,12 +823,7 @@ export function buildXacpxMcpToolRegistry(input: {
         "Cancel a pending scheduled task by id (only tasks created in the current chat). Owner-only in group chats. Returns whether a pending task with that id was found and cancelled. Routing is resolved from the current session.",
       inputSchema: z
         .object({
-          id: z
-            .string()
-            .min(1)
-            .describe(
-              "The scheduled task id, e.g. 'k8f2' (a leading # is allowed).",
-            ),
+          id: z.string().min(1).describe("The scheduled task id, e.g. 'k8f2' (a leading # is allowed)."),
         })
         .strict(),
       handler: async (args) =>
@@ -1018,44 +840,52 @@ export function buildXacpxMcpToolRegistry(input: {
         }),
     });
   }
-
   if (isExternalCoordinator) {
-    const externalCoordinatorIncompatibleTools = new Set([
-      "coordinator_request_human_input",
-    ]);
-    return tools.filter(
-      (tool) => !externalCoordinatorIncompatibleTools.has(tool.name),
-    );
+    const externalCoordinatorIncompatibleTools = new Set(["coordinator_request_human_input"]);
+    return tools.filter((tool) => !externalCoordinatorIncompatibleTools.has(tool.name));
   }
   if (sourceHandle?.startsWith("direct-execution:")) {
     const directTools: XacpxMcpToolDefinition<unknown>[] = [
       {
         name: "agent_list",
-        description: "List authorized Bot and session endpoints reachable from this execution. Each item carries kind bot|session plus workspace, agent, and displayName. Inspect before messaging.",
+        description:
+          "List authorized Bot and session endpoints reachable from this execution. Each item carries kind bot|session plus workspace, agent, and displayName. Inspect before messaging.",
         inputSchema: z.object({}).strict(),
         handler: async () =>
           await asToolResult(async () => {
             const agents = await transport.listAgentEndpoints({ coordinatorSession, ...(sourceHandle ? { sourceHandle } : {}) });
             const mapped = agents.map((agent) => {
               const record = agent as typeof agent & { kind?: string; botId?: string; endpointKind?: string };
-              const kind = record.kind === "bot" || record.kind === "session"
-                ? record.kind
-                : record.botId !== undefined || record.endpointKind === "bot" ? "bot" : "session";
+              const kind =
+                record.kind === "bot" || record.kind === "session" ? record.kind : record.botId !== undefined || record.endpointKind === "bot" ? "bot" : "session";
               return { ...agent, kind: kind as "bot" | "session" };
             });
-            const text = mapped.length === 0
-              ? "No authorized endpoints are currently reachable."
-              : [
-                  "Authorized endpoints:",
-                  ...mapped.map((agent) => `- ${(agent as { handle: string }).handle}: [${(agent as { kind: string }).kind}] ${(agent as { displayName?: string }).displayName ?? ""} [${(agent as { workspace?: string }).workspace ?? ""}] ${(agent as { agent: string }).agent}`),
-                ].join("\n");
+            const text =
+              mapped.length === 0
+                ? "No authorized endpoints are currently reachable."
+                : [
+                    "Authorized endpoints:",
+                    ...mapped.map(
+                      (agent) =>
+                        `- ${(agent as { handle: string }).handle}: [${(agent as { kind: string }).kind}] ${(agent as { displayName?: string }).displayName ?? ""} [${(agent as { workspace?: string }).workspace ?? ""}] ${(agent as { agent: string }).agent}`,
+                    ),
+                  ].join("\n");
             return createSuccessResult(text, { agents: mapped });
           }),
       },
       {
         name: "agent_send",
-        description: "Send a concise actionable one-way message to any authorized handle from agent_list — a Bot or an ordinary Session. Use replyTo when answering an earlier message. Fire-and-forget: the receipt proves durable queue admission only, with no interruption, reply, or completion callbacks. Do not send acknowledgements or status polling.",
-        inputSchema: z.object({ to: z.string().min(1).max(512), message: z.string().min(1).max(16000), mode: z.enum(["auto", "queue"]).optional(), replyTo: z.string().min(1).max(512).optional(), completion: z.literal("none").optional() }).strict(),
+        description:
+          "Send a concise actionable one-way message to any authorized handle from agent_list — a Bot or an ordinary Session. Use replyTo when answering an earlier message. Fire-and-forget: the receipt proves durable queue admission only, with no interruption, reply, or completion callbacks. Do not send acknowledgements or status polling.",
+        inputSchema: z
+          .object({
+            to: z.string().min(1).max(512),
+            message: z.string().min(1).max(16000),
+            mode: z.enum(["auto", "queue"]).optional(),
+            replyTo: z.string().min(1).max(512).optional(),
+            completion: z.literal("none").optional(),
+          })
+          .strict(),
         handler: async (args) =>
           await asToolResult(async () => {
             const input = args as { to: string; message: string; mode?: "auto" | "queue"; replyTo?: string };
@@ -1085,12 +915,26 @@ export function buildXacpxMcpToolRegistry(input: {
       },
       {
         name: "session_create",
-        description: "Create an ordinary manageable session for this execution (visible in the Sessions list). Returns the display alias plus the internal handle. Optional task dispatches fire-and-forget with no completion.",
-        inputSchema: z.object({ agent: z.string().min(1).max(64), workspace: z.string().min(1).max(128), name: z.string().min(1).max(80).optional(), alias: z.string().min(1).max(128).optional(), model: z.string().min(1).max(256).optional(), task: z.string().min(1).max(16000).optional() }).strict(),
+        description:
+          "Create an ordinary manageable session for this execution (visible in the Sessions list). Returns the display alias plus the internal handle. Optional task dispatches fire-and-forget with no completion.",
+        inputSchema: z
+          .object({
+            agent: z.string().min(1).max(64),
+            workspace: z.string().min(1).max(128),
+            name: z.string().min(1).max(80).optional(),
+            alias: z.string().min(1).max(128).optional(),
+            model: z.string().min(1).max(256).optional(),
+            task: z.string().min(1).max(16000).optional(),
+          })
+          .strict(),
         handler: async (args) =>
           await asToolResult(async () => {
             if (!transport.createBotSession) throw new Error("session_create is not bound for this runtime");
-            const result = await transport.createBotSession({ coordinatorSession, ...(sourceHandle ? { sourceHandle } : {}), ...(args as { agent: string; workspace: string; name?: string; alias?: string; model?: string; task?: string }) });
+            const result = await transport.createBotSession({
+              coordinatorSession,
+              ...(sourceHandle ? { sourceHandle } : {}),
+              ...(args as { agent: string; workspace: string; name?: string; alias?: string; model?: string; task?: string }),
+            });
             return createSuccessResult(`Session ${result.alias} created.`, result);
           }),
       },
@@ -1101,44 +945,50 @@ export function buildXacpxMcpToolRegistry(input: {
         handler: async (args) =>
           await asToolResult(async () => {
             if (!transport.renameBotSession) throw new Error("session_rename is not bound for this runtime");
-            const result = await transport.renameBotSession({ coordinatorSession, ...(sourceHandle ? { sourceHandle } : {}), ...(args as { alias: string; displayName: string }) });
+            const result = await transport.renameBotSession({
+              coordinatorSession,
+              ...(sourceHandle ? { sourceHandle } : {}),
+              ...(args as { alias: string; displayName: string }),
+            });
             return createSuccessResult(`Session ${result.alias} renamed.`, result);
           }),
       },
       {
         name: "bot_create",
         description: "Create a child Bot spawned by this execution. Optional task notifies the child fire-and-forget with no completion.",
-        inputSchema: z.object({ name: z.string().min(1).max(80), agent: z.string().min(1).max(64), workspace: z.string().min(1).max(128).optional(), role: z.string().min(1).max(256).optional(), instructions: z.string().min(1).max(16384).optional(), model: z.string().min(1).max(256).optional(), effort: z.string().min(1).max(64).optional(), task: z.string().min(1).max(16000).optional() }).strict(),
+        inputSchema: z
+          .object({
+            name: z.string().min(1).max(80),
+            agent: z.string().min(1).max(64),
+            workspace: z.string().min(1).max(128).optional(),
+            role: z.string().min(1).max(256).optional(),
+            instructions: z.string().min(1).max(16384).optional(),
+            model: z.string().min(1).max(256).optional(),
+            effort: z.string().min(1).max(64).optional(),
+            task: z.string().min(1).max(16000).optional(),
+          })
+          .strict(),
         handler: async (args) =>
           await asToolResult(async () => {
             if (!transport.createBot) throw new Error("bot_create is not bound for this runtime");
-            const result = await transport.createBot({ coordinatorSession, ...(sourceHandle ? { sourceHandle } : {}), ...(args as { name: string; agent: string; workspace?: string; role?: string; instructions?: string; model?: string; effort?: string; task?: string }) });
+            const result = await transport.createBot({
+              coordinatorSession,
+              ...(sourceHandle ? { sourceHandle } : {}),
+              ...(args as { name: string; agent: string; workspace?: string; role?: string; instructions?: string; model?: string; effort?: string; task?: string }),
+            });
             return createSuccessResult(`Bot ${result.name} (${result.botId}) created.`, result);
           }),
       },
     ];
     return directTools;
-  };
+  }
   return tools;
 }
-
-async function asToolResult(
-  action: () => Promise<XacpxMcpToolResult>,
-): Promise<XacpxMcpToolResult> {
+async function asToolResult(action: () => Promise<XacpxMcpToolResult>): Promise<XacpxMcpToolResult> {
   try {
     return await action();
   } catch (error) {
-    // Quota deferral is NOT a tool failure: the outbound budget is exhausted
-    // and the action has already been recorded as pending; it will replay on
-    // the next inbound that resets the quota window. Returning isError:true
-    // would tempt the coordinator LLM to retry or abort, breaking the
-    // active-package invariant. Surface a soft success with a structured
-    // status so callers (and prompt templates) can branch on it explicitly.
     if (isQuotaDeferredError(error)) {
-      // chatKey is an internal weixin routing identifier and intentionally
-      // excluded from the MCP response: external coordinators (Codex, Claude
-      // Code, etc.) have no use for it and surfacing it leaks delivery-layer
-      // wiring.
       return {
         content: [
           {
@@ -1161,10 +1011,7 @@ async function asToolResult(
     return createErrorResult(formatToolError(error));
   }
 }
-
-function getAgentMessagingError(
-  error: unknown,
-): { code: AgentMessagingErrorCode; message: string } | null {
+function getAgentMessagingError(error: unknown): { code: AgentMessagingErrorCode; message: string } | null {
   if (!(error instanceof Error) || !("code" in error)) {
     return null;
   }
@@ -1174,7 +1021,6 @@ function getAgentMessagingError(
   }
   return { code, message: error.message };
 }
-
 function renderTaskWatchResult(result: {
   status: "event" | "attention_required" | "terminal" | "timeout" | "not_found";
   task: {
@@ -1213,20 +1059,13 @@ function renderTaskWatchResult(result: {
           }),
         ]
       : ["- Events: none"];
-  // The watch payload already carries the full record, so surface the result on a
-  // terminal stop (and the open question on an attention stop) right here — the
-  // coordinator no longer needs a follow-up task_get. Only emit on the matching
-  // status so mid-flight (event / timeout) cycles stay light.
   const detail: string[] = [];
   if (result.status === "terminal") {
     const resultText = result.task.resultText?.trim() ?? "";
     const summary = result.task.summary?.trim() ?? "";
     if (resultText.length > 0) detail.push(`- Result: ${resultText}`);
     else if (summary.length > 0) detail.push(`- Summary: ${summary}`);
-  } else if (
-    result.status === "attention_required" &&
-    result.task.openQuestion
-  ) {
+  } else if (result.status === "attention_required" && result.task.openQuestion) {
     detail.push(`- Open question: ${result.task.openQuestion.question}`);
   }
   const next =
@@ -1237,43 +1076,27 @@ function renderTaskWatchResult(result: {
         : `Next: call task_watch again with afterSeq=${result.nextAfterSeq} to keep watching, preferably as an MCP task if your client supports background task execution.`;
   return [...header, ...events, ...detail, next].join("\n");
 }
-
-function createSuccessResult(
-  text: string,
-  structuredContent?: object,
-): XacpxMcpToolResult {
+function createSuccessResult(text: string, structuredContent?: object): XacpxMcpToolResult {
   return {
     content: [{ type: "text", text }],
-    ...(structuredContent
-      ? { structuredContent: structuredContent as Record<string, unknown> }
-      : {}),
+    ...(structuredContent ? { structuredContent: structuredContent as Record<string, unknown> } : {}),
   };
 }
-
 function createErrorResult(message: string): XacpxMcpToolResult {
   return {
     content: [{ type: "text", text: message }],
     isError: true,
   };
 }
-
-function renderDelegateSuccess(result: {
-  taskId: string;
-  status: string;
-}): string {
+function renderDelegateSuccess(result: { taskId: string; status: string }): string {
   const next =
     result.status === "needs_confirmation"
       ? `Next: this delegation requires user approval. Tell the user, then call task_approve or task_cancel based on their response.`
       : result.status === "queued"
         ? `Next: task "${result.taskId}" is queued (agent at parallel capacity). It will start automatically when a slot frees. Call task_watch to long-poll until it runs and then finishes — the terminal watch carries the result. Use task_list only to resurvey in-flight tasks.`
         : `Next: task "${result.taskId}" is running. Return this taskId to the user, then call task_watch to long-poll until it finishes — the terminal watch carries the worker's result, so no follow-up task_get is needed. Use task_list only to resurvey in-flight tasks.`;
-  return [
-    `Delegation task "${result.taskId}" created.`,
-    `- Status: ${result.status}`,
-    next,
-  ].join("\n");
+  return [`Delegation task "${result.taskId}" created.`, `- Status: ${result.status}`, next].join("\n");
 }
-
 function renderDelegateBatchSuccess(
   groupId: string | undefined,
   results: Array<{
@@ -1284,9 +1107,7 @@ function renderDelegateBatchSuccess(
   }>,
 ): string {
   const lines = results.map((entry) =>
-    entry.error
-      ? `  - #${entry.index}: failed to start — ${entry.error}`
-      : `  - #${entry.index}: task "${entry.taskId}" (${entry.status})`,
+    entry.error ? `  - #${entry.index}: failed to start — ${entry.error}` : `  - #${entry.index}: task "${entry.taskId}" (${entry.status})`,
   );
   const started = results.filter((entry) => entry.taskId).length;
   const header = groupId
@@ -1298,7 +1119,6 @@ function renderDelegateBatchSuccess(
       : "Next: every task failed to start — fix the errors above and retry.";
   return [header, "- Tasks:", ...lines, next].join("\n");
 }
-
 function renderTaskList(
   tasks: Array<{
     taskId: string;
@@ -1317,12 +1137,8 @@ function renderTaskList(
   if (tasks.length === 0) {
     return "There are no tasks under the current coordinator.";
   }
-  return [
-    "Tasks for the current coordinator:",
-    ...tasks.map((task) => renderTaskListItem(task)),
-  ].join("\n");
+  return ["Tasks for the current coordinator:", ...tasks.map((task) => renderTaskListItem(task))].join("\n");
 }
-
 function renderScheduledList(
   tasks: Array<{
     id: string;
@@ -1338,22 +1154,12 @@ function renderScheduledList(
   }
   return [
     "Pending scheduled tasks:",
-    ...tasks.map(
-      (task) =>
-        `- #${task.id} at ${task.execute_at} [${task.session_mode ?? "bound"}] -> ${task.session_alias}: ${task.message}`,
-    ),
+    ...tasks.map((task) => `- #${task.id} at ${task.execute_at} [${task.session_mode ?? "bound"}] -> ${task.session_alias}: ${task.message}`),
   ].join("\n");
 }
-
-function renderScheduledCancel(result: {
-  id: string;
-  cancelled: boolean;
-}): string {
-  return result.cancelled
-    ? `Scheduled task #${result.id} cancelled.`
-    : `No pending scheduled task #${result.id} found.`;
+function renderScheduledCancel(result: { id: string; cancelled: boolean }): string {
+  return result.cancelled ? `Scheduled task #${result.id} cancelled.` : `No pending scheduled task #${result.id} found.`;
 }
-
 function renderTaskListItem(task: {
   taskId: string;
   status: string;
@@ -1370,25 +1176,17 @@ function renderTaskListItem(task: {
   const role = task.role ? ` / ${task.role}` : "";
   const group = task.groupId ? `; group: ${task.groupId}` : "";
   const summary = task.summary.trim().length > 0 ? `: ${task.summary}` : "";
-  const source =
-    task.status === "needs_confirmation"
-      ? `; source: ${task.targetAgent}${task.role ? ` / ${task.role}` : ""}`
-      : "";
+  const source = task.status === "needs_confirmation" ? `; source: ${task.targetAgent}${task.role ? ` / ${task.role}` : ""}` : "";
   const reliability = [
     task.noticePending ? "notice pending retry" : "",
     task.injectionPending ? "injection pending retry" : "",
-    task.cancelRequestedAt &&
-    !task.cancelCompletedAt &&
-    task.status === "running"
-      ? "cancelling"
-      : "",
+    task.cancelRequestedAt && !task.cancelCompletedAt && task.status === "running" ? "cancelling" : "",
   ]
     .filter(Boolean)
     .map((item) => `; ${item}`)
     .join("");
   return `- ${task.taskId} [${task.status}] ${task.targetAgent}${role} -> ${task.workerSession ?? "unassigned"}${group}${source}${summary}${reliability}`;
 }
-
 function renderTaskSummary(
   task: {
     taskId: string;
@@ -1430,21 +1228,14 @@ function renderTaskSummary(
   if (task.role) header.push(`- Role: ${task.role}`);
   if (task.groupId) header.push(`- Group: ${task.groupId}`);
   if (task.status === "needs_confirmation") {
-    header.push(
-      `- Source: ${task.sourceKind} / ${task.sourceHandle}${task.role ? ` / ${task.role}` : ""}`,
-    );
+    header.push(`- Source: ${task.sourceKind} / ${task.sourceHandle}${task.role ? ` / ${task.role}` : ""}`);
   }
-  // The coordinator authored this prompt via delegate_request, so echoing it on
-  // every snapshot just burns context. Keep it for needs_confirmation (where the
-  // approver must see what will run) and behind the explicit includePrompt opt-in.
   if (task.status === "needs_confirmation" || options.includePrompt) {
     header.push(`- Task: ${task.task}`);
   }
   if (task.summary.trim().length > 0) header.push(`- Summary: ${task.summary}`);
-  if (task.lastProgressSummary)
-    header.push(`- Latest progress: ${task.lastProgressSummary}`);
-  if (task.resultText.trim().length > 0)
-    header.push(`- Result: ${task.resultText}`);
+  if (task.lastProgressSummary) header.push(`- Latest progress: ${task.lastProgressSummary}`);
+  if (task.resultText.trim().length > 0) header.push(`- Result: ${task.resultText}`);
   const events: Array<{ at: string; event: string; detail?: string }> = [];
   events.push({ at: task.createdAt, event: "created" });
   if (task.workerSession && task.status !== "needs_confirmation") {
@@ -1454,22 +1245,17 @@ function renderTaskSummary(
       detail: task.workerSession,
     });
   }
-  if (task.lastProgressAt)
-    events.push({ at: task.lastProgressAt, event: "last progress" });
-  if (task.cancelRequestedAt)
-    events.push({ at: task.cancelRequestedAt, event: "cancel requested" });
-  if (task.cancelCompletedAt)
-    events.push({ at: task.cancelCompletedAt, event: "cancel completed" });
+  if (task.lastProgressAt) events.push({ at: task.lastProgressAt, event: "last progress" });
+  if (task.cancelRequestedAt) events.push({ at: task.cancelRequestedAt, event: "cancel requested" });
+  if (task.cancelCompletedAt) events.push({ at: task.cancelCompletedAt, event: "cancel completed" });
   if (task.lastCancelError)
     events.push({
       at: task.updatedAt,
       event: "cancel failed",
       detail: task.lastCancelError,
     });
-  if (task.status === "completed")
-    events.push({ at: task.updatedAt, event: "completed" });
-  if (task.status === "failed")
-    events.push({ at: task.updatedAt, event: "failed" });
+  if (task.status === "completed") events.push({ at: task.updatedAt, event: "completed" });
+  if (task.status === "failed") events.push({ at: task.updatedAt, event: "failed" });
   if (task.noticeSentAt)
     events.push({
       at: task.noticeSentAt,
@@ -1482,8 +1268,7 @@ function renderTaskSummary(
       event: "notice failed",
       detail: task.lastNoticeError,
     });
-  if (task.injectionAppliedAt)
-    events.push({ at: task.injectionAppliedAt, event: "injection applied" });
+  if (task.injectionAppliedAt) events.push({ at: task.injectionAppliedAt, event: "injection applied" });
   if (task.lastInjectionError)
     events.push({
       at: task.updatedAt,
@@ -1491,112 +1276,44 @@ function renderTaskSummary(
       detail: task.lastInjectionError,
     });
   events.sort((a, b) => a.at.localeCompare(b.at));
-  const timeline =
-    events.length > 0
-      ? [
-          "- Timeline:",
-          ...events.map(
-            (e) => `  - [${e.at}] ${e.event}${e.detail ? `: ${e.detail}` : ""}`,
-          ),
-        ]
-      : [];
-  const isTerminal =
-    task.status === "completed" ||
-    task.status === "failed" ||
-    task.status === "cancelled";
+  const timeline = events.length > 0 ? ["- Timeline:", ...events.map((e) => `  - [${e.at}] ${e.event}${e.detail ? `: ${e.detail}` : ""}`)] : [];
+  const isTerminal = task.status === "completed" || task.status === "failed" || task.status === "cancelled";
   const next = isTerminal ? ["Next: summarize this result for the user."] : [];
   return [...header, ...timeline, ...next].join("\n");
 }
-
-function renderTaskCancelRequest(task: {
-  taskId: string;
-  status: string;
-}): string {
-  if (
-    task.status === "completed" ||
-    task.status === "failed" ||
-    task.status === "cancelled"
-  ) {
-    return [
-      `Task "${task.taskId}" has already finished.`,
-      `- Current status: ${task.status}`,
-    ].join("\n");
+function renderTaskCancelRequest(task: { taskId: string; status: string }): string {
+  if (task.status === "completed" || task.status === "failed" || task.status === "cancelled") {
+    return [`Task "${task.taskId}" has already finished.`, `- Current status: ${task.status}`].join("\n");
   }
-  return [
-    `Cancellation requested for task "${task.taskId}".`,
-    `- Current status: ${task.status}`,
-  ].join("\n");
+  return [`Cancellation requested for task "${task.taskId}".`, `- Current status: ${task.status}`].join("\n");
 }
-
-function renderTaskApprovalSuccess(task: {
-  taskId: string;
-  status: string;
-}): string {
+function renderTaskApprovalSuccess(task: { taskId: string; status: string }): string {
   return [
     `Task "${task.taskId}" approved.`,
     `- Current status: ${task.status}`,
     `Next: call task_watch to long-poll until the worker finishes — the terminal watch returns the result directly, so no follow-up task_get is needed. Use task_list only to resurvey in-flight tasks.`,
   ].join("\n");
 }
-
-function renderWorkerRaiseQuestionSuccess(task: {
-  taskId: string;
-  questionId: string;
-}): string {
-  return [
-    `Blocker question submitted for task "${task.taskId}".`,
-    `- questionId: ${task.questionId}`,
-  ].join("\n");
+function renderWorkerRaiseQuestionSuccess(task: { taskId: string; questionId: string }): string {
+  return [`Blocker question submitted for task "${task.taskId}".`, `- questionId: ${task.questionId}`].join("\n");
 }
-
-function renderCoordinatorAnswerQuestionSuccess(task: {
-  taskId: string;
-  status: string;
-}): string {
-  return [
-    `Answered the blocker question for task "${task.taskId}".`,
-    `- Current status: ${task.status}`,
-  ].join("\n");
+function renderCoordinatorAnswerQuestionSuccess(task: { taskId: string; status: string }): string {
+  return [`Answered the blocker question for task "${task.taskId}".`, `- Current status: ${task.status}`].join("\n");
 }
-
-function renderCoordinatorRequestHumanInputSuccess(result: {
-  packageId?: string;
-  queuedTaskIds: string[];
-}): string {
+function renderCoordinatorRequestHumanInputSuccess(result: { packageId?: string; queuedTaskIds: string[] }): string {
   return result.packageId
-    ? [
-        `Created human question package "${result.packageId}".`,
-        `- Queued tasks: ${result.queuedTaskIds.length}`,
-      ].join("\n")
-    : [
-        `Queued the question in the current human question queue.`,
-        `- Queued tasks: ${result.queuedTaskIds.length}`,
-      ].join("\n");
+    ? [`Created human question package "${result.packageId}".`, `- Queued tasks: ${result.queuedTaskIds.length}`].join("\n")
+    : [`Queued the question in the current human question queue.`, `- Queued tasks: ${result.queuedTaskIds.length}`].join("\n");
 }
-
-function renderCoordinatorReviewContestedResultSuccess(
-  task: { taskId: string; status: string },
-  decision: "accept" | "discard",
-): string {
+function renderCoordinatorReviewContestedResultSuccess(task: { taskId: string; status: string }, decision: "accept" | "discard"): string {
   const actionText = decision === "accept" ? "Accepted" : "Discarded";
-  return [
-    `${actionText} contested result for task "${task.taskId}".`,
-    `- Current status: ${task.status}`,
-  ].join("\n");
+  return [`${actionText} contested result for task "${task.taskId}".`, `- Current status: ${task.status}`].join("\n");
 }
-
 function formatToolError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  const code =
-    typeof error === "object" && error !== null && "code" in error
-      ? (error as { code?: unknown }).code
-      : undefined;
+  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
   const isConnectionError =
-    code === "ECONNREFUSED" ||
-    code === "ENOENT" ||
-    code === "ECONNRESET" ||
-    code === "EPIPE" ||
-    /server closed without a response|socket hang up/i.test(message);
+    code === "ECONNREFUSED" || code === "ENOENT" || code === "ECONNRESET" || code === "EPIPE" || /server closed without a response|socket hang up/i.test(message);
   if (isConnectionError) {
     return `Failed to connect to the orchestration daemon: ${message}`;
   }

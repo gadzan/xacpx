@@ -1,18 +1,10 @@
 import { coreEnv } from "../runtime/core-env";
-
 export interface ParseStringFlagOptions {
   flag: string;
-  /** Env var suffix (without prefix); resolved via coreEnv (XACPX_ ?? WEACPX_). */
   envSuffix: string;
 }
-
-export function parseStringFlag(
-  args: string[],
-  env: NodeJS.ProcessEnv,
-  options: ParseStringFlagOptions,
-): string | null {
+export function parseStringFlag(args: string[], env: NodeJS.ProcessEnv, options: ParseStringFlagOptions): string | null {
   let fromFlag: string | null = null;
-
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === options.flag) {
       const value = args[index + 1];
@@ -26,12 +18,10 @@ export function parseStringFlag(
       fromFlag = value;
     }
   }
-
   const trimmedFlag = fromFlag?.trim();
   if (trimmedFlag && trimmedFlag.length > 0) {
     return trimmedFlag;
   }
-
   const trimmedEnv = coreEnv(options.envSuffix, env)?.trim();
   return trimmedEnv && trimmedEnv.length > 0 ? trimmedEnv : null;
 }

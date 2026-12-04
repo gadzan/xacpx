@@ -8,19 +8,11 @@ import {
   type ManagedAdapterId,
 } from "./adapter-catalog";
 import { t } from "../i18n";
-import {
-  DEFAULT_ADAPTER_REGISTRY,
-  describeAdapterRegistryError,
-  effectiveAdapterRegistry,
-  normalizeAdapterRegistry,
-} from "./adapter-registry";
-
+import { DEFAULT_ADAPTER_REGISTRY, describeAdapterRegistryError, effectiveAdapterRegistry, normalizeAdapterRegistry } from "./adapter-registry";
 export interface AdapterCliDeps {
   loadVersions: () => Promise<AdapterVersionOverrides>;
-  /** Replaces only transport.adapterVersions in one atomic config write. */
   saveVersions: (versions: AdapterVersionOverrides) => Promise<void>;
   loadRegistry: () => Promise<string | undefined>;
-  /** Sets transport.adapterRegistry; undefined removes the override. */
   saveRegistry: (registry: string | undefined) => Promise<void>;
   getLatestVersion: (id: ManagedAdapterId, registry: string) => Promise<string | null>;
   versionExists: (id: ManagedAdapterId, version: string, registry: string) => Promise<boolean>;
@@ -30,7 +22,6 @@ export interface AdapterCliDeps {
   uninstall: (id: ManagedAdapterId, releaseId: string) => Promise<"removed" | "active" | "referenced" | "changed" | "missing">;
   print: (line: string) => void;
 }
-
 export async function handleAdapterCli(args: string[], deps: AdapterCliDeps): Promise<number | null> {
   const command = args[0];
   if (command === "list" && args.length === 1) return await listAdapters(deps);
@@ -47,7 +38,6 @@ export async function handleAdapterCli(args: string[], deps: AdapterCliDeps): Pr
   }
   return null;
 }
-
 async function uninstallManagedAdapter(rawId: string | undefined, releaseId: string | undefined, deps: AdapterCliDeps): Promise<number> {
   const ids = resolveIds(rawId ? [rawId] : [], deps);
   if (!ids || !releaseId) return 1;
@@ -65,7 +55,6 @@ async function uninstallManagedAdapter(rawId: string | undefined, releaseId: str
     return 1;
   }
 }
-
 async function listInstalledAdapters(deps: AdapterCliDeps): Promise<number> {
   deps.print(t().cli.adapterInstalledHeader);
   for (const release of await deps.listInstalled()) {
@@ -73,7 +62,6 @@ async function listInstalledAdapters(deps: AdapterCliDeps): Promise<number> {
   }
   return 0;
 }
-
 async function preinstallManagedAdapter(rawId: string | undefined, rawVersion: string | undefined, deps: AdapterCliDeps): Promise<number> {
   const ids = resolveIds(rawId ? [rawId] : [], deps);
   if (!ids) return 1;
@@ -94,14 +82,10 @@ async function preinstallManagedAdapter(rawId: string | undefined, rawVersion: s
     return 1;
   }
 }
-
 async function handleRegistry(args: string[], deps: AdapterCliDeps): Promise<number | null> {
   if (args.length === 0) {
     const configured = await deps.loadRegistry();
-    deps.print(t().cli.adapterRegistryCurrent(
-      effectiveAdapterRegistry(configured),
-      configured ? t().cli.adapterSourceConfigured : t().cli.adapterSourceDefault,
-    ));
+    deps.print(t().cli.adapterRegistryCurrent(effectiveAdapterRegistry(configured), configured ? t().cli.adapterSourceConfigured : t().cli.adapterSourceDefault));
     return 0;
   }
   if (args.length === 2 && args[0] === "set") {
@@ -124,21 +108,21 @@ async function handleRegistry(args: string[], deps: AdapterCliDeps): Promise<num
   }
   return null;
 }
-
 async function listAdapters(deps: AdapterCliDeps): Promise<number> {
   const versions = await deps.loadVersions();
   deps.print(t().cli.adapterListHeader);
   for (const id of listManagedAdapterIds()) {
-    deps.print(t().cli.adapterListRow(
-      id,
-      effectiveAdapterVersion(id, versions),
-      MANAGED_ADAPTERS[id].defaultVersion,
-      versions[id] ? t().cli.adapterSourceConfigured : t().cli.adapterSourceDefault,
-    ));
+    deps.print(
+      t().cli.adapterListRow(
+        id,
+        effectiveAdapterVersion(id, versions),
+        MANAGED_ADAPTERS[id].defaultVersion,
+        versions[id] ? t().cli.adapterSourceConfigured : t().cli.adapterSourceDefault,
+      ),
+    );
   }
   return 0;
 }
-
 async function checkAdapters(rawId: string | undefined, deps: AdapterCliDeps): Promise<number> {
   const ids = rawId ? resolveIds([rawId], deps) : listManagedAdapterIds();
   if (!ids) return 1;
@@ -160,7 +144,6 @@ async function checkAdapters(rawId: string | undefined, deps: AdapterCliDeps): P
   }
   return 0;
 }
-
 async function setAdapter(rawId: string | undefined, rawVersion: string | undefined, deps: AdapterCliDeps): Promise<number> {
   const ids = resolveIds(rawId ? [rawId] : [], deps);
   if (!ids || !rawVersion) return 1;
@@ -172,7 +155,7 @@ async function setAdapter(rawId: string | undefined, rawVersion: string | undefi
   const id = ids[0]!;
   const registry = effectiveAdapterRegistry(await deps.loadRegistry());
   try {
-    if (!await deps.versionExists(id, version, registry)) {
+    if (!(await deps.versionExists(id, version, registry))) {
       deps.print(t().cli.adapterVersionUnavailable(id, version));
       return 1;
     }
@@ -188,7 +171,6 @@ async function setAdapter(rawId: string | undefined, rawVersion: string | undefi
     return 1;
   }
 }
-
 async function updateAdapters(rawIds: string[], deps: AdapterCliDeps): Promise<number> {
   const ids = resolveIds(rawIds, deps);
   if (!ids) return 1;
@@ -217,7 +199,6 @@ async function updateAdapters(rawIds: string[], deps: AdapterCliDeps): Promise<n
     }
     candidates.push({ id, version: latest });
   }
-
   const next = { ...current };
   let verifyingId: ManagedAdapterId = ids[0]!;
   try {
@@ -237,7 +218,6 @@ async function updateAdapters(rawIds: string[], deps: AdapterCliDeps): Promise<n
     return 1;
   }
 }
-
 async function resetAdapter(rawId: string | undefined, deps: AdapterCliDeps): Promise<number> {
   const ids = resolveIds(rawId ? [rawId] : [], deps);
   if (!ids) return 1;
@@ -250,7 +230,6 @@ async function resetAdapter(rawId: string | undefined, deps: AdapterCliDeps): Pr
   deps.print(t().cli.adapterRestartRequired);
   return 0;
 }
-
 function resolveIds(rawIds: string[], deps: Pick<AdapterCliDeps, "print">): ManagedAdapterId[] | null {
   const result: ManagedAdapterId[] = [];
   for (const rawId of rawIds) {

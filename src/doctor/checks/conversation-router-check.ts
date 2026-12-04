@@ -1,21 +1,16 @@
 import { access } from "node:fs/promises";
-
 import { loadConfig } from "../../config/load-config";
 import type { AppConfig } from "../../config/types";
 import { resolveRuntimePaths, type RuntimePaths } from "../../main";
 import { resolveProductionRouter } from "../../conversations/production-router";
 import type { DoctorCheckResult } from "../doctor-types";
-
 export interface ConversationRouterCheckOptions {
   resolveRuntimePaths?: () => RuntimePaths;
   loadConfig?: (configPath: string) => Promise<AppConfig>;
   env?: NodeJS.ProcessEnv;
   probeTimeoutMs?: number;
 }
-
-export async function checkConversationRouter(
-  options: ConversationRouterCheckOptions = {},
-): Promise<DoctorCheckResult> {
+export async function checkConversationRouter(options: ConversationRouterCheckOptions = {}): Promise<DoctorCheckResult> {
   const runtimePaths = (options.resolveRuntimePaths ?? resolveRuntimePaths)();
   try {
     await access(runtimePaths.configPath);
@@ -60,9 +55,7 @@ export async function checkConversationRouter(
       id: "conversation-router",
       label: "Conversation router",
       severity: "pass",
-      summary: availability.status === "ready"
-        ? "automatic collaboration router proved its capability limit"
-        : "automatic collaboration is off",
+      summary: availability.status === "ready" ? "automatic collaboration router proved its capability limit" : "automatic collaboration is off",
       details,
     };
   } catch (error) {

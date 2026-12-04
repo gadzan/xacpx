@@ -1,8 +1,6 @@
 import { access } from "node:fs/promises";
-
 import { OrphanRegistry, type LaunchIntentRecord, type OwnerRecord } from "../../transport/orphan-registry";
 import type { DoctorCheckResult } from "../doctor-types";
-
 export interface OrphanCheckOptions {
   runtimeDir: string;
   platform?: NodeJS.Platform;
@@ -10,14 +8,13 @@ export interface OrphanCheckOptions {
   registry?: OrphanRegistry;
   pathExists?: (path: string) => Promise<boolean>;
 }
-
 export async function checkOrphans(options: OrphanCheckOptions): Promise<DoctorCheckResult> {
   if ((options.platform ?? process.platform) !== "win32") {
     return { id: "orphans", label: "Windows orphans", severity: "skip", summary: "Windows orphan registry is not used on this platform" };
   }
   const registry = options.registry ?? new OrphanRegistry(options.runtimeDir);
   const exists = options.pathExists ?? defaultPathExists;
-  if (!await exists(registry.root)) {
+  if (!(await exists(registry.root))) {
     return { id: "orphans", label: "Windows orphans", severity: "pass", summary: "no durable orphan evidence" };
   }
   const intents = await registry.readCategory("intents");
@@ -52,10 +49,11 @@ export async function checkOrphans(options: OrphanCheckOptions): Promise<DoctorC
     suggestions: ["let the daemon reconciliation sweep retry; use a confirmed manual orphan kill only after reviewing process identity"],
   };
 }
-
 async function defaultPathExists(path: string): Promise<boolean> {
-  try { await access(path); return true; }
-  catch (error) {
+  try {
+    await access(path);
+    return true;
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     return true;
   }

@@ -1,13 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { ROUTER_AUTH_ENV_PATTERN, ROUTER_COMMAND_MAX_LENGTH } from "@ganglion/xacpx-relay-protocol";
-import {
-  isExactAdapterVersion,
-  isManagedAdapterId,
-  type AdapterVersionOverrides,
-} from "../adapters/adapter-catalog";
+import { isExactAdapterVersion, isManagedAdapterId, type AdapterVersionOverrides } from "../adapters/adapter-catalog";
 import { normalizeAdapterRegistry } from "../adapters/adapter-registry";
 import { isClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
-
 import { normalizeWorkspacePath } from "../commands/workspace-path";
 import { isLegacyPluginPackageName, normalizePluginPackageName } from "../plugins/plugin-renames";
 import { isValidAgentArgv } from "./agent-launch";
@@ -32,14 +27,12 @@ import type {
   RemoteExecutionConfig,
   WorkspaceConfig,
 } from "./types";
-
 const DEFAULT_PERF_LOG_CONFIG: PerfLogConfig = {
   enabled: false,
   maxSizeBytes: 5 * 1024 * 1024,
   maxFiles: 3,
   retentionDays: 7,
 };
-
 const DEFAULT_LOGGING_CONFIG: LoggingConfig = {
   level: "info",
   maxSizeBytes: 2 * 1024 * 1024,
@@ -49,9 +42,6 @@ const DEFAULT_LOGGING_CONFIG: LoggingConfig = {
 };
 const DEFAULT_PERMISSION_MODE: PermissionMode = "approve-all";
 const DEFAULT_NON_INTERACTIVE_PERMISSIONS: NonInteractivePermissions = "deny";
-// Warm window for the acpx queue owner / ACP agent. acpx's own default is 300s,
-// but WeChat conversations routinely pause longer than that; a 30 min window keeps
-// the agent warm across natural gaps so follow-up prompts skip the cold start.
 const DEFAULT_CHANNEL_CONFIG: ChannelConfig = {
   type: "weixin",
   replyMode: "verbose",
@@ -67,18 +57,14 @@ const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
 const DEFAULT_LATER_CONFIG: LaterConfig = {
   defaultMode: "temp",
 };
-
 type ParsedAgentRecord = Record<string, AgentConfig & { command?: string }>;
 type ParsedWorkspaceRecord = Record<string, WorkspaceConfig & { allowed_agents?: string[] }>;
-
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
-
 function isReplyMode(value: unknown): value is ReplyMode {
   return value === "stream" || value === "final" || value === "verbose";
 }
-
 export function parsePositiveOptionalNumber(value: unknown, path: string, defaultValue: number): number {
   if (value === undefined) return defaultValue;
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -86,18 +72,13 @@ export function parsePositiveOptionalNumber(value: unknown, path: string, defaul
   }
   return value;
 }
-
 function parseOwnerIds(value: unknown, path: string): string[] | undefined {
   if (value === undefined) return undefined;
-  if (
-    !Array.isArray(value) ||
-    value.some((entry) => typeof entry !== "string" || entry.trim().length === 0)
-  ) {
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string" || entry.trim().length === 0)) {
     throw new Error(`${path} must be an array of non-empty strings`);
   }
   return value.map((entry) => entry.trim());
 }
-
 function parseChannelConfig(channel: unknown): ChannelConfig {
   if (channel !== undefined) {
     if (!isRecord(channel)) {
@@ -124,47 +105,28 @@ function parseChannelConfig(channel: unknown): ChannelConfig {
       ...(options ? { options } : {}),
     };
   }
-
   return { ...DEFAULT_CHANNEL_CONFIG };
 }
-
 export async function loadConfig(path: string): Promise<AppConfig>;
 export async function loadConfig(path: string, options: { defaultLoggingLevel?: LoggingLevel }): Promise<AppConfig>;
-export async function loadConfig(
-  path: string,
-  options: { defaultLoggingLevel?: LoggingLevel } = {},
-): Promise<AppConfig> {
+export async function loadConfig(path: string, options: { defaultLoggingLevel?: LoggingLevel } = {}): Promise<AppConfig> {
   const raw = JSON.parse(await readFile(path, "utf8")) as unknown;
   return parseConfig(raw, options);
 }
-
-export function parseConfig(
-  raw: unknown,
-  options: { defaultLoggingLevel?: LoggingLevel } = {},
-): AppConfig {
+export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: LoggingLevel } = {}): AppConfig {
   if (!isRecord(raw)) {
     throw new Error("config must be a JSON object");
   }
-
   const transport = raw.transport;
   if (!isRecord(transport)) {
     throw new Error("transport must be an object");
   }
-  // One topology exists. `acpx-cli` (written by an older build) is accepted and
-  // migrated to the bridge, which is what that lane is now; anything else is a
-  // typo worth failing on.
-  if (
-    "type" in transport &&
-    transport.type !== "acpx-cli" &&
-    transport.type !== "acpx-bridge"
-  ) {
+  if ("type" in transport && transport.type !== "acpx-cli" && transport.type !== "acpx-bridge") {
     throw new Error('transport.type must be "acpx-bridge"');
   }
   if (
     "sessionInitTimeoutMs" in transport &&
-    (typeof transport.sessionInitTimeoutMs !== "number" ||
-      !Number.isFinite(transport.sessionInitTimeoutMs) ||
-      transport.sessionInitTimeoutMs <= 0)
+    (typeof transport.sessionInitTimeoutMs !== "number" || !Number.isFinite(transport.sessionInitTimeoutMs) || transport.sessionInitTimeoutMs <= 0)
   ) {
     throw new Error("transport.sessionInitTimeoutMs must be a positive number");
   }
@@ -178,11 +140,7 @@ export function parseConfig(
   ) {
     throw new Error("transport.permissionMode must be approve-all, approve-reads, or deny-all");
   }
-  if (
-    "nonInteractivePermissions" in transport &&
-    transport.nonInteractivePermissions !== "deny" &&
-    transport.nonInteractivePermissions !== "fail"
-  ) {
+  if ("nonInteractivePermissions" in transport && transport.nonInteractivePermissions !== "deny" && transport.nonInteractivePermissions !== "fail") {
     throw new Error("transport.nonInteractivePermissions must be deny or fail");
   }
   if ("permissionPolicy" in transport && transport.permissionPolicy !== undefined) {
@@ -192,9 +150,7 @@ export function parseConfig(
   }
   if (
     "turnIdleTimeoutSeconds" in transport &&
-    (typeof transport.turnIdleTimeoutSeconds !== "number" ||
-      !Number.isFinite(transport.turnIdleTimeoutSeconds) ||
-      transport.turnIdleTimeoutSeconds < 0)
+    (typeof transport.turnIdleTimeoutSeconds !== "number" || !Number.isFinite(transport.turnIdleTimeoutSeconds) || transport.turnIdleTimeoutSeconds < 0)
   ) {
     throw new Error("transport.turnIdleTimeoutSeconds must be a non-negative number (0 disables the turn watchdog)");
   }
@@ -202,9 +158,7 @@ export function parseConfig(
     const value = transport[key];
     if (value === undefined || value === null) continue;
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-      const zeroMeaning = key === "acpxMaxIncomingMessageBytes"
-        ? "0 disables the limit"
-        : "0 lifts only the host ceiling (agent/requested limits still apply)";
+      const zeroMeaning = key === "acpxMaxIncomingMessageBytes" ? "0 disables the limit" : "0 lifts only the host ceiling (agent/requested limits still apply)";
       throw new Error(`transport.${key} must be a non-negative safe integer byte count, null, or absent (${zeroMeaning})`);
     }
   }
@@ -218,15 +172,12 @@ export function parseConfig(
       throw new Error(`transport.${key} must be an array of non-empty environment variable names`);
     }
   }
-
   if (!isRecord(raw.agents)) {
     throw new Error("agents must be an object");
   }
-
   if (!isRecord(raw.workspaces)) {
     throw new Error("workspaces must be an object");
   }
-
   const logging = raw.logging;
   const channel = raw.channel;
   const orchestration = raw.orchestration;
@@ -244,25 +195,14 @@ export function parseConfig(
     throw new Error("files.writeEnabled must be boolean");
   }
   const conversations = parseConversationsConfig(raw.conversations);
-  if (
-    isRecord(logging) &&
-    "level" in logging &&
-    logging.level !== "error" &&
-    logging.level !== "info" &&
-    logging.level !== "debug"
-  ) {
+  if (isRecord(logging) && "level" in logging && logging.level !== "error" && logging.level !== "info" && logging.level !== "debug") {
     throw new Error("logging.level must be error, info, or debug");
   }
   for (const field of ["maxSizeBytes", "maxFiles", "retentionDays"] as const) {
-    if (
-      isRecord(logging) &&
-      field in logging &&
-      (typeof logging[field] !== "number" || !Number.isFinite(logging[field]) || logging[field] <= 0)
-    ) {
+    if (isRecord(logging) && field in logging && (typeof logging[field] !== "number" || !Number.isFinite(logging[field]) || logging[field] <= 0)) {
       throw new Error(`logging.${field} must be a positive number`);
     }
   }
-
   if (isRecord(logging) && "perf" in logging) {
     if (!isRecord(logging.perf)) {
       throw new Error("logging.perf must be an object");
@@ -285,7 +225,6 @@ export function parseConfig(
       }
     }
   }
-
   for (const [name, agent] of Object.entries(raw.agents)) {
     if (!isRecord(agent) || typeof agent.driver !== "string" || agent.driver.length === 0) {
       throw new Error(`agent "${name}" must define a non-empty driver`);
@@ -307,19 +246,14 @@ export function parseConfig(
       }
     }
   }
-
   for (const [name, workspace] of Object.entries(raw.workspaces)) {
     if (!isRecord(workspace) || typeof workspace.cwd !== "string" || workspace.cwd.length === 0) {
       throw new Error(`workspace "${name}" must define a non-empty cwd`);
     }
-    if (
-      "allowed_agents" in workspace &&
-      (!Array.isArray(workspace.allowed_agents) || workspace.allowed_agents.some((value) => typeof value !== "string"))
-    ) {
+    if ("allowed_agents" in workspace && (!Array.isArray(workspace.allowed_agents) || workspace.allowed_agents.some((value) => typeof value !== "string"))) {
       throw new Error(`workspace "${name}" allowed_agents must be an array of strings`);
     }
   }
-
   const rawAgents = raw.agents as ParsedAgentRecord;
   const agents: Record<string, AgentConfig> = {};
   for (const [name, agent] of Object.entries(rawAgents)) {
@@ -342,7 +276,6 @@ export function parseConfig(
       ...(isClaudeSettingsPolicy(agent.settingsPolicy) ? { settingsPolicy: agent.settingsPolicy } : {}),
     };
   }
-
   const rawWorkspaces = raw.workspaces as ParsedWorkspaceRecord;
   const workspaces: Record<string, WorkspaceConfig> = {};
   for (const [name, workspace] of Object.entries(rawWorkspaces)) {
@@ -352,27 +285,18 @@ export function parseConfig(
       ...(workspace.dedicated === true ? { dedicated: true } : {}),
     };
   }
-
-  // One transport topology exists now. A config written by an older build may
-  // still say `acpx-cli`; that lane IS this bridge now, so it migrates silently
-  // instead of being an error the operator has to understand.
   const transportType: TransportConfig["type"] = "acpx-bridge";
   const permissionMode: PermissionMode =
-    transport.permissionMode === "approve-all" ||
-    transport.permissionMode === "approve-reads" ||
-    transport.permissionMode === "deny-all"
+    transport.permissionMode === "approve-all" || transport.permissionMode === "approve-reads" || transport.permissionMode === "deny-all"
       ? transport.permissionMode
       : DEFAULT_PERMISSION_MODE;
   const nonInteractivePermissions: NonInteractivePermissions =
-    transport.nonInteractivePermissions === "deny" ||
-    transport.nonInteractivePermissions === "fail"
+    transport.nonInteractivePermissions === "deny" || transport.nonInteractivePermissions === "fail"
       ? transport.nonInteractivePermissions
       : DEFAULT_NON_INTERACTIVE_PERMISSIONS;
   const loggingLevel = logging?.level;
   const resolvedLoggingLevel: LoggingLevel =
-    loggingLevel === "error" || loggingLevel === "info" || loggingLevel === "debug"
-      ? loggingLevel
-      : (options.defaultLoggingLevel ?? DEFAULT_LOGGING_CONFIG.level);
+    loggingLevel === "error" || loggingLevel === "info" || loggingLevel === "debug" ? loggingLevel : (options.defaultLoggingLevel ?? DEFAULT_LOGGING_CONFIG.level);
   const channelConfig = parseChannelConfig(channel);
   const channelsConfig = parseRuntimeChannels(raw.channels, channelConfig, channel);
   const orchestrationConfig = parseOrchestrationConfig(orchestration);
@@ -380,25 +304,16 @@ export function parseConfig(
   const plugins = parsePlugins(raw.plugins);
   const remoteExecution = parseRemoteExecution(raw.remoteExecution);
   const language = isLocale(raw.language) ? raw.language : undefined;
-
   return {
     transport: {
-      ...(typeof transport.sessionInitTimeoutMs === "number"
-        ? { sessionInitTimeoutMs: transport.sessionInitTimeoutMs }
-        : {}),
+      ...(typeof transport.sessionInitTimeoutMs === "number" ? { sessionInitTimeoutMs: transport.sessionInitTimeoutMs } : {}),
       ...(typeof transport.preferLocalAgents === "boolean" ? { preferLocalAgents: transport.preferLocalAgents } : {}),
       ...(typeof transport.permissionPolicy === "string" ? { permissionPolicy: transport.permissionPolicy } : {}),
       ...(adapterVersions ? { adapterVersions } : {}),
       ...(adapterRegistry ? { adapterRegistry } : {}),
-      ...(typeof transport.turnIdleTimeoutSeconds === "number"
-        ? { turnIdleTimeoutSeconds: transport.turnIdleTimeoutSeconds }
-        : {}),
-      ...(typeof transport.acpxMaxIncomingMessageBytes === "number"
-        ? { acpxMaxIncomingMessageBytes: transport.acpxMaxIncomingMessageBytes }
-        : {}),
-      ...(typeof transport.acpxTerminalMaxOutputBytes === "number"
-        ? { acpxTerminalMaxOutputBytes: transport.acpxTerminalMaxOutputBytes }
-        : {}),
+      ...(typeof transport.turnIdleTimeoutSeconds === "number" ? { turnIdleTimeoutSeconds: transport.turnIdleTimeoutSeconds } : {}),
+      ...(typeof transport.acpxMaxIncomingMessageBytes === "number" ? { acpxMaxIncomingMessageBytes: transport.acpxMaxIncomingMessageBytes } : {}),
+      ...(typeof transport.acpxTerminalMaxOutputBytes === "number" ? { acpxTerminalMaxOutputBytes: transport.acpxTerminalMaxOutputBytes } : {}),
       ...(Array.isArray(transport.agentEnvAllow) ? { agentEnvAllow: [...transport.agentEnvAllow] as string[] } : {}),
       ...(Array.isArray(transport.agentEnvBlock) ? { agentEnvBlock: [...transport.agentEnvBlock] as string[] } : {}),
       type: transportType,
@@ -407,11 +322,9 @@ export function parseConfig(
     },
     logging: {
       level: resolvedLoggingLevel,
-      maxSizeBytes:
-        typeof logging?.maxSizeBytes === "number" ? logging.maxSizeBytes : DEFAULT_LOGGING_CONFIG.maxSizeBytes,
+      maxSizeBytes: typeof logging?.maxSizeBytes === "number" ? logging.maxSizeBytes : DEFAULT_LOGGING_CONFIG.maxSizeBytes,
       maxFiles: typeof logging?.maxFiles === "number" ? logging.maxFiles : DEFAULT_LOGGING_CONFIG.maxFiles,
-      retentionDays:
-        typeof logging?.retentionDays === "number" ? logging.retentionDays : DEFAULT_LOGGING_CONFIG.retentionDays,
+      retentionDays: typeof logging?.retentionDays === "number" ? logging.retentionDays : DEFAULT_LOGGING_CONFIG.retentionDays,
       perf: (() => {
         const perfRaw = isRecord(logging?.perf) ? (logging!.perf as Record<string, unknown>) : undefined;
         return {
@@ -421,9 +334,7 @@ export function parseConfig(
               ? perfRaw.maxSizeBytes
               : DEFAULT_PERF_LOG_CONFIG.maxSizeBytes,
           maxFiles:
-            typeof perfRaw?.maxFiles === "number" && Number.isFinite(perfRaw.maxFiles) && perfRaw.maxFiles >= 0
-              ? perfRaw.maxFiles
-              : DEFAULT_PERF_LOG_CONFIG.maxFiles,
+            typeof perfRaw?.maxFiles === "number" && Number.isFinite(perfRaw.maxFiles) && perfRaw.maxFiles >= 0 ? perfRaw.maxFiles : DEFAULT_PERF_LOG_CONFIG.maxFiles,
           retentionDays:
             typeof perfRaw?.retentionDays === "number" && Number.isFinite(perfRaw.retentionDays) && perfRaw.retentionDays > 0
               ? perfRaw.retentionDays
@@ -451,12 +362,9 @@ export function parseConfig(
           },
         }
       : {}),
-    ...(isRecord(files)
-      ? { files: { writeEnabled: files.writeEnabled === true } }
-      : {}),
+    ...(isRecord(files) ? { files: { writeEnabled: files.writeEnabled === true } } : {}),
   };
 }
-
 function parseAdapterVersions(raw: unknown): AdapterVersionOverrides | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) throw new Error("transport.adapterVersions must be an object");
@@ -472,7 +380,6 @@ function parseAdapterVersions(raw: unknown): AdapterVersionOverrides | undefined
   }
   return Object.keys(result).length > 0 ? result : undefined;
 }
-
 function parseAdapterRegistry(raw: unknown): string | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string") throw new Error("transport.adapterRegistry must be an http(s) URL");
@@ -483,7 +390,6 @@ function parseAdapterRegistry(raw: unknown): string | undefined {
     throw new Error(`transport.adapterRegistry is invalid: ${detail}`);
   }
 }
-
 function parsePluginConfig(raw: unknown, index: number): PluginConfig {
   if (!isRecord(raw)) {
     throw new Error(`plugins[${index}] must be an object`);
@@ -505,7 +411,6 @@ function parsePluginConfig(raw: unknown, index: number): PluginConfig {
     enabled: raw.enabled !== false,
   };
 }
-
 function parseRemoteExecution(raw: unknown): RemoteExecutionConfig | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) throw new Error("remoteExecution must be an object");
@@ -524,7 +429,6 @@ function parseRemoteExecution(raw: unknown): RemoteExecutionConfig | undefined {
     allowedAgents: [...new Set(allowedAgents.map((agent) => (agent as string).trim()))],
   };
 }
-
 function parsePlugins(rawPlugins: unknown): PluginConfig[] {
   if (rawPlugins === undefined) return [];
   if (!Array.isArray(rawPlugins)) {
@@ -551,7 +455,6 @@ function parsePlugins(rawPlugins: unknown): PluginConfig[] {
   }
   return Array.from(pluginsByName.values()).map((entry) => entry.plugin);
 }
-
 function parseRuntimeChannelConfig(raw: unknown, index: number): ChannelRuntimeConfig {
   if (!isRecord(raw)) {
     throw new Error(`channels[${index}] must be an object`);
@@ -583,7 +486,6 @@ function parseRuntimeChannelConfig(raw: unknown, index: number): ChannelRuntimeC
     ...(options ? { options } : {}),
   };
 }
-
 function parseRuntimeChannels(rawChannels: unknown, channel: ChannelConfig, rawChannel: unknown): ChannelRuntimeConfig[] {
   if (rawChannels === undefined && rawChannel === undefined) return [];
   if (rawChannels !== undefined) {
@@ -600,13 +502,7 @@ function parseRuntimeChannels(rawChannels: unknown, channel: ChannelConfig, rawC
     }
     return parsed;
   }
-
   const legacyType = channel.type ?? "weixin";
-  // Deliberately NOT copying channel.ownerIds here: the policy resolver
-  // (resolveChannelOwnerIds) unions channel.ownerIds and channels[].ownerIds
-  // at evaluation time, and channel mutations (ConfigStore.replaceChannels)
-  // persist parsed runtime entries — a baked copy would survive those writes
-  // and make a later revocation edit of channel.ownerIds silently ineffective.
   return [
     {
       id: legacyType,
@@ -616,16 +512,12 @@ function parseRuntimeChannels(rawChannels: unknown, channel: ChannelConfig, rawC
     },
   ];
 }
-
 function parseConversationsConfig(raw: unknown): ConversationsConfig | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw) || Array.isArray(raw)) throw new Error("conversations must be an object");
   if ("followupRedispatch" in raw && typeof raw.followupRedispatch !== "boolean") {
     throw new Error("conversations.followupRedispatch must be boolean");
   }
-  // The V2 multi-round handoff is the production default; only an explicit
-  // `false` is recorded, so the parsed section stays exactly what the operator
-  // configured and consumers read "absent means on".
   const followupRedispatch = raw.followupRedispatch === false ? false : undefined;
   const followupKey = followupRedispatch === undefined ? {} : { followupRedispatch };
   if (raw.router === undefined) {
@@ -638,7 +530,13 @@ function parseConversationsConfig(raw: unknown): ConversationsConfig | undefined
   }
   let command: string | undefined;
   if ("command" in router && router.command !== undefined) {
-    if (typeof router.command !== "string" || !router.command.trim() || router.command.length > ROUTER_COMMAND_MAX_LENGTH || router.command.includes("\n") || router.command.includes("\0")) {
+    if (
+      typeof router.command !== "string" ||
+      !router.command.trim() ||
+      router.command.length > ROUTER_COMMAND_MAX_LENGTH ||
+      router.command.includes("\n") ||
+      router.command.includes("\0")
+    ) {
       throw new Error("conversations.router.command must be a command path");
     }
     command = router.command;
@@ -659,19 +557,16 @@ function parseConversationsConfig(raw: unknown): ConversationsConfig | undefined
     ...followupKey,
   };
 }
-
 function parseLaterConfig(raw: unknown): LaterConfig {
   if (!isRecord(raw)) return { ...DEFAULT_LATER_CONFIG };
   return raw.defaultMode === "bind" ? { defaultMode: "bind" } : { ...DEFAULT_LATER_CONFIG };
 }
-
 function parseOrchestrationConfig(raw: unknown): OrchestrationConfig {
   if (!isRecord(raw)) {
     return {
       ...DEFAULT_ORCHESTRATION_CONFIG,
     };
   }
-
   return {
     maxPendingAgentRequestsPerCoordinator:
       typeof raw.maxPendingAgentRequestsPerCoordinator === "number" &&
@@ -687,17 +582,11 @@ function parseOrchestrationConfig(raw: unknown): OrchestrationConfig {
       ? raw.allowedAgentRequestRoles.filter((value): value is string => typeof value === "string")
       : [...DEFAULT_ORCHESTRATION_CONFIG.allowedAgentRequestRoles],
     progressHeartbeatSeconds:
-      typeof raw.progressHeartbeatSeconds === "number" &&
-      Number.isFinite(raw.progressHeartbeatSeconds)
+      typeof raw.progressHeartbeatSeconds === "number" && Number.isFinite(raw.progressHeartbeatSeconds)
         ? raw.progressHeartbeatSeconds
         : DEFAULT_ORCHESTRATION_CONFIG.progressHeartbeatSeconds,
     maxParallelTasksPerAgent:
-      typeof raw.maxParallelTasksPerAgent === "number" &&
-      Number.isFinite(raw.maxParallelTasksPerAgent) &&
-      // Threshold is >= 1 (not > 0 like maxPendingAgentRequestsPerCoordinator):
-      // this is a cap on concurrent task dispatch, and a cap of 0 would disable
-      // parallel dispatch entirely, so sub-1 values fall back to the default.
-      raw.maxParallelTasksPerAgent >= 1
+      typeof raw.maxParallelTasksPerAgent === "number" && Number.isFinite(raw.maxParallelTasksPerAgent) && raw.maxParallelTasksPerAgent >= 1
         ? Math.floor(raw.maxParallelTasksPerAgent)
         : DEFAULT_ORCHESTRATION_CONFIG.maxParallelTasksPerAgent,
   };
