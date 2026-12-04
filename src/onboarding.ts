@@ -2,9 +2,13 @@ import { basenameForWorkspacePath, normalizeWorkspacePath } from "./commands/wor
 import { allocateWorkspaceName, sanitizeWorkspaceName } from "./commands/workspace-name.js";
 import { DEFAULT_HOME_WORKSPACE_NAME } from "./config/default-workspace.js";
 import type { AgentConfig, AppConfig } from "./config/types.js";
-import type { AppState } from "./state/types.js";
 import { listAgentTemplates, getAgentTemplate } from "./config/agent-templates.js";
 import { t } from "./i18n/index.js";
+
+/** The only legacy state onboarding inspects: whether any session exists. */
+export interface OnboardingState {
+  sessions: Record<string, unknown>;
+}
 
 export interface OnboardingDeps {
   cwd: () => string;
@@ -34,7 +38,7 @@ export type OnboardingResult =
   | ({ created: true } & FirstRunOnboardingPlan)
   | { created: false };
 
-export function isFirstUse(config: Pick<AppConfig, "workspaces" | "plugins">, state: Pick<AppState, "sessions">): boolean {
+export function isFirstUse(config: Pick<AppConfig, "workspaces" | "plugins">, state: OnboardingState): boolean {
   // A config carrying only the seeded `home` workspace is still "first use":
   // the seed gives users something usable, but it shouldn't suppress the
   // interactive onboarding (add current dir + initial session).
@@ -54,7 +58,7 @@ export interface FirstRunConfigEntries {
 
 export async function maybeRunFirstUseOnboarding(input: {
   config: AppConfig;
-  state: AppState;
+  state: OnboardingState;
   /**
    * Persists only the onboarding-created workspace and agent entries (targeted
    * config patches) — never the whole parsed config object.

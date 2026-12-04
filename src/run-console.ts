@@ -5,13 +5,19 @@ import {
   type ConsumerLock,
   type ConsumerLockMetadata,
 } from "./channels/types.js";
-import { listXacpxCommandHints } from "./commands/command-hints.js";
 import { XACPX_CORE_VERSION } from "./version.js";
 import { getLocale } from "./i18n/index.js";
 import { asPublicControl } from "./control/public-control.js";
 import { conversationKernel } from "./control/control-service.js";
 import { createConversationChannelRouter } from "./channels/conversation-channel-router.js";
 import type { Agent } from "./channels/chat-agent.js";
+
+type ChannelCommandHints = NonNullable<ChannelStartInput["commandHints"]>;
+
+/** The kernel owns the command catalog; structured channels only need a flat list. */
+function kernelCommandHints(runtime: AppRuntime): ChannelCommandHints {
+  return runtime.kernel?.commands.list().map(({ name, description }) => ({ name, description })) ?? [];
+}
 
 interface DaemonLifecycle {
   start: (input: { configPath: string; statePath: string }) => Promise<void>;
@@ -311,7 +317,7 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
       activeTurns: runtime.activeTurns,
       logger: runtime.logger,
       perfTracer: runtime.perfTracer,
-      commandHints: listXacpxCommandHints(),
+      commandHints: kernelCommandHints(runtime),
       coreVersion: XACPX_CORE_VERSION,
       locale: getLocale(),
       control: asPublicControl(controlService),

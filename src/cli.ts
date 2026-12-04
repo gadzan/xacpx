@@ -59,7 +59,6 @@ import { garbageCollectAdapterReleases } from "./adapters/adapter-gc";
 import { OrphanRegistry } from "./transport/orphan-registry";
 import { killWindowsOrphansWithConfirmation } from "./transport/manual-orphan-kill";
 import type { AppConfig } from "./config/types";
-import type { AppState } from "./state/types";
 import { readVersion } from "./version.js";
 import { handleChannelCli, type ChannelCliDeps } from "./channels/cli/channel-cli";
 import { applyLocalWebDefault, localWebAddress, resolveLocalWebChannel } from "./channels/local-web-default";
@@ -68,13 +67,16 @@ import { createStartupWaitUi } from "./cli/startup-wait-ui";
 import type { DaemonStartupWait } from "./daemon/daemon-controller";
 import { setLocale, resolveLocale, getLocale, t } from "./i18n";
 
+export interface CliCoordinatorState {
+  sessions: Record<string, { transport_session: string }>;
+  orchestration?: { externalCoordinators?: Record<string, { workspace?: string }> };
+}
+
 export interface PrepareMcpCoordinatorStartupInput {
   coordinatorSession: string;
   workspace?: string | null;
   config: Pick<AppConfig, "workspaces">;
-  state: Pick<AppState, "sessions"> & {
-    orchestration?: Pick<AppState["orchestration"], "externalCoordinators">;
-  };
+  state: CliCoordinatorState;
   client: {
     registerExternalCoordinator: (input: { coordinatorSession: string; workspace?: string }) => Promise<unknown>;
   };
@@ -146,9 +148,7 @@ export function createMcpStdioIdentityResolver(input: {
   sourceHandle?: string | null;
   workspace?: string | null;
   config: Pick<AppConfig, "workspaces">;
-  state: Pick<AppState, "sessions"> & {
-    orchestration?: Pick<AppState["orchestration"], "externalCoordinators">;
-  };
+  state: CliCoordinatorState;
   client: PrepareMcpCoordinatorStartupInput["client"];
   internalSessionTools?: boolean;
 }): NonNullable<Parameters<typeof runXacpxMcpServer>[0]["resolveIdentity"]> {
