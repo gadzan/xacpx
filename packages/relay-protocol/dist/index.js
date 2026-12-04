@@ -3656,11 +3656,771 @@ function workspaceNameFallback(input, fallback = "workspace") {
   const prefix = fallback.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "workspace";
   return `${prefix}-${stableHash8(input.trim())}`;
 }
+// packages/relay-protocol/src/rpc/schema.ts
+class SchemaError extends Error {
+  path;
+  constructor(path, message) {
+    super(`${path.join(".") || "value"}: ${message}`);
+    this.path = path;
+    this.name = "SchemaError";
+  }
+}
+var OPTIONAL = Symbol("rpc.optional");
+var fail = (path, message) => {
+  throw new SchemaError(path, message);
+};
+var make = (json, parse) => {
+  const api = {
+    parse: (value, path = []) => parse(value, path),
+    toJsonSchema: () => typeof json === "function" ? json() : json,
+    optional: () => optional(api),
+    nullable: () => nullable(api),
+    refine: (predicate, message) => refine(api, predicate, message)
+  };
+  return api;
+};
+var isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+function string() {
+  let min = 0;
+  let max = Number.POSITIVE_INFINITY;
+  let pattern;
+  const json = () => ({
+    type: "string",
+    ...min > 0 ? { minLength: min } : {},
+    ...Number.isFinite(max) ? { maxLength: max } : {},
+    ...pattern ? { pattern: pattern.source } : {}
+  });
+  const api = {
+    ...make(json, (value, path) => {
+      if (typeof value !== "string")
+        return fail(path, "expected string");
+      if (value.length < min || value.length > max)
+        return fail(path, `length must be ${min}..${max}`);
+      if (pattern && !pattern.test(value))
+        return fail(path, "string does not match pattern");
+      return value;
+    }),
+    min(value) {
+      min = value;
+      return api;
+    },
+    max(value) {
+      max = value;
+      return api;
+    },
+    pattern(value) {
+      pattern = value;
+      return api;
+    }
+  };
+  return api;
+}
+function number() {
+  let integer = false;
+  let min = Number.NEGATIVE_INFINITY;
+  let max = Number.POSITIVE_INFINITY;
+  const json = () => ({
+    type: integer ? "integer" : "number",
+    ...Number.isFinite(min) ? { minimum: min } : {},
+    ...Number.isFinite(max) ? { maximum: max } : {}
+  });
+  const api = {
+    ...make(json, (value, path) => {
+      if (typeof value !== "number" || !Number.isFinite(value))
+        return fail(path, "expected finite number");
+      if (integer && !Number.isInteger(value))
+        return fail(path, "expected integer");
+      if (value < min || value > max)
+        return fail(path, `number must be ${min}..${max}`);
+      return value;
+    }),
+    int() {
+      integer = true;
+      return api;
+    },
+    min(value) {
+      min = value;
+      return api;
+    },
+    max(value) {
+      max = value;
+      return api;
+    }
+  };
+  return api;
+}
+function literal(value) {
+  return make({ const: value }, (input, path) => input === value ? value : fail(path, `expected ${JSON.stringify(value)}`));
+}
+function enumValues(...values) {
+  return make({ enum: [...values] }, (input, path) => typeof input === "string" && values.includes(input) ? input : fail(path, `expected one of ${values.join(", ")}`));
+}
+function array(item) {
+  let min = 0;
+  let max = Number.POSITIVE_INFINITY;
+  const json = () => ({
+    type: "array",
+    items: item.toJsonSchema(),
+    ...min > 0 ? { minItems: min } : {},
+    ...Number.isFinite(max) ? { maxItems: max } : {}
+  });
+  const api = {
+    ...make(json, (value, path) => {
+      if (!Array.isArray(value))
+        return fail(path, "expected array");
+      if (value.length < min || value.length > max)
+        return fail(path, `length must be ${min}..${max}`);
+      return value.map((entry, index) => item.parse(entry, [...path, index]));
+    }),
+    min(value) {
+      min = value;
+      return api;
+    },
+    max(value) {
+      max = value;
+      return api;
+    }
+  };
+  return api;
+}
+function object(shape) {
+  const keys = Object.keys(shape);
+  const json = () => ({
+    type: "object",
+    properties: Object.fromEntries(keys.map((key) => [key, shape[key].toJsonSchema()])),
+    required: keys.filter((key) => !(OPTIONAL in shape[key])),
+    additionalProperties: false
+  });
+  return make(json, (value, path) => {
+    if (!isObject(value))
+      return fail(path, "expected object");
+    for (const key of Object.keys(value))
+      if (!(key in shape))
+        fail([...path, key], "unknown key");
+    const output = {};
+    for (const key of keys) {
+      const schema = shape[key];
+      if (!(key in value) || value[key] === undefined) {
+        if (OPTIONAL in schema)
+          continue;
+        fail([...path, key], "required");
+      }
+      output[key] = schema.parse(value[key], [...path, key]);
+    }
+    return output;
+  });
+}
+function record(valueSchema) {
+  return make({ type: "object", additionalProperties: valueSchema.toJsonSchema() }, (value, path) => {
+    if (!isObject(value))
+      return fail(path, "expected object");
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, valueSchema.parse(entry, [...path, key])]));
+  });
+}
+function union(...schemas) {
+  return make({ anyOf: schemas.map((schema) => schema.toJsonSchema()) }, (value, path) => {
+    for (const schema of schemas) {
+      try {
+        return schema.parse(value, path);
+      } catch (error) {
+        if (!(error instanceof SchemaError))
+          throw error;
+      }
+    }
+    return fail(path, "does not match any union member");
+  });
+}
+function optional(schema) {
+  return {
+    ...make(schema.toJsonSchema(), (value, path) => value === undefined ? undefined : schema.parse(value, path)),
+    [OPTIONAL]: true
+  };
+}
+function nullable(schema) {
+  return make({ anyOf: [schema.toJsonSchema(), { type: "null" }] }, (value, path) => value === null ? null : schema.parse(value, path));
+}
+function refine(schema, predicate, message) {
+  return make(schema.toJsonSchema(), (value, path) => {
+    const parsed = schema.parse(value, path);
+    return predicate(parsed) ? parsed : fail(path, message);
+  });
+}
+function json() {
+  return make({}, (value, path) => {
+    if (value === null || typeof value === "string" || typeof value === "boolean")
+      return value;
+    if (typeof value === "number" && Number.isFinite(value))
+      return value;
+    if (Array.isArray(value))
+      return value.map((entry, index) => json().parse(entry, [...path, index]));
+    if (isObject(value))
+      return record(json()).parse(value, path);
+    return fail(path, "expected JSON value");
+  });
+}
+var s = {
+  string,
+  number,
+  boolean: () => make({ type: "boolean" }, (value, path) => typeof value === "boolean" ? value : fail(path, "expected boolean")),
+  literal,
+  enum: enumValues,
+  array,
+  object,
+  record,
+  union,
+  optional,
+  nullable,
+  refine,
+  json
+};
+// packages/relay-protocol/src/rpc/entities.ts
+var idSchema = s.string().min(1).max(200);
+var revisionSchema = s.number().int().min(0);
+var seqSchema = s.number().int().min(0);
+var timestampSchema = s.string().min(1).max(64);
+var limitSchema = s.number().int().min(1).max(200);
+var cursorSchema = s.string().min(1).max(512);
+var threadKindSchema = s.enum("session", "direct", "group", "topic");
+var switchTargetSchema = s.object({
+  agent: idSchema,
+  model: s.string().min(1).max(200).optional(),
+  effort: s.string().min(1).max(100).optional(),
+  executionInstanceId: idSchema.optional()
+});
+var policySchema = s.object({
+  routing: s.enum("lead", "automatic", "manual"),
+  collaboration: s.enum("none", "roundtable", "dispatch"),
+  memory: s.enum("on", "off"),
+  isolation: s.enum("shared", "dedicated", "worktree")
+});
+var threadSchema = s.object({
+  id: idSchema,
+  kind: threadKindSchema,
+  parentThreadId: idSchema.optional(),
+  title: s.string().max(500).optional(),
+  status: s.enum("active", "archived", "deleting", "deleted"),
+  profileId: idSchema.optional(),
+  workspaceId: idSchema.optional(),
+  policy: policySchema.optional(),
+  clearEpoch: revisionSchema,
+  nextSeq: seqSchema,
+  revision: revisionSchema,
+  executionInstanceId: idSchema.optional(),
+  executionDriver: s.string().min(1).max(100).optional(),
+  switchTarget: switchTargetSchema.optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
+var profileSchema = s.object({
+  id: idSchema,
+  name: s.string().min(1).max(200),
+  kind: s.enum("bot", "agent"),
+  agent: idSchema,
+  driver: s.string().min(1).max(100).optional(),
+  avatar: s.json().optional(),
+  instructions: s.string().max(1e5).optional(),
+  memoryCursor: s.string().max(500).optional(),
+  removalPhase: s.enum("active", "removing", "removed"),
+  revision: revisionSchema,
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
+var memberSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  profileId: idSchema,
+  role: s.enum("lead", "member", "observer"),
+  enabled: s.boolean(),
+  memoryCursor: s.string().max(500).optional(),
+  runtimeBinding: s.record(s.json()).optional(),
+  revision: revisionSchema
+});
+var turnSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  state: s.enum("accepted", "routing", "running", "waiting-human", "paused", "terminal"),
+  source: s.enum("prompt", "orchestration", "schedule", "group"),
+  requestId: idSchema,
+  messageEventId: idSchema.optional(),
+  target: switchTargetSchema.optional(),
+  routingGeneration: revisionSchema,
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
+var workItemSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  turnId: idSchema,
+  memberId: idSchema.optional(),
+  kind: s.enum("assignment", "member-turn", "roundtable"),
+  state: s.enum("queued", "blocked", "running", "terminal"),
+  dependsOn: s.array(idSchema).max(100),
+  attempt: revisionSchema,
+  revision: revisionSchema
+});
+var attemptSchema = s.object({
+  id: idSchema,
+  workItemId: idSchema,
+  state: s.enum("pending", "claimed", "started", "settled", "indeterminate"),
+  owner: s.string().max(200).optional(),
+  leaseExpiresAt: timestampSchema.optional(),
+  generation: revisionSchema,
+  clearEpoch: revisionSchema,
+  revision: revisionSchema
+});
+var threadEventKindSchema = s.enum("message", "trace", "route", "handoff", "switch", "interaction", "lifecycle");
+var threadEventSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  seq: seqSchema,
+  kind: threadEventKindSchema,
+  payload: s.json(),
+  turnId: idSchema.optional(),
+  workItemId: idSchema.optional(),
+  memberId: idSchema.optional(),
+  createdAt: timestampSchema
+});
+var workspaceSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema.optional(),
+  name: s.string().min(1).max(200),
+  cwd: s.string().min(1).max(4096),
+  kind: s.enum("registered", "dedicated", "worktree"),
+  parentWorkspaceId: idSchema.optional(),
+  status: s.enum("active", "archived", "removing", "removed"),
+  revision: revisionSchema,
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema
+});
+var interactionSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema,
+  threadId: idSchema,
+  turnId: idSchema.optional(),
+  workItemId: idSchema.optional(),
+  kind: s.enum("question", "permission", "approval"),
+  status: s.enum("open", "answered", "cancelled", "expired"),
+  prompt: s.string().max(20000),
+  answer: s.json().optional(),
+  createdAt: timestampSchema,
+  expiresAt: timestampSchema.optional()
+});
+var runtimeStatusSchema = s.object({
+  instanceId: idSchema,
+  online: s.boolean(),
+  capabilities: s.array(s.string().max(200)).max(200),
+  driver: s.string().max(100).optional()
+});
+var pluginRpcManifestSchema = s.object({
+  name: s.string().min(1).max(300),
+  input: s.json(),
+  output: s.json()
+});
+var pluginManifestSchema = s.object({
+  id: s.string().min(1).max(100),
+  name: s.string().min(1).max(200),
+  version: s.string().min(1).max(100),
+  enabled: s.boolean(),
+  revision: revisionSchema,
+  rpcs: s.array(pluginRpcManifestSchema).max(500)
+});
+// packages/relay-protocol/src/rpc/definitions.ts
+function defineRpc(name, domain, input, output) {
+  return { name, domain, input, output };
+}
+var threadScope = s.object({ instanceId: idSchema, threadId: idSchema });
+var page = (item) => s.object({
+  items: s.array(item).max(200),
+  nextCursor: cursorSchema.optional()
+});
+var ok = () => s.object({ ok: s.literal(true) });
+var modelSchema = s.object({
+  modelId: idSchema,
+  name: s.string().max(200).optional(),
+  source: s.string().max(100).optional(),
+  capabilities: s.array(s.string().max(100)).max(100).optional()
+});
+var agentSchema = s.object({
+  name: idSchema,
+  driver: s.string().min(1).max(100),
+  workspaces: s.array(s.string().max(500)).max(200).optional()
+});
+var attachmentSchema = s.object({
+  id: idSchema,
+  filename: s.string().min(1).max(500),
+  mimeType: s.string().min(1).max(200),
+  size: s.number().int().min(0),
+  kind: s.enum("image", "file", "audio", "video"),
+  filePath: s.string().max(4096).optional()
+});
+var mentionSchema = s.object({
+  range: s.array(s.number().int().min(0)).min(2).max(2),
+  handle: s.string().min(1).max(300)
+});
+var base64Schema = s.string().max(350000).refine((value) => value.length % 4 === 0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value), "invalid base64");
+var pluginIdSchema = s.string().min(1).max(100).pattern(/^[a-z][a-z0-9-]*$/);
+var threadsInput = {
+  list: s.object({
+    instanceId: idSchema.optional(),
+    kind: threadKindSchema.optional(),
+    cursor: cursorSchema.optional(),
+    limit: limitSchema.optional()
+  }),
+  get: threadScope,
+  create: s.object({
+    instanceId: idSchema,
+    kind: threadKindSchema,
+    parentThreadId: idSchema.optional(),
+    agent: idSchema.optional(),
+    botId: idSchema.optional(),
+    groupId: idSchema.optional(),
+    workspace: idSchema.optional(),
+    title: s.string().max(500).optional(),
+    executionInstanceId: idSchema.optional()
+  }),
+  update: s.refine(s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    title: s.string().max(500).optional(),
+    settings: s.record(s.json()).optional(),
+    expectedRevision: revisionSchema.optional()
+  }), (value) => value.title !== undefined || value.settings !== undefined, "update requires title or settings"),
+  archive: s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    archived: s.boolean(),
+    expectedRevision: revisionSchema.optional()
+  }),
+  delete: s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    mode: s.enum("detach", "delete"),
+    expectedRevision: revisionSchema.optional()
+  }),
+  fork: s.refine(s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    atMessageId: idSchema.optional(),
+    atRunId: idSchema.optional(),
+    targetAgent: idSchema.optional(),
+    executionInstanceId: idSchema.optional(),
+    handoffMode: s.enum("none", "summary", "full").optional()
+  }), (value) => value.atMessageId === undefined || value.atRunId === undefined, "fork boundary is ambiguous"),
+  "switch.set": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    target: switchTargetSchema,
+    expectedRevision: revisionSchema.optional()
+  }),
+  "switch.cancel": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    revision: revisionSchema
+  }),
+  "timeline.get": s.refine(s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    beforeSeq: seqSchema.optional(),
+    afterSeq: seqSchema.optional(),
+    limit: limitSchema.optional()
+  }), (value) => value.beforeSeq === undefined || value.afterSeq === undefined, "timeline cursor is ambiguous")
+};
+var turnsInput = {
+  send: s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    text: s.string().max(1e5),
+    attachments: s.array(attachmentSchema).max(20).optional(),
+    mentions: s.array(mentionSchema).max(32).optional(),
+    target: switchTargetSchema.optional(),
+    requestId: idSchema
+  }),
+  cancel: s.refine(s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    runId: idSchema.optional(),
+    requestId: idSchema.optional()
+  }), (value) => value.runId !== undefined || value.requestId !== undefined, "cancel requires runId or requestId"),
+  "queue.list": threadScope,
+  "queue.cancel": s.object({ instanceId: idSchema, threadId: idSchema, queueItemId: idSchema }),
+  "runs.list": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    cursor: cursorSchema.optional(),
+    limit: limitSchema.optional()
+  }),
+  "runs.get": s.object({ instanceId: idSchema, threadId: idSchema, runId: idSchema }),
+  "trace.get": s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    runId: idSchema,
+    memberTurnId: idSchema.optional(),
+    attempt: revisionSchema.optional(),
+    cursor: seqSchema.optional(),
+    limit: limitSchema.optional()
+  })
+};
+var runtimeInput = {
+  "models.get": s.object({
+    instanceId: idSchema,
+    executionInstanceId: idSchema.optional(),
+    agent: idSchema,
+    workspace: idSchema
+  }),
+  "capabilities.get": s.object({
+    instanceId: idSchema,
+    executionInstanceId: idSchema.optional(),
+    agent: idSchema,
+    workspace: idSchema,
+    botId: idSchema.optional()
+  }),
+  "health.get": s.object({ instanceId: idSchema })
+};
+var workspaceMutate = s.union(s.object({ instanceId: idSchema, executionInstanceId: idSchema.optional(), action: s.literal("create"), name: s.string().min(1).max(200), cwd: s.string().min(1).max(4096) }), s.object({ instanceId: idSchema, executionInstanceId: idSchema.optional(), action: s.literal("remove"), workspaceId: idSchema }), s.object({ instanceId: idSchema, executionInstanceId: idSchema.optional(), action: s.literal("rename"), workspaceId: idSchema, name: s.string().min(1).max(200) }));
+var participantMutate = s.union(s.object({ instanceId: idSchema, threadId: idSchema, action: s.literal("add"), botId: idSchema, role: s.enum("lead", "member", "observer").optional() }), s.refine(s.object({
+  instanceId: idSchema,
+  threadId: idSchema,
+  action: s.literal("update"),
+  participantId: idSchema,
+  role: s.enum("lead", "member", "observer").optional(),
+  enabled: s.boolean().optional()
+}), (value) => value.role !== undefined || value.enabled !== undefined, "participant update is empty"));
+var CORE_RPCS = {
+  "threads.list": defineRpc("threads.list", "threads", threadsInput.list, page(threadSchema)),
+  "threads.get": defineRpc("threads.get", "threads", threadsInput.get, s.object({ thread: threadSchema })),
+  "threads.create": defineRpc("threads.create", "threads", threadsInput.create, s.object({ thread: threadSchema })),
+  "threads.update": defineRpc("threads.update", "threads", threadsInput.update, s.object({ thread: threadSchema })),
+  "threads.archive": defineRpc("threads.archive", "threads", threadsInput.archive, s.object({ thread: threadSchema })),
+  "threads.delete": defineRpc("threads.delete", "threads", threadsInput.delete, ok()),
+  "threads.fork": defineRpc("threads.fork", "threads", threadsInput.fork, s.object({ thread: threadSchema })),
+  "threads.switch.set": defineRpc("threads.switch.set", "threads", threadsInput["switch.set"], s.object({ thread: threadSchema })),
+  "threads.switch.cancel": defineRpc("threads.switch.cancel", "threads", threadsInput["switch.cancel"], s.object({ thread: threadSchema })),
+  "threads.timeline.get": defineRpc("threads.timeline.get", "threads", threadsInput["timeline.get"], s.object({
+    events: s.array(threadEventSchema).max(200),
+    nextSeq: seqSchema.optional(),
+    hasMore: s.boolean(),
+    clearEpoch: revisionSchema,
+    revision: revisionSchema
+  })),
+  "turns.send": defineRpc("turns.send", "turns", turnsInput.send, s.object({ turn: turnSchema, event: threadEventSchema })),
+  "turns.cancel": defineRpc("turns.cancel", "turns", turnsInput.cancel, s.object({ turn: turnSchema })),
+  "turns.queue.list": defineRpc("turns.queue.list", "turns", turnsInput["queue.list"], s.object({ items: s.array(workItemSchema).max(200) })),
+  "turns.queue.cancel": defineRpc("turns.queue.cancel", "turns", turnsInput["queue.cancel"], ok()),
+  "turns.runs.list": defineRpc("turns.runs.list", "turns", turnsInput["runs.list"], page(turnSchema)),
+  "turns.runs.get": defineRpc("turns.runs.get", "turns", turnsInput["runs.get"], s.object({
+    turn: turnSchema,
+    workItems: s.array(workItemSchema).max(200),
+    attempts: s.array(attemptSchema).max(500)
+  })),
+  "turns.trace.get": defineRpc("turns.trace.get", "turns", turnsInput["trace.get"], s.object({
+    events: s.array(threadEventSchema).max(200),
+    nextSeq: seqSchema.optional(),
+    hasMore: s.boolean(),
+    recordingState: s.enum("recording", "complete", "interrupted", "unavailable"),
+    completenessReason: s.string().max(200).optional()
+  })),
+  "interactions.list": defineRpc("interactions.list", "interactions", s.object({
+    instanceId: idSchema.optional(),
+    limit: limitSchema.optional()
+  }), s.object({ interactions: s.array(interactionSchema).max(200) })),
+  "interactions.respond": defineRpc("interactions.respond", "interactions", s.object({
+    instanceId: idSchema,
+    interactionId: idSchema,
+    answer: s.union(s.string().max(4000), s.record(s.json())),
+    requestId: idSchema.optional()
+  }), s.object({ interaction: interactionSchema })),
+  "runtime.models.get": defineRpc("runtime.models.get", "runtime", runtimeInput["models.get"], s.object({ models: s.array(modelSchema).max(500) })),
+  "runtime.capabilities.get": defineRpc("runtime.capabilities.get", "runtime", runtimeInput["capabilities.get"], s.object({
+    models: s.array(modelSchema).max(500),
+    efforts: s.record(s.json()),
+    commands: s.record(s.json())
+  })),
+  "runtime.health.get": defineRpc("runtime.health.get", "runtime", runtimeInput["health.get"], s.object({ status: runtimeStatusSchema })),
+  "remote.instances.list": defineRpc("remote.instances.list", "remote", s.object({ includeOffline: s.boolean().optional() }), s.object({
+    instances: s.array(runtimeStatusSchema).max(500)
+  })),
+  "remote.agents.list": defineRpc("remote.agents.list", "remote", s.object({ executionInstanceId: idSchema }), s.object({
+    agents: s.array(agentSchema).max(500)
+  })),
+  "workspaces.list": defineRpc("workspaces.list", "workspaces", s.object({
+    instanceId: idSchema,
+    executionInstanceId: idSchema.optional()
+  }), s.object({ workspaces: s.array(workspaceSchema).max(500) })),
+  "workspaces.mutate": defineRpc("workspaces.mutate", "workspaces", workspaceMutate, s.object({ workspace: workspaceSchema })),
+  "participants.list": defineRpc("participants.list", "participants", threadScope, s.object({ members: s.array(memberSchema).max(500) })),
+  "participants.mutate": defineRpc("participants.mutate", "participants", participantMutate, s.object({ member: memberSchema })),
+  "participants.remove": defineRpc("participants.remove", "participants", s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    participantId: idSchema
+  }), ok()),
+  "policies.get": defineRpc("policies.get", "policies", threadScope, s.object({ policy: policySchema })),
+  "policies.update": defineRpc("policies.update", "policies", s.refine(s.object({
+    instanceId: idSchema,
+    threadId: idSchema,
+    routing: s.enum("lead", "automatic", "manual").optional(),
+    collaboration: s.enum("none", "roundtable", "dispatch").optional(),
+    memory: s.enum("on", "off").optional(),
+    isolation: s.enum("shared", "dedicated", "worktree").optional(),
+    expectedRevision: revisionSchema.optional()
+  }), (value) => value.routing !== undefined || value.collaboration !== undefined || value.memory !== undefined || value.isolation !== undefined, "policy update is empty"), s.object({
+    policy: policySchema,
+    revision: revisionSchema
+  })),
+  "files.read": defineRpc("files.read", "files", s.object({
+    instanceId: idSchema,
+    executionInstanceId: idSchema.optional(),
+    path: s.string().min(1).max(4096)
+  }), s.object({ path: s.string().max(4096), content: s.string().max(2000000), revision: revisionSchema.optional() })),
+  "files.write": defineRpc("files.write", "files", s.object({
+    instanceId: idSchema,
+    executionInstanceId: idSchema.optional(),
+    path: s.string().min(1).max(4096),
+    content: s.string().max(1e6),
+    expectedRevision: revisionSchema.optional()
+  }), s.object({ path: s.string().max(4096), revision: revisionSchema })),
+  "files.diff": defineRpc("files.diff", "files", s.object({
+    instanceId: idSchema,
+    executionInstanceId: idSchema.optional(),
+    workspace: idSchema
+  }), s.object({ diff: s.json() })),
+  "terminal.open": defineRpc("terminal.open", "terminal", s.object({
+    instanceId: idSchema,
+    threadId: idSchema.optional(),
+    cols: s.number().int().min(2).max(500).optional(),
+    rows: s.number().int().min(1).max(300).optional()
+  }), s.object({ terminalId: idSchema, generation: idSchema, cols: s.number().int().min(2).max(500), rows: s.number().int().min(1).max(300) })),
+  "terminal.input": defineRpc("terminal.input", "terminal", s.object({
+    instanceId: idSchema,
+    terminalId: idSchema,
+    dataBase64: base64Schema
+  }), ok()),
+  "terminal.resize": defineRpc("terminal.resize", "terminal", s.object({
+    instanceId: idSchema,
+    terminalId: idSchema,
+    cols: s.number().int().min(2).max(500),
+    rows: s.number().int().min(1).max(300)
+  }), ok()),
+  "terminal.close": defineRpc("terminal.close", "terminal", s.object({ instanceId: idSchema, terminalId: idSchema }), ok()),
+  "desktop.open": defineRpc("desktop.open", "desktop", s.object({ instanceId: idSchema }), s.object({
+    streamId: idSchema,
+    wsPath: s.string().min(1).max(500),
+    expiresAt: s.number().int().min(0),
+    security: s.enum("none", "password", "token")
+  })),
+  "desktop.close": defineRpc("desktop.close", "desktop", s.object({ instanceId: idSchema, streamId: idSchema }), ok()),
+  "plugins.list": defineRpc("plugins.list", "plugins", s.object({}), s.object({ plugins: s.array(pluginManifestSchema).max(500) })),
+  "plugins.set": defineRpc("plugins.set", "plugins", s.object({
+    pluginId: pluginIdSchema,
+    enabled: s.boolean(),
+    config: s.json().optional()
+  }), s.object({ plugin: pluginManifestSchema })),
+  "settings.get": defineRpc("settings.get", "settings", s.object({
+    scope: s.enum("user", "instance"),
+    instanceId: idSchema.optional(),
+    key: s.string().max(200).optional()
+  }).refine((value) => value.scope !== "instance" || value.instanceId !== undefined, "instance scope requires instanceId"), s.object({ value: s.json() })),
+  "settings.update": defineRpc("settings.update", "settings", s.object({
+    scope: s.enum("user", "instance"),
+    instanceId: idSchema.optional(),
+    key: s.string().min(1).max(200),
+    value: s.json(),
+    expectedRevision: revisionSchema.optional()
+  }).refine((value) => value.scope !== "instance" || value.instanceId !== undefined, "instance scope requires instanceId"), s.object({ revision: revisionSchema }))
+};
+var CORE_RPC_NAMES = Object.keys(CORE_RPCS);
+// packages/relay-protocol/src/rpc/registry.ts
+class RpcError extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "RpcError";
+  }
+}
+var pluginName = /^plugin\.[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/;
+var coreNames = new Set(CORE_RPC_NAMES);
+var assertName = (name) => {
+  if (!coreNames.has(name) && !pluginName.test(name)) {
+    throw new RpcError("invalid-rpc-name", `unsupported RPC name: ${name}`);
+  }
+};
+
+class RpcRegistry {
+  entries = new Map;
+  register(def, handler) {
+    assertName(def.name);
+    if (this.entries.has(def.name))
+      throw new RpcError("duplicate-rpc", `RPC already registered: ${def.name}`);
+    const entry = { def, handler };
+    this.entries.set(def.name, entry);
+    let disposed = false;
+    return () => {
+      if (disposed)
+        return;
+      disposed = true;
+      if (this.entries.get(def.name) === entry)
+        this.entries.delete(def.name);
+    };
+  }
+  async dispatch(name, payload) {
+    const entry = this.entries.get(name);
+    if (!entry)
+      throw new RpcError("unknown-rpc", `RPC not registered: ${name}`);
+    const input = entry.def.input.parse(payload);
+    return entry.def.output.parse(await entry.handler(input));
+  }
+  has(name) {
+    return this.entries.has(name);
+  }
+  listManifest() {
+    return [...this.entries.values()].map(({ def }) => ({ name: def.name, domain: def.domain, input: def.input.toJsonSchema(), output: def.output.toJsonSchema() })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+}
+function createRpcClient(transport) {
+  return new Proxy({}, {
+    get(_target, property) {
+      if (typeof property !== "string" || property === "then")
+        return;
+      return (input) => transport(property, input);
+    }
+  });
+}
+var realtimeEventSchema = s.union(s.object({
+  type: s.literal("thread.event"),
+  instanceId: idSchema,
+  threadId: idSchema,
+  seq: seqSchema,
+  event: threadEventSchema
+}), s.object({
+  type: s.literal("interaction.updated"),
+  interaction: interactionSchema
+}), s.object({
+  type: s.literal("runtime.status"),
+  status: runtimeStatusSchema
+}), s.object({
+  type: s.literal("terminal.output"),
+  instanceId: idSchema,
+  terminalId: idSchema,
+  generation: idSchema,
+  epoch: revisionSchema,
+  sequence: seqSchema,
+  dataBase64: s.string().max(350000)
+}), s.object({
+  type: s.literal("plugin.changed"),
+  pluginId: s.string().min(1).max(100),
+  enabled: s.boolean(),
+  revision: revisionSchema
+}));
+var parseRealtimeEvent = (value) => realtimeEventSchema.parse(value);
+var coreRpcDefinitions = Object.values(CORE_RPCS);
 export {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_EXPRESSIONS,
   BOT_AVATAR_SHAPES,
   CONTROL_PAYLOAD_VALIDATORS,
+  CORE_RPCS,
+  CORE_RPC_NAMES,
   DESKTOP_BUFFERED_HARD_CLOSE_BYTES,
   DESKTOP_BUFFERED_SOFT_PAUSE_BYTES,
   DESKTOP_ERROR_CODES,
@@ -3729,8 +4489,11 @@ export {
   ROUTER_AUTH_ENV_PATTERN,
   ROUTER_COMMAND_MAX_LENGTH,
   ROUTER_CONFIG_PATH,
+  RpcError,
+  RpcRegistry,
   STATE_SYNC_PARTS_CAP,
   STATE_SYNC_TEXT_CAP,
+  SchemaError,
   TERMINAL_ERROR_CODES,
   TERMINAL_EVENT_PAYLOAD_VALIDATORS,
   TERMINAL_HUB_REQUEST_TIMEOUT_MS,
@@ -3742,15 +4505,22 @@ export {
   WEB_CLIENT_TYPE,
   WEB_EVENT_TYPE,
   adapterModels,
+  attemptSchema,
   classifySelection,
   copyBotAvatar,
+  coreRpcDefinitions,
+  createRpcClient,
+  cursorSchema,
   decodeEnvelope,
+  defineRpc,
   emptyCapability,
   encodeEnvelope,
   errorCapability,
   errorPayload,
   hasOnlyKeys,
   hasWorkspaceNameChars,
+  idSchema,
+  interactionSchema,
   isBotAvatarConfig,
   isBotAvatarWriteConfig,
   isBoundedStr,
@@ -3769,7 +4539,9 @@ export {
   isRunsTraceGetResult,
   isStr,
   knownEfforts,
+  limitSchema,
   maxBase64EncodedLength,
+  memberSchema,
   needsSetupCapability,
   normalizeCapabilities,
   optBool,
@@ -3786,6 +4558,7 @@ export {
   parseDesktopPrepareResult,
   parseJevSettings,
   parseJevTestResult,
+  parseRealtimeEvent,
   parseRemoteAgentsListResult,
   parseRemoteExecCallPayload,
   parseRemoteSessionEventPayload,
@@ -3795,11 +4568,27 @@ export {
   parseTerminalEventPayload,
   parseWebClientMessage,
   parseWebServerEvent,
+  pluginManifestSchema,
+  pluginRpcManifestSchema,
+  policySchema,
+  profileSchema,
   readyCapability,
+  realtimeEventSchema,
+  revisionSchema,
+  runtimeStatusSchema,
+  s,
   sameBotAvatar,
+  seqSchema,
   stableHash8,
   suggestionModels,
+  switchTargetSchema,
+  threadEventKindSchema,
+  threadEventSchema,
+  threadKindSchema,
+  threadSchema,
+  timestampSchema,
   toolUseEventToStepDto,
+  turnSchema,
   unsupportedCapability,
   validAgentMentions,
   validControlEvent,
@@ -3810,5 +4599,7 @@ export {
   validateInteractionWithdraw,
   webClientEnvelope,
   webEventEnvelope,
-  workspaceNameFallback
+  workItemSchema,
+  workspaceNameFallback,
+  workspaceSchema
 };

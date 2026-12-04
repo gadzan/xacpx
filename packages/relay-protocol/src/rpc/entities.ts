@@ -1,0 +1,182 @@
+import { s, type Infer } from "./schema.js";
+
+export const idSchema = s.string().min(1).max(200);
+export const revisionSchema = s.number().int().min(0);
+export const seqSchema = s.number().int().min(0);
+export const timestampSchema = s.string().min(1).max(64);
+export const limitSchema = s.number().int().min(1).max(200);
+export const cursorSchema = s.string().min(1).max(512);
+
+export const threadKindSchema = s.enum("session", "direct", "group", "topic");
+export type ThreadKind = Infer<typeof threadKindSchema>;
+
+export const switchTargetSchema = s.object({
+  agent: idSchema,
+  model: s.string().min(1).max(200).optional(),
+  effort: s.string().min(1).max(100).optional(),
+  executionInstanceId: idSchema.optional(),
+});
+export type SwitchTarget = Infer<typeof switchTargetSchema>;
+
+export const policySchema = s.object({
+  routing: s.enum("lead", "automatic", "manual"),
+  collaboration: s.enum("none", "roundtable", "dispatch"),
+  memory: s.enum("on", "off"),
+  isolation: s.enum("shared", "dedicated", "worktree"),
+});
+export type Policy = Infer<typeof policySchema>;
+
+export const threadSchema = s.object({
+  id: idSchema,
+  kind: threadKindSchema,
+  parentThreadId: idSchema.optional(),
+  title: s.string().max(500).optional(),
+  status: s.enum("active", "archived", "deleting", "deleted"),
+  profileId: idSchema.optional(),
+  workspaceId: idSchema.optional(),
+  policy: policySchema.optional(),
+  clearEpoch: revisionSchema,
+  nextSeq: seqSchema,
+  revision: revisionSchema,
+  executionInstanceId: idSchema.optional(),
+  executionDriver: s.string().min(1).max(100).optional(),
+  switchTarget: switchTargetSchema.optional(),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type Thread = Infer<typeof threadSchema>;
+
+export const profileSchema = s.object({
+  id: idSchema,
+  name: s.string().min(1).max(200),
+  kind: s.enum("bot", "agent"),
+  agent: idSchema,
+  driver: s.string().min(1).max(100).optional(),
+  avatar: s.json().optional(),
+  instructions: s.string().max(100_000).optional(),
+  memoryCursor: s.string().max(500).optional(),
+  removalPhase: s.enum("active", "removing", "removed"),
+  revision: revisionSchema,
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type Profile = Infer<typeof profileSchema>;
+
+export const memberSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  profileId: idSchema,
+  role: s.enum("lead", "member", "observer"),
+  enabled: s.boolean(),
+  memoryCursor: s.string().max(500).optional(),
+  runtimeBinding: s.record(s.json()).optional(),
+  revision: revisionSchema,
+});
+export type Member = Infer<typeof memberSchema>;
+
+export const turnSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  state: s.enum("accepted", "routing", "running", "waiting-human", "paused", "terminal"),
+  source: s.enum("prompt", "orchestration", "schedule", "group"),
+  requestId: idSchema,
+  messageEventId: idSchema.optional(),
+  target: switchTargetSchema.optional(),
+  routingGeneration: revisionSchema,
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type Turn = Infer<typeof turnSchema>;
+
+export const workItemSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  turnId: idSchema,
+  memberId: idSchema.optional(),
+  kind: s.enum("assignment", "member-turn", "roundtable"),
+  state: s.enum("queued", "blocked", "running", "terminal"),
+  dependsOn: s.array(idSchema).max(100),
+  attempt: revisionSchema,
+  revision: revisionSchema,
+});
+export type WorkItem = Infer<typeof workItemSchema>;
+
+export const attemptSchema = s.object({
+  id: idSchema,
+  workItemId: idSchema,
+  state: s.enum("pending", "claimed", "started", "settled", "indeterminate"),
+  owner: s.string().max(200).optional(),
+  leaseExpiresAt: timestampSchema.optional(),
+  generation: revisionSchema,
+  clearEpoch: revisionSchema,
+  revision: revisionSchema,
+});
+export type Attempt = Infer<typeof attemptSchema>;
+
+export const threadEventKindSchema = s.enum(
+  "message", "trace", "route", "handoff", "switch", "interaction", "lifecycle",
+);
+export const threadEventSchema = s.object({
+  id: idSchema,
+  threadId: idSchema,
+  seq: seqSchema,
+  kind: threadEventKindSchema,
+  payload: s.json(),
+  turnId: idSchema.optional(),
+  workItemId: idSchema.optional(),
+  memberId: idSchema.optional(),
+  createdAt: timestampSchema,
+});
+export type ThreadEvent = Infer<typeof threadEventSchema>;
+
+export const workspaceSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema.optional(),
+  name: s.string().min(1).max(200),
+  cwd: s.string().min(1).max(4_096),
+  kind: s.enum("registered", "dedicated", "worktree"),
+  parentWorkspaceId: idSchema.optional(),
+  status: s.enum("active", "archived", "removing", "removed"),
+  revision: revisionSchema,
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+export type Workspace = Infer<typeof workspaceSchema>;
+
+export const interactionSchema = s.object({
+  id: idSchema,
+  instanceId: idSchema,
+  threadId: idSchema,
+  turnId: idSchema.optional(),
+  workItemId: idSchema.optional(),
+  kind: s.enum("question", "permission", "approval"),
+  status: s.enum("open", "answered", "cancelled", "expired"),
+  prompt: s.string().max(20_000),
+  answer: s.json().optional(),
+  createdAt: timestampSchema,
+  expiresAt: timestampSchema.optional(),
+});
+export type Interaction = Infer<typeof interactionSchema>;
+
+export const runtimeStatusSchema = s.object({
+  instanceId: idSchema,
+  online: s.boolean(),
+  capabilities: s.array(s.string().max(200)).max(200),
+  driver: s.string().max(100).optional(),
+});
+export type RuntimeStatus = Infer<typeof runtimeStatusSchema>;
+
+export const pluginRpcManifestSchema = s.object({
+  name: s.string().min(1).max(300),
+  input: s.json(),
+  output: s.json(),
+});
+export const pluginManifestSchema = s.object({
+  id: s.string().min(1).max(100),
+  name: s.string().min(1).max(200),
+  version: s.string().min(1).max(100),
+  enabled: s.boolean(),
+  revision: revisionSchema,
+  rpcs: s.array(pluginRpcManifestSchema).max(500),
+});
+export type PluginManifest = Infer<typeof pluginManifestSchema>;
