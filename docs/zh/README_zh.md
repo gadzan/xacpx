@@ -54,7 +54,7 @@ xacpx start
 
 打开 **http://127.0.0.1:7138**，即可开始工作。
 
-本地工作台运行在你的电脑上，不需要 Relay Hub、聊天账号或手机。
+本地工作台运行在你的电脑上，不需要 Relay Hub、聊天账号或手机。全新配置从 `channels: []` 开始；即使还没有任何频道，daemon 也能启动，上面的步骤只是显式启用 Web 工作台。
 
 ### 第一步做什么
 
@@ -106,6 +106,8 @@ xacpx restart
 xacpx restart
 ```
 
+用 `xacpx channel logout weixin` 清除已保存的微信登录；用 `xacpx channel rm weixin` 删除频道及其凭据。
+
 随后在频道里使用相同的会话命令：
 
 ```text
@@ -133,6 +135,7 @@ xacpx restart
 | `xacpx channel add web` | 启用本地 Web 工作台 |
 | `xacpx plugin add <package>` | 安装可选通道或集成 |
 | `xacpx channel login weixin` | 配对微信通道 |
+| `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx workspace add` / `agent add <name>` | 注册项目或 Agent |
 | `xacpx adapter list` / `update <name>` | 管理原生 ACP adapter 版本 |
 | `xacpx doctor` | 诊断本地运行时 |

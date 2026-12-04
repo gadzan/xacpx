@@ -211,7 +211,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ## 频道
 
-`channels` 数组列出需要启动的消息频道运行时。
+`channels` 数组列出需要启动的频道运行时，包括本地 Web 工作台（`web`）。空数组是默认值且合法：daemon 可以在没有任何频道时启动。
 
 在终端管理频道：
 
@@ -378,9 +378,7 @@ xacpx restart
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": { "driver": "codex" },

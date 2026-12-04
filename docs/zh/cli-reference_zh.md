@@ -23,8 +23,9 @@ xacpx start
 | `xacpx stop` | 停止后台实例 |
 | `xacpx restart` | 重启后台实例，让频道配置变更生效 |
 | `xacpx update [--all\|<name>]` | 检查并更新 xacpx 与已安装插件；安装了插件时会交互式选择更新项 |
-| `xacpx channel list\|show\|add\|rm\|enable\|disable [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
+| `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
 | `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
+| `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | 管理插件：列出/安装/更新/删除、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | 安装、添加并配对可选的微信频道 |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |

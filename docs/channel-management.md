@@ -11,6 +11,8 @@ xacpx can run a local Web workbench and multiple optional message channels at th
 
 Everyday users can start with the local Web workbench in the README. This document records channel configuration, pairing, multi-account management, and troubleshooting.
 
+A fresh config starts with `channels: []`. The daemon starts even when no channel is configured; add `web` or a messaging plugin when you want an entry point.
+
 ---
 
 ## Basic Concepts
@@ -22,6 +24,7 @@ xacpx channel list
 xacpx channel show <type>
 xacpx channel add <type>
 xacpx channel login weixin
+xacpx channel logout weixin
 xacpx channel rm <type>
 xacpx channel enable <type>
 xacpx channel disable <type>
@@ -53,7 +56,14 @@ xacpx restart
 
 `xacpx channel login weixin` prints a QR code; scan it with WeChat to pair the channel.
 
-The top-level `xacpx login` / `xacpx logout` commands have been removed. The legacy `weacpx-compat` package is also gone. To reset pairing, remove and re-add the channel:
+The top-level `xacpx login` / `xacpx logout` commands have been removed. The legacy `weacpx-compat` package is also gone. To reset pairing without removing the channel:
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
+
+To remove the channel and its stored credentials:
 
 ```bash
 xacpx channel rm weixin

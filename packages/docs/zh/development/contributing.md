@@ -121,6 +121,7 @@ xacpx/
 │   ├── channel-feishu/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
+│   ├── channel-weixin/ # 可选微信插件（@ganglion/xacpx-channel-weixin）
 │   ├── channel-relay/  # relay hub 连接器插件
 │   ├── channel-web/    # 本地 Web 工作台（@ganglion/xacpx-channel-web）
 │   ├── relay/          # relay hub（bin: xacpx-relay；依赖 @ganglion/xacpx-web 和 @ganglion/xacpx-control-bridge）
@@ -129,7 +130,6 @@ xacpx/
 │   ├── web/            # 看板（@ganglion/xacpx-web；无运行时依赖）
 │   └── docs/           # VitePress 文档站（即本站）
 ├── platform-packages/  # @ganglion/xacpx-rmux-bridge-*（不在 root workspaces 内）
-├── weacpx-compat/      # 已废弃的兼容 shim 包（转发 weacpx/plugin-api）
 ├── tests/
 │   ├── unit/           # 默认单元测试
 │   ├── smoke/          # 真实 Agent / 真实账号测试
@@ -160,7 +160,7 @@ xacpx/
 | `src/main.ts` | `buildApp()` 运行时组装；`resolveRuntimePaths()` 路径解析 |
 | `src/run-console.ts` | 启动序列：守护进程运行时 → 消费者锁 → 频道启动 |
 | `src/console-agent.ts` | 将入站消息桥接到路由器 |
-| `src/channels/` | 频道注册表；内置 `weixin`；向插件暴露 `MessageChannelRuntime` |
+| `src/channels/` | 频道注册表与通用 `MessageChannelRuntime` 基础设施；所有具体频道都是插件 |
 | `src/commands/` | 命令解析 + 处理器 + 路由器 |
 | `src/sessions/` | 逻辑会话（`state.json` 持久化）+ `AsyncMutex` 串行化 |
 | `src/transport/` | `BridgeTransport` + 共享的 Agent 对接逻辑（提示词、媒体、工具事件、原生历史） |

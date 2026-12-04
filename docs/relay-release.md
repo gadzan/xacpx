@@ -102,7 +102,7 @@ bun run verify:publish
 ## 发布 core（tag 触发，已有 CI）
 
 `@ganglion/xacpx` 走 `.github/workflows/publish-xacpx.yml`：推 `v*` tag → 自动 test +
-`verify:publish` + tag/版本一致性校验 + `npm publish`（用 `secrets.NPM_TOKEN`）+ 发 weacpx-compat shim。
+`verify:publish` + tag/版本一致性校验 + `npm publish`（用 `secrets.NPM_TOKEN`）。
 
 ```bash
 # 确认 root package.json 的 version 与目标 tag 一致（用 node ./scripts/release.mjs plan 看当前版本）

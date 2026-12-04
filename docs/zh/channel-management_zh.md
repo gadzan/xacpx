@@ -11,6 +11,8 @@ xacpx 可以同时运行本地 Web 工作台和多个可选消息频道。所有
 
 日常用户可以从 README 的本地 Web 工作台开始。本文记录频道配置、配对、多账号管理与排错。
 
+全新配置从 `channels: []` 开始。即使没有配置任何频道，daemon 也能启动；需要入口时再添加 `web` 或消息插件。
+
 ---
 
 ## 基本概念
@@ -22,6 +24,7 @@ xacpx channel list
 xacpx channel show <type>
 xacpx channel add <type>
 xacpx channel login weixin
+xacpx channel logout weixin
 xacpx channel rm <type>
 xacpx channel enable <type>
 xacpx channel disable <type>
@@ -53,7 +56,14 @@ xacpx restart
 
 `xacpx channel login weixin` 会输出二维码，使用微信扫码即可配对。
 
-顶层 `xacpx login` / `xacpx logout` 命令已移除，旧包 `weacpx-compat` 也已移除。需要重置配对时，删除并重新添加频道：
+顶层 `xacpx login` / `xacpx logout` 命令已移除，旧包 `weacpx-compat` 也已移除。需要在不删除频道的情况下重置配对：
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
+
+需要删除频道及其存储凭据：
 
 ```bash
 xacpx channel rm weixin

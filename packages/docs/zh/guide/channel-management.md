@@ -17,6 +17,8 @@ xacpx 可以同时运行本地 Web 工作台和多个可选聊天频道。每个
 
 第三方频道可以作为外部 npm 插件包进行分发。
 
+全新配置从 `channels: []` 开始。即使没有配置任何频道，daemon 也能启动；需要入口时再添加 `web` 或消息插件。
+
 ## 频道标识
 
 xacpx 目前每种频道类型只允许一个实例。频道的 `id` 必须与 `type` 相同——例如 `weixin`、`feishu`、`yuanbao` 或 `discord`。配置同类型的两个实例（如 `{ "id": "feishu-review", "type": "feishu" }`）会在启动时被拒绝。
@@ -46,7 +48,14 @@ xacpx channel login weixin
 xacpx restart
 ```
 
-`xacpx channel login weixin` 会显示二维码，使用微信扫码即可配对。顶层 `xacpx login` / `xacpx logout` 命令已移除，旧包 `weacpx-compat` 也已移除。需要重置配对时，删除并重新添加频道：
+`xacpx channel login weixin` 会显示二维码，使用微信扫码即可配对。顶层 `xacpx login` / `xacpx logout` 命令已移除，旧包 `weacpx-compat` 也已移除。需要在不删除频道的情况下重置配对：
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
+
+需要删除频道及其凭据：
 
 ```bash
 xacpx channel rm weixin

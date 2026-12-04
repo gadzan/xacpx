@@ -142,7 +142,7 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
 - Main responsibilities:
   - daemon lifecycle control (start/status/stop/restart)
   - foreground `run`
-  - `channel login` (channel-plugin-owned pairing, e.g. WeChat QR code)
+  - `channel login` / `channel logout` (channel-plugin-owned pairing and credential clearing, e.g. WeChat QR code)
   - `workspace`/`channel`, these "local config management" commands
   - `adapter` management: exact defaults, command classification, and the shared trust-boundary decoder live in [src/adapters/adapter-catalog.ts](../src/adapters/adapter-catalog.ts); immutable staging/validation/pointer publication lives in [src/adapters/adapter-preinstall.ts](../src/adapters/adapter-preinstall.ts); cross-process locking lives in [src/adapters/adapter-locks.ts](../src/adapters/adapter-locks.ts); reference-safe double-scan deletion lives in [src/adapters/adapter-gc.ts](../src/adapters/adapter-gc.ts); registry policy/probing and CLI composition remain in the adjacent adapter modules
   - `mcp-stdio` (MCP server startup and identity rules)

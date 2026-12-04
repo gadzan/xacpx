@@ -227,7 +227,7 @@ export interface ChannelPluginDefinition {
 `type` constraints:
 
 - Non-empty, and must not contain `:` (chatKey uses `:` as a separator).
-- Must not duplicate an already-registered type (`weixin` is always reserved by the built-in channel).
+- Must not duplicate an already-registered type; core registers no channel type by default.
 - Must not be inconsistent with `cliProvider.type` (if a cliProvider is declared).
 
 ---
@@ -543,7 +543,7 @@ async sendFinalText(chatKey: string, text: string) {
 }
 ```
 
-See the comments in `src/weixin/messaging/quota-manager.ts` for detailed semantics.
+See the comments in `packages/channel-weixin/src/weixin/messaging/quota-manager.ts` for detailed semantics.
 
 ---
 
@@ -629,7 +629,7 @@ Implementation notes:
   times, then refuse to start. Never `rm()` a lock file you cannot read — that would
   delete another live process's fence.
 
-Reference implementations: `src/weixin/monitor/consumer-lock.ts` (config-scoped) and
+Reference implementations: `packages/channel-weixin/src/weixin/monitor/consumer-lock.ts` (config-scoped) and
 `createConsumerLock()` in `packages/channel-discord/src/channel.ts` (user-global, per bot token).
 
 `acquireFileLock` is an additive plugin API export shared by the runtime consumer
@@ -841,7 +841,7 @@ After importing a plugin, the daemon performs the following checks (`src/plugins
 | Each channel's `type` is non-empty and does not contain `:` | Reports `channel type must be non-empty / must not contain ":"` |
 | No duplicate `type` within a single plugin | Reports `plugin registers duplicate channel type` |
 | No `type` registered by multiple plugins in the same process | Reports `channel type ... is already provided by ...` |
-| Overriding a built-in type (`weixin`) is not allowed | Reports `channel type is already registered: weixin` |
+| Registering the same channel type twice is not allowed | Reports `channel type is already registered: <type>` |
 
 The CLI does not automatically disable a faulty plugin — the user must manually `xacpx plugin disable <name>`, or fix it and run `xacpx plugin doctor`.
 
@@ -985,7 +985,7 @@ Refer to `packages/channel-yuanbao/src/access/__tests__` (if present) and `tests
 | --- | --- | --- |
 | `@ganglion/xacpx-channel-feishu` | `packages/channel-feishu/` | Standard OAuth2 / custom app, HTTP webhook, @ mention, group vs direct routing |
 | `@ganglion/xacpx-channel-yuanbao` | `packages/channel-yuanbao/` | Long-lived WebSocket, custom signing, message deduplication, heartbeat notification |
-| Built-in `weixin` | `src/channels/weixin-channel.ts` | The only channel using `supportsLogin: true` + `ConsumerLock` |
+| `@ganglion/xacpx-channel-weixin` | `packages/channel-weixin/` | QR pairing, `supportsLogin: true`, `ConsumerLock`, media pipeline and quota management |
 
 Each first-party package has `src/index.ts` (plugin entry) + `src/channel.ts` (runtime) + `src/<type>-provider.ts` (CLI provider); reading them side by side is the fastest way.
 

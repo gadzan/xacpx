@@ -4,7 +4,7 @@
 
 `@ganglion/xacpx-channel-discord` is the official Discord channel plugin for xacpx. It connects a Discord bot to xacpx over the Discord Gateway and routes DMs, server-channel messages, threads, commands, text, and supported attachments through xacpx's command and session system.
 
-Discord is a **bot-token channel**, not a QR-login channel. There is no `xacpx login discord`: create a Discord application/bot, install it into your server, then configure the bot token in xacpx.
+Discord is a **bot-token channel**, not a QR-login channel. There is no QR pairing for Discord: create a Discord application/bot, install it into your server, then configure the bot token in xacpx.
 
 ## Install
 

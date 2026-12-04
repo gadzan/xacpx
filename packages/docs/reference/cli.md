@@ -18,7 +18,7 @@ Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; 
 ```
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
-xacpx channel | ch  list | show | add | login | rm | enable | disable  [--account <id>]
+xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | update | remove | enable | disable | doctor | known
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
@@ -70,6 +70,7 @@ xacpx update <name>     # update a single target (the core, or a specific plugin
 | `xacpx channel show <name>` | Show one channel's resolved configuration |
 | `xacpx channel add <name>` | Add a channel; prompts for the required credentials |
 | `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
+| `xacpx channel logout weixin` | Clear the saved WeChat login |
 | `xacpx channel rm <name>` | Remove a channel |
 | `xacpx channel enable <name>` | Enable a configured channel |
 | `xacpx channel disable <name>` | Disable a channel without removing its config |

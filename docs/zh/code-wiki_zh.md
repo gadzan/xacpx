@@ -142,7 +142,7 @@
 - 主要职责：
   - daemon 生命周期控制（start/status/stop/restart）
   - 前台 `run`
-  - `channel login`（由频道插件自己完成的配对，例如微信扫码）
+  - `channel login` / `channel logout`（由频道插件自己完成的配对与凭据清除，例如微信扫码）
   - `workspace`/`channel` 这些“本机配置管理”命令
   - `adapter` 管理：精确的默认值、命令分类与共用的信任边界解码器在 [src/adapters/adapter-catalog.ts](../../src/adapters/adapter-catalog.ts)；不可变的 staging/校验/指针发布在 [src/adapters/adapter-preinstall.ts](../../src/adapters/adapter-preinstall.ts)；跨进程锁在 [src/adapters/adapter-locks.ts](../../src/adapters/adapter-locks.ts)；引用安全的双遍扫描删除在 [src/adapters/adapter-gc.ts](../../src/adapters/adapter-gc.ts)；registry 策略/探测与 CLI 组装仍留在相邻的 adapter 模块中
   - `mcp-stdio`（MCP server 启动与 identity 规则）

@@ -20,7 +20,12 @@ xacpx restart
 
 `xacpx channel login weixin` prints a QR code. Scan it with WeChat to complete pairing.
 
-The top-level `xacpx login` / `xacpx logout` commands are no longer part of the product surface. The legacy `weacpx-compat` package has been removed.
+The top-level `xacpx login` / `xacpx logout` commands are no longer part of the product surface. The legacy `weacpx-compat` package has been removed. To reset pairing without removing the channel:
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
 
 ## Start a session
 
@@ -40,6 +45,7 @@ xacpx channel list
 xacpx channel show weixin
 xacpx channel disable weixin
 xacpx channel enable weixin
+xacpx channel logout weixin
 xacpx channel rm weixin
 ```
 

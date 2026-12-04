@@ -39,9 +39,7 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": {
@@ -268,9 +266,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ## `channels`
 
-多频道运行配置。定义要启动的消息频道列表。省略时根据 `channel.type`（旧单频道配置）自动生成。
-
-推荐通过频道 CLI 管理这一段配置：
+多频道运行时配置。定义要启动的本地 Web 工作台与可选频道插件。空数组是默认值且合法：daemon 可以在没有任何频道时启动。新配置建议通过频道 CLI 管理这一段配置：
 
 ```bash
 xacpx channel list

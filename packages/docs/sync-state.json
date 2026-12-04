@@ -1,15 +1,15 @@
 {
   "docs/channel-management.md": {
-    "hash": "8407406d6736e0f6dd96b12383ef411a3ddede506c8660452abfd3ab1e10ccaa",
-    "reconciledAt": "2026-12-04T03:03:17.127Z"
+    "hash": "0e4938c4ad04c8606a3e25e6557891cbefb955be62415a8918725280509688b2",
+    "reconciledAt": "2026-12-04T06:02:41.302Z"
   },
   "docs/cli-reference.md": {
-    "hash": "0c3bf3121fc7541e8720586c1da27503f12a63546440614c2a98111c437b1f54",
-    "reconciledAt": "2026-12-04T03:03:17.121Z"
+    "hash": "1756f4452c4e54b8c060e6b25c545347af00a1de10f37ce042d9231e46ff7e29",
+    "reconciledAt": "2026-12-04T06:23:13.964Z"
   },
   "docs/code-wiki.md": {
-    "hash": "04b34642d6db7b9a2b02607842e3e2887abab17b95ec8a0809b87b67baf7eb35",
-    "reconciledAt": "2026-12-04T02:51:23.545Z"
+    "hash": "abda058f58805d39f76c7e9980d81f07c12513b7e83ab1cba6154b789cb933da",
+    "reconciledAt": "2026-12-04T06:25:54.689Z"
   },
   "docs/commands-module.md": {
     "hash": "029d4f8e411bf12a868f93ca71350515494ed455c0a4b38ac5d3429888ae62b2",
@@ -24,32 +24,32 @@
     "reconciledAt": "2026-12-03T07:57:53.616Z"
   },
   "docs/config-reference.md": {
-    "hash": "e7184edd9dc1be2c60ef35f69f8b4dfe21c278b0bfd727f91b7ceb8e662fec31",
-    "reconciledAt": "2026-12-04T03:03:17.126Z"
+    "hash": "ce8b6018e4c7ede4c2787b1b8710f9c2febbef95be440a29149f02394bcabd0e",
+    "reconciledAt": "2026-12-04T06:02:41.301Z"
   },
   "docs/daemon-module.md": {
     "hash": "e9759fd926222f74810826d52d73a4b2639db4a20f186e33e09c8c9394c3693b",
     "reconciledAt": "2026-12-03T07:57:53.702Z"
   },
   "docs/developments.md": {
-    "hash": "3d0f595f370e38a9161230e9cab5a0ba182bc9357eba9fb7c87e09668fca51b5",
-    "reconciledAt": "2026-12-04T03:03:17.127Z"
+    "hash": "803dbc19a7bf35b44e5c1b9363c246fd2e44255f672f4d315def561856f26cd4",
+    "reconciledAt": "2026-12-04T06:25:54.689Z"
   },
   "docs/external-mcp.md": {
     "hash": "cb51847ddebfc502a28eda656eb0d03a20b4465918214d01a61d4d934761c688",
     "reconciledAt": "2026-12-03T07:57:53.630Z"
   },
   "docs/later-command.md": {
-    "hash": "20f4a1c434f9b31095965b9bf042fbdc9655fb5934ffb3b30d99d5a1620131e2",
-    "reconciledAt": "2026-12-03T07:57:53.720Z"
+    "hash": "52fdae2ca5857d13bd47ee35fb7a33f848f2f0fe3c12846d49e288154c87dc7a",
+    "reconciledAt": "2026-12-04T06:02:41.302Z"
   },
   "docs/native-sessions.md": {
     "hash": "73e98a2a45676aa1316b69394acbe77a21b78d32f8751bba8ca97080dae6e107",
     "reconciledAt": "2026-12-03T07:57:53.666Z"
   },
   "docs/plugin-development.md": {
-    "hash": "136423c2df70456184e112ca4f82a5607d2b29766e1005df9b9b9f8ac35095a4",
-    "reconciledAt": "2026-12-04T03:03:17.126Z"
+    "hash": "c42a99c07679e6f67701fb10acd36fe41ba2238c41808b0f3ec845b775741b8b",
+    "reconciledAt": "2026-12-04T06:25:54.684Z"
   },
   "docs/testing.md": {
     "hash": "fed9717837b68e235c219b2933c9bd6e9d875f5f60f8b4548580a86754ad487b",
@@ -68,15 +68,15 @@
     "reconciledAt": "2026-12-03T07:57:53.736Z"
   },
   "packages/channel-weixin/README.md": {
-    "hash": "8dbe5c5fb6bb7b8f2728ee0ff49be02449f1977df611cd9050434ee2a42db168",
-    "reconciledAt": "2026-12-04T02:51:23.546Z"
+    "hash": "e8a6b757d0fe026a6c7042dfb967a1214c47702a88d3939740ea3ba414cba615",
+    "reconciledAt": "2026-12-04T06:02:41.303Z"
   },
   "packages/channel-yuanbao/README.md": {
     "hash": "32cb84e985783de7268f441e0ec503d478e7bac0ab5587d53c81b53a8b1c8170",
     "reconciledAt": "2026-12-03T07:57:53.744Z"
   },
   "README.md": {
-    "hash": "ba7a9835c6a2f93ab5b872f00bc201e41543202d0785c42f01edb2926ba0734f",
-    "reconciledAt": "2026-12-04T02:55:24.116Z"
+    "hash": "1433e9e28e4faeb2c712f363057e9fb3dfbba7e912921c88ad7fca04da1f76c0",
+    "reconciledAt": "2026-12-04T06:02:41.303Z"
   }
 }

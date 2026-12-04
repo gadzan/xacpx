@@ -17,6 +17,8 @@ Every channel type is a plugin with the same runtime boundary:
 
 Third-party channels can be distributed as external npm plugin packages.
 
+A fresh config starts with `channels: []`. The daemon starts even when no channel is configured; add `web` or a messaging plugin when you want an entry point.
+
 ## Channel identities
 
 xacpx currently allows one instance per channel type. The channel `id` must equal the `type` — for example `weixin`, `feishu`, `yuanbao`, or `discord`. Configuring two instances of the same type (e.g. `{ "id": "feishu-review", "type": "feishu" }`) is rejected at startup.
@@ -46,7 +48,14 @@ xacpx channel login weixin
 xacpx restart
 ```
 
-`xacpx channel login weixin` prints a QR code; scan it with WeChat to pair. The top-level `xacpx login` / `xacpx logout` commands have been removed, along with the legacy `weacpx-compat` package. To reset pairing, remove and re-add the channel:
+`xacpx channel login weixin` prints a QR code; scan it with WeChat to pair. The top-level `xacpx login` / `xacpx logout` commands have been removed, along with the legacy `weacpx-compat` package. To reset pairing without removing the channel:
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
+
+To remove the channel and its credentials:
 
 ```bash
 xacpx channel rm weixin

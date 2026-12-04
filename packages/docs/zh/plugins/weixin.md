@@ -19,7 +19,12 @@ xacpx restart
 使用微信扫描 `xacpx channel login weixin` 输出的二维码完成配对。
 
 ::: tip 不再需要旧包装层
-顶层 `xacpx login` / `xacpx logout` 已不属于产品接口，`weacpx-compat` 也已移除。请直接安装本插件。
+顶层 `xacpx login` / `xacpx logout` 已不属于产品接口，`weacpx-compat` 也已移除。请直接安装本插件。若要在不删除频道的情况下重置配对：
+
+```bash
+xacpx channel logout weixin
+xacpx channel login weixin
+```
 :::
 
 ## 第一个会话
@@ -38,6 +43,7 @@ xacpx channel list
 xacpx channel show weixin
 xacpx channel disable weixin
 xacpx channel enable weixin
+xacpx channel logout weixin
 xacpx channel rm weixin
 ```
 

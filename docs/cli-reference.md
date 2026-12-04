@@ -25,8 +25,9 @@ Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; 
 | `xacpx stop` | Stop the background instance |
 | `xacpx restart` | Restart the background instance so channel config changes take effect |
 | `xacpx update [--all\|<name>]` | Check and update xacpx and installed plugins; when plugins are installed, it interactively lets you choose what to update |
-| `xacpx channel list\|show\|add\|rm\|enable\|disable [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
+| `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
 | `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
+| `xacpx channel logout weixin` | Clear the saved WeChat login |
 | `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | Manage plugins: list/install/update/remove, toggle, run `doctor`, or list official packages with `known` |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | Install, add, and pair the optional WeChat channel |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | Install and add the Feishu channel; prompts for Feishu app credentials |

@@ -109,7 +109,7 @@ export interface ChannelPluginDefinition {
 | `cliProvider` | No | Parsing and prompt logic for `xacpx channel add <type>`. Without it, users must manually edit `~/.xacpx/config.json`. Strongly recommended. |
 | `retireChannel` | No | CLI lifecycle hook for `xacpx channel disable` / `xacpx channel rm`. Core dispatches by channel type after configured plugins load; it does not import the plugin package. Use for one-shot resource cleanup. |
 
-`type` constraints: non-empty, no `:` character (the chatKey uses `:` as a separator), cannot conflict with already-registered types (`weixin` is always reserved by the built-in).
+`type` constraints: non-empty, no `:` character (the chatKey uses `:` as a separator), cannot conflict with an already-registered type (core registers no channel type by default).
 
 ## Channel lifecycle
 
@@ -286,7 +286,7 @@ const response = await input.agent.chat({
 if (response.text) await this.sendText(chatKey, response.text);          // final reply
 ```
 
-`ChatRequest` / `ChatResponse` are exported from `xacpx/plugin-api`. `reply` streams mid-turn segments; when it is used, `response.text` is the final message. The full `ChatRequest` also carries `media`, `humanStopSignal`, the `onToolEvent` / `onThought` / `onPlan` / `onUsage` / `onCommands` side-channels, `perfSpan`, and routing metadata (`channelMessageId`, `authenticatedHuman`, `senderId`, `isOwner`, `boundSessionAlias`, …). See `src/weixin/messaging/handle-weixin-message-turn.ts` for a complete inbound request.
+`ChatRequest` / `ChatResponse` are exported from `xacpx/plugin-api`. `reply` streams mid-turn segments; when it is used, `response.text` is the final message. The full `ChatRequest` also carries `media`, `humanStopSignal`, the `onToolEvent` / `onThought` / `onPlan` / `onUsage` / `onCommands` side-channels, `perfSpan`, and routing metadata (`channelMessageId`, `authenticatedHuman`, `senderId`, `isOwner`, `boundSessionAlias`, …). See `packages/channel-weixin/src/weixin/messaging/handle-weixin-message-turn.ts` for a complete inbound request.
 
 Keep references to `agent`, `quota`, and `logger` until `stop?()` / `logout()` is called or `abortSignal` is triggered — they are not passed again after `start()` returns.
 
@@ -432,7 +432,7 @@ Implementation notes:
 - `options.lockFilePath` is **config-scoped**: a path inside the active config root's runtime dir, named `<channelId>-consumer.lock.json`. Two runs with different config roots get different paths, so never anchor a credential-global or token-global namespace on it. If your mutual exclusion must hold machine-wide (Discord: one Gateway session per bot token), derive your own path under the user-global core home and ignore the injected path.
 - Unreadable or corrupt lock metadata must fail closed: re-read a bounded number of times, then refuse to start. Never `rm()` a lock file you cannot read — that would delete another live process's fence.
 
-Reference implementations: [`src/weixin/monitor/consumer-lock.ts`](https://github.com/gadzan/xacpx/blob/main/src/weixin/monitor/consumer-lock.ts) (config-scoped) and [`createConsumerLock()` in packages/channel-discord/src/channel.ts](https://github.com/gadzan/xacpx/blob/main/packages/channel-discord/src/channel.ts) (user-global, per bot token).
+Reference implementations: [`packages/channel-weixin/src/weixin/monitor/consumer-lock.ts`](https://github.com/gadzan/xacpx/blob/main/packages/channel-weixin/src/weixin/monitor/consumer-lock.ts) (config-scoped) and [`createConsumerLock()` in packages/channel-discord/src/channel.ts](https://github.com/gadzan/xacpx/blob/main/packages/channel-discord/src/channel.ts) (user-global, per bot token).
 
 ## Configuration
 
@@ -551,7 +551,7 @@ The daemon validates every imported plugin (`src/plugins/validate-plugin.ts`). A
 | Each channel `type` is non-empty and contains no `:` | `channel type must be non-empty / must not contain ":"` |
 | No duplicate `type` within a single plugin | `plugin registers duplicate channel type` |
 | No two plugins register the same `type` in one process | `channel type ... is already provided by ...` |
-| Cannot override built-in `weixin` type | `channel type is already registered: weixin` |
+| Cannot register the same channel type twice | `channel type is already registered: <type>` |
 
 CLI does not automatically disable a failing plugin. Users must manually run `xacpx plugin disable <name>` or fix the issue and re-run `xacpx plugin doctor`.
 
@@ -638,6 +638,6 @@ The `plugin add/update/remove` CLI commands run in a separate short-lived Node p
 | --- | --- | --- |
 | `@ganglion/xacpx-channel-feishu` | `packages/channel-feishu/` | Standard OAuth2 / self-built app, HTTP webhook, mention handling, group/direct chat routing |
 | `@ganglion/xacpx-channel-yuanbao` | `packages/channel-yuanbao/` | Long-lived WebSocket, custom signing, message deduplication, heartbeat notifications |
-| Built-in `weixin` | [`src/channels/weixin-channel.ts`](https://github.com/gadzan/xacpx/blob/main/src/channels/weixin-channel.ts) | The only channel with `supportsLogin: true` and a `ConsumerLock` |
+| `@ganglion/xacpx-channel-weixin` | `packages/channel-weixin/` | QR pairing, `supportsLogin: true`, `ConsumerLock`, media pipeline and quota management |
 
 Each first-party package has `src/index.ts` (plugin entry) + `src/channel.ts` (runtime) + `src/<type>-provider.ts` (CLI provider). Reading them in parallel is the fastest way to understand the pattern.

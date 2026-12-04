@@ -106,7 +106,7 @@ interface SessionTransport {
 
 ## 频道
 
-核心仅内置 `weixin` 频道以及通用的频道/插件基础设施。飞书、元宝及所有其他非微信频道均由插件提供，位于 `packages/channel-*` 或外部 npm 包——而非 `src/channels/`。
+核心只提供通用的频道/插件基础设施。所有具体频道——`web`、`weixin`、飞书、元宝、Discord、Relay——都是 `packages/channel-*` 下的插件包或外部 npm 包，而不是 `src/channels/` 里的实现。
 
 ### 频道接口
 

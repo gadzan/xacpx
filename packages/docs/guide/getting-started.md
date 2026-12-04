@@ -51,6 +51,8 @@ xacpx status
 
 Open **http://127.0.0.1:7138**. Register a workspace or select a project directory, choose an Agent, and create your first session.
 
+A fresh config starts with `channels: []`; the daemon starts even before any channel is added, and the Web workbench is enabled explicitly above.
+
 ## What you can do next
 
 - **Split sessions** to run multiple Agents or projects side by side.
@@ -121,6 +123,8 @@ Restart after configuration:
 ```bash
 xacpx restart
 ```
+
+To clear a saved WeChat login without removing the channel, run `xacpx channel logout weixin`.
 
 In a connected channel, create a session with:
 

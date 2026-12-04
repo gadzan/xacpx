@@ -47,9 +47,7 @@ If you want to manage the local Web workbench or optional message channels, see 
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": {
@@ -285,7 +283,7 @@ The `wechat.replyMode` in old configuration files still works; it is automatical
 
 ## `channels`
 
-Multi-channel runtime configuration. Defines the local Web workbench and optional channel plugins to start. New configurations should manage this section through the channel CLI:
+Multi-channel runtime configuration. Defines the local Web workbench and optional channel plugins to start. An empty array is the default and is valid: the daemon can start with no channel. New configurations should manage this section through the channel CLI:
 
 ```bash
 xacpx channel list

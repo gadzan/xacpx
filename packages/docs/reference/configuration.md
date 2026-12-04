@@ -211,7 +211,7 @@ A `home` workspace (`cwd: "~"`) is seeded automatically on first run; remove it 
 
 ## Channels
 
-The `channels` array lists which message channel runtimes to start.
+The `channels` array lists which channel runtimes to start, including the local Web workbench (`web`). An empty array is the default and is valid: the daemon can start with no channel.
 
 Manage channels from the terminal:
 
@@ -378,9 +378,7 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
   "channel": {
     "replyMode": "verbose"
   },
-  "channels": [
-    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
-  ],
+  "channels": [],
   "plugins": [],
   "agents": {
     "codex": { "driver": "codex" },

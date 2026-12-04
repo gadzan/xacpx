@@ -18,7 +18,7 @@ xacpx start
 ```
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
-xacpx channel | ch  list | show | add | login | rm | enable | disable  [--account <id>]
+xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | update | remove | enable | disable | doctor | known
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
@@ -70,6 +70,7 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 | `xacpx channel show <name>` | 查看某个频道解析后的配置 |
 | `xacpx channel add <name>` | 添加频道；会提示输入所需凭据 |
 | `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
+| `xacpx channel logout weixin` | 清除已保存的微信登录 |
 | `xacpx channel rm <name>` | 删除频道 |
 | `xacpx channel enable <name>` | 启用一个已配置的频道 |
 | `xacpx channel disable <name>` | 停用频道但保留其配置 |

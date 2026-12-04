@@ -106,7 +106,7 @@ Shared plumbing lives in `src/transport/`: [`streaming-prompt.ts`](https://githu
 
 ## Channels
 
-The core ships only the built-in `weixin` channel plus the generic channel/plugin infrastructure. Feishu, Yuanbao, and all other non-WeChat channels are plugin-backed and live in `packages/channel-*` or external npm packages — not in `src/channels/`.
+The core ships only generic channel/plugin infrastructure. Every concrete channel — `web`, `weixin`, Feishu, Yuanbao, Discord, Relay — is a plugin package under `packages/channel-*` or an external npm package, not an implementation under `src/channels/`.
 
 ### Channel interfaces
 
