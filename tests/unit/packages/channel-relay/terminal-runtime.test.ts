@@ -10,7 +10,7 @@ import type {
 } from "xacpx/plugin-api";
 
 import type { RelayTerminalConfig } from "../../../../packages/channel-relay/src/config";
-import { InMemoryRmuxDriver } from "../../../../packages/channel-relay/src/terminal/in-memory-rmux-driver";
+import { InMemoryRmuxDriver } from "../../../helpers/in-memory-rmux-driver";
 import { RmuxDriverCrashedError } from "../../../../packages/channel-relay/src/terminal/rmux-driver";
 import { TerminalRegistryStore } from "../../../../packages/channel-relay/src/terminal/terminal-registry-store";
 import {

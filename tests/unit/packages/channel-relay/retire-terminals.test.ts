@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { RelayChannel } from "../../../../packages/channel-relay/src/channel";
 import type { RelayCredential } from "../../../../packages/channel-relay/src/credential-store";
-import { InMemoryRmuxDriver } from "../../../../packages/channel-relay/src/terminal/in-memory-rmux-driver";
+import { InMemoryRmuxDriver } from "../../../helpers/in-memory-rmux-driver";
 import { TerminalRegistryStore } from "../../../../packages/channel-relay/src/terminal/terminal-registry-store";
 import { retireRelayTerminals } from "../../../../packages/channel-relay/src/terminal/retire-terminals";
 import type {

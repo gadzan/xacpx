@@ -133,14 +133,14 @@ test("the shared control bridge only type-imports the plugin API", () => {
   }
 });
 
-test("relay and channel-relay install the shared control bridge", () => {
+test("relay and channel-relay no longer install the retired control bridge", () => {
   const bridge = readJson("packages/control-bridge/package.json");
   const relay = readJson("packages/relay/package.json");
   const channel = readJson("packages/channel-relay/package.json");
   expect(bridge.name).toBe("@ganglion/xacpx-control-bridge");
   expect(bridge.version).toBe("0.1.0");
-  expect(relay.dependencies["@ganglion/xacpx-control-bridge"]).toBe("^0.1.0");
-  expect(channel.dependencies["@ganglion/xacpx-control-bridge"]).toBe("^0.1.0");
+  expect(relay.dependencies ?? {}).not.toHaveProperty("@ganglion/xacpx-control-bridge");
+  expect(channel.dependencies ?? {}).not.toHaveProperty("@ganglion/xacpx-control-bridge");
 });
 
 test("npm lockfile has no versionless installed package entries", () => {

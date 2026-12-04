@@ -1,13 +1,15 @@
 import {
-  MSG,
+  TUNNEL,
   errorPayload,
   isErrorPayload,
+  type RelayEnvelope,
+} from "./tunnel.js";
+import {
   parseRemoteExecCallPayload,
   parseRemoteSessionPayload,
   isRemoteSessionRequestType,
   type RemoteExecCallPayload,
   type RemoteSessionEventPayload,
-  type RelayEnvelope,
 } from "@ganglion/xacpx-relay-protocol";
 
 import type { RemoteAgentHost, RemoteAgentSender } from "xacpx/plugin-api";
@@ -49,10 +51,10 @@ export class RemoteAgentBridge {
 
   /** Returns true when the frame belongs to remote execution. */
   handleRequest(envelope: RelayEnvelope, respond: (payload: unknown) => void): boolean {
-    if (envelope.type === MSG.remoteExecCall) {
+    if (envelope.type === TUNNEL.remoteExecCall) {
       const parsed = parseRemoteExecCallPayload(envelope.payload);
       if (!parsed) {
-        respond(errorPayload("invalid-payload", `${MSG.remoteExecCall}: malformed payload`));
+        respond(errorPayload("invalid-payload", `${TUNNEL.remoteExecCall}: malformed payload`));
         return true;
       }
       this.leases.add(parsed.leaseId);
@@ -100,7 +102,7 @@ export class RemoteAgentBridge {
           payload: parsed,
           sourceInstanceId: parsed.sourceInstanceId ?? "",
         });
-        if (envelope.type === MSG.remoteSessionClose
+        if (envelope.type === TUNNEL.remoteSessionClose
           && result && typeof result === "object" && (result as { ok?: unknown }).ok === true) {
           if (leaseId) {
             this.leases.delete(leaseId);
@@ -119,7 +121,7 @@ export class RemoteAgentBridge {
   }
 
   handleEvent(envelope: RelayEnvelope): boolean {
-    if (envelope.type !== MSG.remoteSessionEvent) return false;
+    if (envelope.type !== TUNNEL.remoteSessionEvent) return false;
     const payload = envelope.payload as RemoteSessionEventPayload | undefined;
     if (!payload || typeof payload.leaseId !== "string") return true;
     for (const listener of this.eventListeners) {
@@ -146,7 +148,7 @@ export class RemoteAgentBridge {
 
   async sendRemoteCall(payload: RemoteExecCallPayload): Promise<unknown> {
     this.leases.add(payload.leaseId);
-    const result = await this.requireSender().sendRequest(MSG.remoteExecCall, payload, {
+    const result = await this.requireSender().sendRequest(TUNNEL.remoteExecCall, payload, {
       timeoutMs: this.options.requestTimeoutMs ?? 120_000,
     });
     if (isErrorPayload(result)) throw new Error(`${result.error.code}: ${result.error.message}`);
@@ -155,7 +157,7 @@ export class RemoteAgentBridge {
 
   sendRemoteEvent(payload: RemoteSessionEventPayload): void {
     this.leases.add(payload.leaseId);
-    this.requireSender().sendEvent(MSG.remoteSessionEvent, payload);
+    this.requireSender().sendEvent(TUNNEL.remoteSessionEvent, payload);
   }
 
   onEvent(listener: RemoteEventListener): () => void {

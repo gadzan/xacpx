@@ -2,18 +2,18 @@ import { expect, test } from "bun:test";
 
 import { WebSocket } from "ws";
 import { createRpcGateway } from "@ganglion/xacpx-control-bridge";
-import { defineRpc, s, decodeEnvelope, encodeEnvelope, MSG, RELAY_PROTOCOL_VERSION } from "@ganglion/xacpx-relay-protocol";
+import { defineRpc, s, decodeEnvelope, encodeEnvelope, RELAY_PROTOCOL_VERSION } from "@ganglion/xacpx-relay-protocol";
 
 import { createSqlDriver, initSchema } from "../../../../packages/relay/src/db";
 import { AccountStore } from "../../../../packages/relay/src/stores/accounts";
 import { InstanceStore } from "../../../../packages/relay/src/stores/instances";
-import { MemoryMessageStore } from "../../../../packages/relay/src/stores/messages-memory";
 import { createApp } from "../../../../packages/relay/src/http/app";
 import { startRelayServer } from "../../../../packages/relay/src/server";
 import { createXacpxKernel } from "../../../../src/kernel/index";
 
 const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
 const RELAY_RPC_EVENT_TYPE = "rpc.event";
+const INSTANCE_AUTH = "instance.auth";
 
 async function kernelWithEcho() {
   const kernel = await createXacpxKernel({
@@ -46,7 +46,7 @@ async function makeApp(gatewayRpc: ReturnType<typeof createRpcGateway>) {
       return await gatewayRpc.handle(payload);
     },
   };
-  const app = createApp({ accounts, instances, gateway, messages: new MemoryMessageStore() });
+  const app = createApp({ accounts, instances, gateway });
   const login = async () => {
     const response = await app.request("/api/login", {
       method: "POST",
@@ -131,7 +131,6 @@ test("connector offline surfaces the gateway's error code instead of a bare 500"
             throw Object.assign(new Error("instance offline"), { code: "instance-offline" });
           },
         },
-        messages: new MemoryMessageStore(),
       }),
       token,
       instances,
@@ -207,7 +206,7 @@ test("/ws/rpc is cookie-authenticated and account-scoped", async () => {
       protocolVersion: RELAY_PROTOCOL_VERSION,
       kind: "req",
       id: "auth-1",
-      type: MSG.instanceAuth,
+      type: INSTANCE_AUTH,
       payload: { instanceId: redeemed.instanceId, credential: redeemed.credential },
     }));
     await authResponse;

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { InMemoryRmuxDriver } from "../../../../packages/channel-relay/src/terminal/in-memory-rmux-driver";
+import { InMemoryRmuxDriver } from "../../../helpers/in-memory-rmux-driver";
 import {
   RmuxDriverCrashedError,
   RmuxPaneNotFoundError,

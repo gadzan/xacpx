@@ -14,7 +14,7 @@ import {
   type RmuxRecoveryEvent,
   type RmuxSessionHandle,
   type RmuxTerminalDriver,
-} from "./rmux-driver.js";
+} from "../../packages/channel-relay/src/terminal/rmux-driver.js";
 
 type RmuxDriverOp =
   | "create"
