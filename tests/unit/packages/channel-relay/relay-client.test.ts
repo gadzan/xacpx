@@ -10,6 +10,7 @@ import {
   type RelayEnvelope,
 } from "../../../../packages/relay-protocol/src/index";
 import { RelayClient, applyReconnectJitter } from "../../../../packages/channel-relay/src/relay-client";
+import { TUNNEL } from "../../../../packages/channel-relay/src/tunnel";
 import type { RelayCredential } from "../../../../packages/channel-relay/src/credential-store";
 
 class MemoryCredentialStore {
@@ -389,16 +390,14 @@ test("sendRequest round-trips to relay server and resolves response", async () =
       reply(res(envelope, { ok: true }));
       return;
     }
-    if (envelope.kind === "req" && envelope.type === MSG.agentMessageRoute) {
+    if (envelope.kind === "req" && envelope.type === TUNNEL.remoteSessionOpen) {
       reply({
         protocolVersion: RELAY_PROTOCOL_VERSION,
         kind: "res",
         id: envelope.id,
         type: envelope.type,
         payload: {
-          messageId: "msg-123",
-          status: "queued",
-          modeUsed: "queue",
+          ok: true,
         },
       });
     }
@@ -409,14 +408,12 @@ test("sendRequest round-trips to relay server and resolves response", async () =
   client.start(controller.signal);
   await new Promise((resolve) => setTimeout(resolve, 200));
 
-  const result = await client.sendRequest<{ status: string }>(MSG.agentMessageRoute, {
-    targetNodeId: "node_2",
-    targetEndpointId: "ep_2",
-    messageId: "msg-123",
-    content: "hi",
-    requestedMode: "auto",
+  const result = await client.sendRequest<{ ok: boolean }>(TUNNEL.remoteSessionOpen, {
+    leaseId: "lease-1",
+    targetInstanceId: "i-2",
+    agent: "codex",
   });
-  expect(result.status).toBe("queued");
+  expect(result.ok).toBe(true);
 
   controller.abort();
   wss.close();

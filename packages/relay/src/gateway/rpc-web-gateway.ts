@@ -2,7 +2,17 @@ import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 
 import type { RelayLogger } from "../logging.js";
 import { startHeartbeat } from "./heartbeat.js";
-import type { WebSocketLike } from "./web-gateway.js";
+
+interface WebSocketLike {
+  readyState: number;
+  bufferedAmount?: number;
+  send(data: string): void;
+  close?(): void;
+  terminate?(): void;
+  on(event: "close", listener: () => void): unknown;
+  on(event: "pong", listener: () => void): unknown;
+  ping?(): void;
+}
 
 /** ws readyState OPEN (avoid importing the ws package for one constant). */
 const WS_OPEN = 1;

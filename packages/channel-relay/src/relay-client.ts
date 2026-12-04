@@ -1,14 +1,13 @@
 import WebSocket from "ws";
 
 import {
-  MSG,
   RELAY_PROTOCOL_VERSION,
+  TUNNEL,
   decodeEnvelope,
   encodeEnvelope,
   isErrorPayload,
-  type InstanceRegisterResult,
   type RelayEnvelope,
-} from "@ganglion/xacpx-relay-protocol";
+} from "./tunnel.js";
 import type { AppLogger } from "xacpx/plugin-api";
 
 import type { CredentialStore, RelayCredential } from "./credential-store.js";
@@ -78,27 +77,18 @@ const HANDSHAKE_ID = "handshake-1";
  * reaching the Hub — keep this list minimal and deliberate.
  */
 const ALLOWED_UPWARD_REQUEST_TYPES: ReadonlySet<string> = new Set([
-  MSG.agentMessageRoute,
-  MSG.agentMessageCompletion,
-  // The connector is the ONLY side that can open an interaction: core's turn
-  // owns the agent that is asking the question, and the hub learn about it only
-  // because the connector that owns that turn says so.
-  MSG.interactionRequest,
-  // And the only side that can withdraw one — the turn going away is the
-  // connector's news to tell, since it is the turn's owner.
-  MSG.interactionWithdraw,
   // Same-account remote execution: B dials A for fs/terminal calls; the
   // control side dials B for session lifecycle RPCs.
-  MSG.remoteExecCall,
-  MSG.remoteSessionOpen,
-  MSG.remoteSessionPrompt,
-  MSG.remoteSessionCancel,
-  MSG.remoteSessionClose,
-  MSG.remoteSessionSetModel,
-  MSG.remoteSessionSetEffort,
-  MSG.remoteModelCatalogRead,
-  MSG.remoteAgentsList,
-  MSG.remoteSessionNativeHistory,
+  TUNNEL.remoteExecCall,
+  TUNNEL.remoteSessionOpen,
+  TUNNEL.remoteSessionPrompt,
+  TUNNEL.remoteSessionCancel,
+  TUNNEL.remoteSessionClose,
+  TUNNEL.remoteSessionSetModel,
+  TUNNEL.remoteSessionSetEffort,
+  TUNNEL.remoteModelCatalogRead,
+  TUNNEL.remoteAgentsList,
+  TUNNEL.remoteSessionNativeHistory,
 ]);
 
 /**
@@ -337,7 +327,7 @@ export class RelayClient {
           protocolVersion: RELAY_PROTOCOL_VERSION,
           kind: "req",
           id: HANDSHAKE_ID,
-          type: MSG.instanceAuth,
+          type: TUNNEL.instanceAuth,
           payload: {
             instanceId: credential.instanceId,
             credential: credential.credential,
@@ -354,7 +344,7 @@ export class RelayClient {
           protocolVersion: RELAY_PROTOCOL_VERSION,
           kind: "req",
           id: HANDSHAKE_ID,
-          type: MSG.instanceRegister,
+          type: TUNNEL.instanceRegister,
           payload: {
             pairingToken: this.options.pairingToken,
             name: this.options.instanceName,
@@ -438,8 +428,8 @@ export class RelayClient {
         this.fatal("handshake-rejected");
         return;
       }
-      if (envelope.type === MSG.instanceRegister) {
-        const result = envelope.payload as InstanceRegisterResult;
+      if (envelope.type === TUNNEL.instanceRegister) {
+        const result = envelope.payload as { instanceId: string; credential: string };
         const credential: RelayCredential = {
           instanceId: result.instanceId,
           credential: result.credential,

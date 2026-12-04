@@ -208,7 +208,6 @@ async function makeStack() {
     });
     socket.send(encodeEnvelope({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id: `auth-${id}`, type: MSG.instanceAuth, payload: { instanceId: id, credential } }));
     expect((await mailbox.wait((envelope) => envelope.id === `auth-${id}`)).payload).toEqual({ ok: true });
-    await mailbox.wait((envelope) => envelope.type === MSG.agentDirectorySnapshot);
     return { id, socket, mailbox };
   };
 

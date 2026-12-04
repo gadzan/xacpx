@@ -29,14 +29,9 @@
  *   - Feishu with every inbound account configured    -> form capability
  *   - Feishu, Discord                                   -> never `url`
  *   - Discord with a real renderer                     -> form capability
- *   - channel-relay's connector registration           -> interaction.elicitation.form.v1
- *                                                        and NOT permission
  *
- * The relay case is not a class-field check. Its real surface is what the built
- * channel hands to `createClient` on its production start path — the capability
- * list the connector sends to the hub on hello — so that is what is captured and
- * asserted. Reading `elicitationModes` there would prove a field exists, not that
- * the shipped artifact registers correctly.
+ * Legacy relay interaction testing moved to the unified RPC interaction path;
+ * the relay bundle no longer advertises a connector-side elicitation capability.
  *
  * The mixed-account case is the one that matters most: the plugin contract has no
  * route-scoped capability, so a channel where SOME accounts can deliver a form and
@@ -56,7 +51,6 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
-import { RELAY_CAPABILITIES } from "../../packages/relay-protocol/src/index";
 import { validateWeacpxPlugin } from "../../src/plugins/validate-plugin";
 
 const ROOT = join(import.meta.dir, "..", "..");
@@ -274,123 +268,6 @@ test("feishu bundle never declares URL mode", async () => {
   // Same implementation half as the all-capable case: the declaration is only
   // truthful if this runtime can actually deliver.
   expect(typeof withForm.requestElicitation).toBe("function");
-});
-
-test("relay bundle: the connector hello advertises the interaction capability it can deliver", async () => {
-  // The relay channel's TRUE capability surface is not `elicitationModes` — it is
-  // what the built channel hands to `createClient` on its production start path,
-  // which is what the connector sends to the hub on hello. Asserting a field on
-  // the class would prove the source has a field, not that the shipped artifact
-  // executes the production registration with the right capabilities.
-  //
-  // Mirrors `tests/unit/packages/channel-relay/channel-terminal.test.ts:131-138`,
-  // but against the BUILT bundle and with a real start(), so the capability
-  // assembly and the registration itself are the shipped ones.
-  //
-  // Awaited via a promise the code already exposes, not a poll loop: `createClient`
-  // resolves a deferred, so the test unblocks on the real signal rather than on a
-  // guessed duration. A timing-out wait then points at "registration never
-  // happened", which is the failure being tested.
-  //
-  // That wait has its own deadline because both branches of the race are
-  // permanent-pending promises when registration never happens. Without a branch
-  // of our own, that regressor fails at Bun's generic test-level timeout — a wall
-  // clock, not a diagnostic. The deadline below is bounded comfortably under the
-  // test-level timeout (5000ms) so OUR message is the one that fires, and it is
-  // cleared as soon as registration resolves, so it costs nothing on the passing
-  // path and never keeps the event loop alive.
-  const REGISTRATION_DEADLINE_MS = 2000;
-  const registration = Promise.withResolvers<readonly string[]>();
-  const fakeClient = { start: () => {}, stop: () => {}, sendEvent: () => {} };
-  // Through the plugin entry, not the exported class: `start()` is the production
-  // path and the factory is what production calls to obtain the channel at all.
-  // The deps are the second factory argument — exactly what `ChannelFactory`
-  // receives from `registerChannelPlugin`'s registry in a real install.
-  const channel = await channelFrom(
-    "@ganglion/xacpx-channel-relay",
-    "relay",
-    { url: "ws://h:1", pairingToken: "t" },
-    {
-      credentialStore: { load: () => null, save: () => {}, clear: () => {} },
-      createClient: (opts: { capabilities?: readonly string[] }) => {
-        registration.resolve(opts.capabilities ?? []);
-        return fakeClient as never;
-      },
-    } as never,
-  );
-
-  const controller = new AbortController();
-  const started = channel.start({
-    agent: { chat: async () => ({ text: "" }) },
-    abortSignal: controller.signal,
-    quota: {},
-    logger: { info: async () => {}, error: async () => {}, debug: async () => {} },
-    control: { events: { subscribe: () => () => {} }, listSessions: () => [] },
-    coreVersion: "0.0.0",
-  } as never);
-
-  let caps: readonly string[] | undefined;
-  // Owned by the caller rather than by the assertions, so the distinguishing
-  // message survives even though the value it guards is undefined either way.
-  let timedOut = false;
-  const deadline = new Promise<never>((_, reject) => {
-    const timer = setTimeout(() => {
-      timedOut = true;
-      reject(
-        new Error(
-          `connector registration never happened within ${REGISTRATION_DEADLINE_MS}ms`,
-        ),
-      );
-    }, REGISTRATION_DEADLINE_MS);
-    // Clear on the path we actually want to settle on; an uncleaned timer would
-    // both keep the runtime alive and, in a shared runner, fire into another
-    // test's window.
-    registration.promise.finally(() => clearTimeout(timer), () => clearTimeout(timer));
-  });
-  try {
-    caps = await Promise.race([
-      registration.promise,
-      // A bare rejection of the start path is not the assertion: the channel may
-      // legitimately stop before it ever registers, which is a different failure.
-      started.then(() => registration.promise),
-      deadline,
-    ]);
-  } catch (error) {
-    if (!timedOut) throw error;
-    // An unresolved-start and a never-registered channel are the same observable
-    // outcome but different defects, so the message names which one we hit.
-    throw new Error(
-      `the built relay channel never reached connector registration; ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  } finally {
-    // Stop the channel whichever way this ended; the assertions below are the gate.
-    controller.abort();
-    await started.catch(() => {});
-  }
-
-  expect(
-    caps ?? [],
-    "the built relay channel never reached connector registration",
-  ).toContain(RELAY_CAPABILITIES.interactionElicitationFormV1);
-
-  // The fail-closed half, and the reason this test exists: the permission renderer
-  // does not exist, so no permission capability may be advertised. Declaring it
-  // would tell the hub (and every agent behind it) that a permission interaction
-  // can be resolved here, and then every one would fail at runtime.
-  expect(RELAY_CAPABILITIES.interactionPermissionV1).toBeUndefined();
-  expect(caps ?? []).not.toContain("interaction.permission.v1");
-
-  // The implementation half, and a SEPARATE fact from the handshake above. Core's
-  // predicate (`MessageChannelRegistry.supportedElicitationModes`) skips any channel
-  // whose `requestElicitation` is not a function, before it reads `elicitationModes`
-  // and before it considers what the connector advertises. So a bundle whose hello
-  // correctly advertises form but whose runtime cannot deliver it would still be
-  // reported as no form support — the capability would be advertised to the hub and
-  // denied by core. Assert both halves.
-  expect(typeof channel.requestElicitation).toBe("function");
-  expect(channel.elicitationModes).toContain("form");
 });
 
 test("discord bundle: form capability is declared, not merely not-wrong", async () => {

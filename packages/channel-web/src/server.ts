@@ -15,7 +15,6 @@ export interface LocalWebServer {
 export async function startLocalWebServer(options: LocalWebAppOptions): Promise<LocalWebServer> {
   const local = createLocalWebApp(options);
   const server = createServer(getRequestListener(local.app.fetch));
-  const sockets = new WebSocketServer({ noServer: true });
   const rpcSockets = new WebSocketServer({ noServer: true });
 
   server.on("upgrade", (request, socket, head) => {
@@ -23,7 +22,7 @@ export async function startLocalWebServer(options: LocalWebAppOptions): Promise<
     const host = request.headers.host;
     const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
     const session = cookieValue(request.headers.cookie, SESSION_COOKIE);
-    if ((url.pathname !== "/ws" && url.pathname !== "/ws/rpc")
+    if (url.pathname !== "/ws/rpc"
       || !hostHeaderAllowed(host, options.config.host, local.ports.current)
       || !originAllowed(origin, options.config.host, local.ports.current)
       || !local.allows(session)) {
@@ -31,35 +30,17 @@ export async function startLocalWebServer(options: LocalWebAppOptions): Promise<
       socket.destroy();
       return;
     }
-    if (url.pathname === "/ws/rpc") {
-      const rpc = local.rpcGateway;
-      if (!rpc) {
-        socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
-        socket.destroy();
-        return;
-      }
-      rpcSockets.handleUpgrade(request, socket, head, (ws) => {
-        const unsubscribe = rpc.subscribe((event) => {
-          if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
-        });
-        ws.on("close", unsubscribe);
-      });
+    const rpc = local.rpcGateway;
+    if (!rpc) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
       return;
     }
-    sockets.handleUpgrade(request, socket, head, (ws) => {
-      const onClient = local.attach(
-        (data, done) => {
-          if (ws.readyState !== ws.OPEN) {
-            done?.(new Error("socket-closed"));
-            return;
-          }
-          ws.send(data, (error) => done?.(error ?? undefined));
-        },
-        () => ws.close(),
-        session,
-      );
-      ws.on("message", (data) => onClient(String(data)));
-      ws.on("close", () => onClient());
+    rpcSockets.handleUpgrade(request, socket, head, (ws) => {
+      const unsubscribe = rpc.subscribe((event) => {
+        if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
+      });
+      ws.on("close", unsubscribe);
     });
   });
 
@@ -72,11 +53,7 @@ export async function startLocalWebServer(options: LocalWebAppOptions): Promise<
     local,
     close: () => new Promise((resolve) => {
       local.close();
-      // Both planes are push-only at shutdown; terminate rather than waiting out
-      // a peer's close handshake, then drop any lingering keep-alive socket.
-      for (const client of sockets.clients) client.terminate();
       for (const client of rpcSockets.clients) client.terminate();
-      sockets.close();
       rpcSockets.close();
       server.closeAllConnections?.();
       server.close(() => resolve());

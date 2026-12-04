@@ -9,8 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRelayRuntime, startRelayServer } from "./server.js";
 import { handleRelayUpdate } from "./cli-update.js";
 import { createRelayLogger } from "./logging.js";
-import { vapidFromEnv, type VapidConfig } from "./push.js";
-import webpush from "web-push";
+import { generateVapidKeys, vapidFromEnv, type VapidConfig } from "./push.js";
 
 export interface RelayCliIo {
   print(line: string): void;
@@ -147,8 +146,8 @@ export async function runRelayCli(args: string[], io: RelayCliIo): Promise<numbe
 
   // push-keys generate — print a VAPID keypair for web push configuration.
   if (args[0] === "push-keys" && args[1] === "generate") {
-    const keys = webpush.generateVAPIDKeys();
-    io.print(JSON.stringify({ subject: "mailto:you@example.com", publicKey: keys.publicKey, privateKey: keys.privateKey }, null, 2));
+    const keys = generateVapidKeys();
+    io.print(JSON.stringify(keys, null, 2));
     io.print("Set via env XACPX_RELAY_VAPID_SUBJECT / XACPX_RELAY_VAPID_PUBLIC_KEY / XACPX_RELAY_VAPID_PRIVATE_KEY or start flags --vapid-*.");
     return 0;
   }

@@ -9,7 +9,7 @@ import {
   redactPathForDoctor,
 } from "../../../../packages/channel-relay/src/terminal/terminal-diagnostics";
 import { RMUX_BUNDLED_VERSION } from "../../../../packages/channel-relay/src/terminal/resolve-rmux-binaries";
-import { InMemoryRmuxDriver } from "../../../../packages/channel-relay/src/terminal/in-memory-rmux-driver";
+import { InMemoryRmuxDriver } from "../../../helpers/in-memory-rmux-driver";
 import { TerminalRegistryStore } from "../../../../packages/channel-relay/src/terminal/terminal-registry-store";
 import { relayCliProvider } from "../../../../packages/channel-relay/src/relay-provider";
 
