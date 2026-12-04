@@ -6,14 +6,11 @@ on:
       - '.github/workflows/bot-reply-regressions.yml'
       - 'package.json'
       - 'package-lock.json'
-      - 'src/sessions/**'
-      - 'src/commands/**'
-      - 'src/control/**'
+      - 'src/kernel/**'
+      - 'src/threads/**'
       - 'src/transport/**'
-      - 'tests/unit/conversations/conversation-streaming.test.ts'
-      - 'tests/unit/sessions/**'
-      - 'tests/unit/commands/**'
-      - 'tests/unit/control/**'
+      - 'tests/unit/kernel/**'
+      - 'tests/unit/threads/**'
       - 'tests/unit/transport/**'
       - 'tests/unit/packages/package-metadata.test.ts'
 
@@ -48,7 +45,6 @@ jobs:
         run: node ./node_modules/typescript/bin/tsc --noEmit
       - name: Reply streaming and persistence regressions
         run: |
-          bun test tests/unit/conversations/conversation-streaming.test.ts tests/unit/control/session-turn-runner.test.ts tests/unit/commands/handlers/session-handler.test.ts tests/unit/transport/bridge/bridge-transport.test.ts tests/unit/transport/quota-gated-reply-sink.test.ts tests/unit/packages/package-metadata.test.ts
-          bun test tests/unit/sessions/session-service.test.ts --test-name-pattern 'relay-channel|weixin/default session|relay ignores|Conversation ownership'
+          bun test tests/unit/kernel/bootstrap-e2e.test.ts tests/unit/kernel/commands-plugin.test.ts tests/unit/threads/execution.test.ts tests/unit/transport/quota-gated-reply-sink.test.ts tests/unit/packages/package-metadata.test.ts
       - name: Build CLI
         run: bun run build
