@@ -39,7 +39,7 @@ rl.on("line", (line) => {
 });
 `;
 
-async function makeService(allowedAgents: string[] = ["mock"]) {
+async function makeService(allowedAgents: string[] = ["mock"], agentDrivers?: Record<string, string | undefined>) {
   const base = await mkdtemp(path.join(tmpdir(), "xacpx-host-service-"));
   const agentPath = path.join(base, "agent.mjs");
   await writeFile(agentPath, AGENT, "utf8");
@@ -47,6 +47,7 @@ async function makeService(allowedAgents: string[] = ["mock"]) {
   const service = new RemoteHostService({
     stateDir: path.join(base, "state"),
     allowedAgents,
+    ...(agentDrivers ? { agentDrivers } : {}),
     agentOverrides: { mock: [process.execPath, agentPath] },
   });
   service.setSender({
@@ -72,7 +73,22 @@ describe("RemoteHostService", () => {
     const { service, base } = await makeService(["mock"]);
     try {
       expect(await service.handleRequest({ type: MSG.remoteAgentsList, payload: { targetInstanceId: "b" }, sourceInstanceId: "a" }))
-        .toEqual({ agents: [{ name: "mock" }] });
+        .toEqual({ agents: [{ name: "mock", driver: undefined }] });
+    } finally { await service.dispose(); await rm(base, { recursive: true, force: true }); }
+  });
+
+  test("publishes each allowed agent's real B driver and leaves unknown drivers undefined", async () => {
+    const { service, base } = await makeService(["alpha", "beta"], { alpha: "omp", beta: undefined });
+    try {
+      const result = await service.handleRequest({
+        type: MSG.remoteAgentsList,
+        payload: { targetInstanceId: "b" },
+        sourceInstanceId: "a",
+      }) as { agents: Array<{ name: string; driver?: string }> };
+      expect(result.agents).toStrictEqual([
+        { name: "alpha", driver: "omp" },
+        { name: "beta", driver: undefined },
+      ]);
     } finally { await service.dispose(); await rm(base, { recursive: true, force: true }); }
   });
 

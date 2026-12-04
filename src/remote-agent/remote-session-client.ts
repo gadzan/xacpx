@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   MSG,
+  parseRemoteAgentsListResult,
   type RemoteExecCallPayload,
   type RemoteAgentsListResult,
   type RemoteModelCatalogResult,
@@ -317,7 +318,10 @@ export class RemoteSessionClient {
   }
 
   async listAgents(targetInstanceId: string): Promise<RemoteAgentsListResult> {
-    return await this.options.transport.request(MSG.remoteAgentsList, { targetInstanceId });
+    const result = await this.options.transport.request<unknown>(MSG.remoteAgentsList, { targetInstanceId });
+    const parsed = parseRemoteAgentsListResult(result);
+    if (!parsed) throw new Error("invalid remote agent directory response");
+    return parsed;
   }
 
   async readNativeHistory(leaseId: string, limit = 100): Promise<RemoteSessionNativeHistoryResult> {
