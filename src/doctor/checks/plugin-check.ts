@@ -1,6 +1,5 @@
 import { loadConfig as defaultLoadConfig } from "../../config/load-config";
 import type { AppConfig } from "../../config/types";
-import { listKnownChannelIds } from "../../channels/channel-scope";
 import { resolveRuntimePaths as defaultResolveRuntimePaths, type RuntimePaths } from "../../main";
 import { inspectPlugins as defaultInspectPlugins, type InspectPluginsInput, type PluginDoctorIssue } from "../../plugins/plugin-doctor";
 import { resolvePluginHome as defaultResolvePluginHome } from "../../plugins/plugin-home";
@@ -70,11 +69,8 @@ export async function checkPlugins(options: PluginCheckOptions = {}): Promise<Do
   };
 }
 function hasPluginSurface(config: AppConfig): boolean {
-  if ((config.plugins ?? []).length > 0) {
-    return true;
-  }
-  const builtInChannelTypes = new Set(listKnownChannelIds());
-  return (config.channels ?? []).some((channel) => channel.enabled !== false && !builtInChannelTypes.has(channel.type));
+  return (config.plugins ?? []).length > 0
+    || (config.channels ?? []).some((channel) => channel.enabled !== false);
 }
 function formatIssueDetail(issue: PluginDoctorIssue): string {
   return issue.plugin ? `${issue.plugin}: ${issue.message}` : issue.message;

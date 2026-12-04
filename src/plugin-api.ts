@@ -1,7 +1,41 @@
+import type {
+  ActiveTurnRegistry,
+  ChannelStartInput as CoreChannelStartInput,
+  ConversationChannelAgent,
+  SessionService,
+} from "./channels/types.js";
+import type { ChatRequest } from "./channels/chat-agent.js";
+
+// Published packages still read the retired fields during their migration.
+// Core's ChannelStartInput no longer carries them; this type-only superset keeps
+// those packages source-compatible without importing daemon-owned modules.
+export type ChannelStartInput = CoreChannelStartInput & {
+  sessions?: SessionService;
+  activeTurns?: ActiveTurnRegistry;
+  routeConversation?: (request: ChatRequest) => ConversationChannelAgent | undefined;
+};
+
 export { ActiveConsumerLockError } from "./channels/types.js";
 export { acquireFileLock, FileLockBusyError } from "./process/file-lock.js";
 export type { FileLock } from "./process/file-lock.js";
-export { isConversationIngressRejection } from "./conversations/conversation-ingress-rejection.js";
+
+const DURABLE_INGRESS_REJECTION = Symbol.for("@ganglion/xacpx/conversation-ingress-rejection");
+const INGRESS_REJECTION_CODES = new Set([
+  "binding_changed", "binding_topic_invalid", "external_request_conflict", "external_request_retired",
+  "external_group_unsupported", "external_human_required", "external_media_unsupported",
+  "external_ingress_invalid", "external_target_ambiguous", "external_target_invalid",
+  "external_target_required", "external_target_changed", "external_target_unavailable",
+  "external_queue_full", "external_routing_unsupported", "external_stop_unavailable", "external_request_aborted",
+]);
+
+/** Stable across separately bundled plugin/core copies; error codes alone are not proof. */
+export function isConversationIngressRejection(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as Record<symbol, unknown> & { code?: unknown; message?: unknown };
+  return candidate[DURABLE_INGRESS_REJECTION] === true && typeof candidate.code === "string"
+    && INGRESS_REJECTION_CODES.has(candidate.code) && typeof candidate.message === "string";
+}
+
 export type {
   ChannelPluginDefinition,
   ChannelRetireContext,
@@ -27,9 +61,8 @@ export type {
   ChannelElicitationValue,
 } from "./interactions/elicitation-types.js";
 export type {
-  ChannelStartInput,
-  RpcGatewayPort,
-  RpcGatewayResponse,
+  ActiveTurnRegistry,
+  CommandHint,
   ConversationChannelAgent,
   ConversationIngressPreparation,
   ChannelPermissionDecision,
@@ -39,14 +72,23 @@ export type {
   ConsumerLockOptions,
   ChannelStopReason,
   CoordinatorMessageInput,
+  HumanIngressContext,
   MessageChannelRuntime,
+  OrchestrationTaskRecord,
   PermissionOutcome,
+  PublicControlService,
+  RpcGatewayPort,
+  RpcGatewayResponse,
   ScheduledChannelMessageInput,
   OrchestrationDeliveryCallbacks,
   OutboundQuota,
   PendingFinalChunk,
   PlanEntry,
   PlanEntryStatus,
+  SessionResourceCatalog,
+  SessionResourceDescriptor,
+  SessionResourceLifecycleEvent,
+  SessionService,
   ToolUseEvent,
   ToolUseKind,
   ToolUseStatus,
@@ -75,11 +117,9 @@ export type {
 } from "./channels/cli/provider.js";
 export type { ChannelRuntimeConfig } from "./config/types.js";
 export { QuotaDeferredError, isQuotaDeferredError } from "./channels/outbound-quota.js";
-export type { CommandHint } from "./commands/command-hints.js";
 export type { AppLogger } from "./logging/app-logger.js";
 export type { PerfTracer } from "./perf/perf-tracer.js";
 export { createNoopPerfTracer } from "./perf/perf-tracer.js";
-export type { OrchestrationTaskRecord } from "./orchestration/orchestration-types.js";
 export type {
   ChannelId,
   ChannelMediaAttachment,
@@ -145,12 +185,10 @@ export {
 
 // Realtime session switching + per-session concurrency primitives, shared with
 // channel plugins (feishu, yuanbao, …) that re-implement their own dispatch/
-// output layer but reuse core lane scheduling + session state.
+// output layer but reuse core lane scheduling.
 export { createConversationExecutor } from "./runtime/conversation-executor.js";
 export type { ConversationExecutor, ConversationExecutorLane } from "./runtime/conversation-executor.js";
 export { resolveTurnLane } from "./runtime/turn-lane.js";
-export { createActiveTurnRegistry } from "./sessions/active-turn-registry.js";
-export type { ActiveTurnRegistry } from "./sessions/active-turn-registry.js";
 export { toDisplaySessionAlias } from "./channels/channel-scope.js";
 // Direct Conversation product key parsing. A channel that renders for a
 // `bot:` turn must identify the conversation/topic it belongs to rather than
@@ -158,8 +196,6 @@ export { toDisplaySessionAlias } from "./channels/channel-scope.js";
 // strict parser: a prefix match would let `bot:garbage` satisfy a route it
 // cannot scope.
 export { isDirectConversationChatKey, parseDirectConversationChatKey } from "./domain/ids.js";
-export type { SessionService } from "./sessions/session-service.js";
-export type { BackgroundResult } from "./state/types.js";
 export type { Agent, Agent as ChatAgent, ChatRequest, ChatResponse, ChatRequestMetadata } from "./channels/chat-agent.js";
 
 // Localization: the resolved runtime locale and its type, so channel plugins can
@@ -169,63 +205,13 @@ export type { Agent, Agent as ChatAgent, ChatRequest, ChatResponse, ChatRequestM
 export { getLocale } from "./i18n/index.js";
 export type { Locale } from "./i18n/index.js";
 
-// Structured control facade — for relay connectors and other non-text consumers
-// that need programmatic access to sessions, prompt, scheduler, orchestration,
-// and Bot/Conversation product APIs. This is the *public* facade: Conversation
-// execution (hidden-session prompt / exact request cancel) is a core-private
-// port and is not a ControlService method.
-export type {
-  ControlExecuteCommandInput,
-  ControlPromptInput,
-  ControlPromptResult,
-  ControlSessionInfo,
-  PublicControlPromptInput,
-  PublicControlService,
-} from "./control/public-control.js";
-export type { PublicControlService as ControlService } from "./control/public-control.js";
-export type { ControlEvent, ControlEventBus, ControlEventListener } from "./control/control-event-bus.js";
-export type {
-  BotCreateRequestDto,
-  BotDetailDto,
-  BotSummaryDto,
-  BotUpdateRequestDto,
-  ConversationDetailDto,
-  ConversationHistoryRequestDto,
-  ConversationHistoryResponseDto,
-  ConversationMessageDto,
-  ConversationPromptRequestDto,
-  ConversationPolicyPromptRequestDto,
-  ConversationPromptResponseDto,
-  ConversationRunDetailDto,
-  ConversationRunDto,
-  ConversationSummaryDto,
-  ConversationRoundSummaryDto,
-  ConversationTimelineDto,
-  ConversationTimelineEntryDto,
-  ConversationTimelineRequestDto,
-  ConversationTurnCorrelation,
-  MemberTurnSummaryDto,
-  TopicImpactDto,
-  TopicSummaryDto,
-} from "./control/conversation-control-dtos.js";
-
-// Generic session resource catalog — interface/types ONLY. The production
-// adapter (CoreSessionResourceCatalog) and SessionService internals stay
-// core-private; channel plugins receive the catalog via
-// ChannelStartInput.sessionResources.
-export type {
-  SessionResourceCatalog,
-  SessionResourceDescriptor,
-  SessionResourceLifecycleEvent,
-} from "./sessions/session-resource-catalog.js";
-
 // Core home directory (~/.xacpx or env override). Channel plugins that persist
 // their own runtime credentials (weixin precedent) anchor their state files here.
 export { coreHomeDir } from "./runtime/core-home.js";
 // Deterministic string-format check shared with the channel renderability
 // gates. They need to answer "would core accept this exact value?" about
-// options they are about to show the user, and a hand-rolled approximation — an
-// earlier round's date regex accepted "2026-99-99" — would re-open the
+// options they are about to show the user, and a hand-rolled approximation —
+// an earlier round's date regex accepted "2026-99-99" — would re-open the
 // dead-option hole. Exporting the same predicate core runs at submit time
 // keeps one implementation instead of two that drift.
 export { satisfiesElicitationFormat } from "./interactions/elicitation-schema.js";

@@ -6,7 +6,6 @@ import path from "node:path";
 import { MSG } from "@ganglion/xacpx-relay-protocol";
 import { RemoteHostService } from "../../../src/remote-agent/remote-host-service";
 import type { ResolvedSession } from "../../../src/transport/types";
-import { buildAgentHandoff, wrapAgentHandoff } from "../../../src/handoff/agent-handoff";
 
 const NOW = "2026-12-01T00:00:00.000Z";
 const AGENT = String.raw`
@@ -108,7 +107,7 @@ describe("RemoteHostService", () => {
     try {
       const opened = await service.handleRequest({ type: MSG.remoteSessionOpen, payload: open(), sourceInstanceId: "a" }) as any;
       const common = { leaseId: "lease-1", targetInstanceId: "b", sessionId: opened.sessionId };
-      const handoff = wrapAgentHandoff(buildAgentHandoff({ sourceTitle: "s", surface: "session", history: [{ role: "user", text: "private handoff history" }] }).text);
+      const handoff = "\u0000xacpx-handoff\u0000<<<HISTORY\nprivate handoff history\n>>>END HISTORY";
       await service.handleRequest({ type: MSG.remoteSessionPrompt, payload: { ...common, text: `${handoff}\n\nvisible prompt` }, sourceInstanceId: "a" });
       const deadline = Date.now() + 2000;
       while (!sent.some((entry) => entry.type === MSG.remoteSessionEvent && entry.payload.event?.type === "done") && Date.now() < deadline) {

@@ -1,14 +1,13 @@
 import { RpcError } from "@ganglion/xacpx-relay-protocol";
 
-import { createControlEventBus, type ControlEventBus } from "../../control/control-event-bus";
-import { createTerminalService, type TerminalService } from "../../control/terminal-service";
+import { createTerminalEventBus, createTerminalService, type TerminalEventBus, type TerminalService } from "./terminal-service";
 import type { TerminalPluginOptions } from "../plugins/terminal-plugin";
 
 export interface TerminalPortInput {
   localInstanceId: string;
   enabled?: boolean;
   service?: TerminalService;
-  bus?: ControlEventBus;
+  bus?: TerminalEventBus;
   cwd?: string | ((input: { instanceId: string; threadId?: string }) => string);
   cols?: number;
   rows?: number;
@@ -18,7 +17,7 @@ export interface TerminalPortInput {
 
 export interface TerminalPort {
   options: TerminalPluginOptions;
-  bus?: ControlEventBus;
+  bus?: TerminalEventBus;
   dispose(): void;
 }
 
@@ -49,7 +48,7 @@ export function createTerminalPort(input: TerminalPortInput): TerminalPort {
     return { options: terminalOptions(input, unavailableService()), dispose: () => {} };
   }
 
-  const bus = createControlEventBus();
+  const bus = createTerminalEventBus();
   const service = createTerminalService({
     events: bus,
     idleTimeoutSeconds: () => input.idleTimeoutSeconds ?? 900,

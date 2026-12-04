@@ -1,20 +1,16 @@
-import type { McpServer } from "@agentclientprotocol/sdk";
-import { buildXacpxMcpServerSpec, resolveDefaultXacpxCommand } from "../../../mcp/mcp-server-spec";
+import type { XacpxMcpServers } from "./runtime-adapter.js";
 
-export function buildRuntimeMcpServers(input: {
+/**
+ * Wave 2G owns MCP tools in the kernel registry. The retired coordinator
+ * subprocess transport no longer contributes ACP MCP servers.
+ */
+export function buildRuntimeMcpServers(_input: {
   mcpCoordinatorSession?: string;
   mcpSourceHandle?: string;
   xacpxCommand?: string;
   baseEnv?: NodeJS.ProcessEnv;
-}): McpServer[] {
-  if (!input.mcpCoordinatorSession) return [];
-  const xacpxCommand = input.xacpxCommand ?? resolveDefaultXacpxCommand(input.baseEnv ?? process.env);
-  const spec = buildXacpxMcpServerSpec({
-    xacpxCommand,
-    coordinatorSession: input.mcpCoordinatorSession,
-    ...(input.mcpSourceHandle ? { sourceHandle: input.mcpSourceHandle } : {}),
-  });
-  return [{ name: spec.name, command: spec.command, args: spec.args, env: [] } satisfies McpServer];
+}): XacpxMcpServers {
+  return [];
 }
 
 export function normalizeMcpIdentity(input: { mcpCoordinatorSession?: string; mcpSourceHandle?: string }): { mcpCoordinatorSession?: string; mcpSourceHandle?: string } {

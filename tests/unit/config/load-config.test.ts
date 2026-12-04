@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { loadConfig, parseConfig } from "../../../src/config/load-config";
-import { resolveChannelOwnerIds, withEffectiveOwner } from "../../../src/commands/command-policy";
 
 test("loads a valid config file", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
@@ -1274,10 +1273,8 @@ test("save/reload round-trip keeps ownerIds revocable via channel.ownerIds", asy
   (persisted.channel as Record<string, unknown>).ownerIds = [];
   const reloaded = parseConfig(persisted);
 
-  expect(resolveChannelOwnerIds(reloaded, "weixin")).toEqual([]);
-  expect(
-    withEffectiveOwner({ channel: "weixin", chatType: "group", senderId: "wx-op" }, reloaded),
-  ).toMatchObject({ isOwner: false });
+  expect(reloaded.channel.ownerIds).toEqual([]);
+  expect((reloaded.channels as Array<Record<string, unknown>>)[0]?.ownerIds).toBeUndefined();
 });
 
 test("parses channels[].ownerIds", async () => {

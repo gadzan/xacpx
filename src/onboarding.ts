@@ -1,13 +1,12 @@
-import { basenameForWorkspacePath, normalizeWorkspacePath } from "./commands/workspace-path.js";
-import { allocateWorkspaceName, sanitizeWorkspaceName } from "./commands/workspace-name.js";
+import { allocateWorkspaceName, basenameForWorkspacePath, normalizeWorkspacePath, sanitizeWorkspaceName } from "./config/workspace-helpers.js";
 import { DEFAULT_HOME_WORKSPACE_NAME } from "./config/default-workspace.js";
 import type { AgentConfig, AppConfig } from "./config/types.js";
 import { listAgentTemplates, getAgentTemplate } from "./config/agent-templates.js";
 import { t } from "./i18n/index.js";
 
-/** The only legacy state onboarding inspects: whether any session exists. */
+/** Whether any persisted thread exists; absent SQLite databases count as zero. */
 export interface OnboardingState {
-  sessions: Record<string, unknown>;
+  threadCount: number;
 }
 
 export interface OnboardingDeps {
@@ -46,7 +45,7 @@ export function isFirstUse(config: Pick<AppConfig, "workspaces" | "plugins">, st
   const onlyDefaultOrEmpty =
     workspaceNames.length === 0 ||
     (workspaceNames.length === 1 && workspaceNames[0] === DEFAULT_HOME_WORKSPACE_NAME);
-  return Object.keys(state.sessions ?? {}).length === 0 &&
+  return state.threadCount === 0 &&
     onlyDefaultOrEmpty &&
     (config.plugins ?? []).length === 0;
 }

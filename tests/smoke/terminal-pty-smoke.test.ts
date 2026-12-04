@@ -2,15 +2,15 @@
 // byte stream round-trips. NOT run by `npm test` (tests/unit only) — invoked explicitly by
 // the windows-latest CI leg to validate ConPTY, and runnable locally on macOS/Linux.
 import { test, expect } from "bun:test";
-import { createTerminalService } from "../../src/control/terminal-service";
-import { createControlEventBus, type ControlEvent } from "../../src/control/control-event-bus";
+import { createTerminalService } from "../../src/kernel/ports/terminal-service";
+import { createTerminalEventBus, type TerminalEvent } from "../../src/kernel/ports/terminal-service";
 
 const MARKER = "__PTY_SMOKE_OK__";
 
 test("spawns a real shell and round-trips output", async () => {
-  const events = createControlEventBus();
+  const events = createTerminalEventBus();
   let buf = "";
-  events.subscribe((e: ControlEvent) => {
+  events.subscribe((e: TerminalEvent) => {
     if (e.type === "terminal-output") buf += e.data;
   });
   const svc = createTerminalService({ events, idleTimeoutSeconds: () => 900 });

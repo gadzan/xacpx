@@ -16,7 +16,7 @@ import {
   type WorkspaceRecord,
 } from "../../../src/kernel/index.js";
 import { createXacpxKernel } from "../../../src/kernel/index.js";
-import type { TerminalService } from "../../../src/control/terminal-service.js";
+import type { TerminalService } from "../../../src/kernel/ports/terminal-service.js";
 
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];

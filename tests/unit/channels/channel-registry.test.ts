@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 
 import { MessageChannelRegistry } from "../../../src/channels/channel-registry";
 import { registerKnownChannelId } from "../../../src/channels/channel-scope";
-import type { MessageChannelRuntime } from "../../../src/channels/types";
+import type { ChannelStartInput, MessageChannelRuntime } from "../../../src/channels/types";
 
 beforeAll(() => {
   registerKnownChannelId("feishu");
@@ -37,6 +37,50 @@ const startInput = {
   quota: {} as never,
   logger: { info: async () => {}, error: async () => {}, debug: async () => {}, cleanup: async () => {}, flush: async () => {} } as never,
 };
+
+test("ids returns registered channel ids in registration order", () => {
+  const registry = new MessageChannelRegistry([fakeChannel("weixin", []), fakeChannel("feishu", [])]);
+  expect(registry.ids()).toEqual(["weixin", "feishu"]);
+  expect(new MessageChannelRegistry([]).ids()).toEqual([]);
+});
+
+test("startAll creates an agent per channel and prefers the installed RPC gateway", async () => {
+  const starts: ChannelStartInput[] = [];
+  const channel = (id: string): MessageChannelRuntime => ({
+    ...fakeChannel(id, []),
+    start: async (input) => { starts.push(input); },
+  });
+  const registry = new MessageChannelRegistry([channel("weixin"), channel("feishu")]);
+  const fallbackAgent = { chat: async () => ({ text: "fallback" }) };
+  const weixinAgent = { chat: async () => ({ text: "weixin" }) };
+  const feishuAgent = { chat: async () => ({ text: "feishu" }) };
+  const inputGateway = { dispatch: async () => undefined } as never;
+  const installedGateway = { dispatch: async () => undefined } as never;
+  registry.setRpcGateway(installedGateway);
+
+  await registry.startAll(
+    { ...startInput, agent: fallbackAgent, rpcGateway: inputGateway },
+    (id) => id === "weixin" ? weixinAgent : feishuAgent,
+  );
+
+  expect(starts.map((input) => input.agent)).toEqual([weixinAgent, feishuAgent]);
+  expect(starts.map((input) => input.rpcGateway)).toEqual([installedGateway, installedGateway]);
+});
+
+test("startAll keeps the input agent and RPC gateway when no overrides are installed", async () => {
+  const starts: ChannelStartInput[] = [];
+  const registry = new MessageChannelRegistry([{
+    ...fakeChannel("weixin", []),
+    start: async (input) => { starts.push(input); },
+  }]);
+  const agent = { chat: async () => ({ text: "fallback" }) };
+  const rpcGateway = { dispatch: async () => undefined } as never;
+
+  await registry.startAll({ ...startInput, agent, rpcGateway });
+
+  expect(starts[0]?.agent).toBe(agent);
+  expect(starts[0]?.rpcGateway).toBe(rpcGateway);
+});
 
 test("startAll starts all channels concurrently", async () => {
   const events: string[] = [];

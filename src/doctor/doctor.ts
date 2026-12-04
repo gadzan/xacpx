@@ -1,26 +1,22 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { coreHomeDir } from "../runtime/core-home";
 import { coreEnv } from "../runtime/core-env";
 import { loadConfig } from "../config/load-config";
 import type { AppConfig } from "../config/types";
-import { createDaemonController } from "../daemon/create-daemon-controller";
-import { isProcessAlive, resolveDaemonPaths, resolveRuntimeDirFromConfigPath } from "../daemon/daemon-files";
+import { resolveRuntimeDirFromConfigPath } from "../daemon/daemon-files";
 import { resolveRuntimePaths, type RuntimePaths } from "../main";
-import { StateStore, type StateLoadReport } from "../state/state-store";
 import { checkAntigravity } from "./checks/antigravity-check";
-import { checkConversationRouter } from "./checks/conversation-router-check";
 import { checkBridge } from "./checks/bridge-check";
 import { checkConfig } from "./checks/config-check";
 import { checkDaemon } from "./checks/daemon-check";
 import { checkLogs } from "./checks/logs-check";
-import { checkOrchestrationHealth } from "./checks/orchestration-health";
-import { checkOrchestrationSocket } from "./checks/orchestration-socket-check";
 import { checkOrphans } from "./checks/orphan-check";
 import { checkPlugins } from "./checks/plugin-check";
 import { checkRuntime } from "./checks/runtime-check";
+import { checkSqlite } from "./checks/sqlite-check";
 import { checkSmoke } from "./checks/smoke-check";
-import type { DoctorCheckResult, DoctorFix, DoctorFixOutcome, DoctorReport, DoctorRepairOutcome, DoctorRunOptions } from "./doctor-types";
+import type { DoctorCheckResult, DoctorFixOutcome, DoctorReport, DoctorRepairOutcome, DoctorRunOptions } from "./doctor-types";
 import { renderDoctor } from "./render-doctor";
 export interface DoctorRunResult {
   report: DoctorReport;
@@ -39,12 +35,8 @@ interface DoctorDeps {
   checkAntigravity?: typeof checkAntigravity;
   checkBridge?: typeof checkBridge;
   checkPlugins?: typeof checkPlugins;
-  checkOrchestrationHealth?: () => Promise<DoctorCheckResult>;
-  checkOrchestrationSocket?: typeof checkOrchestrationSocket;
-  checkConversationRouter?: typeof checkConversationRouter;
+  checkSqlite?: typeof checkSqlite;
   checkSmoke?: (options: DoctorRunOptions) => Promise<DoctorCheckResult>;
-  isDaemonRunning?: () => Promise<boolean>;
-  getDaemonStatus?: () => Promise<{ state: string }>;
   renderDoctor?: typeof renderDoctor;
 }
 export async function runDoctor(options: DoctorRunOptions = {}, deps: DoctorDeps = {}): Promise<DoctorRunResult> {
@@ -122,32 +114,10 @@ export async function runDoctor(options: DoctorRunOptions = {}, deps: DoctorDeps
         }),
     },
     {
-      id: "orchestration",
+      id: "sqlite",
       run: () =>
-        (
-          deps.checkOrchestrationHealth ??
-          (() =>
-            defaultCheckOrchestrationHealth({
-              runtimePaths,
-              loadConfig: sharedLoadConfig,
-              isDaemonRunning: deps.isDaemonRunning ?? (() => defaultIsDaemonRunning(home, runtimePaths, deps.getDaemonStatus)),
-            }))
-        )(),
-    },
-    {
-      id: "orchestration-socket",
-      run: () =>
-        (deps.checkOrchestrationSocket ?? checkOrchestrationSocket)({
-          home,
-          configPath: runtimePaths.configPath,
-        }),
-    },
-    {
-      id: "conversation-router",
-      run: () =>
-        (deps.checkConversationRouter ?? checkConversationRouter)({
-          loadConfig: sharedLoadConfig,
-          resolveRuntimePaths: () => runtimePaths,
+        (deps.checkSqlite ?? checkSqlite)({
+          dbPath: join(dirname(runtimePaths.configPath), "xacpx.sqlite"),
         }),
     },
     {
@@ -269,147 +239,6 @@ function createSmokeSkipResult(summary: string): DoctorCheckResult {
     severity: "skip",
     summary,
   };
-}
-async function defaultCheckOrchestrationHealth(deps: {
-  runtimePaths: RuntimePaths;
-  loadConfig: (configPath: string) => Promise<AppConfig>;
-  isDaemonRunning: () => Promise<boolean>;
-}): Promise<DoctorCheckResult> {
-  let config: AppConfig;
-  try {
-    config = await deps.loadConfig(deps.runtimePaths.configPath);
-  } catch (error) {
-    return {
-      id: "orchestration",
-      label: "Orchestration",
-      severity: "skip",
-      summary: "orchestration check skipped because configuration could not be loaded",
-      details: [`config path: ${deps.runtimePaths.configPath}`, `error: ${formatError(error)}`],
-      suggestions: ["fix the Config check first, then run: xacpx doctor"],
-    };
-  }
-  try {
-    const store = new StateStore(deps.runtimePaths.statePath);
-    const inspection = await store.inspect();
-    const result = await checkOrchestrationHealth({
-      loadState: async () => inspection.state,
-      now: () => new Date(),
-      heartbeatThresholdSeconds: config.orchestration.progressHeartbeatSeconds,
-      workspaces: config.workspaces,
-    });
-    const daemonRunning = inspection.report ? await deps.isDaemonRunning() : false;
-    return applyStateInspectionReport(result, inspection.report, deps.runtimePaths.statePath, daemonRunning, deps.isDaemonRunning);
-  } catch (error) {
-    return {
-      id: "orchestration",
-      label: "Orchestration",
-      severity: "fail",
-      summary: "orchestration health check failed",
-      details: [`state path: ${deps.runtimePaths.statePath}`, `error: ${formatError(error)}`],
-    };
-  }
-}
-function applyStateInspectionReport(
-  result: DoctorCheckResult,
-  report: StateLoadReport | null,
-  statePath: string,
-  daemonRunning: boolean,
-  isDaemonRunning: () => Promise<boolean>,
-): DoctorCheckResult {
-  if (!report) {
-    return result;
-  }
-  const migrated = report.migrated ?? [];
-  const migrationDetails = migrated.map(
-    (record) => `legacy session record ${record.section}["${record.key}"]: ${record.reason} (applied automatically at next daemon startup)`,
-  );
-  if (report.dropped.length === 0) {
-    return {
-      ...result,
-      details: [...(result.details ?? []), `state path: ${statePath}`, ...migrationDetails],
-    };
-  }
-  const fileCorrupt = report.dropped.some((record) => record.section === "file");
-  const details = [
-    ...(result.details ?? []),
-    `state path: ${statePath}`,
-    ...report.dropped.map((record) =>
-      record.section === "file" ? `state.json is unreadable: ${record.reason}` : `invalid state record ${record.section}["${record.key}"]: ${record.reason}`,
-    ),
-    ...migrationDetails,
-  ];
-  return {
-    ...result,
-    severity: result.severity === "fail" ? "fail" : "warn",
-    summary: fileCorrupt
-      ? `state.json is unreadable and will be reset (renamed to state.json.corrupt-*) at next daemon startup; ${result.summary}`
-      : `state.json has ${report.dropped.length} invalid record(s) that will be quarantined at next daemon startup; ${result.summary}`,
-    details,
-    suggestions: [
-      ...(result.suggestions ?? []),
-      fileCorrupt
-        ? "back up the state file before the next daemon start if you want to attempt manual recovery"
-        : "the daemon backs the original file up as state.json.quarantine-* before dropping these records",
-    ],
-    fixes: [createStateQuarantineFix(statePath, daemonRunning, isDaemonRunning)],
-  };
-}
-function createStateQuarantineFix(statePath: string, daemonRunning: boolean, isDaemonRunning: () => Promise<boolean>): DoctorFix {
-  return {
-    id: "state.quarantine",
-    title: "quarantine invalid state.json records",
-    ...(daemonRunning ? { withheld: "stop the daemon first: xacpx stop" } : {}),
-    run: async () => {
-      if (await isDaemonRunning()) {
-        return {
-          ok: false,
-          message: "a daemon started since detection; stop it first: xacpx stop",
-        };
-      }
-      const store = new StateStore(statePath);
-      await store.load();
-      const report = store.lastLoadReport;
-      if (!report) {
-        return { ok: true, message: "state.json was already valid; nothing to quarantine" };
-      }
-      if (report.corruptPath) {
-        return { ok: true, message: `state.json was unreadable; renamed to ${report.corruptPath} and reset` };
-      }
-      const backup = report.quarantinePath ? ` (original backed up to ${report.quarantinePath})` : "";
-      const migratedCount = report.migrated?.length ?? 0;
-      const migration = migratedCount > 0 ? `; assigned logical_session_id to ${migratedCount} legacy session record(s)` : "";
-      return {
-        ok: true,
-        message: `quarantined ${report.dropped.length} invalid state.json record(s)${backup}${migration}`,
-      };
-    },
-  };
-}
-async function defaultIsDaemonRunning(
-  home: string,
-  runtimePaths: RuntimePaths,
-  getDaemonStatus: () => Promise<{ state: string }> = () => defaultGetDaemonStatus(home, runtimePaths),
-): Promise<boolean> {
-  try {
-    const status = await getDaemonStatus();
-    return status.state === "running" || status.state === "indeterminate";
-  } catch {
-    return true;
-  }
-}
-async function defaultGetDaemonStatus(home: string, runtimePaths: RuntimePaths): Promise<{ state: string }> {
-  const paths = resolveDaemonPaths({
-    home,
-    runtimeDir: resolveRuntimeDirFromConfigPath(runtimePaths.configPath),
-  });
-  const controller = createDaemonController(paths, {
-    processExecPath: process.execPath,
-    cliEntryPath: process.argv[1] ?? "",
-    cwd: process.cwd(),
-    env: process.env,
-    isProcessRunning: isProcessAlive,
-  });
-  return await controller.getStatus();
 }
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

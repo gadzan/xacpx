@@ -1,5 +1,5 @@
 import type { ConfigStore } from "../../config/config-store";
-import type { WorkspaceRef } from "../../control/workspace-fs";
+import type { WorkspaceRef } from "./workspace-fs";
 import type { WorkspaceRecord, WorkspacesPluginOptions } from "../plugins/workspaces-plugin";
 
 export interface WorkspaceSeed {

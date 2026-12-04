@@ -2,7 +2,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 
 import { CORE_RPCS, RpcError, type JsonValue } from "@ganglion/xacpx-relay-protocol";
 
-import { WorkspaceFs, type WorkspaceRef } from "../../control/workspace-fs.js";
+import { WorkspaceFs, type WorkspaceRef } from "../ports/workspace-fs.js";
 import type { KernelPlugin } from "./shared.js";
 import { assertLocalInstance } from "./shared.js";
 
