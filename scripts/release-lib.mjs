@@ -218,8 +218,11 @@ export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-feishu", "channel-
  */
 export const CHANNEL_WEB_RANGE_FOLLOWERS = ["core"];
 
-/** Every consumer whose protocol dependency range must equal the protocol version. */
+/** Every consumer compiled by the protocol release gate. */
 export const PROTOCOL_CONSUMERS = ["relay", "web", "channel-relay", "channel-web", "control-bridge"];
+
+/** Consumers that publish a relay-protocol range requiring release rewrites. */
+export const PROTOCOL_RANGE_CONSUMERS = ["relay", "web", "channel-relay", "control-bridge"];
 
 /**
  * Packages whose published dependency on `@ganglion/xacpx-web` must name the
@@ -229,14 +232,13 @@ export const PROTOCOL_CONSUMERS = ["relay", "web", "channel-relay", "channel-web
  */
 export const WEB_RANGE_FOLLOWERS = ["relay", "channel-web"];
 
-/** Same prerelease-range rule for the shared control bridge. */
-export const BRIDGE_RANGE_FOLLOWERS = ["relay", "channel-relay", "channel-web"];
+/** No package retains a published dependency on the retired control bridge. */
+export const BRIDGE_RANGE_FOLLOWERS = [];
 
 /**
- * The local web channel imports `@ganglion/xacpx-channel-relay/terminal`.
- * A prerelease of that package is not matched by the old caret range.
+ * The local web channel no longer imports `@ganglion/xacpx-channel-relay/terminal`.
  */
-export const CHANNEL_RELAY_RANGE_FOLLOWERS = ["channel-web"];
+export const CHANNEL_RELAY_RANGE_FOLLOWERS = [];
 
 /**
  * How to compile each protocol consumer, for the gate that runs when the
@@ -640,7 +642,7 @@ export function collectFloorViolations({ versions, manifests }) {
   const protocol = versions["relay-protocol"];
   if (protocol) {
     const expected = `^${protocol}`;
-    for (const id of PROTOCOL_CONSUMERS) {
+    for (const id of PROTOCOL_RANGE_CONSUMERS) {
       const entry = registryEntry(id);
       const manifest = manifests[entry.manifestPath];
       if (!manifest) continue;
@@ -771,7 +773,7 @@ export function collectEdits({ releases, versions, previousVersions }) {
   if (protocolReleased) {
     const from = `^${previousVersions["relay-protocol"]}`;
     const to = `^${versions["relay-protocol"]}`;
-    for (const id of PROTOCOL_CONSUMERS) {
+    for (const id of PROTOCOL_RANGE_CONSUMERS) {
       edits.push({
         kind: "json-value",
         file: registryEntry(id).manifestPath,

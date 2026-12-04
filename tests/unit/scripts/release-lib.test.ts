@@ -276,7 +276,7 @@ test("packageForPath maps the dashboard onto web and ignores shipping-neutral pa
   expect(packageForPath("package.json")).toBe("core");
   expect(packageForPath("patches/acpx@0.19.5.patch")).toBe("core");
   expect(packageForPath("platform-packages/xacpx-rmux-bridge-linux-x64/package.json")).toBe("channel-relay");
-  expect(packageForPath("packages/relay-protocol/src/dtos.ts")).toBe("relay-protocol");
+  expect(packageForPath("packages/relay-protocol/src/messages.ts")).toBe("relay-protocol");
   expect(packageForPath("packages/channel-weixin/src/index.ts")).toBe("channel-weixin");
   // Nothing that ships bytes.
   expect(packageForPath("docs/config-reference.md")).toBeNull();
@@ -289,7 +289,7 @@ test("detectChanged returns registry order, not path order", () => {
   const changed = detectChanged([
     "src/main.ts",
     "packages/web/src/style.css",
-    "packages/relay-protocol/src/dtos.ts",
+    "packages/relay-protocol/src/messages.ts",
   ]);
   expect(changed).toEqual(["relay-protocol", "web", "core"]);
 });
@@ -312,16 +312,16 @@ test("a dashboard change republishes relay so its published range names that web
   expect(webFollowers).toEqual(["relay", "channel-web"]);
 });
 
-test("a control-bridge change republishes the two packages that install it", () => {
+test("a control-bridge change republishes only itself", () => {
   const { releases, bridgeFollowers } = expandReleaseSet({ changed: ["control-bridge"] });
-  expect(releases).toEqual(["control-bridge", "relay", "channel-relay", "channel-web"]);
-  expect(bridgeFollowers).toEqual(["relay", "channel-relay", "channel-web"]);
+  expect(releases).toEqual(["control-bridge"]);
+  expect(bridgeFollowers).toEqual([]);
 });
 
-test("a channel-relay change republishes the local web channel that imports its terminal", () => {
+test("a channel-relay change republishes only itself", () => {
   const { releases, channelRelayFollowers } = expandReleaseSet({ changed: ["channel-relay"] });
-  expect(releases).toEqual(["channel-relay", "channel-web"]);
-  expect(channelRelayFollowers).toEqual(["channel-web"]);
+  expect(releases).toEqual(["channel-relay"]);
+  expect(channelRelayFollowers).toEqual([]);
 });
 
 test("channel-yuanbao is never pulled in by a core release", () => {
@@ -387,7 +387,6 @@ test("collectEdits rewrites the protocol range in every consumer with one versio
   const files = edits.filter((edit) => (edit.path ?? []).at(-1) === "@ganglion/xacpx-relay-protocol");
   expect(files.map((edit) => edit.file).sort()).toEqual([
     "packages/channel-relay/package.json",
-    "packages/channel-web/package.json",
     "packages/control-bridge/package.json",
     "packages/relay/package.json",
     "packages/web/package.json",
@@ -409,15 +408,14 @@ test("collectEdits rewrites the web range in relay when the dashboard ships", ()
   expect(webRange?.to).toBe("^0.1.1-beta.0");
 });
 
-test("collectEdits rewrites the channel-relay range when that package ships", () => {
+test("collectEdits leaves the removed channel-relay range alone when that package ships", () => {
   const edits = collectEdits({
     releases: ["channel-relay"],
     versions: { "channel-relay": "0.7.9-beta.0" },
     previousVersions: { "channel-relay": "0.7.8" },
   });
   const range = edits.find((edit) => edit.path?.join(".") === "dependencies.@ganglion/xacpx-channel-relay");
-  expect(range?.file).toBe("packages/channel-web/package.json");
-  expect(range?.to).toBe("^0.7.9-beta.0");
+  expect(range).toBeUndefined();
 });
 
 test("collectEdits asks for the bridge sync whenever channel-relay ships", () => {

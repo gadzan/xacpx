@@ -5,7 +5,6 @@ import {
   isStr,
   optStr,
   optNum,
-  optBool,
   parseCanonicalBase64,
 } from "../../../../packages/relay-protocol/src/validate-primitives";
 
@@ -55,12 +54,6 @@ test("optNum allows undefined or number", () => {
   expect(optNum(undefined)).toBe(true);
   expect(optNum(2)).toBe(true);
   expect(optNum("2")).toBe(false);
-});
-
-test("optBool allows undefined or boolean", () => {
-  expect(optBool(undefined)).toBe(true);
-  expect(optBool(true)).toBe(true);
-  expect(optBool(0)).toBe(false);
 });
 
 test("parseCanonicalBase64 works when global Buffer is unavailable", () => {
