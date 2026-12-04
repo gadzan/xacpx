@@ -123,7 +123,7 @@ These conditions are surfaced as suggestions, never as runnable repairs:
 - **Missing or broken plugin** — installing a plugin needs network access.
 - **Disabled plugin** — re-enabling is an explicit operator decision.
 - **Invalid config** — config edits must be made deliberately by you.
-- **WeChat logged out** — re-login is interactive (`xacpx login`).
+- **WeChat logged out** — pairing is interactive (`xacpx channel login weixin`).
 
 ### Daemon-stopped gating
 

@@ -192,7 +192,7 @@ async login(): Promise<string> {
 
 交互式频道（微信二维码扫描）会阻塞直到登录完成。若频道不需要交互式登录，将 `cliProvider.supportsLogin` 设为 `false`。
 
-**`logout()`** — **破坏性凭据移除。** 仅通过显式的 `xacpx logout` CLI 路径触发——绝不会作为正常关闭或重新登录的一部分被调用。签名为 `logout(): void | Promise<void>`。由于它会清除已存储的凭据，用户必须重新执行 `login()` / `xacpx channel add <type>` 才能重新连接，因此切勿在自己的清理路径中调用它。
+**`logout()`** — **破坏性凭据移除。** 仅通过显式的频道移除（`xacpx channel rm <type>`）触发——绝不会作为正常关闭或重新登录的一部分被调用。签名为 `logout(): void | Promise<void>`。由于它会清除已存储的凭据，用户必须重新执行 `login()` / `xacpx channel add <type>` 才能重新连接，因此切勿在自己的清理路径中调用它。
 
 **`start(input)`** — 频道开始接收消息的入口点。详见下方[入站消息](#入站消息)。
 
@@ -488,7 +488,7 @@ export interface ChannelCliProvider {
 `xacpx channel add <type>` 的所有行为均由 CLI 提供者驱动。各方法契约：
 
 - **`type` / `displayName`** — `type` 必须与 `ChannelPluginDefinition.type` 一致。`displayName` 用于交互式提示（如 `"Feishu"`）。
-- **`supportsLogin`** — `true` 表示 `xacpx login` 会触发交互式凭据获取（目前仅微信支持）。`false` 表示所有凭据通过 `channels[].options` 传入。
+- **`supportsLogin`** — `true` 表示 `xacpx channel login <type>` 会触发交互式凭据获取（目前仅微信支持）。`false` 表示所有凭据通过 `channels[].options` 传入。
 - **`parseAddArgs(args)`** — 从 `xacpx channel add feishu --app-id x --app-secret y` 解析 CLI 标志。返回 `{ ok: true; input: ChannelCliInput }` 或 `{ ok: false; message: string }`。不要抛出异常——错误一律使用 `ok: false`。遇到未识别的标志必须立即返回 `ok: false`。
 - **`buildDefaultConfig(input)`** — 将已填充完整的 `ChannelCliInput` 转换为适合写入 `~/.xacpx/config.json` 的 `ChannelRuntimeConfig`。`id` 必须等于 `type`。
 - **`validateConfig(config)`** — 返回验证问题数组（不要抛出异常）。两种类型：`{ kind: "missing-required-field"; flag: string; message: string }` 和 `{ kind: "invalid-config"; message: string }`。`missing-required-field` 的 `flag` 字段是缺失的 CLI 标志（如 `"--app-id"`）。

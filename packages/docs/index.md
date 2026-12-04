@@ -3,120 +3,64 @@ layout: home
 
 hero:
   name: xacpx
-  text: Your agents, in any chat
-  tagline: Drive Codex, Claude Code & Gemini sessions from WeChat, Feishu, Yuanbao, Discord — no terminal required.
+  text: Local-first AI coding workbench
+  tagline: Multi-Agent, Multi-Machine, and seamless in-session switching — powered by a native ACP engine.
   actions:
     - theme: brand
-      text: Get Started
+      text: Quick Start
       link: /guide/getting-started
     - theme: alt
-      text: Web Dashboard
+      text: Multi-Machine Relay
       link: /guide/relay-self-hosting
     - theme: alt
       text: View on GitHub
       link: https://github.com/gadzan/xacpx
 
 features:
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
-    title: Chat-native control
-    details: Start sessions, switch context, send prompts, and cancel work — all from a message thread.
-    link: /guide/getting-started
-    linkText: Get started
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>'
-    title: Web dashboard
-    details: Self-host the relay hub and drive every instance's sessions — chat, scheduled tasks, orchestration — from one multi-tenant browser dashboard.
+  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>'
+    title: Multi-Agent Workbench
+    details: Split sessions, Direct Bots, Agent groups and roundtables, Trace execution, Git Worktree isolation, terminal, and desktop views.
+    link: /guide/group-usage
+    linkText: Explore the workbench
+  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="7" height="6" rx="1.5"/><rect x="15" y="14" width="7" height="6" rx="1.5"/><path d="M9 7h5a4 4 0 0 1 4 4v3"/><path d="m15 11 3 3 3-3"/></svg>'
+    title: Multi-Machine Remote Agent
+    details: Keep code and files on machine A while the Agent process and model quota run on machine B over an encrypted Relay connection.
     link: /guide/relay-self-hosting
-    linkText: Self-host the hub
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
-    title: acpx transport bridge
-    details: Run agents through the direct acpx CLI transport or the isolated JSON bridge subprocess.
-    link: /development/code-wiki
-    linkText: How it works
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>'
-    title: Extensible channels
-    details: Add first-party channels such as Feishu, Yuanbao, and Discord — or build external plugins — without touching the core console.
-    link: /plugins/development
-    linkText: Build a channel
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>'
-    title: Two-layer sessions
-    details: Logical sessions map your chat context onto real acpx transport sessions — attach or switch live.
-    link: /guide/native-sessions
-    linkText: Native sessions
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>'
-    title: Scheduled tasks
-    details: Queue prompts to fire later with /later — relative or absolute times, temporary or bound sessions.
-    link: /guide/scheduled-tasks
-    linkText: Scheduled tasks
-  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>'
-    title: Multi-agent orchestration
-    details: Delegate sub-tasks across agents and coordinate them through the external MCP surface.
-    link: /reference/external-mcp
-    linkText: Orchestration
+    linkText: Connect your machines
+  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11"/><path d="m12 4 3 3-3 3"/><path d="M20 17H9"/><path d="m12 14-3 3 3 3"/><circle cx="4" cy="7" r="2"/><circle cx="20" cy="17" r="2"/></svg>'
+    title: Seamless In-Session Switching
+    details: Switch models, Agents, or execution machines inside one conversation. Context is parked and handed off automatically.
+    link: /guide/getting-started#seamless-in-session-switching
+    linkText: Switch without losing context
+  - icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6"/><path d="m16 6 6 6-6 6"/><path d="m14 3-4 18"/></svg>'
+    title: Native ACP + Optional Channels
+    details: Claude Code, Codex, OMP, Gemini, and OpenCode run on a native ACP engine. WeChat, Feishu, Discord, and Yuanbao are equal optional plugins.
+    link: /plugins/weixin
+    linkText: See the WeChat plugin
 ---
 
-## What is xacpx?
+## Your agents, without the machinery
 
-xacpx is a chat-channel console for remotely controlling `acpx` agent sessions. It acts as a bridge between your chat application and the agent CLI running on your machine, letting you start, switch, and cancel agent work without leaving your phone.
+xacpx is an open-source workbench for running serious agent work across projects and machines. It is not a chat bridge and it does not depend on an external `acpx` CLI. The runtime speaks ACP directly, so streaming, tools, permissions, model control, and native session attach stay first-class.
 
-You can use xacpx to drive Codex, Claude Code, Gemini, OpenCode, and any other agent that `acpx` supports — all from a familiar messaging interface.
-
-## When to use it
-
-xacpx is the right tool when you want lightweight, on-the-go access to long-running agent sessions. Common scenarios include:
-
-- Monitoring or redirecting an agent while you are away from your desk.
-- Managing several parallel sessions across different projects from a single chat thread.
-- Delegating sub-tasks to other agents without opening a terminal.
-
-If your workflow is entirely local and terminal-based, you do not need xacpx — it adds value specifically through the chat channel layer.
-
-## Core workflow
-
-The typical sequence is four steps:
-
-1. **Start the background daemon** — `xacpx start`
-2. **Create or switch a session** — `/ss codex -d /path/to/project` or `/use <alias>`
-3. **Send plain text prompts** — any message that does not start with `/` is forwarded to the current session
-4. **Check status or cancel** — `/status`, `/cancel`
-
-**Session model.** xacpx maintains two distinct layers of session state. A *logical session* is xacpx-managed: it holds an alias, the chosen agent, a workspace binding, and the per-user chat context. A *transport session* is the actual named `acpx` session running on the backend. `/session new` (or the shorthand `/ss`) creates both at once. `/session attach` creates only the logical session and binds it to a transport session that already exists — useful when you have an `acpx` session running independently and want to hook xacpx's chat layer on top of it without disturbing the existing conversation.
-
-## Supported channels
-
-xacpx ships with WeChat as the built-in default channel. Additional channels are distributed as official plugin packages:
-
-| Channel | Package | Setup |
-|---------|---------|-------|
-| WeChat (built-in) | — | [Getting Started](/guide/getting-started) |
-| Feishu | `@ganglion/xacpx-channel-feishu` | [Feishu guide](/plugins/feishu) |
-| Yuanbao | `@ganglion/xacpx-channel-yuanbao` | [Yuanbao guide](/plugins/yuanbao) |
-| Discord | `@ganglion/xacpx-channel-discord` | [Discord guide](/plugins/discord) |
-
-Third-party channels follow the same plugin interface. Install a channel plugin with `xacpx plugin add <package>`, configure it with `xacpx channel add <name>`, then restart the daemon.
-
-## Web dashboard (relay hub)
-
-Chat is not the only way to drive xacpx. Self-host the **relay hub** — an npm package (`@ganglion/xacpx-relay`) with a multi-tenant web dashboard bundled in — and manage every instance from a single browser tab. Each instance dials into the hub over WebSocket and registers; the hub never owns your sessions, it just fans them out to your browser.
-
-- **Three-pane IM layout** — instance/session tree, live chat stream, and a scheduled-tasks + orchestration panel side by side. English + 中文 UI.
-- **Live markdown streaming** — replies render as they arrive, with tool-call and subagent activity inline; cancel running turns from the browser.
-- **PWA on mobile** — install it to your home screen and it feels like an app.
-- **Trivial to deploy** — one `npm i -g`, one port by default, SQLite via the built-in `node:sqlite`/`bun:sqlite`, no native addons.
-- **Multi-tenant & token-based** — a token IS a user; tokens are stored hashed, and a single access token serves both web login and connector pairing. Onboard others with single-use **invite links** (`xacpx-relay add invite`).
+## One-minute Quick Start
 
 ```bash
-npm i -g @ganglion/xacpx-relay
-xacpx-relay add token   # prints the access token once
-xacpx-relay start       # dashboard + API on :8787
+npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
 ```
 
-See [Self-Hosting the Relay Hub](/guide/relay-self-hosting) for the full walkthrough — pairing, invites, TLS, systemd, and backups.
+Open **http://127.0.0.1:7138**. The local Web workbench needs no Relay Hub and no messaging account.
 
-## Next steps
+## Choose your path
 
-- [Getting Started](/guide/getting-started) — install xacpx, log in, and run your first session
-- [Discord Channel](/plugins/discord) — create a Discord bot, configure the allowlist, and send your first agent prompt
-- [Command Reference](/reference/commands) — full listing of chat commands (`/ss`, `/use`, `/cancel`, and more)
-- [Self-Hosting the Relay Hub](/guide/relay-self-hosting) — run the multi-tenant web dashboard for several instances
-- [Configuration](/reference/configuration) — config file fields, transport options, and workspace/agent registration
-- [Plugin Development](/plugins/development) — build your own channel plugin
+| Local workbench | Multi-machine | Message channels |
+|---|---|---|
+| Run agents on this machine and split your work across sessions. | Keep the repository local while the Agent runs on another machine through Relay Hub. | Add WeChat, Feishu, Discord, or Yuanbao as optional plugins. |
+| [Quick Start](/guide/getting-started) | [Relay Hub](/guide/relay-self-hosting) | [WeChat](/plugins/weixin) · [Feishu](/plugins/feishu) · [Discord](/plugins/discord) · [Yuanbao](/plugins/yuanbao) |
+
+## Local-first by default
+
+Your repositories, configuration, session history, and runtime remain under your control. Add a Relay Hub only when you want cross-machine execution, and add a channel plugin only when you want another messaging surface.

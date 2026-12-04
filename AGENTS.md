@@ -9,7 +9,7 @@ bun run build          # Build CLI to ./dist (outputs cli.js and bridge/bridge-m
 npx tsc --noEmit       # Run TypeScript typecheck
 npm test               # Run typecheck, then all unit tests (tests/unit/**/*.test.ts)
 npm run test:unit      # Alias for above
-npm run test:smoke     # Run smoke tests (tests/smoke/**/*.test.ts) — needs real agent credentials + WeChat
+npm run test:smoke     # Run smoke tests (tests/smoke/**/*.test.ts) — needs real agent credentials + a configured channel
 ```
 
 `transport.permissionMode` defaults to `approve-all` when omitted, so non-interactive prompt turns do not stop on agent permission requests unless the user explicitly configures a stricter policy.
@@ -18,13 +18,14 @@ npm run test:smoke     # Run smoke tests (tests/smoke/**/*.test.ts) — needs re
 
 ```bash
 bun run dev            # Run console in foreground (dev mode)
-bun run login          # Show QR code for WeChat login
-node ./dist/cli.js start   # Start daemon in background
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start               # Start daemon; open http://127.0.0.1:7138
 node ./dist/cli.js status  # Check daemon status
 node ./dist/cli.js stop    # Stop daemon
 ```
 
-**Local dry-run (no WeChat needed):**
+**Local dry-run (no channel needed):**
 
 ```bash
 bun run dry-run --chat-key wx:test -- "/session new demo --agent codex --ws backend" "/status"
@@ -65,7 +66,7 @@ bun run build:channel-relay  # Build relay channel plugin
 
 ### Core Purpose
 
-xacpx is a WeChat console that lets you remotely control ACP agent sessions (Codex, Claude Code, and other ACP drivers). It bridges WeChat messages to agent sessions via `weixin-agent-sdk`, and runs every session itself on its own native ACP runtime.
+xacpx is an open-source, local-first AI coding workbench for multiple agents and multiple machines. The local Web workbench drives ACP agent sessions (Codex, Claude Code, and other ACP drivers) directly through xacpx's own native ACP runtime; optional channel plugins such as WeChat, Feishu, Yuanbao, Discord and Relay connect the same sessions from elsewhere.
 
 ### Execution Model (one engine, one transport)
 
@@ -109,7 +110,7 @@ There are two session concepts:
 
 ## Boundaries (where changes go)
 
-- Core channel work stays inside `src/channels/` — limited to Weixin plus generic channel/plugin infrastructure. New non-Weixin channels must be plugin packages under `packages/channel-*` or external npm plugins.
+- Core channel infrastructure stays inside `src/channels/` — generic channel/plugin seams only. Every concrete channel, including WeChat, is a plugin package under `packages/channel-*` or an external npm plugin.
 - Command semantics live in `src/commands/` (parse + handlers + router).
 - Anything that touches the runtime engine goes through `src/transport/bridge/` and `src/bridge/engine/`; new ACP behaviour belongs in `src/acp/`.
 - Daemon lifecycle lives in `src/daemon/` and should remain compatible with `xacpx start/status/stop`.
@@ -151,7 +152,7 @@ There are two session concepts:
 - **Version numbers and their derived metadata are generated, never hand-edited.** One release writes the same version into ~14 files (manifests, each compatible plugin's `peerDependencies.xacpx` and `minXacpxVersion`, the `@ganglion/xacpx-relay-protocol` ranges, the rmux-bridge platform versions, version literals baked into `tests/unit/packages/**`, and both lockfiles). A miss is green locally and fails only at tag-push time, when tags already exist and some packages may already be published. Use `node ./scripts/release.mjs apply` then `publish`; confirm with `check`. See [`docs/release-automation.md`](docs/release-automation.md).
 - **`node-pty` is a native module** — requires C++ build tools. If `bun install` fails on node-pty, the environment lacks a compiler toolchain.
 - **`CLAUDE.md` is a symlink to `AGENTS.md`** — only edit `AGENTS.md`, never `CLAUDE.md` directly.
-- **Smoke tests need real infrastructure** — `tests/smoke/` requires real agent credentials and real WeChat login. Never run them in CI or automated checks without setup.
+- **Smoke tests need real infrastructure** — `tests/smoke/` requires real agent credentials and a configured channel (for example a paired WeChat plugin). Never run them in CI or automated checks without setup.
 - **Runtime logs**: `~/.xacpx/runtime/app.log` (unified app logger); perf logs: `~/.xacpx/runtime/perf.log`. No separate `/tmp/openclaw` logger.
 
 ## Package Manager

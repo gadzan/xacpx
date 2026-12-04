@@ -122,7 +122,7 @@ xacpx/
 │   ├── channel-yuanbao/
 │   ├── channel-discord/
 │   ├── channel-relay/  # relay hub 连接器插件
-│   ├── channel-web/    # 本机网页控制台（@ganglion/xacpx-channel-web）
+│   ├── channel-web/    # 本地 Web 工作台（@ganglion/xacpx-channel-web）
 │   ├── relay/          # relay hub（bin: xacpx-relay；依赖 @ganglion/xacpx-web 和 @ganglion/xacpx-control-bridge）
 │   ├── relay-protocol/ # 线协议 + DTO（零依赖）
 │   ├── control-bridge/ # 共享控制桥接（@ganglion/xacpx-control-bridge）
@@ -175,7 +175,6 @@ xacpx/
 | `src/config/` | `config.json` 加载 / 写入 / 默认模板 |
 | `src/recovery/` | 缺失可选依赖的自动安装 |
 | `src/logging/` | 有界 `app.log`、级别过滤 |
-| `src/weixin/` | 内置微信频道 + 媒体管线 + 消费者锁 |
 
 ### `packages/` 子包
 
@@ -207,9 +206,9 @@ xacpx 使用 **Bun** 作为主要开发包管理器。锁文件为 `bun.lock`。
 1. `XACPX_PLUGIN_HOME` 环境变量（旧名 `WEACPX_PLUGIN_HOME` 仍作为回退生效）。
 2. 默认值：`~/.xacpx/plugins/`（独立的 `package.json` + `node_modules`；与全局或项目 `node_modules` 隔离）。
 
-### 微信 SDK 解析
+### 微信插件边界
 
-`src/weixin-sdk.ts:loadWeixinSdk` 动态导入仓库内的实现（位于 `src/weixin/`，经 `src/weixin/index.ts` 再导出）。不存在环境变量覆盖，也没有 `weixin-agent-sdk` 包解析：微信运行时随本仓库一起提供。
+微信位于 `packages/channel-weixin/`：SDK、媒体管线、二维码配对、配额管理与 consumer lock 都由插件负责。核心只提供通用 channel/插件注册中心和 `xacpx/plugin-api`。
 
 ## 发布说明
 

@@ -2,19 +2,18 @@
 
 ## Overview
 
-xacpx can run multiple chat channels simultaneously. Each channel receives incoming messages from a different platform and routes them to your agent sessions. Channel configuration is stored in `~/.xacpx/config.json` under the `channels[]` array. Use the CLI to manage channels — editing the JSON directly is supported but not recommended for day-to-day changes.
+xacpx can run the local Web workbench and multiple optional chat channels at the same time. Each channel receives incoming messages from a different surface and routes them to your agent sessions. Channel configuration is stored in `~/.xacpx/config.json` under the `channels[]` array. Use the CLI to manage channels — editing the JSON directly is supported but not recommended for day-to-day changes.
 
-## Built-in and plugin channels
+## Plugin channels
 
-**Built-in:**
+Every channel type is a plugin with the same runtime boundary:
 
-- `weixin` — WeChat channel, authenticated via QR code scan.
-
-**Plugin-provided:**
-
+- `web` — Local Web workbench, provided by `@ganglion/xacpx-channel-web`. The default local interface.
+- `weixin` — WeChat channel, provided by `@ganglion/xacpx-channel-weixin`, authenticated via QR code scan. See [WeChat Channel](/plugins/weixin).
 - `feishu` — Provided by `@ganglion/xacpx-channel-feishu`. Configured with a Feishu self-built application's App ID and App Secret. See [Feishu Channel](/plugins/feishu).
 - `yuanbao` — Provided by `@ganglion/xacpx-channel-yuanbao`. Configured with `appKey` and `appSecret`; includes built-in Yuanbao request signing and WebSocket gateway. See [Yuanbao Channel](/plugins/yuanbao).
 - `discord` — Provided by `@ganglion/xacpx-channel-discord`. Configured with a Discord **Bot Token** and the Gateway; the bot is installed into a server rather than QR-paired. See [Discord Channel](/plugins/discord).
+- `relay` — Provided by `@ganglion/xacpx-channel-relay`, connecting this machine to a multi-machine dashboard.
 
 Third-party channels can be distributed as external npm plugin packages.
 
@@ -26,24 +25,34 @@ To run multiple bots within a single channel type, use the multi-account (`--acc
 
 ## Add a channel
 
-### WeChat
-
-WeChat uses the existing QR-code login model:
+### Local Web workbench
 
 ```bash
-xacpx login    # show the QR code; scan with the WeChat mobile app
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
 xacpx start
 ```
 
-If `channels[]` is absent from your config, xacpx automatically generates an enabled WeChat channel from legacy config keys.
+Open `http://127.0.0.1:7138`. No message account or Relay Hub is required.
 
-Log out of WeChat only:
+### WeChat
+
+WeChat is provided by the optional `@ganglion/xacpx-channel-weixin` plugin:
 
 ```bash
-xacpx logout
+xacpx plugin add @ganglion/xacpx-channel-weixin
+xacpx channel add weixin
+xacpx channel login weixin
+xacpx restart
 ```
 
-`login` and `logout` only affect WeChat. They do not interact with Feishu or Yuanbao credentials.
+`xacpx channel login weixin` prints a QR code; scan it with WeChat to pair. The top-level `xacpx login` / `xacpx logout` commands have been removed, along with the legacy `weacpx-compat` package. To reset pairing, remove and re-add the channel:
+
+```bash
+xacpx channel rm weixin
+xacpx channel add weixin
+xacpx channel login weixin
+```
 
 ### Feishu
 
@@ -306,7 +315,7 @@ xacpx restart
 **Run WeChat and Feishu simultaneously:**
 
 ```bash
-xacpx login                              # authenticate WeChat first
+xacpx channel login weixin             # authenticate WeChat first
 xacpx plugin add @ganglion/xacpx-channel-feishu
 xacpx channel add feishu --app-id cli_xxx --app-secret your_secret
 xacpx restart

@@ -1,25 +1,37 @@
 # CLI Reference
 
 These commands run in a terminal on the machine where xacpx is installed. For chat
-commands (sent inside WeChat / Feishu / Yuanbao), see [commands.md](./commands.md).
+commands (sent inside an optional WeChat / Feishu / Yuanbao / Discord channel), see
+[commands.md](./commands.md).
+
+## Local Web quick start
+
+```bash
+npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
+```
+
+Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; no chat channel or Relay Hub is required.
 
 ## All commands
 
 | Command | Description |
 |------|------|
-| `xacpx login` | Log in to WeChat |
-| `xacpx logout` | Clear the WeChat login credentials saved on this machine |
 | `xacpx run` | Run in the foreground, useful for debugging |
 | `xacpx start` | Start the service in the background |
 | `xacpx status` | Show background status, PID, config path, and log path |
 | `xacpx stop` | Stop the background instance |
 | `xacpx restart` | Restart the background instance so channel config changes take effect |
 | `xacpx update [--all\|<name>]` | Check and update xacpx and installed plugins; when plugins are installed, it interactively lets you choose what to update |
-| `xacpx channel list\|show\|add\|rm\|enable\|disable [--account <id>]` | Manage message channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
+| `xacpx channel list\|show\|add\|rm\|enable\|disable [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
+| `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
 | `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | Manage plugins: list/install/update/remove, toggle, run `doctor`, or list official packages with `known` |
+| `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | Install, add, and pair the optional WeChat channel |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | Install and add the Feishu channel; prompts for Feishu app credentials |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | Install and add the Yuanbao channel; prompts for Yuanbao appKey/appSecret |
-| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | Install and add the local web console at `127.0.0.1:7138`; accepts `--host`, `--port`, `--token`, `--no-terminal` |
+| `xacpx plugin add @ganglion/xacpx-channel-web && xacpx channel add web` | Install and add the local Web workbench at `127.0.0.1:7138`; accepts `--host`, `--port`, `--token`, `--no-terminal` |
 | `xacpx doctor` | Run environment diagnostics |
 | `xacpx version` | Show the current version |
 | `xacpx agent list` | List agents registered on this machine |
@@ -71,7 +83,7 @@ The commands use the runtime's normal fence directory settings. `--fence-dir <pa
 
 ## `workspace` CLI
 
-`xacpx workspace` maintains the `workspaces` config in `~/.xacpx/config.json` on your local machine. It's good for registering frequently used project directories in the terminal first, then referencing them directly in WeChat with `--ws <name>`.
+`xacpx workspace` maintains the `workspaces` config in `~/.xacpx/config.json` on your local machine. It's good for registering frequently used project directories in the terminal first, then referencing them directly in the Web workbench or a connected channel with `--ws <name>`.
 
 | Command | Description |
 |------|------|
@@ -94,7 +106,7 @@ xacpx ws list
 xacpx ws rm frontend
 ```
 
-Once registered, you can use it directly in WeChat:
+Once registered, you can use it directly in the Web workbench or a connected channel:
 
 ```text
 /ss codex --ws backend
@@ -193,4 +205,4 @@ Notes:
 - In a non-interactive environment, updating the core or plugins needs explicit confirmation: use `xacpx update --all`, or name the target with `xacpx update <name>`.
 - `update` covers the core package and channel plugins; to manage a single plugin's version directly, see `xacpx plugin update <name>` ([plugin-development.md](./plugin-development.md)).
 - After updating, run `xacpx restart` so a running daemon loads the new version.
-- Cross-package rename migration: this project was renamed `weacpx` → `xacpx`. If you still have the legacy `weacpx` package installed, running `weacpx update` will offer to migrate you across to `xacpx` automatically (you confirm the switch). Already on `xacpx`? Just use `xacpx update` as a normal self-update.
+- The legacy `weacpx-compat` package has been removed. Install `@ganglion/xacpx` and the channel plugins you need directly.

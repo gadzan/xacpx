@@ -133,7 +133,7 @@ xacpx/
 | `src/main.ts` | `buildApp()` 装配运行时；`resolveRuntimePaths()` 路径解析 | `buildApp` |
 | `src/run-console.ts` | 启动序列：构建 runtime → 必需的核心 ownership lock → reconcile/reap → daemon ready → channel/scheduler start | `runConsole()` |
 | `src/console-agent.ts` | 把入站消息桥接到 router | `ConsoleAgent` |
-| `src/channels/` | 频道注册中心；内置 weixin；暴露 `MessageChannelRuntime` 给插件 | `channels/types.ts`、`channels/plugin.ts` |
+| `src/channels/` | 频道注册中心与通用 `MessageChannelRuntime` 基础设施；所有具体频道都是插件 | `channels/types.ts`、`channels/plugin.ts` |
 | `src/commands/` | 命令解析 + handler + router | `command-router.ts`、`parse-command.ts` |
 | `src/sessions/` | 逻辑会话（state.json 持久化）+ AsyncMutex 串行化 | `session-service.ts` |
 | `src/transport/` | 单一 transport（`BridgeTransport`）+ 共享的 agent 面向管线（prompt、media、tool event、native 历史） | `transport/types.ts`、`bridge/`、`streaming-prompt.ts`、`native-session-history.ts` |
@@ -151,10 +151,7 @@ xacpx/
 | `src/logging/` | bounded `app.log`、按级别过滤 | `app-logger.ts` |
 | `src/formatting/` | 出站文本/任务渲染 | — |
 | `src/util/` | `writePrivateFileAtomic` + `proper-lockfile` 等通用工具 | `private-file.ts` |
-| `src/weixin/` | 内置 weixin 频道 + 媒体管线 + consumer lock | `monitor/`、`messaging/` |
-| `src/weixin-sdk.ts` | weixin SDK 加载器，动态导入仓库内的 `src/weixin/` 实现（无环境变量覆盖） | `loadWeixinSdk()` |
 | `src/dry-run.ts` | 不连 IM 跑 router 的入口 | `bun run dry-run` |
-| `src/login.ts` | 微信扫码登录流程 | `xacpx login` |
 | `src/doctor/` | `xacpx doctor` 诊断套件 | — |
 
 ### `packages/` 子包
@@ -352,9 +349,9 @@ bun run dry-run --chat-key wx:test -- \
 
 当托管 release 不是本构建随附的版本时，对版本敏感的契约（例如只读执行证明）会 fail-closed。
 
-### weixin SDK
+### 微信插件边界
 
-`src/weixin-sdk.ts:loadWeixinSdk` 动态导入仓库内实现（位于 `src/weixin/`，经 `src/weixin/index.ts` 再导出）。没有环境变量覆盖，也没有 `weixin-agent-sdk` 包解析：微信运行时随本仓库一起提供。
+微信位于 `packages/channel-weixin/`：SDK、媒体管线、二维码配对、配额管理与 consumer lock 都由插件负责。核心只提供通用 channel/插件注册中心和 `xacpx/plugin-api`。
 
 ### 插件 home
 

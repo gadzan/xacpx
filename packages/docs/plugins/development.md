@@ -192,7 +192,7 @@ async login(): Promise<string> {
 
 Interactive channels (WeChat QR scan) block here until login completes. If your channel never needs interactive login, set `cliProvider.supportsLogin` to `false`.
 
-**`logout()`** — **Destructive credential removal.** It is reached only through the explicit `xacpx logout` CLI path — never as part of a normal shutdown or a re-login. Signature: `logout(): void | Promise<void>`. Because it wipes stored credentials, the user must re-run `login()` / `xacpx channel add <type>` to reconnect, so never call it from your own teardown paths.
+**`logout()`** — **Destructive credential removal.** It is reached only through an explicit channel removal (`xacpx channel rm <type>`) — never as part of a normal shutdown or a re-login. Signature: `logout(): void | Promise<void>`. Because it wipes stored credentials, the user must re-run `login()` / `xacpx channel add <type>` to reconnect, so never call it from your own teardown paths.
 
 **`start(input)`** — The entry point for the channel to begin receiving messages. See [Inbound messages](#inbound-messages) below.
 
@@ -488,7 +488,7 @@ export interface ChannelCliProvider {
 All behavior of `xacpx channel add <type>` is driven by the CLI provider. Method contracts:
 
 - **`type` / `displayName`** — `type` must match `ChannelPluginDefinition.type`. `displayName` is used in interactive prompts (e.g. `"Feishu"`).
-- **`supportsLogin`** — `true` means `xacpx login` will trigger interactive credential acquisition (currently only WeChat). `false` means all credentials are passed via `channels[].options`.
+- **`supportsLogin`** — `true` means `xacpx channel login <type>` will trigger interactive credential acquisition (currently only WeChat). `false` means all credentials are passed via `channels[].options`.
 - **`parseAddArgs(args)`** — Parse CLI flags from `xacpx channel add feishu --app-id x --app-secret y`. Return `{ ok: true; input: ChannelCliInput }` or `{ ok: false; message: string }`. Do not throw — always use `ok: false` for errors. Unrecognized flags must immediately return `ok: false`.
 - **`buildDefaultConfig(input)`** — Convert the fully-filled `ChannelCliInput` into a `ChannelRuntimeConfig` suitable for writing to `~/.xacpx/config.json`. `id` must equal `type`.
 - **`validateConfig(config)`** — Return an array of validation issues (never throw). Two kinds: `{ kind: "missing-required-field"; flag: string; message: string }` and `{ kind: "invalid-config"; message: string }`. The `flag` field of `missing-required-field` is the CLI flag that is missing (e.g. `"--app-id"`).

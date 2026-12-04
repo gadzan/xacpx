@@ -1,13 +1,24 @@
 # CLI Commands
 
-These commands run in a terminal on your computer (the `xacpx` executable). For the chat (slash) commands you send inside WeChat/Feishu/Yuanbao, see [Commands](/reference/commands).
+These commands run in a terminal on your computer (the `xacpx` executable). For the chat (slash) commands you send inside an optional WeChat/Feishu/Yuanbao/Discord channel, see [Commands](/reference/commands).
+
+## Local Web quick start
+
+```bash
+npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+xacpx start
+```
+
+Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; no message channel or Relay Hub is required.
 
 ## Overview
 
 ```
-xacpx login | logout | run | start | status | stop | restart
+xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
-xacpx channel | ch  list | show | add | rm | enable | disable  [--account <id>]
+xacpx channel | ch  list | show | add | login | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | update | remove | enable | disable | doctor | known
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
@@ -24,16 +35,14 @@ xacpx orphans kill --confirm
 
 | Command | Description |
 |---|---|
-| `xacpx login` | Log in to WeChat (shows a QR code to scan) |
-| `xacpx logout` | Clear the WeChat login credentials saved on this machine |
-| `xacpx run` | Run the console in the foreground (useful for debugging) |
+| `xacpx run` | Run the workbench in the foreground (useful for debugging) |
 | `xacpx start` | Start the service in the background |
 | `xacpx status` | Show background status, PID, config path, and log path |
 | `xacpx stop` | Stop the background instance |
 | `xacpx restart` | Restart the background instance so channel/config changes take effect |
 | `xacpx version` | Show the current version |
 
-The first time you run `xacpx start` or `xacpx run` with no sessions, workspaces, or plugins, the CLI asks whether to register the current directory as a workspace and lets you pick a built-in agent template, then creates the initial acpx session through the normal session-creation flow.
+The first time you run `xacpx start` or `xacpx run` with no sessions, workspaces, or plugins, the CLI asks whether to register the current directory as a workspace and lets you pick a built-in agent template, then creates the initial Agent session through the normal session-creation flow.
 
 ## Updating — `xacpx update`
 
@@ -49,17 +58,18 @@ xacpx update <name>     # update a single target (the core, or a specific plugin
 - In a non-interactive environment, updating the core or plugins needs explicit confirmation: use `--all`, or name the target with `xacpx update <name>`.
 - To manage a single plugin's version directly, use `xacpx plugin update <name>` (see [Channels](#channels-xacpx-channel) / [Plugins](#plugins-xacpx-plugin) below).
 - After updating, run `xacpx restart` so a running daemon loads the new version.
-- **Cross-package rename migration:** the project was renamed from `weacpx` to `xacpx`. Only legacy `weacpx` installs run `weacpx update`, which offers to migrate you across to `xacpx` automatically (you confirm the switch). If you are already on `xacpx`, just run `xacpx update` as a normal self-update.
+- The legacy `weacpx-compat` package has been removed. Install `@ganglion/xacpx` and the channel plugins you need directly.
 
 ## Channels — `xacpx channel`
 
-`xacpx channel` (alias `ch`) manages the message channels configured in `~/.xacpx/config.json`. WeChat is built in; Feishu, Yuanbao, and third-party channels are added as plugins first (see [Plugins](#plugins-xacpx-plugin)).
+`xacpx channel` (alias `ch`) manages the channels configured in `~/.xacpx/config.json`. Every channel type is a plugin: the local Web workbench (`web`), WeChat (`weixin`), Feishu, Yuanbao, Discord and Relay. Install the plugin first (see [Plugins](#plugins-xacpx-plugin)), then add the channel.
 
 | Command | Description |
 |---|---|
 | `xacpx channel list` | List configured channels |
 | `xacpx channel show <name>` | Show one channel's resolved configuration |
 | `xacpx channel add <name>` | Add a channel; prompts for the required credentials |
+| `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
 | `xacpx channel rm <name>` | Remove a channel |
 | `xacpx channel enable <name>` | Enable a configured channel |
 | `xacpx channel disable <name>` | Disable a channel without removing its config |

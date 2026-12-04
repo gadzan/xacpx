@@ -6,7 +6,7 @@
 
 Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个干净的已注册 Git root，并使用托管的成员目录；没有任意路径覆盖。通过 Control/Relay 显式执行 preview/integration/recovery/cleanup 需要 `files.writeEnabled: true`。agent 权限与 Phase 10B 效果策略保持独立。详见 [托管 worktree](../conversation-runtime.md#managed-worktrees-and-explicit-integration-phase-10c)。
 
-如果你想管理微信/飞书消息频道，请看 [`docs/channel-management.md`](./channel-management_zh.md)。如果你想在聊天里直接修改一部分配置，而不是手改 JSON，请看 [`docs/config-command.md`](./config-command_zh.md)。
+如果你想管理本地 Web 工作台或可选消息频道，请看 [`docs/channel-management.md`](./channel-management_zh.md)。如果你想在聊天里直接修改一部分配置，而不是手改 JSON，请看 [`docs/config-command.md`](./config-command_zh.md)。
 
 ## 完整示例
 
@@ -40,7 +40,7 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
     "replyMode": "verbose"
   },
   "channels": [
-    { "id": "weixin", "type": "weixin", "enabled": true }
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
   ],
   "plugins": [],
   "agents": {
@@ -84,7 +84,7 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
 
 ## `transport`
 
-xacpx 如何运行 agent 会话。一个回合始终经过：`BridgeTransport` → bridge 子进程 → 原生 ACP `RuntimeEngine` → 你的 agent。这条路径中没有外部 CLI。
+xacpx 如何运行 agent 会话。一个回合始终经过原生 ACP 运行时：`BridgeTransport` → bridge 子进程 → `RuntimeEngine` → 你的 ACP Agent。`acpx-bridge` 是历史配置键名，执行路径中没有外部 `acpx` CLI 或依赖。
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -204,7 +204,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ### `logging.perf`
 
-开启后，xacpx 会把 Weixin 入站消息从收到到最终出站完成（文本 final；如有媒体则包含媒体发送完成）的关键耗时写入独立文件 `~/.xacpx/runtime/perf.log`。每个 checkpoint 一行，最后有 `turn.done` 汇总行。
+开启后，xacpx 会把已接入 channel 的关键耗时写入独立文件 `~/.xacpx/runtime/perf.log`。Channel 插件可以接入同一条 trace 边界；每个 checkpoint 一行，最后有 `turn.done` 汇总行。
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
@@ -213,7 +213,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 | `maxFiles` | `number` | 否 | 保留的滚动 perf.log 文件数，默认 `3`；`0` 表示超过大小后直接删除当前文件 |
 | `retentionDays` | `number` | 否 | 过期滚动 perf.log 清理天数，默认 `7` |
 
-注意：`logging.perf.enabled` 在 `buildApp()` 时绑定，修改该配置后需要重启 daemon 才会生效。当前只有内置 Weixin channel 接入 perf trace；其它插件 channel 即使开启该开关也不会写入自己的 turn。Weixin 出站媒体会记录 `reply.media_sent` / `reply.media_done`，耗时包含本地安全校验、上传到 Weixin CDN 以及发送媒体消息的总耗时；不细分上传与发送阶段。
+注意：`logging.perf.enabled` 在 `buildApp()` 时绑定，修改该配置后需要重启 daemon。Channel 必须显式发出 perf 检查点，才会出现在该日志中。
 
 ---
 
@@ -285,8 +285,8 @@ xacpx restart
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `id` | `string` | 是 | 频道唯一标识（必须非空且在 `channels[]` 中唯一；唯一内置频道是 `"weixin"`；插件注册的类型如 `"feishu"`、`"yuanbao"`、`"discord"`、`"relay"`）。核心不要求 `id === type` —— 这个相等性是各插件自己的约定（元宝 provider 对自己强制这一点）；飞书/Discord 等多账号插件每个账号使用不同的 id |
-| `type` | `string` | 是 | 频道类型。内置频道类型只有 `"weixin"`。`"feishu"` 由 `@ganglion/xacpx-channel-feishu` 提供，`"yuanbao"` 由 `@ganglion/xacpx-channel-yuanbao` 提供；其它类型由已安装插件提供 |
+| `id` | `string` | 是 | 频道唯一标识。核心当前要求 `id === type`；同类型的多个 bot 通过插件的 `accounts` 配置，而不是额外的 `channels[]` 条目。 |
+| `type` | `string` | 是 | 已安装插件注册的频道类型，例如 `web`、`weixin`、`feishu`、`yuanbao`、`discord` 或 `relay`。 |
 | `enabled` | `boolean` | 否 | 是否启用。默认 `true` |
 | `replyMode` | `"stream"` \| `"final"` \| `"verbose"` | 否 | 按频道的默认回复模式。设置后会覆盖该频道的全局 `channel.replyMode`；不填时该频道回退到 `channel.replyMode`。按会话的 `/replymode` 覆盖仍然优先于它。 |
 | `ownerIds` | `string[]` | 否 | 按频道配置的受信 owner 发送者 id 列表，见 [`channel.ownerIds`](#channelownerids)。来自这些发送者的群聊消息可以通过 owner 门槛的命令鉴权。 |
@@ -392,9 +392,9 @@ xacpx restart
 
 **安装 / 排查**：[`desktop-rfb-setup.md`](../desktop-rfb-setup.md) —— 各平台 VNC server 配置（TightVNC / TigerVNC / x11vnc / WayVNC）、锁屏与 UAC 限制，以及打开时的错误码表。
 
-### 微信频道扩展配置（`openclaw.json`）
+### 微信插件扩展配置（`openclaw.json`）
 
-内置 weixin 频道的 `options` 当前为空对象；以下字段从单独的 `openclaw.json` 文件读取（路径默认 `~/.xacpx/state/openclaw.json`，可用环境变量 `OPENCLAW_CONFIG` 覆盖）。这是 xacpx 从 openclaw 沿用过来的扩展点，**与主 `~/.xacpx/config.json` 不是同一个文件**。
+可选插件 `@ganglion/xacpx-channel-weixin` 从单独的 `openclaw.json` 读取 provider 扩展设置（默认 `~/.xacpx/state/openclaw.json`，可用 `OPENCLAW_CONFIG` 覆盖）。这不是主 `~/.xacpx/config.json`。
 
 文件根形如：
 ```json
@@ -422,20 +422,25 @@ xacpx restart
 
 ### 示例
 
-仅微信：
+本地 Web 工作台：
 
 ```json
 {
+  "plugins": [{ "name": "@ganglion/xacpx-channel-web", "enabled": true }],
   "channels": [
-    { "id": "weixin", "type": "weixin", "enabled": true }
+    { "id": "web", "type": "web", "enabled": true, "options": { "host": "127.0.0.1", "port": 7138 } }
   ]
 }
 ```
 
-微信 + 飞书：
+微信 + 飞书（两个插件都必须先安装）：
 
 ```json
 {
+  "plugins": [
+    { "name": "@ganglion/xacpx-channel-weixin", "enabled": true },
+    { "name": "@ganglion/xacpx-channel-feishu", "enabled": true }
+  ],
   "channels": [
     { "id": "weixin", "type": "weixin", "enabled": true },
     {
@@ -512,7 +517,7 @@ xacpx channel add <channel-type>
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `driver` | `string` | 是 | agent 驱动类型。xacpx 通过 [src/acp/agent-registry.ts](../src/acp/agent-registry.ts) 中的表将其映射为启动方式 |
+| `driver` | `string` | 是 | agent 驱动类型。xacpx 通过 [src/acp/agent-registry.ts](../../src/acp/agent-registry.ts) 中的表将其映射为启动方式 |
 | `command` | `string` | 否 | 显式指定 agent 的原始命令。优先级最高，包括高于 xacpx 托管的 Codex/Claude adapter pin。**与 `argv` 互斥**。Windows 上新建的多 token `command` 无法无损启动 —— 请改用 `argv`（见下）。历史 session 的 `transport_agent_command` 在能无损往返时仍按记录启动；否则会话 fail closed，直到被重写 |
 | `argv` | `string[]` | 否 | 精确的可执行文件 + 参数边界（如 `["C:\\Program Files\\agent.exe", "--acp", ...]`）。首元素必须是非空可执行文件；每个元素原样传给 agent（空格、反斜杠、空字符串均保留）。**与 `command` 互斥**。这是 Windows 上唯一无损的启动形式。修改 `argv` 会产生新的会话 identity（内容寻址 alias）；旧 session 保留其记录的 identity |
 | `model` | `string` | 否 | 该 agent 会话的默认 LLM 模型 id（如 `gpt-5.2[high]`），作为会话的初始模型应用。会话级模型（`/session new --model` 或 `/model`）会覆盖它。不填时使用 agent adapter 的默认值 |

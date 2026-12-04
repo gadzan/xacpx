@@ -318,7 +318,7 @@ Only interactive channels (WeChat QR-code login) need to run the QR code flow he
 
 ### `logout(): void`
 
-**Destructive**: remove stored credentials, disconnect persistent connections, and clear in-memory sessions. It is reached only when the user explicitly runs `xacpx logout` — never as part of a normal daemon shutdown. **Must be reentrant.**
+**Destructive**: remove stored credentials, disconnect persistent connections, and clear in-memory sessions. It is reached only when the user explicitly removes the channel (`xacpx channel rm <type>`) — never as part of a normal daemon shutdown. **Must be reentrant.**
 
 One legacy exception: for channels that do **not** implement `stop()`, the daemon shutdown path falls back to `logout()`. If you rely on that fallback, `logout()` must not delete anything the user would have to re-acquire interactively (re-login, re-scan QR). New plugins should implement `stop()` and keep credential removal exclusively in `logout()`.
 
@@ -669,7 +669,7 @@ All behavior of `xacpx channel add <type>` is determined by the cliProvider. The
 
 ### `supportsLogin: boolean`
 
-- `true`: requires `xacpx login` for interactive credential acquisition (currently WeChat only).
+- `true`: requires interactive credential acquisition through `xacpx channel login <type>` (currently WeChat only).
 - `false`: all credentials are configured via `channels[].options`.
 
 ### `parseAddArgs(args): ChannelCliParseResult`
@@ -906,7 +906,7 @@ Every plugin command accepts `--restart` / `--no-restart`, and by default asks i
 8. SIGTERM / SIGINT: abortSignal aborted → dispose/reap while ownership remains held → registry.stopAll: channel.stop?() (fallback: logout()) → release every channel fence in reverse order, then the core lock → daemon exit
 ```
 
-Normal exit goes through `abortSignal` plus the non-destructive `stop()`; the destructive `logout()` is triggered only when `xacpx logout` is explicitly invoked — except as the shutdown fallback for legacy channels that do not implement `stop()`.
+Normal exit goes through `abortSignal` plus the non-destructive `stop()`; the destructive `logout()` is triggered only by an explicit credential-removal command such as `xacpx channel rm <type>` — except as the shutdown fallback for legacy channels that do not implement `stop()`.
 
 ### 16.3 Module cache semantics (developer must-read)
 

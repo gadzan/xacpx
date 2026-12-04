@@ -1,251 +1,181 @@
-# xacpx
+<p align="center">
+  <img src="./xacpx_banner.png" alt="xacpx — Local-first, multi-agent, multi-machine AI coding workbench" width="100%" />
+</p>
 
-![xacpx.png](xacpx_banner.png)
+<h1 align="center">xacpx</h1>
 
-> Remotely drive Codex, Claude Code, and other ACP agent sessions from WeChat, Feishu, Yuanbao, or Discord.
+<p align="center">
+  <strong>Local-first, Multi-Agent &amp; Multi-Machine AI Coding Workbench</strong><br />
+  Open source. Native ACP. Your code stays yours.
+</p>
 
-[![npm](https://img.shields.io/npm/v/@ganglion/xacpx?style=flat-square)](https://www.npmjs.com/package/@ganglion/xacpx)
-[![Node.js Version](https://img.shields.io/node/v/@ganglion/xacpx?style=flat-square)](https://nodejs.org)
-[![zread](https://img.shields.io/badge/Ask_Zread-_.svg?style=flat-square&color=00b0aa&labelColor=000000&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHBhdGggZD0iTTQuOTYxNTYgMS42MDAxSDIuMjQxNTZDMS44ODgxIDEuNjAwMSAxLjYwMTU2IDEuODg2NjQgMS42MDE1NiAyLjI0MDFWNC45NjAxQzEuNjAxNTYgNS4zMTM1NiAxLjg4ODEgNS42MDAxIDIuMjQxNTYgNS42MDAxSDQuOTYxNTZDNS4zMTUwMiA1LjYwMDEgNS42MDE1NiA1LjMxMzU2IDUuNjAxNTYgNC45NjAxVjIuMjQwMUM1LjYwMTU2IDEuODg2NjQgNS4zMTUwMiAxLjYwMDEgNC45NjE1NiAxLjYwMDFaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00Ljk2MTU2IDEwLjM5OTlIMi4yNDE1NkMxLjg4ODEgMTAuMzk5OSAxLjYwMTU2IDEwLjY4NjQgMS42MDE1NiAxMS4wMzk5VjEzLjc1OTlDMS42MDE1NiAxNC4xMTM0IDEuODg4MSAxNC4zOTk5IDIuMjQxNTYgMTQuMzk5OUg0Ljk2MTU2QzUuMzE1MDIgMTQuMzk5OSA1LjYwMTU2IDE0LjExMzQgNS42MDE1NiAxMy43NTk5VjExLjAzOTlDNS42MDE1NiAxMC42ODY0IDUuMzE1MDIgMTAuMzk5OSA0Ljk2MTU2IDEwLjM5OTlaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik0xMy43NTg0IDEuNjAwMUgxMS4wMzg0QzEwLjY4NSAxLjYwMDEgMTAuMzk4NCAxLjg4NjY0IDEwLjM5ODQgMi4yNDAxVjQuOTYwMUMxMC4zOTg0IDUuMzEzNTYgMTAuNjg1IDUuNjAwMSAxMS4wMzg0IDUuNjAwMUgxMy43NTg0QzE0LjExMTkgNS42MDAxIDE0LjM5ODQgNS42MDE1NiAxNC4zOTg0IDQuOTYwMVYyLjI0MDFDMTQuMzk4NCAxLjg4NjY0IDE0LjExMTkgMS42MDAxIDEzLjc1ODQgMS42MDAxWiIgZmlsbD0iI2ZmZiIvPgo8cGF0aCBkPSJNNCAxMkwxMiA0TDQgMTJaIiBmaWxsPSIjZmZmIi8%2BCjxwYXRoIGQ9Ik00IDEyTDEyIDQiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K&logoColor=ffffff)](https://zread.ai/gadzan/xacpx)
-[![License](https://img.shields.io/npm/l/@ganglion/xacpx?style=flat-square)](./LICENSE)
+<p align="center">
+  <a href="https://www.npmjs.com/package/@ganglion/xacpx"><img src="https://img.shields.io/npm/v/@ganglion/xacpx?style=flat-square" alt="npm" /></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/node/v/@ganglion/xacpx?style=flat-square" alt="Node.js" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/@ganglion/xacpx?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/gadzan/xacpx/stargazers"><img src="https://img.shields.io/github/stars/gadzan/xacpx?style=flat-square" alt="GitHub stars" /></a>
+</p>
 
-English · **[中文](./docs/zh/README_zh.md)**
+<p align="center">
+  English · <a href="./docs/zh/README_zh.md"><strong>中文</strong></a>
+</p>
 
-## What is this
+---
 
-`xacpx` is a tool that lets you control ACP agents such as Codex / Claude Code / Gemini / OpenCode directly from WeChat, Feishu, Yuanbao, or Discord. It connects chat messages to your agent sessions through its own ACP runtime, so you can, right from your phone:
+## One workbench. Every agent. Any machine.
 
-- Create and switch between sessions
-- Have the agent keep working in a specific project directory
-- View streaming replies, final results, and tool-call summaries
-- Adjust permission policies
-- Orchestrate multiple agents when needed
+xacpx is an open-source AI coding workbench for people who run more than one agent, more than one project, or more than one machine.
 
-If you need to code or work remotely on a temporary basis, `xacpx` gives you a fast, convenient **remote entry point** so you can get things done from WeChat or Feishu anytime, anywhere.
+It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents directly through a native ACP engine** — there is no external `acpx` CLI or transport dependency. Open a local Web workbench, split your work across sessions and machines, and move between agents without losing the thread.
 
-Chat isn't the only entry point: xacpx also ships a self-hostable **[relay hub](#self-hosted-relay-hub--web-dashboard)** — a multi-tenant web dashboard that drives every one of your xacpx instances from a single browser tab (installable as a PWA on your phone).
+## Four core capabilities
 
-> For everyday use, remember `/ss` first: it creates or reuses an xacpx logical session. If you want to attach to an existing native session of a local agent such as Codex, use `/ssn`; see [native sessions](./docs/native-sessions.md).
+| | |
+|---|---|
+| **Multi-Agent Workbench** | Split multiple sessions side by side, run Direct Bots, route Agent groups and roundtables, inspect Trace execution, isolate work in Git Worktrees, and use the built-in terminal and desktop views. |
+| **Multi-Machine Remote Agent** | Keep source code and files on machine A while the Agent process and model quota run on machine B. Relay Hub provides an encrypted, direct connection between them. |
+| **Seamless In-Session Switching** | Switch models, Agents, or execution machines inside the same conversation. xacpx parks the current engine and hands off context automatically. |
+| **Native ACP + Optional Channels** | A native ACP engine at the core. WeChat, Feishu, Discord, and Yuanbao are equal, optional channel plugins — install only what you use. |
 
-## 5-minute quick start
+## Quick Start — local Web workbench
 
-### Prerequisites
-
-- Node.js 22.13+ or Bun
-- A working agent CLI you intend to use, such as Codex / Claude Code / Gemini / OpenCode
-- A phone with WeChat, Feishu, Yuanbao, or Discord installed
-
-> The WeChat channel works on top of `weixin-agent-sdk`, the Feishu channel uses Feishu custom-app credentials, the Yuanbao channel uses `appKey` / `appSecret`, and the Discord channel uses a Discord Bot Token over the Gateway (a bot installed into a server, not QR-paired); the underlying agent sessions are driven by `acpx`. Normally you don't need to install `acpx` globally.
-
-### Install
+**Prerequisites:** Node.js 22.13+ or Bun, plus an authenticated Agent CLI such as Claude Code, Codex, OMP, Gemini, or OpenCode.
 
 ```bash
 npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-# or
-bun add -g @ganglion/xacpx
+
+# Add the local Web workbench
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
+
+# Start the background service
+xacpx start
 ```
 
-### Log in and start
+Open **http://127.0.0.1:7138** and start working.
+
+The local workbench runs on your machine. No Relay Hub, chat account, or phone is required.
+
+### What to do first
+
+1. Register a project workspace or choose an existing directory.
+2. Create a session with your Agent of choice.
+3. Split the pane to run another Agent or project in parallel.
+4. Switch model, Agent, or execution machine from the same conversation when the task changes.
+
+## Cross-machine collaboration
+
+Run the Agent where the credentials and compute live, while keeping the repository on the machine in front of you.
 
 ```bash
-xacpx login    # shows a QR code; scan it with WeChat
-xacpx start    # start the background service
+# On the Relay Hub host
+npm install -g @ganglion/xacpx-relay
+xacpx-relay add token
+xacpx-relay start
+
+# On each machine you want to connect
+xacpx plugin add @ganglion/xacpx-channel-relay
+xacpx channel add relay --url wss://relay.example.com --token <access-token> --name my-box
+xacpx restart
 ```
 
-To use Feishu or Yuanbao instead of WeChat, see "Other channels" below first.
+Code and files remain on the local machine. The remote machine contributes the Agent process and its model quota. Relay Hub brokers the encrypted connection and never owns your sessions.
 
-### Create your first session in WeChat
+On each machine that should execute work for another, enable `remoteExecution` in `~/.xacpx/config.json` and allow the agents it may run:
 
-Send these messages in WeChat:
+```json
+{ "remoteExecution": { "enabled": true, "allowedAgents": ["codex", "claude"] } }
+```
+
+See the [Relay Hub guide](https://gadzan.github.io/xacpx/guide/relay-self-hosting) for pairing, invites, TLS, and deployment.
+
+## Optional message channels
+
+Channels are plugins, not the product. Install the same workbench and add only the messaging surfaces you want.
+
+| Channel | Package | First setup |
+|---|---|---|
+| WeChat | `@ganglion/xacpx-channel-weixin` | `xacpx plugin add @ganglion/xacpx-channel-weixin` → `xacpx channel add weixin` → `xacpx channel login weixin` |
+| Feishu | `@ganglion/xacpx-channel-feishu` | `xacpx plugin add @ganglion/xacpx-channel-feishu` → `xacpx channel add feishu` |
+| Discord | `@ganglion/xacpx-channel-discord` | `xacpx plugin add @ganglion/xacpx-channel-discord` → `xacpx channel add discord` |
+| Yuanbao | `@ganglion/xacpx-channel-yuanbao` | `xacpx plugin add @ganglion/xacpx-channel-yuanbao` → `xacpx channel add yuanbao` |
+
+Restart after adding a channel:
+
+```bash
+xacpx restart
+```
+
+Then use the same session commands from your channel:
 
 ```text
 /ss codex -d /absolute/path/to/your/repo
 /help
 ```
 
-Then just send plain text:
+Full credentials, access policies, and troubleshooting: [Channel Management](./docs/channel-management.md). Build your own channel: [Plugin Development](./docs/plugin-development.md).
+
+> The legacy `weacpx-compat` package has been removed. WeChat is now a standalone plugin, and the top-level `xacpx login` / `xacpx logout` commands are no longer part of the product surface.
+
+## Built for real agent work
+
+- **Native ACP engine** — direct `@agentclientprotocol/sdk` runtime with streaming output, tool events, permissions, model/effort control, and native session attach.
+- **Conversation-first** — Direct Bot and Group conversations persist independently from any channel, with durable timelines and execution traces.
+- **Remote by design** — explicit execution-machine identity, encrypted Relay routing, and context handoff across machines.
+- **Local-first** — your repositories, configuration, session history, and runtime stay under your control.
+- **Extensible** — channel plugins share one generic runtime boundary; the core does not special-case a messaging vendor.
+
+## Everyday CLI
+
+| Command | Purpose |
+|---|---|
+| `xacpx start` / `stop` / `restart` / `status` | Manage the background workbench |
+| `xacpx channel add web` | Enable the local Web workbench |
+| `xacpx plugin add <package>` | Install an optional channel or integration |
+| `xacpx channel login weixin` | Pair the WeChat channel |
+| `xacpx workspace add` / `agent add <name>` | Register a project or Agent |
+| `xacpx adapter list` / `update <name>` | Manage native ACP adapter versions |
+| `xacpx doctor` | Diagnose the local runtime |
+
+Full reference: [CLI](./docs/cli-reference.md) · [Configuration](./docs/config-reference.md) · [Chat Commands](./docs/commands.md)
+
+## Architecture at a glance
 
 ```text
-hello
+Web Workbench / Optional Channel Plugins
+                 │
+                 ▼
+       Commands · Conversations · Control API
+                 │
+                 ▼
+       Native ACP Runtime Engine
+       Claude · Codex · OMP · Gemini · OpenCode
+                 │
+                 ▼
+       Local machine or Relay-connected remote Agent
 ```
 
-If everything works, plain text goes into the current session and the agent's reply comes back to WeChat.
-
-### Other channels
-
-WeChat is the built-in default channel. Feishu, Yuanbao, and Discord are distributed as official plugin packages, and third-party channels follow the same plugin flow. If you can't remember the package names, run `xacpx plugin known` first.
-
-```bash
-# Feishu
-xacpx plugin add @ganglion/xacpx-channel-feishu
-xacpx channel add feishu     # enter appId/appSecret when prompted
-xacpx restart
-
-# Yuanbao
-xacpx plugin add @ganglion/xacpx-channel-yuanbao
-xacpx channel add yuanbao    # enter appKey/appSecret when prompted
-xacpx restart
-
-# Discord
-xacpx plugin add @ganglion/xacpx-channel-discord
-xacpx channel add discord    # enter the Bot Token when prompted
-xacpx restart
-```
-
-> Discord defaults to **allowlist** access with an empty `allowFrom`, so adding the token alone is not enough to chat — the bot connects but ignores every sender. Complete the Discord User ID allowlist step in [channel-management.md](./docs/channel-management.md) before expecting messages to be handled.
-
-Full credentials, parameters, and management commands (`enable/disable/rm`): [channel-management.md](./docs/channel-management.md). To write your own channel plugin: [plugin-development.md](./docs/plugin-development.md).
-
-## Your everyday workflow
-
-The most common sequence is just four steps:
-
-1. **Start the background service**: `xacpx start`
-2. **Create or switch sessions**: `/ss ...`, `/use ...`
-3. **Send plain text directly**: any text not starting with `/` goes to the current session
-4. **Check status or cancel when needed**: `/status`, `/cancel`
-
-### Reply modes
-
-`xacpx` supports three reply modes (switch per session with `/replymode`):
-
-- `stream`: stream back intermediate text
-- `final`: return only the final result
-- `verbose`: the default; streaming text plus tool-call summaries
-
-For example, in `verbose` mode you'll see:
-
-```text
-📖 sed -n '1,220p' README.md
-🔍 rg -n 'session new' src tests
-💻 bun test tests/unit/main.test.ts
-✏️ Edit parse-command.ts
-```
-
-## Command cheat sheet
-
-The essentials to get going. Full references: **CLI → [cli-reference.md](./docs/cli-reference.md)**, **chat commands → [commands.md](./docs/commands.md)**.
-
-**Terminal (on the host):**
-
-| Command | Description |
-|------|------|
-| `xacpx login` / `logout` | Log in / out of WeChat |
-| `xacpx start` / `stop` / `restart` / `status` | Manage the background service |
-| `xacpx update` | Update xacpx and installed plugins |
-| `xacpx adapter list` / `update <name>` / `registry` | Manage verified Codex/Claude ACP adapter pins and their npm registry |
-| `xacpx doctor` | Run environment diagnostics |
-| `xacpx channel add <name>` | Add a message channel (Feishu / Yuanbao / Discord / …) |
-| `xacpx ws add` / `xacpx agent add <name>` | Register a workspace / agent |
-
-**Chat (in WeChat / Feishu / Yuanbao / Discord):**
-
-| Command | Description |
-|------|------|
-| `/ss <agent> -d <path>` | Create or reuse a session in a project directory |
-| `/ss new <agent> --ws <name>` | Force-create a new session |
-| `/ssn <agent> -d <path>` | Attach to a local agent's [native session](./docs/native-sessions.md) |
-| `/use <alias>` | Switch the current session |
-| `/status` · `/cancel` | Show status · stop the current task |
-| `/model` · `/mode` | Switch the LLM model · set the agent mode |
-| `/replymode stream\|verbose\|final` | Change how replies stream |
-| `/lt <time> <message>` | Schedule a one-time future message ([/later](./docs/later-command.md)) |
-| `/dg <agent> <task>` | Delegate a subtask to another agent |
-| `/pm set read` · `/config set <path> <value>` | Permissions · whitelisted config |
-
-## Multi-agent orchestration & MCP
-
-The current session acts as the coordinator; delegated subtasks (`/dg`, `/tasks`,
-`/task approve`) run as independent worker sessions and need human confirmation by
-default. External MCP hosts such as Codex or Claude Code can drive xacpx's
-orchestration directly by configuring `xacpx mcp-stdio` as a stdio MCP server
-(`delegate_request` / `delegate_batch` support MCP Tasks).
-
-- When to delegate vs. open a parallel group: [xacpx-group-usage-guide.md](./docs/xacpx-group-usage-guide.md)
-- External MCP setup, identity rules, tool list, troubleshooting: [external-mcp.md](./docs/external-mcp.md)
-
-## Common scenarios
-
-```text
-# Keep watching a local project from your phone
-/ss codex -d /absolute/path/to/backend
-take a look at today's API timeout issue
-
-# Switch between two projects in the same chat
-/ss codex -d /absolute/path/to/backend
-/ss new codex -d /absolute/path/to/frontend
-/ss
-/use backend:codex
-
-# Attach to an existing local Codex native session
-/ssn codex -d /absolute/path/to/backend
-/ssn 1
-```
-
-## Self-hosted relay hub — web dashboard
-
-If you run one or more xacpx instances and want to drive them from a browser instead of (or in addition to) chat, self-host the **relay hub**. Each instance dials out to the hub over WebSocket and registers; you log in to a multi-tenant web dashboard and manage every instance's sessions from one place.
-
-What you get:
-
-- **A three-pane IM-style dashboard** — instance/session tree on the left, live chat in the middle, scheduled tasks & orchestration panel on the right. English + 中文 UI.
-- **Live streaming replies** rendered as markdown, with tool-call and subagent activity inline; cancel running turns from the browser.
-- **Mobile-ready** — installs as a PWA, so it feels like an app on your phone.
-- **One package, one port** — `@ganglion/xacpx-relay` ships the dashboard **bundled in**; HTTP API, web socket, and instance gateway share a single port by default. SQLite storage via the built-in `node:sqlite`/`bun:sqlite` — no native addons to compile.
-- **Multi-tenant & token-based** — every token is a user who only sees their own instances; tokens and credentials are stored hashed. Onboard teammates with **single-use invite links** (`xacpx-relay add invite`) instead of handing out tokens.
-
-```bash
-npm i -g @ganglion/xacpx-relay
-xacpx-relay add token        # prints the access token once
-xacpx-relay start            # defaults: --host 0.0.0.0 --http-port 8787
-
-# On each instance host:
-xacpx plugin add @ganglion/xacpx-channel-relay   # requires xacpx >= 0.24.10-beta.18
-xacpx channel add relay --url wss://relay.example.com --token <access-token> --name my-box
-xacpx restart
-```
-
-The same access token works for both web login and connector pairing. Full walkthrough — pairing, invites, TLS/reverse-proxy, systemd, backups, troubleshooting: **[Self-Hosting the Relay Hub](https://gadzan.github.io/xacpx/guide/relay-self-hosting)** (or [relay-deployment.md](./docs/relay-deployment.md) for the terse runbook).
-
-## Config and runtime files
-
-- Config file: `~/.xacpx/config.json`
-- State file: `~/.xacpx/state.json`
-- Runtime log: `~/.xacpx/runtime/app.log`
-
-More runtime files are placed under `~/.xacpx/runtime/`. For the full config field reference, see [config-reference.md](./docs/config-reference.md).
+For the system map, see the [Code Wiki](./docs/code-wiki.md).
 
 ## Running from source
 
 ```bash
 bun install
-bun run login
 bun run dev
 ```
 
-For development, debugging, and contribution details, see [developments.md](./docs/developments.md).
+Development, verification, and contribution details: [Developer Guide](./docs/developments.md).
 
-## More docs
+## Documentation
 
-**Install & configure**
-- [channel-management.md](./docs/channel-management.md) — configure WeChat / Feishu / Yuanbao / Discord / third-party channels
-- [plugin-development.md](./docs/plugin-development.md) — write your own channel plugin
-- [config-reference.md](./docs/config-reference.md) — full config field reference
-- [config-command.md](./docs/config-command.md) — change config from chat
+- [Getting Started](https://gadzan.github.io/xacpx/guide/getting-started)
+- [CLI Reference](https://gadzan.github.io/xacpx/reference/cli)
+- [Configuration](https://gadzan.github.io/xacpx/reference/configuration)
+- [Relay Hub](https://gadzan.github.io/xacpx/guide/relay-self-hosting)
+- [WeChat Channel](https://gadzan.github.io/xacpx/plugins/weixin)
+- [Code Wiki](./docs/code-wiki.md)
+- [FAQ](./docs/faq.md)
 
-**Everyday use**
-- [cli-reference.md](./docs/cli-reference.md) — full terminal CLI reference
-- [commands.md](./docs/commands.md) — full chat-command reference
-- [later-command.md](./docs/later-command.md) — scheduled tasks (`/later`)
-- [native-sessions.md](./docs/native-sessions.md) — attach to a local agent's native session
-- [xacpx-group-usage-guide.md](./docs/xacpx-group-usage-guide.md) — when to delegate vs. open a group
-- [external-mcp.md](./docs/external-mcp.md) — external MCP coordinator integration
+---
 
-**Troubleshoot & verify**
-- [faq.md](./docs/faq.md) — common questions (`/ss new` fails, `/mode <id>`, …)
-- [doctor-command.md](./docs/doctor-command.md) — `xacpx doctor` diagnostics and `--fix`
-- [testing.md](./docs/testing.md) — test layout and how to run tests
-
-**Develop & contribute**
-- [developments.md](./docs/developments.md) — develop, debug, or contribute from source
-- [code-wiki.md](./docs/code-wiki.md) — architecture map
+Released under the [MIT License](./LICENSE).

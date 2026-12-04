@@ -117,12 +117,11 @@ The core ships only the built-in `weixin` channel plus the generic channel/plugi
 
 `ConsoleAgent` is the channel-to-router adapter: it normalizes media, rejects empty messages, logs, and calls `router.handle(...)`. Channels depend only on `WechatAgent` behavior, not on `CommandRouter` internals: [`src/console-agent.ts`](https://github.com/gadzan/xacpx/blob/main/src/console-agent.ts)
 
-### Built-in WeChat
+### WeChat plugin
 
-`src/weixin/` is the built-in WeChat provider (login, polling, media pipeline, quota management), hosted by `WeixinChannel` in [`src/channels/weixin-channel.ts`](https://github.com/gadzan/xacpx/blob/main/src/channels/weixin-channel.ts).
+WeChat ships as the optional `@ganglion/xacpx-channel-weixin` package: QR pairing, polling, media pipeline, quota management and its channel runtime all live in the plugin. Core only provides the generic channel/plugin boundary.
 
-- Interactive login (QR code, `qrcode-terminal` with URL fallback): [`src/weixin/bot.ts`](https://github.com/gadzan/xacpx/blob/main/src/weixin/bot.ts)
-- Outbound quota (`QuotaManager` — per-chatKey sliding-window budget, mid-segment vs. final distinction, final pagination, pendingFinal queue): [`src/weixin/messaging/quota-manager.ts`](https://github.com/gadzan/xacpx/blob/main/src/weixin/messaging/quota-manager.ts)
+Install it with `xacpx plugin add @ganglion/xacpx-channel-weixin`, then run `xacpx channel add weixin` and `xacpx channel login weixin`. See [WeChat Channel](/plugins/weixin).
 
 ### Channel capability: native session list format
 

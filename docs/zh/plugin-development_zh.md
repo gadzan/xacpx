@@ -318,7 +318,7 @@ async login(): Promise<string> {
 
 ### `logout(): void`
 
-**破坏性操作**：删除已保存的凭据、断开持久连接、清空内存里的会话。只有用户显式执行 `xacpx logout` 才会走到这里——正常的 daemon shutdown 不会调用它。**必须可重入。**
+**破坏性操作**：删除已保存的凭据、断开持久连接、清空内存里的会话。只有用户显式移除频道（`xacpx channel rm <type>`）才会走到这里——正常的 daemon shutdown 不会调用它。**必须可重入。**
 
 唯一的遗留例外：频道**没有**实现 `stop()` 时，daemon 关停路径会回退调用 `logout()`。如果你依赖这个回退，`logout()` 里就不能删除任何需要用户重新交互获取的东西（重新登录、重新扫码）。新插件应实现 `stop()`，并把凭据删除逻辑只放在 `logout()` 里。
 
@@ -623,7 +623,7 @@ export interface ChannelCliProvider {
 
 ### `supportsLogin: boolean`
 
-- `true`：需要 `xacpx login` 走交互式凭据获取（目前仅微信）。
+- `true`：需要通过 `xacpx channel login <type>` 走交互式凭据获取（目前仅微信）。
 - `false`：所有凭据通过 `channels[].options` 配置。
 
 ### `parseAddArgs(args): ChannelCliParseResult`
@@ -849,7 +849,7 @@ CLI 不会自动 disable 出错的插件——需要用户手工 `xacpx plugin d
 8. SIGTERM / SIGINT：abortSignal aborted → 持有 ownership 完成 dispose/reap → registry.stopAll：channel.stop?()（回退：logout()）→ 按相反顺序释放所有渠道 fence，再释放核心锁 → daemon exit
 ```
 
-正常退出走 `abortSignal` 加非破坏性的 `stop()`；破坏性的 `logout()` 只在 `xacpx logout` 显式调用时被触发——唯一例外是没有实现 `stop()` 的遗留频道，关停时会回退到 `logout()`。
+正常退出走 `abortSignal` 加非破坏性的 `stop()`；破坏性的 `logout()` 只在显式的凭据移除命令（如 `xacpx channel rm <type>`）下被触发——唯一例外是没有实现 `stop()` 的遗留频道，关停时会回退到 `logout()`。
 
 ### 16.3 模块缓存语义（开发者必读）
 

@@ -2,19 +2,18 @@
 
 ## 概述
 
-xacpx 可以同时运行多个聊天频道。每个频道接收来自不同平台的消息，并将其路由到你的 Agent 会话。频道配置保存在 `~/.xacpx/config.json` 的 `channels[]` 数组中。建议使用 CLI 管理频道——直接编辑 JSON 虽然支持，但不推荐用于日常操作。
+xacpx 可以同时运行本地 Web 工作台和多个可选聊天频道。每个频道接收来自不同入口的消息，并将其路由到你的 Agent 会话。频道配置保存在 `~/.xacpx/config.json` 的 `channels[]` 数组中。建议使用 CLI 管理频道——直接编辑 JSON 虽然支持，但不推荐用于日常操作。
 
-## 内置频道与插件频道
+## 插件频道
 
-**内置频道：**
+所有频道类型都是插件，共享同一条运行时边界：
 
-- `weixin` — 微信频道，通过扫描二维码进行认证。
-
-**插件提供的频道：**
-
+- `web` — 本地 Web 工作台，由 `@ganglion/xacpx-channel-web` 提供，是默认本地界面。
+- `weixin` — 微信频道，由 `@ganglion/xacpx-channel-weixin` 提供，通过扫描二维码认证。详见[微信频道](/zh/plugins/weixin)。
 - `feishu` — 由 `@ganglion/xacpx-channel-feishu` 提供。使用飞书自建应用的 App ID 和 App Secret 进行配置。详见[飞书频道](/zh/plugins/feishu)。
 - `yuanbao` — 由 `@ganglion/xacpx-channel-yuanbao` 提供。使用 `appKey` 和 `appSecret` 配置，内置元宝请求签名和 WebSocket 网关。详见[元宝频道](/zh/plugins/yuanbao)。
 - `discord` — 由 `@ganglion/xacpx-channel-discord` 提供。使用 Discord **Bot Token** 与 Gateway 配置；机器人是安装进服务器的，而非扫码配对。详见[Discord 频道](/zh/plugins/discord)。
+- `relay` — 由 `@ganglion/xacpx-channel-relay` 提供，把本机接入多机器看板。
 
 第三方频道可以作为外部 npm 插件包进行分发。
 
@@ -26,24 +25,34 @@ xacpx 目前每种频道类型只允许一个实例。频道的 `id` 必须与 `
 
 ## 添加频道
 
-### 微信
-
-微信使用现有的二维码登录方式：
+### 本地 Web 工作台
 
 ```bash
-xacpx login    # 显示二维码；使用微信移动端扫描
+xacpx plugin add @ganglion/xacpx-channel-web
+xacpx channel add web
 xacpx start
 ```
 
-如果配置中不存在 `channels[]`，xacpx 会自动根据旧版配置键生成一个已启用的微信频道。
+打开 `http://127.0.0.1:7138`，不需要消息账号或 Relay Hub。
 
-仅退出微信登录：
+### 微信
+
+微信由可选插件 `@ganglion/xacpx-channel-weixin` 提供：
 
 ```bash
-xacpx logout
+xacpx plugin add @ganglion/xacpx-channel-weixin
+xacpx channel add weixin
+xacpx channel login weixin
+xacpx restart
 ```
 
-`login` 和 `logout` 仅影响微信，不会与飞书或元宝的凭据产生交互。
+`xacpx channel login weixin` 会显示二维码，使用微信扫码即可配对。顶层 `xacpx login` / `xacpx logout` 命令已移除，旧包 `weacpx-compat` 也已移除。需要重置配对时，删除并重新添加频道：
+
+```bash
+xacpx channel rm weixin
+xacpx channel add weixin
+xacpx channel login weixin
+```
 
 ### 飞书
 
@@ -306,7 +315,7 @@ xacpx restart
 **同时运行微信和飞书：**
 
 ```bash
-xacpx login                              # 先认证微信
+xacpx channel login weixin             # 先认证微信
 xacpx plugin add @ganglion/xacpx-channel-feishu
 xacpx channel add feishu --app-id cli_xxx --app-secret your_secret
 xacpx restart

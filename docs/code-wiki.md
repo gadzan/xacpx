@@ -17,9 +17,9 @@ This Wiki is aimed at reading/maintaining the code: it lays out the system bound
 
 ## 1. System Overview
 
-At its core, `xacpx` is a bridging system of "message channel ↔ command routing ↔ ACP agent driving":
+At its core, `xacpx` is a workbench of "Web/channel ↔ command routing ↔ ACP agent driving":
 
-- Inbound: receives messages from channels such as WeChat/Feishu/CLI (chatKey identifies the conversation).
+- Inbound: receives messages from the local Web workbench or optional channel plugins such as WeChat/Feishu/Relay (chatKey identifies the conversation).
 - Router: parses slash commands (`/ss`, `/use`, `/cancel`…) and plain text; commands land on a handler; plain text becomes a prompt.
 - Sessions: maintains the mapping from "logical session" (alias/agent/workspace/context/reply mode) to "transport session" (the named session the runtime drives).
 - Transport: one implementation of `ensureSession/prompt/cancel/setMode` — `BridgeTransport` talking NDJSON to the bridge subprocess, which hosts the native ACP `RuntimeEngine`. There is no second execution lane.
@@ -76,7 +76,7 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
 
 ### 3.1 Layering and Dependency Direction ("can only depend downward")
 
-- Channels (built-in weixin + plugin-backed feishu/yuanbao examples)
+- Channels (all plugin-backed: web/weixin/feishu/yuanbao/discord/relay)
   - Depends on: `ConsoleAgent` (used to hand inbound off to the router), `AppLogger`, `QuotaManager`
 - ConsoleAgent (protocol adaptation: message -> router)
   - Depends on: `CommandRouter`
@@ -97,9 +97,9 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
 - MCP (optional)
   - Depends on: `@modelcontextprotocol/sdk`; calls in-daemon services through orchestration IPC
 
-### 3.2 Main-path Data Flow (from WeChat to the agent)
+### 3.2 Main-path Data Flow (from the workbench or a channel to the agent)
 
-1. A channel receives a message (chatKey + text + optional media)
+1. A channel plugin (local Web workbench or a message channel) receives a message (chatKey + text + optional media)
 2. `ConsoleAgent.chat()` calls `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`
 3. `CommandRouter.handle()`:
    - starting with `/`: `parseCommand()` dispatches to handlers
@@ -142,7 +142,7 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
 - Main responsibilities:
   - daemon lifecycle control (start/status/stop/restart)
   - foreground `run`
-  - `login/logout` (a wrapper around the channel)
+  - `channel login` (channel-plugin-owned pairing, e.g. WeChat QR code)
   - `workspace`/`channel`, these "local config management" commands
   - `adapter` management: exact defaults, command classification, and the shared trust-boundary decoder live in [src/adapters/adapter-catalog.ts](../src/adapters/adapter-catalog.ts); immutable staging/validation/pointer publication lives in [src/adapters/adapter-preinstall.ts](../src/adapters/adapter-preinstall.ts); cross-process locking lives in [src/adapters/adapter-locks.ts](../src/adapters/adapter-locks.ts); reference-safe double-scan deletion lives in [src/adapters/adapter-gc.ts](../src/adapters/adapter-gc.ts); registry policy/probing and CLI composition remain in the adjacent adapter modules
   - `mcp-stdio` (MCP server startup and identity rules)
@@ -187,7 +187,7 @@ The assembly point is in `buildApp()`: it injects capabilities such as worker di
 
 ### 5.4 Channels (src/channels/*)
 
-Core ships only the Weixin runtime plus generic channel/plugin infrastructure. Feishu, Yuanbao, and future non-Weixin channels are plugin-backed and should live in `packages/channel-*` or external npm packages, not as product-specific implementations under `src/channels/`.
+Core ships only generic channel/plugin infrastructure. Every concrete channel — Web, WeChat, Feishu, Yuanbao, Discord, Relay — is a plugin package under `packages/channel-*` or an external npm plugin, not a product-specific implementation under `src/channels/`.
 
 Unified abstraction: `MessageChannelRuntime` (login/start/send message/notify task progress): [channels/types.ts](../src/channels/types.ts)
 
@@ -196,7 +196,7 @@ Aggregator: `MessageChannelRegistry`
 - `startAll()` starts channels in parallel, tolerating partial failures, but throws if all fail: [channel-registry.ts](../src/channels/channel-registry.ts)
 - Routes outbound by chatKey: `notifyTaskProgress/notifyTaskCompletion/sendCoordinatorMessage`: [channel-registry.ts](../src/channels/channel-registry.ts)
 
-> Channel capability bit: the render format of the `/ssn` native session list is determined by the channel-declared `MessageChannelRuntime.nativeSessionListFormat` (`"cards" | "table"`, defaults to `table`); weixin declares `cards`. The registry exposes `nativeSessionListFormat(chatKey)`, which is injected via `CommandRouter` into `CommandRouterContext.resolveNativeSessionListFormat` and read by [native-session-handler.ts](../src/commands/handlers/native-session-handler.ts). A new channel that wants card-style rendering only needs to declare this capability bit; no handler changes are required.
+> Channel capability bit: the render format of the `/ssn` native session list is determined by the channel-declared `MessageChannelRuntime.nativeSessionListFormat` (`"cards" | "table"`, defaults to `table`); the WeChat plugin declares `cards`. The registry exposes `nativeSessionListFormat(chatKey)`, which is injected via `CommandRouter` into `CommandRouterContext.resolveNativeSessionListFormat` and read by [native-session-handler.ts](../src/commands/handlers/native-session-handler.ts). A new channel that wants card-style rendering only needs to declare this capability bit; no handler changes are required.
 
 #### 5.4.1 ConsoleAgent (src/console-agent.ts)
 
@@ -205,13 +205,11 @@ ConsoleAgent is the adaptation layer from "channel message protocol → router p
 - `chat()`: normalizes media, rejects empty messages, logs, then calls `router.handle(...)`: [console-agent.ts](../src/console-agent.ts)
 - This layer is the channels' sole "agent entrypoint"; channels do not directly depend on the implementation details of CommandRouter, only on `WechatAgent` behavior.
 
-#### 5.4.2 Weixin Bot and Quota (src/weixin/*)
+#### 5.4.2 Weixin Plugin and Quota
 
-`src/weixin` is in fact a WeChat provider implemented inside the repository (login, polling send/receive, media handling, risk control/quota, etc.), hosted as a channel runtime by WeixinChannel (in `src/channels/weixin-channel.ts`).
+WeChat lives in the optional `@ganglion/xacpx-channel-weixin` plugin package: pairing, polling send/receive, media handling, risk control/quota, and its channel runtime all ship together. Install it with `xacpx plugin add @ganglion/xacpx-channel-weixin`, then run `xacpx channel add weixin` and `xacpx channel login weixin`. See [packages/channel-weixin/README.md](../packages/channel-weixin/README.md).
 
-- Interactive login: `login()` (QR code output, preferring `qrcode-terminal`, falling back to printing the URL on failure): [bot.ts](../src/weixin/bot.ts)
-- Start polling: `start(agent, opts)` (resolve account, check token, call `monitorWeixinProvider`): [bot.ts](../src/weixin/bot.ts)
-- Outbound quota: `QuotaManager` (a sliding-window budget per chatKey; distinguishes mid segment from final; supports final pagination and a pendingFinal queue): [quota-manager.ts](../src/weixin/messaging/quota-manager.ts)
+The plugin owns its QR-code login flow and outbound quota manager; those are plugin internals, not core `src/channels/` code.
 
 ### 5.5 Command System (src/commands/*)
 
@@ -399,8 +397,7 @@ Test layering notes: [docs/testing.md](./testing.md)
 ### 8.3 Local Debugging (running from source)
 
 - `bun install`
-- `bun run login`
-- `bun run dev` (equivalent to `bun run ./src/cli.ts run`): [package.json](../package.json)
+- `bun run dev` (equivalent to `bun run ./src/cli.ts run`), then open the Web workbench at `http://127.0.0.1:7138`: [package.json](../package.json)
 
 ### 8.4 Runtime Observability
 

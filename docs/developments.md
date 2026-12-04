@@ -133,7 +133,7 @@ One sentence per directory to make its responsibility clear; deeper content is i
 | `src/main.ts` | `buildApp()` assembles the runtime; `resolveRuntimePaths()` resolves paths | `buildApp` |
 | `src/run-console.ts` | Startup sequence: build runtime → required core ownership lock → reconcile/reap → daemon ready → channel/scheduler start | `runConsole()` |
 | `src/console-agent.ts` | Bridges inbound messages to the router | `ConsoleAgent` |
-| `src/channels/` | Channel registry; built-in weixin; exposes `MessageChannelRuntime` to plugins | `channels/types.ts`, `channels/plugin.ts` |
+| `src/channels/` | Channel registry and generic `MessageChannelRuntime` infrastructure; every concrete channel is a plugin | `channels/types.ts`, `channels/plugin.ts` |
 | `src/commands/` | Command parsing + handlers + router | `command-router.ts`, `parse-command.ts` |
 | `src/sessions/` | Logical sessions (state.json persistence) + AsyncMutex serialization | `session-service.ts` |
 | `src/transport/` | one transport (`BridgeTransport`) + shared agent-facing plumbing (prompting, media, tool events, native history) | `transport/types.ts`, `bridge/`, `streaming-prompt.ts`, `native-session-history.ts` |
@@ -151,10 +151,7 @@ One sentence per directory to make its responsibility clear; deeper content is i
 | `src/logging/` | bounded `app.log`, filtered by level | `app-logger.ts` |
 | `src/formatting/` | Outbound text/task rendering | — |
 | `src/util/` | General utilities like `writePrivateFileAtomic` + `proper-lockfile` | `private-file.ts` |
-| `src/weixin/` | Built-in weixin channel + media pipeline + consumer lock | `monitor/`, `messaging/` |
-| `src/weixin-sdk.ts` | WeChat SDK loader; dynamically imports the in-repo `src/weixin/` implementation (no env override) | `loadWeixinSdk()` |
 | `src/dry-run.ts` | Entry for running the router without connecting to an IM | `bun run dry-run` |
-| `src/login.ts` | WeChat QR code login flow | `xacpx login` |
 | `src/doctor/` | `xacpx doctor` diagnostic suite | — |
 
 ### `packages/` Subpackages
@@ -352,9 +349,9 @@ There is no external executor to resolve. `src/config/resolve-agent-command.ts` 
 
 Version-sensitive contracts (e.g. the read-only enforcement proof) fail closed when the managed release is not the one this build ships.
 
-### weixin SDK
+### WeChat plugin boundary
 
-`src/weixin-sdk.ts:loadWeixinSdk` dynamically imports the in-repo implementation under `src/weixin/` (re-exported through `src/weixin/index.ts`). There is no env-var override and no `weixin-agent-sdk` package resolution: the WeChat runtime is vendored in this repository.
+WeChat lives in `packages/channel-weixin/`: the plugin owns its SDK, media pipeline, QR pairing, quota management and consumer lock. Core only provides the generic channel/plugin registry and `xacpx/plugin-api`.
 
 ### Plugin home
 
