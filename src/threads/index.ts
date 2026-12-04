@@ -6,6 +6,7 @@ export { SqliteDbService } from "./db";
 export type { DbResult, DbService, DbSession } from "./db";
 export { SqliteThreadService } from "./thread-service";
 export { aggregateTurnStatus, recoveryAction } from "./transitions";
+export * from "./plugin";
 export type * from "./types";
 
 export function openThreadServices(path: string, hooks: ThreadHooks = {}): ThreadServices {

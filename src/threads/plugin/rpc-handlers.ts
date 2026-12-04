@@ -1,0 +1,512 @@
+import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcOutput, type Policy, type SwitchTarget } from "@ganglion/xacpx-relay-protocol";
+import type { Context } from "../../kernel/context";
+import type { DbService } from "../db";
+import { toThread, toTurn, type TurnRow } from "../rows";
+import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
+import type { Thread, ThreadService } from "../types";
+import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, workspace, members, recordValue } from "./store";
+import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
+import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
+import type { TurnScheduler } from "./turn-scheduler";
+type Handler<K extends CoreRpcName> = (input: CoreRpcInput<K>) => CoreRpcOutput<K> | Promise<CoreRpcOutput<K>>;
+export interface ThreadRpcDependencies {
+  ctx: Context;
+  db: DbService;
+  threads: ThreadService;
+  instanceId: string;
+  scheduler?: TurnScheduler;
+}
+const now = (): string => new Date().toISOString();
+export class ThreadRpcHandlers {
+  constructor(private readonly deps: ThreadRpcDependencies) {}
+  registerAll(): void {
+    this.register("threads.list", (input) => this.listThreads(input));
+    this.register("threads.get", (input) => ({ thread: this.threadOutput(this.requireThread(input.threadId, input.instanceId)) }));
+    this.register("threads.create", (input) => this.createThread(input));
+    this.register("threads.update", (input) => this.updateThread(input));
+    this.register("threads.archive", (input) => this.archiveThread(input));
+    this.register("threads.delete", (input) => this.deleteThread(input));
+    this.register("threads.fork", (input) => this.forkThread(input));
+    this.register("threads.switch.set", (input) => this.setSwitch(input));
+    this.register("threads.switch.cancel", (input) => this.cancelSwitch(input));
+    this.register("threads.timeline.get", (input) => this.timeline(input));
+    this.register("turns.send", (input) => this.sendTurn(input));
+    this.register("turns.cancel", (input) => this.cancelTurn(input));
+    this.register("turns.queue.list", (input) => this.turnsQueueList(input));
+    this.register("turns.queue.cancel", (input) => this.cancelQueueItem(input));
+    this.register("turns.runs.list", (input) => this.listRuns(input));
+    this.register("turns.runs.get", (input) => this.getRun(input));
+    this.register("turns.trace.get", (input) => this.getTrace(input));
+    this.register("interactions.list", (input) => this.listInteractions(input));
+    this.register("interactions.respond", (input) => this.respondInteraction(input));
+    this.register("participants.list", (input) => this.listParticipants(input));
+    this.register("participants.mutate", (input) => this.mutateParticipant(input));
+    this.register("participants.remove", (input) => this.removeParticipant(input));
+    this.register("policies.get", (input) => ({ policy: toRpcPolicy(this.requireThread(input.threadId, input.instanceId).policy) }));
+    this.register("policies.update", (input) => this.updatePolicy(input));
+  }
+  private register<K extends CoreRpcName>(name: K, handler: Handler<K>): void {
+    this.deps.ctx.rpc.register(CORE_RPCS[name] as never, handler as never);
+  }
+  private listThreads(input: CoreRpcInput<"threads.list">): CoreRpcOutput<"threads.list"> {
+    const cursor = input.cursor ? decodeTurnCursor(input.cursor) : undefined;
+    const all = this.deps.db.transaction((db) => db.all<Parameters<typeof toThread>[0]>(
+      "SELECT * FROM threads ORDER BY updated_at DESC, id DESC",
+    ).map(toThread), "deferred")
+      .filter((thread) => !input.instanceId || !thread.policy.instanceId || thread.policy.instanceId === input.instanceId)
+      .filter((thread) => !input.kind || thread.kind === input.kind);
+    const filtered = cursor
+      ? all.filter((thread) => thread.updatedAt < cursor.createdAt
+        || (thread.updatedAt === cursor.createdAt && thread.id < cursor.id))
+      : all;
+    const limit = input.limit ?? 50;
+    const page = filtered.slice(0, limit);
+    return {
+      items: page.map((thread) => this.threadOutput(thread)),
+      ...(filtered.length > limit && page.length > 0 ? { nextCursor: encodeURIComponent(`${page[page.length - 1]!.updatedAt}|${page[page.length - 1]!.id}`) } : {}),
+    };
+  }
+  private createThread(input: CoreRpcInput<"threads.create">): CoreRpcOutput<"threads.create"> {
+    const workspace = this.ensureWorkspace(input.instanceId, input.workspace);
+    const title = input.title ?? `${input.kind} thread`;
+    const thread = this.deps.threads.createThread({
+      kind: input.kind,
+      ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
+      title,
+      workspaceId: workspace.id,
+      policy: { instanceId: input.instanceId },
+      ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
+    });
+    if (input.agent || input.botId) {
+      const profile = this.ensureProfile(input.botId ?? input.agent!, input.agent ?? "codex", workspace.id);
+      this.deps.threads.addMember({ threadId: thread.id, profileId: profile.id, role: "lead" });
+    }
+    return { thread: this.threadOutput(this.appendLifecycle(thread, "thread.created")) };
+  }
+  private async updateThread(input: CoreRpcInput<"threads.update">): Promise<CoreRpcOutput<"threads.update">> {
+    let thread = this.requireThread(input.threadId, input.instanceId);
+    this.assertRevision(thread, input.expectedRevision);
+    const settings = recordValue(input.settings);
+    const clear = Boolean(settings.clear);
+    const rest = Object.fromEntries(Object.entries(settings).filter(([key]) => key !== "clear"));
+    if (input.title !== undefined || Object.keys(rest).length > 0) {
+      thread = this.deps.db.transaction((db) => {
+        const policy = { ...thread.policy, ...(Object.keys(rest).length > 0 ? { settings: rest } : {}) };
+        const changed = db.run(
+          `UPDATE threads SET title = ?, policy_json = ?, revision = revision + 1, updated_at = ?
+           WHERE id = ? AND revision = ?`,
+          [input.title ?? thread.title, JSON.stringify(policy), now(), thread.id, thread.revision],
+        );
+        if (Number(changed.changes) !== 1) throw new RpcError("revision-conflict", "thread revision changed");
+        return { ...thread, title: input.title ?? thread.title, policy, revision: thread.revision + 1, updatedAt: now() };
+      });
+      thread = this.appendLifecycle(thread, "thread.updated", { title: input.title, settings: rest });
+    }
+    if (clear) {
+      const expectedForClear = input.expectedRevision === undefined ? undefined : thread.revision;
+      const latest = this.deps.threads.getThread(thread.id);
+      this.assertRevision(latest, expectedForClear);
+      thread = this.deps.threads.clear(latest.id);
+      this.emitLatest(thread);
+      await this.deps.scheduler?.cancelActiveThread(thread.id, thread.clearEpoch);
+    }
+    return { thread: this.threadOutput(thread) };
+  }
+  private archiveThread(input: CoreRpcInput<"threads.archive">): CoreRpcOutput<"threads.archive"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    this.assertRevision(thread, input.expectedRevision);
+    const archived = this.deps.threads.archive(thread.id, input.archived);
+    this.emitLatest(archived);
+    return { thread: this.threadOutput(archived) };
+  }
+  private deleteThread(input: CoreRpcInput<"threads.delete">): CoreRpcOutput<"threads.delete"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    this.assertRevision(thread, input.expectedRevision);
+    this.deps.threads.delete(thread.id, input.mode);
+    return { ok: true };
+  }
+  private forkThread(input: CoreRpcInput<"threads.fork">): CoreRpcOutput<"threads.fork"> {
+    const source = this.requireThread(input.threadId, input.instanceId);
+    const boundary = this.forkBoundary(source.id, input.atMessageId, input.atRunId);
+    const forked = this.deps.threads.fork({
+      sourceThreadId: source.id,
+      ...(boundary !== undefined ? { throughSeq: boundary } : {}),
+      title: `${source.title} (fork)`.slice(0, 500),
+    });
+    const thread = this.deps.threads.getThread(forked.threadId);
+    return { thread: this.threadOutput(thread) };
+  }
+  private setSwitch(input: CoreRpcInput<"threads.switch.set">): CoreRpcOutput<"threads.switch.set"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    this.assertRevision(thread, input.expectedRevision);
+    const updated = this.deps.threads.switchSet(thread.id, input.target);
+    this.emitLatest(updated);
+    return { thread: this.threadOutput(updated) };
+  }
+  private cancelSwitch(input: CoreRpcInput<"threads.switch.cancel">): CoreRpcOutput<"threads.switch.cancel"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    this.assertRevision(thread, input.revision);
+    const updated = this.deps.threads.switchCancel(thread.id);
+    this.emitLatest(updated);
+    return { thread: this.threadOutput(updated) };
+  }
+  private timeline(input: CoreRpcInput<"threads.timeline.get">): CoreRpcOutput<"threads.timeline.get"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const limit = input.limit ?? 50;
+    const page = this.deps.db.transaction((db) => listThreadEvents(db, {
+      threadId: thread.id,
+      limit,
+      ...(input.beforeSeq !== undefined ? { beforeSeq: input.beforeSeq } : {}),
+      ...(input.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
+    }), "deferred");
+    const next = page.hasMore
+      ? input.beforeSeq !== undefined ? page.events[0]?.seq : page.events.at(-1)?.seq
+      : undefined;
+    return {
+      events: page.events.map(toRpcEvent),
+      ...(next !== undefined ? { nextSeq: next } : {}),
+      hasMore: page.hasMore,
+      clearEpoch: thread.clearEpoch,
+      revision: thread.revision,
+    };
+  }
+  private sendTurn(input: CoreRpcInput<"turns.send">): CoreRpcOutput<"turns.send"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    if (input.attachments?.some((attachment) => !attachment.filePath)) throw new RpcError("invalid-attachment", "attachment has no readable filePath");
+    const switchTarget = recordValue(thread.switchTarget);
+    const target = input.target ?? (typeof switchTarget.agent === "string" ? switchTarget as SwitchTarget : undefined);
+    const member = this.sendMember(thread, target);
+    const accepted = this.deps.threads.accept({
+      threadId: thread.id,
+      memberId: member,
+      text: input.text,
+      kind: "prompt",
+      scope: "rpc",
+      source: "turns.send",
+      requestId: input.requestId,
+      payload: {
+        ...(input.attachments ? { attachments: input.attachments } : {}),
+        ...(input.mentions ? { mentions: input.mentions } : {}),
+        ...(target ? { target } : {}),
+      },
+    });
+    const foundTurn = this.deps.db.transaction((db) => turn(db, accepted.turnId), "deferred");
+    if (!foundTurn) throw new RpcError("not-found", "turn was not created");
+    const event = this.deps.db.transaction((db) => messageEvent(db, foundTurn.id), "deferred");
+    if (!event) throw new RpcError("not-found", "message event was not created");
+    this.emitEvent(thread, event);
+    this.deps.scheduler?.kick();
+    return {
+      turn: toRpcTurn(foundTurn, event.id === undefined ? undefined : String(event.id)),
+      event: toRpcEvent(event),
+    };
+  }
+  private async cancelTurn(input: CoreRpcInput<"turns.cancel">): Promise<CoreRpcOutput<"turns.cancel">> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const found = input.runId
+      ? this.deps.db.transaction((db) => turn(db, input.runId!), "deferred")
+      : this.deps.db.transaction((db) => turnByRequest(db, thread.id, input.requestId!), "deferred");
+    if (!found || found.threadId !== thread.id) throw new RpcError("not-found", "turn not found");
+    const updated = this.deps.scheduler
+      ? await this.deps.scheduler.cancel(found.id)
+      : (this.deps.threads.cancel(found.id), this.deps.db.transaction((db) => turn(db, found.id), "deferred"));
+    if (!updated) throw new RpcError("not-found", "turn not found");
+    return { turn: toRpcTurn(updated) };
+  }
+  private turnsQueueList(input: CoreRpcInput<"turns.queue.list">): CoreRpcOutput<"turns.queue.list"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const items = this.deps.db.transaction((db) => queueItems(db, thread.id), "deferred");
+    return { items: items.slice(0, 200).map((item) => toRpcWorkItem(item, item.attemptGeneration)) };
+  }
+  private async cancelQueueItem(input: CoreRpcInput<"turns.queue.cancel">): Promise<CoreRpcOutput<"turns.queue.cancel">> {
+    this.requireThread(input.threadId, input.instanceId);
+    this.deps.db.transaction((db) => {
+      const item = db.get<{ id: string; turn_id: string; status: string }>(
+        "SELECT id, turn_id, status FROM work_items WHERE id = ? AND thread_id = ?",
+        [input.queueItemId, input.threadId],
+      );
+      if (!item) throw new RpcError("not-found", "queue item not found");
+      const attempt = db.get<{ status: string }>("SELECT status FROM attempts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 1", [item.id]);
+      if (item.status === "running" || attempt?.status === "started") throw new RpcError("conflict", "running work cannot be cancelled from the queue");
+      if (item.status === "completed" || item.status === "failed" || item.status === "cancelled" || item.status === "indeterminate") {
+        return;
+      }
+      const timestamp = now();
+      db.run("UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE work_item_id = ? AND status IN ('pending', 'claimed')", [timestamp, item.id]);
+      db.run("UPDATE work_items SET status = 'cancelled', updated_at = ? WHERE id = ?", [timestamp, item.id]);
+      const statuses = db.all<{ status: Parameters<typeof aggregateTurnStatus>[0][number] }>(
+        "SELECT status FROM work_items WHERE turn_id = ?",
+        [item.turn_id],
+      ).map((row) => row.status);
+      const turnStatus = aggregateTurnStatus(statuses);
+      const foundTurn = turn(db, item.turn_id);
+      if (foundTurn && isTurnTerminal(turnStatus) && foundTurn.status !== turnStatus) {
+        assertTurnTransition(foundTurn.status, turnStatus);
+        db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [turnStatus, timestamp, foundTurn.id, foundTurn.status]);
+      }
+      appendEvent(db, input.threadId, {
+        turnId: item.turn_id,
+        workItemId: item.id,
+        kind: "turn.queue.cancelled",
+        actor: "human",
+        payload: { workItemId: item.id },
+      });
+    });
+    return { ok: true };
+  }
+  private listRuns(input: CoreRpcInput<"turns.runs.list">): CoreRpcOutput<"turns.runs.list"> {
+    this.requireThread(input.threadId, input.instanceId);
+    const limit = input.limit ?? 50;
+    const cursor = input.cursor ? decodeTurnCursor(input.cursor) : undefined;
+    const rows = this.deps.db.transaction((db) => cursor
+      ? db.all<TurnRow>(`SELECT * FROM turns WHERE thread_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`, [input.threadId, cursor.createdAt, cursor.createdAt, cursor.id, limit + 1])
+      : db.all<TurnRow>("SELECT * FROM turns WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", [input.threadId, limit + 1]), "deferred").map(toTurn);
+    const items = rows.slice(0, limit);
+    const next = rows.length > limit && items.length > 0 ? encodeTurnCursor(items[items.length - 1]!) : undefined;
+    return {
+      items: items.map((entry) => toRpcTurn(entry)),
+      ...(next ? { nextCursor: next } : {}),
+    };
+  }
+  private getRun(input: CoreRpcInput<"turns.runs.get">): CoreRpcOutput<"turns.runs.get"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    const found = this.deps.db.transaction((db) => turn(db, input.runId), "deferred");
+    if (!found || found.threadId !== thread.id) throw new RpcError("not-found", "run not found");
+    const items = this.deps.db.transaction((db) => workItems(db, found.id), "deferred");
+    const physical = this.deps.db.transaction((db) => attempts(db, found.id), "deferred");
+    return {
+      turn: toRpcTurn(found),
+      workItems: items.slice(0, 200).map((item) => toRpcWorkItem(item)),
+      attempts: physical.slice(0, 500).map((entry) => toRpcAttempt(entry, found.clearEpoch)),
+    };
+  }
+  private getTrace(input: CoreRpcInput<"turns.trace.get">): CoreRpcOutput<"turns.trace.get"> {
+    this.requireThread(input.threadId, input.instanceId);
+    const found = this.deps.db.transaction((db) => turn(db, input.runId), "deferred");
+    if (!found || found.threadId !== input.threadId) throw new RpcError("not-found", "run not found");
+    const page = this.deps.db.transaction((db) => listTraceEvents(db, {
+      turnId: found.id,
+      limit: input.limit ?? 100,
+      ...(input.memberTurnId ? { workItemId: input.memberTurnId } : {}),
+      ...(input.cursor !== undefined ? { afterSeq: input.cursor } : {}),
+    }), "deferred");
+    const recordingState = found.status === "completed" || found.status === "failed" || found.status === "cancelled"
+      ? "complete"
+      : found.status === "indeterminate" ? "interrupted" : "recording";
+    return {
+      events: page.events.map(toRpcEvent),
+      ...(page.hasMore && page.events.length > 0 ? { nextSeq: page.events.at(-1)!.seq } : {}),
+      hasMore: page.hasMore,
+      recordingState,
+      ...(recordingState === "interrupted" ? { completenessReason: "execution result is indeterminate" } : {}),
+    };
+  }
+  private listInteractions(input: CoreRpcInput<"interactions.list">): CoreRpcOutput<"interactions.list"> {
+    const limit = input.limit ?? 50;
+    const values = this.deps.db.transaction((db) => interactionEvents(db, input.instanceId), "deferred").slice(0, limit);
+    return { interactions: values.map(toRpcInteraction) };
+  }
+  private async respondInteraction(input: CoreRpcInput<"interactions.respond">): Promise<CoreRpcOutput<"interactions.respond">> {
+    const found = this.deps.db.transaction((db) => interactionEvent(db, input.interactionId), "deferred");
+    if (!found) throw new RpcError("not-found", "interaction not found");
+    if (found.status !== "open") {
+      if (input.requestId !== undefined && found.requestId === input.requestId) {
+        return { interaction: toRpcInteraction(found) };
+      }
+      throw new RpcError("interaction-closed", "interaction is no longer open");
+    }
+    const answered: InteractionPayload = {
+      ...found,
+      status: "answered",
+      answer: input.answer,
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+    };
+    const thread = this.requireThread(answered.threadId, input.instanceId);
+    const event = this.deps.db.transaction((db) => appendEvent(db, thread.id, {
+      kind: "interaction",
+      actor: "human",
+      payload: answered,
+      ...(answered.turnId ? { turnId: answered.turnId } : {}),
+      ...(answered.workItemId ? { workItemId: answered.workItemId } : {}),
+    }), "deferred");
+    this.emitEvent(thread, event);
+    await this.deps.scheduler?.respondInteraction(answered.id, input.answer);
+    const interaction = toRpcInteraction(answered);
+    emitInteractionUpdated(this.deps.ctx, interaction);
+    return { interaction };
+  }
+  private listParticipants(input: CoreRpcInput<"participants.list">): CoreRpcOutput<"participants.list"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    return { members: this.deps.db.transaction((db) => members(db, thread.id), "deferred").map(toRpcMember) };
+  }
+  private mutateParticipant(input: CoreRpcInput<"participants.mutate">): CoreRpcOutput<"participants.mutate"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    if (input.action === "add") {
+      const profile = this.ensureProfile(input.botId, input.botId, thread.workspaceId);
+      const existing = this.deps.db.transaction((db) => db.get<{ id: string }>(
+        "SELECT id FROM members WHERE thread_id = ? AND profile_id = ?",
+        [thread.id, profile.id],
+      ), "deferred");
+      if (existing) {
+        this.deps.db.transaction((db) => db.run(
+          "UPDATE members SET role = ?, enabled = 1 WHERE id = ?",
+          [input.role ?? "member", existing.id],
+        ), "deferred");
+        const member = this.deps.db.transaction((db) => members(db, thread.id), "deferred")
+          .find((entry) => entry.id === existing.id)!;
+        this.appendLifecycle(thread, "participant.updated", { memberId: member.id, role: input.role ?? "member", enabled: true });
+        return { member: toRpcMember(member) };
+      }
+      const member = this.deps.threads.addMember({
+        threadId: thread.id,
+        profileId: profile.id,
+        role: input.role ?? "member",
+      });
+      this.appendLifecycle(thread, "participant.added", { memberId: member.id, profileId: profile.id });
+      return { member: toRpcMember(member) };
+    }
+    const member = this.deps.db.transaction((db) => db.get<{
+      id: string;
+      thread_id: string;
+      profile_id: string;
+      role: string;
+      enabled: number;
+      memory_cursor: number;
+      runtime_binding_json: string | null;
+    }>("SELECT * FROM members WHERE id = ? AND thread_id = ?", [input.participantId, thread.id]), "deferred");
+    if (!member) throw new RpcError("not-found", "participant not found");
+    const role = input.role ?? member.role;
+    const enabled = input.enabled === undefined ? member.enabled : input.enabled ? 1 : 0;
+    this.deps.db.transaction((db) => db.run(
+      "UPDATE members SET role = ?, enabled = ? WHERE id = ? AND thread_id = ?",
+      [role, enabled, member.id, thread.id],
+    ), "deferred");
+    this.deps.scheduler?.kick();
+    this.appendLifecycle(thread, "participant.updated", { memberId: member.id, role, enabled: enabled === 1 });
+    return {
+      member: toRpcMember({
+        id: member.id,
+        threadId: member.thread_id,
+        profileId: member.profile_id,
+        role,
+        enabled: enabled === 1,
+        memoryCursor: member.memory_cursor,
+        ...(member.runtime_binding_json ? { runtimeBinding: JSON.parse(member.runtime_binding_json) as unknown } : {}),
+      }),
+    };
+  }
+  private removeParticipant(input: CoreRpcInput<"participants.remove">): CoreRpcOutput<"participants.remove"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    this.deps.threads.removeMember(thread.id, input.participantId);
+    this.appendLifecycle(thread, "participant.removed", { memberId: input.participantId });
+    return { ok: true };
+  }
+  private updatePolicy(input: CoreRpcInput<"policies.update">): CoreRpcOutput<"policies.update"> {
+    const thread = this.requireThread(input.threadId, input.instanceId);
+    this.assertRevision(thread, input.expectedRevision);
+    const policy: Policy = {
+      ...toRpcPolicy(thread.policy),
+      ...(input.routing ? { routing: input.routing } : {}),
+      ...(input.collaboration ? { collaboration: input.collaboration } : {}),
+      ...(input.memory ? { memory: input.memory } : {}),
+      ...(input.isolation ? { isolation: input.isolation } : {}),
+    };
+    const updated = this.deps.db.transaction((db) => {
+      const changed = db.run(
+        `UPDATE threads SET policy_json = ?, revision = revision + 1, updated_at = ?
+         WHERE id = ? AND revision = ?`,
+        [JSON.stringify({ ...thread.policy, ...policy }), now(), thread.id, thread.revision],
+      );
+      if (Number(changed.changes) !== 1) throw new RpcError("revision-conflict", "thread revision changed");
+      return { ...thread, policy: { ...thread.policy, ...policy }, revision: thread.revision + 1, updatedAt: now() };
+    });
+    this.appendLifecycle(updated, "policy.updated", policy);
+    return { policy: toRpcPolicy(updated.policy), revision: updated.revision };
+  }
+  private requireThread(threadId: string, instanceId: string): Thread {
+    const thread = this.deps.threads.getThread(threadId);
+    if (thread.policy.instanceId && thread.policy.instanceId !== instanceId) {
+      throw new RpcError("not-found", "thread not found");
+    }
+    return thread;
+  }
+  private threadOutput(thread: Thread) {
+    const profileId = this.deps.db.transaction((db) => firstProfileId(db, thread.id), "deferred");
+    return toRpcThread(thread, profileId);
+  }
+  private assertRevision(thread: Thread, expected: number | undefined): void {
+    if (expected !== undefined && expected !== thread.revision) {
+      throw new RpcError("revision-conflict", `expected revision ${expected}, found ${thread.revision}`);
+    }
+  }
+  private ensureWorkspace(instanceId: string, id: string | undefined) {
+    const workspaceId = id ?? `ws_${instanceId}`;
+    const found = this.deps.db.transaction((db) => workspace(db, workspaceId), "deferred");
+    if (found) return found;
+    return this.deps.threads.createWorkspace({
+      id: workspaceId,
+      name: workspaceId,
+      path: process.cwd(),
+      kind: "registered",
+      executionInstanceId: instanceId,
+    });
+  }
+  private ensureProfile(id: string, agent: string, workspaceId: string) {
+    const found = this.deps.db.transaction((db) => profile(db, id), "deferred");
+    if (found) return found;
+    return this.deps.threads.createProfile({
+      id,
+      name: id,
+      agent,
+      driver: "codex",
+      workspaceId,
+    });
+  }
+  private sendMember(thread: Thread, target: SwitchTarget | undefined): string {
+    const rows = this.deps.db.transaction((db) => memberProfileRows(db, thread.id), "deferred")
+      .filter(({ member }) => member.enabled === 1);
+    const selected = target?.agent
+      ? rows.find(({ profile }) => profile.agent === target.agent)
+      : rows.find(({ member }) => member.role === "lead") ?? rows[0];
+    if (selected) return selected.member.id;
+    const profile = this.ensureProfile(target?.agent ?? thread.executionDriver ?? "codex", target?.agent ?? "codex", thread.workspaceId);
+    return this.deps.threads.addMember({ threadId: thread.id, profileId: profile.id, role: "lead" }).id;
+  }
+  private forkBoundary(threadId: string, messageId?: string, runId?: string): number | undefined {
+    return this.deps.db.transaction((db) => {
+      if (messageId !== undefined) {
+        const numeric = Number(messageId);
+        const row = Number.isSafeInteger(numeric)
+          ? db.get<{ seq: number }>("SELECT seq FROM events WHERE id = ? AND thread_id = ?", [numeric, threadId])
+          : db.get<{ seq: number }>("SELECT seq FROM events WHERE seq = ? AND thread_id = ?", [numeric, threadId]);
+        if (!row) throw new RpcError("not-found", "fork message not found");
+        return row.seq;
+      }
+      if (runId !== undefined) {
+        const row = db.get<{ seq: number | null }>(
+          "SELECT MAX(seq) AS seq FROM events WHERE turn_id = ? AND thread_id = ?",
+          [runId, threadId],
+        );
+        if (!row?.seq) throw new RpcError("not-found", "fork run has no events");
+        return row.seq;
+      }
+      return undefined;
+    }, "deferred");
+  }
+  private appendLifecycle(thread: Thread, action: string, detail?: unknown): Thread {
+    const event = this.deps.db.transaction((db) => appendEvent(db, thread.id, {
+      kind: action.startsWith("participant.") ? "lifecycle" : action.startsWith("policy.") ? "lifecycle" : "thread." + action.split(".")[1],
+      actor: "human",
+      payload: { action, detail },
+    }), "deferred");
+    this.emitEvent(thread, event);
+    return this.deps.threads.getThread(thread.id);
+  }
+  private emitLatest(thread: Thread): void {
+    const event = this.deps.db.transaction((db) => latestEvent(db, thread.id), "deferred");
+    if (event) this.emitEvent(thread, event);
+  }
+  private emitEvent(thread: Thread, event: Parameters<typeof toRpcEvent>[0]): void {
+    emitThreadEvent(this.deps.ctx, threadInstance(thread, this.deps.instanceId), toRpcEvent(event));
+  }
+}
