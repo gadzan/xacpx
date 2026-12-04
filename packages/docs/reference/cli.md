@@ -5,13 +5,13 @@ These commands run in a terminal on your computer (the `xacpx` executable). For 
 ## Local Web quick start
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-Open `http://127.0.0.1:7138`. The Web workbench is the default local interface; no message channel or Relay Hub is required.
+Open `http://127.0.0.1:7138`, or use `xacpx run` for foreground mode. The package ships `@ganglion/xacpx-channel-web`; with `channels: []`, xacpx injects the local Web workbench in memory for `start` / `run`, and `start` / `run` / `status` print its effective address. No message channel, Relay Hub, or extra plugin command is required.
+
+Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection, or persist `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }`. An explicit `web` channel always wins over the automatic default.
 
 ## Overview
 
@@ -100,18 +100,17 @@ xacpx channel add feishu     # enter appId/appSecret when prompted
 xacpx restart
 ```
 
-The local web console serves the shared dashboard on this machine and needs no
-relay hub. It listens on `127.0.0.1:7138` by default:
+The local Web workbench ships with `@ganglion/xacpx` and starts automatically when no explicit `web` channel is configured. `start` / `run` / `status` print the effective URL, defaulting to `127.0.0.1:7138`. Use `XACPX_DEFAULT_WEB_PORT=<port>` for a temporary port or `XACPX_NO_DEFAULT_WEB=1` to disable it for that process.
+
+To persist an explicit `web` channel (which always overrides the automatic default):
 
 ```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web          # http://127.0.0.1:7138
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
 xacpx restart
 ```
 
-`--port` and `--host` change the address. A non-loopback `--host` requires
-`--token` and must be the address the browser opens, not `0.0.0.0`. `--no-terminal`
-turns off the terminal tab, which is on by default.
+A non-loopback `--host` requires `--token` and must be the address the browser opens, not `0.0.0.0`. The explicit channel enables the terminal tab by default; `--no-terminal` turns it off. To disable Web persistently, set `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }` in `~/.xacpx/config.json`.
 
 See [Channel Management](/guide/channel-management) for the end-to-end flow and [Channel Plugin Development](/plugins/development) for writing your own.
 

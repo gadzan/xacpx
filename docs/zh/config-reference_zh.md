@@ -266,7 +266,15 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ## `channels`
 
-多频道运行时配置。定义要启动的本地 Web 工作台与可选频道插件。空数组是默认值且合法：daemon 可以在没有任何频道时启动。新配置建议通过频道 CLI 管理这一段配置：
+多频道运行时配置。定义要启动的本地 Web 工作台与可选频道插件。空数组是默认值；当没有显式 `web` 频道时，`xacpx start` / `xacpx run` 会在内存中注入随包分发的 Web 工作台，默认地址为 `http://127.0.0.1:7138`，不会持久化。设置 `XACPX_NO_DEFAULT_WEB=1` 可关闭该注入，或用 `XACPX_DEFAULT_WEB_PORT=<port>` 临时更换端口。
+
+显式 `web` 频道始终优先，包括 `enabled: false`。例如，下面会持久关闭工作台：
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
+
+新配置建议通过频道 CLI 管理显式频道：
 
 ```bash
 xacpx channel list
@@ -418,7 +426,7 @@ xacpx restart
 
 ### 示例
 
-本地 Web 工作台：
+显式 Web 频道配置（覆盖自动默认值）：
 
 ```json
 {

@@ -46,13 +46,11 @@ xacpx 是一个开源工作台，用于跨项目、跨机器运行真正的 Agen
 ## 一分钟快速开始
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-打开 **http://127.0.0.1:7138**。本地 Web 工作台不需要 Relay Hub，也不需要消息账号。
+打开 **http://127.0.0.1:7138**。`@ganglion/xacpx` 已内置 Web 工作台，全新 `channels: []` 配置会自动启动它。前台运行用 `xacpx run`；`start`、`run`、`status` 都会打印实际地址。不需要 Relay Hub、消息账号或额外插件命令。
 
 ## 选择你的路径
 

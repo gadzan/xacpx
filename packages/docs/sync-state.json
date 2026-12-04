@@ -1,11 +1,11 @@
 {
   "docs/channel-management.md": {
-    "hash": "0e4938c4ad04c8606a3e25e6557891cbefb955be62415a8918725280509688b2",
-    "reconciledAt": "2026-12-04T06:02:41.302Z"
+    "hash": "bd6105caedad5cfe6382931f57506d8fcdec8556ac6bbe43189629fdfea3c902",
+    "reconciledAt": "2026-12-04T07:52:36.334Z"
   },
   "docs/cli-reference.md": {
-    "hash": "1756f4452c4e54b8c060e6b25c545347af00a1de10f37ce042d9231e46ff7e29",
-    "reconciledAt": "2026-12-04T06:23:13.964Z"
+    "hash": "f7a5200dda3e7e2d3f51b41be3316749be6daf27dbfcdff3429014ca9a45ab13",
+    "reconciledAt": "2026-12-04T07:52:36.330Z"
   },
   "docs/code-wiki.md": {
     "hash": "abda058f58805d39f76c7e9980d81f07c12513b7e83ab1cba6154b789cb933da",
@@ -24,8 +24,8 @@
     "reconciledAt": "2026-12-03T07:57:53.616Z"
   },
   "docs/config-reference.md": {
-    "hash": "ce8b6018e4c7ede4c2787b1b8710f9c2febbef95be440a29149f02394bcabd0e",
-    "reconciledAt": "2026-12-04T06:02:41.301Z"
+    "hash": "203c726ff53ad2556d7cbe3383add147f1610fa7965c7a5aeef6ee18f3a781aa",
+    "reconciledAt": "2026-12-04T07:52:36.334Z"
   },
   "docs/daemon-module.md": {
     "hash": "e9759fd926222f74810826d52d73a4b2639db4a20f186e33e09c8c9394c3693b",
@@ -76,7 +76,7 @@
     "reconciledAt": "2026-12-03T07:57:53.744Z"
   },
   "README.md": {
-    "hash": "1433e9e28e4faeb2c712f363057e9fb3dfbba7e912921c88ad7fca04da1f76c0",
-    "reconciledAt": "2026-12-04T06:02:41.303Z"
+    "hash": "f01403de1bdc31f9402f29852e7533e66964f151f5e2d3661f25d8e7dffbf856",
+    "reconciledAt": "2026-12-04T07:52:36.335Z"
   }
 }

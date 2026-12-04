@@ -42,19 +42,13 @@ It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents dire
 **Prerequisites:** Node.js 22.13+ or Bun, plus an authenticated Agent CLI such as Claude Code, Codex, OMP, Gemini, or OpenCode.
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-
-# Add the local Web workbench
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
-
-# Start the background service
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-Open **http://127.0.0.1:7138** and start working.
+Open **http://127.0.0.1:7138** and start working. For foreground debugging, use `xacpx run`; `start` / `run` / `status` print the effective Web address.
 
-The local workbench runs on your machine. No Relay Hub, chat account, or phone is required. A fresh config starts with `channels: []`; the daemon starts even before any channel is added, and the Web workbench is enabled explicitly above.
+The `@ganglion/xacpx` package ships `@ganglion/xacpx-channel-web`, so a fresh install with `channels: []` enables the local Web workbench automatically. No Relay Hub, chat account, phone, or extra plugin command is required.
 
 ### What to do first
 
@@ -132,7 +126,7 @@ Full credentials, access policies, and troubleshooting: [Channel Management](./d
 | Command | Purpose |
 |---|---|
 | `xacpx start` / `stop` / `restart` / `status` | Manage the background workbench |
-| `xacpx channel add web` | Enable the local Web workbench |
+| `xacpx channel add web --port 8080` | Persist an explicit Web channel config; explicit config overrides the automatic default |
 | `xacpx plugin add <package>` | Install an optional channel or integration |
 | `xacpx channel login weixin` | Pair the WeChat channel |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |

@@ -211,9 +211,15 @@ A `home` workspace (`cwd: "~"`) is seeded automatically on first run; remove it 
 
 ## Channels
 
-The `channels` array lists which channel runtimes to start, including the local Web workbench (`web`). An empty array is the default and is valid: the daemon can start with no channel.
+The `channels` array lists which channel runtimes to start. An empty array is the default. When no explicit `web` channel exists, `xacpx start` / `xacpx run` inject the bundled Web workbench in memory at `http://127.0.0.1:7138`; nothing is persisted. Use `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection or `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override.
 
-Manage channels from the terminal:
+An explicit `web` channel always wins, including `enabled: false`. To disable Web persistently:
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
+
+Manage explicit channels from the terminal:
 
 ```bash
 xacpx channel list
@@ -403,7 +409,7 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
 }
 ```
 
-### Local Web workbench
+### Explicit Web channel configuration
 
 ```json
 {

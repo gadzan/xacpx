@@ -21,37 +21,45 @@ npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
 bun add -g @ganglion/xacpx
 ```
 
-## 2. 添加本地 Web 工作台
-
-```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
-```
-
-默认地址是 **http://127.0.0.1:7138**。更换端口：
-
-```bash
-xacpx channel add web --port 8080
-```
-
-绑定非回环地址时必须设置 `--token`：
-
-```bash
-xacpx channel add web --host 192.168.1.20 --token <secret>
-```
-
-请填写浏览器实际可访问的地址，不要使用 `0.0.0.0`。
-
-## 3. 启动工作台
+## 2. 启动工作台
 
 ```bash
 xacpx start
 xacpx status
 ```
 
-打开 **http://127.0.0.1:7138**，注册 workspace 或选择项目目录，选择 Agent 并创建第一个会话。
+打开 **http://127.0.0.1:7138**，注册 workspace 或选择项目目录，选择 Agent 并创建第一个会话。前台运行用 `xacpx run`；`start` / `run` / `status` 都会打印实际生效的 Web 地址。
 
-全新配置从 `channels: []` 开始；即使还没有任何频道，daemon 也能启动，上面的步骤只是显式启用 Web 工作台。
+`@ganglion/xacpx` 已内置随包分发 `@ganglion/xacpx-channel-web`。当 `channels` 为空时，xacpx 会为当前进程在内存中自动启用本地 Web 工作台，不写入 `config.json`。不需要 Relay Hub、消息账号、手机或额外插件命令。
+
+### 自定义或关闭默认 Web 工作台
+
+临时更换端口：
+
+```bash
+XACPX_DEFAULT_WEB_PORT=8080 xacpx start
+```
+
+或通过 `xacpx channel add web` 持久化显式 `web` 频道：
+
+```bash
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
+```
+
+请填写浏览器实际可访问的地址，不要使用 `0.0.0.0`；绑定非回环地址时必须设置 token。显式 `web` 配置始终优先于自动默认值；显式频道默认启用本地终端，除非传入 `--no-terminal`。
+
+临时关闭自动 Web 工作台：
+
+```bash
+XACPX_NO_DEFAULT_WEB=1 xacpx start
+```
+
+或在 `~/.xacpx/config.json` 中持久化一个禁用频道：
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
 
 ## 接下来可以做什么
 

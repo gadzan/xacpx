@@ -283,7 +283,15 @@ The `wechat.replyMode` in old configuration files still works; it is automatical
 
 ## `channels`
 
-Multi-channel runtime configuration. Defines the local Web workbench and optional channel plugins to start. An empty array is the default and is valid: the daemon can start with no channel. New configurations should manage this section through the channel CLI:
+Multi-channel runtime configuration. Defines the local Web workbench and optional channel plugins to start. An empty array is the default. When no explicit `web` channel exists, `xacpx start` / `xacpx run` inject the bundled Web workbench in memory at `http://127.0.0.1:7138`; nothing is persisted. Set `XACPX_NO_DEFAULT_WEB=1` to disable that injection, or use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override.
+
+An explicit `web` channel always wins, including `enabled: false`. For example, this disables the workbench persistently:
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
+
+New configurations should manage explicit channels through the channel CLI:
 
 ```bash
 xacpx channel list
@@ -441,7 +449,7 @@ The file root looks like:
 
 ### Examples
 
-Local Web workbench:
+Explicit Web channel configuration (overrides the automatic default):
 
 ```json
 {

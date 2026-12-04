@@ -17,7 +17,7 @@ xacpx 可以同时运行本地 Web 工作台和多个可选聊天频道。每个
 
 第三方频道可以作为外部 npm 插件包进行分发。
 
-全新配置从 `channels: []` 开始。即使没有配置任何频道，daemon 也能启动；需要入口时再添加 `web` 或消息插件。
+全新配置从 `channels: []` 开始。由于 `@ganglion/xacpx` 已内置随包分发 `@ganglion/xacpx-channel-web`，`xacpx start` / `xacpx run` 会在内存中自动启用本地 Web 工作台，默认地址为 `http://127.0.0.1:7138`；`start` / `run` / `status` 都会打印实际生效的地址。只有需要其他入口时再添加消息插件。
 
 ## 频道标识
 
@@ -29,13 +29,37 @@ xacpx 目前每种频道类型只允许一个实例。频道的 `id` 必须与 `
 
 ### 本地 Web 工作台
 
+Web 工作台已随 `@ganglion/xacpx` 分发，无需单独的插件步骤：
+
 ```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-打开 `http://127.0.0.1:7138`，不需要消息账号或 Relay Hub。
+打开 `http://127.0.0.1:7138`，或使用 `xacpx run` 前台运行。只有未配置显式 `web` 频道时才会自动启用，且不会写入配置文件。
+
+用 `XACPX_DEFAULT_WEB_PORT=<port>` 临时更换端口，或用 `XACPX_NO_DEFAULT_WEB=1` 临时关闭自动注入：
+
+```bash
+XACPX_DEFAULT_WEB_PORT=8080 xacpx start
+XACPX_NO_DEFAULT_WEB=1 xacpx start
+```
+
+如需持久化显式 `web` 频道、自定义地址或启用终端（按需任选其一）：
+
+```bash
+# 以下命令按需任选其一
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
+xacpx channel add web --no-terminal
+xacpx restart
+```
+
+非回环主机必须设置 `--token`，且要填写浏览器实际可访问的地址，不能使用 `0.0.0.0`。显式 `web` 配置始终优先于自动默认值。如需持久禁用 Web：
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
 
 ### 微信
 

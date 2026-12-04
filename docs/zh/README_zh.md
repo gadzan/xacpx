@@ -42,19 +42,13 @@ xacpx 是一个开源的 AI 编程工作台，为同时运行多个 Agent、多�
 **前置条件：** Node.js 22.13+ 或 Bun，以及已完成登录的 Agent CLI，例如 Claude Code、Codex、OMP、Gemini 或 OpenCode。
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-
-# 添加本地 Web 工作台
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
-
-# 启动后台服务
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-打开 **http://127.0.0.1:7138**，即可开始工作。
+打开 **http://127.0.0.1:7138**，即可开始工作。需要前台调试时用 `xacpx run`；`start` / `run` / `status` 都会打印实际生效的 Web 地址。
 
-本地工作台运行在你的电脑上，不需要 Relay Hub、聊天账号或手机。全新配置从 `channels: []` 开始；即使还没有任何频道，daemon 也能启动，上面的步骤只是显式启用 Web 工作台。
+`@ganglion/xacpx` 已内置随包分发 `@ganglion/xacpx-channel-web`，因此全新安装的 `channels: []` 配置会自动启用本地 Web 工作台，不需要 Relay Hub、聊天账号、手机或额外插件命令。
 
 ### 第一步做什么
 
@@ -132,7 +126,7 @@ xacpx restart
 | 命令 | 用途 |
 |---|---|
 | `xacpx start` / `stop` / `restart` / `status` | 管理后台工作台 |
-| `xacpx channel add web` | 启用本地 Web 工作台 |
+| `xacpx channel add web --port 8080` | 持久化显式 Web 频道配置；显式配置始终优先于自动默认值 |
 | `xacpx plugin add <package>` | 安装可选通道或集成 |
 | `xacpx channel login weixin` | 配对微信通道 |
 | `xacpx channel logout weixin` | 清除已保存的微信登录 |

@@ -46,13 +46,11 @@ xacpx is an open-source workbench for running serious agent work across projects
 ## One-minute Quick Start
 
 ```bash
-npm install -g @ganglion/xacpx --registry=https://registry.npmjs.org
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-Open **http://127.0.0.1:7138**. The local Web workbench needs no Relay Hub and no messaging account.
+Open **http://127.0.0.1:7138**. `@ganglion/xacpx` ships the Web workbench, so a fresh `channels: []` config starts it automatically. Use `xacpx run` for foreground mode; `start`, `run` and `status` print the effective address. No Relay Hub, messaging account, or extra plugin command is required.
 
 ## Choose your path
 

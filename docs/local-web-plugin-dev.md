@@ -4,8 +4,11 @@ Channel plugins are npm packages. During development that is a problem: every
 fix needs a beta publish and an upgrade before it can be loaded, so a typo costs
 a full release round trip.
 
-`scripts/dev-channel-web.mjs` points the plugin home at this checkout instead,
-so the running daemon loads the builds under `packages/*`.
+The normal `@ganglion/xacpx` install now bundles the local Web workbench and
+injects it automatically with `channels: []`. `scripts/dev-channel-web.mjs` is
+still useful for contributors: it points the plugin home at this checkout so
+the running daemon loads source builds under `packages/*` instead of the
+packaged Web plugin.
 
 ```bash
 node ./scripts/dev-channel-web.mjs --build   # build, link, then restart
@@ -77,8 +80,8 @@ the fastest signal that a stale build is being served.
 
 ## Related
 
-- [`docs/cli-reference.md`](./cli-reference.md) — the user-facing
-  `xacpx channel add web` command and its flags.
+- [`docs/cli-reference.md`](./cli-reference.md) — the user-facing default Web
+  startup, environment overrides, and explicit `xacpx channel add web` flags.
 - [`docs/developments.md`](./developments.md) — the three ways to run xacpx
   locally, of which this is the plugin-specific case.
 - [`docs/release-automation.md`](./release-automation.md) — publishing the real

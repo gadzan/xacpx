@@ -17,7 +17,7 @@ Every channel type is a plugin with the same runtime boundary:
 
 Third-party channels can be distributed as external npm plugin packages.
 
-A fresh config starts with `channels: []`. The daemon starts even when no channel is configured; add `web` or a messaging plugin when you want an entry point.
+A fresh config starts with `channels: []`. Because `@ganglion/xacpx` ships `@ganglion/xacpx-channel-web`, `xacpx start` / `xacpx run` inject the local Web workbench automatically in memory at `http://127.0.0.1:7138`; `start` / `run` / `status` print the effective address. Add messaging plugins only when you want another entry point.
 
 ## Channel identities
 
@@ -29,13 +29,37 @@ To run multiple bots within a single channel type, use the multi-account (`--acc
 
 ### Local Web workbench
 
+The Web workbench is bundled with `@ganglion/xacpx`; there is no separate plugin step:
+
 ```bash
-xacpx plugin add @ganglion/xacpx-channel-web
-xacpx channel add web
+npm i -g @ganglion/xacpx
 xacpx start
 ```
 
-Open `http://127.0.0.1:7138`. No message account or Relay Hub is required.
+Open `http://127.0.0.1:7138`, or use `xacpx run` for foreground mode. The automatic channel exists only when no explicit `web` channel is configured and is never persisted.
+
+Use `XACPX_DEFAULT_WEB_PORT=<port>` for a temporary port, or `XACPX_NO_DEFAULT_WEB=1` to disable automatic injection for one process:
+
+```bash
+XACPX_DEFAULT_WEB_PORT=8080 xacpx start
+XACPX_NO_DEFAULT_WEB=1 xacpx start
+```
+
+Persist an explicit `web` channel to customize the address or enable the terminal (choose one):
+
+```bash
+# choose the explicit config that fits
+xacpx channel add web --port 8080
+xacpx channel add web --host 192.168.1.20 --token <secret>
+xacpx channel add web --no-terminal
+xacpx restart
+```
+
+A non-loopback host requires `--token` and must be the browser-reachable address, not `0.0.0.0`. Explicit `web` configuration always wins over the automatic default. To disable Web persistently:
+
+```json
+{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }
+```
 
 ### WeChat
 
