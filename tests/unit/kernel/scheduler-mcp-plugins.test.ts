@@ -44,6 +44,8 @@ test("scheduler and MCP blocks mount, execute, and unload without residual timer
     workspaces: [{ name: "ws", cwd: root }],
     runtime: { createEngine: () => engine },
     remote: { agents: () => [{ name: "alpha", driver: "codex" }] },
+    schedulerPlugin: false,
+    mcpPlugin: false,
   });
 
   try {

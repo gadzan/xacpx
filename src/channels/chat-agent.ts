@@ -47,6 +47,23 @@ export interface ChatRequest {
   perfSpan?: PerfSpan;
 }
 
+export type ChannelConversationTarget =
+  | { botId: string }
+  | { mode: "members"; botIds: string[] }
+  | { mode: "everyone" }
+  | { mode: "automatic" }
+  | { mode: "roundtable"; botIds: string[]; rounds?: number };
+
+export interface ChannelDirectMention {
+  range: [number, number];
+  handle: string;
+  botId?: string;
+  sessionAlias?: string;
+  agent: string;
+  workspace: string;
+  displayName: string;
+}
+
 export interface ChatRequestMetadata {
   /** Original platform attachment presence, before downloading or degradation. */
   hadInboundMedia?: boolean;
@@ -57,11 +74,11 @@ export interface ChatRequestMetadata {
   /** Adapter proved this admitted platform sender is a human (not a bot/app). */
   authenticatedHuman?: boolean;
   /** Explicit target supplied by the authenticated channel interaction. */
-  conversationTarget?: import("../control/conversation-control-dtos.js").ConversationTarget;
+  conversationTarget?: ChannelConversationTarget;
   /** Core-private execution capability, passed only by the Conversation runner. */
   groupExecutionToken?: string;
   directExecutionToken?: string;
-  directMentionContext?: import("../conversations/direct-input-metadata").ResolvedDirectMention[];
+  directMentionContext?: ChannelDirectMention[];
   channel?: string;
   chatType?: "direct" | "group";
   senderId?: string;

@@ -139,6 +139,7 @@ test("bootstrap assembles all 44 RPCs, threads, plugins, channels, and a clean s
       agents: () => [{ name: "codex", driver: "codex" }],
     },
     channelBridge: { turnTimeoutMs: 5_000 },
+    schedulerPlugin: { tickMs: 5 },
     channels: [channel],
     channelRuntimes: [runtime],
     runtime: { createEngine: (options) => { engine.options = options as unknown as Record<string, unknown>; return engine; } },
@@ -160,8 +161,21 @@ test("bootstrap assembles all 44 RPCs, threads, plugins, channels, and a clean s
 
   try {
     const names = boot.rpc.listManifest().map((rpc) => rpc.name);
-    expect(names).toHaveLength(44);
-    expect(new Set(names)).toEqual(new Set(CORE_RPC_NAMES));
+    const coreNames = names.filter((name) => (CORE_RPC_NAMES as readonly string[]).includes(name));
+    expect(coreNames).toHaveLength(44);
+    expect(new Set(coreNames)).toEqual(new Set(CORE_RPC_NAMES));
+    expect(names).toEqual(expect.arrayContaining([
+      "plugin.scheduler.list",
+      "plugin.scheduler.create",
+      "plugin.scheduler.delete",
+      "plugin.scheduler.toggle",
+      "plugin.mcp.list",
+      "plugin.mcp.call",
+    ]));
+    expect(boot.commands.isKnownCommand("/schedule")).toBe(true);
+    expect(boot.mcp.listTools().map((tool) => tool.name)).toEqual(expect.arrayContaining([
+      "threads.list", "threads.send", "workspaces.list", "files.read", "files.write",
+    ]));
     expect(agent).toBeDefined();
     expect(boot.rpc.has("threads.list")).toBe(true);
 
@@ -278,6 +292,43 @@ test("bootstrap assembles all 44 RPCs, threads, plugins, channels, and a clean s
     expect((await client.desktop.open({ instanceId: "i1" })).streamId).toBe("stream-1");
     await client.desktop.close({ instanceId: "i1", streamId: "stream-1" });
     expect((await client.threads.archive({ instanceId: "i1", threadId: session.thread.id, archived: true })).thread.status).toBe("archived");
+
+    const statusEventCount = events.length;
+    await boot.setInstanceId("i2");
+    expect(boot.getInstanceId()).toBe("i2");
+    await expect(boot.setInstanceId("  ")).rejects.toThrow("instanceId must not be empty");
+    expect(await boot.rpcGateway.handle({ name: "runtime.health.get", input: { instanceId: "i2" } })).toMatchObject({
+      ok: true,
+      data: { status: { instanceId: "i2", online: true } },
+    });
+    expect(await boot.rpcGateway.handle({ name: "runtime.health.get", input: { instanceId: "i1" } })).toMatchObject({ ok: false });
+    expect(events.slice(statusEventCount)).toContainEqual(expect.objectContaining({
+      type: "runtime.status",
+      status: expect.objectContaining({ instanceId: "i2", online: true }),
+    }));
+    expect(boot.rpc.has("plugin.scheduler.list")).toBe(true);
+    expect(boot.commands.isKnownCommand("/schedule")).toBe(true);
+
+    const paired = await client.threads.create({ instanceId: "i2", kind: "direct", agent: "codex", workspace: "ws", title: "paired" });
+    const scheduled = await boot.rpc.dispatch("plugin.scheduler.create", {
+      threadId: paired.thread.id,
+      text: "paired schedule",
+      trigger: { type: "interval", ms: 20 },
+    }) as { job: { id: string; nextRunAt: number } };
+    await waitFor(async () => {
+      const page = await client.turns.runs.list({ instanceId: "i2", threadId: paired.thread.id, limit: 20 }) as { items: Array<{ requestId: string; state: string }> };
+      return page.items.find((item) => item.requestId === `schedule:${scheduled.job.id}:${scheduled.job.nextRunAt}` && item.state === "terminal");
+    }, "paired schedule");
+    await boot.rpc.dispatch("plugin.scheduler.delete", { id: scheduled.job.id });
+    const pairedTools = await boot.mcp.callTool("threads.list", {}, { instanceId: "i2" });
+    expect(pairedTools.isError).not.toBe(true);
+    expect(JSON.parse(pairedTools.content[0]!.text).items.some((thread: { id: string }) => thread.id === paired.thread.id)).toBe(true);
+    const defaultMcp = await boot.rpcGateway.handle({ name: "plugin.mcp.call", input: { name: "threads.list", input: {} } }) as { ok: true; data: { result: { content: Array<{ text: string }> } } };
+    expect(JSON.parse(defaultMcp.data.result.content[0]!.text).items.some((thread: { id: string }) => thread.id === paired.thread.id)).toBe(true);
+    expect((await client.workspaces.list({ instanceId: "i2" })).workspaces.length).toBeGreaterThan(0);
+    const pairedPath = join(root, "paired.txt");
+    await client.files.write({ instanceId: "i2", path: pairedPath, content: "paired" });
+    expect((await client.files.read({ instanceId: "i2", path: pairedPath })).content).toBe("paired");
   } finally {
     await boot.stop();
     await boot.stop();

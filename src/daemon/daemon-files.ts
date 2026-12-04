@@ -1,7 +1,7 @@
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import { coreHomeDir } from "../runtime/core-home";
-import { resolveOrchestrationEndpoint } from "../orchestration/orchestration-ipc";
 
 export const RUNTIME_CONSUMER_LOCK_FILE = "runtime-consumer.lock.json";
 
@@ -46,7 +46,11 @@ export function resolveDaemonOrchestrationSocketPath(
   runtimeDir: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  return resolveOrchestrationEndpoint(runtimeDir, platform).path;
+  if (platform === "win32") {
+    const suffix = createHash("sha256").update(runtimeDir).digest("hex").slice(0, 12);
+    return `\\\\.\\pipe\\xacpx-orchestration-${suffix}`;
+  }
+  return join(runtimeDir, "orchestration.sock");
 }
 
 /**
