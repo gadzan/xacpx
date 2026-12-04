@@ -31,15 +31,15 @@ test("plain session-missing wording still maps to session-missing", () => {
   expect(mapRuntimeError(new Error("session not found")).code).toBe("RUNTIME_SESSION_MISSING");
 });
 
-/** 64 MiB ceiling: detailCode and message-only shapes stay actionable with a recycle hint. */
-test("ACP_MESSAGE_TOO_LARGE maps to turn failure with recycle hint", () => {
+/** 64 MiB ceiling: detailCode and message-only shapes stay actionable with a restart hint. */
+test("ACP_MESSAGE_TOO_LARGE maps to turn failure with restart hint", () => {
   const fromDetail = mapRuntimeError({
     message: "ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (65536 bytes).",
     detailCode: "ACP_MESSAGE_TOO_LARGE",
   });
   expect(fromDetail.code).toBe("RUNTIME_TURN_FAILED");
   expect(fromDetail.message).toContain("ACPX_MAX_ACP_MESSAGE_BYTES");
-  expect(fromDetail.message).toContain("recycle");
+  expect(fromDetail.message).toContain("restart");
 
   const fromMessage = mapRuntimeError(
     new Error("ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (65536 bytes)."),

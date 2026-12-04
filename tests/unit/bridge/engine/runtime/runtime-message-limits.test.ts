@@ -123,7 +123,7 @@ test("raising the override fixes new runtimes; warm runtimes retain startup sett
     expect(warmResult.status).toBe("failed");
     if (warmResult.status === "failed") {
       expect(warmResult.error.message).toBe(
-        "ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (1048576 bytes). The limit is read at worker startup — raise it and recycle the worker.",
+        "ACP message exceeded ACPX_MAX_ACP_MESSAGE_BYTES (1048576 bytes). The limit is read at runtime startup — raise it and restart the runtime.",
       );
     }
     // A freshly constructed client picks the new ceiling up.
