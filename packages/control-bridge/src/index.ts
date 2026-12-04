@@ -8,6 +8,13 @@ export {
   subscribeControlEvents,
 } from "./control-bridge.js";
 export type { ControlBridge, ControlBridgeOptions } from "./control-bridge.js";
+export { createRpcGateway } from "./rpc-gateway.js";
+export type {
+  RpcGateway,
+  RpcGatewayOptions,
+  RpcGatewayRequest,
+  RpcGatewayResponse,
+} from "./rpc-gateway.js";
 export {
   TRUNCATED_PREFIX_MARK,
   TRUNCATED_SUFFIX_MARK,
