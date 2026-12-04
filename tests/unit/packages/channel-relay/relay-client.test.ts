@@ -133,7 +133,7 @@ test("auths with stored credential, dispatches incoming req to onRequest, sends 
       reply(res(envelope, { ok: true }));
       instanceSocketSend = reply;
       // immediately push a control req at the instance
-      reply({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id: "r-1", type: MSG.sessionsList, payload: {} });
+      reply({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id: "r-1", type: MSG.remoteAgentsList, payload: {} });
     }
   });
   const store = new MemoryCredentialStore({ instanceId: "i-1", credential: "cred-1", relayUrl: url });
@@ -141,14 +141,14 @@ test("auths with stored credential, dispatches incoming req to onRequest, sends 
   const client = new RelayClient({
     url, credentialStore: store,
     onRequest: (envelope, respond) => {
-      if (envelope.type === MSG.sessionsList) respond({ sessions: [] });
+      if (envelope.type === MSG.remoteAgentsList) respond({ agents: [] });
     },
     reconnectDelaysMs: [0],
   });
   client.start(controller.signal);
   await new Promise((resolve) => setTimeout(resolve, 200));
   const resEnvelope = seen.find((e) => e.kind === "res" && e.id === "r-1");
-  expect(resEnvelope?.payload).toEqual({ sessions: [] });
+  expect(resEnvelope?.payload).toEqual({ agents: [] });
 
   client.sendEvent(MSG.instanceEvent, { event: { type: "sessions-changed" } });
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -272,7 +272,7 @@ test("respond after the socket closed is dropped safely instead of throwing", as
     if (envelope.type === MSG.instanceAuth) {
       reply(res(envelope, { ok: true }));
       // Push a control req; the handler will answer only after the socket is gone.
-      reply({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id: "late-1", type: MSG.sessionsList, payload: {} });
+      reply({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "req", id: "late-1", type: MSG.remoteAgentsList, payload: {} });
     }
   });
   const store = new MemoryCredentialStore({ instanceId: "i-1", credential: "cred-1", relayUrl: url });

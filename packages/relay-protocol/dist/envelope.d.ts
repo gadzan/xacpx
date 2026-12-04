@@ -1,16 +1,13 @@
 export declare const RELAY_PROTOCOL_VERSION = 1;
-export type EnvelopeKind = "req" | "res" | "event";
 export interface RelayEnvelope {
     protocolVersion: number;
-    kind: EnvelopeKind;
-    /** Correlates res to req. Required for req/res; absent for event. */
+    kind: "req" | "res" | "event";
+    /** Correlates a response to its request; required for req/res. */
     id?: string;
-    /** Namespaced message type, e.g. "instance.sessions.list". */
     type: string;
     payload?: unknown;
-    /** Hub wall-clock deadline (epoch ms) for this request. */
+    /** Hub wall-clock deadline and connector work budget, both epoch/duration ms. */
     requestDeadlineAt?: number;
-    /** Conservative connector work budget, excluding Hub response headroom. */
     requestBudgetMs?: number;
 }
 export type DecodeEnvelopeResult = {

@@ -22,9 +22,6 @@ export const optStr = (v: unknown): boolean => v === undefined || typeof v === "
 /** Optional number: absent or a number. */
 export const optNum = (v: unknown): boolean => v === undefined || typeof v === "number";
 
-/** Optional boolean: absent or a boolean. */
-export const optBool = (v: unknown): boolean => v === undefined || typeof v === "boolean";
-
 /** Required non-empty string with an inclusive max length. */
 export const isBoundedStr = (v: unknown, maxLen: number): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= maxLen;
@@ -37,12 +34,6 @@ export const isIntInRange = (v: unknown, min: number, max: number): v is number 
 export const isNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= 0;
 
-/** Optional finite non-negative integer: absent or `isNonNegInt`. */
-export const optNonNegInt = (v: unknown): boolean => v === undefined || isNonNegInt(v);
-
-/** Optional string array: absent or an array of strings. */
-export const optStrArr = (v: unknown): boolean =>
-  v === undefined || (Array.isArray(v) && v.every((entry) => typeof entry === "string"));
 type Base64BufferCtor = {
   from(value: string, encoding: "base64"): {
     length: number;

@@ -12,7 +12,7 @@ test("encode/decode roundtrips a request envelope", () => {
     protocolVersion: RELAY_PROTOCOL_VERSION,
     kind: "req",
     id: "req-1",
-    type: "instance.sessions.list",
+    type: "instance.terminal.open",
     payload: { chatKey: "relay:acct-1" },
     requestDeadlineAt: 1_800_000_000_000,
     requestBudgetMs: 105_000,
@@ -27,8 +27,8 @@ test("encode/decode roundtrips a response envelope", () => {
     protocolVersion: RELAY_PROTOCOL_VERSION,
     kind: "res",
     id: "res-1",
-    type: "instance.sessions.list",
-    payload: { sessions: ["a", "b"] },
+    type: "instance.terminal.open",
+    payload: { terminalId: "t1", generation: "g1", reason: "closed" },
   };
 
   const decoded = decodeEnvelope(encodeEnvelope(envelope));
@@ -57,7 +57,7 @@ test("decode rejects structurally invalid envelopes", () => {
     error: "invalid-envelope",
   });
   expect(
-    decodeEnvelope(JSON.stringify({ protocolVersion: 1.5, kind: "event", type: "control.sessions-changed" })),
+    decodeEnvelope(JSON.stringify({ protocolVersion: 1.5, kind: "event", type: "instance.terminal.resource-exit" })),
   ).toEqual({
     ok: false,
     error: "invalid-envelope",
@@ -73,7 +73,7 @@ test("decode rejects structurally invalid envelopes", () => {
 
 test("decode reports version mismatch with detail", () => {
   const decoded = decodeEnvelope(
-    JSON.stringify({ protocolVersion: 999, kind: "event", type: "control.sessions-changed" }),
+    JSON.stringify({ protocolVersion: 999, kind: "event", type: "instance.terminal.resource-exit" }),
   );
   expect(decoded.ok).toBe(false);
   if (!decoded.ok) {
@@ -84,7 +84,7 @@ test("decode reports version mismatch with detail", () => {
 
 test("event envelopes do not require an id", () => {
   const decoded = decodeEnvelope(
-    JSON.stringify({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "event", type: "control.sessions-changed" }),
+    JSON.stringify({ protocolVersion: RELAY_PROTOCOL_VERSION, kind: "event", type: "instance.terminal.resource-exit" }),
   );
   expect(decoded.ok).toBe(true);
 });

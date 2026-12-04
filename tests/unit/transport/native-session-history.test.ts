@@ -9,7 +9,6 @@ import {
   mapAcpSessionMessagesToHistory,
   readNativeSessionHistory,
 } from "../../../src/transport/native-session-history";
-import { historyMessagesToRows } from "../../../packages/control-bridge/src/control-bridge";
 import type { ToolUseEvent } from "../../../src/channels/types";
 
 test("maps ACP store user/agent messages into neutral history with ordered parts", () => {
@@ -110,7 +109,7 @@ test("ACP store mapper skips unknown shapes without throwing", () => {
   ] as unknown as AcpSessionMessage[])).toEqual([{ role: "agent", text: "" }]);
 });
 
-test("a structuredContent-only tool result stays usable for receipt correlation", () => {
+test("a structuredContent-only tool result keeps its machine tool name", () => {
   const [agent] = mapAcpSessionMessagesToHistory([{
     role: "agent",
     parts: [{
@@ -125,8 +124,6 @@ test("a structuredContent-only tool result stays usable for receipt correlation"
   }]);
   const tool = (agent!.parts!.find((part) => part.kind === "tool") as { kind: "tool"; tool: ToolUseEvent }).tool;
   expect(tool.machineToolName).toBe("agent_send");
-  const rows = historyMessagesToRows([{ role: "agent", text: "", parts: [{ kind: "tool", tool }] }]);
-  expect(rows[0]?.structured?.toolSteps?.[0]?.agentMessageId).toBe("msg_history_1");
 });
 
 async function saveAcpRecord(
