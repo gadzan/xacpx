@@ -1,6 +1,4 @@
-import type { HelpMessages } from "../../types";
-
-export const help: HelpMessages = {
+export const help = {
   // handleInvalidCommand — with dedicated topic
   invalidCommandPrefix: "Invalid command format. See usage below:",
 
@@ -20,14 +18,14 @@ export const help: HelpMessages = {
   indexViewTopicExample: "- Examples: /help ss, /help ssn, /help ws, /help pm",
 
   // renderHelpTopic — labels
-  topicHeader: (name) => `Help topic: ${name}`,
-  topicSummary: (summary) => `Description: ${summary}`,
-  topicAliases: (aliases) => `Aliases: ${aliases}`,
+  topicHeader: (name: string) => `Help topic: ${name}`,
+  topicSummary: (summary: string) => `Description: ${summary}`,
+  topicAliases: (aliases: string) => `Aliases: ${aliases}`,
   topicCommandsHeader: "Commands:",
   topicExamplesHeader: "Examples:",
   topicNotesHeader: "Notes:",
 
   // renderUnknownHelpTopic
-  unknownTopicHeader: (name) => `Unknown help topic: ${name}`,
+  unknownTopicHeader: (name: string) => `Unknown help topic: ${name}`,
   unknownTopicAvailableHeader: "Available topics:",
 };
