@@ -1,0 +1,160 @@
+import { test, expect, type MockHub } from "./fixtures";
+import type { Page } from "@playwright/test";
+
+function isMobile(): boolean {
+  return test.info().project.name.includes("mobile");
+}
+
+async function boot(page: Page): Promise<void> {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+}
+
+async function showSidebar(page: Page): Promise<void> {
+  if (!isMobile()) return;
+  const sidebar = page.getByTestId("workbench-sidebar-host");
+  if ((await sidebar.getAttribute("class"))?.includes("is-open")) return;
+  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(sidebar).toHaveClass(/is-open/);
+}
+
+async function openThread(page: Page, id: string): Promise<void> {
+  await showSidebar(page);
+  await page.getByTestId(`thread-row-${id}`).locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText(id === "t1" ? "Ship the release" : "Review the diff");
+}
+
+function hasCall(hub: MockHub, name: string): boolean {
+  return hub.calls.some((call) => call.name === name);
+}
+
+test("boots the unified workbench and streams an assistant reply", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page, "t1");
+  await expect(page.getByTestId("thread-timeline")).toContainText("Release is staged.");
+
+  await page.getByTestId("thread-composer-text").fill("ship it");
+  await page.getByTestId("thread-composer-send").click();
+  await expect.poll(() => hasCall(hub, "turns.send")).toBe(true);
+  expect(hub.calls.find((call) => call.name === "turns.send")?.input).toMatchObject({
+    instanceId: "local",
+    threadId: "t1",
+    text: "ship it",
+  });
+
+  hub.emitThread("t1", "message", { text: "Shipped to production.", role: "assistant" });
+  await expect(page.getByTestId("thread-timeline")).toContainText("Shipped to production.");
+});
+
+test("creates a session from the unified dialog", async ({ page, hub }) => {
+  await boot(page);
+  await page.getByTestId("workbench-new").click();
+  await expect(page.getByTestId("thread-dialog")).toBeVisible();
+
+  await page.getByTestId("thread-dialog-title").fill("Fresh session");
+  await expect(page.getByTestId("thread-dialog-workspace").locator("option[value='w1']")).toBeAttached();
+  await page.getByTestId("thread-dialog-workspace").selectOption("w1");
+  await page.getByTestId("thread-dialog-agent").fill("codex");
+  await expect(page.getByTestId("thread-dialog-submit")).toBeEnabled();
+  await page.getByTestId("thread-dialog-submit").click();
+
+  await expect.poll(() => hasCall(hub, "threads.create")).toBe(true);
+  expect(hub.calls.find((call) => call.name === "threads.create")?.input).toMatchObject({
+    instanceId: "local",
+    kind: "session",
+    title: "Fresh session",
+    workspace: "w1",
+    agent: "codex",
+  });
+  await expect(page.getByTestId("thread-row-t-new-3")).toBeAttached();
+});
+
+test("switches machine, agent and model without disturbing the split pane", async ({ page, hub }) => {
+  test.skip(isMobile(), "the split workbench is a desktop interaction");
+  await boot(page);
+  await openThread(page, "t1");
+  const secondRow = page.getByTestId("thread-row-t2");
+  await secondRow.hover();
+  await secondRow.getByTestId("thread-split").click();
+  await expect(page.getByTestId("workbench-pane-1")).toBeVisible();
+
+  await page.getByTestId("workbench-pane-0").getByTestId("thread-switch-trigger").click();
+  await expect(page.getByTestId("thread-switch-panel")).toBeVisible();
+  await page.getByTestId("thread-switch-machine").selectOption("remote-1");
+  await expect(page.getByTestId("thread-switch-agent")).toHaveValue("claude");
+  await page.getByTestId("thread-switch-model").selectOption("fast");
+  await page.getByTestId("thread-switch-effort").selectOption("high");
+  await page.getByTestId("thread-switch-apply").click();
+
+  await expect.poll(() => hasCall(hub, "threads.switch.set")).toBe(true);
+  expect(hub.calls.find((call) => call.name === "threads.switch.set")?.input).toMatchObject({
+    instanceId: "local",
+    threadId: "t1",
+    target: { agent: "claude", model: "fast", effort: "high", executionInstanceId: "remote-1" },
+  });
+  await expect(page.getByTestId("workbench-pane-1")).toContainText("Review the diff");
+  await expect(page.getByTestId("workbench-pane-1").getByTestId("thread-switch-trigger")).not.toContainText("claude");
+});
+
+test("answers a permission with the canonical ACP decision", async ({ page, hub }) => {
+  hub.setInteraction("t1", "permission", "Allow the release command?");
+  await boot(page);
+  await openThread(page, "t1");
+
+  await expect.poll(() => hasCall(hub, "interactions.list")).toBe(true);
+  await expect(page.getByTestId("thread-permission")).toBeVisible();
+  await page.getByTestId("thread-permission-allow_once").click();
+  await expect.poll(() => hasCall(hub, "interactions.respond")).toBe(true);
+  expect(hub.calls.find((call) => call.name === "interactions.respond")?.input).toMatchObject({
+    instanceId: "local",
+    interactionId: "ask-seed-1",
+    answer: "allow_once",
+  });
+});
+
+test("opens the real terminal surface", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-tool-terminal").click();
+  await expect(page.getByTestId("workbench-tool-panel-terminal")).toBeVisible();
+  await expect.poll(() => hasCall(hub, "terminal.open")).toBe(true);
+  await expect(page.getByTestId("thread-terminal").getByText("Connected")).toBeVisible({ timeout: 20_000 });
+});
+
+test("opens the real desktop surface and requests a stream", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("workbench-tool-desktop").click();
+  await expect(page.getByTestId("workbench-tool-panel-desktop")).toBeVisible();
+  await expect(page.getByTestId("thread-desktop")).toBeVisible();
+  await expect.poll(() => hasCall(hub, "desktop.open")).toBe(true);
+});
+
+test("toggles a plugin from the workbench drawer", async ({ page, hub }) => {
+  await boot(page);
+  await page.getByTestId("workbench-plugins-toggle").click();
+  await expect(page.getByTestId("plugin-card-echo")).toBeVisible();
+  await page.getByTestId("plugin-toggle-echo").click();
+  await expect.poll(() => hasCall(hub, "plugins.set")).toBe(true);
+  expect(hub.calls.find((call) => call.name === "plugins.set")?.input).toMatchObject({
+    pluginId: "echo",
+    enabled: true,
+  });
+});
+
+test("keeps the shell usable on a phone: drawer, create, theme and language", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
+  await page.getByTestId("workbench-new").click();
+  await expect(page.getByTestId("thread-dialog")).toBeVisible();
+  await page.getByTestId("thread-dialog-close").click();
+  await page.getByTestId("workbench-theme-toggle").click();
+  await expect(page.locator("html")).toHaveClass(/dark|light/);
+  await page.getByTestId("workbench-language-toggle").click();
+  await expect(page.getByTestId("workbench-new")).toContainText(/新建|New thread/);
+});

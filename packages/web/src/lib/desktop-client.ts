@@ -1,13 +1,14 @@
 // Thin noVNC lifecycle wrapper: the RFB client owns keyboard/mouse/framebuffer
 // against an already-open binary WebSocket. noVNC is lazy-loaded so the main
 // bundle never pays for VNC until the user opens a Desktop tab.
-import { DESKTOP_INNER_RFB_SCHEME, type DesktopSecurityKind } from "@ganglion/xacpx-relay-protocol";
 import {
   DesktopEncodingProbe,
   desktopDiagnosticsEnabled,
 } from "./desktop-encoding-diagnostics";
 
-export type DesktopSecurity = DesktopSecurityKind;
+export type DesktopSecurity = "vnc-auth" | "ard";
+/** noVNC security-type ordinals used by the daemon's RFB stream. */
+const DESKTOP_INNER_RFB_SCHEME: Record<DesktopSecurity, number> = { "vnc-auth": 2, ard: 1 };
 
 /**
  * Smooth-first encoding preferences. noVNC's own defaults are quality 6 and

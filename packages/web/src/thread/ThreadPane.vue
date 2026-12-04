@@ -186,6 +186,7 @@ async function loadOlderTrace(): Promise<void> {
   <article class="thread-pane" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
     <ThreadHeader
       :scope="scope"
+      :store="store"
       :thread="pane?.thread ?? null"
       :adapter="adapter"
       :driver="store.driverFor(scope)"

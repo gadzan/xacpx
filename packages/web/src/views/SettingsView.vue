@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { ArrowLeft, Info, LogOut, Plus } from "lucide-vue-next";
+import { ArrowLeft, Info, LogOut } from "lucide-vue-next";
 import { useRouter } from "vue-router";
 import { api } from "../api/client";
 import { useAuthStore } from "../stores/auth";
@@ -19,8 +19,6 @@ import {
   getExistingSubscription,
   isDesktopNotificationsEnabled,
 } from "../lib/web-push";
-import AddInstanceDialog from "../components/AddInstanceDialog.vue";
-import { TRANSCRIPT_MAX_BYTES, TRANSCRIPT_MAX_ROWS } from "../lib/session-tail-cache";
 import Tooltip from "../components/Tooltip.vue";
 import UiButton from "../components/UiButton.vue";
 import UiSwitch from "../components/UiSwitch.vue";
@@ -32,19 +30,13 @@ const router = useRouter();
 const locale = useLocaleStore();
 const { t } = useI18n();
 const localeLabels: Record<string, string> = { en: "English", "zh-CN": "中文" };
-// History retirement: the hub reports { mode: "client-side" } and keeps no
-// transcript. Legacy hubs report { days, maxPerSession } — still rendered.
-const retention = ref<{ mode?: string; days: number; maxPerSession: number } | null>(null);
 const relay = ref<{ current: string; latest: string | null; updateAvailable: boolean } | null>(null);
-const showAddInstance = ref(false);
 
 onMounted(async () => {
-  try {
-    retention.value = (await runtime.ensure()).historyRetention;
-  } catch { /* leave null; UI shows a dash */ }
+  await runtime.ensure().catch(() => undefined);
   try {
     relay.value = await api.get<{ current: string; latest: string | null; updateAvailable: boolean }>("/api/version");
-  } catch { /* leave null; relay section shows a dash */ }
+  } catch { /* leave relay section showing a dash */ }
 });
 
 async function onLogout() {
@@ -249,38 +241,8 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-if="runtime.config.capabilities.pairing" class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.addInstance") }}</h2>
-        <!-- Light text action: the 44px target is transport, not paint. -->
-        <button type="button" data-test="open-add-instance"
-                class="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-sm px-2 text-sm font-medium text-accent-text transition-colors hover:bg-accent-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                @click="showAddInstance = true">
-          <Plus :size="14" class="shrink-0" />
-          {{ $t("settings.addInstance") }}
-        </button>
-      </section>
-
       <section class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.retentionTitle") }}</h2>
-        <div class="flex items-center gap-1.5">
-          <p class="text-right text-sm text-fg-muted" data-test="retention-body">
-            <template v-if="retention?.mode === 'client-side'">
-              {{ $t("settings.retentionClientShort", { max: TRANSCRIPT_MAX_ROWS }) }}
-            </template>
-            <template v-else>
-              {{ $t("settings.retentionShort", { max: retention?.maxPerSession ?? "—", days: retention?.days ?? "—" }) }}
-            </template>
-          </p>
-          <Tooltip :text="retention?.mode === 'client-side' ? $t('settings.retentionClientBody', { max: TRANSCRIPT_MAX_ROWS, bytes: `${TRANSCRIPT_MAX_BYTES / 1024 / 1024} MB` }) : $t('settings.retentionBody', { max: retention?.maxPerSession ?? '—', days: retention?.days ?? '—' })">
-            <button type="button" data-test="retention-info" :aria-label="$t('settings.moreInfo')" :title="$t('settings.moreInfo')"
-                    class="shrink-0 rounded-sm p-1 leading-[0] text-fg-muted hover:bg-fg/5 hover:text-fg [&_svg]:block [@media(pointer:coarse)]:grid [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:place-items-center [@media(pointer:coarse)]:p-0">
-              <Info :size="14" />
-            </button>
-          </Tooltip>
-        </div>
-      </section>
-
-      <section v-if="runtime.config.capabilities.relayUpdate" class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
+        <h2 class="text-sm font-medium text-fg">{{ $t("settings.account") }}</h2>
         <h2 class="text-sm font-medium text-fg">{{ $t("settings.relayTitle") }}</h2>
         <div class="text-right">
           <p class="text-sm text-fg-muted" data-test="relay-version">
@@ -326,7 +288,5 @@ onBeforeUnmount(() => {
         </UiButton>
       </section>
     </div>
-
-    <AddInstanceDialog v-if="showAddInstance" @close="showAddInstance = false" />
   </div>
 </template>

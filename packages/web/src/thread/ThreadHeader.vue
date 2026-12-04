@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Activity, Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
-import type { SwitchTargetDto, Thread } from "@ganglion/xacpx-relay-protocol";
-import type { EffectiveExecutionTarget } from "../lib/execution-target";
-import SeamlessSwitchControl from "../components/SeamlessSwitchControl.vue";
-import type { ThreadKindAdapter } from "./kind-adapters";
-import type { ThreadScope, ThreadSwitchTarget } from "./store";
+import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import ThreadSwitchControl from "./ThreadSwitchControl.vue";
+import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
+import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
   scope: ThreadScope;
+  store: ThreadEngine;
   thread: Thread | null;
-  adapter: ThreadKindAdapter;
+  adapter: KindAdapter;
   driver?: string | null;
   executionLabel?: string;
   switchPending?: ThreadSwitchTarget | null;
@@ -37,27 +37,8 @@ const emit = defineEmits<{
 const title = computed(() => props.thread?.title || props.adapter.fallbackTitle);
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const archived = computed(() => props.thread?.status === "archived");
-const effectiveTarget = computed<EffectiveExecutionTarget | undefined>(() => {
-  const thread = props.thread;
-  const agent = thread?.switchTarget?.agent ?? thread?.executionDriver;
-  if (!thread || !agent) return undefined;
-  return {
-    instanceId: thread.executionInstanceId ?? props.scope.instanceId,
-    agent,
-    model: thread.switchTarget?.model,
-    effort: thread.switchTarget?.effort,
-  };
-});
-
-function applySwitch(target: SwitchTargetDto): void {
-  const remote = target.instanceId && target.instanceId !== props.scope.instanceId;
-  emit("switch", {
-    agent: target.agent,
-    ...(target.resetModel === true || target.model === undefined ? {} : { model: target.model }),
-    ...(target.resetEffort === true || target.effort === undefined ? {} : { effort: target.effort }),
-    ...(remote ? { executionInstanceId: target.instanceId } : {}),
-  });
-}
+const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
+const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
 </script>
 
 <template>
@@ -71,16 +52,17 @@ function applySwitch(target: SwitchTargetDto): void {
       </div>
 
       <div class="thread-header-actions">
-        <SeamlessSwitchControl
-          v-if="adapter.capabilities.switchTarget && effectiveTarget"
-          :instance-id="scope.instanceId"
-          :agent="effectiveTarget.agent"
-          :workspace="thread?.workspaceId ?? ''"
-          :model="effectiveTarget.model"
-          :effort="effectiveTarget.effort"
-          :effective-target="effectiveTarget"
-          compact
-          @apply="applySwitch"
+        <ThreadSwitchControl
+          v-if="adapter.capabilities.switchTarget && targetAgent"
+          :store="store"
+          :scope="scope"
+          :thread="thread"
+          :agent="targetAgent"
+          :execution-instance-id="targetMachine"
+          :model="thread?.switchTarget?.model"
+          :effort="thread?.switchTarget?.effort"
+          :locale="locale"
+          @apply="emit('switch', $event)"
         />
         <button
           v-if="switchPending"
