@@ -779,9 +779,9 @@ export const useInstancesStore = defineStore("instances", () => {
   }
 
   /** Resolve a driver for display without ever crossing from a remote target
-   *  back to the owner's same-name Agent. A row/driver supplied by the target
-   *  is authoritative; otherwise only that execution machine's directory is
-   *  consulted. */
+   *  back to the owner's same-name Agent. Remote rows never outrank the target
+   *  machine's open-Agent directory: a DTO driver is unconfirmed until that
+   *  directory proves it. Local rows may use their carried driver first. */
   function executionDriver(
     instanceId: string,
     executionInstanceId: string | undefined,
@@ -790,6 +790,7 @@ export const useInstancesStore = defineStore("instances", () => {
   ): string | undefined {
     if (!agent) return undefined;
     const targetInstanceId = normalizeExecutionInstanceId(executionInstanceId, instanceId);
+    if (targetInstanceId !== instanceId) return executionAgentDriver(instanceId, targetInstanceId, agent);
     return driver || executionAgentDriver(instanceId, targetInstanceId, agent);
   }
 
@@ -821,6 +822,16 @@ export const useInstancesStore = defineStore("instances", () => {
       instanceId,
     );
     return previousExecutionInstanceId === executionInstanceId ? previous.driver : undefined;
+  }
+
+  function normalizeSessionRowDriver(instanceId: string, row: SessionDto): SessionDto {
+    const executionInstanceId = row.effectiveTarget ? row.effectiveTarget.instanceId : row.executionInstanceId;
+    const targetInstanceId = normalizeExecutionInstanceId(executionInstanceId, instanceId);
+    if (targetInstanceId === instanceId) return row;
+    const driver = resolveSessionDriver(instanceId, { instanceId: executionInstanceId, agent: row.agent });
+    if (driver) row.driver = driver;
+    else delete row.driver;
+    return row;
   }
 
   function beginSessionsListRequest(instanceId: string, scope: string): SessionsListEpoch {
@@ -981,7 +992,7 @@ export const useInstancesStore = defineStore("instances", () => {
     } else if (localChanged && previous?.executionInstanceId !== undefined) {
       next.executionInstanceId = previous.executionInstanceId;
     }
-    return next;
+    return normalizeSessionRowDriver(instanceId, next);
   }
 
   async function loadSessions(instanceId: string): Promise<void> {
@@ -1136,7 +1147,9 @@ export const useInstancesStore = defineStore("instances", () => {
         const inst = byId(instanceId);
         if (inst) {
           const key = groupArchivedKey(mode, groupKey);
-          const rows = page.sessions.filter((session) => session.archived).map((session) => overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest));
+          const rows = page.sessions.filter((session) => session.archived).map((session) =>
+            normalizeSessionRowDriver(instanceId, overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest)),
+          );
           const base = append ? (inst.groupArchived?.[key]?.sessions ?? []) : [];
           patchGroupArchivedState(instanceId, mode, groupKey, {
             sessions: [...base, ...rows.filter((row) => !base.some((old) => old.alias === row.alias))],
@@ -1194,7 +1207,9 @@ export const useInstancesStore = defineStore("instances", () => {
             offset, limit: Math.min(100, target - all.length), archivedOnly: true,
             ...groupArchivedFilter(mode, groupKey),
           });
-          all.push(...page.sessions.filter((session) => session.archived).map((session) => overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest)));
+          all.push(...page.sessions.filter((session) => session.archived).map((session) =>
+            normalizeSessionRowDriver(instanceId, overlaySessionRename(instanceId, session, confirmedRevisionsAtRequest)),
+          ));
           hasMore = page.hasMore === true;
           nextOffset = page.nextOffset ?? offset + page.sessions.length;
           if (!hasMore || nextOffset <= offset) break;
