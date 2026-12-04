@@ -800,7 +800,7 @@ const effectiveTopicTarget = computed(() => {
   const topicId = viewActiveTopicId.value;
   if (!iId || !conversationId || !topicId || !bot.value) return undefined;
   return directBotsStore.topicEffectiveTarget(iId, conversationId, topicId, {
-    instanceId: viewTopic.value?.executionInstanceId ?? iId,
+    instanceId: viewTopic.value?.executionInstanceId ?? bot.value.executionInstanceId ?? iId,
     agent: bot.value.agent,
     model: bot.value.model ?? undefined,
     effort: bot.value.effort ?? undefined,

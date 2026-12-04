@@ -2467,6 +2467,19 @@ describe("Direct Bot Components", () => {
       ];
     }
 
+    it("uses the Bot execution machine before the first Topic target hydrates", async () => {
+      seedBot({ agent: "alpha", executionInstanceId: "i2" });
+      const instances = useInstancesStore();
+      instances.byId("i1")!.agents = [{ name: "alpha", driver: "codex" }];
+      instances.instances.push({
+        id: "i2", name: "Remote", online: true, lastSeenAt: null, sessions: [],
+        agents: [{ name: "alpha", driver: "omp" }], workspaces: [], agentCatalog: [],
+      } as never);
+      const wrapper = mount(DirectBotPane, { global: { plugins: [i18n] } });
+      await flushPromises();
+      expect(wrapper.find('[data-test="agent-icon"]').attributes("data-driver")).toBe("omp");
+    });
+
     it("split column: swaps the two-line header for the shared 32px strip", async () => {
       seedBot();
       const wrapper = mount(DirectBotPane, {

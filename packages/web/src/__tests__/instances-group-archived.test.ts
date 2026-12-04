@@ -51,6 +51,36 @@ test("agent mode filters by agent instead of workspace", async () => {
   vi.restoreAllMocks();
 });
 
+test("grouped archived rows resolve a polluted remote driver from the target directory", async () => {
+  const store = seed();
+  store.byId("i1")!.agents = [{ name: "alpha", driver: "codex" }];
+  const { api } = await import("../api/client");
+  const rpc = vi.spyOn(api, "rpc");
+  rpc.mockResolvedValueOnce({ agents: [{ name: "alpha", driver: "omp" }] });
+  await store.loadExecutionAgents("i1", "i2");
+  rpc.mockResolvedValueOnce({ sessions: [{
+    ...sleeping("s1", "backend", "alpha"), driver: "codex", executionInstanceId: "i2",
+    effectiveTarget: { instanceId: "i2", agent: "alpha" },
+  }], hasMore: false });
+  await store.loadGroupArchivedSessions("i1", "workspace", "backend");
+  expect(store.byId("i1")!.groupArchived![groupArchivedKey("workspace", "backend")]!.sessions[0]?.driver).toBe("omp");
+  vi.restoreAllMocks();
+});
+
+test("grouped archived rows clear a polluted remote driver when the target directory is unknown", async () => {
+  const store = seed();
+  store.byId("i1")!.agents = [{ name: "alpha", driver: "codex" }];
+  const { api } = await import("../api/client");
+  const rpc = vi.spyOn(api, "rpc").mockResolvedValueOnce({ sessions: [{
+    ...sleeping("s1", "backend", "alpha"), driver: "codex", executionInstanceId: "i2",
+    effectiveTarget: { instanceId: "i2", agent: "alpha" },
+  }], hasMore: false });
+  await store.loadGroupArchivedSessions("i1", "workspace", "backend");
+  expect(store.byId("i1")!.groupArchived![groupArchivedKey("workspace", "backend")]!.sessions[0]?.driver).toBeUndefined();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  vi.restoreAllMocks();
+});
+
 test("append pages from nextOffset and dedupes by alias", async () => {
   const store = seed();
   const { api } = await import("../api/client");

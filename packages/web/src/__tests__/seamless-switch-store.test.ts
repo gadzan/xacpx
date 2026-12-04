@@ -305,17 +305,42 @@ describe("seamless session switch store", () => {
 
   it("resolves session drivers by execution machine instead of the owner same-name Agent", async () => {
     const store = useInstancesStore();
-    store.byId("i1")!.agents.push({ name: "shared", driver: "omp" });
+    store.byId("i1")!.agents.push({ name: "shared", driver: "codex" });
     const row = store.findSessionRow("i1", "backend")!;
     row.agent = "shared";
+    row.driver = "codex";
     row.executionInstanceId = "i2";
     row.effectiveTarget = { instanceId: "i2", agent: "shared" };
     expect(store.sessionDriver("i1", row)).toBeUndefined();
-    rpc.mockResolvedValueOnce({ agents: [{ name: "shared", driver: "codex" }] });
+    rpc.mockResolvedValueOnce({ agents: [{ name: "shared", driver: "omp" }] });
     await store.loadExecutionAgents("i1", "i2");
-    expect(store.sessionDriver("i1", row)).toBe("codex");
-    row.effectiveTarget = { agent: "shared" };
     expect(store.sessionDriver("i1", row)).toBe("omp");
+    row.effectiveTarget = { agent: "shared" };
+    expect(store.sessionDriver("i1", row)).toBe("codex");
+  });
+
+  it("normalizes a cold remote sessions.list row against the target directory", async () => {
+    const store = useInstancesStore();
+    store.byId("i1")!.agents.push({ name: "alpha", driver: "codex" });
+    rpc.mockResolvedValueOnce({ agents: [{ name: "alpha", driver: "omp" }] });
+    await store.loadExecutionAgents("i1", "i2");
+    rpc.mockResolvedValueOnce({ sessions: [{
+      alias: "backend", agent: "alpha", driver: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false,
+      executionInstanceId: "i2", effectiveTarget: { instanceId: "i2", agent: "alpha" },
+    }], hasMore: false });
+    await store.loadSessions("i1");
+    expect(store.findSessionRow("i1", "backend")?.driver).toBe("omp");
+  });
+
+  it("clears a polluted cold remote sessions.list driver when the target directory is unknown", async () => {
+    const store = useInstancesStore();
+    store.byId("i1")!.agents.push({ name: "alpha", driver: "codex" });
+    rpc.mockResolvedValueOnce({ sessions: [{
+      alias: "backend", agent: "alpha", driver: "codex", workspace: "repo", transportSession: "t1", running: true, archived: false,
+      executionInstanceId: "i2", effectiveTarget: { instanceId: "i2", agent: "alpha" },
+    }], hasMore: false });
+    await store.loadSessions("i1");
+    expect(store.findSessionRow("i1", "backend")?.driver).toBeUndefined();
   });
 
   it("allows engine r2 to settle after a newer pending r4 was registered", () => {
