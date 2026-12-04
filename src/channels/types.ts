@@ -1,6 +1,5 @@
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import type { Agent as ChatAgent, ChatRequest } from "../channels/chat-agent.js";
-import type { CommandHint } from "../commands/command-hints.js";
 import type { OrchestrationTaskRecord } from "../orchestration/orchestration-types.js";
 import type { AppLogger } from "../logging/app-logger.js";
 import type { OutboundQuota } from "./outbound-quota.js";
@@ -21,6 +20,11 @@ import type {
   ChannelElicitationMode,
   ChannelElicitationRequest,
 } from "../interactions/elicitation-types.js";
+
+export interface CommandHint {
+  name: string;
+  description: string;
+}
 
 export type { ChatAgent };
 export type { OutboundQuota, PendingFinalChunk } from "./outbound-quota.js";

@@ -3,7 +3,7 @@ import { ROUTER_AUTH_ENV_PATTERN, ROUTER_COMMAND_MAX_LENGTH } from "@ganglion/xa
 import { isExactAdapterVersion, isManagedAdapterId, type AdapterVersionOverrides } from "../adapters/adapter-catalog";
 import { normalizeAdapterRegistry } from "../adapters/adapter-registry";
 import { isClaudeSettingsPolicy } from "../adapters/claude-settings-policy";
-import { normalizeWorkspacePath } from "../commands/workspace-path";
+import { normalizePath } from "../util/path";
 import { isLegacyPluginPackageName, normalizePluginPackageName } from "../plugins/plugin-renames";
 import { isValidAgentArgv } from "./agent-launch";
 import { resolveAgentCommand } from "./resolve-agent-command";
@@ -280,7 +280,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
   const workspaces: Record<string, WorkspaceConfig> = {};
   for (const [name, workspace] of Object.entries(rawWorkspaces)) {
     workspaces[name] = {
-      cwd: normalizeWorkspacePath(workspace.cwd),
+      cwd: normalizePath(workspace.cwd),
       ...(typeof workspace.description === "string" ? { description: workspace.description } : {}),
       ...(workspace.dedicated === true ? { dedicated: true } : {}),
     };

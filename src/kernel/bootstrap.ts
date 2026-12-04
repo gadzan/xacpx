@@ -7,9 +7,11 @@ import type { ConfigStore } from "../config/config-store";
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
-import { Context, type XacpxKernel } from "./context";
+import { Context, type Fiber, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
+import { McpPlugin } from "./plugins/mcp-plugin";
+import { schedulerPlugin, type SchedulerPluginOptions } from "./plugins/scheduler-plugin";
 import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
@@ -47,6 +49,10 @@ export interface BootXacpxKernelOptions {
   channelRuntimes?: readonly BridgeRuntime[];
   channelBridge?: Partial<Pick<ChannelBridgeOptions, "agent" | "driver" | "logger" | "turnTimeoutMs" | "maxTextChars">>;
   scheduler?: ThreadsPluginConfig["scheduler"];
+  /** Mounted by default; pass false to leave scheduling to the host. */
+  schedulerPlugin?: false | SchedulerPluginOptions;
+  /** Mounted by default; pass false to leave the MCP tool registry to the host. */
+  mcpPlugin?: false | { instanceId?: string };
 }
 
 export interface BootedXacpxKernel extends XacpxKernel {
@@ -54,6 +60,9 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly channels: ChannelBridge;
   readonly workspace: WorkspacePort;
   readonly terminal: TerminalPort;
+  readonly getInstanceId: () => string;
+  /** Re-targets the local blocks after relay pairing, without a daemon restart. */
+  readonly setInstanceId: (instanceId: string) => Promise<void>;
 }
 
 function workspaceSeeds(options: BootXacpxKernelOptions, config: AppConfig | undefined): WorkspaceSeed[] {
@@ -69,11 +78,11 @@ function workspaceSeeds(options: BootXacpxKernelOptions, config: AppConfig | und
 
 /**
  * One call assembles the whole Cordis kernel: storage, threads, the 44 core
- * RPCs, the seven built-in blocks, third-party plugins, channels, and the
- * gateway consumed by channel-web / channel-relay.
+ * RPCs, the seven built-in blocks, scheduler and MCP blocks, third-party plugins,
+ * channels, and the gateway consumed by channel-web / channel-relay.
  */
 export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Promise<BootedXacpxKernel> {
-  const instanceId = options.instanceId ?? "local";
+  let currentInstanceId = options.instanceId ?? "local";
   const config = options.config ?? (options.configStore ? await options.configStore.load() : undefined);
   const stateDir = options.stateDir ?? join(homedir(), ".xacpx");
   const dbPath = options.dbPath ?? join(stateDir, "xacpx.sqlite");
@@ -83,17 +92,21 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let channels: ChannelBridge | undefined;
   let workspace: WorkspacePort | undefined;
   let terminal: TerminalPort | undefined;
+  let schedulerFiber: Fiber | undefined;
+  let schedulerOptions: SchedulerPluginOptions | undefined;
+  let applyInstanceId: ((instanceId: string) => void) | undefined;
 
   const kernel = await createXacpxKernel({
     ...(options.runtime ? { runtime: options.runtime } : {}),
     setup: async (ctx: Context) => {
       await ctx.plugin(DbPlugin, { path: dbPath });
       await ctx.plugin(ThreadsPlugin, {
-        instanceId,
+        instanceId: currentInstanceId,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       await ctx.plugin(DefaultRouterPlugin);
-      await ctx.plugin(CommandsPlugin, { instanceId });
+      const commandsOptions = { instanceId: currentInstanceId };
+      await ctx.plugin(CommandsPlugin, commandsOptions);
 
       const db = ctx.db as unknown as DbService;
       const syncWorkspace = {
@@ -103,7 +116,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             `INSERT INTO workspaces (id, name, path, kind, execution_instance_id, created_at, updated_at)
              VALUES (?, ?, ?, 'registered', ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path, updated_at = excluded.updated_at`,
-            [seed.name, seed.name, seed.cwd, instanceId, now, now],
+            [seed.name, seed.name, seed.cwd, currentInstanceId, now, now],
           ), "immediate");
         },
         rename: (id: string, name: string, cwd: string): void => {
@@ -114,7 +127,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         },
       };
       workspace = createWorkspacePort({
-        localInstanceId: instanceId,
+        localInstanceId: currentInstanceId,
         initial: workspaceSeeds(options, config),
         ...(options.configStore ? { store: options.configStore } : {}),
         sync: syncWorkspace,
@@ -124,25 +137,66 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       const terminalInput = options.terminal ?? {};
       terminal = createTerminalPort({
         ...terminalInput,
-        localInstanceId: instanceId,
+        localInstanceId: currentInstanceId,
         enabled: terminalInput.enabled ?? config?.terminal?.enabled ?? false,
         idleTimeoutSeconds: terminalInput.idleTimeoutSeconds ?? config?.terminal?.idleTimeoutSeconds,
         ...(terminalInput.shell ? {} : config?.terminal?.shell ? { shell: () => config.terminal?.shell } : {}),
       });
       ctx.effect(() => () => terminal?.dispose(), "kernel-terminal-port");
 
+      const runtimeOptions = {
+        instanceId: currentInstanceId,
+        workspaceCwd: (name: string) => workspace!.refs().find((ref) => ref.name === name)?.cwd ?? name,
+      };
+      const filesOptions = { localInstanceId: currentInstanceId, workspaces: () => workspace!.refs() };
+      const desktopOptions = createDesktopPort({
+        localInstanceId: currentInstanceId,
+        ...(options.desktop?.host ? { host: options.desktop.host } : {}),
+      });
+      const settingsOptions = { store: settings, localInstanceId: currentInstanceId };
       await installBuiltinBlocks(ctx, {
-        runtime: {
-          instanceId,
-          workspaceCwd: (name) => workspace!.refs().find((ref) => ref.name === name)?.cwd ?? name,
-        },
+        runtime: runtimeOptions,
         remote: createRemotePort(options.remote),
         workspaces: workspace.options,
-        files: { localInstanceId: instanceId, workspaces: () => workspace!.refs() },
+        files: filesOptions,
         terminal: terminal.options,
-        desktop: createDesktopPort({ localInstanceId: instanceId, ...(options.desktop?.host ? { host: options.desktop.host } : {}) }),
-        settings: { store: settings },
+        desktop: desktopOptions,
+        settings: settingsOptions,
       });
+
+      schedulerOptions = options.schedulerPlugin === false
+        ? undefined
+        : { ...(options.schedulerPlugin ?? {}), instanceId: currentInstanceId };
+      if (schedulerOptions) schedulerFiber = await ctx.plugin(schedulerPlugin, schedulerOptions);
+
+      const mcpOptions = options.mcpPlugin === false
+        ? undefined
+        : { ...(options.mcpPlugin ?? {}), instanceId: currentInstanceId };
+      if (mcpOptions) {
+        await ctx.plugin(McpPlugin, mcpOptions);
+      }
+
+      const defaultWorkspace = workspace.defaultWorkspace();
+      const channelOptions: ChannelBridgeOptions = {
+        instanceId: currentInstanceId,
+        workspace: { id: defaultWorkspace.name, name: defaultWorkspace.name, cwd: defaultWorkspace.cwd },
+        ...options.channelBridge,
+        ...(options.channels ? { channels: options.channels } : {}),
+        ...(options.channelRuntimes ? { runtimes: options.channelRuntimes } : {}),
+      };
+
+      applyInstanceId = (next: string): void => {
+        commandsOptions.instanceId = next;
+        runtimeOptions.instanceId = next;
+        workspace!.options.localInstanceId = next;
+        filesOptions.localInstanceId = next;
+        terminal!.options.localInstanceId = next;
+        desktopOptions.localInstanceId = next;
+        settingsOptions.localInstanceId = next;
+        if (schedulerOptions) schedulerOptions.instanceId = next;
+        if (mcpOptions) mcpOptions.instanceId = next;
+        channelOptions.instanceId = next;
+      };
 
       for (const definition of options.plugins ?? []) ctx.plugins.register(definition);
 
@@ -174,7 +228,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           if (event.type !== "terminal-output") return;
           liveGateway.publish({
             type: "terminal.output",
-            instanceId,
+            instanceId: currentInstanceId,
             terminalId: event.terminalId,
             generation: "1",
             epoch: 0,
@@ -185,25 +239,18 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ctx.effect(() => () => unsubscribe(), "kernel-terminal-stream");
       }
 
-      const defaultWorkspace = workspace.defaultWorkspace();
-      await ctx.plugin(ChannelBridge, {
-        instanceId,
-        workspace: { id: defaultWorkspace.name, name: defaultWorkspace.name, cwd: defaultWorkspace.cwd },
-        ...options.channelBridge,
-        ...(options.channels ? { channels: options.channels } : {}),
-        ...(options.channelRuntimes ? { runtimes: options.channelRuntimes } : {}),
-      } satisfies ChannelBridgeOptions);
+      await ctx.plugin(ChannelBridge, channelOptions);
       channels = ctx.channelBridge as unknown as ChannelBridge;
       await channels.start();
 
       liveGateway.publish({
         type: "runtime.status",
-        status: { instanceId, online: true, capabilities: [] },
+        status: { instanceId: currentInstanceId, online: true, capabilities: [] },
       });
       ctx.effect(() => () => {
         liveGateway.publish({
           type: "runtime.status",
-          status: { instanceId, online: false, capabilities: [] },
+          status: { instanceId: currentInstanceId, online: false, capabilities: [] },
         });
       }, "kernel-runtime-status");
     },
@@ -213,5 +260,33 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     await kernel.stop();
     throw new Error("kernel bootstrap did not complete");
   }
-  return Object.assign(kernel, { rpcGateway: gateway, channels, workspace, terminal });
+
+  let identityTail = Promise.resolve();
+  const setInstanceId = (instanceId: string): Promise<void> => {
+    const next = instanceId.trim();
+    const apply = async (): Promise<void> => {
+      if (!next) throw new Error("instanceId must not be empty");
+      if (next === currentInstanceId) return;
+      const previous = currentInstanceId;
+      currentInstanceId = next;
+      applyInstanceId?.(next);
+      gateway!.publish({ type: "runtime.status", status: { instanceId: previous, online: false, capabilities: [] } });
+      gateway!.publish({ type: "runtime.status", status: { instanceId: next, online: true, capabilities: [] } });
+      if (schedulerFiber && schedulerOptions) {
+        await schedulerFiber.dispose();
+        schedulerFiber = await kernel.plugin(schedulerPlugin, schedulerOptions);
+      }
+    };
+    identityTail = identityTail.then(apply, apply);
+    return identityTail;
+  };
+
+  return Object.assign(kernel, {
+    rpcGateway: gateway,
+    channels,
+    workspace,
+    terminal,
+    getInstanceId: () => currentInstanceId,
+    setInstanceId,
+  });
 }
