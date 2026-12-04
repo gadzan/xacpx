@@ -551,6 +551,7 @@ export class RelayChannel implements MessageChannelRuntime {
 
   private readonly config: RelayChannelConfig;
   private readonly credentials: CredentialStoreLike;
+  private activeRpcGateway: RpcGateway | null = null;
   private client: RelayClientLike | null = null;
   private unsubscribe: (() => void) | null = null;
   private rpcUnsubscribe: (() => void) | null = null;
@@ -614,6 +615,7 @@ export class RelayChannel implements MessageChannelRuntime {
         "relay channel requires ChannelStartInput.control (xacpx >= 0.11)",
       );
     }
+    this.activeRpcGateway = input.rpcGateway ?? this.deps.rpcGateway ?? null;
     const control = input.control;
     this.control = control;
     // Capture it for EVERY subsystem here, not inside each bootstrap: desktop is
@@ -710,7 +712,7 @@ export class RelayChannel implements MessageChannelRuntime {
       respond: (payload: unknown) => void,
     ) => {
       if (envelope.type === RELAY_RPC_REQUEST_TYPE) {
-        const rpc = this.deps.rpcGateway;
+        const rpc = this.activeRpcGateway;
         if (!rpc) {
           respond({ ok: false, error: "rpc-unavailable", code: "rpc-unavailable" });
           return;
@@ -853,7 +855,7 @@ export class RelayChannel implements MessageChannelRuntime {
     // Unified RPC events share the connector's outbound path with control events,
     // so connection reuse, backpressure and reconnect all keep working unchanged.
     this.rpcUnsubscribe?.();
-    this.rpcUnsubscribe = this.deps.rpcGateway?.subscribe((event) => {
+    this.rpcUnsubscribe = this.activeRpcGateway?.subscribe((event) => {
       client.sendEvent(RELAY_RPC_EVENT_TYPE, { event });
     }) ?? null;
     this.remoteAgentBridge.bindSender({
@@ -943,6 +945,7 @@ export class RelayChannel implements MessageChannelRuntime {
     this.unsubscribe = null;
     this.rpcUnsubscribe?.();
     this.rpcUnsubscribe = null;
+    this.activeRpcGateway = null;
     if (this.endpointSyncTimer) {
       clearTimeout(this.endpointSyncTimer);
       this.endpointSyncTimer = null;
