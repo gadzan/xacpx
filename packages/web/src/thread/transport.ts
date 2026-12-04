@@ -241,7 +241,7 @@ export function createWorkbenchTransport(
   }
 
   function openSocket(): void {
-    if (closed || listeners.size === 0) return;
+    if (closed || listeners.size === 0 || socket) return;
     if (options.subscribe) {
       everOpened = true;
       return;

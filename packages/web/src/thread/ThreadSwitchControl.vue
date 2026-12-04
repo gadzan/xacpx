@@ -1,0 +1,307 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { Check, ChevronDown } from "lucide-vue-next";
+import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import type { ThreadEngine, ThreadRemoteAgent, ThreadScope, ThreadSwitchTarget } from "./store";
+import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+
+const props = defineProps<{
+  store: ThreadEngine;
+  scope: ThreadScope;
+  thread: Thread | null;
+  agent: string;
+  executionInstanceId: string;
+  model?: string;
+  effort?: string;
+  locale?: ThreadLocale | string;
+}>();
+
+const emit = defineEmits<{ apply: [target: ThreadSwitchTarget] }>();
+
+const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
+const open = ref(false);
+const loading = ref(false);
+const error = ref("");
+const machine = ref(props.executionInstanceId);
+const selectedAgent = ref(props.agent);
+const selectedModel = ref(props.model ?? "");
+const selectedEffort = ref(props.effort ?? "");
+const agents = ref<ThreadRemoteAgent[]>([]);
+const models = ref<Array<{ modelId: string; name?: string }>>([]);
+const efforts = ref<string[]>([]);
+let revision = 0;
+
+const machines = computed(() => {
+  const ids = new Set<string>([props.scope.instanceId]);
+  for (const instance of props.store.data.remoteInstances) {
+    if (instance.online) ids.add(instance.instanceId);
+  }
+  return [...ids];
+});
+
+const label = computed(() => {
+  const parts = [selectedAgent.value || props.agent];
+  if (selectedModel.value) parts.push(selectedModel.value);
+  if (selectedEffort.value) parts.push(selectedEffort.value);
+  return parts.join(" · ");
+});
+
+const changed = computed(() => machine.value !== props.executionInstanceId
+  || selectedAgent.value !== props.agent
+  || selectedModel.value !== (props.model ?? "")
+  || selectedEffort.value !== (props.effort ?? ""));
+
+async function refreshRuntime(): Promise<void> {
+  const current = ++revision;
+  if (!selectedAgent.value || !props.thread?.workspaceId) {
+    models.value = [];
+    efforts.value = [];
+    return;
+  }
+  loading.value = true;
+  error.value = "";
+  try {
+    const capabilities = await props.store.loadExecutionCapabilities(
+      props.scope.instanceId,
+      machine.value,
+      selectedAgent.value,
+      props.thread.workspaceId,
+    );
+    if (current !== revision) return;
+    models.value = capabilities.models;
+    efforts.value = Object.keys(capabilities.efforts).sort();
+    if (selectedModel.value && !models.value.some((model) => model.modelId === selectedModel.value)) {
+      selectedModel.value = "";
+    }
+    if (selectedEffort.value && !efforts.value.includes(selectedEffort.value)) {
+      selectedEffort.value = "";
+    }
+  } catch (cause) {
+    if (current !== revision) return;
+    models.value = [];
+    efforts.value = [];
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    if (current === revision) loading.value = false;
+  }
+}
+
+async function loadAgents(): Promise<void> {
+  const current = ++revision;
+  loading.value = true;
+  error.value = "";
+  try {
+    const list = await props.store.loadRemoteAgents(machine.value);
+    if (current !== revision) return;
+    agents.value = list;
+    if (!list.some((entry) => entry.name === selectedAgent.value)) {
+      selectedAgent.value = list[0]?.name ?? "";
+      selectedModel.value = "";
+      selectedEffort.value = "";
+    }
+  } catch (cause) {
+    if (current !== revision) return;
+    agents.value = [];
+    selectedModel.value = "";
+    selectedEffort.value = "";
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    if (current === revision) loading.value = false;
+  }
+  await refreshRuntime();
+}
+
+async function openPanel(): Promise<void> {
+  if (open.value) {
+    open.value = false;
+    return;
+  }
+  machine.value = props.executionInstanceId;
+  selectedAgent.value = props.agent;
+  selectedModel.value = props.model ?? "";
+  selectedEffort.value = props.effort ?? "";
+  open.value = true;
+  if (!props.store.data.remoteInstances.length) {
+    await props.store.loadRemoteInstances(true).catch(() => {});
+  }
+  await loadAgents();
+}
+
+async function chooseMachine(value: string): Promise<void> {
+  machine.value = value;
+  selectedModel.value = "";
+  selectedEffort.value = "";
+  await loadAgents();
+}
+
+async function chooseAgent(value: string): Promise<void> {
+  selectedAgent.value = value;
+  selectedModel.value = "";
+  selectedEffort.value = "";
+  await refreshRuntime();
+}
+
+function apply(): void {
+  if (!selectedAgent.value) return;
+  const remote = machine.value !== props.scope.instanceId;
+  emit("apply", {
+    agent: selectedAgent.value,
+    ...(selectedModel.value ? { model: selectedModel.value } : {}),
+    ...(selectedEffort.value ? { effort: selectedEffort.value } : {}),
+    ...(remote ? { executionInstanceId: machine.value } : {}),
+  });
+  open.value = false;
+}
+</script>
+
+<template>
+  <div class="thread-switch">
+    <button
+      type="button"
+      class="thread-switch-trigger"
+      data-test="thread-switch-trigger"
+      :aria-expanded="open"
+      @click="openPanel"
+    >
+      <span>{{ label }}</span>
+      <ChevronDown :size="14" />
+    </button>
+
+    <div v-if="open" class="thread-switch-panel" data-test="thread-switch-panel">
+      <label class="thread-switch-field">
+        <span>{{ t('executionMachine') }}</span>
+        <select
+          data-test="thread-switch-machine"
+          :value="machine"
+          :disabled="loading"
+          @change="chooseMachine(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="id in machines" :key="id" :value="id">{{ id }}</option>
+        </select>
+      </label>
+
+      <label class="thread-switch-field">
+        <span>{{ t('agent') }}</span>
+        <select
+          data-test="thread-switch-agent"
+          :value="selectedAgent"
+          :disabled="loading || agents.length === 0"
+          @change="chooseAgent(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-if="!selectedAgent" value="">{{ t('agent') }}</option>
+          <option v-for="entry in agents" :key="entry.name" :value="entry.name">{{ entry.name }}</option>
+        </select>
+      </label>
+
+      <label class="thread-switch-field">
+        <span>{{ t('model') }}</span>
+        <select v-model="selectedModel" data-test="thread-switch-model" :disabled="loading || models.length === 0">
+          <option value="">{{ t('defaultOption') }}</option>
+          <option v-for="model in models" :key="model.modelId" :value="model.modelId">
+            {{ model.name ?? model.modelId }}
+          </option>
+        </select>
+      </label>
+
+      <label class="thread-switch-field">
+        <span>{{ t('effort') }}</span>
+        <select v-model="selectedEffort" data-test="thread-switch-effort" :disabled="loading || efforts.length === 0">
+          <option value="">{{ t('defaultOption') }}</option>
+          <option v-for="option in efforts" :key="option" :value="option">{{ option }}</option>
+        </select>
+      </label>
+
+      <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
+      <button
+        type="button"
+        class="thread-switch-apply"
+        data-test="thread-switch-apply"
+        :disabled="loading || !selectedAgent || !changed"
+        @click="apply"
+      >
+        <Check :size="14" /> {{ t('switchApply') }}
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.thread-switch {
+  position: relative;
+}
+.thread-switch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  max-width: 16rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.thread-switch-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-switch-trigger:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.thread-switch-panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  width: min(20rem, 82vw);
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: 0 16px 40px rgb(0 0 0 / 22%);
+}
+.thread-switch-field {
+  display: grid;
+  gap: 0.25rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-switch-field select {
+  min-height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0 0.375rem;
+  font: inherit;
+}
+.thread-switch-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.75rem;
+}
+.thread-switch-apply {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: var(--accent);
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+.thread-switch-apply:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+</style>

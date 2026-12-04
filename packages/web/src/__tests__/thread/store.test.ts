@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { computed, nextTick } from "vue";
 import {
   createThreadEngine,
   mergeThreadEvent,
@@ -22,6 +23,15 @@ const scopeB = { instanceId: "i1", threadId: "t2" };
 const remoteScope = { instanceId: "i1", threadId: "remote" };
 
 describe("thread store scope isolation", () => {
+  it("makes a pane created after render visible to reactive consumers", async () => {
+    const store = createThreadEngine(fakeClient({}).client);
+    const latePane = computed(() => store.pane(scopeB));
+    expect(latePane.value).toBeUndefined();
+    store.ensurePane(scopeB);
+    await nextTick();
+    expect(latePane.value?.key).toBe("i1:t2");
+  });
+
   it("uses one key per instance+thread and never shares state across panes", async () => {
     const fake = fakeClient({
       "threads.get": (input) => {

@@ -195,6 +195,14 @@ describe("workbench transport", () => {
     transport.dispose?.();
   });
 
+  it("keeps one realtime socket for every subscriber", () => {
+    const transport = transportFor((async () => response({ ok: true, data: null })) as unknown as typeof fetch);
+    transport.subscribe(() => {});
+    transport.subscribe(() => {});
+    expect(FakeSocket.instances).toHaveLength(1);
+    transport.dispose?.();
+  });
+
   it("does not mistake a thread.event payload for the event itself", () => {
     const event = threadEvent();
     expect(toRealtimeEvent(event)).toEqual(event);

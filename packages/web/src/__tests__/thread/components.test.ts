@@ -7,6 +7,7 @@ import ThreadHeader from "../../thread/ThreadHeader.vue";
 import ThreadInteractionForm from "../../thread/ThreadInteractionForm.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
+import ThreadSwitchControl from "../../thread/ThreadSwitchControl.vue";
 import { adapterFor, KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
 import TranscriptRow from "../../components/TranscriptRow.vue";
@@ -33,8 +34,8 @@ describe("ThreadInteractionForm", () => {
     const wrapper = mount(ThreadInteractionForm, {
       props: { interaction: makeInteraction("t1"), agentName: "Codex" },
     });
-    await wrapper.get('[data-test="interaction-input-answer"]').setValue("yes");
-    await wrapper.get('[data-test="interaction-submit"]').trigger("click");
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("yes");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
     expect(wrapper.emitted("submit")?.[0]).toEqual(["yes"]);
   });
 
@@ -42,7 +43,7 @@ describe("ThreadInteractionForm", () => {
     const wrapper = mount(ThreadInteractionForm, {
       props: { interaction: makeInteraction("t1"), agentName: "Codex" },
     });
-    await wrapper.get('[data-test="interaction-decline"]').trigger("click");
+    await wrapper.get('[data-test="thread-question-decline"]').trigger("click");
     expect(wrapper.emitted("decline")).toHaveLength(1);
     expect(wrapper.emitted("submit")).toBeUndefined();
   });
@@ -54,7 +55,7 @@ describe("ThreadInteractionForm", () => {
         agentName: "Codex",
       },
     });
-    expect(wrapper.find('[data-test="interaction-input-answer"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-question-answer"]').exists()).toBe(false);
     await wrapper.get('[data-test="thread-permission-allow_once"]').trigger("click");
     expect(wrapper.emitted("submit")?.[0]).toEqual(["allow_once"]);
   });
@@ -141,6 +142,7 @@ describe("ThreadHeader", () => {
     const wrapper = mount(ThreadHeader, {
       props: {
         scope: { instanceId: "i1", threadId: "t1" },
+        store: createThreadEngine(fakeClient({}).client),
         thread: makeThread({ id: "t1", title: "Minimal" }),
         adapter: adapterFor("session"),
       },
@@ -156,6 +158,7 @@ describe("ThreadHeader", () => {
     const wrapper = mount(ThreadHeader, {
       props: {
         scope: { instanceId: "i1", threadId: "t1" },
+        store: createThreadEngine(fakeClient({}).client),
         thread: makeThread({ id: "t1", kind: "group", title: "Crew" }),
         adapter: adapterFor("group"),
       },
@@ -170,6 +173,7 @@ describe("ThreadHeader", () => {
     const wrapper = mount(ThreadHeader, {
       props: {
         scope: { instanceId: "i1", threadId: "t1" },
+        store: createThreadEngine(fakeClient({}).client),
         thread: makeThread({ id: "t1", kind: "direct", title: "Helper" }),
         adapter: adapterFor("direct"),
       },
@@ -177,6 +181,51 @@ describe("ThreadHeader", () => {
     expect(wrapper.find('[data-test="thread-persona"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-topic"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(false);
+  });
+});
+
+describe("ThreadSwitchControl", () => {
+  it("loads the selected machine's agents and applies a remote model change", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [
+        { instanceId: "i1", online: true, capabilities: [] },
+        { instanceId: "i2", online: true, capabilities: [] },
+      ] }),
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }),
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "fast", name: "Fast" }],
+        efforts: { low: {}, high: {} },
+        commands: {},
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    const wrapper = mount(ThreadSwitchControl, {
+      props: {
+        store,
+        scope,
+        thread: makeThread({ id: "t1", workspaceId: "w1", executionDriver: "codex" }),
+        agent: "codex",
+        executionInstanceId: "i1",
+      },
+    });
+
+    await wrapper.get('[data-test="thread-switch-trigger"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-switch-machine"]').setValue("i2");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-switch-agent"]').setValue("claude");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-switch-model"]').setValue("fast");
+    await wrapper.get('[data-test="thread-switch-effort"]').setValue("high");
+    await wrapper.get('[data-test="thread-switch-apply"]').trigger("click");
+
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({
+      agent: "claude",
+      model: "fast",
+      effort: "high",
+      executionInstanceId: "i2",
+    });
   });
 });
 
@@ -227,8 +276,8 @@ describe("ThreadPane", () => {
     const wrapper = mount(ThreadPane, {
       props: { scope, store, autoLoad: false },
     });
-    await wrapper.get('[data-test="interaction-input-answer"]').setValue("yes");
-    await wrapper.get('[data-test="interaction-submit"]').trigger("click");
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("yes");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
     await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "interactions.respond")?.input).toMatchObject({

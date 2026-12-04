@@ -22,7 +22,7 @@ export function hostRoute(name: string | symbol | null | undefined, config: WebR
 const routes: RouteRecordRaw[] = [
   { path: "/login", name: "login", component: () => import("../views/LoginView.vue") },
   { path: "/invite/:code", name: "invite", component: () => import("../views/InviteView.vue") },
-  { path: "/", name: "dashboard", component: () => import("../views/DashboardView.vue") },
+  { path: "/", name: "dashboard", component: () => import("../views/WorkbenchView.vue") },
   { path: "/settings", name: "settings", component: () => import("../views/SettingsView.vue") },
 ];
 

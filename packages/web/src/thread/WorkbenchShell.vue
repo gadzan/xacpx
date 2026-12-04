@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
 import { useIsMobile } from "../lib/use-dropdown";
@@ -19,7 +19,7 @@ import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 type CreateKind = "session" | "direct" | "group";
 type ToolKind = "terminal" | "desktop";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   store?: ThreadEngine;
   initialPanes?: ThreadScope[];
   autoLoad?: boolean;
@@ -29,7 +29,7 @@ const props = defineProps<{
   authToken?: string;
   /** Locale override; otherwise the stored app locale is used. */
   locale?: ThreadLocale | string;
-}>();
+}>(), { autoLoad: true });
 
 const emit = defineEmits<{
   "active-scope": [scope: ThreadScope | null];
@@ -285,6 +285,12 @@ function openTool(next: ToolKind): void {
             :aria-label="t('switchLanguage')"
             @click="toggleLocale"
           ><Languages :size="16" /></button>
+          <a
+            class="workbench-icon"
+            data-test="workbench-settings"
+            href="/settings"
+            :aria-label="t('settings')"
+          ><Settings :size="16" /></a>
           <button type="button" class="workbench-new" data-test="workbench-new" @click="openCreate('session')">
             <Plus :size="15" /> {{ t('newThread') }}
           </button>
@@ -325,7 +331,7 @@ function openTool(next: ToolKind): void {
                 @click.stop="closePane(index)"
               ><X :size="14" /></button>
             </header>
-            <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad" :locale="activeLocale" />
+            <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" />
           </section>
         </div>
 
@@ -465,6 +471,7 @@ function openTool(next: ToolKind): void {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  text-decoration: none;
 }
 .workbench-icon:hover,
 .workbench-icon.active {

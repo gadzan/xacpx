@@ -2,8 +2,6 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import { ApiError, api } from "../api/client";
 import { forgetToken } from "../lib/login-token";
-import { dropAll as dropAllTailCaches } from "../lib/session-tail-cache";
-import { dropAll as dropAllViewSnapshots } from "../lib/view-snapshot-cache";
 import {
   releaseSubscriptionOwnership,
   transferSubscriptionOwnership,
@@ -88,9 +86,6 @@ export const useAuthStore = defineStore("auth", () => {
     if (await pushEnabled()) await releaseSubscriptionOwnership();
     await api.post("/api/logout").catch(() => {});
     account.value = null;
-    // Shared-machine hygiene: the next login must not be able to read cached
-    // transcripts or view snapshots from IndexedDB.
-    await Promise.all([dropAllTailCaches(), dropAllViewSnapshots()]);
     forgetToken();
   }
 

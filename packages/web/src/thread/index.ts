@@ -7,6 +7,7 @@ export * from "./text";
 export * from "./types";
 export { default as ThreadPane } from "./ThreadPane.vue";
 export { default as ThreadHeader } from "./ThreadHeader.vue";
+export { default as ThreadSwitchControl } from "./ThreadSwitchControl.vue";
 export { default as ThreadTimeline } from "./ThreadTimeline.vue";
 export { default as ThreadComposer } from "./ThreadComposer.vue";
 export { default as ThreadInteractionForm } from "./ThreadInteractionForm.vue";

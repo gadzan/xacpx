@@ -252,15 +252,15 @@ export interface ThreadRuntimeOptions {
 
 export function createThreadEngine(client: ThreadClient) {
   const data = shallowReactive<ThreadStoreData>({
-    panes: {},
-    lists: {},
-    runtimes: {},
+    panes: shallowReactive<Record<string, ThreadPaneState>>({}),
+    lists: shallowReactive<Record<string, ThreadListState>>({}),
+    runtimes: shallowReactive<Record<string, ThreadRuntimeState>>({}),
     remoteInstances: [],
-    remoteAgents: {},
-    workspaces: {},
+    remoteAgents: shallowReactive<Record<string, ThreadRemoteAgent[]>>({}),
+    workspaces: shallowReactive<Record<string, Workspace[]>>({}),
     plugins: [],
-    pluginStates: {},
-    terminals: {},
+    pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
+    terminals: shallowReactive<Record<string, ThreadStoreData["terminals"][string]>>({}),
     authRequired: false,
   });
 
