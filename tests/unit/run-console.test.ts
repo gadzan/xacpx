@@ -850,6 +850,46 @@ test("passes the session resource catalog through to channel startup", async () 
   signalHandlers.get("SIGTERM")?.();
   await runPromise;
 });
+test("passes the kernel command catalog through to channel startup", async () => {
+  const signalHandlers = new Map<string, () => void>();
+  let startInput: { commandHints?: unknown } | undefined;
+
+  const runPromise = runConsole(
+    { configPath: "/cfg", statePath: "/state" },
+    {
+      buildApp: async () => ({
+        ...createRuntime(),
+        kernel: {
+          commands: {
+            list: () => [
+              { name: "/help", description: "Show all registered commands" },
+              { name: "/thread", description: "Create, select, and manage threads" },
+            ],
+          },
+        } as never,
+      }),
+      channels: {
+        startAll: async (input) => {
+          startInput = input as { commandHints?: unknown };
+        },
+      },
+      addProcessListener: (signal, handler) => {
+        signalHandlers.set(signal, handler);
+      },
+      removeProcessListener: () => {},
+    },
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(startInput?.commandHints).toEqual([
+    { name: "/help", description: "Show all registered commands" },
+    { name: "/thread", description: "Create, select, and manage threads" },
+  ]);
+
+  signalHandlers.get("SIGTERM")?.();
+  await runPromise;
+});
+
 test("primes runtime queues only after consumer lock and orchestration IPC are ready", async () => {
   const events: string[] = [];
   const signalHandlers = new Map<string, () => void>();
