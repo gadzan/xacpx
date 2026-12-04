@@ -5,7 +5,7 @@ import { sanitizePublicConversationPrompt } from "../control/public-control";
 import type { ConversationTarget } from "../control/conversation-control-dtos";
 import type { BotService } from "../bots/bot-service";
 import { BotError } from "../bots/bot-error";
-import type { ChatRequest } from "../weixin/agent/interface";
+import type { ChatRequest } from "../channels/chat-agent";
 import { ConversationError } from "./conversation-error";
 import { ConversationIngressRejection, isExternalIngressRejectionCode } from "./conversation-ingress-rejection";
 import type { ConversationRunService } from "./conversation-run-service";

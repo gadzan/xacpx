@@ -181,8 +181,6 @@ function ensurePluginsArray(config: AppConfig): asserts config is AppConfig & { 
   if (!config.plugins) config.plugins = [];
 }
 
-const BUILTIN_CHANNEL_TYPES = new Set<string>(["weixin"]);
-
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -226,7 +224,7 @@ async function dependencyGuard(
 
   // Validation failed: we cannot determine which channel types this plugin
   // provides. Block when any non-builtin channel might depend on it.
-  const unknownDependents = channels.filter((channel) => !BUILTIN_CHANNEL_TYPES.has(channel.type));
+  const unknownDependents = channels;
   if (unknownDependents.length === 0) return { allow: true };
   const ids = unknownDependents.map((channel) => `${channel.id}(${channel.type})`).join(", ");
   return {

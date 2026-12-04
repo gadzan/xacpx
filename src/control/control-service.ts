@@ -14,7 +14,7 @@ import {
 } from "../bots/dedicated-workspace-cleanup.js";
 import type { BotProfile, DedicatedWorkspaceMarker } from "../bots/bot-types";
 import { AsyncMutex } from "../orchestration/async-mutex.js";
-import type { Agent as ChatAgent } from "../weixin/agent/interface";
+import type { Agent as ChatAgent } from "../channels/chat-agent";
 import type { SessionService } from "../sessions/session-service";
 import { AgentCapabilityService, type CapabilityAdvertisement, type CapabilityCacheStore } from "../agents/capability-discovery";
 import type { AgentCommandRegistry } from "../config/agent-catalog";

@@ -5,7 +5,7 @@ import type {
 } from "../orchestration/agent-messaging-types";
 
 export type { AgentMessageCompletion };
-import type { ChatRequestMetadata } from "../weixin/agent/interface";
+import type { ChatRequestMetadata } from "../channels/chat-agent";
 import type { PermissionInteractionOrigin } from "../permissions/permission-types.js";
 import type { PromptAttachmentRef } from "@ganglion/xacpx-relay-protocol";
 

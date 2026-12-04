@@ -6,6 +6,7 @@ import { getChannelCliProvider, hasChannelCliProvider, listChannelCliProviders }
 import { hasChannelFactory } from "../../../src/channels/create-channel";
 import { registerChannelPlugin, unregisterChannelPlugin } from "../../../src/channels/plugin";
 import feishuPlugin from "../../../packages/channel-feishu/src/index";
+import weixinPlugin from "../../../packages/channel-weixin/src/index";
 import { setLocale, t } from "../../../src/i18n";
 // The feishu provider's validateConfig runs outside start(), so it uses the
 // plugin's own i18n module (separate from core's). Pin its locale directly —
@@ -20,7 +21,12 @@ import { setChannelLocale } from "../../../packages/channel-feishu/src/i18n";
  */
 const registeredHere: string[] = [];
 
-beforeAll(() => { setLocale("zh"); setChannelLocale("zh"); });
+beforeAll(() => {
+  setLocale("zh");
+  setChannelLocale("zh");
+  registerChannelPlugin(weixinPlugin.channels![0]!);
+  registeredHere.push("weixin");
+});
 afterAll(() => {
   setLocale("en"); setChannelLocale("en");
   for (const type of registeredHere) unregisterChannelPlugin(type);
@@ -82,7 +88,7 @@ function createHarness(initial: AppConfig) {
   };
 }
 
-test("built-in channel CLI registry exposes only weixin before plugins load", () => {
+test("channel CLI registry exposes the weixin plugin provider once registered", () => {
   const types = listChannelCliProviders().map((provider) => provider.type);
   expect(types).toContain("weixin");
   expect(types).not.toContain("feishu");
@@ -108,6 +114,26 @@ test("weixin provider builds default runtime channel", async () => {
     type: "weixin",
     enabled: true,
   });
+});
+
+test("channel login and logout delegate to the channel runtime", async () => {
+  const harness = createHarness(baseConfig());
+  const events: string[] = [];
+  harness.deps.loginChannel = async (channel) => { events.push(`login:${channel.type}`); };
+  harness.deps.logoutChannel = async (channel) => { events.push(`logout:${channel.type}`); };
+
+  await expect(handleChannelCli(["login", "weixin"], harness.deps)).resolves.toBe(0);
+  await expect(handleChannelCli(["logout", "weixin"], harness.deps)).resolves.toBe(0);
+
+  expect(events).toEqual(["login:weixin", "logout:weixin"]);
+});
+
+test("channel login reports a missing channel instead of guessing one", async () => {
+  const harness = createHarness(baseConfig({ channels: [] }));
+
+  await expect(handleChannelCli(["login", "weixin"], harness.deps)).resolves.toBe(1);
+
+  expect(harness.lines.join("\n")).toContain(t().channelCli.channelNotFound("weixin"));
 });
 
 test("feishu provider parses flags and redacts appSecret", async () => {

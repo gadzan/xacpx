@@ -36,7 +36,7 @@ const SUPPORTED_CONFIG_PATHS = [
 
 function getLegacyConfigPaths(): string[] {
   const c = t().config;
-  return [c.legacyWechatReplyMode, c.legacyChannelType, c.legacyChannels];
+  return [c.legacyChannelType, c.legacyChannels];
 }
 
 export function configHelp(): HelpTopicMetadata {
@@ -188,15 +188,6 @@ function planSupportedConfigUpdate(
       const parsed = parseEnum<ReplyMode>(rawValue, ["stream", "final", "verbose"]);
       if (!parsed) return { error: c.channelReplyModeInvalid };
       return { rawPath: ["channel", "replyMode"], value: parsed, renderedValue: parsed };
-    }
-    case "wechat.replyMode": {
-      const parsed = parseEnum<ReplyMode>(rawValue, ["stream", "final", "verbose"]);
-      if (!parsed) return { error: c.wechatReplyModeInvalid };
-      return {
-        rawPath: ["channel", "replyMode"],
-        value: parsed,
-        renderedValue: c.wechatReplyModeMapped(parsed),
-      };
     }
   }
 

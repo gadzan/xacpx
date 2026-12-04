@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { CommandRouter } from "../../../src/commands/command-router";
 import { getChannelIdFromChatKey, registerKnownChannelId } from "../../../src/channels/channel-scope";
-import { QuotaManager } from "../../../src/weixin/messaging/quota-manager";
+import type { OutboundQuota } from "../../../src/channels/outbound-quota";
 import { setLocale, t } from "../../../src/i18n";
 import { wrapAcpOutputGuardArgv, isAcpOutputGuardArgv } from "../../../src/adapters/acp-output-guard";
 import { resolveConfiguredAgentLaunch } from "../../../src/config/resolve-agent-command";
@@ -1288,7 +1288,7 @@ test("a failed /session reset does not resurrect a switch intent cancelled while
 
 test("weixin prompts pass reply quota context to the transport", async () => {
   const { sessions, transport } = buildRouter();
-  const router = new CommandRouter(sessions, transport, undefined, undefined, undefined, undefined, undefined, new QuotaManager());
+  const router = new CommandRouter(sessions, transport, undefined, undefined, undefined, undefined, undefined, (chatKey) => (chatKey.startsWith("weixin:") ? ({} as OutboundQuota) : undefined));
 
   await router.handle("weixin:default:wxid_alice", "/session new demo --agent codex --ws backend");
   await router.handle("weixin:default:wxid_alice", "hello", async () => {});
@@ -1303,7 +1303,7 @@ test.each([
   ["yuanbao:default:group:group_001", "yuanbao"],
 ])("non-weixin prompts do not pass reply quota context (%s)", async (chatKey) => {
   const { sessions, transport } = buildRouter();
-  const router = new CommandRouter(sessions, transport, undefined, undefined, undefined, undefined, undefined, new QuotaManager());
+  const router = new CommandRouter(sessions, transport, undefined, undefined, undefined, undefined, undefined, (chatKey) => (chatKey.startsWith("weixin:") ? ({} as OutboundQuota) : undefined));
 
   await router.handle(chatKey, "/session new demo --agent codex --ws backend");
   await router.handle(chatKey, "hello", async () => {});

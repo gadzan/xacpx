@@ -23,7 +23,7 @@ import { ControlService } from "../../../../src/control/control-service";
 import type {
   ChatRequest,
   ChatResponse,
-} from "../../../../src/weixin/agent/interface";
+} from "../../../../src/channels/chat-agent";
 
 export type OracleEntry =
   | { kind: "event"; event: unknown }

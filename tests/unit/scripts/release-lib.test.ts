@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import {
-  COMPAT_MANIFEST,
   PACKAGE_REGISTRY,
   PROTOCOL_CONSUMERS,
   PROTOCOL_CONSUMER_COMPILE,
@@ -278,8 +277,7 @@ test("packageForPath maps the dashboard onto web and ignores shipping-neutral pa
   expect(packageForPath("patches/acpx@0.19.5.patch")).toBe("core");
   expect(packageForPath("platform-packages/xacpx-rmux-bridge-linux-x64/package.json")).toBe("channel-relay");
   expect(packageForPath("packages/relay-protocol/src/dtos.ts")).toBe("relay-protocol");
-  // weacpx-compat rides along with core; it has no independent release.
-  expect(packageForPath("weacpx-compat/package.json")).toBeNull();
+  expect(packageForPath("packages/channel-weixin/src/index.ts")).toBe("channel-weixin");
   // Nothing that ships bytes.
   expect(packageForPath("docs/config-reference.md")).toBeNull();
   expect(packageForPath("tests/unit/main.test.ts")).toBeNull();
@@ -298,8 +296,8 @@ test("detectChanged returns registry order, not path order", () => {
 
 test("a core release pulls in every floor tracker, listed separately from real changes", () => {
   const { releases, floorTrackers } = expandReleaseSet({ changed: ["core"] });
-  expect(releases).toEqual(["channel-relay", "core", "channel-web", "channel-feishu", "channel-discord"]);
-  expect(floorTrackers).toEqual(["channel-relay", "channel-web", "channel-feishu", "channel-discord"]);
+  expect(releases).toEqual(["channel-relay", "core", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"]);
+  expect(floorTrackers).toEqual(["channel-relay", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"]);
 });
 
 test("a dashboard change republishes relay so its published range names that web version", () => {
@@ -333,26 +331,24 @@ test("channel-yuanbao is never pulled in by a core release", () => {
 });
 
 test("publishWaves orders protocol, then the dashboard, then its dependents", () => {
-  const waves = publishWaves(["core", "relay-protocol", "web", "control-bridge", "relay", "channel-relay", "channel-web", "channel-discord"]);
+  const waves = publishWaves(["core", "relay-protocol", "web", "control-bridge", "relay", "channel-relay", "channel-web", "channel-discord", "channel-weixin"]);
   expect(waves).toEqual([
     ["relay-protocol"],
     ["web", "control-bridge"],
     ["relay", "channel-relay"],
-    ["core", "channel-web", "channel-discord"],
+    ["core", "channel-web", "channel-discord", "channel-weixin"],
   ]);
 });
 
 test("collectEdits derives the whole core floor set from one version", () => {
   const edits = collectEdits({
-    releases: ["channel-relay", "channel-web", "core", "channel-feishu", "channel-discord"],
+    releases: ["channel-relay", "channel-web", "core", "channel-feishu", "channel-discord", "channel-weixin"],
     versions: { core: "0.24.10-beta.4" },
     previousVersions: { core: "0.24.10-beta.3" },
   });
   const targets = edits.map((edit) => `${edit.file}|${(edit.path ?? []).join(".")}`);
 
-  expect(targets).toContain(`${COMPAT_MANIFEST}|version`);
-  expect(targets).toContain(`${COMPAT_MANIFEST}|dependencies.@ganglion/xacpx`);
-  for (const id of ["channel-relay", "channel-web", "channel-feishu", "channel-discord"]) {
+  for (const id of ["channel-relay", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"]) {
     expect(targets).toContain(`packages/${id}/package.json|peerDependencies.xacpx`);
     expect(targets).toContain(`packages/${id}/src/index.ts|`);
   }
@@ -364,6 +360,7 @@ test("collectEdits derives the whole core floor set from one version", () => {
     "channel-web/plugin.test.ts",
     "channel-feishu/feishu-plugin.test.ts",
     "channel-discord/discord-plugin.test.ts",
+    "channel-weixin/weixin-plugin.test.ts",
   ]) {
     expect(targets).toContain(`tests/unit/packages/${file}|`);
   }
@@ -427,7 +424,6 @@ test("collectEdits asks for the bridge sync whenever channel-relay ships", () =>
 
 function consistentManifests(core: string) {
   return {
-    [COMPAT_MANIFEST]: { version: core, dependencies: { "@ganglion/xacpx": `^${core}` } },
     "packages/relay-protocol/package.json": { version: "0.6.4-beta.2" },
     "packages/relay/package.json": {
       dependencies: {
@@ -454,10 +450,12 @@ function consistentManifests(core: string) {
     },
     "packages/channel-feishu/package.json": { peerDependencies: { xacpx: `>=${core}` } },
     "packages/channel-discord/package.json": { peerDependencies: { xacpx: `>=${core}` } },
+    "packages/channel-weixin/package.json": { peerDependencies: { xacpx: `>=${core}` } },
     "channel-relay:minXacpxVersion": core,
     "channel-web:minXacpxVersion": core,
     "channel-feishu:minXacpxVersion": core,
     "channel-discord:minXacpxVersion": core,
+    "channel-weixin:minXacpxVersion": core,
   };
 }
 
@@ -478,14 +476,12 @@ test("collectFloorViolations reports a plugin peer floor that lagged core", () =
   expect(violations[0]).toMatch(/channel-discord.*>=0\.24\.10-beta\.3/);
 });
 
-test("collectFloorViolations reports a stale protocol range and a stale compat shim", () => {
+test("collectFloorViolations reports a stale protocol range", () => {
   const manifests = consistentManifests("0.24.10-beta.3");
   manifests["packages/web/package.json"].devDependencies["@ganglion/xacpx-relay-protocol"] = "^0.6.4-beta.1";
-  manifests[COMPAT_MANIFEST].dependencies["@ganglion/xacpx"] = "^0.24.10-beta.2";
   const violations = collectFloorViolations({ versions: consistentVersions, manifests });
-  expect(violations).toHaveLength(2);
+  expect(violations).toHaveLength(1);
   expect(violations.join("\n")).toMatch(/packages\/web.*\^0\.6\.4-beta\.2/);
-  expect(violations.join("\n")).toMatch(/weacpx-compat.*\^0\.24\.10-beta\.3/);
 });
 
 test("collectFloorViolations reports a web range that would not match the shipped dashboard", () => {

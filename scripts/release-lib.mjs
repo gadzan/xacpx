@@ -11,7 +11,7 @@
  * under `.github/workflows/publish-*.yml`.
  */
 
-/** @typedef {"core"|"relay-protocol"|"web"|"control-bridge"|"relay"|"channel-relay"|"channel-web"|"channel-feishu"|"channel-discord"|"channel-yuanbao"} PackageId */
+/** @typedef {"core"|"relay-protocol"|"web"|"control-bridge"|"relay"|"channel-relay"|"channel-web"|"channel-feishu"|"channel-discord"|"channel-yuanbao"|"channel-weixin"} PackageId */
 
 /**
  * Published packages, in publish-dependency order.
@@ -102,6 +102,15 @@ export const PACKAGE_REGISTRY = [
     wave: 4,
   },
   {
+    id: "channel-weixin",
+    npmName: "@ganglion/xacpx-channel-weixin",
+    tagPrefix: "channel-weixin-v",
+    manifestPath: "packages/channel-weixin/package.json",
+    sourcePaths: ["packages/channel-weixin/src/"],
+    pluginEntryPath: "packages/channel-weixin/src/index.ts",
+    wave: 4,
+  },
+  {
     id: "channel-yuanbao",
     npmName: "@ganglion/xacpx-channel-yuanbao",
     tagPrefix: "channel-yuanbao-v",
@@ -132,6 +141,7 @@ export const RELEASE_ARTIFACTS = {
   "channel-web": { build: "build:channel-web", verifyId: "channel-web" },
   "channel-feishu": { build: "build:channel-feishu", verifyId: "channel-feishu" },
   "channel-discord": { build: "build:channel-discord", verifyId: "channel-discord" },
+  "channel-weixin": { build: "build:channel-weixin", verifyId: "channel-weixin" },
   "channel-yuanbao": { build: "build:channel-yuanbao", verifyId: "channel-yuanbao" },
 };
 
@@ -194,10 +204,7 @@ export function gateScope(releaseIds) {
  * `channel-yuanbao` is deliberately absent: its floor is `0.17.0` and it does
  * not import the newer runtime exports.
  */
-export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-web", "channel-feishu", "channel-discord"];
-
-/** Files whose contents mirror a package version. */
-export const COMPAT_MANIFEST = "weacpx-compat/package.json";
+export const CORE_FLOOR_TRACKERS = ["channel-relay", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"];
 
 /** Every consumer whose protocol dependency range must equal the protocol version. */
 export const PROTOCOL_CONSUMERS = ["relay", "web", "channel-relay", "channel-web", "control-bridge"];
@@ -262,6 +269,7 @@ export const CORE_FLOOR_TEST_FILES = {
   "channel-relay": "tests/unit/packages/channel-relay/channel-relay-plugin.test.ts",
   "channel-feishu": "tests/unit/packages/channel-feishu/feishu-plugin.test.ts",
   "channel-discord": "tests/unit/packages/channel-discord/discord-plugin.test.ts",
+  "channel-weixin": "tests/unit/packages/channel-weixin/weixin-plugin.test.ts",
   "channel-web": "tests/unit/packages/channel-web/plugin.test.ts",
 };
 
@@ -447,8 +455,6 @@ export function packageForPath(path) {
   if (normalized === "package.json") return "core";
   if (normalized.startsWith("patches/")) return "core";
   if (normalized.startsWith("platform-packages/")) return "channel-relay";
-  // weacpx-compat has no independent release — it ships from the core publish
-  // workflow and its version is derived from core, so it maps to nothing.
   return null;
 }
 
@@ -465,8 +471,8 @@ export function detectChanged(changedPaths) {
     if (id) hit.add(id);
   }
   const ordered = PACKAGE_REGISTRY.filter((pkg) => hit.has(pkg.id)).map((pkg) => pkg.id);
-  // platform-packages and weacpx-compat changes only ever ride along with their
-  // owner; they have no independent release of their own.
+  // platform-packages changes ride along with their owner and have no
+  // independent release of their own.
   return ordered;
 }
 
@@ -602,13 +608,6 @@ export function collectFloorViolations({ versions, manifests }) {
   const core = versions.core;
   if (!core) return ["cannot check floors without a core version"];
 
-  const compat = manifests[COMPAT_MANIFEST];
-  if (compat) {
-    if (compat.version !== core) violations.push(`${COMPAT_MANIFEST}: version ${compat.version} != core ${core}`);
-    const range = compat.dependencies?.["@ganglion/xacpx"];
-    if (range !== `^${core}`) violations.push(`${COMPAT_MANIFEST}: @ganglion/xacpx range ${range} != ^${core}`);
-  }
-
   for (const id of CORE_FLOOR_TRACKERS) {
     const entry = registryEntry(id);
     const manifest = manifests[entry.manifestPath];
@@ -706,22 +705,6 @@ export function collectEdits({ releases, versions, previousVersions }) {
   if (coreReleased) {
     const from = previousVersions.core;
     const to = versions.core;
-    edits.push({
-      kind: "json-value",
-      file: COMPAT_MANIFEST,
-      path: ["version"],
-      from,
-      to,
-      reason: "the compat shim mirrors core exactly",
-    });
-    edits.push({
-      kind: "json-value",
-      file: COMPAT_MANIFEST,
-      path: ["dependencies", "@ganglion/xacpx"],
-      from: `^${from}`,
-      to: `^${to}`,
-      reason: "the compat shim forwards to the matching core",
-    });
     for (const id of CORE_FLOOR_TRACKERS) {
       const entry = registryEntry(id);
       edits.push({

@@ -759,12 +759,11 @@ test("FeishuChannel sendRouteText fails fast for unknown account ids", async () 
 
 test("createMessageChannels creates enabled runtime channels", () => {
   const channels = createMessageChannels([
-    { id: "weixin", type: "weixin", enabled: true },
     { id: "feishu", type: "feishu", enabled: true, options: defaultFeishuConfig },
     { id: "disabled", type: "weixin", enabled: false },
   ]);
 
-  expect(channels.map((channel) => channel.id)).toEqual(["weixin", "feishu"]);
+  expect(channels.map((channel) => channel.id)).toEqual(["feishu"]);
 });
 
 test("createMessageChannelFromRuntimeConfig rejects mismatched id and type", () => {

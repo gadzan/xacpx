@@ -1,6 +1,6 @@
 import { isProductOwnedSessionAlias } from "../domain/ids.js";
 
-const KNOWN_CHANNEL_IDS = new Set(["weixin"]);
+const KNOWN_CHANNEL_IDS = new Set<string>();
 
 export function registerKnownChannelId(channelId: string): void {
   const normalized = channelId.trim();
@@ -14,7 +14,7 @@ export function listKnownChannelIds(): string[] {
   return Array.from(KNOWN_CHANNEL_IDS);
 }
 
-/** Never call this for a built-in id: it would drop it from the known-channel report. */
+/** Remove a plugin-provided channel id from the known-channel report. */
 export function unregisterKnownChannelId(channelId: string): void {
   KNOWN_CHANNEL_IDS.delete(channelId.trim());
 }
@@ -28,7 +28,7 @@ export function unregisterKnownChannelId(channelId: string): void {
  * connector and its card-callback channel.
  *
  * The relay id is handled here as a PREFIX RULE rather than an entry in
- * `KNOWN_CHANNEL_IDS`: that set reports which channels are built in before
+ * `KNOWN_CHANNEL_IDS`: that set reports which channels are registered before
  * plugins load, and pre-registering relay there would claim the channel exists
  * without its plugin. The rule only affects routing, not the built-in report.
  *
@@ -60,7 +60,7 @@ export function toInternalSessionAlias(channelId: string, displayAlias: string):
 
 export function toDisplaySessionAlias(internalAlias: string): string {
   const [first, ...rest] = internalAlias.split(":");
-  if (first && KNOWN_CHANNEL_IDS.has(first) && rest.length > 0) {
+  if (first && (first === "weixin" || KNOWN_CHANNEL_IDS.has(first)) && rest.length > 0) {
     return rest.join(":");
   }
   return internalAlias;

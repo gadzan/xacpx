@@ -1,5 +1,5 @@
 import { isDirectConversationChatKey } from "../domain/ids";
-import type { ChatRequestMetadata } from "../weixin/agent/interface";
+import type { ChatRequestMetadata } from "../channels/chat-agent";
 import type { PermissionInteractionOrigin, TurnInteractionContext } from "./permission-types";
 
 /**

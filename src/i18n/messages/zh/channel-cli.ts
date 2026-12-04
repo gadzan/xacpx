@@ -7,6 +7,9 @@ export const channelCli: ChannelCliMessages = {
 
   // showChannel / showChannelAccount
   channelNotFound: (type) => `没有找到频道：${type}`,
+  channelLoginUnsupported: (type) => `频道 ${type} 不支持交互式登录。`,
+  channelLoginFailed: (type, error) => `频道 ${type} 登录失败：${error}`,
+  channelLogoutFailed: (type, error) => `频道 ${type} 退出登录失败：${error}`,
   channelHeader: (id) => `频道 ${id}:`,
   channelNoMultiAccount: (type) => `频道 ${type} 不支持 --account（多账号 CLI）。`,
   channelAccountNotFound: (type, accountId) => `频道 ${type} 的账号 ${accountId} 不存在。`,

@@ -21,7 +21,6 @@ import { checkOrphans } from "./checks/orphan-check";
 import { checkPlugins } from "./checks/plugin-check";
 import { checkRuntime } from "./checks/runtime-check";
 import { checkSmoke } from "./checks/smoke-check";
-import { checkWechat } from "./checks/wechat-check";
 import type {
   DoctorCheckResult,
   DoctorFix,
@@ -47,7 +46,6 @@ interface DoctorDeps {
   checkDaemon?: typeof checkDaemon;
   checkOrphans?: typeof checkOrphans;
   checkLogs?: typeof checkLogs;
-  checkWechat?: typeof checkWechat;
   checkAntigravity?: typeof checkAntigravity;
   checkBridge?: typeof checkBridge;
   checkPlugins?: typeof checkPlugins;
@@ -116,13 +114,6 @@ export async function runDoctor(options: DoctorRunOptions = {}, deps: DoctorDeps
       run: () => (deps.checkOrphans ?? checkOrphans)({
         runtimeDir: resolveRuntimeDirFromConfigPath(runtimePaths.configPath),
       }),
-    },
-    {
-      id: "wechat",
-      run: () =>
-        (deps.checkWechat ?? checkWechat)({
-          verbose: options.verbose,
-        }),
     },
     {
       id: "antigravity",

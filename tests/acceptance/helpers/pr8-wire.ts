@@ -12,7 +12,7 @@ import {
 import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState } from "../../../src/state/types";
-import type { ChatRequest } from "../../../src/weixin/agent/interface";
+import type { ChatRequest } from "../../../src/channels/chat-agent";
 
 class MemoryStateStore {
   public saved: AppState[] = [];

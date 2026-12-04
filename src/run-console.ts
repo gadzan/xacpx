@@ -11,7 +11,7 @@ import { getLocale } from "./i18n/index.js";
 import { asPublicControl } from "./control/public-control.js";
 import { conversationKernel } from "./control/control-service.js";
 import { createConversationChannelRouter } from "./channels/conversation-channel-router.js";
-import type { Agent } from "./weixin/agent/interface.js";
+import type { Agent } from "./channels/chat-agent.js";
 
 interface DaemonLifecycle {
   start: (input: { configPath: string; statePath: string }) => Promise<void>;
@@ -21,6 +21,7 @@ interface DaemonLifecycle {
 
 interface ChannelRegistry {
   startAll(input: ChannelStartInput, createConversationRoute?: (id: string, agent: Agent) => ChannelStartInput["routeConversation"]): Promise<void>;
+  isLocalSlashCommand?(channelId: string, text: string): boolean;
   stopAll?(reason?: "shutdown" | "disabled" | "removed" | "logout"): void | Promise<void>;
   /**
    * Live interaction-capability reads. Optional so existing test doubles that
@@ -305,7 +306,6 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
     const channelStartPromise = deps.channels.startAll({
       agent: runtime.agent,
       abortSignal: shutdownController.signal,
-      quota: runtime.quota,
       sessions: runtime.sessions,
       sessionResources: runtime.sessionResources,
       activeTurns: runtime.activeTurns,
@@ -328,7 +328,8 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
         ? (input, ingress) => conversationKernel(controlService).promptConversationWithPolicyFromHumanIngress(input, ingress)
         : undefined,
     }, (id, agent) => conversationRuntime && controlService && id !== "relay"
-      ? createConversationChannelRouter(id, agent, conversationRuntime, controlService.events, shutdownController.signal)
+      ? createConversationChannelRouter(id, agent, conversationRuntime, controlService.events, shutdownController.signal,
+        (text) => deps.channels.isLocalSlashCommand?.(id, text) ?? false)
       : undefined);
     // Observe rejections immediately so a channel failure cannot become an
     // unhandled rejection while the scheduler startup path is still running.

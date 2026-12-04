@@ -1,5 +1,5 @@
 import type { ChannelConfig, ChannelRuntimeConfig } from "../config/types";
-import type { ChatRequestMetadata } from "../weixin/agent/interface";
+import type { ChatRequestMetadata } from "../channels/chat-agent";
 import type { ParsedCommand } from "./parse-command";
 import { t } from "../i18n/index.js";
 

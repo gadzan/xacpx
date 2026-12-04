@@ -5,7 +5,7 @@ import {
   createQuotaGatedReplySink,
   getDefaultHeadsUpText,
 } from "../../../src/transport/quota-gated-reply-sink";
-import { QuotaManager } from "../../../src/weixin/messaging/quota-manager";
+import { QuotaManager } from "../../../packages/channel-weixin/src/weixin/messaging/quota-manager";
 import { setLocale } from "../../../src/i18n";
 
 beforeEach(() => {

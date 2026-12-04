@@ -19,7 +19,7 @@ import { canMintHumanPermissionInteraction } from "../../../src/conversations/co
 import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState } from "../../../src/state/types";
-import type { ChatRequest } from "../../../src/weixin/agent/interface";
+import type { ChatRequest } from "../../../src/channels/chat-agent";
 
 const NOW = "2026-10-09T12:00:00.000Z";
 const INGRESS = { chatKey: "relay:account", senderId: "owner", accountId: "account", isOwner: true as const };

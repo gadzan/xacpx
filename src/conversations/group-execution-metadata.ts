@@ -1,6 +1,6 @@
 import type { ConversationTurnCorrelation } from "../control/conversation-control-dtos";
 import type { LogicalSession } from "../state/types";
-import type { ChatRequestMetadata } from "../weixin/agent/interface";
+import type { ChatRequestMetadata } from "../channels/chat-agent";
 
 interface GroupExecutionRoute extends ConversationTurnCorrelation {
   sessionAlias: string;

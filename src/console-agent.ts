@@ -1,5 +1,4 @@
-import type { ChatRequest, ChatResponse, WechatAgent } from "./wechat-types";
-import type { ChatRequestMetadata } from "./weixin/agent/interface";
+import type { Agent, ChatRequest, ChatResponse, ChatRequestMetadata } from "./channels/chat-agent";
 import type { ConversationTurnCorrelation } from "./control/conversation-control-dtos";
 import { consumeTrustedConversationAgentRequest } from "./conversations/trusted-conversation-agent-request";
 import type { AppLogger } from "./logging/app-logger";
@@ -32,7 +31,7 @@ interface RouterLike {
   clearSession?: (chatKey: string) => Promise<void>;
 }
 
-export class ConsoleAgent implements WechatAgent {
+export class ConsoleAgent implements Agent {
   private readonly logger: AppLogger;
 
   constructor(private readonly router: RouterLike, logger?: AppLogger) {

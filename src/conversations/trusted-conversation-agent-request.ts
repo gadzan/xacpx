@@ -1,5 +1,5 @@
 import type { ConversationTurnCorrelation } from "../control/conversation-control-dtos.js";
-import type { ChatRequest } from "../weixin/agent/interface.js";
+import type { ChatRequest } from "../channels/chat-agent.js";
 
 /**
  * Core-private, object-identity provenance for Conversation turns crossing the

@@ -12,7 +12,6 @@ import type { DoctorCheckResult } from "../../../src/doctor/doctor-types";
 import { checkConfig } from "../../../src/doctor/checks/config-check";
 import { checkDaemon } from "../../../src/doctor/checks/daemon-check";
 import { checkRuntime } from "../../../src/doctor/checks/runtime-check";
-import { checkWechat } from "../../../src/doctor/checks/wechat-check";
 import { DaemonStatusStore } from "../../../src/daemon/daemon-status";
 
 async function createTempHome(): Promise<string> {
@@ -222,146 +221,6 @@ test("daemon check fails gracefully when status files are broken", async () => {
   }
 });
 
-test("wechat check passes when at least one account is logged in", async () => {
-  const stateDir = await createTempHome();
-  const accountId = "wx-test";
-  const accountsDir = join(stateDir, "openclaw-weixin");
-  const accountStoreDir = join(accountsDir, "accounts");
-
-  try {
-    await mkdir(accountStoreDir, { recursive: true });
-    await writeFile(join(accountsDir, "accounts.json"), JSON.stringify([accountId], null, 2), "utf8");
-    await writeFile(
-      join(accountStoreDir, `${accountId}.json`),
-      JSON.stringify({ token: "test-token", baseUrl: "https://example.com" }, null, 2),
-      "utf8",
-    );
-    await writeFile(
-      join(accountStoreDir, `${accountId}.sync.json`),
-      JSON.stringify({ get_updates_buf: "not-an-account-token" }, null, 2),
-      "utf8",
-    );
-
-    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
-    process.env.OPENCLAW_STATE_DIR = stateDir;
-
-    try {
-      const result = await checkWechat();
-      expect(result.severity).toBe("pass");
-    } finally {
-      if (previousStateDir === undefined) {
-        delete process.env.OPENCLAW_STATE_DIR;
-      } else {
-        process.env.OPENCLAW_STATE_DIR = previousStateDir;
-      }
-    }
-  } finally {
-    await rm(stateDir, { recursive: true, force: true });
-  }
-});
-
-test("wechat check passes when a later account is configured even if the first is not", async () => {
-  const stateDir = await createTempHome();
-  const firstAccountId = "wx-first";
-  const secondAccountId = "wx-second";
-  const accountsDir = join(stateDir, "openclaw-weixin");
-  const accountStoreDir = join(accountsDir, "accounts");
-
-  try {
-    await mkdir(accountStoreDir, { recursive: true });
-    await writeFile(
-      join(accountsDir, "accounts.json"),
-      JSON.stringify([firstAccountId, secondAccountId], null, 2),
-      "utf8",
-    );
-    await writeFile(join(accountStoreDir, `${firstAccountId}.json`), JSON.stringify({}, null, 2), "utf8");
-    await writeFile(
-      join(accountStoreDir, `${secondAccountId}.json`),
-      JSON.stringify({ token: "test-token", baseUrl: "https://example.com" }, null, 2),
-      "utf8",
-    );
-
-    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
-    process.env.OPENCLAW_STATE_DIR = stateDir;
-
-    try {
-      const result = await checkWechat();
-      expect(result.severity).toBe("pass");
-    } finally {
-      if (previousStateDir === undefined) {
-        delete process.env.OPENCLAW_STATE_DIR;
-      } else {
-        process.env.OPENCLAW_STATE_DIR = previousStateDir;
-      }
-    }
-  } finally {
-    await rm(stateDir, { recursive: true, force: true });
-  }
-});
-
-test("wechat check falls back to account credential files when the index is empty", async () => {
-  const stateDir = await createTempHome();
-  const accountId = "wx-fallback";
-  const accountsDir = join(stateDir, "openclaw-weixin");
-  const accountStoreDir = join(accountsDir, "accounts");
-
-  try {
-    await mkdir(accountStoreDir, { recursive: true });
-    await writeFile(join(accountsDir, "accounts.json"), JSON.stringify([], null, 2), "utf8");
-    await writeFile(
-      join(accountStoreDir, `${accountId}.json`),
-      JSON.stringify({ token: "test-token", baseUrl: "https://example.com" }, null, 2),
-      "utf8",
-    );
-    await writeFile(
-      join(accountStoreDir, `${accountId}.sync.json`),
-      JSON.stringify({ get_updates_buf: "not-an-account-token" }, null, 2),
-      "utf8",
-    );
-
-    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
-    process.env.OPENCLAW_STATE_DIR = stateDir;
-
-    try {
-      const result = await checkWechat({ verbose: true });
-      expect(result.severity).toBe("pass");
-      expect(result.details?.join("\n") ?? "").toContain(`accountIds: ${accountId}`);
-    } finally {
-      if (previousStateDir === undefined) {
-        delete process.env.OPENCLAW_STATE_DIR;
-      } else {
-        process.env.OPENCLAW_STATE_DIR = previousStateDir;
-      }
-    }
-  } finally {
-    await rm(stateDir, { recursive: true, force: true });
-  }
-});
-
-test("wechat check warns when no account is logged in", async () => {
-  const stateDir = await createTempHome();
-
-  try {
-    const previousStateDir = process.env.OPENCLAW_STATE_DIR;
-    process.env.OPENCLAW_STATE_DIR = stateDir;
-
-    try {
-      const result = await checkWechat();
-
-      expect(result.severity).toBe("warn");
-      expect(result.suggestions ?? []).toContain("xacpx login");
-    } finally {
-      if (previousStateDir === undefined) {
-        delete process.env.OPENCLAW_STATE_DIR;
-      } else {
-        process.env.OPENCLAW_STATE_DIR = previousStateDir;
-      }
-    }
-  } finally {
-    await rm(stateDir, { recursive: true, force: true });
-  }
-});
-
 test("bridge check passes when the bridge client starts one native engine", async () => {
   let disposed = false;
 
@@ -485,7 +344,6 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
       checkLogs: createCheck("logs") as never,
       checkDaemon: createCheck("daemon"),
       checkOrphans: createCheck("orphans") as never,
-      checkWechat: createCheck("wechat"),
       checkAntigravity: createCheck("antigravity") as never,
       checkBridge: createCheck("bridge"),
       checkPlugins: createCheck("plugins") as never,
@@ -500,7 +358,6 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
     "logs",
     "daemon",
     "orphans",
-    "wechat",
     "antigravity",
     "bridge",
     "plugins",
@@ -513,7 +370,6 @@ test("doctor orchestrator runs baseline checks in stable order and records smoke
     "logs",
     "daemon",
     "orphans",
-    "wechat",
     "antigravity",
     "bridge",
     "plugins",
@@ -540,7 +396,6 @@ test("runDoctor places the logs check after runtime and before daemon and honors
         return { id: "logs", label: "Logs", severity: "warn", summary: "log growth high" };
       }) as never,
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -570,7 +425,6 @@ test("doctor orchestrator runs the real smoke check only when --smoke is true", 
       checkConfig: async () => ({ id: "config", label: "Config", severity: "pass", summary: "ok" }),
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
       checkSmoke: async () => {
@@ -586,7 +440,6 @@ test("doctor orchestrator runs the real smoke check only when --smoke is true", 
       checkConfig: async () => ({ id: "config", label: "Config", severity: "pass", summary: "ok" }),
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
       checkSmoke: async () => {
@@ -631,7 +484,6 @@ test("doctor orchestrator uses injected home coherently for runtime and config-b
         seen.daemonConfigPath = options.configPath;
         return { id: "daemon", label: "Daemon", severity: "pass", summary: "ok" };
       },
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async (options) => {
         seen.bridgePath = options.resolveRuntimePaths?.().configPath;
         return { id: "bridge", label: "Bridge", severity: "pass", summary: "ok" };
@@ -660,7 +512,6 @@ test("doctor orchestrator returns exit code 1 when any check fails", async () =>
       // The real orphans check returns `pass` on Windows and `skip` elsewhere;
       // stub it so the summary counts are platform-independent.
       checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "skip", summary: "skip" }),
       checkPlugins: async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -670,7 +521,7 @@ test("doctor orchestrator returns exit code 1 when any check fails", async () =>
   );
 
   expect(result.exitCode).toBe(1);
-  expect(result.output).toContain("Summary: PASS 3, WARN 1, FAIL 1, SKIP 8");
+  expect(result.output).toContain("Summary: PASS 2, WARN 1, FAIL 1, SKIP 8");
 });
 
 test("doctor orchestrator returns exit code 0 when report only contains pass warn and skip", async () => {
@@ -684,7 +535,6 @@ test("doctor orchestrator returns exit code 0 when report only contains pass war
       // The real orphans check returns `pass` on Windows and `skip` elsewhere;
       // stub it so the summary counts are platform-independent.
       checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "skip", summary: "skip" }),
       checkPlugins: async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" }),
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -694,7 +544,7 @@ test("doctor orchestrator returns exit code 0 when report only contains pass war
   );
 
   expect(result.exitCode).toBe(0);
-  expect(result.output).toContain("Summary: PASS 4, WARN 1, FAIL 0, SKIP 8");
+  expect(result.output).toContain("Summary: PASS 3, WARN 1, FAIL 0, SKIP 8");
 });
 
 test("runDoctor includes the orchestration-health check result", async () => {
@@ -705,7 +555,6 @@ test("runDoctor includes the orchestration-health check result", async () => {
       checkConfig: async () => ({ id: "config", label: "Config", severity: "pass", summary: "ok" }),
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkOrchestrationHealth: async () => {
         called = true;
@@ -726,7 +575,6 @@ test("runDoctor places the plugins check between bridge and orchestration and ho
       checkConfig: async () => ({ id: "config", label: "Config", severity: "pass", summary: "ok" }),
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkPlugins: (async () => {
         called = true;
@@ -757,7 +605,6 @@ test("runDoctor places the orchestration-socket check after orchestration and be
       checkConfig: async () => ({ id: "config", label: "Config", severity: "pass", summary: "ok" }),
       checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
       checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-      checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }),
       checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
       checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }),
@@ -796,7 +643,6 @@ test("runDoctor skips orchestration-health instead of throwing when config canno
         },
         checkRuntime: async () => ({ id: "runtime", label: "Runtime", severity: "pass", summary: "ok" }),
         checkDaemon: async () => ({ id: "daemon", label: "Daemon", severity: "pass", summary: "ok" }),
-        checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }),
       },
     );
 
@@ -821,7 +667,6 @@ function createStateDoctorStubs() {
     // Stub the orphans check too: the real one returns `pass` on Windows and
     // `skip` elsewhere, which would shift the summary counts per platform.
     checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
-    checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
     checkOrchestrationSocket: (async () => ({ id: "orchestration-socket", label: "Orchestration IPC", severity: "skip", summary: "skip" })) as never,
@@ -888,7 +733,6 @@ function createFixDoctorStubs() {
     // Stub the orphans check too: the real one returns `pass` on Windows and
     // `skip` elsewhere, which would shift the summary counts per platform.
     checkOrphans: (async () => ({ id: "orphans", label: "Windows orphans", severity: "skip", summary: "skip" })) as never,
-    checkWechat: async () => ({ id: "wechat", label: "WeChat", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkBridge: async () => ({ id: "bridge", label: "Bridge", severity: "pass", summary: "ok" }) as DoctorCheckResult,
     checkPlugins: (async () => ({ id: "plugins", label: "Plugins", severity: "skip", summary: "skip" })) as never,
     checkOrchestrationHealth: async () => ({ id: "orchestration", label: "Orchestration", severity: "pass", summary: "ok" }) as DoctorCheckResult,

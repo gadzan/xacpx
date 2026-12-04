@@ -1,8 +1,8 @@
-import type { Agent as ChatAgent, ChatRequest } from "../weixin/agent/interface.js";
+import type { Agent as ChatAgent, ChatRequest } from "../channels/chat-agent.js";
 import type { CommandHint } from "../commands/command-hints.js";
 import type { OrchestrationTaskRecord } from "../orchestration/orchestration-types.js";
 import type { AppLogger } from "../logging/app-logger.js";
-import type { PendingFinalChunk } from "../weixin/messaging/quota-manager.js";
+import type { OutboundQuota } from "./outbound-quota.js";
 import type { PerfTracer } from "../perf/perf-tracer.js";
 import type { SessionService } from "../sessions/session-service.js";
 import type { SessionResourceCatalog } from "../sessions/session-resource-catalog.js";
@@ -22,6 +22,8 @@ import type {
 } from "../interactions/elicitation-types.js";
 
 export type { ChatAgent };
+export type { OutboundQuota, PendingFinalChunk } from "./outbound-quota.js";
+export { QuotaDeferredError, isQuotaDeferredError } from "./outbound-quota.js";
 export type {
   ChannelElicitationDecision,
   ChannelElicitationMode,
@@ -68,21 +70,6 @@ export interface ChannelPermissionDecision {
    * `requestPermission()` at all.
    */
   responderId: string;
-}
-
-export interface OutboundQuota {
-  onInbound(chatKey: string): void;
-  reserveMidSegment(chatKey: string): boolean;
-  reserveFinal(chatKey: string): boolean;
-  finalRemaining(chatKey: string): number;
-  hasPendingFinal(chatKey: string): boolean;
-  drainPendingFinalUpToBudget(
-    chatKey: string,
-    available: number,
-  ): PendingFinalChunk[];
-  prependPendingFinal(chatKey: string, chunks: PendingFinalChunk[]): void;
-  enqueuePendingFinal(chatKey: string, chunks: PendingFinalChunk[]): void;
-  clearPendingFinal(chatKey: string): void;
 }
 
 export interface CoordinatorMessageInput {
@@ -146,7 +133,8 @@ export interface ChannelStartInput {
    */
   routeConversation?: (request: ChatRequest) => ConversationChannelAgent | undefined;
   abortSignal: AbortSignal;
-  quota: OutboundQuota;
+  /** Optional channel-owned outbound budget; core never constructs one. */
+  quota?: OutboundQuota;
   logger: AppLogger;
   perfTracer?: PerfTracer;
   /**
@@ -252,12 +240,16 @@ export type ChannelStopReason = "shutdown" | "disabled" | "removed" | "logout";
 
 export interface MessageChannelRuntime {
   id: string;
+  /** Channel-owned outbound budget for chat keys served by this runtime. */
+  outboundQuota?(chatKey: string): OutboundQuota | undefined;
+  /** Channel-local slash commands that must bypass Conversation routing. */
+  isLocalSlashCommand?(text: string): boolean;
 
   isLoggedIn(): boolean;
   login(): Promise<string>;
   /**
    * Destructive credential removal. Reached only via the explicit
-   * `xacpx logout` CLI path — never as part of a normal shutdown.
+   * `xacpx channel logout <type>` CLI path — never as part of a normal shutdown.
    */
   logout(): void | Promise<void>;
 

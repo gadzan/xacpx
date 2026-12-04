@@ -6,7 +6,7 @@ import {
 } from "../../../src/interactions/elicitation-turn-route.js";
 import { resolvePermissionTurnRoute } from "../../../src/permissions/permission-turn-route.js";
 import { getChannelIdFromChatKey } from "../../../src/channels/channel-scope.js";
-import type { ChatRequestMetadata } from "../../../src/weixin/agent/interface.js";
+import type { ChatRequestMetadata } from "../../../src/channels/chat-agent.js";
 
 /**
  * The two PRs that meet on the exact-turn seam.

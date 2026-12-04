@@ -560,30 +560,6 @@ test("defaults orchestration guardrails when omitted", async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("loads explicit wechat reply mode", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
-  const path = join(dir, "config.json");
-
-  await writeFile(
-    path,
-    JSON.stringify({
-      transport: { type: "acpx-bridge" },
-      wechat: { replyMode: "final" },
-      agents: { codex: { driver: "codex" } },
-      workspaces: {
-        backend: {
-          cwd: "/tmp/backend",
-        },
-      },
-    }),
-  );
-
-  const config = await loadConfig(path);
-  expect(config.channel).toEqual({ type: "weixin", replyMode: "final" });
-  expect("wechat" in config).toBe(false);
-
-  await rm(dir, { recursive: true, force: true });
-});
 
 test("loads an explicit logging configuration", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
@@ -730,26 +706,6 @@ test("defaults channel config when channel and legacy wechat are omitted", async
   await rm(dir, { recursive: true, force: true });
 });
 
-test("maps legacy wechat reply mode to channel config", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
-  const path = join(dir, "config.json");
-
-  await writeFile(
-    path,
-    JSON.stringify({
-      transport: { type: "acpx-bridge" },
-      wechat: { replyMode: "stream" },
-      agents: { codex: { driver: "codex" } },
-      workspaces: {},
-    }),
-  );
-
-  const config = await loadConfig(path);
-  expect(config.channel).toEqual({ type: "weixin", replyMode: "stream" });
-  expect("wechat" in config).toBe(false);
-
-  await rm(dir, { recursive: true, force: true });
-});
 
 test("prefers channel over legacy wechat when both are present", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
@@ -826,23 +782,6 @@ test("throws when channel.replyMode is invalid", async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("throws when legacy wechat.replyMode is invalid", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));
-  const path = join(dir, "config.json");
-
-  await writeFile(
-    path,
-    JSON.stringify({
-      transport: { type: "acpx-bridge" },
-      wechat: { replyMode: "chatty" },
-      agents: { codex: { driver: "codex" } },
-      workspaces: {},
-    }),
-  );
-
-  await expect(loadConfig(path)).rejects.toThrow("wechat.replyMode must be stream, final, or verbose");
-  await rm(dir, { recursive: true, force: true });
-});
 
 test("loads multiple enabled channel runtime configs", async () => {
   const dir = await mkdtemp(join(tmpdir(), "weacpx-config-"));

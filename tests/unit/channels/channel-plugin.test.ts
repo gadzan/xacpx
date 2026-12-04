@@ -7,6 +7,7 @@ import {
   hasChannelFactory,
 } from "../../../src/channels/create-channel";
 import { getRegisteredChannelCliProviderTypes } from "../../../src/channels/cli/registry";
+import type { ChannelCliProvider } from "../../../src/channels/cli/provider";
 import { registerChannelPlugin, getChannelRetireHook, invokeChannelRetireHook } from "../../../src/channels/plugin";
 import type { MessageChannelRuntime } from "../../../src/channels/types";
 
@@ -23,10 +24,26 @@ function fakeRuntime(id: string): MessageChannelRuntime {
   };
 }
 
+const weixinProvider: ChannelCliProvider = {
+  type: "weixin",
+  displayName: "Weixin",
+  supportsLogin: true,
+  parseAddArgs: () => ({ ok: true, input: {} }),
+  buildDefaultConfig: () => ({ id: "weixin", type: "weixin", enabled: true }),
+  validateConfig: () => [],
+  renderSummary: () => ["type: weixin"],
+  promptForMissingFields: async (input) => input,
+};
+
 test("registerChannelPlugin registers factory and chat key prefix", () => {
   registerChannelPlugin({
     type: "review-plugin-channel",
     factory: () => fakeRuntime("review-plugin-channel"),
+  });
+  registerChannelPlugin({
+    type: "weixin",
+    factory: () => fakeRuntime("weixin"),
+    cliProvider: weixinProvider,
   });
 
   expect(createMessageChannel("review-plugin-channel").id).toBe("review-plugin-channel");
@@ -38,7 +55,7 @@ test("channel registry exposes registered channel types", () => {
   expect(getRegisteredChannelTypes()).toContain("weixin");
 });
 
-test("registerChannelPlugin rejects duplicate built-in channel type", () => {
+test("registerChannelPlugin rejects duplicate plugin channel type", () => {
   expect(() => registerChannelPlugin({
     type: "weixin",
     factory: () => fakeRuntime("weixin"),

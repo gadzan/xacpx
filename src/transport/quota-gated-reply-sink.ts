@@ -23,7 +23,7 @@
 
 import type { ReplyQuotaContext } from "./types";
 import { SegmentAggregator } from "./segment-aggregator";
-import { isQuotaDeferredError, QuotaDeferredError } from "../weixin/messaging/quota-errors";
+import { isQuotaDeferredError, QuotaDeferredError } from "../channels/outbound-quota";
 import { t } from "../i18n/index.js";
 
 export interface QuotaGatedReplySinkOptions {
@@ -111,8 +111,8 @@ export function createQuotaGatedReplySink(
       ? options.windowMs
       : replyContext
         ? () => {
-            const snap = replyContext.quota.snapshot(replyContext.chatKey);
-            const idx = Math.min(snap.midUsed, ADAPTIVE_WINDOW_SCHEDULE_MS.length - 1);
+            const snap = replyContext.quota.snapshot?.(replyContext.chatKey);
+            const idx = Math.min(snap?.midUsed ?? 0, ADAPTIVE_WINDOW_SCHEDULE_MS.length - 1);
             return ADAPTIVE_WINDOW_SCHEDULE_MS[idx]!;
           }
         : 5_000;
@@ -150,8 +150,8 @@ export function createQuotaGatedReplySink(
   // once per inbound window.
   const sendMidAfterReserved = (text: string): void => {
     if (replyContext && !headsUpAppended) {
-      const snap = replyContext.quota.snapshot(replyContext.chatKey);
-      if (snap.midRemaining === 0) {
+      const snap = replyContext.quota.snapshot?.(replyContext.chatKey);
+      if (snap?.midRemaining === 0) {
         headsUpAppended = true;
         send(`${text}\n\n${headsUpText}`);
         return;

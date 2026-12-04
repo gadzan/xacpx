@@ -1,5 +1,5 @@
 import { getChannelIdFromChatKey } from "./channel-scope";
-import type { Agent } from "../weixin/agent/interface";
+import type { Agent } from "../channels/chat-agent";
 import type {
   ChannelStartInput,
   CoordinatorMessageInput,
@@ -202,6 +202,10 @@ export class MessageChannelRegistry {
 
   getByChatKey(chatKey: string): MessageChannelRuntime | null {
     return this.channels.get(getChannelIdFromChatKey(chatKey)) ?? null;
+  }
+
+  isLocalSlashCommand(channelId: string, text: string): boolean {
+    return this.channels.get(channelId)?.isLocalSlashCommand?.(text) ?? false;
   }
   /**
    * True permission-interaction capability: at least one registered runtime

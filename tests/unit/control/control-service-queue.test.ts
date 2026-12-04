@@ -8,7 +8,7 @@ import {
 import type {
   ChatRequest,
   ChatResponse,
-} from "../../../src/weixin/agent/interface";
+} from "../../../src/channels/chat-agent";
 
 // Harness mirrors control-service-prompt.test.ts's makeControl, but the fake
 // agent.chat blocks on a gate so a turn can be held "in flight" while the test

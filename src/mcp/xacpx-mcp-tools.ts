@@ -12,7 +12,7 @@ import {
   MAX_TASK_WATCH_POLL_INTERVAL_MS,
   MAX_TASK_WATCH_TIMEOUT_MS,
 } from "../orchestration/task-watch-timeouts";
-import { isQuotaDeferredError } from "../weixin/messaging/quota-errors";
+import { isQuotaDeferredError } from "../channels/outbound-quota";
 import {
   type AgentMessagingErrorCode,
   isAgentMessagingErrorCode,

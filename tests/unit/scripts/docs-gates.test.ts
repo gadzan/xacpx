@@ -110,9 +110,8 @@ test("brand: the guard scans package READMEs, not just docs/", () => {
   expect(files).toContain("packages/channel-yuanbao/README.md");
   expect(files).toContain("packages/channel-discord/README.md");
   expect(files).toContain("packages/relay/README.md");
-  // Historical records and the compat package keep quoting the old brand.
+  // Historical records keep quoting the old brand.
   expect(files.some((f: string) => f.startsWith("docs/superpowers/"))).toBe(false);
-  expect(files.some((f: string) => f.startsWith("weacpx-compat/"))).toBe(false);
 });
 
 test("brand: violations are flagged, legacy contexts are exempt", () => {

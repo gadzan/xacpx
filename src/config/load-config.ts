@@ -98,7 +98,7 @@ function parseOwnerIds(value: unknown, path: string): string[] | undefined {
   return value.map((entry) => entry.trim());
 }
 
-function parseChannelConfig(channel: unknown, legacyWechat: unknown): ChannelConfig {
+function parseChannelConfig(channel: unknown): ChannelConfig {
   if (channel !== undefined) {
     if (!isRecord(channel)) {
       throw new Error("channel must be an object");
@@ -122,19 +122,6 @@ function parseChannelConfig(channel: unknown, legacyWechat: unknown): ChannelCon
       replyMode: isReplyMode(channel.replyMode) ? channel.replyMode : DEFAULT_CHANNEL_CONFIG.replyMode,
       ...(ownerIds ? { ownerIds } : {}),
       ...(options ? { options } : {}),
-    };
-  }
-
-  if (legacyWechat !== undefined) {
-    if (!isRecord(legacyWechat)) {
-      throw new Error("wechat must be an object");
-    }
-    if ("replyMode" in legacyWechat && !isReplyMode(legacyWechat.replyMode)) {
-      throw new Error("wechat.replyMode must be stream, final, or verbose");
-    }
-    return {
-      type: "weixin",
-      replyMode: isReplyMode(legacyWechat.replyMode) ? legacyWechat.replyMode : DEFAULT_CHANNEL_CONFIG.replyMode,
     };
   }
 
@@ -242,7 +229,6 @@ export function parseConfig(
 
   const logging = raw.logging;
   const channel = raw.channel;
-  const legacyWechat = raw.wechat;
   const orchestration = raw.orchestration;
   const files = raw.files;
   if (logging !== undefined && !isRecord(logging)) {
@@ -387,8 +373,8 @@ export function parseConfig(
     loggingLevel === "error" || loggingLevel === "info" || loggingLevel === "debug"
       ? loggingLevel
       : (options.defaultLoggingLevel ?? DEFAULT_LOGGING_CONFIG.level);
-  const channelConfig = parseChannelConfig(channel, legacyWechat);
-  const channelsConfig = parseRuntimeChannels(raw.channels, channelConfig);
+  const channelConfig = parseChannelConfig(channel);
+  const channelsConfig = parseRuntimeChannels(raw.channels, channelConfig, channel);
   const orchestrationConfig = parseOrchestrationConfig(orchestration);
   const laterConfig = parseLaterConfig(raw.later);
   const plugins = parsePlugins(raw.plugins);
@@ -598,7 +584,8 @@ function parseRuntimeChannelConfig(raw: unknown, index: number): ChannelRuntimeC
   };
 }
 
-function parseRuntimeChannels(rawChannels: unknown, channel: ChannelConfig): ChannelRuntimeConfig[] {
+function parseRuntimeChannels(rawChannels: unknown, channel: ChannelConfig, rawChannel: unknown): ChannelRuntimeConfig[] {
+  if (rawChannels === undefined && rawChannel === undefined) return [];
   if (rawChannels !== undefined) {
     if (!Array.isArray(rawChannels)) {
       throw new Error("channels must be an array");

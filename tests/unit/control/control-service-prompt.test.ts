@@ -8,7 +8,7 @@ import {
 import type {
   ChatRequest,
   ChatResponse,
-} from "../../../src/weixin/agent/interface";
+} from "../../../src/channels/chat-agent";
 
 const CONVERSATION = {
   conversationId: "conversation_1",

@@ -102,6 +102,7 @@ import type { RemoteSessionTransport } from "./remote-agent/remote-agent-contrac
 import type {
   MessageChannelRuntime,
   CoordinatorMessageInput,
+  OutboundQuota,
 } from "./channels/types.js";
 import {
   PermissionInteractionBroker,
@@ -116,15 +117,12 @@ import {
   getGlobalElicitationBroker,
 } from "./interactions/elicitation-interaction-broker.js";
 import { RuntimeMediaStore } from "./channels/media-store.js";
-import { isQuotaDeferredError } from "./weixin/messaging/quota-errors";
-import { normalizeWeixinUserIdFromChatKey } from "./weixin/messaging/inbound.js";
-import { setWeixinLog } from "./weixin/util/weixin-log";
+import { isQuotaDeferredError } from "./channels/outbound-quota";
 import { ProgressLineBuffer } from "./orchestration/progress-line-parser";
 import {
   renderTaskHeartbeat,
   renderTaskProgress,
 } from "./formatting/render-text";
-import { QuotaManager } from "./weixin/messaging/quota-manager";
 import { createControlEventBus } from "./control/control-event-bus";
 import { ControlService, conversationKernel } from "./control/control-service";
 import {
@@ -261,7 +259,6 @@ export interface AppRuntime {
   configStore: ConfigStore;
   logger: AppLogger;
   perfTracer: PerfTracer;
-  quota: QuotaManager;
   transport: SessionTransport;
   /** B-side remote execution host, present only when explicitly enabled. */
   remoteAgentHost?: RemoteHostService;
@@ -334,6 +331,7 @@ export interface RuntimeDeps {
     supportsScheduledMessages?: (chatKey: string) => boolean;
     nativeSessionListFormat?: (chatKey: string) => "cards" | "table";
     getByChatKey?: (chatKey: string) => MessageChannelRuntime | null;
+    outboundQuota?: (chatKey: string) => OutboundQuota | undefined;
     hasPermissionInteractionCapability?: () => boolean;
     hasElicitationFormCapability?: () => boolean;
   };
@@ -439,9 +437,6 @@ export async function buildApp(
     retentionDays: config.logging.retentionDays,
     now: deps.loggerNow,
   });
-  // Route the weixin subsystem's logs through the DI'd app logger (no more
-  // world-readable /tmp/openclaw). Must run before any weixin activity starts.
-  setWeixinLog(logger);
   await logger.cleanup();
   // Hot-reload path: no CLI-provisioned overlay exists anymore, so a config
   // change only needs the in-memory snapshot swapped.
@@ -951,70 +946,6 @@ export async function buildApp(
       return await applyPermissionConfig(updated);
     });
   };
-  // Per-chatKey outbound quota (WeChat 24h budget). Shared across SDK boundary
-  // (inbound reset / final reservation) and orchestration deliveries (mid gate).
-  // Observer pipes every quota decision into the AppLogger so the path is
-  // visible at runtime (otherwise quota throttling is invisible to operators).
-  const quota = new QuotaManager(
-    {
-      onInbound: (chatKey) => {
-        void logger.info(
-          "weixin.quota.inbound_reset",
-          "inbound message reset quota window",
-          {
-            chatKey,
-          },
-        );
-      },
-      onMidReserved: (chatKey, snap) => {
-        void logger.info(
-          "weixin.quota.mid_reserved",
-          "mid-segment quota reserved",
-          {
-            chatKey,
-            mid_used: snap.midUsed,
-            remaining: snap.remaining,
-          },
-        );
-      },
-      onMidRejected: (chatKey, snap) => {
-        void logger.info(
-          "weixin.quota.mid_rejected",
-          "mid-segment quota exhausted; segment dropped/deferred",
-          {
-            chatKey,
-            mid_used: snap.midUsed,
-            remaining: snap.remaining,
-          },
-        );
-      },
-      onFinalReserved: (chatKey, snap) => {
-        void logger.info(
-          "weixin.quota.final_reserved",
-          "final-tier quota reserved",
-          {
-            chatKey,
-            mid_used: snap.midUsed,
-            final_used: snap.finalUsed,
-            remaining: snap.remaining,
-          },
-        );
-      },
-      onFinalRejected: (chatKey, snap) => {
-        void logger.error(
-          "weixin.quota.final_rejected",
-          "final-tier quota exhausted; final message dropped",
-          {
-            chatKey,
-            mid_used: snap.midUsed,
-            final_used: snap.finalUsed,
-          },
-        );
-      },
-    },
-    (key) =>
-      key.startsWith("weixin:") ? normalizeWeixinUserIdFromChatKey(key) : key,
-  );
   let orchestration!: OrchestrationService;
   let sendCompletionNotice!: (task: OrchestrationTaskRecord) => Promise<void>;
   const sendCoordinatorMessage =
@@ -2145,7 +2076,9 @@ export async function buildApp(
     logger,
     undefined,
     orchestration,
-    quota,
+    deps.channel?.getByChatKey
+      ? (chatKey: string) => deps.channel!.getByChatKey?.(chatKey)?.outboundQuota?.(chatKey)
+      : undefined,
     scheduledService,
     deps.channel?.supportsScheduledMessages
       ? {
@@ -2952,7 +2885,6 @@ export async function buildApp(
     configStore,
     logger,
     perfTracer,
-    quota,
     transport,
     ...(remoteAgentHost ? { remoteAgentHost } : {}),
     ...(deps.daemonIdentity ? { daemonIdentity: deps.daemonIdentity } : {}),

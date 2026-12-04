@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { createMcpStdioIdentityResolver, prepareMcpCoordinatorStartup, resolveLoginChannelForCli, runCli } from "../../src/cli";
+import { createMcpStdioIdentityResolver, prepareMcpCoordinatorStartup, runCli } from "../../src/cli";
 import { normalizeWorkspacePath } from "../../src/commands/workspace-path";
 import { listAgentTemplates } from "../../src/config/agent-templates";
 import { loadConfig } from "../../src/config/load-config";
@@ -56,23 +56,6 @@ async function writeStateJson(home: string, state: any): Promise<void> {
 async function readStateJson(home: string): Promise<any> {
   return JSON.parse(await readFile(join(home, ".xacpx", "state.json"), "utf8"));
 }
-
-test("dispatches login", async () => {
-  const events: string[] = [];
-
-  await expect(
-    runCli(["login"], {
-      login: async () => {
-        events.push("login");
-      },
-      print: (line) => {
-        events.push(line);
-      },
-    }),
-  ).resolves.toBe(0);
-
-  expect(events).toEqual(["login"]);
-});
 
 test("prints running status", async () => {
   setLocale("zh");
@@ -1806,35 +1789,6 @@ test("mcp-stdio survives malformed local state by quarantining it instead of bri
     const rootFiles = await readdir(root);
     expect(rootFiles.some((name) => name.startsWith("state.json.corrupt-"))).toBe(true);
     expect(rootFiles).not.toContain("state.json");
-  });
-});
-
-test("login channel resolver ignores feishu channel.type and returns weixin", async () => {
-  await withTempHome(async (home) => {
-    const configPath = join(home, ".xacpx", "config.json");
-    await mkdir(join(home, ".xacpx"), { recursive: true });
-    await writeFile(configPath, JSON.stringify({
-      transport: { type: "acpx-bridge" },
-      channel: {
-        type: "feishu",
-        replyMode: "stream",
-        feishu: {
-          appId: "cli_xxx",
-          appSecret: "secret_xxx",
-          domain: "feishu",
-          requireMention: true,
-          textMessageFormat: "text",
-          dedupTtlMs: 43200000,
-          dedupMaxEntries: 5000,
-        },
-      },
-      agents: { codex: { driver: "codex" } },
-      workspaces: {},
-    }, null, 2));
-
-    const channel = await resolveLoginChannelForCli();
-
-    expect(channel.id).toBe("weixin");
   });
 });
 

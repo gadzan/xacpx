@@ -120,11 +120,11 @@ test("checkPlugins skips when config cannot be loaded and points at the Config c
   expect((result.suggestions ?? []).join("\n")).toContain("Config check");
 });
 
-test("checkPlugins skips when no plugins and no plugin-provided channels are configured", async () => {
+test("checkPlugins skips when no plugins and no channels are configured", async () => {
   let inspected = false;
   const result = await checkPlugins({
     home: "/home",
-    loadConfig: async () => makeConfig({ plugins: [], channels: [{ id: "weixin", type: "weixin", enabled: true }] }),
+    loadConfig: async () => makeConfig({ plugins: [], channels: [] }),
     resolveRuntimePaths: () => ({ configPath: CONFIG_PATH, statePath: "/home/.xacpx/state.json" }),
     resolvePluginHome: () => "/home/.xacpx/plugins",
     inspectPlugins: async () => {
@@ -137,6 +137,19 @@ test("checkPlugins skips when no plugins and no plugin-provided channels are con
   expect(result.severity).toBe("skip");
   expect(result.summary).toContain("no plugins configured");
   expect(inspected).toBe(false);
+});
+
+test("checkPlugins inspects configured weixin because it is plugin-provided", async () => {
+  const result = await checkPlugins({
+    home: "/home",
+    loadConfig: async () => makeConfig({ plugins: [], channels: [{ id: "weixin", type: "weixin", enabled: true }] }),
+    resolveRuntimePaths: () => ({ configPath: CONFIG_PATH, statePath: "/home/.xacpx/state.json" }),
+    resolvePluginHome: () => "/home/.xacpx/plugins",
+    inspectPlugins: async () => [],
+    currentXacpxVersion: "9.9.9",
+  });
+
+  expect(result.severity).toBe("pass");
 });
 
 test("checkPlugins inspects when a plugin-provided channel is configured even with no plugins array", async () => {

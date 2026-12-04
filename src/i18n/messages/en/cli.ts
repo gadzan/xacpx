@@ -4,15 +4,13 @@ export const cli: CliMessages = {
   // HELP_LINES — usage text printed by --help and on unknown commands
   helpLines: [
     "Usage:",
-    "xacpx login  - WeChat login",
-    "xacpx logout - Log out",
     "xacpx run    - Run in the foreground",
     "xacpx start  - Start in the background",
     "xacpx status - Check daemon status",
     "xacpx stop   - Stop the daemon",
     "xacpx restart - Restart the background daemon",
     "xacpx update [--all|<name>] - Update xacpx and installed plugins",
-    "xacpx channel|ch list|show|add|rm|enable|disable [--account <id>] - Manage message channels (use --account for multi-bot)",
+    "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - Manage message channels (use --account for multi-bot)",
     "xacpx plugin list|add|update|remove|enable|disable|doctor|known - Manage plugins",
     "xacpx doctor - Run diagnostics",
     "xacpx version - Show version",

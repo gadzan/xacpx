@@ -263,8 +263,6 @@ interface CliController {
 }
 
 interface CliDeps {
-  login?: () => Promise<void>;
-  logout?: () => Promise<void>;
   run?: (options?: { firstRunOnboarding?: FirstRunOnboardingPlan }) => Promise<void>;
   update?: (args: string[]) => Promise<number | null>;
   readVersion?: () => string;
@@ -325,12 +323,6 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
       }
       return 0;
     }
-    case "login":
-      await (deps.login ?? defaultLogin)();
-      return 0;
-    case "logout":
-      await (deps.logout ?? defaultLogout)();
-      return 0;
     case "run":
       const onboarding = await runOnboardingBeforeStart({
         print,
@@ -1049,21 +1041,6 @@ function createAdapterCliDeps(input: {
   return { ...defaults, ...input.overrides, print: input.overrides?.print ?? input.print };
 }
 
-export async function resolveLoginChannelForCli(): Promise<ReturnType<typeof createMessageChannel>> {
-  const { createMessageChannel } = await import("./channels/create-channel.js");
-  return createMessageChannel("weixin");
-}
-
-async function defaultLogin(): Promise<void> {
-  const channel = await resolveLoginChannelForCli();
-  await channel.login();
-}
-
-async function defaultLogout(): Promise<void> {
-  const channel = await resolveLoginChannelForCli();
-  await channel.logout();
-}
-
 async function defaultLoadConfiguredPluginsForChannelCli(): Promise<void> {
   const store = await createCliConfigStore();
   const config = await store.load();
@@ -1396,6 +1373,14 @@ async function createChannelCliDeps(input: {
       // cleanup stays owned by each channel/plugin (relay clears its instance
       // credential; weixin clears its login). Plugins are already loaded for the
       // channel CLI path, so the factory resolves.
+      const { createMessageChannel } = await import("./channels/create-channel.js");
+      await createMessageChannel(channel.type, channel).logout();
+    },
+    loginChannel: async (channel) => {
+      const { createMessageChannel } = await import("./channels/create-channel.js");
+      await createMessageChannel(channel.type, channel).login();
+    },
+    logoutChannel: async (channel) => {
       const { createMessageChannel } = await import("./channels/create-channel.js");
       await createMessageChannel(channel.type, channel).logout();
     },

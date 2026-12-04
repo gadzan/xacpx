@@ -15,7 +15,7 @@ import { AsyncMutex } from "../../../src/orchestration/async-mutex";
 import { WorkspaceRemovalRefusedError } from "../../../src/config/workspace-removal";
 import { SessionService } from "../../../src/sessions/session-service";
 import { createEmptyState, type AppState } from "../../../src/state/types";
-import type { ChatRequest } from "../../../src/weixin/agent/interface";
+import type { ChatRequest } from "../../../src/channels/chat-agent";
 
 const NOW = "2026-10-22T12:00:00.000Z";
 
