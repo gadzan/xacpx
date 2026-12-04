@@ -32,7 +32,19 @@ export interface LoadConfiguredPluginsInput {
 
 export async function importPluginFromHome(packageName: string, pluginHome: string): Promise<unknown> {
   const requireFromHome = createRequire(join(pluginHome, "package.json"));
-  const entry = requireFromHome.resolve(packageName);
+  let entry: string;
+  try {
+    entry = requireFromHome.resolve(packageName);
+  } catch (error) {
+    // Core may ship a first-party plugin as its own dependency (the default
+    // local web workbench). Those live beside xacpx, not in the operator's
+    // plugin home, so fall back to core's resolution before failing.
+    try {
+      entry = createRequire(import.meta.url).resolve(packageName);
+    } catch {
+      throw error;
+    }
+  }
   return await import(pathToFileURL(entry).href);
 }
 

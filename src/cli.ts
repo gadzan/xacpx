@@ -63,6 +63,7 @@ import type { AppConfig } from "./config/types";
 import type { AppState } from "./state/types";
 import { readVersion } from "./version.js";
 import { handleChannelCli, type ChannelCliDeps } from "./channels/cli/channel-cli";
+import { applyLocalWebDefault, localWebAddress, resolveLocalWebChannel } from "./channels/local-web-default";
 import { handlePluginCli, type PluginCliDeps } from "./plugins/plugin-cli";
 import { createStartupWaitUi } from "./cli/startup-wait-ui";
 import type { DaemonStartupWait } from "./daemon/daemon-controller";
@@ -263,7 +264,7 @@ interface CliController {
 }
 
 interface CliDeps {
-  run?: (options?: { firstRunOnboarding?: FirstRunOnboardingPlan }) => Promise<void>;
+  run?: (options?: { firstRunOnboarding?: FirstRunOnboardingPlan; print?: (line: string) => void }) => Promise<void>;
   update?: (args: string[]) => Promise<number | null>;
   readVersion?: () => string;
   doctor?: (options: DoctorRunOptions) => number | Promise<number>;
@@ -330,7 +331,7 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
         isInteractive: deps.isInteractive,
         promptText: deps.promptText,
       });
-      await (deps.run ?? runDefaultRuntime)({ firstRunOnboarding: onboarding ?? undefined });
+      await (deps.run ?? runDefaultRuntime)({ firstRunOnboarding: onboarding ?? undefined, print });
       return 0;
     case "update": {
       const result = await (deps.update ?? ((subArgs) => defaultUpdate(subArgs, {
@@ -470,6 +471,7 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
         if (status.state === "running") {
           print(t().cli.alreadyRunning);
           print(`PID: ${status.pid}`);
+          await printEffectiveLocalWeb(print);
           return 0;
         }
         if (status.state === "indeterminate") {
@@ -496,11 +498,13 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
         if (result.state === "already-running") {
           print(t().cli.alreadyRunning);
           print(`PID: ${result.pid}`);
+          await printEffectiveLocalWeb(print);
           return 0;
         }
 
         print(t().cli.started);
         print(`PID: ${result.pid}`);
+        await printEffectiveLocalWeb(print);
         return 0;
       } catch (error) {
         print(t().cli.startFailed(describeFriendlyError(error)));
@@ -531,6 +535,7 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
       print(`App Log: ${status.status.app_log}`);
       print(`Stdout: ${status.status.stdout_log}`);
       print(`Stderr: ${status.status.stderr_log}`);
+      await printEffectiveLocalWeb(print);
       return 0;
     }
     case "stop": {
@@ -1089,14 +1094,16 @@ export function createCliBuildAppAdapter(
     build(paths, { ...runtimeDeps, ...deps });
 }
 
-export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRunOnboardingPlan } = {}): Promise<void> {
+export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRunOnboardingPlan; print?: (line: string) => void } = {}): Promise<void> {
+  const print = options.print ?? ((line: string) => console.log(line));
   const [{ buildApp, resolveRuntimePaths, prepareChannelMedia }, { runConsole }] = await Promise.all([
     import("./main"),
     import("./run-console"),
   ]);
   const runtimePaths = resolveRuntimePaths();
   await ensureConfigExists(runtimePaths.configPath);
-  const config = await loadConfig(runtimePaths.configPath);
+  const loadedConfig = await loadConfig(runtimePaths.configPath);
+  const { config, web } = applyLocalWebDefault(loadedConfig);
   const { loadConfiguredPlugins } = await import("./plugins/plugin-loader.js");
   await loadConfiguredPlugins({
     plugins: config.plugins,
@@ -1130,6 +1137,7 @@ export async function runDefaultRuntime(options: { firstRunOnboarding?: FirstRun
   const { channelDeps } = await prepareChannelMedia(runtimePaths.configPath, config);
   const channelRegistry = new MessageChannelRegistry(createMessageChannels(config.channels, channelDeps));
   const lockCreators = channelRegistry.createConsumerLocks();
+  if (web) printLocalWebAccess(web.channel, print);
 
   const firstRunOnboarding = options.firstRunOnboarding ?? decodeFirstRunOnboarding(coreEnv("FIRST_RUN_ONBOARDING"));
   await runConsole(runtimePaths, {
@@ -1554,6 +1562,22 @@ function defaultIsInteractive(): boolean {
 
 function describeFriendlyError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function printLocalWebAccess(channel: Parameters<typeof localWebAddress>[0], print: (line: string) => void): void {
+  const { url, tokenRequired } = localWebAddress(channel);
+  print(t().cli.localWebReady(url, tokenRequired));
+}
+
+async function printEffectiveLocalWeb(print: (line: string) => void): Promise<void> {
+  try {
+    const config = await loadConfig(resolveConfigPathForCurrentEnv());
+    const web = resolveLocalWebChannel(config);
+    if (web) printLocalWebAccess(web.channel, print);
+  } catch {
+    // A broken/missing config is reported by start/status itself; never let
+    // the convenience URL turn a successful daemon command into a failure.
+  }
 }
 
 function printDaemonLogHints(print: (line: string) => void): void {

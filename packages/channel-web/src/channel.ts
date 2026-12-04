@@ -72,6 +72,14 @@ export class WebChannel {
       host: config.host,
       port: actualPort,
     });
+    // A long-lived channel start is what keeps the console alive: run-console
+    // races the channel-start promise against shutdown, so returning here would
+    // tear the daemon (and this server) down immediately after binding.
+    if (!input.abortSignal.aborted) {
+      await new Promise<void>((resolve) => {
+        input.abortSignal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    }
   }
 
   async stop(_reason?: ChannelStopReason): Promise<void> {

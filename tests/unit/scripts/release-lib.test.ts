@@ -296,8 +296,13 @@ test("detectChanged returns registry order, not path order", () => {
 
 test("a core release pulls in every floor tracker, listed separately from real changes", () => {
   const { releases, floorTrackers } = expandReleaseSet({ changed: ["core"] });
-  expect(releases).toEqual(["channel-relay", "core", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"]);
-  expect(floorTrackers).toEqual(["channel-relay", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"]);
+  expect(releases).toEqual(["channel-relay", "core", "channel-feishu", "channel-discord", "channel-weixin"]);
+  expect(floorTrackers).toEqual(["channel-relay", "channel-feishu", "channel-discord", "channel-weixin"]);
+});
+
+test("a channel-web change republishes core with the matching dependency range", () => {
+  const { releases } = expandReleaseSet({ changed: ["channel-web"] });
+  expect(releases).toEqual(["channel-web", "core"]);
 });
 
 test("a dashboard change republishes relay so its published range names that web version", () => {
@@ -336,28 +341,28 @@ test("publishWaves orders protocol, then the dashboard, then its dependents", ()
     ["relay-protocol"],
     ["web", "control-bridge"],
     ["relay", "channel-relay"],
-    ["core", "channel-web", "channel-discord", "channel-weixin"],
+    ["channel-web", "core", "channel-discord", "channel-weixin"],
   ]);
 });
 
 test("collectEdits derives the whole core floor set from one version", () => {
   const edits = collectEdits({
     releases: ["channel-relay", "channel-web", "core", "channel-feishu", "channel-discord", "channel-weixin"],
-    versions: { core: "0.24.10-beta.4" },
-    previousVersions: { core: "0.24.10-beta.3" },
+    versions: { core: "0.24.10-beta.4", "channel-web": "0.1.1-beta.1" },
+    previousVersions: { core: "0.24.10-beta.3", "channel-web": "0.1.1-beta.0" },
   });
   const targets = edits.map((edit) => `${edit.file}|${(edit.path ?? []).join(".")}`);
 
-  for (const id of ["channel-relay", "channel-web", "channel-feishu", "channel-discord", "channel-weixin"]) {
+  for (const id of ["channel-relay", "channel-feishu", "channel-discord", "channel-weixin"]) {
     expect(targets).toContain(`packages/${id}/package.json|peerDependencies.xacpx`);
     expect(targets).toContain(`packages/${id}/src/index.ts|`);
   }
+  expect(targets).toContain("package.json|dependencies.@ganglion/xacpx-channel-web");
   expect(targets).toContain("tests/unit/packages/package-metadata.test.ts|");
   // Every floor tracker's test expectations follow the floor it asserts on, so
   // the release edit set and the tool-owned path list must both name each one.
   for (const file of [
     "channel-relay/channel-relay-plugin.test.ts",
-    "channel-web/plugin.test.ts",
     "channel-feishu/feishu-plugin.test.ts",
     "channel-discord/discord-plugin.test.ts",
     "channel-weixin/weixin-plugin.test.ts",
@@ -424,6 +429,9 @@ test("collectEdits asks for the bridge sync whenever channel-relay ships", () =>
 
 function consistentManifests(core: string) {
   return {
+    "package.json": {
+      dependencies: { "@ganglion/xacpx-channel-web": "^0.1.0" },
+    },
     "packages/relay-protocol/package.json": { version: "0.6.4-beta.2" },
     "packages/relay/package.json": {
       dependencies: {
@@ -492,6 +500,16 @@ test("collectFloorViolations reports a web range that would not match the shippe
     manifests,
   });
   expect(violations.join("\n")).toMatch(/web range \^0\.1\.0 != \^0\.1\.1-beta\.0/);
+});
+
+test("collectFloorViolations reports a core channel-web range that would not match the shipped plugin", () => {
+  const manifests = consistentManifests("0.24.10-beta.3");
+  manifests["package.json"].dependencies["@ganglion/xacpx-channel-web"] = "^0.1.0";
+  const violations = collectFloorViolations({
+    versions: { ...consistentVersions, "channel-web": "0.1.1-beta.0" },
+    manifests,
+  });
+  expect(violations.join("\n")).toMatch(/package\.json: channel-web range \^0\.1\.0 != \^0\.1\.1-beta\.0/);
 });
 
 test("collectFloorViolations reports a drifted minXacpxVersion", () => {

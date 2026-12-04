@@ -23,6 +23,9 @@ export const cli: CliMessages = {
     "xacpx session inspect <alias> | recover <alias> --expected-generation <gen> [--accept-legacy-orphan-risk] - 检查或恢复卡住的 runtime 会话 fence",
   ],
 
+  localWebReady: (url, tokenRequired) =>
+    `本地 Web 工作台：${url}${tokenRequired ? "（需要访问令牌）" : ""}`,
+
   // start command
   alreadyRunning: "xacpx 已在后台运行",
   started: "xacpx 已在后台启动",

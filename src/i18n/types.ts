@@ -868,6 +868,9 @@ export interface CliMessages {
   // HELP_LINES — usage text printed by --help and on unknown commands
   helpLines: string[];
 
+  /** Printed by start/run/status when the local web workbench is enabled. */
+  localWebReady: (url: string, tokenRequired: boolean) => string;
+
   // start command
   alreadyRunning: string;
   started: string;
