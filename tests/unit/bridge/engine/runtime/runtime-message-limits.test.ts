@@ -77,11 +77,11 @@ test("above the default cap the turn fails with an actionable overflow error", a
       expect(result.status).toBe("failed");
       const message = result.status === "failed" ? result.error.message : "";
       // The ceiling is ours (ACPX_MAX_ACP_MESSAGE_BYTES, default 64 MiB); the
-      // operator needs the knob name, the effective byte limit and the recycle
+      // operator needs the knob name, the effective byte limit and the restart
       // requirement, not the transport's internal wording.
       expect(message).toContain("ACPX_MAX_ACP_MESSAGE_BYTES");
       expect(message).toContain(String(64 * MIB));
-      expect(message).toContain("recycle");
+      expect(message).toContain("restart");
     });
   } finally {
     await rmTemp(stateDir);
