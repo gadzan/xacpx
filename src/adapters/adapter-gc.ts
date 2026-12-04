@@ -1,31 +1,21 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-
-import {
-  classifyPreinstalledAdapterCommandShape,
-  decodeManagedAdapterCommand,
-  parseAdapterReleaseId,
-  type ManagedAdapterId,
-} from "./adapter-catalog";
+import { classifyPreinstalledAdapterCommandShape, decodeManagedAdapterCommand, parseAdapterReleaseId, type ManagedAdapterId } from "./adapter-catalog";
 import { validateAdapterRelease, type InstalledAdapterManifest } from "./adapter-preinstall";
 import { withAdapterOperationLock } from "./adapter-locks";
 import { ORPHAN_CATEGORIES, OrphanRegistry } from "../transport/orphan-registry";
-
 export type AdapterGcDisposition = "removed" | "active" | "referenced" | "changed" | "missing";
-
 export interface AdapterGcResult {
   id: ManagedAdapterId;
   releaseId: string;
   disposition: AdapterGcDisposition;
 }
-
 interface ReferenceSnapshot {
   activeReleaseId: string | null;
   referencedReleaseIds: Set<string>;
   revision: string;
 }
-
 export interface AdapterGcOptions {
   runtimeRoot: string;
   id: ManagedAdapterId;
@@ -36,17 +26,12 @@ export interface AdapterGcOptions {
   beforeSecondScan?: (releaseId: string) => void | Promise<void>;
   withLock?: <T>(critical: () => Promise<T>) => Promise<T>;
 }
-
-/** Delete unreferenced immutable releases. Every uncertainty rejects the whole run. */
 export async function garbageCollectAdapterReleases(options: AdapterGcOptions): Promise<AdapterGcResult[]> {
-  const runLocked = options.withLock
-    ?? ((critical) => withAdapterOperationLock({ id: options.id, runtimeRoot: options.runtimeRoot }, critical));
+  const runLocked = options.withLock ?? ((critical) => withAdapterOperationLock({ id: options.id, runtimeRoot: options.runtimeRoot }, critical));
   return await runLocked(async () => {
     const releases = await readReleaseManifests(options.runtimeRoot, options.id);
     if (options.releaseId && !parseAdapterReleaseId(options.releaseId)) throw new Error("invalid adapter release id");
-    const targets = options.releaseId
-      ? releases.filter((item) => item.manifest.releaseId === options.releaseId)
-      : releases;
+    const targets = options.releaseId ? releases.filter((item) => item.manifest.releaseId === options.releaseId) : releases;
     if (options.releaseId && targets.length === 0) {
       return [{ id: options.id, releaseId: options.releaseId, disposition: "missing" }];
     }
@@ -80,11 +65,7 @@ export async function garbageCollectAdapterReleases(options: AdapterGcOptions): 
     return results;
   });
 }
-
-async function scanReferences(
-  options: AdapterGcOptions,
-  releases: Array<{ releaseDir: string; manifest: InstalledAdapterManifest }>,
-): Promise<ReferenceSnapshot> {
+async function scanReferences(options: AdapterGcOptions, releases: Array<{ releaseDir: string; manifest: InstalledAdapterManifest }>): Promise<ReferenceSnapshot> {
   const active = await readActiveStrict(options.runtimeRoot, options.id);
   const stateCommands = await readStateCommands(options.statePath ?? join(options.runtimeRoot, "state.json"));
   let orphanCommands: string[] = [];
@@ -98,34 +79,37 @@ async function scanReferences(
   }
   const commands = [...stateCommands, ...orphanCommands];
   const referencedReleaseIds = await decodeReferences(options.runtimeRoot, options.id, commands, releases);
-  const revision = createHash("sha256")
-    .update(active.raw).update("\0")
-    .update(JSON.stringify(stateCommands)).update("\0")
-    .update(orphanRevision).digest("hex");
+  const revision = createHash("sha256").update(active.raw).update("\0").update(JSON.stringify(stateCommands)).update("\0").update(orphanRevision).digest("hex");
   return { activeReleaseId: active.releaseId, referencedReleaseIds, revision };
 }
-
 async function readActiveStrict(runtimeRoot: string, id: ManagedAdapterId): Promise<{ releaseId: string | null; raw: string }> {
   const path = join(runtimeRoot, "adapters", id, "active.json");
   let raw: string;
-  try { raw = await readFile(path, "utf8"); }
-  catch (error) {
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { releaseId: null, raw: "missing" };
     throw error;
   }
   const value = JSON.parse(raw) as Record<string, unknown>;
-  if (!value || typeof value !== "object" || Array.isArray(value)
-    || typeof value.releaseId !== "string" || !parseAdapterReleaseId(value.releaseId)
-    || typeof value.version !== "string" || typeof value.activatedAt !== "string") {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    typeof value.releaseId !== "string" ||
+    !parseAdapterReleaseId(value.releaseId) ||
+    typeof value.version !== "string" ||
+    typeof value.activatedAt !== "string"
+  ) {
     throw new Error("active adapter pointer is invalid");
   }
   return { releaseId: value.releaseId, raw };
 }
-
 async function readStateCommands(path: string): Promise<string[]> {
   let raw: string;
-  try { raw = await readFile(path, "utf8"); }
-  catch (error) {
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
@@ -146,15 +130,12 @@ async function readStateCommands(path: string): Promise<string[]> {
   }
   return commands;
 }
-
-async function readReleaseManifests(
-  runtimeRoot: string,
-  id: ManagedAdapterId,
-): Promise<Array<{ releaseDir: string; manifest: InstalledAdapterManifest }>> {
+async function readReleaseManifests(runtimeRoot: string, id: ManagedAdapterId): Promise<Array<{ releaseDir: string; manifest: InstalledAdapterManifest }>> {
   const root = join(runtimeRoot, "adapters", id, "releases");
   let entries;
-  try { entries = await readdir(root, { withFileTypes: true }); }
-  catch (error) {
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
@@ -166,18 +147,21 @@ async function readReleaseManifests(
     const value = JSON.parse(await readFile(join(releaseDir, "installed.json"), "utf8")) as Record<string, unknown>;
     if (!isManifest(value, id, entry.name)) throw new Error(`invalid release manifest: ${entry.name}`);
     const manifest = value as unknown as InstalledAdapterManifest;
-    await validateAdapterRelease(releaseDir, {
-      id,
-      version: manifest.version,
-      packageName: manifest.packageName,
-      registry: manifest.registry,
-      releaseId: manifest.releaseId,
-    }, { probe: false });
+    await validateAdapterRelease(
+      releaseDir,
+      {
+        id,
+        version: manifest.version,
+        packageName: manifest.packageName,
+        registry: manifest.registry,
+        releaseId: manifest.releaseId,
+      },
+      { probe: false },
+    );
     result.push({ releaseDir, manifest });
   }
   return result;
 }
-
 async function decodeReferences(
   runtimeRoot: string,
   id: ManagedAdapterId,
@@ -219,10 +203,16 @@ async function decodeReferences(
   }
   return result;
 }
-
 function isManifest(value: Record<string, unknown>, id: ManagedAdapterId, releaseId: string): boolean {
-  return value.schemaVersion === 1 && value.id === id && value.releaseId === releaseId
-    && typeof value.packageName === "string" && typeof value.version === "string"
-    && typeof value.registry === "string" && typeof value.nodeExecutable === "string"
-    && typeof value.entryRelPath === "string" && typeof value.installedAt === "string";
+  return (
+    value.schemaVersion === 1 &&
+    value.id === id &&
+    value.releaseId === releaseId &&
+    typeof value.packageName === "string" &&
+    typeof value.version === "string" &&
+    typeof value.registry === "string" &&
+    typeof value.nodeExecutable === "string" &&
+    typeof value.entryRelPath === "string" &&
+    typeof value.installedAt === "string"
+  );
 }

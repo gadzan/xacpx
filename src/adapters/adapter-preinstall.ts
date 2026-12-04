@@ -1,12 +1,9 @@
 import { constants } from "node:fs";
 import { accessSync, readFileSync, realpathSync, statSync } from "node:fs";
-import {
-  access, mkdir, open, readFile, readdir, realpath, rename, rm, stat,
-} from "node:fs/promises";
+import { access, mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-
 import {
   MANAGED_ADAPTERS,
   adapterRegistryHash8,
@@ -21,7 +18,6 @@ import { adapterRegistryNpmArgs } from "./adapter-registry";
 import { resolveNpmCommand } from "./adapter-npm";
 import { resolveStableNodeExecutable } from "./resolve-node-exe";
 import { verifyAcpInitialize } from "./adapter-verifier";
-
 export interface InstalledAdapterManifest {
   schemaVersion: 1;
   id: ManagedAdapterId;
@@ -33,13 +29,11 @@ export interface InstalledAdapterManifest {
   entryRelPath: string;
   installedAt: string;
 }
-
 export interface ActiveAdapterPointer {
   version: string;
   releaseId: string;
   activatedAt: string;
 }
-
 export interface ValidateReleaseExpected {
   id: ManagedAdapterId;
   version: string;
@@ -47,14 +41,12 @@ export interface ValidateReleaseExpected {
   registry: string;
   releaseId: string;
 }
-
 export interface ValidateReleaseOptions {
   probe?: boolean;
   verify?: (command: string, args: string[]) => Promise<void>;
   platform?: NodeJS.Platform;
   staging?: boolean;
 }
-
 export interface PreinstallAdapterOptions {
   runtimeRoot: string;
   id: ManagedAdapterId;
@@ -67,32 +59,29 @@ export interface PreinstallAdapterOptions {
   verify?: (command: string, args: string[]) => Promise<void>;
   fault?: (boundary: string) => void | Promise<void>;
 }
-
 function releaseRoot(runtimeRoot: string, id: ManagedAdapterId): string {
   return join(runtimeRoot, "adapters", id, "releases");
 }
-
 function isContained(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
-
 async function readJson(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8"));
 }
-
 function decodeManifest(value: unknown): InstalledAdapterManifest | null {
   if (!value || typeof value !== "object") return null;
   const item = value as Record<string, unknown>;
   if (
-    item.schemaVersion !== 1
-    || (item.id !== "codex" && item.id !== "claude")
-    || !["packageName", "version", "releaseId", "registry", "nodeExecutable", "entryRelPath", "installedAt"]
-      .every((key) => typeof item[key] === "string" && item[key] !== "")
-  ) return null;
+    item.schemaVersion !== 1 ||
+    (item.id !== "codex" && item.id !== "claude") ||
+    !["packageName", "version", "releaseId", "registry", "nodeExecutable", "entryRelPath", "installedAt"].every(
+      (key) => typeof item[key] === "string" && item[key] !== "",
+    )
+  )
+    return null;
   return item as unknown as InstalledAdapterManifest;
 }
-
 export async function validateAdapterRelease(
   releaseDir: string,
   expected: ValidateReleaseExpected,
@@ -102,8 +91,10 @@ export async function validateAdapterRelease(
   const canonicalRegistry = canonicalAdapterRegistry(expected.registry);
   const canonicalReleaseDir = await realpath(releaseDir);
   const canonicalReleasesRoot = await realpath(dirname(canonicalReleaseDir));
-  if ((!options.staging && (!isContained(canonicalReleasesRoot, canonicalReleaseDir) || basename(canonicalReleaseDir) !== expected.releaseId))
-    || (options.staging && !basename(canonicalReleaseDir).startsWith(".staging-"))) {
+  if (
+    (!options.staging && (!isContained(canonicalReleasesRoot, canonicalReleaseDir) || basename(canonicalReleaseDir) !== expected.releaseId)) ||
+    (options.staging && !basename(canonicalReleaseDir).startsWith(".staging-"))
+  ) {
     throw new Error("adapter release escapes its releases root");
   }
   const parsedRelease = parseAdapterReleaseId(expected.releaseId);
@@ -115,12 +106,13 @@ export async function validateAdapterRelease(
   const manifest = decodeManifest(await readJson(manifestPath));
   if (!manifest) throw new Error("adapter manifest is invalid");
   if (
-    manifest.id !== expected.id
-    || manifest.version !== expected.version
-    || manifest.packageName !== expected.packageName
-    || manifest.releaseId !== expected.releaseId
-    || canonicalAdapterRegistry(manifest.registry) !== canonicalRegistry
-  ) throw new Error("adapter manifest does not match expected release");
+    manifest.id !== expected.id ||
+    manifest.version !== expected.version ||
+    manifest.packageName !== expected.packageName ||
+    manifest.releaseId !== expected.releaseId ||
+    canonicalAdapterRegistry(manifest.registry) !== canonicalRegistry
+  )
+    throw new Error("adapter manifest does not match expected release");
   if (!isAbsolute(manifest.nodeExecutable) || !/^(?:node|node\.exe)$/i.test(basename(manifest.nodeExecutable))) {
     throw new Error("adapter Node executable is not controlled");
   }
@@ -137,7 +129,6 @@ export async function validateAdapterRelease(
   }
   return { ...manifest, registry: canonicalRegistry, nodeExecutable: canonicalNode };
 }
-
 async function durableJson(path: string, value: unknown, fault?: PreinstallAdapterOptions["fault"]): Promise<void> {
   const tmp = `${path}.tmp-${randomUUID()}`;
   await fault?.(`before-write:${basename(path)}`);
@@ -152,42 +143,40 @@ async function durableJson(path: string, value: unknown, fault?: PreinstallAdapt
   await rename(tmp, path);
   await fault?.(`after-rename:${basename(path)}`);
 }
-
 async function defaultInstallPackage(stagingDir: string, packageSpec: string, registry: string): Promise<void> {
   const npm = resolveNpmCommand();
   await new Promise<void>((resolveInstall, reject) => {
-    const child = spawn(npm.command, [
-      ...npm.prefixArgs,
-      "install",
-      "--prefix", stagingDir,
-      "--no-save",
-      ...adapterRegistryNpmArgs(registry),
-      packageSpec,
-    ], { shell: false, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(npm.command, [...npm.prefixArgs, "install", "--prefix", stagingDir, "--no-save", ...adapterRegistryNpmArgs(registry), packageSpec], {
+      shell: false,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
     let stderr = "";
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
     child.once("error", reject);
-    child.once("close", (code) => code === 0 ? resolveInstall() : reject(new Error(`adapter install failed (${code}): ${stderr}`)));
+    child.once("close", (code) => (code === 0 ? resolveInstall() : reject(new Error(`adapter install failed (${code}): ${stderr}`))));
   });
 }
-
 async function resolveInstalledEntry(stagingDir: string, id: ManagedAdapterId): Promise<string> {
   const spec = MANAGED_ADAPTERS[id];
   const packageRoot = join(stagingDir, "node_modules", ...spec.packageName.split("/"));
-  const packageJson = await readJson(join(packageRoot, "package.json")) as { bin?: unknown };
-  const bin = typeof packageJson.bin === "string"
-    ? packageJson.bin
-    : packageJson.bin && typeof packageJson.bin === "object"
-      ? (packageJson.bin as Record<string, unknown>)[spec.binName]
-      : undefined;
+  const packageJson = (await readJson(join(packageRoot, "package.json"))) as { bin?: unknown };
+  const bin =
+    typeof packageJson.bin === "string"
+      ? packageJson.bin
+      : packageJson.bin && typeof packageJson.bin === "object"
+        ? (packageJson.bin as Record<string, unknown>)[spec.binName]
+        : undefined;
   if (typeof bin !== "string" || !bin) throw new Error("installed adapter does not declare its expected bin");
   const entry = resolve(packageRoot, bin);
   if (!isContained(packageRoot, entry)) throw new Error("adapter bin escapes its package");
   return relative(stagingDir, entry);
 }
-
-export async function preinstallAdapter(options: PreinstallAdapterOptions): Promise<{ releaseDir: string; manifest: InstalledAdapterManifest; pointer: ActiveAdapterPointer }> {
+export async function preinstallAdapter(
+  options: PreinstallAdapterOptions,
+): Promise<{ releaseDir: string; manifest: InstalledAdapterManifest; pointer: ActiveAdapterPointer }> {
   const registry = canonicalAdapterRegistry(options.registry);
   const spec = MANAGED_ADAPTERS[options.id];
   const releaseId = createAdapterReleaseId(options.version, registry, options.uuid?.());
@@ -200,7 +189,7 @@ export async function preinstallAdapter(options: PreinstallAdapterOptions): Prom
   await options.fault?.("staging-created");
   try {
     await (options.installPackage ?? defaultInstallPackage)(staging, `${spec.packageName}@${options.version}`, registry);
-    const nodeExecutable = options.nodeExecutable ?? await resolveStableNodeExecutable();
+    const nodeExecutable = options.nodeExecutable ?? (await resolveStableNodeExecutable());
     const entryRelPath = await resolveInstalledEntry(staging, options.id);
     const manifest: InstalledAdapterManifest = {
       schemaVersion: 1,
@@ -231,21 +220,24 @@ export async function preinstallAdapter(options: PreinstallAdapterOptions): Prom
     throw error;
   }
 }
-
 export async function recoverAdapterInstall(runtimeRoot: string, id: ManagedAdapterId): Promise<void> {
   const idRoot = join(runtimeRoot, "adapters", id);
   let entries;
-  try { entries = await readdir(idRoot, { withFileTypes: true }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  try {
+    entries = await readdir(idRoot, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
   for (const entry of entries) {
-    if ((entry.name.startsWith(".staging-") || entry.name.startsWith("active.json.tmp-"))) {
+    if (entry.name.startsWith(".staging-") || entry.name.startsWith("active.json.tmp-")) {
       await rm(join(idRoot, entry.name), { recursive: true, force: true });
     }
   }
   const pointerPath = join(idRoot, "active.json");
   let pointer: Partial<ActiveAdapterPointer>;
   try {
-    pointer = await readJson(pointerPath) as Partial<ActiveAdapterPointer>;
+    pointer = (await readJson(pointerPath)) as Partial<ActiveAdapterPointer>;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     await rm(pointerPath, { force: true });
@@ -259,7 +251,6 @@ export async function recoverAdapterInstall(runtimeRoot: string, id: ManagedAdap
     await rm(pointerPath, { force: true });
   }
 }
-
 export async function readActiveAdapterPointer(runtimeRoot: string, id: ManagedAdapterId): Promise<ActiveAdapterPointer | null> {
   try {
     const value = await readJson(join(runtimeRoot, "adapters", id, "active.json"));
@@ -271,44 +262,35 @@ export async function readActiveAdapterPointer(runtimeRoot: string, id: ManagedA
     return null;
   }
 }
-
 export async function listInstalledAdapterReleases(runtimeRoot: string): Promise<Array<{ id: ManagedAdapterId; releaseId: string; active: boolean }>> {
   const result: Array<{ id: ManagedAdapterId; releaseId: string; active: boolean }> = [];
   for (const id of ["codex", "claude"] as const) {
     const pointer = await readActiveAdapterPointer(runtimeRoot, id);
     let entries: string[];
-    try { entries = await readdir(releaseRoot(runtimeRoot, id)); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
+    try {
+      entries = await readdir(releaseRoot(runtimeRoot, id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
     for (const releaseId of entries.sort()) {
       try {
         if (!(await stat(join(releaseRoot(runtimeRoot, id), releaseId))).isDirectory()) continue;
-      } catch { continue; }
+      } catch {
+        continue;
+      }
       result.push({ id, releaseId, active: pointer?.releaseId === releaseId });
     }
   }
   return result;
 }
-
-/** Spawn-time static validation. The initialize probe is intentionally skipped. */
-export function resolveActiveAdapterCommandSync(
-  runtimeRoot: string,
-  expected: Omit<ValidateReleaseExpected, "releaseId">,
-): string | null {
+export function resolveActiveAdapterCommandSync(runtimeRoot: string, expected: Omit<ValidateReleaseExpected, "releaseId">): string | null {
   return resolveActiveAdapterLaunchSync(runtimeRoot, expected)?.command ?? null;
 }
-
-/** Structured-argv variant of the spawn-time resolution for lossless launches. */
-export function resolveActiveAdapterArgvSync(
-  runtimeRoot: string,
-  expected: Omit<ValidateReleaseExpected, "releaseId">,
-): string[] | null {
+export function resolveActiveAdapterArgvSync(runtimeRoot: string, expected: Omit<ValidateReleaseExpected, "releaseId">): string[] | null {
   return resolveActiveAdapterLaunchSync(runtimeRoot, expected)?.argv ?? null;
 }
-
-function resolveActiveAdapterLaunchSync(
-  runtimeRoot: string,
-  expected: Omit<ValidateReleaseExpected, "releaseId">,
-): { command: string; argv: string[] } | null {
+function resolveActiveAdapterLaunchSync(runtimeRoot: string, expected: Omit<ValidateReleaseExpected, "releaseId">): { command: string; argv: string[] } | null {
   try {
     const idRoot = join(runtimeRoot, "adapters", expected.id);
     const pointer = JSON.parse(readFileSync(join(idRoot, "active.json"), "utf8")) as ActiveAdapterPointer;
@@ -322,12 +304,15 @@ function resolveActiveAdapterLaunchSync(
     const manifestPath = join(releaseDir, "installed.json");
     if (!statSync(manifestPath).isFile()) return null;
     const manifest = decodeManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
-    if (!manifest
-      || manifest.id !== expected.id
-      || manifest.version !== expected.version
-      || manifest.packageName !== expected.packageName
-      || manifest.releaseId !== pointer.releaseId
-      || canonicalAdapterRegistry(manifest.registry) !== registry) return null;
+    if (
+      !manifest ||
+      manifest.id !== expected.id ||
+      manifest.version !== expected.version ||
+      manifest.packageName !== expected.packageName ||
+      manifest.releaseId !== pointer.releaseId ||
+      canonicalAdapterRegistry(manifest.registry) !== registry
+    )
+      return null;
     const node = realpathSync(manifest.nodeExecutable);
     if (!isAbsolute(node) || !/^(?:node|node\.exe)$/i.test(basename(node)) || !statSync(node).isFile()) return null;
     if (process.platform !== "win32") accessSync(node, constants.X_OK);
@@ -341,12 +326,7 @@ function resolveActiveAdapterLaunchSync(
     return null;
   }
 }
-
-/** Validate the referenced immutable release, then re-resolve the active pointer. */
-export async function validateAndReResolveAdapterCommand(
-  runtimeRoot: string,
-  command: string,
-): Promise<{ id: ManagedAdapterId; agentCommand: string }> {
+export async function validateAndReResolveAdapterCommand(runtimeRoot: string, command: string): Promise<{ id: ManagedAdapterId; agentCommand: string }> {
   const args = splitAdapterCommand(command);
   if (!args || args.length !== 2) throw new Error("adapter command is not a preinstalled release command");
   const decoded = await decodeManagedAdapterCommand(command, {
@@ -364,13 +344,17 @@ export async function validateAndReResolveAdapterCommand(
   if (!trusted || trusted.kind !== "preinstalled" || trusted.id !== decoded.id || trusted.releaseId !== decoded.releaseId) {
     throw new Error("adapter command does not use the release's controlled node executable");
   }
-  await validateAdapterRelease(releaseDir, {
-    id: decoded.id,
-    version: manifest.version,
-    packageName: MANAGED_ADAPTERS[decoded.id].packageName,
-    registry: manifest.registry,
-    releaseId: decoded.releaseId,
-  }, { probe: false });
+  await validateAdapterRelease(
+    releaseDir,
+    {
+      id: decoded.id,
+      version: manifest.version,
+      packageName: MANAGED_ADAPTERS[decoded.id].packageName,
+      registry: manifest.registry,
+      releaseId: decoded.releaseId,
+    },
+    { probe: false },
+  );
   const active = resolveActiveAdapterCommandSync(runtimeRoot, {
     id: decoded.id,
     version: manifest.version,

@@ -7,52 +7,37 @@ import { RuntimeEngine } from "../../bridge/engine/runtime-engine";
 import { RuntimeTransport } from "../../transport/runtime-transport";
 import type { ResolvedSession, SessionTransport } from "../../transport/types";
 import type { DoctorCheckResult, DoctorRunOptions } from "../doctor-types";
-
 const SMOKE_PROMPT = "Reply with exactly: ok";
-
 export interface SmokeCheckOptions extends DoctorRunOptions {
   resolveRuntimePaths?: () => RuntimePaths;
   loadConfig?: (configPath: string) => Promise<AppConfig>;
   createTransport?: (context: { config: AppConfig }) => Promise<SessionTransport>;
   now?: () => Date;
 }
-
-export async function checkSmoke(
-  options: DoctorRunOptions = {},
-  deps: Omit<SmokeCheckOptions, keyof DoctorRunOptions> = {},
-): Promise<DoctorCheckResult> {
+export async function checkSmoke(options: DoctorRunOptions = {}, deps: Omit<SmokeCheckOptions, keyof DoctorRunOptions> = {}): Promise<DoctorCheckResult> {
   const resolvedOptions: SmokeCheckOptions = { ...options, ...deps };
   const runtimePaths = (resolvedOptions.resolveRuntimePaths ?? resolveRuntimePaths)();
-
   try {
     const config = await (resolvedOptions.loadConfig ?? loadConfig)(runtimePaths.configPath);
     const agentSelection = selectAgent(config, resolvedOptions.agent);
     if (agentSelection.error) {
       return agentSelection.error;
     }
-
     const workspaceSelection = selectWorkspace(config, resolvedOptions.workspace);
     if (workspaceSelection.error) {
       return workspaceSelection.error;
     }
-
-    const missingDefaults = [agentSelection.missingDefault, workspaceSelection.missingDefault].filter(
-      (value): value is string => typeof value === "string",
-    );
+    const missingDefaults = [agentSelection.missingDefault, workspaceSelection.missingDefault].filter((value): value is string => typeof value === "string");
     if (missingDefaults.length > 0) {
       return {
         id: "smoke",
         label: "Smoke",
         severity: "skip",
         summary: `smoke prerequisites missing: ${missingDefaults.join(", ")}`,
-        details: [
-          `config path: ${runtimePaths.configPath}`,
-          ...selectionDetails(agentSelection, workspaceSelection),
-        ],
+        details: [`config path: ${runtimePaths.configPath}`, ...selectionDetails(agentSelection, workspaceSelection)],
         suggestions: ["configure at least one agent and one workspace before running --smoke"],
       };
     }
-
     const agent = agentSelection.value;
     const workspace = workspaceSelection.value;
     if (!agent || !workspace) {
@@ -61,29 +46,22 @@ export async function checkSmoke(
         label: "Smoke",
         severity: "skip",
         summary: "smoke prerequisites missing: agent, workspace",
-        details: [
-          `config path: ${runtimePaths.configPath}`,
-          ...selectionDetails(agentSelection, workspaceSelection),
-        ],
+        details: [`config path: ${runtimePaths.configPath}`, ...selectionDetails(agentSelection, workspaceSelection)],
       };
     }
-
     const transport = await (resolvedOptions.createTransport ?? defaultCreateTransport)({
       config,
     });
-
     const session = buildSession({
       config,
       agent,
       workspace,
       now: resolvedOptions.now,
     });
-
     try {
       await transport.ensureSession(session);
       const reply = await transport.prompt(session, SMOKE_PROMPT);
       const replyText = reply.text.trim();
-
       if (replyText.length === 0) {
         return {
           id: "smoke",
@@ -100,14 +78,11 @@ export async function checkSmoke(
           }),
         };
       }
-
       return {
         id: "smoke",
         label: "Smoke",
         severity: replyText === "ok" ? "pass" : "warn",
-        summary: replyText === "ok"
-          ? "smoke prompt succeeded and reply received"
-          : "smoke prompt succeeded with non-ideal reply",
+        summary: replyText === "ok" ? "smoke prompt succeeded and reply received" : "smoke prompt succeeded with non-ideal reply",
         details: buildDetails({
           runtimePaths,
           session,
@@ -136,7 +111,6 @@ export async function checkSmoke(
     };
   }
 }
-
 function selectAgent(config: AppConfig, explicitAgent?: string): SelectionResult {
   if (explicitAgent) {
     if (!(explicitAgent in config.agents)) {
@@ -145,13 +119,11 @@ function selectAgent(config: AppConfig, explicitAgent?: string): SelectionResult
         error: createSelectionFailure(`smoke agent not found: ${explicitAgent}`),
       };
     }
-
     return {
       value: explicitAgent,
       reason: "explicit --agent",
     };
   }
-
   const firstAgent = Object.keys(config.agents)[0];
   if (!firstAgent) {
     return {
@@ -159,13 +131,11 @@ function selectAgent(config: AppConfig, explicitAgent?: string): SelectionResult
       reason: "no configured agent available",
     };
   }
-
   return {
     value: firstAgent,
     reason: "default first configured agent",
   };
 }
-
 function selectWorkspace(config: AppConfig, explicitWorkspace?: string): SelectionResult {
   if (explicitWorkspace) {
     if (!(explicitWorkspace in config.workspaces)) {
@@ -174,13 +144,11 @@ function selectWorkspace(config: AppConfig, explicitWorkspace?: string): Selecti
         error: createSelectionFailure(`smoke workspace not found: ${explicitWorkspace}`),
       };
     }
-
     return {
       value: explicitWorkspace,
       reason: "explicit --workspace",
     };
   }
-
   const firstWorkspace = Object.keys(config.workspaces)[0];
   if (!firstWorkspace) {
     return {
@@ -188,13 +156,11 @@ function selectWorkspace(config: AppConfig, explicitWorkspace?: string): Selecti
       reason: "no configured workspace available",
     };
   }
-
   return {
     value: firstWorkspace,
     reason: "default first configured workspace",
   };
 }
-
 function createSelectionFailure(summary: string): DoctorCheckResult {
   return {
     id: "smoke",
@@ -203,62 +169,43 @@ function createSelectionFailure(summary: string): DoctorCheckResult {
     summary,
   };
 }
-
 function selectionDetails(agentSelection: SelectionResult, workspaceSelection: SelectionResult): string[] {
   const details: string[] = [];
-
   if (agentSelection.value) {
     details.push(`agent: ${agentSelection.value} (${agentSelection.reason})`);
   } else {
     details.push(`agent: unavailable (${agentSelection.reason})`);
   }
-
   if (workspaceSelection.value) {
     details.push(`workspace: ${workspaceSelection.value} (${workspaceSelection.reason})`);
   } else {
     details.push(`workspace: unavailable (${workspaceSelection.reason})`);
   }
-
   return details;
 }
-
-function buildSession(options: {
-  config: AppConfig;
-  agent: string;
-  workspace: string;
-  now?: () => Date;
-}): ResolvedSession {
+function buildSession(options: { config: AppConfig; agent: string; workspace: string; now?: () => Date }): ResolvedSession {
   const timestamp = (options.now ?? (() => new Date()))().getTime();
   const agentConfig = options.config.agents[options.agent];
   const workspaceConfig = options.config.workspaces[options.workspace];
-
   if (!agentConfig) {
     throw new Error(`smoke agent not found: ${options.agent}`);
   }
   if (!workspaceConfig) {
     throw new Error(`smoke workspace not found: ${options.workspace}`);
   }
-
   return {
     alias: "xacpx-doctor",
     agent: options.agent,
     driver: agentConfig.driver,
     settingsPolicy: agentConfig.settingsPolicy,
-    // Resolve the SAME way the runtime spawn paths do, so the smoke test validates the
-    // real launch spec (structured alias argv incl. pinned adapters and locally-preferred
-    // native CLIs), not acpx's npx fallback.
     ...launchSpecFields(resolveConfiguredAgentLaunch(agentConfig, options.config.transport)),
     workspace: options.workspace,
     transportSession: `xacpx-doctor-${timestamp}`,
-    // Match SessionService.resolve(): a configured agent model is the default for
-    // every new logical session. Omitting it here made `doctor --smoke` exercise the
-    // adapter default instead of the model the real relay/command path would use.
     ...(agentConfig.model ? { model: agentConfig.model } : {}),
     replyMode: options.config.channel.replyMode,
     cwd: workspaceConfig.cwd,
   };
 }
-
 function launchSpecFields(launch: AgentLaunchSpec): {
   agentCommand?: string;
   acpxAgent?: string;
@@ -272,16 +219,11 @@ function launchSpecFields(launch: AgentLaunchSpec): {
     ...(launch.agentArgv ? { agentArgv: launch.agentArgv } : {}),
   };
 }
-
-async function defaultCreateTransport(options: {
-  config: AppConfig;
-}): Promise<SessionTransport> {
+async function defaultCreateTransport(options: { config: AppConfig }): Promise<SessionTransport> {
   const engine = new RuntimeEngine({
     permissionMode: options.config.transport.permissionMode,
     nonInteractivePermissions: options.config.transport.nonInteractivePermissions,
-    ...(typeof options.config.transport.permissionPolicy === "string"
-      ? { permissionPolicy: options.config.transport.permissionPolicy }
-      : {}),
+    ...(typeof options.config.transport.permissionPolicy === "string" ? { permissionPolicy: options.config.transport.permissionPolicy } : {}),
     ...(typeof options.config.transport.acpxMaxIncomingMessageBytes === "number"
       ? { acpxMaxIncomingMessageBytes: options.config.transport.acpxMaxIncomingMessageBytes }
       : {}),
@@ -292,7 +234,6 @@ async function defaultCreateTransport(options: {
   engine.start();
   return new RuntimeTransport(engine);
 }
-
 function buildDetails(options: {
   runtimePaths: RuntimePaths;
   session: ResolvedSession;
@@ -305,25 +246,19 @@ function buildDetails(options: {
     `config path: ${options.runtimePaths.configPath}`,
     `agent: ${options.session.agent} (${options.agentReason})`,
     `workspace: ${options.session.workspace} (${options.workspaceReason})`,
-    options.session.model
-      ? `model: ${options.session.model} (agent default)`
-      : "model: adapter default (no agent default configured)",
+    options.session.model ? `model: ${options.session.model} (agent default)` : "model: adapter default (no agent default configured)",
     `transport session: ${options.session.transportSession}`,
     `reply: ${JSON.stringify(options.replyText)}`,
   ];
-
   if (options.verbose) {
     details.push(`transport type: ${options.session.agentCommand ? "agent-command" : "driver-default"}`);
     details.push(`smoke prompt: ${JSON.stringify(SMOKE_PROMPT)}`);
   }
-
   return details;
 }
-
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
-
 interface SelectionResult {
   value?: string;
   reason: string;

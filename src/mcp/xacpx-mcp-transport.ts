@@ -3,10 +3,7 @@ import type { GroupSayInvocation, GroupSendInvocation } from "../conversations/g
 import type { GroupSayReceipt } from "../conversations/conversation-store";
 import type { OrchestrationIpcEndpoint } from "../orchestration/orchestration-ipc";
 import type { ScheduledCreateFromRouteInput } from "../scheduled/scheduled-route-create";
-import type {
-  ScheduledCancelFromRouteInput,
-  ScheduledListFromRouteInput,
-} from "../scheduled/scheduled-route-manage";
+import type { ScheduledCancelFromRouteInput, ScheduledListFromRouteInput } from "../scheduled/scheduled-route-manage";
 import type { ScheduledTaskRecord } from "../scheduled/scheduled-types";
 import type {
   CoordinatorRequestHumanInputResult,
@@ -15,22 +12,9 @@ import type {
   RequestDelegateRpcResult,
   WatchTaskResult,
 } from "../orchestration/orchestration-service";
-import type {
-  OrchestrationGroupRecord,
-  OrchestrationTaskRecord,
-} from "../orchestration/orchestration-types";
-import type {
-  AgentEndpointView,
-  AgentMessageCompletionMode,
-  AgentMessageMode,
-  AgentMessageReceipt,
-  AgentTargetSelector,
-} from "../orchestration/agent-messaging-types";
-import type {
-  PeerRequest,
-  PeerRequestStatus,
-  PeerWatchResult,
-} from "../peer/peer-types";
+import type { OrchestrationGroupRecord, OrchestrationTaskRecord } from "../orchestration/orchestration-types";
+import type { AgentEndpointView, AgentMessageCompletionMode, AgentMessageMode, AgentMessageReceipt, AgentTargetSelector } from "../orchestration/agent-messaging-types";
+import type { PeerRequest, PeerRequestStatus, PeerWatchResult } from "../peer/peer-types";
 import { PEER_NOT_BOUND_MESSAGE } from "../peer/peer-types";
 export interface XacpxMcpDelegateRequest {
   coordinatorSession: string;
@@ -42,7 +26,6 @@ export interface XacpxMcpDelegateRequest {
   groupId?: string;
   parallel?: boolean;
 }
-
 export interface XacpxMcpTaskWatchArgs {
   coordinatorSession: string;
   taskId: string;
@@ -52,26 +35,18 @@ export interface XacpxMcpTaskWatchArgs {
   mode?: "next_event" | "until_attention_or_terminal";
   includeProgress?: boolean;
 }
-
 export interface XacpxMcpTaskIdArgs {
   coordinatorSession: string;
   taskId: string;
 }
-
-export interface XacpxMcpTaskListArgs extends Pick<
-  OrchestrationTaskFilter,
-  "status" | "stuck" | "sort" | "order"
-> {
+export interface XacpxMcpTaskListArgs extends Pick<OrchestrationTaskFilter, "status" | "stuck" | "sort" | "order"> {
   coordinatorSession: string;
 }
-
 export interface XacpxMcpGroupNewArgs {
   coordinatorSession: string;
   title: string;
 }
-
 export interface XacpxMcpTaskQuestionRef extends CoordinatorTaskQuestionRef {}
-
 export interface XacpxMcpWorkerRaiseQuestionArgs {
   sourceHandle: string;
   taskId: string;
@@ -79,37 +54,31 @@ export interface XacpxMcpWorkerRaiseQuestionArgs {
   whyBlocked: string;
   whatIsNeeded: string;
 }
-
 export interface XacpxMcpCoordinatorAnswerQuestionArgs {
   coordinatorSession: string;
   taskId: string;
   questionId: string;
   answer: string;
 }
-
 export interface XacpxMcpCoordinatorRequestHumanInputArgs {
   coordinatorSession: string;
   taskQuestions: XacpxMcpTaskQuestionRef[];
   promptText: string;
   expectedActivePackageId?: string;
 }
-
 export interface XacpxMcpCoordinatorReviewContestedResultArgs {
   coordinatorSession: string;
   taskId: string;
   reviewId: string;
   decision: "accept" | "discard";
 }
-
 export interface XacpxMcpScheduledCreateArgs extends ScheduledCreateFromRouteInput {}
 export interface XacpxMcpScheduledListArgs extends ScheduledListFromRouteInput {}
 export interface XacpxMcpScheduledCancelArgs extends ScheduledCancelFromRouteInput {}
-
 export interface XacpxMcpAgentListArgs {
   coordinatorSession: string;
   sourceHandle?: string;
 }
-
 export interface XacpxMcpAgentSendArgs extends XacpxMcpAgentListArgs {
   to?: string;
   selector?: AgentTargetSelector;
@@ -125,38 +94,28 @@ export interface XacpxMcpPeerDelegateArgs {
   targetWorkspace?: string;
   task: string;
   requestId?: string;
-  /** Server-injected coordinator scope; supplied by the tool layer binding, never a tool argument. */
   coordinatorSession: string;
 }
-
 export interface XacpxMcpPeerRequestArgs {
   requestId: string;
   approverAlias?: string;
   originatorAlias?: string;
-  /** Server-injected coordinator scope; required by peer_approve, ignored by peer_confirm/peer_cancel. */
   coordinatorSession?: string;
 }
-
 export interface XacpxMcpPeerListArgs {
   callerAlias: string;
-  /** Server-injected coordinator scope; decides coordinator view vs related view. */
   coordinatorSession: string;
   status?: PeerRequestStatus;
 }
-
 export interface XacpxMcpPeerGetArgs {
   requestId: string;
-  /** Binding-derived caller (sourceHandle ?? coordinatorSession). */
   callerAlias: string;
-  /** Server-injected coordinator scope; decides coordinator visibility. */
   coordinatorSession: string;
 }
-
 export interface XacpxMcpBotEnvironmentArgs {
   coordinatorSession: string;
   sourceHandle?: string;
 }
-
 export interface XacpxMcpBotSessionCreateArgs extends XacpxMcpBotEnvironmentArgs {
   agent: string;
   workspace: string;
@@ -165,12 +124,10 @@ export interface XacpxMcpBotSessionCreateArgs extends XacpxMcpBotEnvironmentArgs
   model?: string;
   task?: string;
 }
-
 export interface XacpxMcpBotSessionRenameArgs extends XacpxMcpBotEnvironmentArgs {
   alias: string;
   displayName: string;
 }
-
 export interface XacpxMcpBotCreateArgs extends XacpxMcpBotEnvironmentArgs {
   name: string;
   agent: string;
@@ -181,13 +138,11 @@ export interface XacpxMcpBotCreateArgs extends XacpxMcpBotEnvironmentArgs {
   effort?: string;
   task?: string;
 }
-
 export interface XacpxMcpPeerWatchArgs {
   requestId: string;
   timeoutMs?: number;
   pollIntervalMs?: number;
 }
-
 export interface XacpxMcpTransport {
   groupReadResult?: OrchestrationClient["groupReadResult"];
   groupSend?: (input: GroupSendInvocation) => Promise<{ runId: string; assignmentId: string; memberTurnId: string; messageId: string }>;
@@ -199,31 +154,15 @@ export interface XacpxMcpTransport {
   approveTask: (input: XacpxMcpTaskIdArgs) => Promise<OrchestrationTaskRecord>;
   cancelTask: (input: XacpxMcpTaskIdArgs) => Promise<OrchestrationTaskRecord>;
   watchTask: (input: XacpxMcpTaskWatchArgs) => Promise<WatchTaskResult>;
-  workerRaiseQuestion: (
-    input: XacpxMcpWorkerRaiseQuestionArgs,
-  ) => Promise<{ taskId: string; questionId: string; status: "blocked" }>;
-  coordinatorAnswerQuestion: (
-    input: XacpxMcpCoordinatorAnswerQuestionArgs,
-  ) => Promise<OrchestrationTaskRecord>;
-  coordinatorRequestHumanInput: (
-    input: XacpxMcpCoordinatorRequestHumanInputArgs,
-  ) => Promise<CoordinatorRequestHumanInputResult>;
-  coordinatorReviewContestedResult: (
-    input: XacpxMcpCoordinatorReviewContestedResultArgs,
-  ) => Promise<OrchestrationTaskRecord>;
+  workerRaiseQuestion: (input: XacpxMcpWorkerRaiseQuestionArgs) => Promise<{ taskId: string; questionId: string; status: "blocked" }>;
+  coordinatorAnswerQuestion: (input: XacpxMcpCoordinatorAnswerQuestionArgs) => Promise<OrchestrationTaskRecord>;
+  coordinatorRequestHumanInput: (input: XacpxMcpCoordinatorRequestHumanInputArgs) => Promise<CoordinatorRequestHumanInputResult>;
+  coordinatorReviewContestedResult: (input: XacpxMcpCoordinatorReviewContestedResultArgs) => Promise<OrchestrationTaskRecord>;
   scheduledCreate: (input: XacpxMcpScheduledCreateArgs) => Promise<ScheduledTaskRecord>;
   scheduledList: (input: XacpxMcpScheduledListArgs) => Promise<ScheduledTaskRecord[]>;
   scheduledCancel: (input: XacpxMcpScheduledCancelArgs) => Promise<{ id: string; cancelled: boolean }>;
   listAgentEndpoints: (input: XacpxMcpAgentListArgs) => Promise<AgentEndpointView[]>;
   sendAgentMessage: (input: XacpxMcpAgentSendArgs) => Promise<AgentMessageReceipt>;
-  /**
-   * Peer delegation (prototype). Optional like groupSend: a transport binds
-   * these only when a PeerService is available; the peer_* tools throw when
-   * unbound instead of advertising calls that cannot run. The
-   * orchestration transport binds them to peer.* over orchestration IPC;
-   * the memory transport keeps the not-bound stubs below for sessions
-   * with no daemon — see docs/peer-delegation.md.
-   */
   peerDelegate?: (input: XacpxMcpPeerDelegateArgs) => Promise<PeerRequest>;
   peerApprove?: (input: XacpxMcpPeerRequestArgs) => Promise<PeerRequest>;
   peerWatch?: (input: XacpxMcpPeerWatchArgs) => Promise<PeerWatchResult>;
@@ -236,7 +175,6 @@ export interface XacpxMcpTransport {
   renameBotSession?: (input: XacpxMcpBotSessionRenameArgs) => Promise<{ alias: string; displayName: string }>;
   createBot?: (input: XacpxMcpBotCreateArgs) => Promise<import("../orchestration/orchestration-ipc").BotCreateResult>;
 }
-
 interface OrchestrationClientLike {
   groupReadResult?: OrchestrationClient["groupReadResult"];
   groupSend?: OrchestrationClient["groupSend"];
@@ -269,13 +207,8 @@ interface OrchestrationClientLike {
   renameBotSession?: OrchestrationClient["renameBotSession"];
   createBot?: OrchestrationClient["createBot"];
 }
-
-export function createOrchestrationTransport(
-  endpoint: OrchestrationIpcEndpoint,
-  deps: { client?: OrchestrationClientLike } = {},
-): XacpxMcpTransport {
+export function createOrchestrationTransport(endpoint: OrchestrationIpcEndpoint, deps: { client?: OrchestrationClientLike } = {}): XacpxMcpTransport {
   const client = deps.client ?? new OrchestrationClient(endpoint);
-
   return {
     groupReadResult: async (input) => {
       if (!client.groupReadResult) throw new Error("Group result transport is not configured");
@@ -290,10 +223,6 @@ export function createOrchestrationTransport(
       return await client.groupSay(input);
     },
     delegateRequest: async (input) =>
-      // For coordinator-side tool calls, coordinatorSession is the actual
-      // source identity. The CLI may also pass an explicit sourceHandle, but
-      // falling back to coordinatorSession keeps the transport contract aligned
-      // with the orchestration server's coordinator identity model.
       await client.delegateRequest({
         sourceHandle: input.sourceHandle ?? input.coordinatorSession,
         targetAgent: input.targetAgent,
@@ -319,9 +248,7 @@ export function createOrchestrationTransport(
     workerRaiseQuestion: async (input) => {
       const sourceHandle = input.sourceHandle.trim();
       if (sourceHandle.length === 0) {
-        throw new Error(
-          "worker_raise_question requires a bound sourceHandle; start mcp-stdio with --source-handle or XACPX_SOURCE_HANDLE",
-        );
+        throw new Error("worker_raise_question requires a bound sourceHandle; start mcp-stdio with --source-handle or XACPX_SOURCE_HANDLE");
       }
       return await client.workerRaiseQuestion({
         taskId: input.taskId,
@@ -442,7 +369,6 @@ export function createOrchestrationTransport(
     },
   };
 }
-
 export function createMemoryTransport(
   delegateRequest: XacpxMcpTransport["delegateRequest"],
   overrides: Partial<Omit<XacpxMcpTransport, "delegateRequest">> = {},
@@ -450,16 +376,9 @@ export function createMemoryTransport(
   const unimplemented = (name: string) => async () => {
     throw new Error(`memory transport ${name} is not implemented`);
   };
-
-  // Peer stubs throw the actionable message, not the generic one: a real
-  // session hitting an unbound peer tool must learn that it has no daemon
-  // connection, not internal binding jargon. The stubs stay even now that
-  // the orchestration transport binds peer.* — the memory transport is
-  // exactly the no-daemon case.
   const peerNotBound = () => async () => {
     throw new Error(PEER_NOT_BOUND_MESSAGE);
   };
-
   return {
     delegateRequest: async (input) => await delegateRequest(input),
     createGroup: overrides.createGroup ?? (unimplemented("createGroup") as XacpxMcpTransport["createGroup"]),
@@ -468,49 +387,23 @@ export function createMemoryTransport(
     approveTask: overrides.approveTask ?? (unimplemented("approveTask") as XacpxMcpTransport["approveTask"]),
     cancelTask: overrides.cancelTask ?? (unimplemented("cancelTask") as XacpxMcpTransport["cancelTask"]),
     watchTask: overrides.watchTask ?? (unimplemented("watchTask") as XacpxMcpTransport["watchTask"]),
-    workerRaiseQuestion:
-      overrides.workerRaiseQuestion ?? (unimplemented("workerRaiseQuestion") as XacpxMcpTransport["workerRaiseQuestion"]),
-    coordinatorAnswerQuestion:
-      overrides.coordinatorAnswerQuestion
-      ?? (unimplemented("coordinatorAnswerQuestion") as XacpxMcpTransport["coordinatorAnswerQuestion"]),
+    workerRaiseQuestion: overrides.workerRaiseQuestion ?? (unimplemented("workerRaiseQuestion") as XacpxMcpTransport["workerRaiseQuestion"]),
+    coordinatorAnswerQuestion: overrides.coordinatorAnswerQuestion ?? (unimplemented("coordinatorAnswerQuestion") as XacpxMcpTransport["coordinatorAnswerQuestion"]),
     coordinatorRequestHumanInput:
-      overrides.coordinatorRequestHumanInput
-      ?? (unimplemented("coordinatorRequestHumanInput") as XacpxMcpTransport["coordinatorRequestHumanInput"]),
+      overrides.coordinatorRequestHumanInput ?? (unimplemented("coordinatorRequestHumanInput") as XacpxMcpTransport["coordinatorRequestHumanInput"]),
     coordinatorReviewContestedResult:
-      overrides.coordinatorReviewContestedResult
-      ?? (unimplemented("coordinatorReviewContestedResult") as XacpxMcpTransport["coordinatorReviewContestedResult"]),
-    scheduledCreate:
-      overrides.scheduledCreate ?? (unimplemented("scheduledCreate") as XacpxMcpTransport["scheduledCreate"]),
-    scheduledList:
-      overrides.scheduledList ?? (unimplemented("scheduledList") as XacpxMcpTransport["scheduledList"]),
-    scheduledCancel:
-      overrides.scheduledCancel ?? (unimplemented("scheduledCancel") as XacpxMcpTransport["scheduledCancel"]),
-    listAgentEndpoints:
-      overrides.listAgentEndpoints
-      ?? (unimplemented("listAgentEndpoints") as XacpxMcpTransport["listAgentEndpoints"]),
-    sendAgentMessage:
-      overrides.sendAgentMessage
-      ?? (unimplemented("sendAgentMessage") as XacpxMcpTransport["sendAgentMessage"]),
-    peerDelegate:
-      overrides.peerDelegate
-      ?? (peerNotBound() as XacpxMcpTransport["peerDelegate"]),
-    peerApprove:
-      overrides.peerApprove
-      ?? (peerNotBound() as XacpxMcpTransport["peerApprove"]),
-    peerWatch:
-      overrides.peerWatch
-      ?? (peerNotBound() as XacpxMcpTransport["peerWatch"]),
-    peerConfirm:
-      overrides.peerConfirm
-      ?? (peerNotBound() as XacpxMcpTransport["peerConfirm"]),
-    peerCancel:
-      overrides.peerCancel
-      ?? (peerNotBound() as XacpxMcpTransport["peerCancel"]),
-    peerList:
-      overrides.peerList
-      ?? (peerNotBound() as XacpxMcpTransport["peerList"]),
-    peerGet:
-      overrides.peerGet
-      ?? (peerNotBound() as XacpxMcpTransport["peerGet"]),
+      overrides.coordinatorReviewContestedResult ?? (unimplemented("coordinatorReviewContestedResult") as XacpxMcpTransport["coordinatorReviewContestedResult"]),
+    scheduledCreate: overrides.scheduledCreate ?? (unimplemented("scheduledCreate") as XacpxMcpTransport["scheduledCreate"]),
+    scheduledList: overrides.scheduledList ?? (unimplemented("scheduledList") as XacpxMcpTransport["scheduledList"]),
+    scheduledCancel: overrides.scheduledCancel ?? (unimplemented("scheduledCancel") as XacpxMcpTransport["scheduledCancel"]),
+    listAgentEndpoints: overrides.listAgentEndpoints ?? (unimplemented("listAgentEndpoints") as XacpxMcpTransport["listAgentEndpoints"]),
+    sendAgentMessage: overrides.sendAgentMessage ?? (unimplemented("sendAgentMessage") as XacpxMcpTransport["sendAgentMessage"]),
+    peerDelegate: overrides.peerDelegate ?? (peerNotBound() as XacpxMcpTransport["peerDelegate"]),
+    peerApprove: overrides.peerApprove ?? (peerNotBound() as XacpxMcpTransport["peerApprove"]),
+    peerWatch: overrides.peerWatch ?? (peerNotBound() as XacpxMcpTransport["peerWatch"]),
+    peerConfirm: overrides.peerConfirm ?? (peerNotBound() as XacpxMcpTransport["peerConfirm"]),
+    peerCancel: overrides.peerCancel ?? (peerNotBound() as XacpxMcpTransport["peerCancel"]),
+    peerList: overrides.peerList ?? (peerNotBound() as XacpxMcpTransport["peerList"]),
+    peerGet: overrides.peerGet ?? (peerNotBound() as XacpxMcpTransport["peerGet"]),
   };
 }
