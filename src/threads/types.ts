@@ -1,0 +1,313 @@
+import type { DbService } from "./db";
+
+export type ThreadKind = "session" | "direct" | "group" | "topic";
+export type RemovalPhase = "active" | "previewed" | "deleting" | "indeterminate" | "retired";
+export type TurnKind = "prompt" | "orchestration" | "scheduled" | "group";
+export type TurnStatus =
+  | "accepted"
+  | "routing"
+  | "running"
+  | "waiting-human"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "indeterminate";
+export type WorkItemStatus = "queued" | "blocked" | "running" | "completed" | "failed" | "cancelled" | "indeterminate";
+export type AttemptStatus = "pending" | "claimed" | "started" | "completed" | "failed" | "cancelled" | "indeterminate";
+export type SideEffectClass = "unknown" | "read-only" | "mutating";
+
+export interface ThreadPolicy {
+  status?: "active" | "deleting";
+  parked?: unknown;
+  handoff?: unknown;
+  switch?: unknown;
+  forkedFrom?: { threadId: string; throughSeq: number };
+  [key: string]: unknown;
+}
+
+export interface Thread {
+  id: string;
+  kind: ThreadKind;
+  parentThreadId?: string;
+  title: string;
+  workspaceId: string;
+  archived: boolean;
+  clearEpoch: number;
+  nextSeq: number;
+  revision: number;
+  policy: ThreadPolicy;
+  executionInstanceId?: string;
+  executionDriver?: string;
+  switchTarget?: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  agent: string;
+  driver: string;
+  model?: string;
+  effort?: string;
+  persona?: string;
+  instructions?: string;
+  avatar?: unknown;
+  workspaceId: string;
+  removalPhase: RemovalPhase;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Member {
+  id: string;
+  threadId: string;
+  profileId: string;
+  role: string;
+  enabled: boolean;
+  memoryCursor: number;
+  runtimeBinding?: unknown;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  path: string;
+  kind: "registered" | "dedicated" | "worktree";
+  parentWorkspaceId?: string;
+  branch?: string;
+  executionInstanceId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Turn {
+  id: string;
+  threadId: string;
+  kind: TurnKind;
+  status: TurnStatus;
+  requestId: string;
+  clearEpoch: number;
+  revision: number;
+  budget?: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkItem {
+  id: string;
+  turnId: string;
+  threadId: string;
+  memberId: string;
+  status: WorkItemStatus;
+  dependsOn: string[];
+  round: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Attempt {
+  id: string;
+  workItemId: string;
+  status: AttemptStatus;
+  ownerId?: string;
+  leaseExpiresAt?: string;
+  generation: number;
+  sideEffectClass: SideEffectClass;
+  result?: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ThreadEvent {
+  id: number;
+  seq: number;
+  threadId: string;
+  turnId?: string;
+  workItemId?: string;
+  kind: string;
+  actor: string;
+  payload: unknown;
+  createdAt: string;
+}
+
+export interface Receipt {
+  scope: string;
+  source: string;
+  requestId: string;
+  fingerprint: string;
+  resultRef?: string;
+  createdAt: string;
+}
+
+export interface CreateThreadInput {
+  id?: string;
+  kind: ThreadKind;
+  parentThreadId?: string;
+  title: string;
+  workspaceId: string;
+  policy?: ThreadPolicy;
+  executionInstanceId?: string;
+  executionDriver?: string;
+}
+
+export interface CreateProfileInput {
+  id?: string;
+  name: string;
+  agent: string;
+  driver: string;
+  workspaceId: string;
+  model?: string;
+  effort?: string;
+  persona?: string;
+  instructions?: string;
+  avatar?: unknown;
+}
+
+export interface CreateWorkspaceInput {
+  id?: string;
+  name: string;
+  path: string;
+  kind?: Workspace["kind"];
+  parentWorkspaceId?: string;
+  branch?: string;
+  executionInstanceId?: string;
+}
+
+export interface AddMemberInput {
+  id?: string;
+  threadId: string;
+  profileId: string;
+  role?: string;
+  runtimeBinding?: unknown;
+}
+
+export interface AcceptInput {
+  threadId: string;
+  memberId: string;
+  text: string;
+  kind?: TurnKind;
+  scope: string;
+  source: string;
+  requestId: string;
+  fingerprint?: string;
+  sideEffectClass?: SideEffectClass;
+  effectProvenance?: "declared-enforced";
+  payload?: unknown;
+}
+
+export interface AcceptResult {
+  turnId: string;
+  replayed: boolean;
+}
+
+export interface Claim {
+  attemptId: string;
+  workItemId: string;
+  turnId: string;
+  threadId: string;
+  generation: number;
+  ownerId: string;
+  leaseExpiresAt: string;
+  clearEpoch: number;
+  sideEffectClass: SideEffectClass;
+}
+
+export interface RouteResult {
+  turnId: string;
+  workItemIds: string[];
+}
+
+export interface SettleInput {
+  claim: Claim;
+  status: "completed" | "failed" | "cancelled" | "indeterminate";
+  result?: unknown;
+}
+
+export interface ForkInput {
+  sourceThreadId: string;
+  throughSeq?: number;
+  title?: string;
+  parentThreadId?: string;
+}
+
+export interface ForkResult {
+  threadId: string;
+  copiedEvents: number;
+}
+
+export interface TimelineInput {
+  threadId: string;
+  afterSeq?: number;
+  limit?: number;
+}
+
+export interface TimelineResult {
+  events: ThreadEvent[];
+  nextCursor?: number;
+}
+
+export interface BeforeTurnInput {
+  claim: Claim;
+  thread: Thread;
+  turn: Turn;
+  workItem: WorkItem;
+}
+
+export interface BeforeTurnDecision {
+  veto?: string;
+  annotations?: Record<string, unknown>;
+}
+
+export interface RouteInput {
+  thread: Thread;
+  turn: Turn;
+  requestedMemberIds?: string[];
+}
+
+export interface RouteDecision {
+  memberIds: string[];
+}
+
+export interface AfterTurnInput {
+  thread: Thread;
+  turn: Turn;
+  workItem: WorkItem;
+  attempt: Attempt;
+}
+
+export interface ThreadHooks {
+  beforeTurn?: (input: BeforeTurnInput) => BeforeTurnDecision | void | Promise<BeforeTurnDecision | void>;
+  route?: (input: RouteInput) => RouteDecision | Promise<RouteDecision>;
+  afterTurn?: (input: AfterTurnInput) => void | Promise<void>;
+}
+
+export interface ThreadService {
+  createThread(input: CreateThreadInput): Thread;
+  createProfile(input: CreateProfileInput): Profile;
+  createWorkspace(input: CreateWorkspaceInput): Workspace;
+  addMember(input: AddMemberInput): Member;
+  getThread(threadId: string): Thread;
+  accept(input: AcceptInput): AcceptResult;
+  route(turnId: string, requestedMemberIds?: string[]): Promise<RouteResult>;
+  claim(ownerId: string, leaseMs?: number): Claim | undefined;
+  start(claim: Claim): Promise<Attempt>;
+  settle(input: SettleInput): Promise<void>;
+  cancel(turnId: string): void;
+  fork(input: ForkInput): ForkResult;
+  clear(threadId: string): Thread;
+  switchSet(threadId: string, target: unknown): Thread;
+  switchCancel(threadId: string): Thread;
+  archive(threadId: string, archived?: boolean): Thread;
+  delete(threadId: string, mode: "detach" | "delete"): void;
+  removeMember(threadId: string, memberId: string): void;
+  timeline(input: TimelineInput): TimelineResult;
+  recoverExpired(now?: string): { requeued: number; indeterminate: number };
+  close(): void;
+}
+
+export interface ThreadServices {
+  db: DbService;
+  threads: ThreadService;
+}
