@@ -16,6 +16,10 @@ If you are adding a messaging platform, start with the channel path. If you are 
 
 - [Who should read this document](#who-should-read-this-document)
 - [Kernel blocks: compose the workbench](#kernel-blocks-compose-the-workbench)
+- [Local plugin packages and the market](#local-plugin-packages-and-the-market)
+- [Market RPCs](#market-rpcs)
+- [Web asset hosting](#web-asset-hosting)
+- [Agent authoring tools](#agent-authoring-tools)
 - [Web workbench extension host](#web-workbench-extension-host)
 - [Quick start: minimal runnable channel plugin](#quick-start-minimal-runnable-channel-plugin)
 - [Project structure](#project-structure)
@@ -161,6 +165,76 @@ What this gives you:
 > Kernel blocks can be registered in-tree, by an embedder, or installed through the Plugin Center from npm or a local directory. `plugins.list` / `plugins.set` and the Web `PluginsPanel` operate on the host registry; the kernel does not scan `config.json` for block definitions.
 
 ---
+
+## Local plugin packages and the market
+
+A local workbench plugin is a directory with `xacpx-plugin.json` at its root. The manifest is the same contract used by Plugin Center, the `plugin.market.*` RPCs and the Agent authoring tools.
+
+```json
+{
+  "id": "pomodoro",
+  "name": "Pomodoro",
+  "version": "0.1.0",
+  "description": "A focus timer in the top bar",
+  "server": "server.mjs",
+  "web": "web.js",
+  "style": "style.css",
+  "configSchema": { "type": "object", "properties": {} }
+}
+```
+
+| Field | Required | Contract |
+|---|---|---|
+| `id` | Yes | Matches `^[a-z0-9][a-z0-9-]{0,47}$` and is the registry key. |
+| `name`, `version` | Yes | Non-empty display name and version. |
+| `description` | No | Short catalog description. |
+| `server` | No | Relative path to the Cordis component. Without it, an npm package resolves its own entry point. |
+| `web` | No | Relative ESM path loaded by the workbench extension host. |
+| `style` | No | Optional stylesheet loaded with the Web module. |
+| `configSchema` | No | JSON Schema used by Plugin Center to render configuration. |
+
+`server`, `web` and `style` must be relative paths without `.` / `..`, backslashes or absolute paths. The market realpaths the plugin root and rejects absolute or dot-segment manifest paths. The Agent install tool additionally realpaths every declared target and rejects symlinks that resolve outside the root.
+
+Installed records live in `<xacpxHome>/plugins/registry.json` (`schemaVersion: 1`, keyed by plugin id). Both the CLI and Plugin Center use the same records. This is why `xacpx plugin list`, `disable` and `remove` can recover a plugin from a broken workbench or a stopped daemon.
+
+### Market RPCs
+
+Plugin Center talks to four built-in RPCs. All accept an optional `instanceId` for remote workbench routing and return the installed plugin shape (`id`, `name`, `version`, `enabled`, `hasServer`, `hasWebUi`, `webAssetUrl`, `styleAssetUrl`, `webRevision`, `configSchema`, `loadError`).
+
+| RPC | Input | Result |
+|---|---|---|
+| `plugin.market.catalog` | `{ instanceId? }` | `{ plugins: [...] }` containing installed records plus official catalog entries. |
+| `plugin.market.install` | `{ kind: "npm", spec, enable? }` or `{ kind: "local", path, enable? }` (also accepts nested `source`) | `{ plugin }`. Validates, installs, mounts and publishes `plugin.changed`. |
+| `plugin.market.reload` | `{ pluginId }` | `{ plugin }`. Re-reads the manifest, imports a new revision, remounts and increments `webRevision`. |
+| `plugin.market.uninstall` | `{ pluginId, purgeFiles? }` | `{ pluginId, uninstalled: true }`. Unregisters, removes an npm package, and deletes a local source tree only when `purgeFiles` is true. |
+
+A failed install rolls the registry back to the previous record and restores the previous component. A failed reload records `loadError` and keeps the previous revision. Local uninstall refuses to delete the plugin home itself.
+
+### Web asset hosting
+
+The market serves only the plugin's public Web surface, with no directory traversal and a 16 MB file limit. Supported extensions are `.js`, `.mjs`, `.css`, `.html`, `.json`, `.svg`, images, fonts and source maps.
+
+| Surface | Route |
+|---|---|
+| Local workbench | `GET /api/plugins/:pluginId/web/*?v=<webRevision>` |
+| Relay remote workbench | `GET /api/instances/:instanceId/plugins/:pluginId/web/*?v=<webRevision>` |
+
+The local route is registered by the Web channel and resolves through the kernel RPC gateway. Relay rewrites `webAssetUrl` / `styleAssetUrl` in catalog, install and reload responses to the instance-scoped route, then forwards the asset request to the owning instance. Paths are decoded, rejected when absolute or containing dot segments or backslashes, realpathed under the plugin root, and restricted to the Web entry directory or the declared `style` file.
+
+### Agent authoring tools
+
+When a plugin authoring block is mounted, agents get six MCP tools. The workbench's **Create a plugin with Agent** shortcut opens a guided Thread that uses them.
+
+| Tool | Purpose |
+|---|---|
+| `plugin_sdk_docs` | Return the concise manifest, Web SDK, 20-slot and server examples. |
+| `plugin_scaffold` | Write a template. Defaults are `includeWeb: true`, `includeServer: true`, `includeStyle: false`. Without `targetDir`, files go to `<xacpxHome>/plugins/local/<id>`. |
+| `plugin_install_local` | Validate a local directory and hot-install it. `enable` defaults to `true`. |
+| `plugin_reload` | Re-import an installed plugin and bump its Web revision. |
+| `plugin_uninstall` | Uninstall a plugin; `purgeFiles` optionally removes local source. |
+| `plugin_list` | Return the installed and official catalog. |
+
+`plugin_install_local` accepts a directory, not an individual file. It realpaths the root, requires `xacpx-plugin.json`, validates `id`, `name`, `version` and every declared file path, then realpaths each `server`, `web` and `style` target. A symlink that resolves outside the plugin root, a missing file, a directory used as a file, or an absolute / dot-segment path fails with `plugin-file-outside-root`, `missing-plugin-file` or `invalid-plugin-file` before the market is called. The manifest schema cannot be bypassed by a symlinked root.
 
 ## Web workbench extension host
 

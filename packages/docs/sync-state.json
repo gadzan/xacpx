@@ -4,8 +4,8 @@
     "reconciledAt": "2026-12-04T23:46:54.926Z"
   },
   "docs/cli-reference.md": {
-    "hash": "bf70cc96f3980c5f6ced5e07270a2bedcd66caebdb791e0f43b7106f2d1b56fc",
-    "reconciledAt": "2026-12-05T00:11:59.640Z"
+    "hash": "005f130d0077018ad42d21fe02ec1d3861bc84a23a13383e8806fa53dcf176fc",
+    "reconciledAt": "2026-12-05T06:06:25.605Z"
   },
   "docs/code-wiki.md": {
     "hash": "c5d01ef2af04cf050a17328607247e7477ca9348112dc493d9304f16dac6dc4d",
@@ -48,8 +48,8 @@
     "reconciledAt": "2026-12-05T00:11:59.647Z"
   },
   "docs/plugin-development.md": {
-    "hash": "008399a0b068c69838637b1af9989022296907142b2fbf9defaad987845bac21",
-    "reconciledAt": "2026-12-05T03:38:29.447Z"
+    "hash": "507e04cda708af33d2529e3a25e1debc9b0240a7592625d7658bd85b233e814c",
+    "reconciledAt": "2026-12-05T06:17:20.959Z"
   },
   "docs/testing.md": {
     "hash": "ebb9bb544c0434542a26dc4f2c4813ae8526badf823e6e47506f25632a901d79",
@@ -76,7 +76,7 @@
     "reconciledAt": "2026-12-03T07:57:53.744Z"
   },
   "README.md": {
-    "hash": "1ababf885d9e086ecbb5e59378c71641cb5ecdec7bc5203c982617f9d1db3ecc",
-    "reconciledAt": "2026-12-05T00:20:40.871Z"
+    "hash": "2575617dfb0f6ea7bc5a0dc687dc7514a30bb153a00d5cbf38533690f30f929c",
+    "reconciledAt": "2026-12-05T06:06:25.938Z"
   }
 }

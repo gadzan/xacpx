@@ -28,7 +28,7 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
 | `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |
-| `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | Manage plugins: list/install/update/remove, toggle, run `doctor`, or list official packages with `known` |
+| `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|known` | Manage plugins: list/install/update/remove, toggle, run `doctor`, or list official packages with `known` |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | Install, add, and pair the optional WeChat channel |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | Install and add the Feishu channel; prompts for Feishu app credentials |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | Install and add the Yuanbao channel; prompts for Yuanbao appKey/appSecret |
@@ -62,6 +62,34 @@ xacpx ws add
 xacpx ws list
 xacpx ws rm backend
 ```
+
+## Plugin install and offline recovery
+
+`xacpx plugin` manages both channel packages and workbench plugins. The same commands work when the Web UI will not boot, because they read and write `<xacpxHome>/plugins/registry.json` directly instead of asking the daemon to list plugins.
+
+| Command | Description |
+|------|------|
+| `xacpx plugin list` | List registry entries with `enabled`, `disabled` or `error`, plus a `web-ui` marker. Legacy `config.json` plugins are listed too. |
+| `xacpx plugin install <npm-spec\|local-path>` | Install through the same market path as Plugin Center. A path must point to a directory containing `xacpx-plugin.json`; a package spec may include an exact `@version`. |
+| `xacpx plugin disable <id>` | Keep the package and files, write `enabled: false`, and hot-reload the plugin when the daemon is running. |
+| `xacpx plugin enable <id>` | Write `enabled: true` and hot-reload it. |
+| `xacpx plugin remove <id>` / `xacpx plugin uninstall <id>` | Unregister the plugin and remove an npm package. A local plugin's source directory stays unless you add `--purge`. |
+| `xacpx plugin remove <id> --purge` | Also delete a local plugin's source directory. Use this when you want to discard a private plugin completely. |
+
+```bash
+# A white-screen rescue does not depend on the workbench or daemon
+xacpx plugin list
+xacpx plugin disable pomodoro
+xacpx plugin remove pomodoro --purge
+
+# Install an official package, any npm spec, or a local directory
+xacpx plugin install @ganglion/xacpx-channel-feishu
+xacpx plugin install ./plugins/pomodoro
+```
+
+Every registry-backed install, enable, disable and remove tries a hot sync through the local Web RPC when the daemon is running. When it is stopped, the registry change is already on disk and applies on the next start. `install`, `add`, `remove` and `uninstall` also accept `--restart` / `--no-restart` where a restart still applies.
+
+Open `http://127.0.0.1:7138/?safe=1` to skip every plugin frontend script and stylesheet while keeping Plugin Center available. Safe mode is the browser-side companion to the offline CLI path.
 
 ## `orphans` CLI
 

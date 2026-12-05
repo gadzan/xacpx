@@ -94,6 +94,76 @@ What this gives you:
 
 > **Rename note (0.8.0):** imports come from `xacpx/plugin-api`. Prefer `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`; the legacy names remain recognized for published plugins.
 
+## Local plugin packages and the market
+
+A local plugin is a directory with `xacpx-plugin.json` at its root. Plugin Center, the `plugin.market.*` RPCs and the Agent authoring tools all use this one contract.
+
+```json
+{
+  "id": "pomodoro",
+  "name": "Pomodoro",
+  "version": "0.1.0",
+  "description": "A focus timer in the top bar",
+  "server": "server.mjs",
+  "web": "web.js",
+  "style": "style.css",
+  "configSchema": { "type": "object", "properties": {} }
+}
+```
+
+| Field | Required | Contract |
+|---|---|---|
+| `id` | Yes | Matches `^[a-z0-9][a-z0-9-]{0,47}$` and keys the registry. |
+| `name`, `version` | Yes | Non-empty display name and version. |
+| `description` | No | Short catalog text. |
+| `server` | No | Relative path to the Cordis component. Without it, an npm package resolves its own entry. |
+| `web` | No | Relative ESM path loaded by the workbench extension host. |
+| `style` | No | Optional stylesheet loaded with the Web module. |
+| `configSchema` | No | JSON Schema rendered by Plugin Center. |
+
+`server`, `web` and `style` must be relative paths without dot segments, backslashes or absolute paths. Install validates the manifest, realpaths the plugin root and rejects absolute or dot-segment manifest paths. The Agent install tool also realpaths every declared target and rejects symlinks that resolve outside the root.
+
+Installed records live in `<xacpxHome>/plugins/registry.json` (`schemaVersion: 1`, keyed by plugin id). The CLI and Plugin Center read the same records, so `xacpx plugin list`, `disable` and `remove` work when the Web UI is broken or the daemon is stopped.
+
+### Market RPCs
+
+All four accept an optional `instanceId` and return the installed plugin shape: `id`, `name`, `version`, `enabled`, `hasServer`, `hasWebUi`, `webAssetUrl`, `styleAssetUrl`, `webRevision`, `configSchema`, `loadError`.
+
+| RPC | Input | Result |
+|---|---|---|
+| `plugin.market.catalog` | `{ instanceId? }` | `{ plugins: [...] }` with installed and official entries. |
+| `plugin.market.install` | `{ kind: "npm", spec, enable? }` or `{ kind: "local", path, enable? }`; nested `source` is also accepted | `{ plugin }`. Validates, installs, mounts and publishes `plugin.changed`. |
+| `plugin.market.reload` | `{ pluginId }` | `{ plugin }`. Re-reads the manifest, imports a new revision, remounts and increments `webRevision`. |
+| `plugin.market.uninstall` | `{ pluginId, purgeFiles? }` | `{ pluginId, uninstalled: true }`. Unregisters, removes an npm package, and deletes local source only with `purgeFiles`. |
+
+A failed install restores the previous registry record and component. A failed reload records `loadError` and keeps the last revision. Local uninstall refuses to delete the plugin home itself.
+
+### Web asset hosting
+
+Only the public Web surface is served, with traversal checks and a 16 MB limit. Supported extensions are `.js`, `.mjs`, `.css`, `.html`, `.json`, `.svg`, images, fonts and source maps.
+
+| Surface | Route |
+|---|---|
+| Local workbench | `GET /api/plugins/:pluginId/web/*?v=<webRevision>` |
+| Relay remote workbench | `GET /api/instances/:instanceId/plugins/:pluginId/web/*?v=<webRevision>` |
+
+The local route is registered by the Web channel and resolves through the kernel RPC gateway. Relay rewrites catalog, install and reload asset URLs to the instance-scoped route, then forwards the request to the owning instance. Paths are decoded, rejected when absolute or containing dot segments or backslashes, realpathed under the plugin root, and limited to the Web entry directory or the declared `style` file.
+
+### Agent authoring tools
+
+The workbench's **Create a plugin with Agent** action opens a guided Thread with six MCP tools.
+
+| Tool | Purpose |
+|---|---|
+| `plugin_sdk_docs` | Return the concise manifest, Web SDK, 20-slot and server examples. |
+| `plugin_scaffold` | Write a template. Defaults: `includeWeb: true`, `includeServer: true`, `includeStyle: false`. Without `targetDir`, writes to `<xacpxHome>/plugins/local/<id>`. |
+| `plugin_install_local` | Validate a local directory and hot-install it. `enable` defaults to true. |
+| `plugin_reload` | Re-import an installed plugin and bump its Web revision. |
+| `plugin_uninstall` | Uninstall a plugin; `purgeFiles` optionally removes local source. |
+| `plugin_list` | Return installed and official catalog entries. |
+
+`plugin_install_local` accepts a directory, not a file. It realpaths the root, requires the manifest, validates `id`, `name`, `version` and every declared path, then realpaths each `server`, `web` and `style` target. A symlink that resolves outside the root, a missing file, a directory used as a file, or an absolute / dot-segment path fails with `plugin-file-outside-root`, `missing-plugin-file` or `invalid-plugin-file` before the market is called.
+
 ## Web workbench extensions
 
 A plugin can ship a browser module next to its kernel block. The workbench imports `webAssetUrl + "?v=" + webRevision`, loads optional `styleAssetUrl`, and calls `activate(ui)`. Disabling, reloading, or uninstalling the plugin removes every frontend registration and style.

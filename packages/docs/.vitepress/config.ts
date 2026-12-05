@@ -51,7 +51,7 @@ export default defineConfig({
           { text: 'Workbench', link: '/guide/getting-started' },
           { text: 'Remote', link: '/guide/relay-self-hosting' },
           { text: 'Reference', link: '/reference/commands' },
-          { text: 'Plugins', link: '/plugins/weixin' },
+          { text: 'Plugins', link: '/plugins/development' },
           { text: 'Development', link: '/development/code-wiki' }
         ],
         sidebar: {
@@ -85,7 +85,7 @@ export default defineConfig({
             {
               text: 'Plugins',
               items: [
-                { text: 'Channel Plugin Development', link: '/plugins/development' },
+                { text: 'Plugin Development', link: '/plugins/development' },
                 { text: 'WeChat Channel', link: '/plugins/weixin' },
                 { text: 'Feishu Channel', link: '/plugins/feishu' },
                 { text: 'Yuanbao Channel', link: '/plugins/yuanbao' },
@@ -122,7 +122,7 @@ export default defineConfig({
           { text: '工作台', link: '/zh/guide/getting-started' },
           { text: '跨机协同', link: '/zh/guide/relay-self-hosting' },
           { text: '参考', link: '/zh/reference/commands' },
-          { text: '插件', link: '/zh/plugins/weixin' },
+          { text: '插件', link: '/zh/plugins/development' },
           { text: '开发', link: '/zh/development/code-wiki' }
         ],
         sidebar: {
@@ -156,7 +156,7 @@ export default defineConfig({
             {
               text: '插件',
               items: [
-                { text: '频道插件开发', link: '/zh/plugins/development' },
+                { text: '插件开发', link: '/zh/plugins/development' },
                 { text: '微信频道', link: '/zh/plugins/weixin' },
                 { text: '飞书频道', link: '/zh/plugins/feishu' },
                 { text: '元宝频道', link: '/zh/plugins/yuanbao' },
