@@ -165,8 +165,23 @@ const handleTerminalSubmit = () => {
   terminalInput.value = '';
 };
 
+const pulseKind = ref<'plugin' | 'switch' | 'permission' | 'crash' | null>(null);
+let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+const triggerPulse = (kind: 'plugin' | 'switch' | 'permission' | 'crash') => {
+  pulseKind.value = null;
+  if (pulseTimer) clearTimeout(pulseTimer);
+  nextTick(() => {
+    pulseKind.value = kind;
+    pulseTimer = setTimeout(() => {
+      pulseKind.value = null;
+    }, 1500);
+  });
+};
+
 const runMission = (mission: 'plugin' | 'switch' | 'permission' | 'crash') => {
   sb.pluginsOpen.value = false;
+  triggerPulse(mission);
   if (mission === 'plugin') {
     const thId = sb.activeThreadId() ?? sb.threads[0].id;
     sb.openThread(thId);
@@ -192,6 +207,34 @@ const runMission = (mission: 'plugin' | 'switch' | 'permission' | 'crash') => {
   }
 };
 
+const toggleThemePlugin = () => {
+  sb.pluginsOpen.value = false;
+  triggerPulse('plugin');
+  const p = sb.getPlugin('cobalt-glass-theme');
+  if (!p) return;
+  if (!p.installed) {
+    sb.installPlugin('cobalt-glass-theme');
+  } else {
+    sb.togglePlugin('cobalt-glass-theme');
+  }
+};
+
+const focusAgentThread = (agent: AgentId) => {
+  sb.pluginsOpen.value = false;
+  triggerPulse('switch');
+  const existing = sb.threads.find((t) => t.agent === agent);
+  if (existing) {
+    sb.openThread(existing.id);
+  } else {
+    const th = sb.threads[0];
+    if (th) {
+      const machine: MachineId = agent === 'codex' ? 'linux-gpu' : 'macbook-local';
+      sb.openThread(th.id);
+      sb.switchTarget(th.id, { machine, agent });
+    }
+  }
+};
+
 const formatInline = (raw: string) => {
   const escaped = raw
     .replace(/&/g, '&amp;')
@@ -213,6 +256,8 @@ const agentIcon = (agent?: AgentId) => {
 defineExpose({
   triggerMission: runMission,
   installPlugin: (id: string) => sb.installPlugin(id),
+  toggleThemePlugin,
+  focusAgentThread,
   openPluginCenter: (tab: 'installed' | 'market' | 'local' = 'market') => {
     sb.pluginsTab.value = tab;
     sb.pluginsOpen.value = true;
@@ -220,6 +265,7 @@ defineExpose({
 });
 
 onBeforeUnmount(() => {
+  if (pulseTimer) clearTimeout(pulseTimer);
   sb.dispose();
 });
 </script>
@@ -252,14 +298,23 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- Main Workbench Application Window -->
+    <!-- Main Workbench Application Window with Animated Optical Chassis -->
     <div
-      class="xw-shell"
+      class="xw-chassis"
       :class="{
         'is-midnight': isMidnightTheme,
         'is-safe': sb.safeMode.value,
       }"
+      :data-pulse="pulseKind ?? undefined"
     >
+      <div class="xw-chassis-beam" aria-hidden="true" />
+      <div
+        class="xw-shell"
+        :class="{
+          'is-midnight': isMidnightTheme,
+          'is-safe': sb.safeMode.value,
+        }"
+      >
       <!-- Top Chrome Bar (topbar.left / topbar.center / topbar.right) -->
       <header class="xw-topbar">
         <div class="xw-topbar-left">
@@ -1098,6 +1153,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+    </div>
     </div>
   </section>
 </template>

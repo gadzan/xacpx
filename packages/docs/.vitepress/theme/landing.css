@@ -1,0 +1,1994 @@
+/* =========================================================================
+   xacpx Flagship Landing — Kinetic Precision Instrument & Spatial Cinema
+   Dual-mode (Cold-Obsidian Dark / Architectural Mist Light)
+   Web frosted-glass approximations clearly labeled & guarded with fallbacks.
+   ========================================================================= */
+
+@property --xl-beam-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@property --xl-shine-pos {
+  syntax: '<percentage>';
+  initial-value: 0%;
+  inherits: false;
+}
+
+:root {
+  --x-cyan: #0284c7;
+  --x-cyan-soft: rgba(2, 132, 199, 0.12);
+  --x-glass-bg: rgba(255, 255, 255, 0.72);
+  --x-glass-border: rgba(15, 23, 42, 0.12);
+  --x-glass-highlight: rgba(255, 255, 255, 0.85);
+  --x-spot-color: rgba(0, 113, 227, 0.14);
+  --x-horizon-glow: rgba(0, 113, 227, 0.16);
+  --x-ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+  --x-ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dark {
+  --x-cyan: #38d9f5;
+  --x-cyan-soft: rgba(56, 217, 245, 0.15);
+  --x-glass-bg: rgba(17, 20, 28, 0.68);
+  --x-glass-border: rgba(255, 255, 255, 0.12);
+  --x-glass-highlight: rgba(255, 255, 255, 0.16);
+  --x-spot-color: rgba(77, 163, 255, 0.22);
+  --x-horizon-glow: rgba(64, 156, 255, 0.26);
+}
+
+/* =========================================================================
+   Page Shell, Atmospheric Grain & Scroll-Reveal Choreography
+   ========================================================================= */
+
+.xl-page {
+  position: relative;
+  overflow-x: clip;
+  isolation: isolate;
+}
+
+/* Fixed non-scrolling subtle film grain (pointer-events-none, zero scroll repaint) */
+.xl-grain {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  opacity: 0.025;
+  background-image: radial-gradient(rgba(128, 138, 156, 0.9) 0.5px, transparent 0.5px);
+  background-size: 4px 4px;
+}
+
+.dark .xl-grain {
+  opacity: 0.035;
+}
+
+.xl-container {
+  width: min(1320px, 100%);
+  margin: 0 auto;
+  padding: 0 28px;
+}
+
+/* Scroll-triggered reveal base (GPU transform + opacity only) */
+.xl-reveal {
+  opacity: 0;
+  transform: translateY(26px);
+  transition:
+    opacity 0.78s var(--x-ease-spring),
+    transform 0.85s var(--x-ease-spring);
+  will-change: transform, opacity;
+}
+
+.xl-reveal.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* Workbench 3D perspective settle on reveal */
+.xl-stage-reveal {
+  transform: perspective(1500px) rotateX(4.5deg) translateY(36px) scale(0.982);
+  transform-origin: center top;
+  transition:
+    opacity 0.9s var(--x-ease-spring),
+    transform 1.05s var(--x-ease-spring);
+}
+
+.xl-stage-reveal.is-visible {
+  opacity: 1;
+  transform: perspective(1500px) rotateX(0deg) translateY(0) scale(1);
+}
+
+/* =========================================================================
+   Act 1: Atmospheric Kinetic Asymmetric Hero
+   ========================================================================= */
+
+.xl-hero {
+  position: relative;
+  padding: 58px 0 42px;
+  overflow: clip;
+}
+
+.xl-hero-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.88) 72%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.88) 72%, transparent 100%);
+}
+
+.xl-hero-glow {
+  position: absolute;
+  top: -180px;
+  left: 50%;
+  width: min(1200px, 120vw);
+  height: 520px;
+  transform: translateX(-50%);
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 52% 62% at 28% 36%, var(--x-accent-soft), transparent 72%),
+    radial-gradient(ellipse 46% 56% at 76% 42%, var(--x-cyan-soft), transparent 70%);
+  filter: blur(28px);
+  animation: xlAuraDrift 14s ease-in-out infinite alternate;
+}
+
+.xl-hero-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: center;
+  gap: 44px;
+}
+
+.xl-hero-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.xl-hero-right {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Single eyebrow on the entire page */
+.xl-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border: 1px solid var(--x-glass-border);
+  border-radius: 999px;
+  background: var(--x-glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: inset 0 1px 0 var(--x-glass-highlight);
+  font-family: var(--x-font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--x-accent-text);
+}
+
+.xl-h1 {
+  margin: 20px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: clamp(36px, 4.6vw, 64px);
+  font-weight: 750;
+  line-height: 1.09;
+  letter-spacing: -0.045em;
+  color: var(--x-ink);
+  text-wrap: balance;
+}
+
+.xl-line-mask {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.08em;
+  margin-bottom: -0.06em;
+}
+
+.xl-line-inner {
+  display: inline-block;
+  animation: xlMaskRise 0.85s var(--x-ease-spring) var(--d, 0ms) both;
+}
+
+/* Specular metallic cobalt light-sweep across signature headline phrase */
+.xl-h1-kinetic {
+  background: linear-gradient(
+    108deg,
+    var(--x-accent) 0%,
+    var(--x-accent-text) 36%,
+    var(--x-cyan) 50%,
+    var(--x-accent-text) 64%,
+    var(--x-accent) 100%
+  );
+  background-size: 230% 100%;
+  background-position: var(--xl-shine-pos) 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation:
+    xlMaskRise 0.85s var(--x-ease-spring) var(--d, 190ms) both,
+    xlSpecularSweep 6.5s ease-in-out 1.1s infinite;
+}
+
+.xl-enter {
+  animation: xlFadeRise 0.8s var(--x-ease-spring) var(--d, 0ms) both;
+}
+
+.xl-sub {
+  max-width: 48ch;
+  margin: 18px 0 0;
+  font-size: clamp(15.5px, 1.35vw, 18px);
+  line-height: 1.62;
+  color: var(--x-muted);
+  text-wrap: pretty;
+}
+
+.xl-hero-actions {
+  margin-top: 28px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Tactile Magnetic Buttons with cursor-reactive sheen */
+.xl-btn {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 22px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0);
+  transition:
+    transform 0.24s var(--x-ease-spring),
+    background 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.25s ease;
+}
+
+.xl-btn-sm {
+  height: 40px;
+  padding: 0 18px;
+  font-size: 13.5px;
+}
+
+.xl-btn:active {
+  transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0) scale(0.975);
+}
+
+.xl-btn-primary {
+  border: 1px solid color-mix(in srgb, var(--x-cyan) 42%, transparent);
+  background: linear-gradient(135deg, var(--x-accent) 0%, color-mix(in srgb, var(--x-accent) 78%, var(--x-cyan)) 100%);
+  color: var(--x-on-accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 12px 28px -10px color-mix(in srgb, var(--x-accent) 68%, transparent);
+}
+
+.xl-btn-primary::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.34), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+  pointer-events: none;
+}
+
+.xl-btn-primary:hover::before {
+  opacity: 1;
+}
+
+.xl-btn-primary:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 16px 36px -10px color-mix(in srgb, var(--x-accent) 82%, transparent);
+}
+
+.xl-btn-secondary {
+  border: 1px solid var(--x-glass-border);
+  background: var(--x-glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: inset 0 1px 0 var(--x-glass-highlight);
+  color: var(--x-ink);
+}
+
+.xl-btn-secondary:hover {
+  border-color: var(--x-accent);
+  color: var(--x-accent-text);
+}
+
+/* =========================================================================
+   Hero Right: Interactive Orbital Agent Telemetry Pod
+   (Web frosted-glass approximation — not official Apple Liquid Glass)
+   ========================================================================= */
+
+.xl-orbit-pod {
+  position: relative;
+  border: 1px solid var(--x-glass-border);
+  border-radius: 20px;
+  padding: 18px;
+  background: var(--x-glass-bg);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 var(--x-glass-highlight),
+    0 24px 64px -24px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dark .xl-orbit-pod {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 32px 84px -28px rgba(0, 0, 0, 0.8),
+    0 0 0 1px rgba(77, 163, 255, 0.08);
+}
+
+.xl-orbit-stage {
+  position: relative;
+  height: 214px;
+  border-radius: 14px;
+  border: 1px solid var(--x-line);
+  background:
+    radial-gradient(circle at 50% 50%, var(--x-accent-soft) 0%, transparent 64%),
+    var(--x-surface);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.xl-orbit-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px dashed color-mix(in srgb, var(--x-accent) 28%, var(--x-line-strong));
+  pointer-events: none;
+}
+
+.xl-ring-outer {
+  width: 186px;
+  height: 186px;
+  animation: xlSpinSlow 36s linear infinite;
+}
+
+.xl-ring-inner {
+  width: 118px;
+  height: 118px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--x-cyan) 24%, transparent);
+  animation: xlSpinReverse 24s linear infinite;
+}
+
+.xl-orbit-sweep {
+  position: absolute;
+  width: 186px;
+  height: 186px;
+  border-radius: 50%;
+  background: conic-gradient(
+    from var(--xl-beam-angle),
+    transparent 0deg,
+    transparent 295deg,
+    color-mix(in srgb, var(--x-cyan) 32%, transparent) 345deg,
+    transparent 360deg
+  );
+  mask-image: radial-gradient(circle, transparent 34%, black 35%, black 98%, transparent 100%);
+  -webkit-mask-image: radial-gradient(circle, transparent 34%, black 35%, black 98%, transparent 100%);
+  animation: xlBeamRotate 6.5s linear infinite;
+  pointer-events: none;
+}
+
+.xl-orbit-core {
+  position: relative;
+  z-index: 3;
+  width: 74px;
+  height: 74px;
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--x-cyan) 42%, var(--x-line-strong));
+  background: var(--x-raised);
+  color: var(--x-accent-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  box-shadow:
+    inset 0 1px 0 var(--x-glass-highlight),
+    0 12px 30px -10px color-mix(in srgb, var(--x-accent) 45%, transparent);
+  animation: xlCoreBreath 4.2s ease-in-out infinite;
+}
+
+.xl-orbit-core span {
+  font-family: var(--x-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--x-ink);
+  letter-spacing: -0.02em;
+}
+
+.xl-satellite {
+  position: absolute;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 999px;
+  background: var(--x-raised);
+  color: var(--x-ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 8px 22px -10px rgba(0, 0, 0, 0.35);
+  transition:
+    transform 0.28s var(--x-ease-spring),
+    border-color 0.2s ease,
+    box-shadow 0.25s ease,
+    background 0.2s ease;
+}
+
+.xl-satellite:hover,
+.xl-satellite.active {
+  border-color: var(--x-accent);
+  background: color-mix(in srgb, var(--x-accent) 14%, var(--x-raised));
+  box-shadow:
+    0 0 0 3px var(--x-accent-soft),
+    0 12px 26px -8px color-mix(in srgb, var(--x-accent) 45%, transparent);
+}
+
+.xl-sat-0 {
+  top: 16px;
+  left: 16px;
+}
+
+.xl-sat-1 {
+  top: 16px;
+  right: 16px;
+}
+
+.xl-sat-2 {
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.xl-satellite:hover {
+  transform: translateY(-2px);
+}
+
+.xl-sat-2:hover {
+  transform: translateX(-50%) translateY(-2px);
+}
+
+.xl-pod-readout {
+  padding: 12px 14px;
+  border: 1px solid var(--x-line);
+  border-radius: 12px;
+  background: var(--x-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.xl-pod-readout-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.xl-pod-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--x-ink);
+}
+
+.xl-pod-launch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--x-accent) 36%, transparent);
+  border-radius: 999px;
+  background: var(--x-accent-soft);
+  color: var(--x-accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.16s var(--x-ease-spring), background 0.16s ease;
+}
+
+.xl-pod-launch:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--x-accent) 22%, transparent);
+}
+
+.xl-pod-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--x-muted);
+}
+
+.xl-pod-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.xl-pod-tags span {
+  padding: 2px 8px;
+  border: 1px solid var(--x-line);
+  border-radius: 6px;
+  background: var(--x-raised);
+  font-family: var(--x-font-mono);
+  font-size: 11px;
+  color: var(--x-muted);
+}
+
+/* Copyable Install Terminal Dock */
+.xl-install-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 6px 0 13px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 10px;
+  background: var(--x-bg);
+  font-family: var(--x-font-mono);
+  font-size: 12.5px;
+  color: var(--x-ink);
+  min-width: 0;
+}
+
+.xl-install-dock-lg {
+  height: 48px;
+  padding: 0 7px 0 15px;
+  background: var(--x-raised);
+  box-shadow: var(--x-shadow-card);
+}
+
+.xl-install-prompt {
+  color: var(--x-accent-text);
+  font-weight: 700;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.xl-install-dock code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: inherit;
+}
+
+.xl-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 7px;
+  background: var(--x-raised);
+  color: var(--x-ink);
+  font-family: var(--x-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+
+.xl-copy-btn:hover {
+  border-color: var(--x-accent);
+  color: var(--x-accent-text);
+}
+
+.xl-copy-btn:active {
+  transform: scale(0.96);
+}
+
+.xl-copy-btn.copied {
+  border-color: var(--x-run);
+  background: var(--x-run-soft);
+  color: var(--x-run);
+}
+
+/* =========================================================================
+   Act 2: Levitating Workbench Optical Chassis & Reactive Mission Aura
+   ========================================================================= */
+
+.xl-stage-wrap {
+  position: relative;
+  z-index: 3;
+  padding-top: 8px;
+  padding-bottom: 24px;
+}
+
+.xw-chassis {
+  position: relative;
+  padding: 1.5px;
+  border-radius: 18px;
+  background: var(--x-line-strong);
+  box-shadow:
+    0 34px 96px -28px rgba(0, 0, 0, 0.35),
+    0 0 0 1px var(--x-line);
+  transition: box-shadow 0.4s var(--x-ease-spring);
+}
+
+.dark .xw-chassis {
+  box-shadow:
+    0 46px 120px -26px rgba(0, 0, 0, 0.92),
+    0 0 70px -26px color-mix(in srgb, var(--x-accent) 40%, transparent);
+}
+
+.xw-section.is-fullscreen .xw-chassis {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Animated razor-thin rotating optical light beam tracing the window rim */
+.xw-chassis-beam {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--xl-beam-angle),
+    transparent 0deg,
+    transparent 240deg,
+    color-mix(in srgb, var(--x-accent) 55%, transparent) 295deg,
+    var(--x-cyan) 328deg,
+    transparent 360deg
+  );
+  animation: xlBeamRotate 9s linear infinite;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.xw-chassis.is-midnight .xw-chassis-beam {
+  background: conic-gradient(
+    from var(--xl-beam-angle),
+    transparent 0deg,
+    transparent 200deg,
+    #06b6d4 290deg,
+    #67e8f9 330deg,
+    transparent 360deg
+  );
+  opacity: 1;
+}
+
+.xw-chassis[data-pulse='plugin'] {
+  animation: xlChassisPulseCobalt 1.3s var(--x-ease-spring);
+}
+
+.xw-chassis[data-pulse='switch'] {
+  animation: xlChassisPulseRun 1.3s var(--x-ease-spring);
+}
+
+.xw-chassis[data-pulse='crash'] {
+  animation: xlChassisPulseWarn 1.3s var(--x-ease-spring);
+}
+
+.xw-chassis[data-pulse='permission'] {
+  animation: xlChassisPulseCobalt 1.3s var(--x-ease-spring);
+}
+
+.xw-chassis > .xw-shell {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  border-radius: 16.5px;
+  box-shadow: none;
+}
+
+/* Upgraded floating mission pills */
+.xw-pill {
+  transition:
+    transform 0.2s var(--x-ease-spring),
+    border-color 0.16s ease,
+    background 0.16s ease,
+    box-shadow 0.2s ease;
+}
+
+.xw-pill:hover {
+  transform: translateY(-1.5px);
+  box-shadow: 0 8px 20px -10px color-mix(in srgb, var(--x-accent) 55%, transparent);
+}
+
+/* =========================================================================
+   Act 3: Single Kinetic Ecosystem Marquee & Animated Telemetry Strip
+   ========================================================================= */
+
+.xl-ecosystem {
+  margin-top: 72px;
+  border-top: 1px solid var(--x-line);
+  border-bottom: 1px solid var(--x-line);
+  background: color-mix(in srgb, var(--x-surface) 75%, var(--x-bg));
+}
+
+.xl-marquee {
+  position: relative;
+  overflow: hidden;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--x-line);
+  mask-image: linear-gradient(to right, transparent 0%, black 10%, black 90%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 10%, black 90%, transparent 100%);
+}
+
+.xl-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: xlMarqueeScroll 34s linear infinite;
+}
+
+.xl-marquee:hover .xl-marquee-track {
+  animation-play-state: paused;
+}
+
+.xl-marquee-group {
+  display: flex;
+  align-items: center;
+  gap: 44px;
+  padding-right: 44px;
+}
+
+.xl-marquee-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--x-muted);
+  white-space: nowrap;
+  transition: color 0.18s ease;
+}
+
+.xl-marquee-item:hover {
+  color: var(--x-ink);
+}
+
+.xl-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.xl-stat {
+  padding: 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  position: relative;
+}
+
+.xl-stat + .xl-stat::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 1px;
+  background: var(--x-line);
+}
+
+.xl-stat-num {
+  font-family: var(--x-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(24px, 2.5vw, 34px);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  color: var(--x-ink);
+  line-height: 1.1;
+}
+
+.xl-stat span {
+  font-size: 13px;
+  color: var(--x-muted);
+}
+
+/* =========================================================================
+   Shared Section Typography (Stacked vertically, zero split-headers)
+   ========================================================================= */
+
+.xl-section-intro {
+  max-width: 62ch;
+}
+
+.xl-h2 {
+  margin: 0;
+  font-size: clamp(28px, 3.4vw, 44px);
+  font-weight: 750;
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+  color: var(--x-ink);
+  text-wrap: balance;
+}
+
+.xl-section-sub {
+  margin: 14px 0 0;
+  font-size: 16px;
+  line-height: 1.62;
+  color: var(--x-muted);
+  max-width: 56ch;
+}
+
+.xl-text-link,
+.xl-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--x-accent-text);
+  text-decoration: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: gap 0.2s var(--x-ease-spring), opacity 0.16s ease;
+}
+
+.xl-text-link:hover,
+.xl-link-btn:hover {
+  gap: 9px;
+}
+
+/* =========================================================================
+   Act 4: Interactive 20-Slot Blueprint Explorer & Live ESM Inspector
+   ========================================================================= */
+
+.xl-blueprint-section {
+  padding: 108px 0 0;
+}
+
+.xl-bp-stage {
+  position: relative;
+  margin-top: 38px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+  gap: 28px;
+  padding: 28px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 22px;
+  background:
+    radial-gradient(520px circle at var(--spot-x, 30%) var(--spot-y, 30%), var(--x-spot-color), transparent 65%),
+    var(--x-surface);
+  box-shadow: var(--x-shadow-card);
+  overflow: hidden;
+}
+
+.xl-bp-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.xl-bp-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.xl-bp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 9px;
+  background: var(--x-raised);
+  color: var(--x-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    transform 0.18s var(--x-ease-spring),
+    border-color 0.18s ease,
+    background 0.18s ease,
+    color 0.18s ease;
+}
+
+.xl-bp-chip code {
+  font-family: var(--x-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--x-ink);
+  background: transparent;
+  padding: 0;
+}
+
+.xl-bp-chip span {
+  font-family: var(--x-font-mono);
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+.xl-bp-chip:hover {
+  transform: translateY(-1px);
+  border-color: var(--x-accent);
+}
+
+.xl-bp-chip.active {
+  border-color: var(--x-accent);
+  background: var(--x-accent-soft);
+  color: var(--x-accent-text);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--x-accent) 12%, transparent);
+}
+
+.xl-bp-chip.active code {
+  color: var(--x-accent-text);
+}
+
+/* Interactive Blueprint Wireframe */
+.xl-bp-wireframe {
+  position: relative;
+  flex: 1;
+  min-height: 292px;
+  padding: 14px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 16px;
+  background: var(--x-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.xl-bp-scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 52px;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--x-cyan) 12%, transparent), transparent);
+  animation: xlScanSweep 5.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.xl-zone {
+  position: relative;
+  border: 1px dashed var(--x-line-strong);
+  border-radius: 10px;
+  background: var(--x-surface);
+  color: var(--x-muted);
+  font-family: var(--x-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.24s ease,
+    background 0.24s ease,
+    box-shadow 0.28s ease,
+    transform 0.22s var(--x-ease-spring);
+}
+
+.xl-zone:hover {
+  border-color: var(--x-accent);
+}
+
+.xl-zone.active {
+  border-style: solid;
+  border-color: var(--x-accent);
+  background: color-mix(in srgb, var(--x-accent) 14%, var(--x-surface));
+  color: var(--x-ink);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--x-cyan) 35%, transparent),
+    0 0 24px -6px color-mix(in srgb, var(--x-accent) 55%, transparent);
+}
+
+.xl-zone-topbar {
+  height: 40px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.xl-zone-brand {
+  font-weight: 700;
+  color: var(--x-ink);
+}
+
+.xl-zone-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--x-raised);
+  border: 1px solid var(--x-line);
+}
+
+.xl-zone-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--x-run);
+}
+
+.xl-bp-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) 118px;
+  gap: 10px;
+  min-height: 210px;
+}
+
+.xl-bp-rail {
+  padding: 12px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--x-line);
+  background: var(--x-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.xl-rail-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--x-line-strong);
+}
+
+.xl-rail-bar.w-70 { width: 70%; }
+.xl-rail-bar.w-90 { width: 90%; }
+.xl-rail-bar.w-55 { width: 55%; }
+.xl-rail-bar.w-80 { width: 80%; }
+
+.xl-bp-center {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.xl-zone-header {
+  height: 36px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.xl-zone-canvas {
+  flex: 1;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.xl-canvas-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xl-line-a,
+.xl-line-b,
+.xl-line-c {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--x-line-strong);
+}
+
+.xl-line-a { width: 78%; }
+.xl-line-b { width: 92%; }
+.xl-line-c { width: 52%; }
+
+.xl-zone-bottom {
+  height: 36px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.xl-zone-drawer {
+  padding: 11px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.xl-drawer-title {
+  font-weight: 600;
+  color: var(--x-ink);
+}
+
+.xl-drawer-card {
+  height: 38px;
+  border-radius: 7px;
+  border: 1px solid var(--x-line);
+  background: var(--x-raised);
+}
+
+.xl-drawer-card.short {
+  height: 28px;
+  opacity: 0.72;
+}
+
+.xl-zone-tag {
+  margin-top: auto;
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--x-raised);
+  border: 1px solid var(--x-line);
+  font-size: 10px;
+  color: var(--x-accent-text);
+}
+
+/* Right: Live Code Inspector */
+.xl-bp-inspector {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.xl-bp-meta h3 {
+  margin: 10px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--x-ink);
+}
+
+.xl-bp-meta p {
+  margin: 8px 0 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--x-muted);
+}
+
+.xl-bp-api {
+  display: inline-flex;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--x-accent-soft);
+  color: var(--x-accent-text);
+  font-family: var(--x-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.xl-bp-code {
+  border: 1px solid var(--x-line-strong);
+  border-radius: 14px;
+  background: var(--x-bg);
+  overflow: hidden;
+}
+
+.xl-bp-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--x-line);
+  background: var(--x-raised);
+  font-family: var(--x-font-mono);
+  font-size: 11px;
+  color: var(--x-muted);
+}
+
+.xl-bp-zero-build {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--x-run-soft);
+  color: var(--x-run);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.xl-bp-code pre {
+  margin: 0;
+  padding: 12px 0;
+  overflow-x: auto;
+  font-family: var(--x-font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.xl-code-line {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 1px 14px;
+  border-left: 2px solid transparent;
+  transition: background 0.22s ease, border-color 0.22s ease;
+}
+
+.xl-code-line.hl {
+  background: color-mix(in srgb, var(--x-accent) 11%, transparent);
+  border-left-color: var(--x-accent);
+}
+
+.xl-code-ln {
+  width: 16px;
+  text-align: right;
+  color: var(--x-faint);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.xl-code-tx {
+  color: var(--x-ink);
+  white-space: pre;
+}
+
+.xl-bp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+}
+
+/* =========================================================================
+   Act 5: Living Multi-Machine Relay Mesh & 3-Layer Zero-Lockout Rescue
+   ========================================================================= */
+
+.xl-mesh-section {
+  padding: 108px 0 0;
+}
+
+.xl-mesh-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
+  align-items: center;
+  gap: 44px;
+}
+
+.xl-compute-switch {
+  margin-top: 22px;
+  display: inline-flex;
+  padding: 4px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 12px;
+  background: var(--x-surface);
+  gap: 4px;
+}
+
+.xl-cs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--x-muted);
+  font-family: var(--x-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.xl-cs-btn.active {
+  background: var(--x-raised);
+  color: var(--x-ink);
+  box-shadow: 0 2px 10px -3px rgba(0, 0, 0, 0.25), inset 0 0 0 1px var(--x-accent);
+}
+
+.xl-mesh-actions {
+  margin-top: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+}
+
+/* Animated Spatial Topology Visualizer */
+.xl-mesh-diagram {
+  position: relative;
+  height: 372px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 22px;
+  background:
+    radial-gradient(circle at 50% 50%, var(--x-accent-soft) 0%, transparent 62%),
+    var(--x-surface);
+  box-shadow: var(--x-shadow-card);
+  overflow: hidden;
+}
+
+.xl-mesh-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.xl-rail-base {
+  stroke: var(--x-line-strong);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 5;
+}
+
+.xl-rail-flow {
+  stroke: url(#xl-beam-main);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 42 220;
+  animation: xlPacketFlow 2.6s linear infinite;
+}
+
+.xl-rail-flow.boosted {
+  stroke-width: 3.4;
+  animation-duration: 1.45s;
+}
+
+.xl-rail-flow-gpu {
+  stroke: url(#xl-beam-run);
+}
+
+.xl-rail-flow-im {
+  animation-duration: 3.4s;
+  animation-delay: -1.1s;
+}
+
+.xl-topo-core {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 92px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.xl-core-ring {
+  position: absolute;
+  inset: -12px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--x-accent) 42%, transparent);
+  animation: xlRippleRing 3.2s ease-out infinite;
+}
+
+.xl-core-inner {
+  position: relative;
+  z-index: 2;
+  width: 82px;
+  height: 82px;
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--x-cyan) 48%, var(--x-line-strong));
+  background: var(--x-raised);
+  color: var(--x-accent-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  box-shadow: 0 14px 36px -12px color-mix(in srgb, var(--x-accent) 55%, transparent);
+}
+
+.xl-core-inner strong {
+  font-size: 12.5px;
+  color: var(--x-ink);
+}
+
+.xl-core-inner span {
+  font-family: var(--x-font-mono);
+  font-size: 10px;
+  color: var(--x-accent-text);
+}
+
+.xl-topo-node {
+  position: absolute;
+  width: 212px;
+  padding: 13px 14px;
+  border: 1px solid var(--x-line-strong);
+  border-radius: 14px;
+  background: var(--x-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 12px 30px -16px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.25s ease, box-shadow 0.28s ease, transform 0.28s var(--x-ease-spring);
+}
+
+.xl-node-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.xl-topo-node.active {
+  border-color: var(--x-accent);
+  box-shadow:
+    0 0 0 3px var(--x-accent-soft),
+    0 16px 36px -14px color-mix(in srgb, var(--x-accent) 55%, transparent);
+  transform: translateY(-2px);
+}
+
+.xl-node-local {
+  top: 50%;
+  left: 18px;
+  transform: translateY(-50%);
+}
+
+.xl-node-local.active {
+  transform: translateY(calc(-50% - 2px));
+}
+
+.xl-node-gpu {
+  top: 22px;
+  right: 18px;
+}
+
+.xl-node-gpu.active {
+  border-color: var(--x-run);
+  box-shadow:
+    0 0 0 3px var(--x-run-soft),
+    0 16px 36px -14px color-mix(in srgb, var(--x-run) 50%, transparent);
+}
+
+.xl-node-channels {
+  bottom: 22px;
+  right: 18px;
+}
+
+.xl-node-ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--x-surface);
+  border: 1px solid var(--x-line);
+  color: var(--x-accent-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.xl-node-gpu.active .xl-node-ico {
+  color: var(--x-run);
+  border-color: color-mix(in srgb, var(--x-run) 40%, transparent);
+}
+
+.xl-node-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.xl-node-info strong {
+  font-size: 13px;
+  color: var(--x-ink);
+}
+
+.xl-node-info span {
+  font-family: var(--x-font-mono);
+  font-size: 11px;
+  color: var(--x-muted);
+}
+
+.xl-node-state {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--x-surface);
+  font-family: var(--x-font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--x-muted);
+}
+
+.xl-topo-node.active .xl-node-state {
+  background: var(--x-accent-soft);
+  color: var(--x-accent-text);
+}
+
+.xl-node-gpu.active .xl-node-state {
+  background: var(--x-run-soft);
+  color: var(--x-run);
+}
+
+.xl-node-mini-btn {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px solid color-mix(in srgb, var(--x-accent) 40%, transparent);
+  border-radius: 999px;
+  background: var(--x-accent-soft);
+  color: var(--x-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.xl-node-mini-btn:hover {
+  background: color-mix(in srgb, var(--x-accent) 22%, transparent);
+}
+
+/* 3-Layer Zero-Lockout Rescue Strip (Horizontal Architectural Defense Band) */
+.xl-rescue-band {
+  margin-top: 72px;
+  padding-top: 40px;
+  border-top: 1px solid var(--x-line);
+}
+
+.xl-rescue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.xl-rescue-head h3 {
+  margin: 0;
+  font-size: clamp(20px, 2.2vw, 26px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--x-ink);
+}
+
+.xl-rescue-rail {
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: 0.9fr 1fr 1.15fr;
+  border-top: 1px solid var(--x-line-strong);
+}
+
+.xl-rescue-tier {
+  padding: 24px 24px 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+}
+
+.xl-rescue-tier + .xl-rescue-tier {
+  padding-left: 24px;
+  border-left: 1px solid var(--x-line);
+}
+
+.xl-tier-badge,
+.xl-tier-code {
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--x-line-strong);
+  background: var(--x-surface);
+  font-family: var(--x-font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--x-accent-text);
+}
+
+.xl-rescue-tier strong {
+  font-size: 15.5px;
+  color: var(--x-ink);
+  margin-top: 4px;
+}
+
+.xl-rescue-tier p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--x-muted);
+}
+
+/* =========================================================================
+   Act 6: Atmospheric Horizon Closing CTA
+   ========================================================================= */
+
+.xl-closing {
+  position: relative;
+  margin-top: 112px;
+  padding: 88px 0 92px;
+  border-top: 1px solid var(--x-line);
+  overflow: clip;
+}
+
+.xl-closing-horizon {
+  position: absolute;
+  bottom: -260px;
+  left: 50%;
+  width: min(1240px, 130vw);
+  height: 440px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, var(--x-horizon-glow) 0%, transparent 68%);
+  filter: blur(26px);
+  pointer-events: none;
+}
+
+.xl-closing-inner {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  align-items: center;
+  gap: 40px;
+}
+
+.xl-closing-copy h2 {
+  margin: 0;
+  font-size: clamp(28px, 3.4vw, 42px);
+  font-weight: 750;
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+  color: var(--x-ink);
+}
+
+.xl-closing-copy p {
+  max-width: 50ch;
+  margin: 14px 0 0;
+  font-size: 15px;
+  line-height: 1.62;
+  color: var(--x-muted);
+}
+
+.xl-closing-right {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.xl-closing-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+}
+
+.xl-closing-links a {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--x-muted);
+  text-decoration: none;
+  transition: color 0.16s ease;
+}
+
+.xl-closing-links a:hover {
+  color: var(--x-accent-text);
+}
+
+/* =========================================================================
+   Keyframes (GPU Transform / Opacity / @property Only)
+   ========================================================================= */
+
+@keyframes xlMaskRise {
+  from {
+    opacity: 0;
+    transform: translateY(104%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xlFadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xlSpecularSweep {
+  0% { --xl-shine-pos: 0%; }
+  50% { --xl-shine-pos: 100%; }
+  100% { --xl-shine-pos: 0%; }
+}
+
+@keyframes xlAuraDrift {
+  0% { transform: translateX(-50%) translateY(0) scale(1); }
+  100% { transform: translateX(-48%) translateY(14px) scale(1.04); }
+}
+
+@keyframes xlBeamRotate {
+  from { --xl-beam-angle: 0deg; }
+  to { --xl-beam-angle: 360deg; }
+}
+
+@keyframes xlSpinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes xlSpinReverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes xlCoreBreath {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.035); }
+}
+
+@keyframes xlFloatA {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes xlFloatB {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(5px); }
+}
+
+@keyframes xlFloatC {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes xlMarqueeScroll {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+@keyframes xlScanSweep {
+  0% { transform: translateY(-60px); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(310px); opacity: 0; }
+}
+
+@keyframes xlPacketFlow {
+  from { stroke-dashoffset: 262; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes xlRippleRing {
+  0% { transform: scale(0.86); opacity: 0.72; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+
+@keyframes xlChassisPulseCobalt {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--x-accent) 65%, transparent), 0 40px 110px -28px rgba(0, 0, 0, 0.85); }
+  40% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--x-cyan) 32%, transparent), 0 40px 120px -22px color-mix(in srgb, var(--x-accent) 65%, transparent); }
+  100% { box-shadow: 0 0 0 1px var(--x-line), 0 46px 120px -26px rgba(0, 0, 0, 0.85); }
+}
+
+@keyframes xlChassisPulseRun {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--x-run) 65%, transparent), 0 40px 110px -28px rgba(0, 0, 0, 0.85); }
+  40% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--x-run) 30%, transparent), 0 40px 120px -22px color-mix(in srgb, var(--x-run) 55%, transparent); }
+  100% { box-shadow: 0 0 0 1px var(--x-line), 0 46px 120px -26px rgba(0, 0, 0, 0.85); }
+}
+
+@keyframes xlChassisPulseWarn {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--x-danger) 65%, transparent), 0 40px 110px -28px rgba(0, 0, 0, 0.85); }
+  40% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--x-warn) 32%, transparent), 0 40px 120px -22px color-mix(in srgb, var(--x-danger) 55%, transparent); }
+  100% { box-shadow: 0 0 0 1px var(--x-line), 0 46px 120px -26px rgba(0, 0, 0, 0.85); }
+}
+
+/* =========================================================================
+   Explicit Responsive Collapse (< 1080px & < 780px)
+   ========================================================================= */
+
+@media (max-width: 1080px) {
+  .xl-hero-grid {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+
+  .xl-bp-stage {
+    grid-template-columns: 1fr;
+  }
+
+  .xl-mesh-stage {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+
+  .xl-closing-inner {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+
+  .xl-telemetry-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .xl-stat:nth-child(3)::before {
+    display: none;
+  }
+
+  .xl-stat:nth-child(n + 3) {
+    border-top: 1px solid var(--x-line);
+  }
+}
+
+@media (max-width: 780px) {
+  .xl-container {
+    padding: 0 16px;
+  }
+
+  .xl-hero {
+    padding: 32px 0 24px;
+  }
+
+  .xl-h1 {
+    font-size: clamp(28px, 8.2vw, 40px);
+  }
+
+  .xl-sub {
+    max-width: 100%;
+    font-size: 14.5px;
+  }
+
+  .xl-orbit-pod {
+    padding: 14px;
+    max-width: 100%;
+  }
+
+  .xl-orbit-stage {
+    height: 196px;
+  }
+
+  .xl-satellite {
+    height: 32px;
+    padding: 0 9px 0 7px;
+    font-size: 11.5px;
+  }
+
+  .xl-sat-0 { top: 12px; left: 10px; }
+  .xl-sat-1 { top: 12px; right: 10px; }
+  .xl-sat-2 { bottom: 12px; left: 50%; transform: translateX(-50%); }
+
+  .xl-blueprint-section,
+  .xl-mesh-section {
+    padding-top: 72px;
+  }
+
+  .xl-bp-stage {
+    padding: 16px;
+    border-radius: 16px;
+  }
+
+  .xl-bp-body {
+    grid-template-columns: 1fr;
+  }
+
+  .xl-bp-rail {
+    display: none;
+  }
+
+  .xl-mesh-diagram {
+    height: auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .xl-mesh-svg {
+    display: none;
+  }
+
+  .xl-topo-core,
+  .xl-topo-node,
+  .xl-node-local,
+  .xl-node-local.active {
+    position: relative;
+    top: auto;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    width: 100%;
+    transform: none;
+  }
+
+  .xl-topo-core {
+    height: 76px;
+  }
+
+  .xl-core-ring {
+    display: none;
+  }
+
+  .xl-rescue-rail {
+    grid-template-columns: 1fr;
+  }
+
+  .xl-rescue-tier,
+  .xl-rescue-tier + .xl-rescue-tier {
+    padding: 18px 0;
+    border-left: 0;
+  }
+
+  .xl-rescue-tier + .xl-rescue-tier {
+    border-top: 1px solid var(--x-line);
+  }
+
+  .xl-closing {
+    margin-top: 72px;
+    padding: 56px 0 64px;
+  }
+}
+
+/* =========================================================================
+   Accessibility Guardrails: Reduced Transparency & Reduced Motion
+   ========================================================================= */
+
+@media (prefers-reduced-transparency: reduce) {
+  .xl-eyebrow,
+  .xl-btn-secondary,
+  .xl-orbit-pod {
+    background: var(--x-raised);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xl-reveal,
+  .xl-stage-reveal {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .xl-line-inner,
+  .xl-enter,
+  .xl-h1-kinetic,
+  .xl-hero-glow,
+  .xl-orbit-ring,
+  .xl-orbit-sweep,
+  .xl-orbit-core,
+  .xl-satellite,
+  .xw-chassis-beam,
+  .xl-marquee-track,
+  .xl-bp-scanline,
+  .xl-rail-flow,
+  .xl-core-ring {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .xl-h1-kinetic {
+    background: none;
+    color: var(--x-accent-text);
+  }
+}
