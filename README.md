@@ -28,7 +28,7 @@ xacpx is an open-source AI coding workbench for people who run more than one age
 
 It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents directly through a native ACP engine** — there is no external `acpx` CLI or transport dependency. Open a local Web workbench, split your work across sessions and machines, and move between agents without losing the thread.
 
-## Five core capabilities
+## Six core capabilities
 
 | | |
 |---|---|
@@ -36,7 +36,8 @@ It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents dire
 | **Multi-Machine Remote Agent** | Keep source code and files on machine A while the Agent process and model quota run on machine B. Relay Hub provides an encrypted, direct connection between them. |
 | **Seamless In-Thread Switching** | Switch models, Agents, or execution machines inside the same conversation. xacpx keeps one Thread and moves the execution target on the next Turn. |
 | **One Thread Runtime** | Session, Direct, Group, Topic, every Turn, retry, and receipt live in one SQLite-backed Thread model with a single typed RPC surface. |
-| **Native ACP + Plugin Kernel** | One in-process native ACP engine, a Cordis plugin kernel, and optional channel plugins. WeChat, Feishu, Discord, and Yuanbao are equal plugins — install only what you use. |
+| **Native ACP + Plugin Kernel** | One in-process native ACP engine, a Cordis 4 plugin kernel, and optional channel plugins. WeChat, Feishu, Discord, and Yuanbao are equal plugins. Install only what you use. |
+| **Plugin Center + Agent-built UI** | Install official or npm plugins in one click, or ask an Agent to scaffold and hot-install a private plugin that grows a topbar control or drawer in the live workbench. `?safe=1` and the offline `xacpx plugin` CLI keep a broken UI from trapping you. |
 
 ## Quick Start — local Web workbench
 

@@ -16,6 +16,10 @@
 
 - [谁应该看这份文档](#谁应该看这份文档)
 - [内核 block：组合工作台](#内核-block组合工作台)
+- [本地插件包与市场](#本地插件包与市场)
+- [市场 RPC](#市场-rpc)
+- [Web 资源托管](#web-资源托管)
+- [Agent 造插件工具](#agent-造插件工具)
 - [Web 工作台扩展宿主](#web-工作台扩展宿主)
 - [快速开始：最小可运行频道插件](#快速开始最小可运行频道插件)
 - [工程结构](#工程结构)
@@ -160,6 +164,76 @@ const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
 > 内核 block 可以在 in-tree 注册、由嵌入方注册，或通过插件中心从 npm / 本地目录安装。`plugins.list` / `plugins.set` 与 Web `PluginsPanel` 操作宿主注册表；内核不会直接扫描 `config.json` 寻找 block 定义。
 
 ---
+
+## 本地插件包与市场
+
+本地工作台插件就是一个根目录包含 `xacpx-plugin.json` 的目录。插件中心、`plugin.market.*` RPC 与 Agent 造插件工具使用同一份清单契约。
+
+```json
+{
+  "id": "pomodoro",
+  "name": "Pomodoro",
+  "version": "0.1.0",
+  "description": "A focus timer in the top bar",
+  "server": "server.mjs",
+  "web": "web.js",
+  "style": "style.css",
+  "configSchema": { "type": "object", "properties": {} }
+}
+```
+
+| 字段 | 必填 | 契约 |
+|---|---|---|
+| `id` | 是 | 匹配 `^[a-z0-9][a-z0-9-]{0,47}$`，也是注册表键。 |
+| `name`、`version` | 是 | 非空显示名与版本号。 |
+| `description` | 否 | 插件市场中的简短说明。 |
+| `server` | 否 | Cordis 组件的相对路径；不写时 npm 包使用自己的入口。 |
+| `web` | 否 | 工作台扩展宿主加载的相对 ESM 路径。 |
+| `style` | 否 | 随 Web 模块加载的可选样式表。 |
+| `configSchema` | 否 | 插件中心渲染配置表单用的 JSON Schema。 |
+
+`server`、`web`、`style` 必须是相对路径，不能包含 `.` / `..`、反斜杠或绝对路径。市场会 realpath 插件根目录，并拒绝绝对路径与点段清单路径；Agent 安装工具还会对每个声明目标逐个 realpath，拒绝解析到根目录之外的符号链接。
+
+已安装记录保存在 `<xacpxHome>/plugins/registry.json`（`schemaVersion: 1`，按插件 id 索引）。CLI 与插件中心读写同一份记录，因此 `xacpx plugin list`、`disable`、`remove` 可以在工作台白屏或守护进程停止时完成急救。
+
+### 市场 RPC
+
+插件中心使用四个内置 RPC。它们都接受可选的 `instanceId` 用于远程工作台路由，并返回统一的已安装插件结构（`id`、`name`、`version`、`enabled`、`hasServer`、`hasWebUi`、`webAssetUrl`、`styleAssetUrl`、`webRevision`、`configSchema`、`loadError`）。
+
+| RPC | 输入 | 结果 |
+|---|---|---|
+| `plugin.market.catalog` | `{ instanceId? }` | `{ plugins: [...] }`，包含已安装记录与官方目录条目。 |
+| `plugin.market.install` | `{ kind: "npm", spec, enable? }` 或 `{ kind: "local", path, enable? }`（也接受嵌套 `source`） | `{ plugin }`。校验、安装、挂载并发布 `plugin.changed`。 |
+| `plugin.market.reload` | `{ pluginId }` | `{ plugin }`。重新读取清单、导入新 revision、重新挂载并递增 `webRevision`。 |
+| `plugin.market.uninstall` | `{ pluginId, purgeFiles? }` | `{ pluginId, uninstalled: true }`。取消注册；npm 包会被移除，本地源目录仅在 `purgeFiles` 为 true 时删除。 |
+
+安装失败会把注册表回滚到上一条记录并恢复上一个组件。重载失败会记录 `loadError` 并保留上一个 revision。本地卸载拒绝删除插件主目录本身。
+
+### Web 资源托管
+
+市场只托管插件的公开 Web 资源，拒绝目录穿越，单文件上限 16 MB。允许的扩展名包括 `.js`、`.mjs`、`.css`、`.html`、`.json`、`.svg`、图片、字体与 source map。
+
+| 入口 | 路由 |
+|---|---|
+| 本地工作台 | `GET /api/plugins/:pluginId/web/*?v=<webRevision>` |
+| Relay 远程工作台 | `GET /api/instances/:instanceId/plugins/:pluginId/web/*?v=<webRevision>` |
+
+本地路由由 Web 频道注册，并通过内核 RPC gateway 解析资源。Relay 会把 catalog、install、reload 响应中的 `webAssetUrl` / `styleAssetUrl` 改写为实例级路由，再转发给拥有该插件的实例。路径会先解码，拒绝绝对路径、点段与反斜杠，realpath 后限制在插件根目录内，并且只能访问 Web 入口目录或声明的 `style` 文件。
+
+### Agent 造插件工具
+
+挂载插件创作 block 后，Agent 会获得六个 MCP 工具。工作台的 **Create a plugin with Agent** 快捷入口会打开一个引导 Thread，按顺序使用它们。
+
+| 工具 | 作用 |
+|---|---|
+| `plugin_sdk_docs` | 返回精简的清单、Web SDK、20 个 Slot 与服务端示例。 |
+| `plugin_scaffold` | 写入模板。默认 `includeWeb: true`、`includeServer: true`、`includeStyle: false`；未指定 `targetDir` 时写入 `<xacpxHome>/plugins/local/<id>`。 |
+| `plugin_install_local` | 校验本地目录并热安装；`enable` 默认 true。 |
+| `plugin_reload` | 重新导入已安装插件并递增 Web revision。 |
+| `plugin_uninstall` | 卸载插件；`purgeFiles` 可选择删除本地源目录。 |
+| `plugin_list` | 返回已安装插件与官方目录。 |
+
+`plugin_install_local` 接收目录，不接收单个文件。它会 realpath 根目录，要求存在 `xacpx-plugin.json`，校验 `id`、`name`、`version` 与每个声明的文件路径，再对 `server`、`web`、`style` 目标逐个 realpath。符号链接解析到插件根目录之外、文件缺失、把目录当文件、绝对路径或点段路径，都会在调用市场前以 `plugin-file-outside-root`、`missing-plugin-file` 或 `invalid-plugin-file` 失败。清单 schema 不能通过符号链接根目录绕过。
 
 ## Web 工作台扩展宿主
 

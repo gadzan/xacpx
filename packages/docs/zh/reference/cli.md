@@ -19,7 +19,7 @@ xacpx start
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
-xacpx plugin  list | add | update | remove | enable | disable | doctor | known
+xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | known
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
 xacpx agent | agents  list | add | rm | templates
@@ -77,27 +77,35 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 
 多个 bot 共用一个频道时，`--account <id>` 用来选择 `show` / `enable` / `disable` / `rm` 操作针对哪个账号。完整的凭据配置和多 bot 模型见[频道管理](/zh/guide/channel-management)。
 
-## 插件 —— `xacpx plugin`
+## 插件 - `xacpx plugin`
 
-`xacpx plugin` 管理提供非微信频道（及其它扩展）的 npm 插件包。
+`xacpx plugin` 同时管理频道包与工作台插件。基于注册表的命令直接读写 `<xacpxHome>/plugins/registry.json`，即使 Web UI 或守护进程不可用也仍然有效。
 
 | 命令 | 说明 |
 |---|---|
 | `xacpx plugin known` | 查看官方插件包清单（如飞书/元宝包名） |
-| `xacpx plugin list` | 列出已安装插件及其版本 |
-| `xacpx plugin add <package>` | 安装一个插件包 |
+| `xacpx plugin list` | 列出注册表条目，状态为 `enabled`、`disabled` 或 `error`，并标记 `web-ui` |
+| `xacpx plugin install <npm-spec\|local-path>` | 走插件中心的市场安装路径；路径必须包含 `xacpx-plugin.json` |
+| `xacpx plugin add <package>` | 通过配置管理路径安装频道包 |
 | `xacpx plugin update <name>` | 更新单个已安装插件 |
-| `xacpx plugin remove <name>` | 删除一个已安装插件 |
-| `xacpx plugin enable <name>` | 启用一个已安装插件 |
-| `xacpx plugin disable <name>` | 停用插件但不删除 |
+| `xacpx plugin remove <name>` / `uninstall <name>` | 取消注册；加 `--purge` 同时删除本地插件源目录 |
+| `xacpx plugin enable <name>` | 启用插件；守护进程在线时立即热重载 |
+| `xacpx plugin disable <name>` | 停用但保留文件；在线时立即热重载 |
 | `xacpx plugin doctor` | 诊断插件安装/加载问题 |
 
 ```bash
 xacpx plugin known
-xacpx plugin add @ganglion/xacpx-channel-feishu
+xacpx plugin install @ganglion/xacpx-channel-feishu
 xacpx channel add feishu     # 按提示输入 appId/appSecret
 xacpx restart
+
+# 白屏急救，不依赖工作台与守护进程
+xacpx plugin list
+xacpx plugin disable pomodoro
+xacpx plugin remove pomodoro --purge
 ```
+
+基于注册表的操作都会尝试通过本地 Web RPC 立即同步；守护进程未运行也不影响，注册表已经落盘，下次启动生效。打开 `http://127.0.0.1:7138/?safe=1` 可跳过全部插件前端脚本，同时保留插件中心。清单与市场 RPC 契约见[插件开发](/zh/plugins/development#本地插件包与市场)。
 
 本地 Web 工作台已随 `@ganglion/xacpx` 分发；未配置显式 `web` 频道时会自动启动。`start` / `run` / `status` 会打印实际 URL，默认是 `127.0.0.1:7138`。临时换端口用 `XACPX_DEFAULT_WEB_PORT=<port>`，临时关闭用 `XACPX_NO_DEFAULT_WEB=1`。
 

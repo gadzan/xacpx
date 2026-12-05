@@ -26,7 +26,7 @@ xacpx start
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
 | `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
 | `xacpx channel logout weixin` | 清除已保存的微信登录 |
-| `xacpx plugin list\|add\|update\|remove\|enable\|disable\|doctor\|known` | 管理插件：列出/安装/更新/删除、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
+| `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|known` | 管理插件：列出/安装/更新/删除、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | 安装、添加并配对可选的微信频道 |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | 安装并添加元宝频道，会提示输入元宝 appKey/appSecret |
@@ -60,6 +60,34 @@ xacpx ws add
 xacpx ws list
 xacpx ws rm backend
 ```
+
+## 插件安装与离线急救
+
+`xacpx plugin` 同时管理频道包与工作台插件。即使 Web UI 已经白屏，这些命令仍然可用，因为它们直接读写 `<xacpxHome>/plugins/registry.json`，不依赖守护进程先列出插件。
+
+| 命令 | 说明 |
+|------|------|
+| `xacpx plugin list` | 列出注册表条目，状态为 `enabled`、`disabled` 或 `error`，并标记 `web-ui`。旧 `config.json` 中的插件也会列出。 |
+| `xacpx plugin install <npm-spec\|local-path>` | 走与插件中心相同的安装路径。路径必须指向包含 `xacpx-plugin.json` 的目录；npm 包可带精确 `@version`。 |
+| `xacpx plugin disable <id>` | 保留包与文件，写入 `enabled: false`；守护进程在线时立即热重载。 |
+| `xacpx plugin enable <id>` | 写入 `enabled: true` 并热重载。 |
+| `xacpx plugin remove <id>` / `xacpx plugin uninstall <id>` | 取消注册并移除 npm 包。本地插件的源目录默认保留，除非加上 `--purge`。 |
+| `xacpx plugin remove <id> --purge` | 同时删除本地插件源目录，用于彻底丢弃私有插件。 |
+
+```bash
+# 白屏急救不依赖工作台或守护进程
+xacpx plugin list
+xacpx plugin disable pomodoro
+xacpx plugin remove pomodoro --purge
+
+# 安装官方包、任意 npm 包或本地目录
+xacpx plugin install @ganglion/xacpx-channel-feishu
+xacpx plugin install ./plugins/pomodoro
+```
+
+所有基于注册表的安装、启用、停用与删除都会尝试通过本地 Web RPC 立即同步；守护进程未运行也不影响，注册表已经落盘，下次启动生效。`install`、`add`、`remove` 与 `uninstall` 在仍需要重启时也接受 `--restart` / `--no-restart`。
+
+打开 `http://127.0.0.1:7138/?safe=1` 可以跳过全部插件前端脚本与样式，同时保留插件中心可用。安全模式是离线 CLI 在浏览器侧的对应入口。
 
 ## `orphans` CLI
 

@@ -28,7 +28,7 @@ xacpx 是一个开源的 AI 编程工作台，为同时运行多个 Agent、多�
 
 它通过**原生 ACP 引擎**直接驱动 **Claude Code、Codex、OMP、Gemini、OpenCode 以及其他 ACP Agent**，不依赖外部 `acpx` CLI 或传输层。打开本地 Web 工作台，分屏并行工作，在不同机器之间切换，而不丢失对话上下文。
 
-## 五大核心能力
+## 六大核心能力
 
 | | |
 |---|---|
@@ -36,7 +36,8 @@ xacpx 是一个开源的 AI 编程工作台，为同时运行多个 Agent、多�
 | **Multi-Machine Remote Agent（跨机协同）** | 代码与文件留在本机 A，Agent 进程与模型额度运行在远端 B，通过 Relay Hub 加密直连。 |
 | **Seamless In-Thread Switching（Thread 内无缝热切）** | 在同一对话中随时切换模型、Agent 或执行机器。xacpx 始终只保留一个 Thread，在下一轮移动执行目标。 |
 | **One Thread Runtime（统一 Thread 运行时）** | Session、Direct、Group、Topic 与每一轮 Turn、重试、回执都落在同一个 SQLite Thread 模型与一套类型化 RPC 上。 | |
-| **Native ACP + Plugin Kernel（原生 ACP + 插件内核）** | 一个进程内原生 ACP 引擎、一个 Cordis 插件内核，以及可选频道插件。微信、飞书、Discord、元宝完全平权，按需安装。 |
+| **Native ACP + Plugin Kernel（原生 ACP + 插件内核）** | 一个进程内原生 ACP 引擎、一个 Cordis 4 插件内核，以及可选频道插件。微信、飞书、Discord、元宝完全平权，按需安装。 |
+| **Plugin Center + Agent-built UI（插件中心与对话造插件）** | 一键安装官方或任意 npm 插件；也可以让 Agent 现场生成并热装一个私有插件，在运行中的工作台里长出顶栏控件或抽屉。`?safe=1` 与离线 `xacpx plugin` CLI 保证白屏也能救回。 |
 
 ## 快速开始 —— 本地 Web 工作台
 
