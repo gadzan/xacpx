@@ -1,106 +1,62 @@
-# xacpx Group Usage Guide
+# Group Threads
 
-This guide covers two things: **when to delegate a single subtask versus when to open a task group**, and how to stop or clean up group work. The descriptions below stay consistent with the current command behavior of `/help group` / `/help orchestration`.
+Group work in xacpx is a Thread of kind `group`. There is no separate task-group or orchestration subsystem: members, routing, and handoffs are Thread state.
 
-> There is **no** `/group delete` and **no** `/groups clean`. To stop a group's unfinished work use `/group cancel <groupId>`; to clean up finished task records use `/tasks clean`.
+## Create a group
 
-## Delegate or open a group?
+- Web workbench: New Thread → Group, choose a workspace, add participants, then create.
+- Chat: `/thread new group <title>` creates the Thread; add participants from the Web workbench.
+- Programmatically: `threads.create({ kind: "group" })` followed by `participants.mutate({ action: "add", botId, role })`.
 
-The current session is the coordinator. A delegated subtask runs as an independent worker session.
+A group has a lead member and optional member/observer participants. Each participant is a profile with its own agent, model, effort, and optional instructions.
 
-| | Delegate one subtask | Open a task group |
-|---|---|---|
-| Command | `/dg <agent> <task>` (or `/delegate …`) | `/group new <title>`, then one `/group add <groupId> <agent> <task>` per piece |
-| Shape | One task, one worker | Several tasks, several workers |
-| Use when | The work is one well-defined piece; you want one result back | The work splits into mutually independent pieces that can run in parallel; you want to watch their progress together |
-| Approval | A delegated task can sit in `needs_confirmation` — check `/tasks`, then `/task approve <id>` or `/task reject <id>` | Same per-task approval inside the group |
+## Routing
 
-Rules of thumb:
+`DefaultRouterPlugin` selects who handles a Turn:
 
-- **One thing → delegate.** `/dg claude Review the 3 highest-risk points of the current plan`
-- **Several independent things → group.** `/group new review-batch`, then one `/group add` per piece.
-- **Dependent things → don't parallelize them.** If B needs A's result, delegate them in order instead of putting both in one group; a group is for work that can run at the same time.
-- **You can add a delegated task to an existing group:** `/delegate <agent> --group <groupId> <task>`.
-- **A role template can shape either path:** `/delegate <agent> --role <role> <task>` or `/group add <groupId> <agent> --role <role> <task>`.
+1. `@mentions` in the message select matching participants by name or agent.
+2. If `policy.collaboration` is `roundtable`, every enabled participant receives a WorkItem.
+3. Otherwise the current switch-target agent, then the lead.
 
-### Not the same "group" as a dashboard Group Conversation
+A plugin can return its own decision from a `thread/route` hook registered with `{ prepend: true }`, or an in-tree host can replace the router component entirely.
 
-The relay dashboard has a second kind of group: a Group Conversation — a persistent multi-bot conversation where members discuss in rounds (roundtable, 1–3 rounds) or work under automatic routing. That is a different system from the chat `/group` task groups above: it lives in the dashboard / Control API, not in `/group new`, and its members talk to each other (`group_send`) instead of reporting back to one coordinator session. If you want bots to discuss and collaborate with each other, use a Group Conversation; if you want parallel subtasks under your current session, use a chat task group. See [conversation-runtime.md](./conversation-runtime.md) for the conversation model.
+Update policy with the Web group settings or `policies.update`:
 
-## Remember two actions first
+| Field | Values |
+|---|---|
+| `routing` | `lead`, `automatic`, `manual` |
+| `collaboration` | `none`, `roundtable`, `dispatch` |
+| `memory` | `on`, `off` |
+| `isolation` | `shared`, `dedicated`, `worktree` |
 
-| Command | Effect | Affects running tasks? |
-|---|---|---|
-| `/group cancel <groupId>` | Stops the running work inside a task group | Yes |
-| `/tasks clean` | Removes finished tasks and stale worker bindings under the current coordinator | No |
+`isolation` is stored policy; the kernel currently executes in the Thread's workspace `cwd` and does not manage a worktree lifecycle.
 
-In one line:
+## Turns and work
 
-- **cancel**: stop the work first.
-- **clean**: remove finished task records that are already safe to discard.
+One user Turn fans out into one WorkItem per selected participant. Each WorkItem is executed by a lease-bound Attempt. The timeline shows the Turn, each participant's output, and any route/handoff event. `turns.runs.get` returns the Turn with its WorkItems and Attempts; `turns.trace.get` returns the trace.
 
-`/tasks clean` is **task-scoped, not group-scoped** — it sweeps finished tasks across the current coordinator rather than deleting a specific group shell. There is no command that deletes a single group.
+Cancelling:
 
-## `/group cancel <groupId>`
+- `/cancel` cancels the active Turn.
+- `turns.queue.cancel` removes a queued WorkItem; a running item is refused with `conflict`.
+- Archiving or deleting the Thread requires no active work.
 
-The goal of this command is not to "delete the task group", but to **stop the work still running in that group**.
+## Mentions and permissions
 
-It will:
+- A channel's `requireMention` setting decides whether a group message reaches the kernel at all.
+- The kernel routes an admitted message to the bound group Thread; it does not merge other chats into that Thread.
+- Permission requests follow the same fail-closed policy as a direct Thread. Without an interactive channel UI, the request is rejected.
 
-- Initiate cancellation for all unfinished tasks in the group
-- Skip tasks that have already finished
-- Keep the task group itself, so you can later keep inspecting it, finalize it, or make a result judgment
+## Switching inside a group
 
-Suitable for these scenarios:
+`threads.switch.set` sets the group's next target (`agent`, `model`, `effort`, `executionInstanceId`). It does not rewrite an in-flight Turn. To change which members exist, use `participants.mutate` / `participants.remove`.
 
-- You realize this group went in the wrong direction and want to stop it first
-- You want to keep the context, but don't want to keep executing
-- You're not yet sure whether the work is done, so let it wind down first
+## Legacy commands
 
-## `/tasks clean`
+The old `/group`, `/groups`, `/task`, `/tasks`, and `/later` commands were part of the retired orchestration service and are not registered. Use the Web workbench, `/thread`, and the RPCs above.
 
-This command is a **cleanup of finished task records** under the current coordinator. It removes:
+## Related documents
 
-1. **Finished tasks** (completed, failed, cancelled)
-2. **Stale worker bindings** that are no longer in use
-
-It will not touch tasks that are still executing, nor will it cancel running tasks for you. It is scoped to the current coordinator's main line and does not reach into other coordinators' tasks.
-
-Suitable for these scenarios:
-
-- You want to clear out the already-finished task records under the current main line in one go
-- You only care about the current coordinator's main line and don't want to touch other people's tasks across main lines
-
-If a group still has unfinished tasks, cancel them first with `/group cancel <groupId>`, then run `/tasks clean` to clear the finished records.
-
-## When to use which
-
-- **You just want to stop the work still running**: use `/group cancel <groupId>`
-- **You want to clear the already-finished task records under the current main line**: use `/tasks clean`
-
-To inspect before acting, use `/groups` to see groups and their status, `/group <id>` for one group's details, and `/tasks` (optionally `/task <id>`) to review individual tasks.
-
-## Minimal decision flow
-
-1. Is this group still running work you no longer want?
-   - Yes: first `/group cancel <groupId>`, then wait for the running tasks to stop
-   - No: continue to the next step
-2. Do you want to tidy up finished task records?
-   - Yes: run `/tasks clean` to remove finished tasks and stale bindings under the current coordinator
-   - No: nothing else to do; the group is kept for inspection
-
-## Examples
-
-```text
-/dg claude Review the 3 highest-risk points of the current plan   # one thing: delegate
-/group new review-batch                                            # several independent things: group
-/group add review-batch claude Review the interface design
-/group add review-batch codex --role reviewer Review test coverage
-/group cancel review-batch   # stop the unfinished work in review-batch (group is kept)
-/tasks clean                 # remove finished tasks and stale bindings under this coordinator
-```
-
-If, when looking at `/group` details, you find:
-
-- The group still has running tasks: cancel first with `/group cancel <groupId>`
-- The group has no live tasks left: run `/tasks clean` to clear the finished records
+- [Thread runtime](./conversation-runtime.md)
+- [RPC surface](./control-module.md)
+- [Plugin development](./plugin-development.md)

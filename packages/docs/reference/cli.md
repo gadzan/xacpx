@@ -26,8 +26,7 @@ xacpx agent | agents  list | add | rm | templates
 xacpx adapter  list | check | update | set | reset | registry | preinstall | uninstall
 xacpx workspace | ws  list | add [name] [--raw] | rm <name>
 xacpx later | lt  list | cancel <id>
-xacpx mcp-stdio [--coordinator-session <s>] [--source-handle <h>] [--workspace <name>]
-xacpx session  inspect <alias> | recover <alias> --expected-generation <gen> [--accept-legacy-orphan-risk]
+xacpx mcp-stdio
 xacpx orphans kill --confirm
 ```
 
@@ -42,7 +41,7 @@ xacpx orphans kill --confirm
 | `xacpx restart` | Restart the background instance so channel/config changes take effect |
 | `xacpx version` | Show the current version |
 
-The first time you run `xacpx start` or `xacpx run` with no sessions, workspaces, or plugins, the CLI asks whether to register the current directory as a workspace and lets you pick a built-in agent template, then creates the initial Agent session through the normal session-creation flow.
+The first time you run `xacpx start` or `xacpx run` with no workspaces or plugins, the CLI asks whether to register the current directory as a workspace and lets you pick a built-in agent template. It then creates the initial Direct Thread through the normal `threads.create` path.
 
 ## Updating — `xacpx update`
 
@@ -128,7 +127,7 @@ xacpx doctor --fix
 - `--smoke` additionally runs a minimal real transport-level prompt check.
 - `--agent` / `--workspace` only affect `--smoke`.
 - Without `--smoke`, the related checks show as `SKIP`.
-- `--fix` applies safe local repairs (runtime dir permissions, stale consumer locks, invalid state records) and re-runs the affected checks. Repairs that mutate state are withheld while the daemon runs ("stop the daemon first").
+- `--fix` applies the two safe repairs doctor exposes (runtime dir permissions, stale daemon lock) and re-runs the affected checks. Everything else is report-only.
 
 ## Workspaces — `xacpx workspace`
 
@@ -150,6 +149,8 @@ xacpx ws rm backend
 ```
 
 `workspace add` always registers the **current terminal directory**. Names with spaces/Chinese/etc. are normalized to `[a-zA-Z0-9._-]+` (e.g. `My Project` → `My-Project`), with `-2`, `-3` appended on collisions. Use `--raw` to keep the original name; then `rm` / `--ws <name>` need quoting, e.g. `xacpx workspace rm "My Project"`.
+
+`workspace rm` refuses while the daemon is running or its state is indeterminate. Stop the daemon first, or remove the workspace through the Web workbench / `workspaces.mutate` RPC. Even with the daemon stopped, removal refuses while SQLite still has Threads or profiles referencing it.
 
 ## Agents — `xacpx agent`
 
@@ -175,20 +176,13 @@ Most templates only set `driver`. `hermes` uses a bundled ACP shim; `antigravity
 
 ## MCP server — `xacpx mcp-stdio`
 
-Exposes xacpx's multi-agent orchestration to external MCP hosts (Codex / Claude Code) as a stdio MCP server.
+Exposes the kernel's in-process MCP tool registry to external MCP hosts (Codex / Claude Code) over stdio.
 
 ```bash
 xacpx mcp-stdio
-xacpx mcp-stdio --coordinator-session <session> --source-handle <handle> --workspace <name>
 ```
 
-| Flag | Description |
-|---|---|
-| `--coordinator-session <s>` | Bind the MCP server to a specific coordinator session |
-| `--source-handle <h>` | Source handle for the coordinator binding |
-| `--workspace <name>` | Default workspace for delegated workers |
-
-For identity rules, `workingDirectory` semantics, the full tool list, and troubleshooting, see [External MCP Coordinator](/reference/external-mcp).
+It takes no coordinator/source/workspace flags. Tools include `threads.list`, `threads.members`, `threads.send`, `workspaces.list`, `remote.agents.list`, `files.read`, and `files.write`. For the tool list and protocol notes, see [External MCP](/reference/external-mcp).
 
 ## Relay hub — `xacpx-relay`
 

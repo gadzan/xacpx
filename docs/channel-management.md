@@ -7,7 +7,7 @@ xacpx can run a local Web workbench and multiple optional message channels at th
 - `feishu`: Feishu channel, provided by `@ganglion/xacpx-channel-feishu`, uses the `App ID` / `App Secret` of a Feishu custom (self-built) app.
 - `yuanbao`: Yuanbao channel, provided by `@ganglion/xacpx-channel-yuanbao`, uses `appKey` / `appSecret`, with the Yuanbao signing and WebSocket gateway built in.
 - `discord`: Discord channel, provided by `@ganglion/xacpx-channel-discord`, uses a Discord **Bot Token** and the Gateway; the bot is installed into a server rather than QR-paired.
-- `relay`: Relay Hub connector, provided by `@ganglion/xacpx-channel-relay`, connects this machine to a multi-machine Web dashboard.
+- `relay`: Relay Hub connector, provided by `@ganglion/xacpx-channel-relay`, connects this machine to a multi-machine Web workbench.
 
 Everyday users can start with the local Web workbench in the README. This document records channel configuration, pairing, multi-account management, and troubleshooting.
 
@@ -213,11 +213,12 @@ xacpx channel add feishu --no-restart
 After adding the bot to a conversation, send the same xacpx commands in Feishu as in WeChat:
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
+/help
 /help
 ```
 
-After that, just send plain text to enter the current session.
+After that, just send plain text to enter the current Thread.
 
 ---
 
@@ -377,7 +378,7 @@ xacpx restart
 
 > `xacpx plugin doctor` runs a shallow Discord config check (missing/short token, local `intents.messageContent`). It is **not** a live token/Gateway probe. Confirm the real connection via the daemon startup log, the bot showing online, and a test message.
 
-In Discord, from the allowlisted account: send `/help`, then `/ss codex -d /absolute/path/to/repo`, then plain text and expect an agent reply. DMs don't require a mention; server messages do (by default).
+In Discord, from the allowlisted account: send `/help`, then `/thread new session my-project`, then plain text and expect an agent reply. DMs don't require a mention; server messages do (by default).
 
 ### Discord Multi-Account (Multiple Bots in One Channel)
 
@@ -496,7 +497,7 @@ xacpx channel set-reply-mode feishu final
 xacpx restart
 ```
 
-`channels[].replyMode` 覆盖全局 `channel.replyMode`，但仍低于会话级 `/replymode`。优先级：会话覆盖 → 频道默认 → 全局默认 → `verbose`。`/config set channels.<id>.replyMode` 是运行时热改路径；`xacpx channel set-reply-mode` 改盘后需 `xacpx restart` 生效。
+`channels[].replyMode` 覆盖全局 `channel.replyMode`。优先级：频道默认 → 全局默认 → `verbose`。用 `xacpx channel set-reply-mode` 写入配置，之后需 `xacpx restart` 生效；当前没有运行时热改命令，也没有 Thread 级覆盖。
 
 For the full field descriptions, see: [docs/config-reference.md](./config-reference.md).
 
@@ -571,10 +572,10 @@ Field descriptions:
 
 When troubleshooting, always use `xacpx channel show feishu` to see whether each account is recognized (`appSecret` is still masked to `***`).
 
-> ⚠️ **Changing `defaultAccount` causes old chatKeys to lose routing**: sessions in the state file store the chatKey prefix (such as `feishu:default:oc_xxx`). If you change `defaultAccount` from `default` to another value and do **not** keep an `accounts.default` with the same name, old sessions will be unable to send or receive because `feishu account "default" is not started`. Two ways out:
+> ⚠️ **Changing `defaultAccount` causes old chatKeys to lose routing**: `channel_threads` rows store the chatKey prefix (such as `feishu:default:oc_xxx`). If you change `defaultAccount` from `default` to another value and do **not** keep an `accounts.default` with the same name, old Threads cannot send or receive because `feishu account "default" is not started`. Two ways out:
 >
 > - Keep `accounts.default` (recommended, zero migration): you can change `defaultAccount` however you like, as long as `accounts.default` always exists.
-> - Re-attach the old sessions to the chatKey prefix of the new accountId, or simply clear the old session state and start over.
+> - Delete the old `channel_threads` binding and bind the chat to a new Thread.
 
 ### Feishu DM/Group Admission Policy
 

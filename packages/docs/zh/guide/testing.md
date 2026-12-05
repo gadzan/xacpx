@@ -1,112 +1,76 @@
 # 测试
 
-## 测试命令
-
-运行完整的默认测试套件（TypeScript 类型检查 + 所有单元测试）：
+## 命令
 
 ```bash
-npm test
+npm test                              # 类型检查 + tests/unit
+npm run test:unit                     # 同一 runner
+npm run test:smoke                    # 真实 agent/频道环境
+bun run --cwd packages/web test       # Vue 工作台单元测试
+bun run --cwd packages/web test:e2e   # Playwright，mock /api/* 与 /ws/rpc
+bun run build                         # dist/cli.js、plugin-api、adapter guards
 ```
 
-等同于：
-
-```bash
-npx tsc --noEmit
-node ./scripts/run-tests.mjs
-```
-
-显式运行单元测试（与 `npm test` 行为相同）：
-
-```bash
-npm run test:unit
-```
-
-运行冒烟测试（需要真实环境，详见[冒烟测试](#冒烟测试)）：
-
-```bash
-npm run test:smoke
-```
-
-构建 CLI（用于构建验证，以及运行冒烟测试前的准备）：
-
-```bash
-bun run build
-```
-
-本地试运行（无需微信账号或凭据）：
-
-```bash
-bun run dry-run --chat-key wx:test -- "/status"
-```
-
-传入多条命令以模拟对话序列：
-
-```bash
-bun run dry-run --chat-key wx:test -- "/session new demo --agent codex --ws backend" "/status"
-```
+`npm test` 先运行 `npx tsc --noEmit`，再由 `node ./scripts/run-tests.mjs` 跑 `tests/unit/**/*.test.ts`。
 
 ## 单元测试
 
-单元测试位于 `tests/unit/`，目录结构与 `src/` 保持镜像。其特点为：
+单元测试放在 `tests/unit/`，目录镜像 `src/`。它们必须稳定且不依赖外部服务：不启动真实 agent 进程，不登录微信，不访问网络。
 
-- 稳定且可重复
-- 无外部环境依赖（不依赖真实 `acpx`、不需要真实微信登录、不需要网络）
-- 由 `npm test` 和 `npm run test:unit` 均可运行
+规则：
 
-测试文件遵循 `*.test.ts` 命名约定。
+1. 新测试默认放 `tests/unit/`，镜像源码子目录。
+2. 文件名使用 `*.test.ts`。
+3. 不要在仓库根目录留下临时脚本。
+4. 真实环境测试不要放进默认套件。
 
-`npm test` 会在测试前先执行 TypeScript 类型检查（`npx tsc --noEmit`）。若类型检查失败，测试不会运行。
+Web 工作台是唯一的包级例外：Vue 与 jsdom 测试位于 `packages/web/src/__tests__/`，因为它们需要 Vite 的 Vue 转换与该包的 Vitest 配置。
 
-**新增单元测试的规范：**
+## Smoke 测试
 
-1. 将新测试放在 `tests/unit/` 中，目录结构与被测代码的 `src/` 子目录保持镜像。
-2. 测试文件命名为 `*.test.ts`。
-3. 不要将临时调试脚本放在仓库根目录。
-4. 不要将真实环境测试放入单元测试套件。
+`tests/smoke/` 验证真实 ACP agent 启动、带凭据的回合与真实频道适配器，不属于 `npm test`。常见要求：
 
-## 冒烟测试
-
-冒烟测试位于 `tests/smoke/`，不包含在默认的 `npm test` 运行中。它们用于验证真实环境下的行为，可能需要：
-
-- 真实的 `acpx` 会话
-- 真实的 bridge 子进程
-- 真实的微信登录流程或实时聊天频道
-- 外部网络访问、本地 agent 运行时，或扫码操作
-
-配置好所需环境后，单独运行冒烟测试：
+- 已安装并登录的 agent（Codex、Claude Code、OMP、Gemini、OpenCode 等）
+- 频道相关用例需要配置好的频道
+- 部分用例需要外网、本地 GUI 或扫码
 
 ```bash
 npm run test:smoke
+xacpx doctor --smoke --agent codex --workspace backend --verbose
 ```
 
-**不要将冒烟测试纳入默认套件。** 不同机器和 CI runner 的环境差异使其不适合作为自动门禁。
+## Dry run
 
-## 本地试运行
-
-试运行模式无需任何外部凭据即可模拟聊天对话，是开发过程中验证命令路由、会话状态逻辑和响应格式的最快方式：
+Dry-run 不需要凭据即可模拟聊天，是检查命令路由与回复格式最快的方式：
 
 ```bash
 bun run dry-run --chat-key wx:test -- "/status"
-bun run dry-run --chat-key wx:test -- "/session new demo --agent codex --ws backend" "/status"
+bun run dry-run --chat-key wx:test -- "/thread new session demo" "/status"
 ```
 
-`--` 后的每个字符串作为独立的聊天消息按顺序发送。`--chat-key wx:test` 标识模拟的聊天上下文。
+`--` 后的每个字符串是一条聊天消息。
 
-## 测试目录结构
+## 目录
 
 ```text
 tests/
-  unit/         默认测试套件；镜像 src/ 目录结构
-  integration/  保留用于跨模块测试（尚未强制执行）
-  smoke/        真实环境测试；不包含在默认运行中
-  helpers/      共享测试工具、fixture 构建器及仅测试用的工具
+  unit/         默认套件；镜像 src/
+  integration/  预留的跨模块测试
+  smoke/        真实环境测试
+  helpers/      共享 fixture 与测试工具
 scripts/
-  run-tests.mjs npm test 调用的测试运行器
-src/            仅生产代码——不放测试文件
+  run-tests.mjs 默认 runner
+packages/web/
+  src/__tests__/ Vitest（Vue/jsdom）
+  e2e/           Playwright
+src/            仅生产代码
 ```
 
-**`tests/integration/`** 保留用于明确依赖多个模块跨边界协作、不适合放入 `tests/unit/` 的测试，目前尚未强制执行。
+`tests/integration/` 用于确实跨模块的测试。`tests/helpers/` 存放共享 fixture；先内联，确认复用后再提取。
 
-**`tests/helpers/`** 存放共享工具和 fixture 构建器。小型辅助函数可以内联在单个测试文件中；当多个文件需要复用时再提取到 `tests/helpers/`。
+新增测试类型时，在 `tests/` 下增加子目录，不要把测试放回 `src/`。
 
-未来新增测试类型时，请在 `tests/` 下新建子目录，而不是将测试文件放回 `src/`。
+## 相关
+
+- [贡献指南](/zh/development/contributing)
+- [代码地图](/zh/development/code-wiki)

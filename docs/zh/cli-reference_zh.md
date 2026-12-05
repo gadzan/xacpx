@@ -44,15 +44,14 @@ xacpx start
 | `xacpx adapter list --installed` | 列出本地 adapter release 与当前 active release |
 | `xacpx adapter uninstall <codex\|claude> <release-id>` | 删除非 active、无引用的 release；引用读取不确定时拒绝删除 |
 | `xacpx orphans kill --confirm` | 人工确认后，按 fail-closed 规则尝试清理耐久的 Windows orphan 记录 |
-| `xacpx session inspect <alias>` | 查看物理 worker fence、generation、containment 以及共享它的别名 |
-| `xacpx session recover <alias> --expected-generation <generation> [--accept-legacy-orphan-risk]` | 在核查所有权证据后恢复离线的 worker fence |
+| `xacpx mcp-stdio` | 通过 stdio 向外部 MCP host 暴露内核 MCP 工具注册表 |
 | `xacpx workspace list` | 查看本机已注册的 workspace |
 | `xacpx workspace add [name] [--raw]` | 把当前目录注册成 workspace；不传 `name` 时使用当前目录名，含特殊字符的名称会被自动规范化 |
 | `xacpx workspace rm <name>` | 删除 workspace |
 | `xacpx later list` / `xacpx lt list` | 在终端查看本机待执行定时任务 |
 | `xacpx later cancel <id>` / `xacpx lt cancel <id>` | 在终端取消本机待执行定时任务 |
 
-首次运行 `xacpx start` 或 `xacpx run` 时，如果没有会话、workspace 和插件，CLI 会询问是否把当前目录创建为 workspace，并选择一个内置 agent 模板；服务启动后会通过正常会话创建流程创建初始会话。
+首次运行 `xacpx start` 或 `xacpx run` 时，如果没有 workspace 或插件，CLI 会询问是否把当前目录创建为 workspace，并选择一个内置 agent 模板。随后通过正常的 `threads.create` 路径创建初始 Direct Thread。
 
 `workspace` 也可以简写为 `ws`：
 
@@ -62,23 +61,13 @@ xacpx ws list
 xacpx ws rm backend
 ```
 
-## `session` 恢复 CLI
+## `orphans` CLI
 
 ```bash
-xacpx session inspect backend
-xacpx session recover backend --expected-generation <generation-from-inspect>
-xacpx session recover backend --expected-generation <generation-from-inspect> --accept-legacy-orphan-risk
+xacpx orphans kill --confirm
 ```
 
-恢复前先停止正在运行的前台或后台 runtime。`recover` 会持有 runtime consumer lock，当另有 runtime 持有它时拒绝执行。`inspect` 是时间点读取。两条命令都通过配置的 session transport 解析别名，并显示物理 fence key 以及共享该 fence 的其他别名；恢复作用于那个共享的物理目标。
-
-恢复要求精确的被 inspect 的 generation 和已证明消失的 worker 身份，包括已 discharge 和已 spool 的 fence。已 spool 的 fence 还要求残留记录可读，且该 generation 没有待处理的记录。任何携带 Job 证据的 Windows fence 都要求规范代（canonical generation）的 Job 为空或不存在，且 supervisor 可证明已消失；已 attest 的 admitted fence 还要求其 worker 已消失。supervisor 只有在宿主持久化其出生记录之后才被授权创建 Job，因此没有记录 supervisor 的声明不可能执行过任何操作，而仍然存活的已记录 supervisor 即使 Job 不存在也会阻止恢复。活跃或未知的证据会拒绝恢复。恢复仅限 Windows：POSIX runtime 通过进程组门（process-group gate）discharge 其 fence。没有 Job 名的声明保持仅自动（automatic-only）。
-
-当 runtime 在线时不需要这个 CLI：在线 delete/close 路径会从 quiescence 探针应用同样的证明并自行 discharge fence——对已证明消失的所有者，陈旧的 `claiming`/`owned` fence 会被处理；一旦 supervisor 可证明消失且该代的 Job 为空或不存在，陈旧的 `admitted` fence 也会被处理（已 attest 的记录还需要其 worker 出生记录消失）。活跃、未知或无 Job 证据的记录在那里继续被拒绝，这时才轮到 `recover` 上场。
-
-没有 Job 证据的遗留 admitted fence 需要 `--accept-legacy-orphan-risk`、已证明消失的 worker 身份和可读且无待处理的残留记录。这明确接受了后代进程比记录的 worker 活得更久的风险。该标志不会覆盖活跃 worker、未知身份、畸形的残留证据或不完整的 Job 遏制证明。
-
-这些命令使用 runtime 的常规 fence 目录设置。`--fence-dir <path>` 覆盖 fence 目录；`--durable-dir <path>` 选择其 `worker-fences` 子目录。恢复在改动 fence 前会写一份保留 fence 字节的独占备份和一个单独的 JSON 审计文件。审计先记录一次尝试，只在成功退役后才记录 `applied`。两个文件都保留以备诊断。
+人工审查后按 fail-closed 规则清理 Windows 孤儿记录。它不靠裸 PID 猜测；没有 handle-stable 身份证据的记录需要显式恢复。当前 CLI 没有 `xacpx session inspect/recover` 命令。
 
 ## `workspace` CLI
 
@@ -105,18 +94,17 @@ xacpx ws list
 xacpx ws rm frontend
 ```
 
-注册后，你可以在 Web 工作台或已连接频道里直接使用：
+注册后，你可以在 Web 工作台使用，或从已连接频道创建 Thread：
 
 ```text
-/ss codex --ws backend
-/ss new claude --ws frontend
+/thread new session my-project
 ```
 
-注意：`workspace add` 总是注册**当前终端所在目录**。如果不传名称，会用当前目录名作为 workspace 名称。含空格、中文等字符的名称会被自动规范化为 `[a-zA-Z0-9._-]+`（例如目录 `My Project` 会保存为 `My-Project`），重名时追加 `-2`、`-3`。如需保留原始名称，加 `--raw`；之后 `xacpx workspace rm`、`/ws rm`、`--ws <name>` 都需要用引号引用，例如 `xacpx workspace rm "My Project"`。
+注意：`workspace add` 总是注册**当前终端所在目录**。如果不传名称，会用当前目录名作为 workspace 名称。含空格、中文等字符的名称会被自动规范化为 `[a-zA-Z0-9._-]+`（例如目录 `My Project` 会保存为 `My-Project`），重名时追加 `-2`、`-3`。如需保留原始名称，加 `--raw`；之后 `xacpx workspace rm` 与 `--ws <name>` 都需要用引号引用，例如 `xacpx workspace rm "My Project"`。
 
-如果一个非空名称在规范化后丢掉了所有字符（例如 `测试项目`），它生成的名称是 `workspace-<8hex>`，由修剪后的原始输入一致地派生。不同的名称仍可能碰撞，因此既有的数字后缀分配规则同样适用。已注册的 workspace 名称和目录路径不会被重命名。
+如果一个非空名称在规范化后丢掉了所有字符（例如 `测试项目`），它生成的名称是 `workspace-<8hex>`，由修剪后的原始输入一致地派生。不同的名称仍可能碰撞，因此既有的数字后缀分配规则同样适用。已注册的 workspace 名称和目录路径不会被重命名。CLI 只有 `workspace list`、`workspace add`、`workspace rm`；重命名是 Web / `workspaces.mutate` 操作。
 
-`workspace rm` 在 xacpx daemon 运行中（或状态不确定时）会拒绝执行。daemon 持有自己的配置快照和会话绑定，而这个终端 CLI 没有可用的 control IPC 删除工作区，直接改 `config.json` 会与进行中的委派竞态。请改用控制台 `/workspace rm` 或 Control API，或先执行 `xacpx stop`。即使 daemon 已停止，如果 `state.json` 仍有 session 或 worker binding 引用该工作区，也会拒绝；请先通过 daemon 移除这些记录。
+`workspace rm` 在 daemon 运行中（或状态不确定时）会拒绝执行：daemon 持有自己的配置快照，而终端 CLI 没有删除线上工作区的 control IPC。请先 `xacpx stop`，或改用 Web 工作台 / `workspaces.mutate` RPC。即使 daemon 已停止，如果 SQLite 仍有 Thread 或 profile 引用该工作区，也会拒绝；请先删除或迁移这些记录。
 
 ## `agent` CLI
 
@@ -147,7 +135,7 @@ hermes, iflow, kilocode, kimi, kiro, mcode, mux, octomind, omp,
 opencode, pool, qoder, qwen, reasonix, trae, zeroclaw
 ```
 
-多数模板只写入 `driver`。受管的 `codex` 和 `claude` adapter 由 xacpx 提供精确的 npx pin；其他启动命令来自 `src/acp/agent-registry.ts` 中的启动表。例如 `/agent add kimi` 会保存 `{ "driver": "kimi" }`。`hermes` 不在该表中，因此 xacpx 会在启动时注入内置 ACP shim 命令（不会向配置写入额外字段，详见 [config-reference_zh.md](./config-reference_zh.md)）。`omp` 和 `reasonix` 也不在上游表中，但它们的本地 CLI 通过 `<bin> acp` 暴露 ACP，因此 xacpx 直接启动它们。配置字段见 [config-reference_zh.md](./config-reference_zh.md)。
+多数模板只写入 `driver`。受管的 `codex` 和 `claude` adapter 由 xacpx 提供精确的 npx pin；其他启动命令来自 `src/acp/agent-registry.ts` 中的启动表。例如 `xacpx agent add kimi` 会保存 `{ "driver": "kimi" }`。`hermes` 不在该表中，因此 xacpx 会在启动时注入内置 ACP shim 命令（不会向配置写入额外字段，详见 [config-reference_zh.md](./config-reference_zh.md)）。`omp` 和 `reasonix` 也不在上游表中，但它们的本地 CLI 通过 `<bin> acp` 暴露 ACP，因此 xacpx 直接启动它们。配置字段见 [config-reference_zh.md](./config-reference_zh.md)。
 
 ## `adapter` CLI
 
@@ -186,7 +174,7 @@ xacpx doctor --fix
 - `--smoke` 会额外执行一次真实 transport 级别的最小 prompt 检查
 - `--agent` / `--workspace` 只影响 `--smoke`
 - 如果不传 `--smoke`，相关检查会显示为 `SKIP`
-- `--fix` 会执行安全的本地修复（运行时目录权限、残留锁、无效 state 记录）并重新检查；daemon 运行期间会扣留改动状态的修复，详见 [doctor-command_zh.md](./doctor-command_zh.md)
+- `--fix` 会执行 doctor 暴露的两项安全本地修复（运行时目录权限、陈旧 daemon 锁）并重新检查；其余只报告，详见 [doctor-command_zh.md](./doctor-command_zh.md)
 
 ## `update`
 

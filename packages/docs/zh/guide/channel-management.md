@@ -13,7 +13,7 @@ xacpx 可以同时运行本地 Web 工作台和多个可选聊天频道。每个
 - `feishu` — 由 `@ganglion/xacpx-channel-feishu` 提供。使用飞书自建应用的 App ID 和 App Secret 进行配置。详见[飞书频道](/zh/plugins/feishu)。
 - `yuanbao` — 由 `@ganglion/xacpx-channel-yuanbao` 提供。使用 `appKey` 和 `appSecret` 配置，内置元宝请求签名和 WebSocket 网关。详见[元宝频道](/zh/plugins/yuanbao)。
 - `discord` — 由 `@ganglion/xacpx-channel-discord` 提供。使用 Discord **Bot Token** 与 Gateway 配置；机器人是安装进服务器的，而非扫码配对。详见[Discord 频道](/zh/plugins/discord)。
-- `relay` — 由 `@ganglion/xacpx-channel-relay` 提供，把本机接入多机器看板。
+- `relay` — 由 `@ganglion/xacpx-channel-relay` 提供，把本机接入多机器 Web 工作台。
 
 第三方频道可以作为外部 npm 插件包进行分发。
 
@@ -225,7 +225,7 @@ xacpx channel rm feishu --account ops
 
 迁移到 `accounts.default` 中的字段：`appId`、`appSecret`、`domain`、`requireMention`、`dmPolicy`、`groupPolicy`、`allowFrom` 以及所有未识别的字段。
 
-> **修改 `defaultAccount` 会破坏现有的 chatKey。** 状态记录中保存了如 `feishu:default:oc_xxx` 这样的 chatKey 前缀。如果你在重命名默认账号时没有保留 `accounts.default` 别名，现有会话将报错"feishu account 'default' is not started"。建议：始终保留 `accounts.default` 作为稳定别名。
+> **修改 `defaultAccount` 会破坏现有的 chatKey。** `channel_threads` 行保存了如 `feishu:default:oc_xxx` 这样的 chatKey 前缀。如果你在重命名默认账号时没有保留 `accounts.default` 别名，现有 Thread 将报错"feishu account 'default' is not started"。建议：始终保留 `accounts.default` 作为稳定别名，或删除旧绑定并把聊天重新绑到新 Thread。
 
 **手动 JSON 等效配置：**
 
@@ -301,7 +301,7 @@ xacpx channel rm yuanbao --account ops
 
 ChatKey 格式为 `yuanbao:<accountId>:<chatType>:<target>`，其中 `chatType` 为 `direct` 或 `group`。
 
-> **修改 `defaultAccount`** 会带来与飞书相同的 chatKey 路由问题。保留 `accounts.default` 作为别名，以避免破坏现有会话。
+> **修改 `defaultAccount`** 会带来与飞书相同的 chatKey 路由问题。保留 `accounts.default` 作为别名，以避免破坏现有 Thread。
 
 ## 删除频道
 

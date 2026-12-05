@@ -1,12 +1,98 @@
-# Channel Plugin Development
+# Plugin Development
 
 ## Overview
 
-xacpx turns message channels into npm plugins. A channel plugin is an npm package that exports an `XacpxPlugin` object (the legacy name `WeacpxPlugin` also works) declaring one or more `ChannelPluginDefinition` entries. When the daemon starts, it reads `plugins[]` from `~/.xacpx/config.json`, dynamically imports each enabled plugin package from `~/.xacpx/plugins/node_modules/<plugin-name>`, and registers its channel factories and CLI providers.
+xacpx has two extension surfaces:
 
-> **Rename note (0.8.0):** The project was renamed from `weacpx` to `xacpx`. Import from `xacpx/plugin-api`, declare `xacpx` as the peer dependency, and prefer the new names `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions` in new plugins. For backward compatibility, the legacy names `WeacpxPlugin` / `minWeacpxVersion` / `compatibleWeacpxVersions` are still recognized by the core (when both are declared, the new names take precedence). Published plugins that use the old names continue to work without any changes.
+- **Channel plugins** are npm packages that connect a messaging platform. A channel plugin exports an `XacpxPlugin` object (the legacy name `WeacpxPlugin` also works) declaring one or more `ChannelPluginDefinition` entries. When the daemon starts, it reads `plugins[]` from `~/.xacpx/config.json`, dynamically imports each enabled package from `~/.xacpx/plugins/node_modules/<plugin-name>`, and registers its channel factories and CLI providers.
+- **Kernel blocks** are Cordis components registered through `BootXacpxKernelOptions.plugins`. They add RPCs, slash commands, MCP tools, services, routing hooks, or channel registrations. Their lifecycle belongs to the kernel, and the Web workbench can enable, disable, and configure them at runtime.
 
-This reference covers everything needed to write, test, and publish a channel plugin: all types, methods, fields, and error codes.
+This reference covers the channel package contract and the kernel block contract. The repo-level source of truth is `docs/plugin-development.md`.
+
+## Kernel blocks
+
+The kernel is a Cordis service graph. A block's constructor receives the context and optional config; `static inject` names the services it needs. Everything registered through `ctx` belongs to that component's fiber and is disposed when the block is disabled or unloaded.
+
+```ts
+import {
+  Context,
+  Service,
+  defineRpc,
+  s,
+  type KernelPluginDefinition,
+} from "xacpx/plugin-api";
+
+class HelloBlock extends Service {
+  static inject = ["rpc", "commands", "mcp"] as const;
+
+  constructor(ctx: Context, private readonly config: { greeting?: string } = {}) {
+    super(ctx, "hello");
+
+    ctx.rpc.register(
+      defineRpc(
+        "plugin.hello.echo",
+        "hello",
+        s.object({ text: s.string().max(2_000) }),
+        s.object({ text: s.string(), greeting: s.string() }),
+      ),
+      ({ text }) => ({ text, greeting: this.config.greeting ?? "hello" }),
+    );
+
+    ctx.commands.register(
+      { name: "/hello", description: "Say hello through the kernel block" },
+      () => `${this.config.greeting ?? "hello"} from xacpx`,
+    );
+
+    ctx.mcp.registerTool(
+      {
+        name: "hello_echo",
+        description: "Echo text back with a greeting",
+        inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+      },
+      (input) => ({ input, greeting: this.config.greeting ?? "hello" }),
+    );
+
+    ctx.on("thread/turn.before", (event) => {
+      // Observe or annotate an accepted Turn before routing.
+      void event.threadId;
+    });
+
+    ctx.on("thread/route", (event) => {
+      if (event.target?.agent !== "hello") return;
+      return { agent: "codex" };
+    }, { prepend: true });
+  }
+}
+
+export const helloPlugin: KernelPluginDefinition = {
+  id: "hello",
+  name: "Hello block",
+  version: "1.0.0",
+  component: HelloBlock,
+};
+```
+
+`thread/route` uses `ctx.bail`: the first non-`undefined` decision wins, and `DefaultRouterPlugin` is mounted before third-party blocks. Register a routing hook with `{ prepend: true }` to decide before the default router; return `undefined` to fall through. A decision selects members only (`memberIds` or `agent`); model, effort, and machine stay on the Thread switch target.
+
+Register the definition when booting the kernel (in-tree, or by an embedder that vendors the kernel):
+```ts
+import { bootXacpxKernel } from "./kernel/bootstrap.js";
+import { helloPlugin } from "./my-block.js";
+
+const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
+```
+
+What this gives you:
+
+- `plugin.hello.echo` is callable through `POST /api/rpc`, `POST /api/instances/:id/rpc`, and the Web client.
+- `/hello` appears in `/help` and every channel's command hints.
+- `hello_echo` appears in `plugin.mcp.list` for agents using the xacpx MCP server.
+- Disabling the block through `plugins.set` or the Web `PluginsPanel` disposes its RPC, command, tool, and listeners in one effect.
+- Config passed on enable reaches the component constructor.
+
+> Kernel blocks are registered programmatically, in-tree or by an embedder. Channel plugins are the npm-installable surface today; `plugins.list` / `plugins.set` operate on whatever definitions the host registered.
+
+> **Rename note (0.8.0):** imports come from `xacpx/plugin-api`. Prefer `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`; the legacy names remain recognized for published plugins.
 
 ## Package shape
 
@@ -60,8 +146,8 @@ import {
 
 // New name (preferred):
 const plugin: XacpxPlugin = {
-  apiVersion: WEACPX_PLUGIN_API_VERSION,       // currently fixed at 1
-  minXacpxVersion: WEACPX_PLUGIN_MIN_CORE_VERSION, // e.g. "0.5.0"
+  apiVersion: XACPX_PLUGIN_API_VERSION,            // currently fixed at 1
+  minXacpxVersion: XACPX_PLUGIN_MIN_CORE_VERSION,  // e.g. "0.5.0"
   channels: [/* ... */],
 };
 
@@ -200,27 +286,9 @@ Interactive channels (WeChat QR scan) block here until login completes. If your 
 
 **`createConsumerLock?(options?)`** — Optional. Implement if your channel needs **process-level mutual exclusion** (e.g., a single WeChat account that can only be connected from one xacpx process at a time). See `ConsumerLock` below.
 
-**`configureOrchestration?(callbacks)`** — Optional. Called by the daemon when wiring the orchestration service; provides `markTaskNoticeDelivered` and `markTaskNoticeFailed` callbacks. If your channel supports `notifyTaskCompletion`, store these callbacks and call them on delivery success/failure.
+**`configureOrchestration?(callbacks)`**, **`notifyTaskCompletion(task)`**, **`notifyTaskProgress(task, text)`**, **`sendCoordinatorMessage(input)`** — **Legacy.** The Cordis kernel does not construct an orchestration service or call these methods. Scheduled and grouped work runs through Threads, and the workbench reads the timeline directly. Implement `notifyTaskCompletion` / `notifyTaskProgress` as no-ops and omit `configureOrchestration` in new plugins; keep the signatures only when an existing plugin must still compile.
 
-**`notifyTaskCompletion(task)`** — Called by the orchestration service to notify the user that a worker task finished. Route by checking `task.chatKey`. Call `markTaskNoticeDelivered(taskId, accountId)` on success, `markTaskNoticeFailed(taskId, errorText)` on failure. If `task.chatKey` doesn't belong to your channel (check the prefix), return immediately — the daemon broadcasts to all channels.
-
-**`notifyTaskProgress(task, text)`** — Heartbeat notification (default every 60 s, controlled by `progressHeartbeatSeconds`). Write an empty implementation if your channel doesn't support mid-stream heartbeats.
-
-**`sendCoordinatorMessage(input)`**
-
-```ts
-export interface CoordinatorMessageInput {
-  coordinatorSession: string;
-  chatKey: string;
-  accountId?: string;
-  replyContextToken?: string;
-  text: string;
-}
-```
-
-Called by the orchestration service to send a text message to the coordinator session's channel. `replyContextToken` is a reply context handle (used by Feishu/Yuanbao to quote a parent message) and may be ignored.
-
-**`sendScheduledMessage?(input)`** — Optional. Deliver a scheduled/background turn's output. Implement it only if your channel routes scheduled-turn results differently from ordinary inbound replies; otherwise omit it.
+**`sendScheduledMessage?(input)`** — **Legacy.** The scheduler writes Turns into the Thread timeline instead of delivering outside the normal channel reply path. Keep it only for published plugins that already implement it.
 
 **`requestPermission?(request)`** — Optional. Interactive permission UI (plan approval). Absent means interactive permission is unavailable for this channel and the broker fails closed. Implementations MUST verify the responder equals `request.requester.senderId` and MUST settle exactly once (first terminal decision wins).
 
@@ -233,42 +301,34 @@ Called by the orchestration service to send a text message to the coordinator se
 ```ts
 export interface ChannelStartInput {
   agent: ChatAgent;
-  routeConversation?: (request: ChatRequest) => ConversationChannelAgent | undefined;
   abortSignal: AbortSignal;
-  quota: OutboundQuota;
+  quota?: OutboundQuota;
   logger: AppLogger;
   perfTracer?: PerfTracer;
-  sessions?: SessionService;
-  activeTurns?: ActiveTurnRegistry;
-  control?: PublicControlService;
-  trustedConversationPrompt?: (
-    input: ConversationPromptRequestDto,
-    ingress: HumanIngressContext,
-  ) => Promise<ConversationPromptResponseDto>;
-  sessionResources?: SessionResourceCatalog;
-  // Optional fields the core injects when relevant:
-  commandHints?: CommandHint[];   // built-in command catalog for input-box hints
-  coreVersion?: string;           // xacpx core version string
-  locale?: Locale;                // active runtime language ("en" | "zh") — see Internationalization
+  commandHints?: CommandHint[];
+  coreVersion?: string;
+  locale?: Locale;
+  rpcGateway?: RpcGatewayPort;
+  remoteAgentHost?: RemoteAgentHost;
+  remoteAgentTransportReady?: (input: { transport: RemoteSessionTransport; instanceId?: string }) => void;
 }
 ```
 
 | Field | Purpose |
 | --- | --- |
-| `agent` | xacpx router entry point (`ChatAgent`). When a text message arrives, call `await agent.chat(request)` with a `ChatRequest`; it returns a `ChatResponse`. There is no `handle` method. |
-| `routeConversation?` | Call after platform admission, before current-Session lookup, active tracking or Session lane selection. A returned Agent owns this inbound turn on an independent Conversation lane (no Session alias, no foreground/background-result hooks); `undefined` preserves ordinary Session dispatch. Supply exact channel/account/chatKey/platform-message identity; the full chat request must carry authenticated-human metadata. |
-| `abortSignal` | Daemon shutdown signal. Listen for the `aborted` event and stop all long connections and timers. |
-| `quota` | Outbound rate/volume quota. See [Replies and media](#replies-and-media). |
-| `logger` | Structured logger. See [AppLogger](#applogger). |
-| `perfTracer?` | Performance tracing. Attach the `PerfSpan` it hands out to the turn's `ChatRequest.perfSpan` so downstream layers can mark events without extra plumbing. |
-| `sessions?` | Logical session service. Session-aware channels read it for dispatch-time session binding (current alias) and to persist background turn results. |
-| `activeTurns?` | Shared in-flight turn registry, for dispatch-time foreground tracking. `sessions` + `activeTurns` are what implement the "bound at dispatch time" / per-session lane semantics below. |
-| `control?` | Public structured control facade (sessions / prompt / scheduler / orchestration / Bot / Conversation). Trusted Conversation execution is core-private and is not on this object. Optional: text-only channels ignore it. |
-| `trustedConversationPrompt?` | Hub-authenticated Direct Conversation accept. Ingress must already be overwritten by the authenticating channel; public `control.promptConversation` never takes this context, and plugins must not mint it. |
-| `sessionResources?` | Generic catalog of logical-session resources: immutable logical session IDs, internal/display aliases, authoritative workspace `cwd`, archived flag, and a lifecycle-event subscription. Optional: text-only channels ignore it. |
-| `commandHints?` | Built-in command catalog, for channels that support input-box command hints. |
-| `coreVersion?` | xacpx core version string, for channels that need it (e.g. command-sync metadata). |
-| `locale?` | Active runtime language (`"en"` \| `"zh"`, type `Locale`), resolved from `config.language`. Use it to localize your channel's output. See [Internationalization](#internationalization-i18n). |
+| `agent` | Command/Thread entry point (`ChatAgent`). Call `await agent.chat(request)` and reply through the returned response or `request.reply`. |
+| `abortSignal` | Daemon shutdown signal. Stop all long connections and timers on `aborted`. |
+| `quota?` | Optional channel-owned outbound budget. |
+| `logger` | Structured logger. |
+| `perfTracer?` | Performance tracing; attach the `PerfSpan` to `ChatRequest.perfSpan`. |
+| `rpcGateway?` | Kernel RPC gateway. Forward `POST /api/rpc` and `WS /ws/rpc` here; do not build a second API surface. |
+| `remoteAgentHost?` | Present when this instance may execute work for a paired machine. |
+| `remoteAgentTransportReady?` | Callback for a channel establishing the connector transport; the kernel binds it to the remote Agent host and instance id. |
+| `commandHints?` | Built-in command catalog for input-box hints. |
+| `coreVersion?` | xacpx core version string. |
+| `locale?` | Active runtime language (`"en"` \| `"zh"`). |
+
+A structured channel binds `(channelId, accountId, chatKey)` to a Thread through the kernel `ChannelBridge`. Inbound text goes through the kernel command registry and `turns.send`; outbound envelopes carry a `threadId`. The channel does not keep Session aliases or a second conversation store.
 
 Calling the agent:
 
@@ -386,7 +446,7 @@ Conventions:
 
 Logs are written to `~/.xacpx/runtime/app.log` and surfaced by `xacpx doctor --verbose`.
 
-### `OrchestrationDeliveryCallbacks`
+### Legacy orchestration callbacks
 
 ```ts
 export interface OrchestrationDeliveryCallbacks {
@@ -395,9 +455,9 @@ export interface OrchestrationDeliveryCallbacks {
 }
 ```
 
-The daemon calls `configureOrchestration(callbacks)` during app assembly. Call `markTaskNoticeDelivered` after a task completion notice is successfully delivered to the IM platform; call `markTaskNoticeFailed` on delivery failure (API error, quota exceeded). Orchestration uses these signals to avoid duplicate delivery after a restart.
+These types and the `configureOrchestration` / `notifyTaskCompletion` / `sendCoordinatorMessage` methods remain in the channel interface so published plugins keep compiling and loading. The Cordis kernel does not construct an orchestration service or call them; scheduled and grouped work runs through Threads and the scheduler.
 
-Channels that implement `notifyTaskCompletion` but not `configureOrchestration` will be treated as "never delivered" for every task, which may cause repeated notifications.
+New channel plugins should implement `notifyTaskCompletion` and `notifyTaskProgress` as no-ops and omit `configureOrchestration`.
 
 ### `ConsumerLock`
 

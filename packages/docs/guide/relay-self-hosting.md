@@ -1,6 +1,6 @@
 # Self-Hosting the Relay Hub
 
-The **relay hub** is an optional, self-hosted server that turns xacpx into a multi-tenant remote-control dashboard. Your xacpx instances dial **out** to the hub over WebSocket and register; you then log in to a web dashboard from any browser and drive every instance's sessions — chat, scheduled tasks, and orchestration — from one place.
+The **relay hub** is an optional, self-hosted server that turns xacpx into a multi-tenant remote-control workbench. Your xacpx instances dial **out** to the hub over WebSocket and register; you then log in to a web workbench from any browser and drive every instance's Threads — chat, scheduled work, terminal, and desktop — from one place.
 
 This guide walks an operator from nothing to a running hub with a paired instance.
 
@@ -15,9 +15,9 @@ This guide walks an operator from nothing to a running hub with a paired instanc
                               relay.db (SQLite)
 ```
 
-- **Single port (by default).** The HTTP API, the dashboard's `/ws` fan-out, and the **instance** WebSocket gateway (where xacpx instances register) all share **8787** — connectors register via a WebSocket upgrade at the root path. Pass `--ws-port` only if you want a dedicated gateway port you can firewall independently.
+- **Single port (by default).** The HTTP API, the workbench's `/ws/rpc` fan-out, and the **instance** WebSocket gateway (where xacpx instances register) all share **8787** — connectors register via a WebSocket upgrade at the root path. Pass `--ws-port` only if you want a dedicated gateway port you can firewall independently.
 - **Multi-tenant.** Every token-user only ever sees its own instances and sessions; the server stamps identity on each proxied call. Tokens, instance credentials, and web-session cookies are stored hashed.
-- **Source of truth stays on the instances.** The hub caches recent messages for the dashboard but does not own your sessions — the instances do.
+- **Source of truth stays on the instances.** Threads, Turns, events, terminal streams, and settings live on each instance. The hub only keeps auth, pairing, presence, and push subscriptions; it does not cache messages.
 
 ## Requirements
 
@@ -105,7 +105,7 @@ Shows: short id, label, created date, number of paired instances.
 xacpx-relay rm token <value-or-id> [--db <path>]
 ```
 
-Deletes the user behind that token and cascades to its instances, web sessions, and cached messages. Revocation kills that token's web sessions on the next request; an already-open dashboard `/ws` socket lingers until reconnect. To hard-cut all sessions: stop the hub, run `sqlite3 <db> "DELETE FROM web_sessions;"`, then restart.
+Deletes the user behind that token and cascades to its instances, auth sessions, pairing records, and push subscriptions. Revocation kills that token's workbench sessions on the next request; an already-open `/ws/rpc` socket lingers until reconnect. To hard-cut all sessions: stop the hub, run `sqlite3 <db> "DELETE FROM web_sessions;"`, then restart.
 
 ### `add invite` — invite someone via a link
 
@@ -154,7 +154,7 @@ xacpx-relay start \
 | `--ws-port <n>` | _(merged)_ | Omit to merge the instance gateway onto the HTTP port (single-port default). Pass a port to run a dedicated gateway listener you can firewall separately. |
 | `--host <addr>` | `0.0.0.0` | Bind address. |
 | `--web-root <dir>` | _(auto-detected)_ | Dashboard assets directory. Auto-resolves the installed `@ganglion/xacpx-web` package; only pass this to override. |
-| `--history-retention-days <n>` | _(retired)_ | Accepted for old scripts but ignored — chat history is now kept on each device (dashboard IndexedDB), not on the hub. |
+| `--history-retention-days <n>` | _(retired)_ | Accepted for old scripts but ignored — Thread history lives on each instance in `xacpx.sqlite`. |
 | `--request-timeout-ms <n>` | `120000` | Per-request timeout for proxied calls to instances. |
 | `--trust-proxy` | _(off)_ | Trust `X-Forwarded-For` for rate limiting. Pass this when behind a reverse proxy; **never** when directly internet-exposed (it would allow IP spoofing). |
 
@@ -212,13 +212,13 @@ Reuse the same token on several instances (e.g. `home-pc`, `work-laptop`). They 
 The default moved to a single port. A connector that was paired against the old `8788` gateway has a `ws://<host>:8788` URL frozen in its `config.json` (the URL is normalized once, at `channel add` time), so it will keep dialing `:8788`. Re-run `xacpx channel add relay --url <host> …` (or edit the stored `url`) so it points at the merged HTTP port. Bare-**domain** connectors (`wss://host`, no port) are unaffected — they already land on the merged gateway.
 :::
 
-Back in the dashboard, the instance appears in the left column with a green dot once it is online. Select a session to chat; open the task panel (right column, or the **Tasks** button on mobile) for scheduled and orchestration tasks.
+Back in the workbench, the instance appears in the sidebar with a green dot once it is online. Select a Thread to chat, or create a new Thread with the machine/agent/model chips. Terminal and Desktop open as panes on the live Thread.
 
 ## TLS & reverse proxy {#tls-reverse-proxy}
 
 The hub speaks **plain** HTTP and WS. For any non-localhost deployment, terminate TLS at a reverse proxy and forward the single HTTP port. Instances should then connect with `wss://`.
 
-The dashboard's live updates use a WebSocket upgrade on the **HTTP port**, so the proxy must allow upgrades on that route. The merged instance gateway rides the same port via a WebSocket upgrade at the root path, so the single proxied route covers both.
+The workbench's live updates use `/ws/rpc` on the **HTTP port**, so the proxy must allow upgrades on that route. The merged instance gateway rides the same port via a WebSocket upgrade at the root path, so the single proxied route covers both.
 
 ### Caddy
 
@@ -435,9 +435,9 @@ There is deliberately **no separate desktop doctor command** in Phase A. The ope
 
 - **More users/instances:** run `add token` again — each call creates an isolated user. Reuse the same token on multiple instances to group them under one user.
 - **Audit:** `ls` shows all tokens with their labels, creation dates, and instance counts.
-- **Revoke:** `rm token <value-or-id>` removes the user and cascades to its instances, web sessions, and cached messages. The token's web sessions are killed on the next request; open `/ws` sockets linger until reconnect.
-- **Force global re-login:** stop the hub, `sqlite3 <db> "DELETE FROM web_sessions;"`, restart.
-- **Automatic GC:** an hourly maintenance loop deletes expired web sessions, pairing tokens, and invite codes. No cron needed. (Chat history is kept per-device in the dashboard's IndexedDB — newest 1000 messages / 8 MB per session — and is no longer pruned server-side.)
+- **Revoke:** `rm token <value-or-id>` removes the user and cascades to its instances, auth sessions, pairing records, and push subscriptions. The token's workbench sessions are killed on the next request; open `/ws/rpc` sockets linger until reconnect.
+- **Force global re-login:** stop the hub, `sqlite3 <db> "DELETE FROM sessions;"`, restart.
+- **Automatic GC:** an hourly maintenance loop deletes expired auth sessions, pairing tokens, and invite codes. No cron needed. Thread history and terminal output live on each instance, not on the hub.
 
 ## Persistence & backup
 
@@ -447,7 +447,7 @@ Accounts, instance registrations, tokens, and recovery keys live in the one SQLi
 cp ~/.xacpx-relay/relay.db /backups/relay-$(date +%F).db
 ```
 
-Losing it means losing all token-users and instance registrations — instances would need to be re-paired. Chat history is NOT in this file: transcripts live per-device in each browser's IndexedDB (newest 1000 messages / 8 MB per session) plus the daemon's own session store, so a DB backup does not back up chat history.
+Losing it means losing all token-users and instance registrations — instances would need to be re-paired. Chat history is NOT in this file: each instance keeps its Thread timeline in `xacpx.sqlite`, so a hub database backup does not back up chat history.
 
 ## Running under systemd (example)
 

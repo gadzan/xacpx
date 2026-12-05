@@ -4,7 +4,7 @@
 
 让测试目录和执行入口保持清晰、稳定、可维护。
 
-生产代码放在 `src/`，测试代码放在 `tests/`，不要再把测试文件散落在源码目录里。relay-web 包有一个下文明确记录的 Vitest 例外。
+生产代码放在 `src/`，测试代码放在 `tests/`，不要再把测试文件散落在源码目录里。Web 工作台包有一个下文明确记录的 Vitest 例外。
 
 ## 目录约定
 
@@ -44,7 +44,7 @@
 
 ### `packages/web/src/__tests__/`（包级例外）
 
-看板的组件/store 测试放在该包自己的 `src/__tests__/` 下，因为它们需要 Vite 的 Vue 转换以及该包的 jsdom/Vitest 配置。运行方式：
+工作台的组件/store 测试放在该包自己的 `src/__tests__/` 下，因为它们需要 Vite 的 Vue 转换以及该包的 jsdom/Vitest 配置。运行方式：
 
 ```bash
 bun run --cwd packages/web test
@@ -93,7 +93,7 @@ bun run build
 npm run test:macos
 ```
 
-macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含所有单元文件与 relay-web 的 Vitest。文件列表是 `scripts/run-tests-lib.mjs` 里的 `MACOS_TEST_FILES`。每个文件都在独立的 Bun 进程中运行，与完整 runner 一样带相同的 prebuild、类型检查、import lint 和超时。之后它会在 Node 下运行 `scripts/smoke-terminal-conpty.mjs`，与守护进程的 native 插件运行时保持一致。聚焦套件不调用 relay-web 的 Vitest。
+macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含所有单元文件与 `packages/web` 的 Vitest。文件列表是 `scripts/run-tests-lib.mjs` 里的 `MACOS_TEST_FILES`。每个文件都在独立的 Bun 进程中运行，与完整 runner 一样带相同的 prebuild、类型检查、import lint 和超时。之后它会在 Node 下运行 `scripts/smoke-terminal-conpty.mjs`，与守护进程的 native 插件运行时保持一致。聚焦套件不调用 Web 的 Vitest。
 
 入选的文件覆盖这些宿主行为：
 
@@ -118,7 +118,7 @@ macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含
 
 ## 新增测试时的规则
 
-1. 新测试默认放 `tests/unit/`；relay-web 的 Vue/jsdom 测试使用上文记录的包级例外
+1. 新测试默认放 `tests/unit/`；Web 的 Vue/jsdom 测试使用上文记录的包级例外
 2. 目录结构尽量镜像 `src/`
 3. 测试文件命名保持 `*.test.ts`
 4. 避免把临时排障脚本留在仓库根目录
@@ -141,31 +141,27 @@ macOS 的 CI job 使用这个聚焦套件；Ubuntu 继续跑 `npm test`，包含
 
 如果以后需要新增测试类型，优先在 `tests/` 下新增子目录，而不是重新把测试塞回 `src/`。
 
-## 会话创建体验（Smoke）
+## Thread 创建（Smoke）
 
-### 平台包缺失自愈
+用一个已安装并登录的 Agent 创建 Thread：
 
-复现：
-1. 删除 opencode 安装目录下的 `node_modules/opencode-windows-x64`。
-2. 在微信中执行 `/ss opencode --ws demo`。
-3. 预期消息序列：
-   - 🚀 正在启动 `opencode`…
-   - 📦 检测到缺失依赖 `opencode-windows-x64`，正在自动安装…
-   - 🔄 安装完成，正在验证会话启动…
-   - 🚀 正在启动 `opencode`…（验证阶段的全新进度，计时从 0 开始）
-   - 🔧 `opencode` 初始化中…（已等待 Ns）（仅长耗时时）
-   - ✅ 会话已创建：...
+```text
+/thread new session demo
+Hello
+/status
+```
 
-### 自愈失败
+预期：
 
-两类失败：
+- 命令返回 Thread id，并把当前聊天绑定到它。
+- 普通文本启动 Turn；Web 工作台显示流式输出与工具事件。
+- `/status` 报告绑定的 Thread、workspace、Agent、模型、运行时健康、队列深度。
+- 可用 `/thread new direct demo2` 再建一个 Thread；频道里 `/thread list` 只显示绑定的那个。
 
-- **npm 安装失败**（断网、权限等）：自动尝试精确（每个候选父包路径各一次，覆盖 Bun/npm/pnpm/yarn 全局与本地 node_modules）与全局共 N 次安装都非零退出。最终消息标题为 `❌ 自动安装失败`，列出每次 stderr 摘要（精确步骤会标注具体路径）、手动命令 `npm install -g <pkg>`、日志路径。
-- **安装成功但验证仍失败**（精确安装落在错误的依赖树上、资源已被 agent 适配器缓存）：安装 exit=0 但重新 ensureSession 仍抛缺失依赖。最终消息标题为 `⚠️ 自动安装已执行但未能修复会话启动问题`，每个步骤显示「安装已执行但验证失败（精确 / <path>｜全局）」，同样附手动命令与日志路径。
-- **跨包管理器发现**：xacpx 在自动安装前会枚举候选父包目录——Bridge 报告的 seed、`require.resolve` 能看到的本地 node_modules、`$BUN_INSTALL`/`~/.bun/install/global/node_modules`，以及 `npm root -g` / `pnpm root -g` / `yarn global dir`。含有 `package.json` 的目录会依次作为「精确」安装步骤使用。
+如果创建失败，检查 `~/.xacpx/runtime/app.log` 并运行：
 
-### 仅进度反馈
+```bash
+xacpx doctor --smoke --agent codex --workspace backend --verbose
+```
 
-在无错场景下，`/ss <agent>`：
-- < 3s：只看到 🚀 正在启动
-- ≥ 3s：🚀 后再见 🔧 初始化中…（已等待 Ns）
+旧的 `BridgeTransport` 自动安装进度消息与 `/ss` 命令已不适用；adapter 安装由 `xacpx adapter` 管理，并由运行时报告。

@@ -1,405 +1,285 @@
 # xacpx Code Wiki
 
-This Wiki is aimed at reading/maintaining the code: it lays out the system boundaries, startup chain, module responsibilities, key types and key functions, dependency relationships, and how to run things. For user-facing documentation, please refer first to [README.md](../README.md) and the existing notes under `docs/`.
+This wiki is for reading and maintaining the codebase: system boundaries, startup path, module ownership, key types, protocols, storage, and how to run things. For the user perspective start with [README.md](./README.md) and the guides under `docs/`.
 
-## Table of Contents
+## Contents
 
-- 1. System Overview
-- 2. Core Concepts and Data Model
-- 3. High-level Architecture and Dependency Direction
-- 4. Startup Methods and Run Modes
-- 5. Detailed Walkthrough of the Main Modules
-- 6. Key Protocols and Boundaries (Bridge / Orchestration IPC / Channel)
-- 7. Config, State, and Runtime Files
-- 8. Build, Test, and Local Debugging
-
----
-
-## 1. System Overview
-
-At its core, `xacpx` is a workbench of "Web/channel ↔ command routing ↔ ACP agent driving":
-
-- Inbound: receives messages from the local Web workbench or optional channel plugins such as WeChat/Feishu/Relay (chatKey identifies the conversation).
-- Router: parses slash commands (`/ss`, `/use`, `/cancel`…) and plain text; commands land on a handler; plain text becomes a prompt.
-- Sessions: maintains the mapping from "logical session" (alias/agent/workspace/context/reply mode) to "transport session" (the named session the runtime drives).
-- Transport: one implementation of `ensureSession/prompt/cancel/setMode` — `BridgeTransport` talking NDJSON to the bridge subprocess, which hosts the native ACP `RuntimeEngine`. There is no second execution lane.
-- Orchestration (optional): under a coordinator session, manages task delegation, progress reporting, human confirmation, group aggregation, etc., across multiple worker sessions.
-- Agent Messaging (optional): a separate one-way `agent_list` / `agent_send` path for peer updates between authorized managed sessions. Local delivery is queue-first; it does not create tasks or wait for peer model output.
-- Daemon: runs in the background (start/status/stop), maintains metadata such as pid/status/log, and hosts the orchestration IPC server.
-- MCP (optional): exposes orchestration capabilities as an MCP stdio server to external hosts (Codex/Claude Code, etc.), where the external host initiates delegate/group operations through tool calls.
-
-Key repository entrypoints:
-
-- CLI entrypoint: [src/cli.ts](../src/cli.ts)
-- Application assembly entrypoint: [buildApp()](../src/main.ts)
-- Foreground run entrypoint: [main()](../src/main.ts)
-- Main loop orchestration: [runConsole()](../src/run-console.ts)
-- Command routing hub: [CommandRouter](../src/commands/command-router.ts)
-- Session model: [SessionService](../src/sessions/session-service.ts)
-- transport boundary: [SessionTransport](../src/transport/types.ts)
+- 1. System overview
+- 2. Thread model
+- 3. Cordis kernel
+- 4. Startup and execution
+- 5. Module map
+- 6. RPC and Web workbench
+- 7. Channels and remote execution
+- 8. Storage, configuration, and runtime files
+- 9. Build, test, and debugging
 
 ---
 
-## 2. Core Concepts and Data Model
+## 1. System overview
 
-### 2.1 chatKey (conversation identity)
+`xacpx` is a local-first AI coding workbench. One daemon exposes one workbench:
 
-- `chatKey` is the stable identifier for a "message conversation", running through channels / sessions / orchestration / quota.
-- `MessageChannelRegistry` routes outbound via `chatKey -> channelId`: [getByChatKey()](../src/channels/channel-registry.ts)
+- **Inbound**: the bundled Web workbench (`packages/channel-web`) or an optional channel plugin (WeChat, Feishu, Yuanbao, Discord, Relay).
+- **Kernel**: a Cordis service graph that owns Threads, commands, MCP tools, plugins, settings, and the runtime engine.
+- **Threads**: every conversation is a Thread backed by one SQLite database. Session aliases, Direct Threads, Groups, and Topics are projections of the same rows.
+- **Runtime**: one in-process `RuntimeEngine` creates a `RuntimeSession` object per logical session; each session owns one ACP agent child process and talks to it through `@agentclientprotocol/sdk`.
+- **Surfaces**: 44 schema-typed core RPCs over HTTP and WebSocket, consumed by the Web workbench and by the Relay Hub.
 
-### 2.2 Two Kinds of Session: Logical vs Transport
+Key entry points:
 
-- Logical session (xacpx internal): `alias/agent/workspace` + persisted state (replyMode/modeId/context, etc.), managed by `SessionService` and stored in `state.json`.
-  - Typical APIs:
-    - `createSession()/attachSession()`: [session-service.ts](../src/sessions/session-service.ts)
-    - `useSession()/getCurrentSession()/listSessions()`: [session-service.ts](../src/sessions/session-service.ts)
-- Transport session (the named session the runtime drives): the `transportSession` string; `xacpx` uses it as the underlying session name, and the actual execution happens behind the transport.
-  - `ResolvedSession` is the full context "routed to the transport" (including cwd/agentCommand/transportSession…): [transport/types.ts](../src/transport/types.ts)
-
-### 2.3 ReplyMode / ModeId
-
-- `replyMode` (xacpx reply strategy, stream/final/verbose) is stored in the logical session: [ResolvedSession.replyMode](../src/transport/types.ts)
-- `modeId` (the underlying agent mode, such as codex plan/…) is stored in the logical session: [ResolvedSession.modeId](../src/transport/types.ts)
-
-### 2.4 Orchestration: Coordinator / Worker / Task / Group
-
-- coordinatorSession: the coordinator session (usually equal to the current transportSession, or coming from an external MCP identity)
-- workerSession: the delegated execution session (the worker's transport session name)
-- task: a single delegation unit (states: pending/needs_confirmation/running/completed/failed/cancelled…)
-- group: a task group that aggregates multiple tasks and supports fan-out/fan-in
-
-The assembly point is in `buildApp()`: it injects capabilities such as worker dispatch / cancel / wake into the `OrchestrationService`: [main.ts](../src/main.ts)
+- CLI: [`src/cli.ts`](../src/cli.ts)
+- App assembly: [`buildApp()`](../src/main.ts)
+- Foreground loop: [`runConsole()`](../src/run-console.ts)
+- Kernel assembly: [`bootXacpxKernel()`](../src/kernel/bootstrap.ts)
+- Public plugin SDK: [`src/plugin-api.ts`](../src/plugin-api.ts)
+- RPC contract: [`packages/relay-protocol/src/rpc/`](../packages/relay-protocol/src/rpc/)
+- Web workbench: [`packages/web/src/thread/`](../packages/web/src/thread/)
 
 ---
 
-## 3. High-level Architecture and Dependency Direction
+## 2. Thread model
 
-### 3.1 Layering and Dependency Direction ("can only depend downward")
+### 2.1 Four kinds, one shape
 
-- Channels (all plugin-backed: web/weixin/feishu/yuanbao/discord/relay)
-  - Depends on: `ConsoleAgent` (used to hand inbound off to the router), `AppLogger`, `QuotaManager`
-- ConsoleAgent (protocol adaptation: message -> router)
-  - Depends on: `CommandRouter`
-- CommandRouter (parses commands, invokes handlers, wraps transport calls and diagnostics)
-  - Depends on: `SessionService`, `SessionTransport`, `ConfigStore`, `AppConfig`, `OrchestrationService` (optional), `QuotaManager` (optional)
-- SessionService (logical session + state persistence)
-  - Depends on: `AppConfig`, `StateStore`
-- Transport (`BridgeTransport`)
-  - Depends on: the bridge subprocess protocol only — no external CLI
-- Bridge (subprocess, `src/bridge/bridge-main.ts`)
-  - Depends on: `RuntimeEngine` + the native ACP base in `src/acp/`; emits events (progress/segment) via stdout
-- Daemon (background process control)
-  - Depends on: runtime files (pid/status/log) and process management (spawn/terminate)
-- Orchestration (optional)
-  - Depends on: StateStore; drives worker sessions through the transport; pushes progress/result notifications back through channels
-- Agent Messaging (optional)
-  - Depends on: the state-backed endpoint registry and `SessionTransport.injectMessage`; shares orchestration IPC but not `OrchestrationService` task semantics
-- MCP (optional)
-  - Depends on: `@modelcontextprotocol/sdk`; calls in-daemon services through orchestration IPC
+`ThreadKind` is `session`, `direct`, `group`, or `topic`. They differ in routing and presentation, not in storage:
 
-### 3.2 Main-path Data Flow (from the workbench or a channel to the agent)
+- **session** — a conventional single-agent conversation, including `/thread new session`.
+- **direct** — one human and one Bot/profile.
+- **group** — several members with a lead, mentions, or roundtable collaboration.
+- **topic** — a child Thread used to split or fork a conversation.
 
-1. A channel plugin (local Web workbench or a message channel) receives a message (chatKey + text + optional media)
-2. `ConsoleAgent.chat()` calls `router.handle(chatKey, input, reply, replyContextToken, accountId, media)`
-3. `CommandRouter.handle()`:
-   - starting with `/`: `parseCommand()` dispatches to handlers
-   - otherwise: treats it as a `prompt`, resolves the current session, and goes through `transport.prompt()`
-4. Transport execution:
-   - `BridgeTransport` sends a NDJSON request to the bridge; the bridge hands it to `RuntimeEngine`, which drives a runtime worker → `src/acp/` → the ACP agent, and streams events back
-5. reply goes back to the channel (output as stream/verbose/final per the strategy)
+A Thread carries `workspaceId`, `title`, `archived`, `clearEpoch`, `nextSeq`, `revision`, `switchTarget`, `executionInstanceId`, and `executionDriver`. Types live in [`src/threads/types.ts`](../src/threads/types.ts).
 
----
+### 2.2 Turn → WorkItem → Attempt
 
-## 4. Startup Methods and Run Modes
+- A **Turn** is one accepted user request. Statuses: `accepted`, `routing`, `running`, `waiting-human`, `paused`, `completed`, `failed`, `cancelled`, `indeterminate`.
+- A Turn fans out into one **WorkItem** per selected member. Items may depend on each other and carry a round number.
+- An **Attempt** is a lease-bound execution of one WorkItem. A partial unique index permits one live attempt per item; `generation`, `owner_id`, and `lease_expires_at` fence stale workers.
+- **Events** are the append-only timeline (`thread/threadSeq`, event `kind`, actor, payload). `clearEpoch` invalidates earlier seq ranges without deleting history.
+- **Receipts** make `requestId` idempotent per scope and source.
 
-### 4.1 Foreground Run (development/debugging)
+### 2.3 Switching and forking
 
-- Entrypoints: `xacpx run` and direct [main()](../src/main.ts) both delegate to [runDefaultRuntime()](../src/cli.ts)
-- Core steps:
-  - Resolve runtimePaths: `resolveRuntimePaths()`: [main.ts](../src/main.ts)
-  - Refuse to overlap a live/indeterminate daemon, then acquire the same core runtime ownership lock used by background mode; foreground runs do not create `DaemonRuntime` or write daemon PID/status: [cli.ts](../src/cli.ts)
-  - Create the channels registry and enter `runConsole()`: [run-console.ts](../src/run-console.ts)
+`threads.switch.set` stores a structured target (`agent`, optional `model`, `effort`, `executionInstanceId`) for the next Turn. A model or effort change keeps the current execution machine; an explicit switch back to the owner sets the owner instance. `expectedRevision` rejects stale writers.
 
-### 4.2 Background daemon (normal usage)
+`threads.fork` copies history through a run boundary into a new Thread and records `policy.forkedFrom`. Context handoff is part of the Turn boundary, not a separate message type.
 
-- `xacpx start/status/stop/restart` manages the background process through `DaemonController`.
-- The daemon's readiness check: after spawn, poll status.json, and consider it ready once the pid matches: [daemon-controller.ts](../src/daemon/daemon-controller.ts)
+### 2.4 Routing
 
-### 4.3 MCP stdio server (external host integration)
+`DefaultRouterPlugin` ([`src/threads/plugin/default-router-plugin.ts`](../src/threads/plugin/default-router-plugin.ts)) selects members:
 
-- `xacpx mcp-stdio`:
-  - Resolve identity (coordinatorSession/sourceHandle/workspace) and register the external coordinator: [prepareMcpCoordinatorStartup()](../src/cli.ts)
-  - Run the MCP server: [runXacpxMcpServer()](../src/mcp/xacpx-mcp-server.ts)
-- This mode usually requires the daemon to be already running (so the orchestration IPC endpoint is available).
+- A direct/session Thread picks the current `switchTarget` agent or the lead.
+- A group Thread honors `@mentions`, then roundtable policy (all members), then the current agent, then the lead.
+
+A plugin can return its own member selection from a `thread/route` hook (register with `{ prepend: true }` to run before the default router), or an in-tree host can replace the router component entirely. Model, effort, and machine stay on the Thread switch target.
 
 ---
 
-## 5. Detailed Walkthrough of the Main Modules
+## 3. Cordis kernel
 
-### 5.1 CLI and Command Surface (src/cli.ts)
+[`src/kernel/`](../src/kernel/) mounts a Cordis context. Every service and block is a fiber; disposing the fiber disposes its RPCs, listeners, timers, and child resources.
 
-- Unified CLI entrypoint: [runCli()](../src/cli.ts)
-- Main responsibilities:
-  - daemon lifecycle control (start/status/stop/restart)
-  - foreground `run`
-  - `channel login` / `channel logout` (channel-plugin-owned pairing and credential clearing, e.g. WeChat QR code)
-  - `workspace`/`channel`, these "local config management" commands
-  - `adapter` management: exact defaults, command classification, and the shared trust-boundary decoder live in [src/adapters/adapter-catalog.ts](../src/adapters/adapter-catalog.ts); immutable staging/validation/pointer publication lives in [src/adapters/adapter-preinstall.ts](../src/adapters/adapter-preinstall.ts); cross-process locking lives in [src/adapters/adapter-locks.ts](../src/adapters/adapter-locks.ts); reference-safe double-scan deletion lives in [src/adapters/adapter-gc.ts](../src/adapters/adapter-gc.ts); registry policy/probing and CLI composition remain in the adjacent adapter modules
-  - `mcp-stdio` (MCP server startup and identity rules)
+### 3.1 Core services
 
-### 5.2 App Assembly (src/main.ts)
+| Service | Responsibility |
+|---|---|
+| `ctx.db` | SQLite connection, migrations, transactions (`src/threads/db.ts`) |
+| `ctx.threads` | Thread/Turn/WorkItem/Attempt state machine and routing (`src/threads/thread-service.ts`) |
+| `ctx.rpc` | Scoped RPC registry (`src/kernel/rpc-service.ts`) |
+| `ctx.runtimeEngine` | Single in-process ACP engine (`src/kernel/runtime-service.ts`) |
+| `ctx.plugins` | Plugin host: list/enable/disable/replace (`src/kernel/plugin-host.ts`) |
+| `ctx.commands` | Slash-command registry and built-ins (`src/kernel/commands-plugin.ts`) |
+| `ctx.channelBridge` | Channel I/O bridge (`src/kernel/channel-bridge.ts`) |
+| `ctx.mcp` | In-process MCP tool registry, when `McpPlugin` is mounted (`src/kernel/plugins/mcp-plugin.ts`) |
 
-`buildApp()` is the dependency-injection center; it assembles config/state/logger/sessions/transport/orchestration/router/agent into an `AppRuntime`:
+`ctx.rpc.register()` binds the registration to the calling fiber. A plugin never needs a teardown list.
 
-- Config and logging:
-  - `ensureConfigExists()`: [main.ts](../src/main.ts)
-  - `loadConfig()` + `createAppLogger()`: [main.ts](../src/main.ts)
-- State and sessions:
-  - `StateStore.load()` + `new SessionService(...)`: [main.ts](../src/main.ts)
-- transport:
-  - `spawnBridgeClient()` + `new BridgeTransport(...)`: [main.ts](../src/main.ts), [bridge-transport.ts](../src/transport/bridge/bridge-transport.ts)
-  - the bridge host builds the single `RuntimeEngine` and serves it: [bridge-main.ts](../src/bridge/bridge-main.ts)
-- orchestration:
-  - `new OrchestrationService({... injected callbacks ...})`: [main.ts](../src/main.ts)
-  - hosts the IPC server within the daemon: `new OrchestrationServer(...)`: [main.ts](../src/main.ts)
-- Agent Messaging:
-  - stable node identity is persisted in `<xacpx-home>/agent-messaging/node.json`; endpoint identities derive from logical sessions and persisted worker/external bindings
-  - [AgentEndpointRegistry](../src/orchestration/agent-endpoint-registry.ts) provides same-coordinator discovery and authorization without publishing private runtime metadata
-  - [AgentMessageRouter](../src/orchestration/agent-message-router.ts) owns message ids, envelope semantics, FIFO, dedupe/limits, safe delivery logs, and the Local Route receipt
-  - [LocalAgentMessageDeliveryAdapter](../src/orchestration/local-agent-message-delivery.ts) resolves the private runtime binding and calls `SessionTransport.injectMessage`
-- router/agent:
-  - `new CommandRouter(...)`: [main.ts](../src/main.ts)
-  - `new ConsoleAgent(...)`: [main.ts](../src/main.ts)
+### 3.2 Built-in blocks
 
-### 5.3 Main Loop Orchestration (src/run-console.ts)
+`src/kernel/plugins/` contains desktop, files, MCP, remote, runtime, scheduler, settings, terminal, and workspace blocks. Each contributes RPCs and/or ports; `installBuiltinBlocks()` wires them into the boot sequence.
 
-`runConsole()` is responsible for "startup ordering, signal-based exit, cleanup consistency":
+`src/kernel/ports/` adapts external surfaces to kernel services:
 
-- Build the runtime: `runtime = buildApp(paths)`: [run-console.ts](../src/run-console.ts)
-- In daemon mode:
-  - Write daemon runtime metadata: `daemonRuntime.start(...)`: [run-console.ts](../src/run-console.ts)
-  - Start the orchestration IPC server: `runtime.orchestration.server.start()`: [run-console.ts](../src/run-console.ts)
-  - Periodic heartbeat: [run-console.ts](../src/run-console.ts)
-- required runtime ownership lock (before shared-state reconciliation, orphan sweeps, scheduler, or channel activation):
-  - A failed acquire follows the generic `ActiveConsumerLockError` contract; POSIX core ownership is a kernel-held `flock`, while Windows uses the runtime-owner IPC guard: [runtime-consumer-lock.ts](../src/daemon/runtime-consumer-lock.ts), [run-console.ts](../src/run-console.ts)
-- Start the channels: `channels.startAll(...)`: [run-console.ts](../src/run-console.ts)
-- finally cleanup: stop IPC / dispose / stopAll / release lock: [run-console.ts](../src/run-console.ts)
+- `rpc-gateway` — HTTP/WS request dispatch.
+- `workspace`/`workspace-fs` — workspace registry and file access.
+- `terminal`/`terminal-service` — PTY sessions and replay.
+- `desktop` — RFB/VNC streams.
+- `remote` — Relay connector presence and remote agent discovery.
+- `settings` — config-backed settings store.
 
-### 5.4 Channels (src/channels/*)
+### 3.3 Kernel events
 
-Core ships only generic channel/plugin infrastructure. Every concrete channel — Web, WeChat, Feishu, Yuanbao, Discord, Relay — is a plugin package under `packages/channel-*` or an external npm plugin, not a product-specific implementation under `src/channels/`.
+| Event | Contract |
+|---|---|
+| `thread/turn.before` | Observe or annotate an accepted Turn before routing |
+| `thread/route` | Select members (`memberIds` or `agent`); `ctx.bail` stops at the first non-`undefined` decision (register with `{ prepend: true }` to beat `DefaultRouterPlugin`) |
+| `thread/after-turn` | Observe terminal status and optional text |
+| `channel/register` | Bridge for channel-shaped plugins |
 
-Unified abstraction: `MessageChannelRuntime` (login/start/send message/notify task progress): [channels/types.ts](../src/channels/types.ts)
+### 3.4 Third-party blocks
 
-Aggregator: `MessageChannelRegistry`
-
-- `startAll()` starts channels in parallel, tolerating partial failures, but throws if all fail: [channel-registry.ts](../src/channels/channel-registry.ts)
-- Routes outbound by chatKey: `notifyTaskProgress/notifyTaskCompletion/sendCoordinatorMessage`: [channel-registry.ts](../src/channels/channel-registry.ts)
-
-> Channel capability bit: the render format of the `/ssn` native session list is determined by the channel-declared `MessageChannelRuntime.nativeSessionListFormat` (`"cards" | "table"`, defaults to `table`); the WeChat plugin declares `cards`. The registry exposes `nativeSessionListFormat(chatKey)`, which is injected via `CommandRouter` into `CommandRouterContext.resolveNativeSessionListFormat` and read by [native-session-handler.ts](../src/commands/handlers/native-session-handler.ts). A new channel that wants card-style rendering only needs to declare this capability bit; no handler changes are required.
-
-#### 5.4.1 ConsoleAgent (src/console-agent.ts)
-
-ConsoleAgent is the adaptation layer from "channel message protocol → router protocol":
-
-- `chat()`: normalizes media, rejects empty messages, logs, then calls `router.handle(...)`: [console-agent.ts](../src/console-agent.ts)
-- This layer is the channels' sole "agent entrypoint"; channels do not directly depend on the implementation details of CommandRouter, only on `WechatAgent` behavior.
-
-#### 5.4.2 Weixin Plugin and Quota
-
-WeChat lives in the optional `@ganglion/xacpx-channel-weixin` plugin package: pairing, polling send/receive, media handling, risk control/quota, and its channel runtime all ship together. Install it with `xacpx plugin add @ganglion/xacpx-channel-weixin`, then run `xacpx channel add weixin` and `xacpx channel login weixin`. See [packages/channel-weixin/README.md](../packages/channel-weixin/README.md).
-
-The plugin owns its QR-code login flow and outbound quota manager; those are plugin internals, not core `src/channels/` code.
-
-### 5.5 Command System (src/commands/*)
-
-#### 5.5.1 Parsing
-
-- `parseCommand()`: slash command parsing and compatibility aliases (`/ss`→`/session`, `/ws`→`/workspace`, `/stop`→`/cancel`): [parse-command.ts](../src/commands/parse-command.ts)
-
-#### 5.5.2 Routing and Execution
-
-`CommandRouter`'s responsibility is not just switch dispatch; it also covers "transport call observability + auto-repair + diagnostic summary":
-
-- Main entrypoint: `handle(chatKey, input, reply, replyContextToken, accountId, media)`: [command-router.ts](../src/commands/command-router.ts)
-- session handler context injection (lifecycle/interaction/recovery): [command-router.ts](../src/commands/command-router.ts)
-- transport wrapping:
-  - `ensureTransportSession()`: supports automatic installation and re-verification of a missing optional dependency: [command-router.ts](../src/commands/command-router.ts)
-  - `promptTransportSession()`: uniformly passes through reply/quota/media and ensures the mcpCoordinatorSession default value: [command-router.ts](../src/commands/command-router.ts)
-  - `measureTransportCall()`: uniformly records success/failure logs and extracts an stdout/stderr diagnostic summary for `PromptCommandError`: [command-router.ts](../src/commands/command-router.ts)
-
-### 5.6 Session Management (src/sessions/session-service.ts)
-
-`SessionService` is the sole writer of the "logical session" and `state.json` (serializing writes via `AsyncMutex`):
-
-- Create/attach:
-  - `createSession()`: the default transport session looks like `${workspace}:${alias}`: [session-service.ts](../src/sessions/session-service.ts)
-  - `attachSession()`: binds to an already-existing transport session: [session-service.ts](../src/sessions/session-service.ts)
-- Current session and listing:
-  - `useSession()`: points the chatKey's current_session at some internal alias: [session-service.ts](../src/sessions/session-service.ts)
-  - `getCurrentSession()`/`listSessions()`: [session-service.ts](../src/sessions/session-service.ts)
-- Key constraints:
-  - `validateSession()` enforces that the agent/workspace is already registered in config: [session-service.ts](../src/sessions/session-service.ts)
-  - Prevents the transport session from conflicting with an external coordinator: [session-service.ts](../src/sessions/session-service.ts)
-
-### 5.7 Transport (src/transport/*)
-
-Unified boundary: `SessionTransport`: [transport/types.ts](../src/transport/types.ts)
-
-There is one implementation: [bridge-transport.ts](../src/transport/bridge/bridge-transport.ts) speaks NDJSON to the bridge subprocess and exposes `ensureSession/prompt/setMode/cancel/hasSession` plus the lifecycle operations (`releaseLogicalSession`, `deleteSession`, `removeSession`). Support modules alongside it are transport-agnostic: prompt streaming/aggregation, media sizing, tool-event shaping, native session history, model restore, quota-gated reply sinks, and the durable orphan registry.
-
-Before entering that boundary, [resolve-agent-command.ts](../src/config/resolve-agent-command.ts) resolves an explicit per-agent command first, then xacpx's exact managed Codex/Claude npx pin, then the driver fallback in [agent-registry.ts](../src/acp/agent-registry.ts). Generated managed commands recorded in session state are derived state: [SessionService](../src/sessions/session-service.ts) refreshes them from the current configured/default pin after restart, while preserving genuinely custom recorded commands.
-
-Structured launches (managed pins, hermes shim, local fallbacks, user `argv`) are modeled as an `AgentLaunchSpec` ([agent-launch.ts](../src/config/agent-launch.ts)): `acpxAgent` (content-addressed alias or bare driver), `agentCommand` (canonical launch identity), `agentArgv`, and `rawCommand` (legacy single-string selector). The field names are retained from the previous engine so persisted state, remote clients and the control DTOs keep comparing like with like; nothing reads the retired `~/.acpx/config.json`. Persisted preinstalled commands count as derived managed identity only when they match the trusted runtime adapter root and the complete immutable release/package layout; the broader path-shape classifier is fencing-only.
-
-On Windows, a `LogicalSession` whose recorded `transport_agent_command` is a multi-token raw command, or a single-token command that does NOT round-trip losslessly as `[command]`, cannot be launched as a raw string; convert the agent to structured `argv` in config (see [config-reference.md](./config-reference.md#windows-raw-command-migration)). The fail-closed guarantee in `resolveLaunchSpec` ([session-service.ts](../src/sessions/session-service.ts)) stays unchanged when identity cannot be proven or the default is derived.
-
-`SessionTransport` operations carry their own progress/streaming callbacks rather than exposing argv plumbing:
-
-- `ensureSession()`: creates/ensures the underlying session exists for a given `ResolvedSession`, and can report back `EnsureSessionProgress` (spawn/initializing/ready or note)
-- `prompt()`: sends a prompt, supporting a reply callback (streaming) and `PromptOptions` (media, onSegment)
-- `cancel()/setMode()/hasSession()`: control-type operations
-
-The engine behind the transport is described in [§5.7.1](#571-native-acp-runtime-srcacp) and [§5.8](#58-bridge-srcbridge).
-
-### 5.7.1 Native ACP Runtime (src/acp/)
-
-`src/acp/` is xacpx's own ACP base, built directly on `@agentclientprotocol/sdk` — no third-party CLI in the path:
-
-- process + JSON-RPC transport with framing limits: [acp-process.ts](../src/acp/acp-process.ts), [acp-client.ts](../src/acp/acp-client.ts)
-- typed runtime contract (`ensureSession`/`prompt`/`cancel`/`setMode`/`setModel`/`listSessions`/`closeSession`): [native-acp-runtime.ts](../src/acp/native-acp-runtime.ts)
-- native session store (`<core home>/acp-sessions`, one JSON record per session key, atomic tmp+rename): [acp-session-store.ts](../src/acp/acp-session-store.ts)
-- launch table for every supported driver (argv, aliases, local fallbacks): [agent-registry.ts](../src/acp/agent-registry.ts)
-- model catalog probe: [acp-model-inspector.ts](../src/acp/acp-model-inspector.ts)
-
-Capability-gated session attach: `resume` when the agent advertises it, else `session/load` when `loadSession` is true, else a new session; `session/list` is never sent unadvertised — the engine answers that query from the native session store instead.
-
-### 5.8 Bridge (src/bridge/*)
-
-The Bridge isolates the engine into a subprocess and provides a controllable concurrency/event channel.
-
-Protocol:
-
-- method: `ensureSession/hasSession/prompt/setMode/setModel/cancel/removeSession/releaseLogicalSession/...`: [bridge-protocol.ts](../src/transport/bridge/bridge-protocol.ts)
-- message: request/response + event (`prompt.segment`, `session.progress`, `session.note`)
-
-Server side:
-
-- `BridgeServer.handleLine()`: one line of JSON in → one line of JSON out; on error, uniformly wraps it as `BridgeErrorResponse`: [bridge-server.ts](../src/bridge/bridge-server.ts)
-- session scoped scheduling:
-  - Requests for `SESSION_SCOPED_METHODS` form a scheduleKey based on `[agentIdentity,cwd,name]`; the same key is serialized
-  - `cancel`/`isSessionWarm` and the read-only `getSessionModel`/`getSessionEffort` go through the `control` lane (preempts a running turn, which `prompt` occupies unboundedly); everything else — including mutating `setModel`/`setSessionEffort` — queues on the `normal` lane: [bridge-server.ts](../src/bridge/bridge-server.ts)
-
-Engine (`src/bridge/engine/`):
-
-- `RuntimeEngine` is the only engine: [runtime-engine.ts](../src/bridge/engine/runtime-engine.ts). It owns a per-logical-session worker child process, the durable ownership fence, the queue journal, and the transcript write. There is no second engine and no router; `bridge-main.ts` constructs it directly.
-- `runtime/runtime-adapter.ts` is the boundary between the engine's worker RPC and the native ACP base ([§5.7.1](#571-native-acp-runtime-srcacp)): it spawns the agent, maps permission/elicitation traffic both ways, and normalizes agent events into `XacpxRuntimeEvent`.
-- Liveness, model/effort, capability probing and history mapping live beside it (`runtime-capability.ts`, `native-session-history.ts`, `npm run lint:acpx-imports` keeps the base free of external CLI imports).
-
-### 5.9 Daemon (src/daemon/*)
-
-`DaemonController`: external control surface (called by the CLI)
-
-- `getStatus()`: matching PID/status and a live process → running; conflicting or incomplete live metadata → read-only indeterminate; dead PID metadata is cleaned up: [daemon-controller.ts](../src/daemon/daemon-controller.ts)
-- `start()`: spawn detached → write pid → wait for status ready (pid matches): [daemon-controller.ts](../src/daemon/daemon-controller.ts)
-- `stop()`: reconcile daemon identity → revalidate recovered POSIX process identity → terminate → wait for exit → clean up pid/status; status-only POSIX recovery additionally requires consumer-lock and OS start-time proof: [daemon-controller.ts](../src/daemon/daemon-controller.ts)
-- Every runtime entry holds a channel-independent, OS-held core consumer lock **plus one compatibility fence per lock-capable channel** (all of them, acquired sequentially in deterministic channel-id order and rolled back / released in reverse order); the stable core JSON file is diagnostic metadata rather than the mutex. Internal Windows `cli.js run` publishes its generation/orphan context only after that ownership: [runtime-consumer-lock.ts](../src/daemon/runtime-consumer-lock.ts), [windows-daemon-runtime.ts](../src/daemon/windows-daemon-runtime.ts), [run-console.ts](../src/run-console.ts)
-
-### 5.10 Orchestration (src/orchestration/*)
-
-`OrchestrationService` maintains state such as tasks/groups/questions/packages, and is responsible for:
-
-- Delegating to workers (ensure session + dispatch prompt)
-- Receiving worker results/progress and persisting them
-- Generating a "human question package" when human confirmation is required
-- Triggering a coordinator wake (injecting pending state into the coordinator session)
-
-The dependency-injection interface is in `OrchestrationServiceDeps`: [orchestration-service.ts](../src/orchestration/orchestration-service.ts)
-
-### 5.11 MCP (src/mcp/*)
-
-`runXacpxMcpServer()` starts the MCP stdio server and provides the tool list:
-
-- Task Orchestration tools model delegated work with eventual results.
-- `agent_list` and `agent_send` model one-way peer updates and return only target-runtime delivery acceptance.
-- The MCP registry closure injects `coordinatorSession` and `sourceHandle`; tool input cannot provide `from` or broaden its discovery scope.
-
-- server initialization and tool registry cache: [xacpx-mcp-server.ts](../src/mcp/xacpx-mcp-server.ts)
-- identity resolution (coordinatorSession/sourceHandle or resolveIdentity): [xacpx-mcp-server.ts](../src/mcp/xacpx-mcp-server.ts)
-- connect the stdio transport: [xacpx-mcp-server.ts](../src/mcp/xacpx-mcp-server.ts)
-
-### 5.12 Logging (src/logging/*)
-
-`AppLogger` is the core observability surface at runtime, focused on "structured events + local rolling file":
-
-- Create: `createAppLogger({ filePath, level, maxSizeBytes, maxFiles, retentionDays })`: [app-logger.ts](../src/logging/app-logger.ts)
-- Rotation policy: when exceeding `maxSizeBytes`, rotate as `.1/.2/...`, and clean up beyond `maxFiles`: [app-logger.ts](../src/logging/app-logger.ts)
-- Retention policy: clean up historical rotated files per `retentionDays`: [app-logger.ts](../src/logging/app-logger.ts)
+`BootXacpxKernelOptions.plugins` accepts `KernelPluginDefinition` objects. `ctx.plugins.register()` makes them visible in `plugins.list`, and the Web `PluginsPanel` can enable/disable/configure them at runtime. A plugin registers its own RPC namespace (`plugin.<id>.<method>`), commands, MCP tools, and event hooks. See [Plugin Development](./plugin-development.md).
 
 ---
 
-## 6. Key Protocols and Boundaries (Bridge / Orchestration IPC / Channel)
+## 4. Startup and execution
 
-### 6.1 Channel Runtime Boundary
+### 4.1 Daemon startup
 
-- `MessageChannelRuntime` only exposes "login/start/send/notify" capabilities, not router/transport details: [channels/types.ts](../src/channels/types.ts)
+1. `src/cli.ts` resolves the runtime paths and starts or attaches to the daemon.
+2. `runConsole()` calls `buildApp()`: load config, construct the runtime engine, call `bootXacpxKernel()`, and attach the RPC gateway to each channel.
+3. After the kernel is up, `runConsole()` acquires the runtime consumer lock and reconciles orphans.
+4. Channel plugins start with `rpcGateway`; the kernel publishes `runtime.status` to connected clients.
+5. Shutdown disposes the kernel, which stops the engine, channels, Web server, and SQLite in dependency order.
 
-### 6.2 Bridge JSONL Protocol Boundary
+### 4.2 One turn
 
-- The Bridge is a strict "one JSON message per line" protocol layer; the main process can receive `session.progress` and `prompt.segment` as events.
-- `prompt.text` allows an empty string, but only when media is present: [bridge-server.ts](../src/bridge/bridge-server.ts)
+```text
+RPC turns.send
+   │
+   ▼
+ThreadService.acceptTurn ──► Turn(status=accepted)
+   │
+   ▼
+thread/turn.before ──► thread/route ──► WorkItems
+   │
+   ▼
+TurnScheduler claims a leased Attempt
+   │
+   ▼
+RuntimeSession (in-process) ──► ACP agent child process
+   │
+   ▼
+events + status transitions ──► WS /ws/rpc ──► Workbench timeline
+```
 
-### 6.3 Orchestration IPC
+There is no bridge subprocess and no per-session worker process. `RuntimeEngine` owns the pool; `RuntimeSessionPool` owns the plain in-process session objects; only the ACP agent is a child process. Removing the supervisor is what lets a plugin replace routing or execution policy without crossing a process protocol.
 
-- In daemon mode, an `OrchestrationServer` is started and exposed externally (including to the CLI mcp-stdio) through a socket endpoint.
-- The endpoint's default path comes from `resolveRuntimePaths().orchestrationSocketPath`: [main.ts](../src/main.ts)
+### 4.3 Queue and recovery
+
+- The durable journal lives under `~/.xacpx/runtime/runtime-queue/`.
+- `TurnScheduler` leases attempts and drains the physical queue; `RuntimeEngine` keeps the agent-facing queue.
+- At least-once semantics: a crash keeps the head item; replay is fenced by attempt generation and request receipts.
+- See [Runtime queue](./runtime-queue.md) and [Thread runtime](./conversation-runtime.md).
 
 ---
 
-## 7. Config, State, and Runtime Files
+## 5. Module map
 
-### 7.1 Default Paths
-
-Determined by `resolveRuntimePaths()`: [main.ts](../src/main.ts)
-
-- config: `~/.xacpx/config.json` (can be overridden with `WEACPX_CONFIG`)
-- state: `~/.xacpx/state.json` (can be overridden with `WEACPX_STATE`)
-- runtime dir: `dirname(configPath)/runtime`
-  - app log: `${runtimeDir}/app.log`: [main.ts](../src/main.ts)
-  - daemon pid/status/stdout/stderr, etc. are governed by `src/daemon/daemon-files.ts` (recommended to inspect with `xacpx status`)
-
-### 7.2 Responsibility Boundary Between config and state
-
-- config: user-explicit configuration (transport, channels, agents, workspaces, logging, orchestration parameters…)
-- state: runtime state (sessions, chat_contexts, orchestration state-machine data…)
-
-For detailed fields, please refer to:
-
-- Configuration reference: [docs/config-reference.md](./config-reference.md)
-- `/config` command allowlist: [docs/config-command.md](./config-command.md)
+| Path | Responsibility | Entry points |
+|---|---|---|
+| `src/kernel/` | Cordis context, services, blocks, ports, plugin host | `bootstrap.ts`, `context.ts`, `plugin-host.ts` |
+| `src/threads/` | Thread/Turn state machine, SQLite schema, router, scheduler, RPC handlers | `thread-service.ts`, `schema.ts`, `plugin/rpc-handlers.ts` |
+| `src/bridge/engine/` | In-process runtime engine, session pool, queue, permission and MCP handling | `runtime-engine.ts`, `runtime/runtime-session-pool.ts` |
+| `src/acp/` | Native ACP client, process launch, session store, model inspection | `native-acp-runtime.ts`, `acp-client.ts` |
+| `src/channels/` | Generic channel seams, registry, outbound quota, CLI provider | `types.ts`, `channel-registry.ts` |
+| `src/channels/kit/` | Shared platform-neutral channel helpers (dedup, abort, media, elicitation, locale) | `dedup.ts`, `media.ts`, `elicitation.ts` |
+| `src/remote-agent/` | Remote execution host, tunnel protocol, workspace projection | `remote-execution-host.ts`, `tunnel-protocol.ts` |
+| `src/adapters/` | Managed ACP adapter resolution, install, version probing | `agent-registry.ts`, `adapter-gc.ts` |
+| `src/daemon/` | Daemon controller, runtime files, consumer lock, platform recovery | `daemon-controller.ts`, `runtime-consumer-lock.ts` |
+| `src/config/` | Config schema, load, normalize, config store | `load-config.ts`, `config-store.ts` |
+| `src/plugins/` | npm plugin discovery and load/install lifecycle | `plugin-manager.ts` |
+| `packages/relay-protocol/` | RPC schemas, DTOs, registry, client, realtime events | `src/rpc/`, `src/index.ts` |
+| `packages/web/` | Vue workbench: shell, sidebar, pane, timeline, terminal, desktop, plugins | `src/thread/`, `src/views/WorkbenchView.vue` |
+| `packages/relay/` | Relay Hub: auth, presence, pairing, RPC fan-out, tunnel streams | `src/server.ts`, `src/http/app.ts` |
+| `packages/channel-*` | Concrete messaging surfaces | `src/index.ts` per package |
 
 ---
 
-## 8. Build, Test, and Local Debugging
+## 6. RPC and Web workbench
 
-### 8.1 Dependencies and Build Artifacts
+### 6.1 The contract
 
-- `bun run build`: builds to `dist/`, outputting `dist/cli.js` and `dist/bridge/bridge-main.js` (`node-pty` is marked external): [package.json](../package.json)
+[`packages/relay-protocol/src/rpc/definitions.ts`](../packages/relay-protocol/src/rpc/definitions.ts) defines 44 core RPCs with `s` schema combinators and `defineRpc`. `CORE_RPC_NAMES` is the authoritative list. Categories:
 
-### 8.2 Testing
+`threads.*` · `turns.*` · `interactions.*` · `runtime.*` · `remote.*` · `workspaces.*` · `participants.*` · `policies.*` · `files.*` · `terminal.*` · `desktop.*` · `plugins.*` · `settings.*`
 
-- `npm test` / `npm run test:unit`: unit tests (`tests/unit/**/*.test.ts`)
-- `npm run test:smoke`: smoke tests (depend on a real environment)
-- The runner script lives at: [scripts/run-tests.mjs](../scripts/run-tests.mjs)
+Every response is `{ ok: true, data }` or `{ ok: false, error, code }`. The old 158-message control envelope is gone. Plugin RPCs use `plugin.<id>.<method>`.
 
-Test layering notes: [docs/testing.md](./testing.md)
+Realtime events: `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`.
 
-### 8.3 Local Debugging (running from source)
+### 6.2 Transports
 
-- `bun install`
-- `bun run dev` (equivalent to `bun run ./src/cli.ts run`), then open the Web workbench at `http://127.0.0.1:7138`: [package.json](../package.json)
+- Local Web: `POST /api/rpc`, `WS /ws/rpc`, plus auth/config/instance routes in `packages/channel-web/src/app.ts`.
+- Relay Hub: `POST /api/rpc`, `POST /api/instances/:id/rpc`, `WS /ws/rpc`; account-scoped fan-out in `packages/relay/src/gateway/rpc-web-gateway.ts`.
+- Remote execution uses tunnel frames defined in `packages/relay/src/gateway/protocol.ts` and `packages/channel-relay/src/tunnel.ts`; identity is socket-derived and validated at the hub.
 
-### 8.4 Runtime Observability
+### 6.3 Web workbench
 
-- Logs are written by default to `~/.xacpx/runtime/app.log` (rolling/retention controlled by config.logging)
-- For daemon status, it is recommended to use `xacpx status` (which prints PID, started/heartbeat, and the config/state/log paths): [cli.ts](../src/cli.ts)
+`packages/web/src/thread/` is the production UI:
+
+- `WorkbenchShell.vue` — layout, routing, panes, dialogs, theme/locale.
+- `store.ts` — nested shallow-reactive per-thread pane/timeline state and RPC mutations.
+- `transport.ts` — the single RPC socket, auth, reconnect/resync, realtime filtering.
+- `ThreadSidebar.vue` / `ThreadPane.vue` / `ThreadTimeline.vue` / `ThreadComposer.vue` — navigation and conversation.
+- `ThreadTerminal.vue` / `ThreadDesktop.vue` — terminal and RFB streams.
+- `ThreadSwitchControl.vue` — machine/agent/model/effort hot-switch.
+- `PluginsPanel.vue` / `plugin-config.ts` — plugin enable/disable and config forms.
+
+The router sends `/` to `WorkbenchView.vue`; `/login`, `/invite/:code`, and `/settings` remain separate.
+
+---
+
+## 7. Channels and remote execution
+
+### 7.1 Channel plugins
+
+A channel package exports `XacpxPlugin` metadata and a `ChannelPluginDefinition`. The kernel `ChannelBridge` binds `(channelId, accountId, chatKey)` to a Thread, routes inbound text through commands and `turns.send`, and delivers outbound text/interaction envelopes. Channel packages keep their own protocol renderers and limits; `src/channels/kit/` holds only genuinely shared, platform-neutral rules.
+
+### 7.2 Relay Hub and remote agents
+
+- The owner machine runs the daemon and keeps the workspace and files.
+- A remote machine enables `remoteExecution` and advertises allowed agents.
+- Relay Hub authenticates accounts, keeps instance presence, forwards RPC and terminal/desktop streams, and never owns Threads.
+- `EffectiveExecutionTarget.executionInstanceId` is required; driver resolution is bound to `(executionInstanceId, agent)` and an unconfirmed remote driver is cleared rather than falling back to the owner.
+
+See [Relay module](./relay-module.md), [Relay Web](./relay-web-module.md), and [Relay deployment](./relay-deployment.md).
+
+---
+
+## 8. Storage, configuration, and runtime files
+
+| Path | Contents |
+|---|---|
+| `~/.xacpx/config.json` | Config: transport policy, agents, workspaces, channels, remote execution |
+| `~/.xacpx/xacpx.sqlite` | Threads, Turns, WorkItems, Attempts, events, receipts, workspaces, profiles, members, channel bindings |
+| `~/.xacpx/acp-sessions/` | Native ACP conversation history, one JSON record per session key |
+| `~/.xacpx/runtime/runtime-queue/` | Durable queue journals |
+| `~/.xacpx/runtime/app.log` | Unified application log |
+| `~/.xacpx/runtime/perf.log` | Performance log |
+| `~/.xacpx/adapters/` | Preinstalled managed ACP adapter releases |
+
+The SQLite schema is created by [`src/threads/schema.ts`](../src/threads/schema.ts) and opened by [`src/threads/db.ts`](../src/threads/db.ts). There is no app-state JSON document to migrate; `state.json` survives only in daemon lock metadata and legacy adapter tooling.
+
+`transport.type` remains a compatibility key with the value `"acpx-bridge"`. `transport.command`, `transport.engine`, and `transport.queueOwnerTtlSeconds` are retired.
+
+---
+
+## 9. Build, test, and debugging
+
+```bash
+bun install
+bun run build          # dist/cli.js, dist/plugin-api.js, guards
+bunx tsc --noEmit
+npm test               # typecheck + tests/unit
+npm run test:web       # packages/web unit tests
+bun run --cwd packages/web test:e2e   # Playwright
+```
+
+- `bun run dev` runs the daemon in the foreground with the Web workbench at `http://127.0.0.1:7138`.
+- `node ./scripts/verify-stack.mjs up --router-ready` starts an isolated daemon + Relay Hub + dashboard with a temp home.
+- `xacpx doctor` reports config, runtime paths, daemon metadata, plugins, SQLite, and optional agent smoke.
+- Logs: `~/.xacpx/runtime/app.log`; perf: `~/.xacpx/runtime/perf.log`.
+- Docs gates: `npm run docs:check`, `npm run docs:reconcile`, `node ./scripts/check-doc-i18n.mjs --strict`.
+
+Common debugging entry points:
+
+| Symptom | Start here |
+|---|---|
+| Turn stuck before running | `ThreadService.acceptTurn`, `thread/route`, `TurnScheduler` |
+| Agent never starts | `RuntimeSessionPool.acquire`, `RuntimeSession.start`, adapter resolution |
+| RPC 404 / unknown method | `CORE_RPC_NAMES`, `RpcService` registrations, channel gateway route |
+| Timeline missing events | `events` table, `clearEpoch`, transport resync |
+| Plugin does nothing after enable | `PluginHostService.set`, fiber error, plugin RPC manifest |
+| Remote machine not selectable | Relay presence, `remote.instances.list`, `executionInstanceId` |

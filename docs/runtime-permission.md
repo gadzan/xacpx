@@ -1,12 +1,70 @@
 # Runtime Permission
 
-`src/bridge/engine/runtime/runtime-permission-policy.ts` + `runtime-permission-resolver.ts` — xacpx-owned parser/resolver and live snapshot for the ACP runtime.
+Source: [`src/bridge/engine/runtime/runtime-permission-policy.ts`](../src/bridge/engine/runtime/runtime-permission-policy.ts), [`runtime-permission-resolver.ts`](../src/bridge/engine/runtime/runtime-permission-resolver.ts), [`runtime-permission-decision.ts`](../src/bridge/engine/runtime/runtime-permission-decision.ts), [`src/threads/plugin/turn-scheduler.ts`](../src/threads/plugin/turn-scheduler.ts).
 
-- **Parser:** `XacpxPermissionPolicy` (`autoApprove`, `autoDeny`, `escalate: string[]`, `defaultAction: approve|deny|escalate`); JSON object only, `string[]` must be non-empty, unknown field → fail-closed, empty/unreadable file or inline invalid JSON → `RUNTIME_INIT_FAILED` (never fallback to `approve-all`). `isEligibleForRuntime` gates `nonInteractivePermissions=fail` and `escalate` → Runtime ineligible.
-- **Resolver:** precedence `autoDeny → autoApprove → escalate → defaultAction → permissionMode` (`approve-all`/`deny-all`/`approve-reads` where only `inferredKind=read|search` approves, else `nonInteractivePermissions`). Exact token matching against `permissionMatchTokens` (normalized lower-case tokens from `kind`, `rawKind`, `title`, `toolName`, `title head`); only rule `"*"` is wildcard, no `globToRegExp` (`*` suffix, `?`, `**` are literal).
-- **Decision translation:** `runtime-permission-decision.ts` maps an outcome kind onto the agent's offered options at the ACP boundary — exact kind first, then its sibling (`allow_always`↔`allow_once`, `reject_always`↔`reject_once`), then `cancel`. The decision does not depend on any upstream table; an offered option without a usable `optionId`/`kind` is dropped before it can reach `availableOutcomes`.
-- **Snapshot:** `RuntimePermissionConfig` (`generation`, `permissionMode`, `nonInteractivePermissions`, `permissionPolicy`) ; single source `configFromRaw` (no drift). Worker holds `permissionSnapshot`/`permissionGeneration`, `onPermissionRequest` reads snapshot.
-- **Live update:** `RuntimeEngine` prepare (preflight `busy`/`acquiring` fail-closed) → `commit` validates, `generation++`, fans out `permission.update` (explicit `clearPermissionPolicy` for clear) to all live workers while holding transition lock; `ACK` kept, `fail` workers terminated (`lock` held) or `RUNTIME_WORKER_TEARDOWN_PENDING` if teardown also fails; new workers bootstrap with current generation via `ensure` `permissionGeneration`.
-- **Channel interaction:** `needs_interaction` requests carry an opaque `interactionId` bound at prompt dispatch (`src/commands/handlers/session-handler.ts` → `resolvePermissionTurnRoute` → `PermissionInteractionBroker.bindTurn`) to the exact originating turn. Ordinary channel prompts use the isolation `chatKey` as the return route. Direct Conversation keeps `bot:<conversation>:<topic>` as the TurnQueue isolation key and must supply a separate trusted `permissionChatKey` from server-derived human ingress; a `bot:` key never mints an interaction. The worker fails closed without an interaction id, so scheduled/peer/orchestration/recovery turns stay non-interactive. Daemon `resolvePermissionRequest` delegates to the broker (`src/permissions/`), which routes by `interactionId` — never by session-level latest-chat state — to `MessageChannelRuntime.requestPermission()` (Discord buttons first; 120s business deadline, 125s transport watchdog). Initiator-only approval, first-terminal-decision-wins, memory-only pending state, every error path → `reject_once`. Full plan: `docs/superpowers/plans/2026-09-12-channel-permission-interaction-plan.md`.
+## Policy parsing
 
-See `src/bridge/engine/runtime/runtime-worker-main.ts` and `tests/unit/bridge/engine/runtime/runtime-permission-*` for gates. Broker races: `tests/unit/permissions/permission-interaction-broker.test.ts`. Discord UI: `packages/channel-discord/src/permission-ui.ts` and `tests/unit/packages/channel-discord/discord-permission.test.ts`.
+`XacpxPermissionPolicy` has `autoApprove`, `autoDeny`, `escalate: string[]`, and `defaultAction: approve | deny | escalate`.
+
+- The value is a JSON object, a JSON string, or a readable file path. Parsed `string[]` fields must be non-empty.
+- An unknown field fails closed.
+- An unreadable file or invalid inline JSON throws `RUNTIME_INIT_FAILED`; it never falls back to `approve-all`.
+- `nonInteractivePermissions: "fail"` makes the policy ineligible once persisted runtime bindings exist; `escalate` rules (and `defaultAction: "escalate"`) are ineligible without an interactive UI.
+
+## Resolution
+
+Precedence:
+
+```text
+autoDeny → autoApprove → escalate → defaultAction → permissionMode
+```
+
+`permissionMode` is `approve-all`, `approve-reads`, or `deny-all`. `approve-reads` approves only `inferredKind = read | search`; everything else follows `nonInteractivePermissions`.
+
+Rules match exact normalized tokens from `kind`, `rawKind`, `title`, `toolName`, `title` head, and the tool input/description text. Only the rule `"*"` is a wildcard; `*` suffix, `?`, and `**` are literal.
+
+## Decision translation
+
+An ACP permission request offers options with `optionId` / `kind`. The runtime maps the resolved outcome to an offered option:
+
+1. exact `kind`;
+2. sibling (`allow_always` ↔ `allow_once`, `reject_always` ↔ `reject_once`);
+3. `cancel`.
+
+An option with no usable `optionId` or `kind` is dropped before it can appear in `availableOutcomes`. If no offered option matches, the request returns ACP `cancel`, not an approximated allow/reject.
+
+## Interactive path
+
+`TurnScheduler` installs the runtime permission callback for each execution:
+
+1. The request becomes a Thread interaction event (`kind: "permission"`) with a deterministic id `${threadId}:${turnId}:${workItemId}`.
+2. The Web or channel UI calls `interactions.respond({ interactionId, answer })`.
+3. The answer must be one of `allow_once`, `allow_always`, `reject_once`, `reject_always`, `cancel`; an unknown answer becomes `reject_once`.
+4. The scheduler settles the pending promise and forwards the mapped outcome to the ACP session.
+5. First terminal answer wins. A timeout expires the interaction and rejects.
+
+The permission request never routes by “latest chat” state; it is bound to the originating Turn and WorkItem.
+
+## Live updates
+
+`configFromRaw` is the single converter from config to the runtime permission snapshot. Changing the policy updates the engine generation and is picked up by active sessions through the engine's permission callback; it does not rewrite an in-flight ACP request.
+
+## Fail-closed rules
+
+- Unknown policy field, empty rule array, corrupt file, or `nonInteractivePermissions: "fail"` → the runtime refuses to start a session with `RUNTIME_ENGINE_UNSUPPORTED`.
+- No matching offered option → ACP `cancel`.
+- No interaction UI / timeout → `reject_once`.
+- Non-interactive scheduled, peer, or recovery work cannot mint an interactive permission request.
+
+## Tests
+
+- `tests/unit/bridge/engine/runtime/runtime-permission-policy.test.ts`
+- `tests/unit/bridge/engine/runtime/runtime-permission-resolver.test.ts`
+- `tests/unit/bridge/engine/runtime/runtime-permission-decision.test.ts`
+- `tests/unit/kernel/scheduler-mcp-plugins.test.ts` — interaction lifecycle.
+
+## Related documents
+
+- [Thread runtime](./conversation-runtime.md)
+- [RPC surface](./control-module.md)
+- [Code Wiki](./code-wiki.md)

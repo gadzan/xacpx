@@ -1,4 +1,8 @@
-# Peer Delegation (prototype)
+# Peer Delegation (historical prototype)
+
+> **Historical design note.** The prototype was never merged into the product and its `PeerService` / daemon RPC wiring no longer exists in the Cordis kernel. Keep this document for design history only; current grouped work uses Thread members, routing, and WorkItems.
+>
+> 状态：历史设计稿。原型未合入产品，`PeerService` 与 daemon RPC 接线在当前 Cordis 内核中已不存在。本文仅保留设计历史；当前分组工作使用 Thread 成员、路由与 WorkItem。
 
 > 状态：原型分支，仅供评审。**不合并、不上线、不改现有调度。**
 > 定位：会话间点对点委派路径，与幕僚长自顶向下分发**并行存在**，不是替代。

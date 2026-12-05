@@ -28,7 +28,7 @@ xacpx start
 xacpx status
 ```
 
-打开 **http://127.0.0.1:7138**，注册 workspace 或选择项目目录，选择 Agent 并创建第一个会话。前台运行用 `xacpx run`；`start` / `run` / `status` 都会打印实际生效的 Web 地址。
+打开 **http://127.0.0.1:7138**，注册 workspace 或选择项目目录，选择 Agent 并创建第一个 Thread。前台运行用 `xacpx run`；`start` / `run` / `status` 都会打印实际生效的 Web 地址。
 
 `@ganglion/xacpx` 已内置随包分发 `@ganglion/xacpx-channel-web`。当 `channels` 为空时，xacpx 会为当前进程在内存中自动启用本地 Web 工作台，不写入 `config.json`。不需要 Relay Hub、消息账号、手机或额外插件命令。
 
@@ -63,16 +63,16 @@ XACPX_NO_DEFAULT_WEB=1 xacpx start
 
 ## 接下来可以做什么
 
-- **分屏会话**：并行运行多个 Agent 或项目。
-- **创建 Direct Bot**：为单个 Agent 建立持久对话。
+- **分屏 Thread**：并行运行多个 Agent 或项目。
+- **创建 Direct Thread**：为单个 Agent 建立持久 Thread。
 - **创建 Agent 群组**：进行路由或圆桌协作。
 - **查看 Trace**：理解工具调用、交接与执行历史。
-- **使用 Git Worktree**：隔离并行改动。
+- **把 Git worktree 注册为 workspace**：隔离并行改动。
 - **打开终端或桌面视图**：无需离开工作台。
 
-## 会话内无缝热切
+## Thread 内无缝热切
 
-在对话中打开切换控件，即可更换模型、Agent 或执行机器。xacpx 会保留对话边界，挂起当前引擎，并把上下文交接给新目标。
+在 Thread 中打开切换控件，即可更换模型、Agent 或执行机器。Thread 保留历史；xacpx 只移动下一轮的执行目标。
 
 常见切换：
 
@@ -134,10 +134,10 @@ xacpx restart
 
 需要在不删除频道的情况下清除已保存的微信登录时，运行 `xacpx channel logout weixin`。
 
-在已连接的频道中创建会话：
+在已连接的频道中创建 Thread：
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
 /help
 ```
 

@@ -28,14 +28,15 @@ xacpx 是一个开源的 AI 编程工作台，为同时运行多个 Agent、多�
 
 它通过**原生 ACP 引擎**直接驱动 **Claude Code、Codex、OMP、Gemini、OpenCode 以及其他 ACP Agent**，不依赖外部 `acpx` CLI 或传输层。打开本地 Web 工作台，分屏并行工作，在不同机器之间切换，而不丢失对话上下文。
 
-## 四大核心能力
+## 五大核心能力
 
 | | |
 |---|---|
-| **Multi-Agent Workbench（多 Agent 工作台）** | 多会话分屏、Direct Bot、Agent 群组路由与圆桌协作、Trace 执行追踪、Git Worktree 隔离、内置终端与桌面视图。 |
+| **Multi-Agent Workbench（多 Agent 工作台）** | 多 Thread 分屏、Direct Thread、Agent 群组路由与圆桌协作、Trace 执行追踪、Git Worktree 隔离、内置终端与桌面视图。 |
 | **Multi-Machine Remote Agent（跨机协同）** | 代码与文件留在本机 A，Agent 进程与模型额度运行在远端 B，通过 Relay Hub 加密直连。 |
-| **Seamless In-Session Switching（会话内无缝热切）** | 在同一对话中随时切换模型、Agent 或执行机器，xacpx 自动挂起当前引擎并交接上下文。 |
-| **Native ACP Engine & Optional Channel Plugins（原生 ACP + 可选消息通道）** | 核心是原生 ACP 引擎；微信、飞书、Discord、元宝是完全平权的可选插件，按需安装。 |
+| **Seamless In-Thread Switching（Thread 内无缝热切）** | 在同一对话中随时切换模型、Agent 或执行机器。xacpx 始终只保留一个 Thread，在下一轮移动执行目标。 |
+| **One Thread Runtime（统一 Thread 运行时）** | Session、Direct、Group、Topic 与每一轮 Turn、重试、回执都落在同一个 SQLite Thread 模型与一套类型化 RPC 上。 | |
+| **Native ACP + Plugin Kernel（原生 ACP + 插件内核）** | 一个进程内原生 ACP 引擎、一个 Cordis 插件内核，以及可选频道插件。微信、飞书、Discord、元宝完全平权，按需安装。 |
 
 ## 快速开始 —— 本地 Web 工作台
 
@@ -53,9 +54,9 @@ xacpx start
 ### 第一步做什么
 
 1. 注册项目 workspace，或选择现有目录。
-2. 使用你喜欢的 Agent 创建会话。
+2. 使用你喜欢的 Agent 创建 Thread。
 3. 分屏并行运行另一个 Agent 或项目。
-4. 任务变化时，在同一个对话里切换模型、Agent 或执行机器。
+4. 任务变化时，在同一个 Thread 里切换模型、Agent 或执行机器。
 
 ## 跨机协同
 
@@ -102,10 +103,10 @@ xacpx restart
 
 用 `xacpx channel logout weixin` 清除已保存的微信登录；用 `xacpx channel rm weixin` 删除频道及其凭据。
 
-随后在频道里使用相同的会话命令：
+随后在频道里使用相同的 Thread 命令：
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
 /help
 ```
 
@@ -115,11 +116,11 @@ xacpx restart
 
 ## 为真实 Agent 工作而设计
 
-- **原生 ACP 引擎** —— 直接基于 `@agentclientprotocol/sdk`，支持流式输出、工具事件、权限、模型/effort 控制与原生会话挂载。
-- **以对话为中心** —— Direct Bot 与 Group 对话独立于消息通道持久化，拥有耐久时间线与执行 Trace。
+- **原生 ACP 引擎** —— 一个进程内 `RuntimeEngine` 直接驱动 `@agentclientprotocol/sdk`，支持流式输出、工具事件、权限、模型/effort 控制与原生会话挂载。
+- **Thread 优先** —— Session、Direct、Group、Topic 是同一套 SQLite Thread 模型；Turn、WorkItem、Attempt、事件与回执让重试与追踪持久可靠。
 - **为远程而设计** —— 明确的执行机器身份、加密 Relay 路由、跨机器上下文交接。
 - **本地优先** —— 仓库、配置、会话历史与运行时都由你掌控。
-- **可扩展** —— 通道插件共享同一通用运行时边界，核心不为某个消息厂商做特判。
+- **插件内核** —— Cordis 服务与 block 暴露 `plugin.<id>.<method>` RPC、Slash 命令、MCP 工具与路由钩子，并可在 Web 工作台里启停和配置。
 
 ## 常用 CLI
 
@@ -139,17 +140,18 @@ xacpx restart
 ## 架构一瞥
 
 ```text
-Web 工作台 / 可选通道插件
+Web 工作台 · 可选频道插件 · Relay Hub
+                 │
+                 ▼  44 个 Schema 类型化 RPC
+        Cordis 插件内核
+   Threads · 命令 · MCP · 插件
                  │
                  ▼
-       命令 · 对话 · Control API
-                 │
-                 ▼
-       原生 ACP Runtime Engine
+   RuntimeEngine → RuntimeSession → ACP agent
        Claude · Codex · OMP · Gemini · OpenCode
                  │
                  ▼
-       本机或通过 Relay 连接的远端 Agent
+   本机或通过 Relay 连接的远端 Agent
 ```
 
 完整系统地图见[代码地图](./code-wiki_zh.md)。

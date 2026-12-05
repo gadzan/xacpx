@@ -128,7 +128,7 @@ From an allowlisted server account:
 
 ```text
 @your-bot /help
-@your-bot /ss codex -d /absolute/path/to/repo
+@your-bot /thread new session my-project
 @your-bot inspect the current git diff
 ```
 
@@ -136,7 +136,7 @@ In a DM, a mention is not required:
 
 ```text
 /help
-/ss codex -d /absolute/path/to/repo
+/thread new session my-project
 run the tests and summarize the failures
 ```
 

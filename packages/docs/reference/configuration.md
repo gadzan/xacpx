@@ -1,13 +1,14 @@
 # Configuration Reference
 
-`~/.xacpx/config.json` is the main configuration file for xacpx. To manage the local Web workbench or optional chat channels (WeChat, Feishu, Yuanbao) from the terminal, see [Channel Management](/guide/channel-management). To modify a subset of fields from within the chat interface, see the [/config Command](/reference/config-command).
+`~/.xacpx/config.json` is the main configuration file for xacpx. To manage the local Web workbench or optional chat channels (WeChat, Feishu, Yuanbao) from the terminal, see [Channel Management](/guide/channel-management). Settings can also be changed in the Web workbench; the old `/config` command is [removed](/reference/config-command).
 
 ## File locations
 
 | File | Default path | Purpose |
 |------|-------------|---------|
 | Config | `~/.xacpx/config.json` | Main configuration |
-| State | `~/.xacpx/state.json` | Sessions, chat contexts, daemon state |
+| Runtime database | `~/.xacpx/xacpx.sqlite` | Threads, Turns, WorkItems, Attempts, events, receipts, bindings |
+| Native session history | `~/.xacpx/acp-sessions/` | ACP conversation records |
 | Plugins | `~/.xacpx/plugins/` | Plugin packages installed by `xacpx plugin add` |
 | Runtime logs | `~/.xacpx/runtime/app.log` | Application log |
 | Performance log | `~/.xacpx/runtime/perf.log` | Performance debug log (when enabled) |
@@ -17,7 +18,7 @@ Environment variable overrides — the canonical prefix is `XACPX_`; every reade
 | Variable | Description |
 |----------|-------------|
 | `XACPX_CONFIG` (legacy `WEACPX_CONFIG`) | Override the config file path (default: `~/.xacpx/config.json`) |
-| `XACPX_STATE` (legacy `WEACPX_STATE`) | Override the state file path (default: `~/.xacpx/state.json`) |
+| `XACPX_STATE` (legacy `WEACPX_STATE`) | Override the runtime metadata path recorded by daemon/consumer-lock code (default: `~/.xacpx/state.json`); conversation state is in `~/.xacpx/xacpx.sqlite` |
 | `XACPX_ILINK_APP_ID` (legacy `WEACPX_ILINK_APP_ID`) | `iLink-App-Id` header sent with WeChat channel outbound requests; omit to suppress the header (backward-compatible) |
 
 There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is resolved from the dependency, not from an env var.
@@ -34,20 +35,17 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
   "plugins": [ ... ],
   "agents": { ... },
   "workspaces": { ... },
-  "orchestration": { ... },
-  "remoteExecution": { ... },
-  "later": { ... }
+  "remoteExecution": { ... }
 }
 ```
 
-**Minimal working config:** the following is enough to start xacpx. `transport.type` defaults to `"acpx-bridge"`; `agents` and `workspaces` can be populated later via chat commands.
+**Minimal working config:** the following is enough to start xacpx. `transport.type` defaults to `"acpx-bridge"`; `agents` and `workspaces` can be created in the Web workbench or the terminal.
 
 ```json
 {
   "transport": {},
   "agents": {},
-  "workspaces": {},
-  "orchestration": {}
+  "workspaces": {}
 }
 ```
 
@@ -60,30 +58,30 @@ There is no `WEACPX_WEIXIN_SDK` override — the `weixin-agent-sdk` entry is res
 | `enabled` | `boolean` | No | Expose this daemon as a remote execution host. Defaults to `false`. |
 | `allowedAgents` | `string[]` | No | Agent names this daemon may execute for peers. Defaults to `[]` (deny all). |
 
-Sessions and Bots may set `executionInstanceId`; omitted means local. Switching instances always performs a full handoff and never resumes a parked native session across machines.
+Threads may set `executionInstanceId`; omitted means local. Switching instances always performs a full handoff and never resumes a parked native session across machines.
 
 ## Language
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `language` | `"en"` \| `"zh"` | No | Selects the language for all xacpx runtime output (chat replies, CLI output, orchestration prompts, messages). When absent, the language is inferred from the system locale on first run (`$LC_ALL`/`$LC_MESSAGES`/`$LANG`: starts with `zh` → Chinese, otherwise English) and persisted to config. Changeable in chat with `/config set language en`. Takes full effect after `xacpx restart`. |
+| `language` | `"en"` \| `"zh"` | No | Selects the language for all xacpx runtime output (chat replies, CLI output, kernel prompts, messages). When absent, the language is inferred from the system locale on first run (`$LC_ALL`/`$LC_MESSAGES`/`$LANG`: starts with `zh` → Chinese, otherwise English) and persisted to config. There is no chat command; edit `config.json` and restart the daemon. |
 
 ## Transport configuration
 
-Controls how xacpx runs agent sessions. A turn always goes: one bridge subprocess → the native ACP engine → your agent. There is no external CLI in that path.
+Controls how xacpx runs agent sessions. A turn always goes: one in-process native ACP engine → one ACP agent child process → your agent. There is no bridge subprocess, worker process, or external CLI in that path.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `type` | `"acpx-bridge"` | No | The only supported topology (default: `"acpx-bridge"`). A config still holding the removed `"acpx-cli"` value is migrated on load |
-| `sessionInitTimeoutMs` | `number` | No | Session initialization timeout in milliseconds (default: `120000`) |
+| `sessionInitTimeoutMs` | `number` | No | Legacy; parsed but the current kernel does not apply it to `RuntimeSession` startup |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | No | Permission mode; **defaults to `"approve-all"` when omitted**, so non-interactive prompt turns do not stop on permission requests unless a stricter policy is explicitly configured |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Policy for non-interactive scenarios (default: `"deny"`). `"fail"` refuses startup and session creation when the agent cannot ask a human |
-| `permissionPolicy` | `string` | No | Inline JSON permission policy, parsed by xacpx itself (not a file path) |
-| `turnIdleTimeoutSeconds` | `number` | No | Inactivity watchdog for in-flight agent turns. If a turn produces no streamed agent activity (output/tool/thought/usage/plan/command event) for this many seconds, it is aborted and reported as `Turn timed out due to inactivity`, reclaiming its slot. The timer resets on every streamed event, so long but actively-working turns are unaffected — **but a single tool call that stays silent for the whole window (e.g. `sleep`, a long compile/clone with no interleaved output) will still trip it**; raise this value or set `0` for workloads with long silent operations. Defaults to `600` (10 minutes); `0` disables the watchdog. Each reclaim is logged as `control.turn.idle_timeout` (with the session and the concrete threshold) for diagnosis |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Policy for non-interactive scenarios (default: `"deny"`). `"fail"` makes the runtime refuse to start a session instead of answering without a human |
+| `permissionPolicy` | `string` | No | Permission policy as inline JSON or a readable file path; parsed by xacpx itself |
+| `turnIdleTimeoutSeconds` | `number` | No | Legacy; parsed but the current kernel has no turn watchdog. Long silent tool calls are not aborted by this field |
 | `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over the managed `npx -y <pkg>` adapter pin when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use the pinned adapter. A per-agent `command` override still takes precedence |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | No | Local exact-version overrides for xacpx-managed ACP adapters. Values must be exact semver versions, not ranges or tags. Omitted entries use xacpx's tested defaults (`codex` `2.2.2`, `claude` `0.107.2` in this release). Prefer the `xacpx adapter` CLI below over editing this object by hand |
 | `adapterRegistry` | `string` | No | npm registry used only for xacpx-managed Codex/Claude adapters. Defaults to `https://registry.npmjs.org/` and does **not** inherit the machine/company npm default. Change it with `xacpx adapter registry set <url>`; only credential-free HTTP(S) URLs are accepted |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | No | Advanced: overrides the 64 MiB ceiling on agent → host inbound ACP messages. Applies to the runtime worker lane (host process env, never agent env). `null`/absent follows the default; `0` disables the limit (not recommended). Changing it requires recycling warm workers. |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | No | Advanced: overrides the 64 MiB ceiling on agent → host inbound ACP messages. Applies to the ACP session in the daemon process (host env, never agent env). `null`/absent follows the default; `0` disables the limit (not recommended). Changing it requires a restart. |
 | `acpxTerminalMaxOutputBytes` | `number` \| `null` | No | Advanced: host ceiling on retained terminal stdout+stderr bytes. `null`/absent follows the default behavior. Same recycle requirement as above. |
 | `agentEnvAllow` | `string[]` | No | Names an agent child process may inherit from the daemon. When set — including an empty array — children inherit only process essentials, these names and `ACPX_AUTH_*` grants; absent inherits everything. |
 | `agentEnvBlock` | `string[]` | No | Names withheld from agent children, applied after `agentEnvAllow`; absent withholds nothing. |
@@ -92,37 +90,25 @@ The `acpx*` field names are historical: they came from an earlier engine and are
 
 ### How a turn runs
 
-A persistent bridge subprocess (`bridge-main.ts`) hosts the native ACP engine. Each session gets a runtime worker child process that speaks ACP to the agent and streams events back over the bridge's stdin/stdout NDJSON protocol. A crashing worker cannot take the daemon down with it.
+A single in-process `RuntimeEngine` owns a `RuntimeSessionPool`. Each session keeps one ACP agent child process and streams events back through the native ACP client. A crashing agent child is contained by its owning `RuntimeSession`; the daemon does not go down with it.
 
-Warm workers reuse the already-initialized ACP session, so the next message skips adapter boot and `session/load`. A worker that sees no traffic for roughly a minute is recycled, and the next message pays a cold start again. `sessionInitTimeoutMs` bounds startup; `preferLocalAgents` avoids an npm fetch on the first cold start when a local agent binary is installed.
+Warm sessions reuse the already-initialized ACP session, so the next message skips adapter boot and `session/load`. A session that sees no traffic for roughly a minute is cooled, and the next message pays a cold start again. `preferLocalAgents` avoids an npm fetch on the first cold start when a local agent binary is installed.
 
-After the daemon stops, no worker lingers: shutdown releases the worker processes it owns, and orphan sweeps are handle-bound so they never guess at a PID.
+After the daemon stops, no agent child lingers: shutdown disposes the kernel, which disposes the runtime and its sessions, and orphan sweeps are handle-bound so they never guess at a PID.
 
 ### Retired `transport` fields
 
 `command`, `engine` and `queueOwnerTtlSeconds` no longer exist. A config file containing them still loads; they are ignored. The engine launches agents itself, so there is no external binary path to override — use `agents.<name>.command` or `agents.<name>.argv` to override a specific agent.
 
-### Orchestration MCP auto-injection
+### Kernel MCP tools
 
-When xacpx starts a session that carries orchestration identity (`mcpCoordinatorSession`, optionally `mcpSourceHandle`), the runtime adds an MCP stdio server named `xacpx` to the ACP session's `mcpServers` before the session is created. The MCP tool prefix is therefore `mcp__xacpx__*` (for example `mcp__xacpx__delegate_request`). This gives the managed agent access to orchestration tools (`delegate_request`, etc.) and scheduled-task tools. Sessions without orchestration identity get no injected server.
+xacpx does not inject an orchestration MCP server into ACP sessions. Kernel MCP tools are registered in `ctx.mcp` and exposed through `plugin.mcp.list` / `plugin.mcp.call`; the workbench and channel surfaces use those RPCs directly. Any `mcpServers` an agent receives come from its adapter/session configuration.
 
-Because the server is passed through the ACP session parameters, nothing is written into the working directory or into any agent-owned config.
-
-Injection command resolution order:
-1. `XACPX_CLI_COMMAND` environment variable (legacy `WEACPX_CLI_COMMAND` still honored)
-2. `XACPX_DAEMON_ARG0` + current Node executable (legacy `WEACPX_DAEMON_ARG0` fallback)
-3. `process.argv[1]` + current Node executable
-4. `xacpx`
-
-If xacpx is not launched via the standard CLI or daemon, set `XACPX_CLI_COMMAND` explicitly:
-
-```bash
-XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
-```
+A kernel block adds a tool with `ctx.mcp.registerTool(spec, handler)`; see [Plugin Development](/plugins/development).
 
 ## Agents
 
-Registered agent map. Keys are agent names used by `/agent add`, `/session new --agent`, etc.
+Registered agent map. Keys are agent names managed by `xacpx agent add` and the Web workbench.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -169,7 +155,7 @@ Built-in templates (use `driver` only; xacpx supplies the launch):
 | `fx` | `"fx"` |
 | `junie` | `"junie"` |
 
-Add templates via chat with `/agent add <name>` or from the terminal with `xacpx agent add <name>`. Adding an agent that already has the same configuration is idempotent; a name conflict with different settings prompts you to delete first.
+Add templates from the terminal with `xacpx agent add <name>`. Adding an agent that already has the same configuration is idempotent; a name conflict with different settings prompts you to delete first.
 
 `hermes` uses xacpx's bundled ACP shim; `antigravity` uses its built-in runtime launch directly, with interaction questions handled by the normal elicitation pipeline.
 
@@ -186,14 +172,14 @@ Add templates via chat with `/agent add <name>` or from the terminal with `xacpx
 
 ## Workspaces
 
-Registered workspace map. Keys are workspace names used by `/workspace new`, `/session new --ws`, etc.
+Registered workspace map. Keys are workspace names managed by `xacpx workspace add` / `/ws create`.
 
 A `home` workspace (`cwd: "~"`) is seeded automatically on first run; remove it with `xacpx workspace rm home`.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `cwd` | `string` | Yes | Workspace path passed to the agent as its working directory; supports `~` expansion |
-| `description` | `string` | No | Description shown in `/workspaces` output |
+| `description` | `string` | No | Workspace description metadata for the workbench; `/ws list` prints id and cwd |
 
 ```json
 {
@@ -310,15 +296,15 @@ The optional `@ganglion/xacpx-channel-weixin` plugin reads additional WeChat fie
 
 ## Permissions
 
-The `/pm` (or `/permission`) command exposes these configuration values in chat:
+The `/pm` and `/permission` chat commands were removed. Configure permissions in `config.json` (restart required) or through the runtime permission policy; interactive approvals happen in Thread interactions.
 
-| `/pm` command | Config value | Effect |
-|--------------|-------------|--------|
-| `/pm set allow` | `transport.permissionMode: "approve-all"` | More operations auto-approved |
-| `/pm set read` | `transport.permissionMode: "approve-reads"` | Reads auto-approved; writes more cautious |
-| `/pm set deny` | `transport.permissionMode: "deny-all"` | Deny operations requiring approval |
-| `/pm auto deny` | `transport.nonInteractivePermissions: "deny"` | Auto-deny in non-interactive contexts |
-| `/pm auto fail` | `transport.nonInteractivePermissions: "fail"` | Fail immediately in non-interactive contexts |
+| Config value | Effect |
+|--------------|--------|
+| `transport.permissionMode: "approve-all"` | More operations auto-approved |
+| `transport.permissionMode: "approve-reads"` | Reads auto-approved; writes more cautious |
+| `transport.permissionMode: "deny-all"` | Deny operations requiring approval |
+| `transport.nonInteractivePermissions: "deny"` | Auto-deny in non-interactive contexts |
+| `transport.nonInteractivePermissions: "fail"` | Runtime refuses to start a session in non-interactive contexts |
 
 ## Defaults
 
@@ -339,22 +325,11 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
 
 ### Reply mode
 
-`channel.replyMode` defaults to `"verbose"`. Set a per-session override with `/replymode`; clear it with `/replymode reset`.
+`channel.replyMode` (or a per-channel `replyMode`) controls text delivery: `stream`, `final`, or `verbose`. It is a config field; the old `/replymode` chat command is not registered by the current kernel.
 
-### Scheduled tasks
+### Scheduling and orchestration
 
-`later.defaultMode` defaults to `"temp"` (execute in a temporary session). Set to `"bind"` to execute in the session that created the task.
-
-### Orchestration
-
-| Field | Default |
-|-------|---------|
-| `orchestration.maxPendingAgentRequestsPerCoordinator` | `3` |
-| `orchestration.allowWorkerChainedRequests` | `false` |
-| `orchestration.allowedAgentRequestTargets` | `[]` (no restriction) |
-| `orchestration.allowedAgentRequestRoles` | `[]` (no restriction) |
-| `orchestration.progressHeartbeatSeconds` | `300` (falls back to `300` when omitted or non-finite) |
-| `orchestration.maxParallelTasksPerAgent` | `3` |
+The old `/later` configuration and the `orchestration` limits are gone from the runtime. Durable scheduling is `/schedule` backed by the scheduler block; group routing/collaboration is Thread policy (`policies.update`). The `orchestration` object still parses for compatibility but no kernel block reads it.
 
 ## Examples
 
@@ -365,7 +340,6 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
   "language": "en",
   "transport": {
     "type": "acpx-bridge",
-    "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
     "nonInteractivePermissions": "deny"
   },
@@ -395,16 +369,6 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
       "cwd": "/absolute/path/to/backend",
       "description": "backend repo"
     }
-  },
-  "orchestration": {
-    "maxPendingAgentRequestsPerCoordinator": 3,
-    "allowWorkerChainedRequests": false,
-    "allowedAgentRequestTargets": [],
-    "allowedAgentRequestRoles": [],
-    "maxParallelTasksPerAgent": 3
-  },
-  "later": {
-    "defaultMode": "temp"
   }
 }
 ```
@@ -477,16 +441,17 @@ The `logging.perf` tracer is bound at `buildApp()` time; changing it requires a 
 }
 ```
 
-### Tighter orchestration limits
+### Thread policy
+
+Group routing and collaboration are Thread state, not global config:
 
 ```json
 {
-  "orchestration": {
-    "maxPendingAgentRequestsPerCoordinator": 5,
-    "allowWorkerChainedRequests": false,
-    "allowedAgentRequestTargets": ["claude", "codex"],
-    "allowedAgentRequestRoles": ["reviewer", "planner"],
-    "maxParallelTasksPerAgent": 5
-  }
+  "routing": "lead",
+  "collaboration": "roundtable",
+  "memory": "on",
+  "isolation": "shared"
 }
 ```
+
+Apply with `policies.update` (`expectedRevision` guards concurrent writers).

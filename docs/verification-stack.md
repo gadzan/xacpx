@@ -24,7 +24,7 @@ PIDs, the port and an mtime snapshot of the real `~/.xacpx`.
 
 ## What `up` builds
 
-- `config.json` / `state.json` for the daemon, pointing the relay channel at the local hub.
+- `config.json` and the daemon metadata path for the isolated daemon, pointing the relay channel at the local hub; conversation state lives in its `xacpx.sqlite`.
 - A plugin home holding the **workspace** builds of `@ganglion/xacpx-channel-relay` and
   `@ganglion/xacpx-relay-protocol` plus their runtime closure (`proper-lockfile`, `ws`,
   `graceful-fs`, `retry`, `signal-exit`). Published packages lag the repo, so a connector built

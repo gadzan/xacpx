@@ -160,7 +160,7 @@ URL; it rejects plain HTTP and self-signed certificates.
 
 ### 3.6 Card click smoke test
 
-1. Start a Direct Bot conversation that triggers an elicitation (a form field, for
+1. Start a Thread turn that triggers an elicitation (a form field, for
    example).
 2. A card renders with buttons.
 3. Click Submit.

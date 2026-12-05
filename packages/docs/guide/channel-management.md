@@ -13,7 +13,7 @@ Every channel type is a plugin with the same runtime boundary:
 - `feishu` — Provided by `@ganglion/xacpx-channel-feishu`. Configured with a Feishu self-built application's App ID and App Secret. See [Feishu Channel](/plugins/feishu).
 - `yuanbao` — Provided by `@ganglion/xacpx-channel-yuanbao`. Configured with `appKey` and `appSecret`; includes built-in Yuanbao request signing and WebSocket gateway. See [Yuanbao Channel](/plugins/yuanbao).
 - `discord` — Provided by `@ganglion/xacpx-channel-discord`. Configured with a Discord **Bot Token** and the Gateway; the bot is installed into a server rather than QR-paired. See [Discord Channel](/plugins/discord).
-- `relay` — Provided by `@ganglion/xacpx-channel-relay`, connecting this machine to a multi-machine dashboard.
+- `relay` — Provided by `@ganglion/xacpx-channel-relay`, connecting this machine to a multi-machine Web workbench.
 
 Third-party channels can be distributed as external npm plugin packages.
 
@@ -225,7 +225,7 @@ Fields that stay at the top level (shared across accounts): `textMessageFormat`,
 
 Fields moved into `accounts.default`: `appId`, `appSecret`, `domain`, `requireMention`, `dmPolicy`, `groupPolicy`, `allowFrom`, and any unrecognized fields.
 
-> **Changing `defaultAccount` breaks existing chatKeys.** State records chatKey prefixes like `feishu:default:oc_xxx`. If you rename the default account without keeping an `accounts.default` alias, existing sessions will fail with "feishu account 'default' is not started". Recommended: always keep `accounts.default` as a stable alias.
+> **Changing `defaultAccount` breaks existing chatKeys.** `channel_threads` rows keep chatKey prefixes like `feishu:default:oc_xxx`. If you rename the default account without keeping an `accounts.default` alias, existing Threads fail with "feishu account 'default' is not started". Recommended: always keep `accounts.default` as a stable alias, or delete the old binding and bind the chat to a new Thread.
 
 **Manual JSON equivalent:**
 
@@ -301,7 +301,7 @@ xacpx channel rm yuanbao --account ops
 
 ChatKeys take the form `yuanbao:<accountId>:<chatType>:<target>` where `chatType` is `direct` or `group`.
 
-> **Changing `defaultAccount`** carries the same chatKey-routing caveat as Feishu. Keep `accounts.default` as an alias to avoid breaking existing sessions.
+> **Changing `defaultAccount`** carries the same chatKey-routing caveat as Feishu. Keep `accounts.default` as an alias to avoid breaking existing Threads.
 
 ## Remove a channel
 
