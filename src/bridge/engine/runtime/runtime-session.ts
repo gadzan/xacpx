@@ -155,6 +155,8 @@ export class RuntimeSession {
 
   private readonly state: RuntimeSessionState;
   private readonly permissionResolver = new RuntimePermissionResolver();
+  private readonly initializationAbort = new AbortController();
+  private shutdownTask?: Promise<void>;
 
   constructor(
     logicalSessionId: string,
@@ -242,9 +244,19 @@ export class RuntimeSession {
     }
   }
 
-  async shutdown(): Promise<void> {
+  get shuttingDown(): boolean {
+    return this.state.shuttingDown || this.lifecycle === "cooling";
+  }
+
+  shutdown(): Promise<void> {
+    this.shutdownTask ??= this.performShutdown();
+    return this.shutdownTask;
+  }
+
+  private async performShutdown(): Promise<void> {
     if (!this.alive && this.lifecycle === "stopped") return;
     this.state.shuttingDown = true;
+    this.initializationAbort.abort();
     this.lifecycle = "cooling";
     const turn = this.state.activeTurn;
     if (turn) await turn.cancel().catch(() => {});
@@ -366,13 +378,23 @@ export class RuntimeSession {
       onPermissionRequest: (req, ctx) => this.handlePermissionRequest(req, ctx),
     });
     this.state.ensureParams = params;
-    this.state.handle = await this.state.adapter.ensure({
+    const adapter = this.state.adapter;
+    if (!adapter || this.state.shuttingDown) {
+      throw new RuntimeSessionError("RUNTIME_INIT_FAILED", "runtime session shut down during initialization");
+    }
+    const handle = await adapter.ensure({
       sessionKey: params.sessionKey,
       agent: params.agent,
       ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.resumeSessionId ? { resumeSessionId: params.resumeSessionId } : {}),
       ...(params.model ? { sessionOptions: { model: params.model } } : {}),
+      signal: this.initializationAbort.signal,
     });
+    if (this.state.shuttingDown || this.state.adapter !== adapter) {
+      await adapter.close(handle, { discardPersistentState: true }).catch(() => {});
+      throw new RuntimeSessionError("RUNTIME_INIT_FAILED", "runtime session shut down during initialization");
+    }
+    this.state.handle = handle;
     this.lifecycle = "ready";
   }
 

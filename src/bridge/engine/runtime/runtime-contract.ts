@@ -122,8 +122,10 @@ export interface XacpxRuntimeSessionHandle {
 /** Stable xacpx-internal error codes — never expose upstream detailCodes. */
 export type RuntimeErrorCode =
   | "RUNTIME_SESSION_MISSING"
+  | "RUNTIME_SESSION_INIT_TIMEOUT"
   | "RUNTIME_INIT_FAILED"
   | "RUNTIME_TURN_FAILED"
+  | "RUNTIME_TURN_IDLE_TIMEOUT"
   | "RUNTIME_TURN_CANCELLED"
   | "RUNTIME_PERMISSION_DENIED"
   | "RUNTIME_PERMISSION_BUSY"
@@ -143,6 +145,9 @@ export function mapRuntimeError(err: unknown): { code: RuntimeErrorCode; message
   // regexes below reclassify it.
   if (codeText === "RUNTIME_WORKER_POISONED_INIT") {
     return { code: "RUNTIME_WORKER_POISONED_INIT", message };
+  }
+  if (codeText === "RUNTIME_SESSION_INIT_TIMEOUT" || codeText === "RUNTIME_TURN_IDLE_TIMEOUT") {
+    return { code: codeText, message };
   }
   if (codeText === "RUNTIME_TURN_CANCELLED" || /cancel/i.test(message) || /cancel/i.test(codeText)) {
     return { code: "RUNTIME_TURN_CANCELLED", message };

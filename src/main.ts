@@ -6,6 +6,7 @@ import { ConfigStore } from "./config/config-store.js";
 import { ensureConfigExists } from "./config/ensure-config.js";
 import { loadConfig } from "./config/load-config.js";
 import type { AppConfig } from "./config/types.js";
+import { turnIdleTimeoutSeconds } from "./config/types.js";
 import { RuntimeEngine } from "./bridge/engine/runtime-engine.js";
 import { RuntimeTransport } from "./transport/runtime-transport.js";
 import type { SessionTransport } from "./transport/types.js";
@@ -168,6 +169,10 @@ export async function buildApp(
   const engine = deps.createRuntimeTransport ? undefined : new RuntimeEngine({
     permissionMode: config.transport.permissionMode,
     nonInteractivePermissions: config.transport.nonInteractivePermissions,
+    ...(typeof config.transport.sessionInitTimeoutMs === "number"
+      ? { sessionInitTimeoutMs: config.transport.sessionInitTimeoutMs }
+      : {}),
+    turnIdleTimeoutSeconds: turnIdleTimeoutSeconds(config),
     ...(typeof config.transport.permissionPolicy === "string"
       ? { permissionPolicy: config.transport.permissionPolicy }
       : {}),

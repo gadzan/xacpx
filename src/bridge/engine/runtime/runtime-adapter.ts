@@ -147,6 +147,7 @@ export interface XacpxEnsureInput {
   agent: string;
   cwd?: string;
   resumeSessionId?: string;
+  signal?: AbortSignal;
   sessionOptions?: {
     model?: string;
   };

@@ -10,6 +10,8 @@ export interface FilesPluginOptions {
   localInstanceId?: string;
   /** The live workspace registry; the same list WorkspaceFs uses for scoping. */
   workspaces: () => readonly WorkspaceRef[];
+  /** Defaults to enabled when the host does not provide a files policy. */
+  writeEnabled?: boolean;
   /** Defaults to the core WorkspaceFs realpath/containment implementation. */
   fs?: WorkspaceFs;
 }
@@ -61,6 +63,9 @@ export const filesPlugin: KernelPlugin<FilesPluginOptions> = (ctx, options) => {
 
   ctx.rpc.register(CORE_RPCS["files.write"], async (input) => {
     assertLocalInstance(input.instanceId, options.localInstanceId);
+    if (options.writeEnabled === false) {
+      throw new RpcError("files-write-disabled", "file writes are disabled by configuration");
+    }
     if (input.executionInstanceId !== undefined && input.executionInstanceId !== options.localInstanceId) {
       throw new RpcError("remote-unavailable", "file writes require the execution machine");
     }

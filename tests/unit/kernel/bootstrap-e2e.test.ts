@@ -171,6 +171,8 @@ test("bootstrap assembles all 44 RPCs, threads, plugins, channels, and a clean s
       "plugin.scheduler.toggle",
       "plugin.mcp.list",
       "plugin.mcp.call",
+      "plugin.commands.list",
+      "plugin.commands.exec",
     ]));
     expect(boot.commands.isKnownCommand("/schedule")).toBe(true);
     expect(boot.mcp.listTools().map((tool) => tool.name)).toEqual(expect.arrayContaining([

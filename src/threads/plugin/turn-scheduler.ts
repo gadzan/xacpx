@@ -162,6 +162,7 @@ export class TurnScheduler {
     try {
       await info.runtime.ensureSession?.(info.input);
       if (!this.stillActive(claim)) return;
+      this.markHandoffDelivered(info.thread.id, info.turn.id);
       const result = await info.runtime.prompt(info.input, (event) => this.recordStream(info, event));
       await this.settle(claim, info, "completed", { text: result.text });
     } catch (error) {
@@ -245,6 +246,10 @@ export class TurnScheduler {
         const kind: "image" | "audio" | "video" | "file" = attachment.kind === "image" || attachment.kind === "audio" || attachment.kind === "video" ? attachment.kind : "file";
         return [{ type: kind, filePath: attachment.filePath, mimeType: attachment.mimeType, ...(typeof attachment.filename === "string" ? { fileName: attachment.filename } : {}) }];
       });
+      const targetInstanceId = typeof target.executionInstanceId === "string"
+        ? target.executionInstanceId
+        : thread.executionInstanceId;
+      const remoteExecution = targetInstanceId !== undefined && targetInstanceId !== this.options.instanceId;
       return {
         thread, turn: foundTurn, attempt: foundAttempt, runtime,
         instanceId: typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : this.options.instanceId,
@@ -255,7 +260,7 @@ export class TurnScheduler {
         },
         input: {
           agent: typeof target.agent === "string" ? target.agent : member.profile.agent,
-          driver: thread.executionDriver ?? member.profile.driver,
+          driver: remoteExecution ? undefined : thread.executionDriver ?? member.profile.driver,
           cwd: ws?.path ?? process.cwd(), name: sessionId, logicalSessionId: sessionId,
           ...(typeof target.model === "string" ? { model: target.model } : member.profile.model ? { model: member.profile.model } : {}),
           ...(typeof target.effort === "string" ? { effort: target.effort } : member.profile.effort ? { effort: member.profile.effort } : {}),
@@ -265,6 +270,15 @@ export class TurnScheduler {
         },
       };
     }, "deferred");
+  }
+  private markHandoffDelivered(threadId: string, turnId: string): void {
+    const thread = this.options.threads.getThread(threadId);
+    const handoff = recordValue(thread.policy.handoff);
+    if (handoff.consumed === true || handoff.deliveredTurnId === turnId) return;
+    this.options.db.transaction((db) => db.run(
+      "UPDATE threads SET policy_json = ? WHERE id = ?",
+      [JSON.stringify({ ...thread.policy, handoff: { ...handoff, deliveredTurnId: turnId } }), threadId],
+    ), "immediate");
   }
   private bridgeInteractions(runtime?: SchedulerRuntime): void {
     const options = (runtime as { options?: Record<string, unknown> } | undefined)?.options;

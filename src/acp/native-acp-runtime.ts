@@ -221,6 +221,7 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
   }
 
   async ensure(input: XacpxEnsureInput): Promise<XacpxRuntimeSessionHandle> {
+    if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
     const warm = this.sessions.get(input.sessionKey);
     if (warm && !warm.closed) return warm.handle;
 
@@ -234,19 +235,34 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
     const resumeSessionId = input.resumeSessionId ?? (canReuseStored ? stored.acpSessionId : undefined);
 
     let state: NativeSessionState | undefined;
-    const client = await this.createClient(
-      launch.command,
-      launch.args,
-      cwd,
-      input.sessionKey,
-      (sessionId, configOptions) => {
-        if (state?.handle.agentSessionId === sessionId && configOptions) state.configOptions = configOptions;
-      },
-      () => state?.onElicitation,
-      () => state?.transcript,
-    );
-    try {
-      const initialize = await client.initialize();
+    let client: NativeAcpClient | undefined;
+    let rejectAbort: ((error: Error) => void) | undefined;
+    const onAbort = (): void => rejectAbort?.(new Error("native ACP initialization aborted"));
+    const aborted = new Promise<never>((_, reject) => {
+      rejectAbort = reject;
+      if (input.signal?.aborted) onAbort();
+      else input.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    const work = (async (): Promise<XacpxRuntimeSessionHandle> => {
+      const created = await this.createClient(
+        launch.command,
+        launch.args,
+        cwd,
+        input.sessionKey,
+        (sessionId, configOptions) => {
+          if (state?.handle.agentSessionId === sessionId && configOptions) state.configOptions = configOptions;
+        },
+        () => state?.onElicitation,
+        () => state?.transcript,
+      );
+      client = created;
+      if (input.signal?.aborted) {
+        await created.close().catch(() => {});
+        client = undefined;
+        throw new Error("native ACP initialization aborted");
+      }
+      const initialize = await created.initialize();
+      if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       const capabilities = readAgentSessionCapabilities(initialize);
       // An explicit resume id is only a request: the agent decides which session
       // method exists. Prefer resume (no replay), fall back to load (replays
@@ -254,18 +270,19 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
       const attach = resumeSessionId === undefined
         ? undefined
         : capabilities.resume
-          ? await client.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+          ? await created.resumeSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
           : capabilities.load
-            ? await client.loadSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
+            ? await created.loadSession({ sessionId: resumeSessionId, cwd, mcpServers: this.options.mcpServers ?? [] })
             : undefined;
-      const response = attach ?? await client.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
+      const response = attach ?? await created.newSession({ cwd, mcpServers: this.options.mcpServers ?? [] });
+      if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       const agentSessionId = (response as { sessionId?: string }).sessionId
         ?? (attach === undefined
           ? (() => { throw new Error("native ACP agent returned no sessionId for the new session"); })()
           : resumeSessionId!);
       const configOptions = response.configOptions ?? undefined;
       state = {
-        client,
+        client: created,
         handle: {
           sessionKey: input.sessionKey,
           runtimeSessionName: input.sessionKey,
@@ -285,11 +302,17 @@ export class NativeAcpRuntime implements NativeAcpRuntimeContract {
         await this.applyModel(state, requestedModel, false);
       }
       await this.save(state);
+      if (input.signal?.aborted) throw new Error("native ACP initialization aborted");
       return state.handle;
+    })();
+    try {
+      return await Promise.race([work, aborted]);
     } catch (error) {
       this.sessions.delete(input.sessionKey);
-      await client.close().catch(() => {});
+      await client?.close().catch(() => {});
       throw error;
+    } finally {
+      input.signal?.removeEventListener("abort", onAbort);
     }
   }
 

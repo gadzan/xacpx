@@ -353,6 +353,10 @@ export interface RuntimeEngineOptions {
   clientFactory?: AcpClientFactory;
   /** Idle TTL in seconds for warm sessions (plan §16). Set to 0 to disable. */
   queueOwnerTtlSeconds?: number;
+  /** Maximum time for one cold/warm ACP session ensure. Defaults to 120_000 ms. */
+  sessionInitTimeoutMs?: number;
+  /** Maximum silence between prompt events. Defaults to 600 seconds; 0 disables it. */
+  turnIdleTimeoutSeconds?: number;
   idleTtlMs?: number;
   /** Delay before a failed metadata refresh may be retried (tests override). */
   metadataRefreshFailureBackoffMs?: number;
@@ -677,7 +681,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
     this.manager = new RuntimeSessionPool({
       resolvePermissionRequest: (payload) => this.handlePermissionRequest(payload),
       resolveElicitationRequest: (payload, signal) => this.handleElicitationRequest(payload, signal),
-    }, this.options.clientFactory);
+    }, this.options.clientFactory, { shutdownWaitMs: this.options.sessionQuiescenceTimeoutMs ?? 8_000 });
     if (options.queueDir) {
       this.queueStore = new RuntimeQueueStore(options.queueDir);
     } else {
@@ -783,7 +787,48 @@ export class RuntimeEngine implements RuntimeEngineContract {
         // uses for session construction. ACP requires the client to identify
         // the requesting Agent in terms the user recognises.
         const requestingAgentName = input.agent;
-        const outcome = await client.request<{ result: XacpxTurnResult; finalText: string }>(
+        const idleTimeoutMs = (this.options.turnIdleTimeoutSeconds ?? 600) * 1000;
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        let idleTimedOut = false;
+        let armIdleTimeout = (): void => {};
+        const idleError = (): RuntimeError => new RuntimeError(
+          "RUNTIME_TURN_IDLE_TIMEOUT",
+          `turn idle timeout after ${this.options.turnIdleTimeoutSeconds ?? 600}s`,
+        );
+        let request: Promise<{ result: XacpxTurnResult; finalText: string }>;
+        const idleTimeout = idleTimeoutMs > 0
+          ? new Promise<never>((_, reject) => {
+            armIdleTimeout = () => {
+              if (idleTimedOut) return;
+              if (idleTimer) clearTimeout(idleTimer);
+              idleTimer = setTimeout(async () => {
+                if (idleTimedOut) return;
+                idleTimedOut = true;
+                let settled = false;
+                void request.then(() => { settled = true; }, () => { settled = true; });
+                const deadline = Date.now() + (this.options.sessionQuiescenceTimeoutMs ?? 8_000);
+                const wait = async (work: Promise<unknown>): Promise<void> => {
+                  let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+                  await Promise.race([
+                    work.catch(() => {}),
+                    new Promise<void>((resolve) => {
+                      cleanupTimer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+                      cleanupTimer.unref?.();
+                    }),
+                  ]);
+                  if (cleanupTimer) clearTimeout(cleanupTimer);
+                };
+                await wait(client.request("cancel").catch(() => {}));
+                await wait(request.catch(() => {}));
+                if (!settled) await wait(client.shutdown().catch(() => {}));
+                reject(idleError());
+              }, idleTimeoutMs);
+              idleTimer.unref?.();
+            };
+            armIdleTimeout();
+          })
+          : undefined;
+        request = client.request<{ result: XacpxTurnResult; finalText: string }>(
           "prompt",
           {
             text,
@@ -793,6 +838,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
           },
           {
             onEvent: (payload) => {
+              armIdleTimeout();
               const event = payload as XacpxRuntimeEvent;
               const sink = options.onEvent;
               if (!sink) return;
@@ -826,6 +872,16 @@ export class RuntimeEngine implements RuntimeEngineContract {
             },
           },
         );
+        let outcome: { result: XacpxTurnResult; finalText: string };
+        try {
+          outcome = idleTimeout ? await Promise.race([request, idleTimeout]) : await request;
+        } catch (error) {
+          if (idleTimedOut) throw idleError();
+          throw error;
+        } finally {
+          if (idleTimer) clearTimeout(idleTimer);
+        }
+        if (idleTimedOut) throw idleError();
         if (outcome.result.status === "cancelled") {
           throw new RuntimeError("RUNTIME_TURN_CANCELLED", outcome.result.stopReason || "turn was cancelled");
         }
@@ -837,7 +893,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
         }
         return { text: outcome.finalText };
       } finally {
-        client.lifecycle = "idle";
+        if (client.alive && !client.shuttingDown) client.lifecycle = "idle";
       }
     });
   }
@@ -1622,13 +1678,40 @@ export class RuntimeEngine implements RuntimeEngineContract {
     // session is already alive/busy by then.
     this.ensureInFlightIdentity.set(key, identity);
     try {
-      const handle = await client.request<{ sessionKey: string; acpxRecordId?: string; agentSessionId?: string }>(
+      const request = client.request<{ sessionKey: string; acpxRecordId?: string; agentSessionId?: string }>(
         "ensure",
         {
           ...this.buildEnsureParams(input, agentProcessEnv, options),
           workerGeneration: client.ref.generation,
         },
       );
+      const timeoutMs = this.options.sessionInitTimeoutMs ?? 120_000;
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(async () => {
+          timedOut = true;
+          const deadline = Date.now() + (this.options.sessionQuiescenceTimeoutMs ?? 8_000);
+          let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            client.shutdown().catch(() => {}),
+            new Promise<void>((resolve) => {
+              cleanupTimer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+              cleanupTimer.unref?.();
+            }),
+          ]);
+          if (cleanupTimer) clearTimeout(cleanupTimer);
+          reject(new RuntimeError("RUNTIME_SESSION_INIT_TIMEOUT", `session initialization timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      });
+      let handle: { sessionKey: string; acpxRecordId?: string; agentSessionId?: string };
+      try {
+        handle = await Promise.race([request, timeout]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (timedOut) throw new RuntimeError("RUNTIME_SESSION_INIT_TIMEOUT", `session initialization timed out after ${timeoutMs}ms`);
       if (handle.acpxRecordId) {
         this.recordIds.set(key, handle.acpxRecordId);
       }
