@@ -543,36 +543,82 @@ export class SqliteThreadService implements ThreadService {
       if (throughSeq < 0 || throughSeq > source.nextSeq) throw new Error("fork boundary is out of range");
       const timestamp = now();
       const threadId = id("th");
-      db.run(`INSERT INTO threads(
-        id, kind, parent_thread_id, title, workspace_id, policy_json, execution_instance_id, execution_driver, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-        threadId,
-        source.kind,
-        parentThreadId,
-        input.title ?? `${source.title} (fork)`,
-        source.workspaceId,
-        JSON.stringify({ forkedFrom: { threadId: source.id, throughSeq } }),
-        source.executionInstanceId ?? null,
-        source.executionDriver ?? null,
-        timestamp,
-        timestamp,
-      ]);
-      const members = db.all<MemberRow>("SELECT * FROM members WHERE thread_id = ? ORDER BY id", [source.id]);
       const copiedMembers: MemberRow[] = [];
+      const copiedProfiles = new Map<string, Profile>();
+      const members = db.all<MemberRow>("SELECT * FROM members WHERE thread_id = ? ORDER BY id", [source.id]);
       for (const member of members) {
         if (!member.enabled) continue;
         const profile = this.requireProfile(db, member.profile_id);
         if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
         copiedMembers.push(member);
+        copiedProfiles.set(member.id, profile);
       }
-      for (const member of copiedMembers) {
+      const sourceLead = copiedMembers.find((member) => member.role === "lead") ?? copiedMembers[0];
+      const sourceAgent = sourceLead ? copiedProfiles.get(sourceLead.id)?.agent : undefined;
+      const executionInstanceId = input.executionInstanceId ?? source.executionInstanceId;
+      const executionChanged = input.executionInstanceId !== undefined && input.executionInstanceId !== source.executionInstanceId;
+      const agentChanged = input.targetAgent !== undefined && input.targetAgent !== sourceAgent;
+      const executionDriver = executionChanged || agentChanged ? undefined : source.executionDriver;
+      const handoffMode = input.handoffMode ?? "none";
+      const policy = {
+        forkedFrom: { threadId: source.id, throughSeq },
+        ...(input.handoffMode !== undefined
+          ? { handoff: { mode: handoffMode, sourceThreadId: source.id, throughSeq, consumed: false } }
+          : {}),
+      };
+      db.run(`INSERT INTO threads(
+        id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        threadId,
+        source.kind,
+        parentThreadId,
+        input.title ?? `${source.title} (fork)`,
+        source.workspaceId,
+        JSON.stringify(policy),
+        input.targetAgent ? JSON.stringify({ agent: input.targetAgent }) : null,
+        executionInstanceId ?? null,
+        executionDriver ?? null,
+        timestamp,
+        timestamp,
+      ]);
+      const memberSpecs: Array<{ profileId: string; role: string; memoryCursor: number; sourceMemberId?: string }> = copiedMembers.map((member) => ({
+        profileId: member.profile_id,
+        role: member.role,
+        memoryCursor: member.memory_cursor,
+        sourceMemberId: member.id,
+      }));
+      if (input.targetAgent) {
+        let target = memberSpecs.find((member) => copiedProfiles.get(member.sourceMemberId ?? "")?.agent === input.targetAgent);
+        if (!target) {
+          const existing = db.get<{ id: string }>(
+            "SELECT id FROM profiles WHERE agent = ? AND workspace_id = ? AND removal_phase = 'active' ORDER BY id LIMIT 1",
+            [input.targetAgent, source.workspaceId],
+          );
+          let profile = existing ? this.requireProfile(db, existing.id) : undefined;
+          if (!profile) {
+            const profileId = id("pf");
+            db.run(`INSERT INTO profiles(id, name, agent, driver, workspace_id, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+              profileId, input.targetAgent, input.targetAgent, input.targetAgent, source.workspaceId, timestamp, timestamp,
+            ]);
+            profile = this.requireProfile(db, profileId);
+          }
+          target = { profileId: profile.id, role: "member", memoryCursor: 0 };
+          memberSpecs.push(target);
+        }
+        for (const member of memberSpecs) {
+          if (member.role === "lead") member.role = "member";
+        }
+        target.role = "lead";
+      }
+      for (const member of memberSpecs) {
         db.run(`INSERT INTO members(id, thread_id, profile_id, role, memory_cursor, runtime_binding_json)
           VALUES (?, ?, ?, ?, ?, ?)`, [
           id("mb"),
           threadId,
-          member.profile_id,
+          member.profileId,
           member.role,
-          member.memory_cursor,
+          member.memoryCursor,
           null,
         ]);
       }
@@ -585,6 +631,17 @@ export class SqliteThreadService implements ThreadService {
           createdAt: event.created_at,
         });
       }
+      this.appendEvent(db, threadId, {
+        kind: "handoff",
+        actor: "system",
+        payload: {
+          mode: handoffMode,
+          sourceThreadId: source.id,
+          throughSeq,
+          ...(input.targetAgent ? { targetAgent: input.targetAgent } : {}),
+          ...(executionInstanceId ? { executionInstanceId } : {}),
+        },
+      });
       return { threadId, copiedEvents: events.length };
     });
   }

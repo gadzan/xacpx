@@ -1,5 +1,7 @@
 import {
   RpcError,
+  defineRpc,
+  s,
   type CoreRpcInput,
   type CoreRpcName,
   type CoreRpcOutput,
@@ -8,6 +10,10 @@ import {
 import { Service, symbols } from "cordis";
 
 import type { Context } from "./context";
+import type { DbService } from "../threads/db";
+import { appendEvent } from "../threads/plugin/store";
+import { toRpcEvent } from "../threads/plugin/protocol";
+import { emitThreadEvent } from "../threads/plugin/realtime";
 
 export interface CommandArgument {
   name: string;
@@ -21,6 +27,8 @@ export interface CommandSpec {
   usage?: string;
   aliases?: readonly string[];
   args?: readonly CommandArgument[];
+  /** Restrict the whole command, or only the named first argument, to owners. */
+  ownerOnly?: boolean | readonly string[];
 }
 
 export interface CommandContext {
@@ -31,6 +39,8 @@ export interface CommandContext {
   accountId?: string;
   chatKey?: string;
   senderId?: string;
+  /** Trusted in-process callers such as the Web command RPC. */
+  privileged?: boolean;
   agent?: string;
   bindThread?(threadId: string): void;
 }
@@ -48,6 +58,12 @@ export interface CommandResult {
   text: string;
   threadId?: string;
   silent?: boolean;
+}
+
+export interface CommandsPluginOptions {
+  instanceId?: string;
+  /** Empty or omitted keeps the historical allow-all behavior. */
+  ownerIds?: readonly string[];
 }
 
 interface Entry {
@@ -94,14 +110,74 @@ function parseCommand(text: string): ParsedCommand | undefined {
 
 /** Declarative slash commands backed only by the kernel RPC/thread services. */
 export class CommandsPlugin extends Service {
-  static inject = ["rpc", "threads"] as const;
+  static inject = ["rpc", "threads", "db"] as const;
 
   private readonly entries = new Map<string, Entry>();
   private readonly commandSet = new Set<Entry>();
 
-  constructor(ctx: Context, private readonly options: { instanceId?: string } = {}) {
+  constructor(ctx: Context, private readonly options: CommandsPluginOptions = {}) {
     super(ctx, "commands");
     this.registerBuiltins();
+    this.registerCommandRpcs();
+  }
+
+  private registerCommandRpcs(): void {
+    this.ctx.rpc.register(defineRpc(
+      "plugin.commands.list",
+      "commands",
+      s.object({ instanceId: s.string().max(200).optional() }),
+      s.object({
+        commands: s.array(s.object({
+          name: s.string(),
+          aliases: s.array(s.string()),
+          description: s.string(),
+          usage: s.string().optional(),
+        })),
+      }),
+    ), () => ({
+      commands: this.list().map((command) => ({
+        name: command.name,
+        aliases: [...(command.aliases ?? [])],
+        description: command.description,
+        ...(command.usage !== undefined ? { usage: command.usage } : {}),
+      })),
+    }));
+    this.ctx.rpc.register(defineRpc(
+      "plugin.commands.exec",
+      "commands",
+      s.object({
+        instanceId: s.string().min(1).max(200),
+        threadId: s.string().min(1).max(200),
+        text: s.string().min(1).max(16_000),
+      }),
+      s.object({
+        handled: s.boolean(),
+        reply: s.string().optional(),
+      }),
+    ), async (input) => {
+      await this.rpc("threads.get", { instanceId: input.instanceId, threadId: input.threadId });
+      const result = await this.execute(input.text, {
+        instanceId: input.instanceId,
+        threadId: input.threadId,
+        privileged: true,
+      });
+      if (!result) return { handled: false };
+      const db = this.ctx.db as unknown as DbService;
+      const event = db.transaction((session) => appendEvent(session, input.threadId, {
+        kind: "lifecycle",
+        actor: "human",
+        payload: {
+          action: "command.exec",
+          command: input.text.slice(0, 200),
+          ...(result.silent ? {} : { reply: result.text.slice(0, 500) }),
+        },
+      }), "deferred");
+      emitThreadEvent(this.ctx, input.instanceId, toRpcEvent(event));
+      return {
+        handled: true,
+        ...(result.silent ? {} : { reply: result.text }),
+      };
+    });
   }
 
   register(spec: CommandSpec, handler: CommandHandler): () => void {
@@ -145,6 +221,7 @@ export class CommandsPlugin extends Service {
     const entry = this.entries.get(parsed.name);
     if (!entry) return undefined;
     try {
+      this.assertOwner(entry.spec, parsed.args, context);
       this.validate(entry.spec, parsed.args);
       const result = await entry.handler({ ...context, args: parsed.args, flags: parsed.flags, raw: parsed.raw });
       if (typeof result === "string") return { text: result };
@@ -163,6 +240,16 @@ export class CommandsPlugin extends Service {
         return `${(spec.usage ?? spec.name).padEnd(34)} ${spec.description}${aliases}`;
       })
       .join("\n");
+  }
+
+  private assertOwner(spec: CommandSpec, args: string[], context: CommandContext): void {
+    if (context.privileged || !this.options.ownerIds?.length) return;
+    const action = args[0]?.toLowerCase();
+    const ownerOnly = spec.ownerOnly === true
+      || (Array.isArray(spec.ownerOnly) && action !== undefined && spec.ownerOnly.includes(action));
+    if (ownerOnly && !this.options.ownerIds.includes(context.senderId ?? "")) {
+      throw new RpcError("forbidden", "Only configured owners may run this command.");
+    }
   }
 
   private validate(spec: CommandSpec, args: string[]): void {
@@ -201,7 +288,7 @@ export class CommandsPlugin extends Service {
     this.register({ name: "/help", description: "Show all registered commands" }, () => this.helpText());
     this.register({ name: "/status", description: "Show the bound thread, queue, and runtime health" }, (ctx) => this.status(ctx));
     this.register(
-      { name: "/thread", aliases: ["/session"], description: "Create, select, and manage threads", usage: "/thread <new|list|use|rename|fork|clear|archive|delete>" },
+      { name: "/thread", aliases: ["/session"], description: "Create, select, and manage threads", usage: "/thread <new|list|use|rename|fork|clear|archive|delete>", ownerOnly: ["delete"] },
       (ctx) => this.threadCommand(ctx),
     );
     this.register({ name: "/model", description: "Show or set the current model", usage: "/model [model]" }, (ctx) => this.modelCommand(ctx));
@@ -209,11 +296,11 @@ export class CommandsPlugin extends Service {
     this.register({ name: "/switch", description: "Switch agent/model/effort without restarting", usage: "/switch <agent> [model] [effort] | cancel" }, (ctx) => this.switchCommand(ctx));
     this.register({ name: "/cancel", aliases: ["/stop"], description: "Cancel the active run", usage: "/cancel [runId]" }, (ctx) => this.cancelCommand(ctx));
     this.register(
-      { name: "/ws", aliases: ["/workspace"], description: "List, create, rename, or remove workspaces", usage: "/ws <list|create|rename|remove>" },
+      { name: "/ws", aliases: ["/workspace"], description: "List, create, rename, or remove workspaces", usage: "/ws <list|create|rename|remove>", ownerOnly: true },
       (ctx) => this.workspaceCommand(ctx),
     );
     this.register({ name: "/agents", description: "List remote agents and runtime models" }, (ctx) => this.agentsCommand(ctx));
-    this.register({ name: "/plugins", description: "List, enable, or disable plugins", usage: "/plugins [list|enable|disable] [id]" }, (ctx) => this.pluginsCommand(ctx));
+    this.register({ name: "/plugins", description: "List, enable, or disable plugins", usage: "/plugins [list|enable|disable] [id]", ownerOnly: true }, (ctx) => this.pluginsCommand(ctx));
   }
 
   private async status(ctx: CommandExecutionContext): Promise<string> {

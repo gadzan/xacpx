@@ -26,13 +26,30 @@ export class RuntimeSessionPool {
   constructor(
     private readonly host: RuntimeSessionHost,
     private readonly clientFactory?: AcpClientFactory,
+    private readonly options: { shutdownWaitMs?: number } = {},
   ) {}
 
   async acquire(logicalKey: string, physicalKey = logicalKey): Promise<RuntimeSession> {
     const existing = this.sessions.get(logicalKey);
-    if (existing?.client.alive && existing.client.lifecycle !== "stopped") {
+    if (existing?.client.alive && existing.client.lifecycle !== "stopped" && !existing.client.shuttingDown) {
       existing.physicalKey = physicalKey;
       return existing.client;
+    }
+    if (existing?.client.shuttingDown) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          existing.client.shutdown(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new RuntimeSessionTeardownPendingError(
+              `runtime session for "${logicalKey}" is still shutting down`,
+            )), this.options.shutdownWaitMs ?? 8_000);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
     if (existing) this.sessions.delete(logicalKey);
     const client = new RuntimeSession(logicalKey, this.host, undefined, this.clientFactory);
@@ -134,17 +151,30 @@ export class RuntimeSessionPool {
 
   async shutdownAll(graceMs = 2_000): Promise<void> {
     const entries = [...this.sessions.entries()];
-    const results = await Promise.allSettled(entries.map(async ([key, entry]) => {
-      await entry.client.shutdown();
-      await this.release(key, entry.client);
-    }));
-    const failures = results.flatMap((result, index) => (
-      result.status === "rejected" ? [{ key: entries[index]![0], error: result.reason }] : []
-    ));
-    if (failures.length > 0) {
-      throw new RuntimeSessionTeardownPendingError(
-        `runtime session shutdown failed for ${failures.map((failure) => `"${failure.key}": ${failure.error instanceof Error ? failure.error.message : String(failure.error)}`).join(", ")} (grace ${graceMs}ms)`,
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const results = await Promise.race([
+        Promise.allSettled(entries.map(async ([key, entry]) => {
+          await entry.client.shutdown();
+          await this.release(key, entry.client);
+        })),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new RuntimeSessionTeardownPendingError(
+            `runtime session shutdown exceeded ${graceMs}ms grace`,
+          )), graceMs);
+          timer.unref?.();
+        }),
+      ]);
+      const failures = results.flatMap((result, index) => (
+        result.status === "rejected" ? [{ key: entries[index]![0], error: result.reason }] : []
+      ));
+      if (failures.length > 0) {
+        throw new RuntimeSessionTeardownPendingError(
+          `runtime session shutdown failed for ${failures.map((failure) => `"${failure.key}": ${failure.error instanceof Error ? failure.error.message : String(failure.error)}`).join(", ")}`,
+        );
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 }

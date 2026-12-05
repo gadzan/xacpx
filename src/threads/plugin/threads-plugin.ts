@@ -46,9 +46,35 @@ export class ThreadsPlugin extends Service {
     return engine && typeof engine.prompt === "function" ? engine : undefined;
   }
   private async beforeTurn(input: BeforeTurnInput): Promise<{ veto?: string; annotations?: Record<string, unknown> }> {
-    const text = this.db.transaction((db) => messagePayload(db, input.turn.id).text, "deferred");
-    const original = typeof text === "string" ? text : "";
-    const event: MutableBeforeEvent = { threadId: input.thread.id, turnId: input.turn.id, input: { text: original } };
+    const payload = this.db.transaction((db) => messagePayload(db, input.turn.id), "deferred");
+    const original = typeof payload.text === "string" ? payload.text : "";
+    const handoff = recordValue(input.thread.policy.handoff);
+    const handoffMode = handoff.mode;
+    let text = original;
+    if ((handoffMode === "none" || handoffMode === "summary" || handoffMode === "full") && handoff.consumed !== true) {
+      if (handoffMode === "summary" || handoffMode === "full") {
+        const context = this.db.transaction((db) => {
+          const current = db.get<{ seq: number }>(
+            "SELECT seq FROM events WHERE turn_id = ? AND kind = 'message' ORDER BY seq LIMIT 1",
+            [input.turn.id],
+          );
+          const boundary = typeof handoff.throughSeq === "number"
+            ? handoff.throughSeq
+            : current?.seq ?? Number.MAX_SAFE_INTEGER;
+          const rows = db.all<{ payload_json: string }>(
+            "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq <= ? ORDER BY seq",
+            [input.thread.id, boundary],
+          );
+          const messages = rows.flatMap((row) => {
+            const message = recordValue(JSON.parse(row.payload_json));
+            return typeof message.text === "string" && message.text.length > 0 ? [message.text] : [];
+          });
+          return (handoffMode === "full" ? messages : messages.slice(-3)).join("\n\n").slice(-32_000);
+        }, "deferred");
+        if (context) text = `Fork handoff (${handoffMode}) from ${String(handoff.sourceThreadId ?? "source")}:\n${context}\n\n${text}`;
+      }
+    }
+    const event: MutableBeforeEvent = { threadId: input.thread.id, turnId: input.turn.id, input: { text } };
     await this.ctx.serial("thread/turn.before", event);
     const annotations = { ...(event.annotations ?? {}), ...(event.input.text !== original ? { text: event.input.text } : {}) };
     return {
@@ -90,6 +116,13 @@ export class ThreadsPlugin extends Service {
   private async afterTurn(input: AfterTurnInput): Promise<void> {
     const status = input.turn.status === "completed" ? "completed" : input.turn.status === "cancelled" ? "cancelled" : input.turn.status === "failed" ? "failed" : undefined;
     if (!status) return;
+    const handoff = recordValue(input.thread.policy.handoff);
+    if (handoff.deliveredTurnId === input.turn.id && handoff.consumed !== true) {
+      this.db.transaction((db) => db.run(
+        "UPDATE threads SET policy_json = ? WHERE id = ?",
+        [JSON.stringify({ ...input.thread.policy, handoff: { ...handoff, consumed: true } }), input.thread.id],
+      ), "immediate");
+    }
     const result = recordValue(input.attempt.result);
     const text = typeof result.result === "object" && result.result !== null ? recordValue(result.result).text : undefined;
     await this.ctx.parallel("thread/after-turn", {

@@ -47,9 +47,10 @@ describe("thread lifecycle", () => {
 
     const fork = threads.fork({ sourceThreadId: thread.id, throughSeq: 1, title: "Fork" });
     expect(fork.copiedEvents).toBe(1);
-    expect(threads.getThread(fork.threadId).nextSeq).toBe(1);
+    expect(threads.getThread(fork.threadId).nextSeq).toBe(2);
     expect(threads.timeline({ threadId: fork.threadId }).events).toMatchObject([
       { seq: 1, kind: "message", payload: { text: "first" } },
+      { seq: 2, kind: "handoff", payload: { mode: "none", sourceThreadId: thread.id, throughSeq: 1 } },
     ]);
     expect(threads.timeline({ threadId: thread.id }).events).toHaveLength(2);
     const binding = db.transaction((sql) => sql.get<{ runtime_binding_json: string | null }>(

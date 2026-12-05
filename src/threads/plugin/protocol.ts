@@ -70,7 +70,7 @@ export function toRpcMember(member: Member): RpcMember {
 export function toRpcEvent(event: ThreadEvent): RpcEvent {
   const kind = event.kind === "message" ? "message" : event.kind === "route" ? "route" : event.kind === "handoff" ? "handoff"
     : event.kind.startsWith("switch.") ? "switch" : event.kind === "interaction" ? "interaction"
-      : event.kind.startsWith("thread.") || event.kind.startsWith("turn.") ? "lifecycle" : "trace";
+      : event.kind === "lifecycle" || event.kind.startsWith("thread.") || event.kind.startsWith("turn.") ? "lifecycle" : "trace";
   const payload = event.payload as Record<string, unknown> | null;
   return {
     id: String(event.id), threadId: event.threadId, seq: event.seq, kind, payload: event.payload as never,

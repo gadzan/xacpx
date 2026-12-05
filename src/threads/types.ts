@@ -230,6 +230,9 @@ export interface ForkInput {
   throughSeq?: number;
   title?: string;
   parentThreadId?: string;
+  executionInstanceId?: string;
+  targetAgent?: string;
+  handoffMode?: "none" | "summary" | "full";
 }
 
 export interface ForkResult {

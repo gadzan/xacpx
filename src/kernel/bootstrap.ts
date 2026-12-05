@@ -17,7 +17,7 @@ import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
 import { DefaultRouterPlugin } from "../threads/plugin/default-router-plugin";
-import { CommandsPlugin } from "./commands-plugin";
+import { CommandsPlugin, type CommandsPluginOptions } from "./commands-plugin";
 import {
   ChannelBridge,
   type BridgeRuntime,
@@ -105,7 +105,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       await ctx.plugin(DefaultRouterPlugin);
-      const commandsOptions = { instanceId: currentInstanceId };
+      const ownerIds = [...new Set([
+        ...(config?.channel.ownerIds ?? []),
+        ...(config?.channels ?? []).flatMap((channel) => channel.ownerIds ?? []),
+      ])];
+      const commandsOptions: CommandsPluginOptions = {
+        instanceId: currentInstanceId,
+        ...(ownerIds.length > 0 ? { ownerIds } : {}),
+      };
       await ctx.plugin(CommandsPlugin, commandsOptions);
 
       const db = ctx.db as unknown as DbService;
@@ -148,7 +155,11 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         instanceId: currentInstanceId,
         workspaceCwd: (name: string) => workspace!.refs().find((ref) => ref.name === name)?.cwd ?? name,
       };
-      const filesOptions = { localInstanceId: currentInstanceId, workspaces: () => workspace!.refs() };
+      const filesOptions = {
+        localInstanceId: currentInstanceId,
+        workspaces: () => workspace!.refs(),
+        writeEnabled: config?.files?.writeEnabled ?? true,
+      };
       const desktopOptions = createDesktopPort({
         localInstanceId: currentInstanceId,
         ...(options.desktop?.host ? { host: options.desktop.host } : {}),

@@ -132,8 +132,12 @@ export class ThreadRpcHandlers {
       sourceThreadId: source.id,
       ...(boundary !== undefined ? { throughSeq: boundary } : {}),
       title: `${source.title} (fork)`.slice(0, 500),
+      ...(input.executionInstanceId !== undefined ? { executionInstanceId: input.executionInstanceId } : {}),
+      ...(input.targetAgent !== undefined ? { targetAgent: input.targetAgent } : {}),
+      ...(input.handoffMode !== undefined ? { handoffMode: input.handoffMode } : {}),
     });
     const thread = this.deps.threads.getThread(forked.threadId);
+    this.emitLatest(thread);
     return { thread: this.threadOutput(thread) };
   }
   private setSwitch(input: CoreRpcInput<"threads.switch.set">): CoreRpcOutput<"threads.switch.set"> {
