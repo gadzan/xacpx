@@ -1,23 +1,27 @@
 # 命令 Block（`src/kernel/commands-plugin.ts`）
 
-Slash 命令是内核服务，不是频道功能。命令在频道输入（微信、飞书、Discord、元宝、Relay 聊天）上通过 `ChannelBridge` 执行。Web 工作台使用自己的 UI 控件；Web 输入框里的文本会作为 Turn 发送，因此斜杠字符串是 prompt。
+Slash 命令是内核服务，不是频道功能。所有输入界面共用同一个注册表：频道消息（微信、飞书、Discord、元宝、Relay 聊天）通过 `ChannelBridge` 进入，Web 输入框通过 `plugin.commands.exec` 提交候选命令。已注册命令就地返回回复；命令层未处理的文本才回退为 Turn。
 
 ## 1. 执行路径
 
 ```text
 入站文本
    │
-   ├── 已注册命令 ──► CommandsPlugin.execute() ──► CommandResult
+   ├── 已注册命令 ──► CommandsPlugin.execute() ──► CommandResult ──► 回复
    │
-   └── 其他文本 ────► ChannelBridge ──► turns.send ──► Thread
+   └── 其他文本 ────► turns.send ──► Thread
 ```
 
+- 频道输入通过 `ChannelBridge` 进入；Web 输入框调用 `plugin.commands.exec`，参数为 `{ instanceId, threadId, text }`，`handled === true` 时直接渲染 `reply`。
+- `handled === false` 或命令 RPC 不可用时，Web 输入框会把同一段文本交给 `turns.send`，不会显示命令错误。因此 `/etc/hosts` 这样的路径仍会到达 agent。
+- `plugin.commands.list` 返回 `{ commands: [{ name, aliases, description, usage? }] }` 供 Web 展示斜杠提示；输入框在第一次出现开头的 `/` 时懒加载。
 - `CommandsPlugin.execute()` 只解析已注册的名字。未知的 `/foo` 会落回普通文本发给 Agent，不算命令错误。
 - 命令结果可以是文本、`{ text, threadId?, silent? }` 或它们的 Promise。
 - `threadId` 会把当前聊天绑定到 Thread（`/thread new`、`/thread use` 使用）。
 - `silent: true` 抑制文本回复。
 - 频道消息带稳定 `messageId` 时，`ChannelBridge` 会派生 request id，并把命令结果写入 `channel_command_receipts`。平台重放会返回缓存结果，不会执行两次。
-- Web 的 prompt 走 `turns.send`；Web 输入框不执行斜杠命令。命令提示与执行属于频道界面。
+- Web 命令回复会显示为本地 UI 提示；该 RPC 还会向 Thread 时间线追加一条 `lifecycle` 事件（`action: command.exec`，回复文本上限 500 字符），因此刷新后仍能在时间线看到。
+- 当 `channel.ownerIds` 或任一 `channels[].ownerIds` 非空时，频道输入上的 `/plugins`、`/ws`、`/thread delete` 仅限该合并集合中的 id。Web 的 `plugin.commands.exec` 以进程内受信任调用者运行，不受 owner 过滤。
 
 ## 2. 上下文
 
@@ -113,6 +117,8 @@ ctx.commands.register(
 - `tests/unit/kernel/commands-plugin.test.ts` —— 解析、别名、用法、fiber 销毁。
 - `tests/unit/kernel/bootstrap-e2e.test.ts` —— 启动内核后的命令与 Thread 路由。
 - `tests/unit/channels/*` —— 各频道命令面。
+- `packages/web/src/__tests__/thread/store.test.ts` —— 命令加载、handled 回复、RPC 缺失时的回退。
+- `packages/web/e2e/workbench.spec.ts` —— 斜杠命令不触发 `turns.send`；路径回退到 `turns.send`。
 
 ## 9. 相关文档
 

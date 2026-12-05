@@ -9,7 +9,7 @@ import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "./ThreadComposer.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
-import type { ThreadComposerPayload } from "./types";
+import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import type { ThreadLocale } from "./text";
 
 const props = defineProps<{
@@ -33,6 +33,7 @@ const traceLoading = ref(false);
 const traceRunId = ref<string | null>(null);
 
 const pane = computed(() => store.pane(props.scope));
+const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
 const adapter = computed(() => adapterFor(kind.value));
 const openInteraction = computed(() =>
@@ -64,8 +65,27 @@ watch(
 
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;
+  const text = payload.text.trim();
+  if (text.startsWith("/")) {
+    try {
+      const command = await store.execCommand(props.scope, text);
+      if (command.handled) {
+        await Promise.allSettled([
+          store.loadThread(props.scope),
+          store.loadTimeline(props.scope),
+        ]);
+        return;
+      }
+    } catch (error) {
+      // Only an unavailable command RPC falls back to turns.send inside the
+      // store. A command that ran and failed must surface instead of being
+      // replayed to the agent as a prompt.
+      composerError.value = error instanceof Error ? error.message : String(error);
+      return;
+    }
+  }
   const draft: ThreadSendDraft = {
-    text: payload.text.trim(),
+    text,
     ...(payload.mentions ? { mentions: payload.mentions } : {}),
   };
   try {
@@ -260,6 +280,7 @@ async function loadOlderTrace(): Promise<void> {
 
     <ThreadTimeline
       :events="pane?.events ?? []"
+      :notices="pane?.commandReplies ?? []"
       :kind="kind"
       :driver="store.driverFor(scope)"
       :loading="pane?.timelineLoading ?? false"
@@ -282,6 +303,7 @@ async function loadOlderTrace(): Promise<void> {
 
     <ThreadComposer
       :adapter="adapter"
+      :commands="commands"
       :draft-key="`${scope.instanceId}:${scope.threadId}`"
       :locale="locale"
       :disabled="!pane?.thread"
@@ -289,6 +311,7 @@ async function loadOlderTrace(): Promise<void> {
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"
+      @commands-needed="store.loadCommands(scope.instanceId)"
     />
 
     <ThreadTraceDrawer

@@ -1,6 +1,6 @@
 # CLI Commands
 
-These commands run in a terminal on your computer (the `xacpx` executable). For the chat (slash) commands you send inside an optional WeChat/Feishu/Yuanbao/Discord channel, see [Commands](/reference/commands).
+These commands run in a terminal on your computer (the `xacpx` executable). For the chat (slash) commands you send in the Web workbench or an optional WeChat/Feishu/Yuanbao/Discord channel, see [Commands](/reference/commands).
 
 ## Local Web quick start
 

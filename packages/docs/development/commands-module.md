@@ -2,7 +2,7 @@
 
 ## Module goal
 
-Slash commands are a kernel service (`src/kernel/commands-plugin.ts`) executed on channel input through `ChannelBridge` (WeChat, Feishu, Discord, Yuanbao, Relay chat). The Web workbench uses UI controls; text typed in the Web composer becomes a Turn, so a slash string there is a prompt. The block solves three problems:
+Slash commands are a kernel service (`src/kernel/commands-plugin.ts`) shared by every input surface. Channel messages (WeChat, Feishu, Discord, Yuanbao, Relay chat) execute through `ChannelBridge`; the Web composer submits a leading `/` through `plugin.commands.exec` and renders `reply` when `handled === true`, otherwise it falls back to `turns.send`. The block solves three problems:
 
 - **Recognize** a registered command and parse arguments/flags.
 - **Execute** a thin handler that reads or mutates Thread state through the kernel.
@@ -15,14 +15,18 @@ It is not a storage layer, a transport, or a channel renderer.
 ```text
 inbound text
    │
-   ├── registered command ──► CommandsPlugin.execute() ──► CommandResult
+   ├── registered command ──► CommandsPlugin.execute() ──► CommandResult ──► reply
    │
-   └── other text ─────────► ChannelBridge ──► turns.send ──► Thread
+   └── other text ─────────► turns.send ──► Thread
 ```
+
+Channel input enters through `ChannelBridge`; the Web composer calls `plugin.commands.exec` with `{ instanceId, threadId, text }`. `plugin.commands.list` supplies Web slash hints and is loaded lazily on the first leading `/`. When the RPC is unavailable or returns `handled: false`, the Web composer sends the text through `turns.send` without surfacing a command error, so paths such as `/etc/hosts` still reach the agent.
 
 An unknown `/foo` falls through to the agent as ordinary text. A registered command can return `{ text, threadId?, silent? }`; `threadId` binds the current chat, `silent` suppresses the reply.
 
 `ChannelBridge` derives a request id from the platform message id and stores command results in `channel_command_receipts`, so a platform replay does not execute the command twice.
+
+`plugin.commands.exec` runs as a trusted in-process caller: it still resolves the command and appends a `lifecycle` event with `action: command.exec`, but it is not filtered by `ownerIds`. On channel input, a non-empty merged `ownerIds` set restricts `/plugins`, `/ws`, and `/thread delete` to listed sender ids; every other command stays available.
 
 ## Context
 

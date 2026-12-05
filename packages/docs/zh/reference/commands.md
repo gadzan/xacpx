@@ -1,12 +1,13 @@
 # 聊天命令
 
-命令注册在内核（`src/kernel/commands-plugin.ts`），并在频道输入上执行。Web 工作台用自己的控件管理 Thread；Web 输入框的文本会变成 Turn，因此那里的斜杠字符串是 prompt，不是命令。
+命令注册在内核（`src/kernel/commands-plugin.ts`），在频道输入上通过 `ChannelBridge` 执行，在 Web 工作台中通过 `plugin.commands.exec` 执行。在 Web 输入框输入 `/` 会根据 `plugin.commands.list` 列出已注册命令；命令被处理后，回复直接显示在当前 Thread，不会创建 Turn。命令层未处理的文本（包括 `/etc/hosts` 这样的路径）会回退到 `turns.send`，作为普通 prompt 发送。
 
 - `/session` 是 `/thread` 的别名。
 - `/stop` 是 `/cancel` 的别名。
 - `/ws` 是 `/workspace` 的别名。
-- 未知的 `/foo` 会作为普通文本发送。
-- 命令入口是频道界面；Web 输入框没有斜杠命令执行器。
+- 未知的 `/foo` 会作为普通文本回退给 agent。
+- 所有输入界面都是命令入口，包括 Web 输入框。
+- 当 `channel.ownerIds`（或任一 `channels[].ownerIds`）非空时，频道输入上的 `/plugins`、`/ws`、`/thread delete` 仅限 owner；Web 命令 RPC 受信任，不受过滤。
 - 频道只能访问自己绑定的 Thread；其他 Thread 在 Web 工作台管理。
 
 ## Thread

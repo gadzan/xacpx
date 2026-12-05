@@ -1,6 +1,6 @@
 # CLI 命令
 
-这些命令在电脑终端里运行（`xacpx` 可执行文件）。在可选的微信/飞书/元宝/Discord 频道里发送的斜杠命令请见[命令参考](/zh/reference/commands)。
+这些命令在电脑终端运行（`xacpx` 可执行文件）。在 Web 工作台或可选的微信/飞书/元宝/Discord 频道里发送的聊天（斜杠）命令，请见[命令参考](/zh/reference/commands)。
 
 ## 本地 Web 快速开始
 

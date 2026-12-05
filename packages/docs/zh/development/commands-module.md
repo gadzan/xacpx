@@ -2,7 +2,7 @@
 
 ## 模块目标
 
-Slash 命令是内核服务（`src/kernel/commands-plugin.ts`），在频道输入上通过 `ChannelBridge` 执行（微信、飞书、Discord、元宝、Relay 聊天）。Web 工作台使用 UI 控件；Web 输入框的文本会变成 Turn，因此斜杠字符串是 prompt。这个 block 只做三件事：
+Slash 命令是内核服务（`src/kernel/commands-plugin.ts`），所有输入界面共用。频道消息（微信、飞书、Discord、元宝、Relay 聊天）通过 `ChannelBridge` 执行；Web 输入框把开头的 `/` 交给 `plugin.commands.exec`，`handled === true` 时直接渲染 `reply`，否则回退到 `turns.send`。这个 block 只做三件事：
 
 - **识别**已注册命令并解析参数/flags。
 - **执行**轻薄 handler，通过内核读写 Thread 状态。
@@ -15,14 +15,18 @@ Slash 命令是内核服务（`src/kernel/commands-plugin.ts`），在频道输�
 ```text
 入站文本
    │
-   ├── 已注册命令 ──► CommandsPlugin.execute() ──► CommandResult
+   ├── 已注册命令 ──► CommandsPlugin.execute() ──► CommandResult ──► 回复
    │
-   └── 其他文本 ────► ChannelBridge ──► turns.send ──► Thread
+   └── 其他文本 ────► turns.send ──► Thread
 ```
+
+频道输入通过 `ChannelBridge` 进入；Web 输入框调用 `plugin.commands.exec`，参数为 `{ instanceId, threadId, text }`。`plugin.commands.list` 提供 Web 的斜杠提示，在首次出现开头的 `/` 时懒加载。RPC 不可用或返回 `handled: false` 时，Web 输入框会把文本交给 `turns.send`，不显示命令错误；因此 `/etc/hosts` 这样的路径仍会到达 agent。
 
 未知的 `/foo` 会落回普通文本发给 Agent。已注册命令可以返回 `{ text, threadId?, silent? }`；`threadId` 绑定当前聊天，`silent` 抑制回复。
 
 `ChannelBridge` 从平台 message id 派生 request id，并把命令结果写入 `channel_command_receipts`，因此平台重放不会执行两次。
+
+`plugin.commands.exec` 以进程内受信任调用者运行：仍会解析命令并向时间线追加 `action: command.exec` 的 `lifecycle` 事件，但不受 `ownerIds` 过滤。频道输入上，非空的合并 `ownerIds` 集合会把 `/plugins`、`/ws`、`/thread delete` 限制为列表中的发送者 id；其他命令仍可用。
 
 ## 上下文
 

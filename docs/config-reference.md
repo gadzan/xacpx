@@ -74,11 +74,11 @@ How xacpx runs agent sessions. A turn always goes through the in-process native 
 | Field | Type | Required | Description |
 |------|------|------|------|
 | `type` | `"acpx-bridge"` | No | The only supported topology; defaults to `"acpx-bridge"`. A config still holding the removed `"acpx-cli"` value is migrated on load, not rejected |
-| `sessionInitTimeoutMs` | `number` | No | Legacy; parsed but the current kernel does not apply it to `RuntimeSession` startup |
+| `sessionInitTimeoutMs` | `number` | No | Maximum time for one ACP session ensure, in milliseconds. On expiry the attempt fails with `RUNTIME_SESSION_INIT_TIMEOUT` and the half-started session is shut down. Defaults to `120000` (2 minutes) |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | No | Permission mode, defaults to `"approve-all"` |
 | `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Permission policy for non-interactive scenarios, defaults to `"deny"`. `"fail"` makes the runtime refuse to start a session rather than answering a permission request without a human |
 | `permissionPolicy` | `string` | No | Permission policy as inline JSON or a readable file path; parsed by xacpx itself. Omit to disable |
-| `turnIdleTimeoutSeconds` | `number` | No | Legacy; parsed but the current kernel has no turn watchdog. Long silent tool calls are not aborted by this field |
+| `turnIdleTimeoutSeconds` | `number` | No | Inactivity watchdog for in-flight Turns. When no streamed agent activity arrives for this many seconds, the runtime cancels the Turn and fails it with `RUNTIME_TURN_IDLE_TIMEOUT` (`turn idle timeout after Ns`). The timer resets on every streamed event, so a long but active Turn is unaffected; a single silent tool call can still trip it. Defaults to `600`; `0` disables the watchdog |
 | `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over the managed `npx -y <pkg>` adapter pin when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use the pinned adapter. A per-agent `command` override still takes precedence |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | No | Local exact-version overrides for xacpx-managed ACP adapters. Values must be exact semver versions, not ranges or tags. Omitted entries use xacpx's tested defaults (`codex` `2.2.2`, `claude` `0.107.2` in this release). Prefer the `xacpx adapter` CLI below over editing this object by hand |
 | `adapterRegistry` | `string` | No | npm registry used only for xacpx-managed Codex/Claude adapters. Defaults to `https://registry.npmjs.org/` and does **not** inherit the machine/company npm default. Change it with `xacpx adapter registry set <url>`; only credential-free HTTP(S) URLs are accepted |
@@ -214,9 +214,19 @@ Notes:
 - Change it with `xacpx channel set-reply-mode` (or edit config) and restart the daemon
 - `final` only affects whether text is sent in real time; it does not change how the transport generates output
 
-### `channel.ownerIds` (legacy, ignored)
+### `channel.ownerIds`
 
-`ownerIds` is still parsed so older config files load, but the current kernel does not enforce owner-gated commands or Thread authority. It does not influence `ChannelBridge`, `threads.create`, command execution, or permission decisions. Do not rely on it as an access-control boundary: restrict who can reach the bot with channel admission (`dmPolicy`, `groupPolicy`, `allowFrom`) and the platform's own account permissions.
+| Field | Type | Required | Description |
+|------|------|------|------|
+| `ownerIds` | `string[]` | No | When non-empty, enables owner checks for the owner-only commands `/plugins`, `/ws`, and `/thread delete`. A caller whose `senderId` is not in the list receives `forbidden`; omitted or empty keeps the historical allow-all behavior. |
+
+Notes:
+
+- The check applies only while the list is non-empty. Adding one id does not implicitly deny every other command; it protects only the owner-only operations above.
+- `channel.ownerIds` and every `channels[].ownerIds` are merged into one set at kernel boot. Use each platform's sender-id format (WeChat `from_user_id`, Feishu `open_id`, Yuanbao account id).
+- An empty array (`[]`) is not a revocation: it behaves like an omitted field and leaves commands unrestricted.
+- The Web command RPC (`plugin.commands.exec`) is an in-process trusted caller, so Web slash commands are not filtered by `ownerIds`.
+- Feishu `trustGroupOwner` records owner metadata but is not consulted by this command check.
 ### Backward Compatibility
 
 The `wechat.replyMode` in old configuration files still works; it is automatically mapped to `channel.replyMode` on load. After saving, it is written in the `channel` format.
@@ -252,7 +262,7 @@ See full operation instructions in: [docs/channel-management.md](./channel-manag
 | `type` | `string` | Yes | Channel type registered by an installed plugin, such as `web`, `weixin`, `feishu`, `yuanbao`, `discord`, or `relay`. |
 | `enabled` | `boolean` | No | Whether to enable. Defaults to `true` |
 | `replyMode` | `"stream"` \| `"final"` \| `"verbose"` | No | Per-channel default reply mode. When set, it overrides the global `channel.replyMode` for this channel; when omitted, the channel falls back to `channel.replyMode`. There is no per-Thread override. |
-| `ownerIds` | `string[]` | No | Legacy, parsed but ignored by the kernel. See [`channel.ownerIds`](#channelownerids-legacy-ignored). |
+| `ownerIds` | `string[]` | No | Sender ids added to the merged owner set used by owner-only commands. See [`channel.ownerIds`](#channelownerids). |
 | `options` | `object` | Depends on the channel | Channel configuration (see Feishu/Yuanbao fields below) |
 
 ### Feishu Channel Configuration (`options`)
@@ -272,9 +282,9 @@ See full operation instructions in: [docs/channel-management.md](./channel-manag
 | `options.groupPolicy` | `"open"` \| `"allowlist"` \| `"disabled"` | No | Group-chat admission policy, defaults to `"open"`. Same semantics as `dmPolicy`; `requireMention` still applies independently |
 | `options.allowFrom` | `string[]` | No | Sender `open_id` allowlist; only effective when either policy is `"allowlist"`. Including `"*"` is equivalent to "any sender with an open_id". Cannot be empty in `allowlist` mode |
 | `options.replyMode` | `"static"` \| `"streaming"` \| `"auto"` | No | Reply presentation method. Defaults to `"auto"` (direct messages use streaming, group chats use static); `"static"` is multiple independent text messages; `"streaming"` switches to a single CardKit v2 interactive card updated in place within one message (thinking → streaming → complete/aborted/error, with a latency footer that ticks in real time, automatic reasoning collapsing, tool calls rendered in verbose mode as a collapsible **🔧 工具调用** panel rather than inline text, markdown image URL → image_key resolution, character-level streaming updates, and the card automatically driven to a "stopped" state when the daemon exits). The bot needs the `cardkit:card:write` + `im:message:send_as_bot` permissions; if card creation fails the first time, it automatically falls back to static and prints a `feishu.streaming.fallback` log (when permissions are missing, it also sends the authorization link to the user once). You can also override at the account level on `options.accounts.<id>.replyMode` |
-| `options.trustGroupOwner` | `boolean` | No | Legacy owner hint. When `true`, the Feishu plugin queries the chat owner (GET `/im/v1/chats/{chat_id}`, cached 5 minutes, 10 s timeout; needs `im:chat:readonly`) and records `isOwner` metadata on group turns. The current kernel does not use that flag to authorize commands, so this is not an access-control feature. Defaults to `false`. |
+| `options.trustGroupOwner` | `boolean` | No | When `true`, the Feishu plugin queries the chat owner (GET `/im/v1/chats/{chat_id}`, cached 5 minutes, 10 s timeout; needs `im:chat:readonly`) and records `isOwner` metadata on group Turns. The kernel does not use that metadata for owner-only command checks; use `ownerIds` for that. Defaults to `false`. |
 
-For Thread-bound Feishu group messages, `trustGroupOwner` may use a cached owner result, but the kernel does not turn it into command authority. Restrict bot access at the platform and channel admission layer.
+For Thread-bound Feishu group messages, `trustGroupOwner` may use a cached owner result for `isOwner` metadata. It does not grant command authority; owner-only commands are controlled by `ownerIds`. Restrict bot access at the platform and channel admission layer.
 
 ### Yuanbao Channel Configuration (`options`, provided by `@ganglion/xacpx-channel-yuanbao`)
 
@@ -713,13 +723,13 @@ The old `/later` / `/lt` scheduled-task command and `later.defaultMode` config a
 
 ---
 
-## `files` (legacy)
+## `files`
 
 ### `files.writeEnabled`
 
 | Field | Type | Required | Description |
 |------|------|------|------|
-| `writeEnabled` | `boolean` | No | Parsed for backward compatibility only. The current kernel `files.write` RPC enforces workspace containment and an optional revision guard, but does **not** consult this flag. Do not rely on it as a write barrier; restrict write-capable callers or the workspace itself. Defaults to `false` when written |
+| `writeEnabled` | `boolean` | No | Enables the `files.write` RPC. Defaults to enabled when omitted. Setting `false` makes `files.write` fail with `files-write-disabled`; `files.read` and `files.diff` remain available |
 
 ### Example
 

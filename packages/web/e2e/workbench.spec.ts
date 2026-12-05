@@ -47,6 +47,29 @@ test("boots the unified workbench and streams an assistant reply", async ({ page
   await expect(page.getByTestId("thread-timeline")).toContainText("Shipped to production.");
 });
 
+test("runs slash commands without sending them to the agent and falls back for paths", async ({ page, hub }) => {
+  await boot(page);
+  await openThread(page, "t1");
+  const composer = page.getByTestId("thread-composer-text");
+
+  await composer.fill("/help");
+  await expect(page.getByTestId("thread-command-menu")).toBeVisible();
+  await composer.press("Enter");
+
+  await expect.poll(() => hub.calls.some((call) => call.name === "plugin.commands.exec")).toBe(true);
+  expect(hub.calls.filter((call) => call.name === "turns.send")).toHaveLength(0);
+  await expect(page.getByTestId("thread-command-reply")).toContainText("Available commands: /help, /status");
+
+  await composer.fill("/etc/hosts");
+  await composer.press("Enter");
+  await expect.poll(() => hub.calls.some((call) => call.name === "turns.send" && call.input.text === "/etc/hosts")).toBe(true);
+  expect(hub.calls.filter((call) => call.name === "plugin.commands.exec").at(-1)?.input).toMatchObject({
+    instanceId: "local",
+    threadId: "t1",
+    text: "/etc/hosts",
+  });
+});
+
 test("creates a session from the unified dialog", async ({ page, hub }) => {
   await boot(page);
   await page.getByTestId("workbench-new").click();

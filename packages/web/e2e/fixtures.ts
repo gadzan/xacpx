@@ -253,6 +253,21 @@ export const test = base.extend<{ hub: MockHub }>({
           }] };
         case "plugins.list":
           return { plugins };
+        case "plugin.commands.list":
+          return { commands: [
+            { name: "/help", aliases: [], description: "List every registered command" },
+            { name: "/status", aliases: [], description: "Show the bound Thread and runtime health" },
+          ] };
+        case "plugin.commands.exec": {
+          const command = String(input.text ?? "");
+          if (command === "/help") {
+            return { handled: true, reply: "Available commands: /help, /status" };
+          }
+          if (command === "/status") {
+            return { handled: true, reply: "Thread status: local/t1 online" };
+          }
+          return { handled: false };
+        }
         case "plugins.set": {
           const plugin = plugins.find((entry) => entry.id === input.pluginId);
           if (!plugin) throw new Error("plugin not found");

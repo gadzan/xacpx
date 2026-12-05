@@ -49,7 +49,7 @@ Paged results use `{ items, nextCursor? }`; timeline results use `{ events, next
 | `threads.update` | `title?` or `settings?`, `expectedRevision?` | Title/settings; `settings.clear` bumps `clearEpoch` |
 | `threads.archive` | `archived`, `expectedRevision?` | Archive/unarchive |
 | `threads.delete` | `mode: "detach" \| "delete"`, `expectedRevision?` | Detach from the current chat or permanently delete |
-| `threads.fork` | `atMessageId?` or `atRunId?`, `targetAgent?`, `executionInstanceId?`, `handoffMode?` | Copies events and enabled members into a new Thread and records `policy.forkedFrom`; current handler ignores `targetAgent`, `handoffMode`, and `executionInstanceId` |
+| `threads.fork` | `atMessageId?` or `atRunId?`, `targetAgent?`, `executionInstanceId?`, `handoffMode?` (`none` \| `summary` \| `full`) | Copies events and enabled members into a new Thread and records `policy.forkedFrom`. `targetAgent` creates/selects that agent's profile as the fork lead, `executionInstanceId` sets where it runs (clearing a stale driver), and `handoffMode` injects no context, the last three source messages, or the full through-boundary context into the first Turn. A `handoff` lifecycle event records the fork |
 | `threads.switch.set` | `target: { agent, model?, effort?, executionInstanceId? }`, `expectedRevision?` | Hot-switch target for the next Turn |
 | `threads.switch.cancel` | `revision` | Clears the pending switch target |
 | `threads.timeline.get` | `beforeSeq?` or `afterSeq?`, `limit?` | Bounded event slice plus `clearEpoch` and current revision |
@@ -189,6 +189,17 @@ ctx.rpc.register(
 ```
 
 The registration is owned by the plugin's fiber: disabling the plugin removes the RPC from `plugins.list` and makes further calls fail with `unknown-rpc`. The Web `PluginsPanel` reads the same manifest, so a new RPC is visible without a separate UI registry.
+
+### Built-in command RPCs
+
+`CommandsPlugin` exposes the registry to the Web composer through two plugin RPCs:
+
+| RPC | Input | Output |
+|---|---|---|
+| `plugin.commands.list` | `{ instanceId?: string }` | `{ commands: Array<{ name: string; aliases: string[]; description: string; usage?: string }> }` |
+| `plugin.commands.exec` | `{ instanceId: string; threadId: string; text: string }` | `{ handled: boolean; reply?: string }` |
+
+The Web composer loads the list lazily when the text starts with `/`. It executes a candidate first and displays `reply` when `handled === true`; `handled === false` or an unavailable RPC (`unknown-rpc`, for example when the block is disabled) falls back to `turns.send` as a normal prompt. The exec RPC is an in-process trusted caller and does not enforce `ownerIds`; channel input enforces owner-only `/plugins`, `/ws`, and `/thread delete` when the merged owner list is non-empty. Each handled exec also appends a `lifecycle` event with `action: command.exec`.
 
 ## 8. Related documents
 

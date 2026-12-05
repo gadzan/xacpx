@@ -1,13 +1,14 @@
 # Chat commands
 
-Commands are registered in the kernel (`src/kernel/commands-plugin.ts`) and executed for channel input. The Web workbench manages Threads through its own controls; text typed in the Web composer becomes a Turn, so a slash string there is a prompt, not a command.
+Commands are registered in the kernel (`src/kernel/commands-plugin.ts`) and run on channel input through `ChannelBridge`, and in the Web workbench through `plugin.commands.exec`. Typing `/` in the Web composer lists registered commands from `plugin.commands.list`; a handled command shows its reply in the Thread instead of creating a Turn. Text the command layer does not handle, including paths such as `/etc/hosts`, falls back to `turns.send` as an ordinary prompt.
 
 - `/session` is an alias for `/thread`.
 - `/stop` is an alias for `/cancel`.
 - `/ws` is an alias for `/workspace`.
-- An unknown `/foo` is sent as ordinary text.
+- An unknown `/foo` falls back to the agent as ordinary text.
 - A channel can only address its bound Thread; manage other Threads in the Web workbench.
-- Channel surfaces are the command entry point; the Web composer has no slash-command executor.
+- Every input surface is a command entry point, including the Web composer.
+- When `channel.ownerIds` (or any `channels[].ownerIds`) is non-empty, `/plugins`, `/ws`, and `/thread delete` are owner-only on channel input; the Web command RPC is trusted and not filtered.
 
 ## Threads
 

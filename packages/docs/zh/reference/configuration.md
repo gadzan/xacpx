@@ -73,11 +73,11 @@ Thread 可以设置 `executionInstanceId`；省略表示本机。切换实例时
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
 | `type` | `"acpx-bridge"` | 否 | 唯一支持的拓扑（默认：`"acpx-bridge"`）。若配置仍保留已移除的 `"acpx-cli"` 值，加载时会自动迁移 |
-| `sessionInitTimeoutMs` | `number` | 否 | 旧键；仍解析，但当前内核不把它应用到 `RuntimeSession` 启动 |
+| `sessionInitTimeoutMs` | `number` | 否 | ACP 会话初始化的最长时长；超时以 `RUNTIME_SESSION_INIT_TIMEOUT` 失败（默认 `120000`） |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | 否 | 权限模式；**省略时默认为 `"approve-all"`**，即非交互式提示词回合不会因权限请求停止，除非显式配置更严格的策略 |
 | `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互式场景的权限策略（默认：`"deny"`）。`"fail"` 会让运行时拒绝启动会话，而不是在没有人可询问时直接作答 |
 | `permissionPolicy` | `string` | 否 | 权限策略，可写内联 JSON 或可读文件路径；由 xacpx 自身解析 |
-| `turnIdleTimeoutSeconds` | `number` | 否 | 旧键；仍解析，但当前内核没有回合看门狗。长时间静默的工具调用不会因此字段被中止 |
+| `turnIdleTimeoutSeconds` | `number` | 否 | 运行中 Turn 的空闲看门狗；连续这么多秒没有流式 agent 活动就以 `RUNTIME_TURN_IDLE_TIMEOUT` 失败。每个流式事件都会重置计时；`0` 可关闭。默认 `600` |
 | `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生代理 CLI 时，优先使用它而非托管的 `npx -y <pkg>` 适配器固定版本（目前为 `opencode`、`kilocode`，以及本地回退驱动 `reasonix` 和 `omp`）。可避免每次冷启动时的 npm registry 拉取——更快，且不受网络波动影响（例如代理初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用固定版本适配器。代理级的 `command` 覆盖仍然优先 |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | 否 | xacpx 管理的 ACP 适配器的本地精确版本覆盖。取值必须是精确的 semver 版本，不能是范围或标签。省略的条目使用 xacpx 经过测试的默认值（本版本为 `codex` `2.2.2`、`claude` `0.107.2`）。建议使用下方的 `xacpx adapter` CLI，而非手工编辑该对象 |
 | `adapterRegistry` | `string` | 否 | 仅用于 xacpx 管理的 Codex/Claude 适配器的 npm registry。默认 `https://registry.npmjs.org/`，且**不会**继承机器/公司的 npm 默认设置。可通过 `xacpx adapter registry set <url>` 修改；仅接受无凭据的 HTTP(S) URL |
