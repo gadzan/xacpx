@@ -20,7 +20,7 @@ import {
   defaultCredentialPath,
   type RelayCredential,
 } from "./credential-store.js";
-import { RELAY_RPC_EVENT_TYPE, RELAY_RPC_REQUEST_TYPE } from "./rpc-transport.js";
+import { RELAY_PLUGIN_ASSET_REQUEST_TYPE, RELAY_RPC_EVENT_TYPE, RELAY_RPC_REQUEST_TYPE } from "./rpc-transport.js";
 import { RelayClient, type RelayClientOptions } from "./relay-client.js";
 import { TUNNEL, type RelayEnvelope } from "./tunnel.js";
 import {
@@ -296,6 +296,28 @@ export class RelayChannel implements MessageChannelRuntime {
   }
 
   private handleRequest(envelope: RelayEnvelope, respond: (payload: unknown) => void): void {
+    if (envelope.type === RELAY_PLUGIN_ASSET_REQUEST_TYPE) {
+      const rpc = this.activeRpcGateway;
+      const payload = (envelope.payload ?? {}) as { pluginId?: unknown; path?: unknown };
+      if (!rpc || typeof payload.pluginId !== "string" || typeof payload.path !== "string") {
+        respond({ ok: false, error: "plugin-assets-unavailable", code: "plugin-assets-unavailable" });
+        return;
+      }
+      void rpc.resolvePluginWebAsset(payload.pluginId, payload.path)
+        .then((asset) => respond({
+          ok: true,
+          bodyBase64: Buffer.from(asset.body).toString("base64"),
+          contentType: asset.contentType,
+        }))
+        .catch((error: unknown) => respond({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          code: typeof (error as { code?: unknown }).code === "string"
+            ? (error as { code: string }).code
+            : "plugin-asset-not-found",
+        }));
+      return;
+    }
     if (envelope.type === RELAY_RPC_REQUEST_TYPE) {
       const rpc = this.activeRpcGateway;
       if (!rpc) {

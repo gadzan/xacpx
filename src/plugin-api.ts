@@ -224,6 +224,17 @@ export type {
   XacpxKernel,
 } from "./kernel/context.js";
 export type { KernelPluginDefinition } from "./kernel/plugin-host.js";
+export type {
+  InstalledPluginInfo,
+  InstalledPluginRecord,
+  PluginInstallSource,
+  PluginMarketApi,
+  PluginMarketItem,
+  PluginMarketPluginOptions,
+  PluginRegistry,
+  XacpxPluginManifest,
+} from "./kernel/plugins/market-plugin.js";
+export type { PluginWebAsset } from "./kernel/ports/rpc-gateway.js";
 export { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 export type {
   Infer,

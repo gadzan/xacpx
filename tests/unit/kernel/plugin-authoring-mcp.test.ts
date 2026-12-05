@@ -21,6 +21,7 @@ test("Plugin Authoring MCP tools scaffold, validate, install, and unload cleanly
     runtime: { createEngine: () => ({ start() {}, async dispose() {}, async prompt() { return { text: "ok" }; }, async cancel() { return { cancelled: true, message: "cancelled" }; } }) },
     schedulerPlugin: false,
     mcpPlugin: false,
+    marketPlugin: false,
   });
 
   try {

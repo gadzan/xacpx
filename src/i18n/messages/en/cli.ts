@@ -9,7 +9,7 @@ export const cli = {
     "xacpx restart - Restart the background daemon",
     "xacpx update [--all|<name>] - Update xacpx and installed plugins",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - Manage message channels (use --account for multi-bot)",
-    "xacpx plugin list|add|update|remove|enable|disable|doctor|known - Manage plugins",
+    "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - Manage plugins",
     "xacpx doctor - Run diagnostics",
     "xacpx version - Show version",
     "xacpx agent|agents list|add|rm|templates - Manage local agents",
@@ -264,6 +264,7 @@ export const pluginCli = {
   pluginNotFound: (packageName: string) => `Plugin not found: ${packageName}`,
   pluginUninstallFailed: (packageName: string, error: string) => `Plugin ${packageName} uninstall failed: ${error}`,
   pluginRemoved: (packageName: string) => `Plugin ${packageName} removed`,
+  pluginHotSyncFailed: (pluginId: string) => `Plugin ${pluginId} saved locally; daemon hot-sync failed`,
 
   // updatePlugins
   pluginUpdateFailed: (name: string, error: string) => `Plugin ${name} update failed: ${error}`,

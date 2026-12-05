@@ -11,7 +11,7 @@ export const cli = {
     "xacpx restart - 重启后台服务",
     "xacpx update [--all|<name>] - 更新 xacpx 和已安装插件",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - 管理消息频道（多 bot 用 --account）",
-    "xacpx plugin list|add|update|remove|enable|disable|doctor|known - 管理插件",
+    "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - 管理插件",
     "xacpx doctor - 运行诊断",
     "xacpx version - 查看版本",
     "xacpx agent|agents list|add|rm|templates - 管理本机 Agent",
@@ -266,6 +266,7 @@ export const pluginCli = {
   pluginNotFound: (packageName: string) => `没有找到插件：${packageName}`,
   pluginUninstallFailed: (packageName: string, error: string) => `插件 ${packageName} 卸载失败：${error}`,
   pluginRemoved: (packageName: string) => `插件 ${packageName} 已移除`,
+  pluginHotSyncFailed: (pluginId: string) => `插件 ${pluginId} 已保存到本机，但守护进程热同步失败`,
 
   // updatePlugins
   pluginUpdateFailed: (name: string, error: string) => `插件 ${name} 更新失败：${error}`,

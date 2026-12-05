@@ -44,7 +44,54 @@ const LOGIN_FAILURES_MAX = 4096;
 export const GLOBAL_MAX_FAILURES = 200;
 
 const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
+const PLUGIN_ASSET_REQUEST_TYPE = "plugin.web.asset";
 const RPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+function rewritePluginAsset(asset: unknown, prefix: string): unknown {
+  if (typeof asset !== "string" || !asset.startsWith("/api/plugins/")) return asset;
+  return `${prefix}${asset.slice("/api".length)}`;
+}
+
+function rewritePluginMarketAssets(
+  response: unknown,
+  name: unknown,
+  instanceId: string,
+): unknown {
+  if (name !== "plugin.market.catalog" && name !== "plugin.market.install" && name !== "plugin.market.reload") return response;
+  if (typeof response !== "object" || response === null || !("ok" in response) || response.ok !== true) return response;
+  const data = "data" in response ? response.data : undefined;
+  if (typeof data !== "object" || data === null) return response;
+  const prefix = `/api/instances/${encodeURIComponent(instanceId)}`;
+  const plugins = "plugins" in data && Array.isArray(data.plugins) ? data.plugins : undefined;
+  if (plugins) {
+    return {
+      ...response,
+      data: {
+        ...data,
+        plugins: plugins.map((plugin: unknown) => typeof plugin === "object" && plugin !== null
+          ? {
+              ...plugin,
+              ...("webAssetUrl" in plugin ? { webAssetUrl: rewritePluginAsset(plugin.webAssetUrl, prefix) } : {}),
+              ...("styleAssetUrl" in plugin ? { styleAssetUrl: rewritePluginAsset(plugin.styleAssetUrl, prefix) } : {}),
+            }
+          : plugin),
+      },
+    };
+  }
+  const plugin = "plugin" in data && typeof data.plugin === "object" && data.plugin !== null ? data.plugin : undefined;
+  if (!plugin) return response;
+  return {
+    ...response,
+    data: {
+      ...data,
+      plugin: {
+        ...plugin,
+        ...("webAssetUrl" in plugin ? { webAssetUrl: rewritePluginAsset(plugin.webAssetUrl, prefix) } : {}),
+        ...("styleAssetUrl" in plugin ? { styleAssetUrl: rewritePluginAsset(plugin.styleAssetUrl, prefix) } : {}),
+      },
+    },
+  };
+}
 
 type UnifiedRpcResponse =
   | { ok: true; data: unknown }
@@ -323,7 +370,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
     }
     if (!deps.instances.getOwned(instanceId, account.id)) return c.json({ error: "not-found" }, 404);
-    return c.json(await forwardUnifiedRpc(deps.gateway, instanceId, body));
+    return c.json(rewritePluginMarketAssets(await forwardUnifiedRpc(deps.gateway, instanceId, body), body.name, instanceId));
   });
 
   app.post("/api/instances/:id/rpc", async (c) => {
@@ -338,7 +385,40 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (!isUnifiedRpcRequest(body)) {
       return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
     }
-    return c.json(await forwardUnifiedRpc(deps.gateway, instance.id, body));
+    return c.json(rewritePluginMarketAssets(await forwardUnifiedRpc(deps.gateway, instance.id, body), body.name, instance.id));
+  });
+
+  app.get("/api/instances/:id/plugins/:pluginId/web/*", async (c) => {
+    const account = c.get("account");
+    const instance = deps.instances.getOwned(c.req.param("id"), account.id);
+    if (!instance) return c.json({ error: "not-found" }, 404);
+    const pluginId = c.req.param("pluginId");
+    const relPath = c.req.path.slice(`/api/instances/${instance.id}/plugins/${pluginId}/web/`.length);
+    try {
+      const result = await deps.gateway.sendRequest(
+        instance.id,
+        PLUGIN_ASSET_REQUEST_TYPE,
+        { pluginId, path: relPath },
+        { timeoutMs: 10_000 },
+      ) as {
+        ok?: boolean;
+        bodyBase64?: unknown;
+        contentType?: unknown;
+        error?: unknown;
+        code?: unknown;
+      };
+      if (result.ok !== true || typeof result.bodyBase64 !== "string" || typeof result.contentType !== "string") {
+        const code = typeof result.code === "string" ? result.code : "plugin-asset-not-found";
+        return c.json({ error: typeof result.error === "string" ? result.error : code }, code === "invalid-plugin-asset" ? 403 : 404);
+      }
+      const body = Buffer.from(result.bodyBase64, "base64");
+      if (body.byteLength > RPC_MAX_BODY_BYTES) return c.json({ error: "plugin-asset-too-large" }, 413);
+      c.header("Cache-Control", "no-store");
+      c.header("X-Content-Type-Options", "nosniff");
+      return c.body(new Uint8Array(body) as Uint8Array<ArrayBuffer>, 200, { "Content-Type": result.contentType });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
+    }
   });
 
   if (deps.webRoot) {

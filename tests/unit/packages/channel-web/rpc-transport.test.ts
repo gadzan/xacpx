@@ -65,6 +65,44 @@ test("POST /api/rpc reaches core and hot-pluggable Cordis RPCs", async () => {
   }
 });
 
+test("GET /api/plugins/:pluginId/web/* serves confined plugin assets without caching", async () => {
+  const kernel = await kernelWithEcho();
+  const gateway = createRpcGateway({ rpc: kernel.rpc });
+  const server = await startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, terminal: { enabled: false } },
+    port: 0,
+    control: control() as never,
+    rpcGateway: {
+      ...gateway,
+      resolvePluginWebAsset: async (pluginId, relPath) => {
+        if (pluginId !== "demo" || relPath !== "web/app.js") {
+          throw Object.assign(new Error("not found"), { code: "invalid-plugin-asset" });
+        }
+        return { body: new TextEncoder().encode("export const ok = true;"), contentType: "text/javascript; charset=utf-8" };
+      },
+    },
+  });
+  const origin = `http://127.0.0.1:${server.port}`;
+  try {
+    const asset = await fetch(`${origin}/api/plugins/demo/web/web/app.js`, {
+      headers: { host: `127.0.0.1:${server.port}` },
+    });
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(asset.headers.get("cache-control")).toBe("no-store");
+    expect(asset.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await asset.text()).toBe("export const ok = true;");
+
+    const denied = await fetch(`${origin}/api/plugins/demo/web/secret.js`, {
+      headers: { host: `127.0.0.1:${server.port}` },
+    });
+    expect(denied.status).toBe(403);
+  } finally {
+    await server.close();
+    await kernel.stop();
+  }
+});
+
 test("POST /api/rpc requires the local web session when a token is configured", async () => {
   const kernel = await kernelWithEcho();
   const server = await startLocalWebServer({

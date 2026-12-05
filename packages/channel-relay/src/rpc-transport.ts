@@ -5,3 +5,4 @@
  */
 export const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
 export const RELAY_RPC_EVENT_TYPE = "rpc.event";
+export const RELAY_PLUGIN_ASSET_REQUEST_TYPE = "plugin.web.asset";

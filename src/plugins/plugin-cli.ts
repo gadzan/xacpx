@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import type { AppConfig, PluginConfig } from "../config/types.js";
@@ -10,6 +10,15 @@ import { validateWeacpxPlugin } from "./validate-plugin.js";
 import { inspectPlugins, type PluginDoctorIssue } from "./plugin-doctor.js";
 import { listKnownPlugins } from "./known-plugins.js";
 import { normalizePluginPackageName } from "./plugin-renames.js";
+import { localWebAddress, resolveLocalWebChannel } from "../channels/local-web-default.js";
+import {
+  findRegistryEntry,
+  installRegistryEntry,
+  readPluginRegistry,
+  updatePluginRegistry,
+  type InstalledPluginRecord,
+  type PluginInstallSource,
+} from "../kernel/plugins/market-plugin.js";
 import { t } from "../i18n";
 
 // User-supplied install specs reach the package manager through cmd.exe on
@@ -110,6 +119,8 @@ export interface PluginCliDeps {
   removePackage?: (packageName: string) => Promise<void>;
   validateInstalledPlugin?: (packageName: string) => Promise<{ name: string; channels: string[] }>;
   inspectPlugins?: (input: { config: AppConfig; pluginHome: string; pluginName?: string }) => Promise<PluginDoctorIssue[]>;
+  installMarketPlugin?: (input: { source: PluginInstallSource; pluginHome: string; enable?: boolean }) => Promise<InstalledPluginRecord>;
+  notifyPluginMarket?: (input: { action: "reload" | "uninstall"; pluginId: string; purgeFiles?: boolean }) => Promise<void>;
   /** Test seam: spec validation depends on the target shell (cmd.exe on win32). */
   platform?: NodeJS.Platform;
 }
@@ -123,8 +134,12 @@ export async function handlePluginCli(args: string[], deps: PluginCliDeps): Prom
     case "add":
       if (args.length < 2 || !args[1]) return null;
       return await addPlugin(args[1], args.slice(2), deps);
+    case "install":
+      if (args.length < 2 || !args[1]) return null;
+      return await installMarketPlugin(args[1], args.slice(2), deps);
     case "rm":
     case "remove":
+    case "uninstall":
       if (args.length < 2 || !args[1]) return null;
       return await removePlugin(args[1], args.slice(2), deps);
     case "update":
@@ -236,17 +251,60 @@ async function dependencyGuard(
 async function listPlugins(deps: PluginCliDeps): Promise<number> {
   const config = await deps.loadConfig();
   ensurePluginsArray(config);
-  if (config.plugins.length === 0) {
+  const pluginHome = deps.pluginHome ?? resolvePluginHome();
+  const registry = await readPluginRegistry(pluginHome);
+  const records = Object.values(registry.plugins).sort((a, b) => a.id.localeCompare(b.id));
+  const configured = config.plugins.filter((plugin) =>
+    !records.some((record) => record.id === plugin.name || record.packageName === plugin.name),
+  );
+  if (records.length === 0 && configured.length === 0) {
     deps.print(t().pluginCli.noPlugins);
     return 0;
   }
   deps.print(t().pluginCli.pluginListHeader);
-  for (const plugin of config.plugins) {
+  for (const record of records) {
+    const state = record.loadError ? "error" : record.enabled ? "enabled" : "disabled";
+    const web = record.manifest.web ? " | web-ui" : "";
+    deps.print(`- ${record.id} | ${record.name}@${record.version} (${state})${web}`);
+    if (record.loadError) deps.print(`  ${record.loadError}`);
+  }
+  for (const plugin of configured) {
     const versionLabel = plugin.version ? `@${plugin.version}` : "";
     const enabledLabel = plugin.enabled ? "enabled" : "disabled";
     deps.print(`- ${plugin.name}${versionLabel} (${enabledLabel})`);
   }
   return 0;
+}
+
+async function installMarketPlugin(packageSpec: string, rawArgs: string[], deps: PluginCliDeps): Promise<number> {
+  const flags = parseRestartAndVersionFlags(rawArgs);
+  if (!flags.ok) {
+    deps.print(flags.message);
+    return 1;
+  }
+  if (flags.rest.length > 0) {
+    deps.print(t().pluginCli.unrecognizedArgs(flags.rest.join(" ")));
+    return 1;
+  }
+  const invalidSpec = invalidSpecMessage([packageSpec, flags.version], deps.platform ?? process.platform);
+  if (invalidSpec) {
+    deps.print(invalidSpec);
+    return 1;
+  }
+  const pluginHome = deps.pluginHome ?? resolvePluginHome();
+  const source: PluginInstallSource = looksLikePath(packageSpec)
+    ? { kind: "local", path: resolve(process.cwd(), packageSpec) }
+    : { kind: "npm", spec: flags.version ? `${packageSpec}@${flags.version}` : packageSpec };
+  try {
+    const record = await (deps.installMarketPlugin ?? installRegistryEntry)({ source, pluginHome, enable: true });
+    deps.print(t().pluginCli.pluginInstalled(record.name));
+    if (record.manifest.web) deps.print(`web-ui: ${record.manifest.web}`);
+    await notifyPluginMarket(deps, "reload", record.id);
+    return 0;
+  } catch (error) {
+    deps.print(t().pluginCli.pluginInstallFailed(packageSpec, describeError(error)));
+    return 1;
+  }
 }
 
 async function addPlugin(packageSpec: string, rawArgs: string[], deps: PluginCliDeps): Promise<number> {
@@ -325,7 +383,8 @@ async function addPlugin(packageSpec: string, rawArgs: string[], deps: PluginCli
 }
 
 async function removePlugin(packageName: string, rawArgs: string[], deps: PluginCliDeps): Promise<number> {
-  const flags = parseRestartAndVersionFlags(rawArgs);
+  const purge = rawArgs.includes("--purge");
+  const flags = parseRestartAndVersionFlags(rawArgs.filter((arg) => arg !== "--purge"));
   if (!flags.ok) {
     deps.print(flags.message);
     return 1;
@@ -333,6 +392,25 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
   if (flags.rest.length > 0) {
     deps.print(t().pluginCli.unrecognizedArgs(flags.rest.join(" ")));
     return 1;
+  }
+
+  const pluginHome = deps.pluginHome ?? resolvePluginHome();
+  const registry = await readPluginRegistry(pluginHome);
+  const registered = findRegistryEntry(registry, packageName);
+  if (registered) {
+    await updatePluginRegistry(pluginHome, (next) => { delete next.plugins[registered.id]; });
+    try {
+      if (registered.packageName) {
+        await removePluginPackage({ packageName: registered.packageName, pluginHome });
+      } else if (purge) {
+        await rm(registered.sourcePath, { recursive: true, force: true });
+      }
+    } catch (error) {
+      deps.print(t().pluginCli.pluginUninstallFailed(registered.id, describeError(error)));
+    }
+    deps.print(t().pluginCli.pluginRemoved(registered.id));
+    await notifyPluginMarket(deps, "uninstall", registered.id, purge);
+    return 0;
   }
 
   const config = await deps.loadConfig();
@@ -343,7 +421,6 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
     return 1;
   }
 
-  const pluginHome = deps.pluginHome ?? resolvePluginHome();
   const validate = deps.validateInstalledPlugin ?? ((name: string) => validateInstalledPluginDefault(name, pluginHome));
   // Guard and uninstall must target the installed (normalized) package name,
   // not the raw user input: a legacy alias makes `npm uninstall` a silent
@@ -472,6 +549,17 @@ async function setPluginEnabled(packageName: string, enabled: boolean, rawArgs: 
     deps.print(t().pluginCli.unrecognizedArgs(flags.rest.join(" ")));
     return 1;
   }
+  const pluginHome = deps.pluginHome ?? resolvePluginHome();
+  const registry = await readPluginRegistry(pluginHome);
+  const registered = findRegistryEntry(registry, packageName);
+  if (registered) {
+    registered.enabled = enabled;
+    delete registered.loadError;
+    await updatePluginRegistry(pluginHome, (next) => { next.plugins[registered.id] = registered; });
+    deps.print(t().pluginCli.pluginEnabledToggled(registered.id, enabled));
+    await notifyPluginMarket(deps, "reload", registered.id);
+    return 0;
+  }
   const config = await deps.loadConfig();
   ensurePluginsArray(config);
   const existing = findPlugin(config.plugins, packageName);
@@ -481,7 +569,6 @@ async function setPluginEnabled(packageName: string, enabled: boolean, rawArgs: 
   }
 
   if (!enabled) {
-    const pluginHome = deps.pluginHome ?? resolvePluginHome();
     const validate = deps.validateInstalledPlugin ?? ((name: string) => validateInstalledPluginDefault(name, pluginHome));
     const guard = await dependencyGuard(packageName, config, validate);
     if (!guard.allow) {
@@ -554,6 +641,57 @@ async function knownPlugins(rawArgs: string[], deps: PluginCliDeps): Promise<num
   deps.print(t().pluginCli.knownPluginsInstallLabel);
   deps.print(t().pluginCli.knownPluginsInstallCmd);
   return 0;
+}
+
+async function notifyPluginMarket(
+  deps: PluginCliDeps,
+  action: "reload" | "uninstall",
+  pluginId: string,
+  purgeFiles?: boolean,
+): Promise<void> {
+  try {
+    if (deps.notifyPluginMarket) {
+      await deps.notifyPluginMarket({ action, pluginId, ...(purgeFiles !== undefined ? { purgeFiles } : {}) });
+      return;
+    }
+    const status = await deps.getDaemonStatus();
+    if (status.state !== "running") return;
+    const config = await deps.loadConfig();
+    const explicit = (config.channels ?? []).find((channel) =>
+      (channel.type === "web" || channel.id === "web") && channel.enabled !== false,
+    );
+    const web = resolveLocalWebChannel(config)?.channel ?? explicit;
+    if (!web) return;
+    const { url: base } = localWebAddress(web);
+    const token = typeof web.options?.token === "string" ? web.options.token : undefined;
+    let cookie: string | undefined;
+    if (token) {
+      const login = await fetch(`${base}/api/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!login.ok) throw new Error(`login failed: ${login.status}`);
+      cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
+    }
+    const response = await fetch(`${base}/api/rpc`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(cookie ? { cookie } : {}),
+      },
+      body: JSON.stringify({
+        name: action === "reload" ? "plugin.market.reload" : "plugin.market.uninstall",
+        input: { pluginId, ...(purgeFiles !== undefined ? { purgeFiles } : {}) },
+      }),
+      signal: AbortSignal.timeout(3_000),
+    });
+    const result = await response.json().catch(() => ({})) as { ok?: boolean; error?: string };
+    if (!response.ok || result.ok !== true) throw new Error(result.error ?? `rpc failed: ${response.status}`);
+  } catch (error) {
+    deps.print(`${t().pluginCli.pluginHotSyncFailed(pluginId)}: ${describeError(error)}`);
+  }
 }
 
 async function maybeRestartAfterMutation(choice: RestartChoice, deps: PluginCliDeps): Promise<number> {

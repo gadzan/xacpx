@@ -11,6 +11,7 @@ import { Context, type Fiber, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
 import { McpPlugin } from "./plugins/mcp-plugin";
+import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { schedulerPlugin, type SchedulerPluginOptions } from "./plugins/scheduler-plugin";
 import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
@@ -53,6 +54,8 @@ export interface BootXacpxKernelOptions {
   schedulerPlugin?: false | SchedulerPluginOptions;
   /** Mounted by default; pass false to leave the MCP tool registry to the host. */
   mcpPlugin?: false | { instanceId?: string };
+  /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
+  marketPlugin?: false | PluginMarketPluginOptions;
 }
 
 export interface BootedXacpxKernel extends XacpxKernel {
@@ -60,6 +63,7 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly channels: ChannelBridge;
   readonly workspace: WorkspacePort;
   readonly terminal: TerminalPort;
+  readonly market?: PluginMarketApi;
   readonly getInstanceId: () => string;
   /** Re-targets the local blocks after relay pairing, without a daemon restart. */
   readonly setInstanceId: (instanceId: string) => Promise<void>;
@@ -92,6 +96,8 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let channels: ChannelBridge | undefined;
   let workspace: WorkspacePort | undefined;
   let terminal: TerminalPort | undefined;
+  let market: PluginMarketApi | undefined;
+  let marketOptions: PluginMarketPluginOptions | undefined;
   let schedulerFiber: Fiber | undefined;
   let schedulerOptions: SchedulerPluginOptions | undefined;
   let applyInstanceId: ((instanceId: string) => void) | undefined;
@@ -187,6 +193,19 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         await ctx.plugin(McpPlugin, mcpOptions);
       }
 
+      marketOptions = options.marketPlugin === false
+        ? undefined
+        : {
+            ...(options.marketPlugin ?? {}),
+            pluginHome: options.marketPlugin?.pluginHome ?? join(stateDir, "plugins"),
+            localInstanceId: currentInstanceId,
+            publish: (event) => gateway?.publish(event),
+            onApi: (api) => { market = api; },
+          };
+      if (marketOptions) {
+        await ctx.plugin(pluginMarket, marketOptions);
+      }
+
       const defaultWorkspace = workspace.defaultWorkspace();
       const channelOptions: ChannelBridgeOptions = {
         instanceId: currentInstanceId,
@@ -206,6 +225,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         settingsOptions.localInstanceId = next;
         if (schedulerOptions) schedulerOptions.instanceId = next;
         if (mcpOptions) mcpOptions.instanceId = next;
+        if (marketOptions) marketOptions.localInstanceId = next;
         channelOptions.instanceId = next;
       };
 
@@ -229,7 +249,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           return next;
         },
       };
-      gateway = createKernelRpcGateway(rpc);
+      gateway = createKernelRpcGateway(rpc, (pluginId, relPath) => {
+        if (!market) throw new Error("plugin market is not configured");
+        return market.resolveAsset(pluginId, relPath);
+      });
       const liveGateway = gateway;
 
       ctx.on("thread.event", (event) => liveGateway.publish(event));
@@ -297,6 +320,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     channels,
     workspace,
     terminal,
+    ...(market ? { market } : {}),
     getInstanceId: () => currentInstanceId,
     setInstanceId,
   });

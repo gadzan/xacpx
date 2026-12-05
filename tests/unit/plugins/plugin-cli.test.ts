@@ -1,10 +1,16 @@
 import { expect, test, beforeAll } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AppConfig, PluginConfig } from "../../../src/config/types";
 import { handlePluginCli, looksLikePath } from "../../../src/plugins/plugin-cli";
+import {
+  readPluginRegistry,
+  writePluginRegistry,
+  type InstalledPluginRecord,
+} from "../../../src/kernel/plugins/market-plugin";
 import { setLocale, t } from "../../../src/i18n";
 
 beforeAll(() => { setLocale("zh"); });
@@ -651,4 +657,100 @@ test("plugin known rejects unknown flags with an actionable message", async () =
 
   expect(code).toBe(1);
   expect(harness.lines.some((line) => line.includes("--bad-flag"))).toBe(true);
+});
+
+function marketRecord(sourcePath: string, overrides: Partial<InstalledPluginRecord> = {}): InstalledPluginRecord {
+  return {
+    id: "demo-web",
+    name: "Demo Web",
+    version: "1.0.0",
+    enabled: true,
+    sourcePath,
+    installedAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    webRevision: 1,
+    manifest: { id: "demo-web", name: "Demo Web", version: "1.0.0", server: "server.mjs", web: "web/index.js" },
+    ...overrides,
+  };
+}
+
+async function withMarketHome(run: (home: string) => Promise<void>): Promise<void> {
+  const home = await mkdtemp(join(tmpdir(), "xacpx-plugin-cli-market-"));
+  try {
+    await run(home);
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+  }
+}
+
+test("plugin list includes manifest plugins from the offline registry", async () => {
+  await withMarketHome(async (home) => {
+    await writePluginRegistry(home, { schemaVersion: 1, plugins: { "demo-web": marketRecord(join(home, "local", "demo-web")) } });
+    const harness = createHarness(baseConfig({ plugins: [{ name: "xacpx-channel-demo", enabled: true }] }));
+    harness.deps.pluginHome = home;
+
+    const code = await handlePluginCli(["list"], harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.lines).toContain(t().pluginCli.pluginListHeader);
+    expect(harness.lines.some((line) => line.includes("demo-web | Demo Web@1.0.0 (enabled) | web-ui"))).toBe(true);
+    expect(harness.lines).toContain("- xacpx-channel-demo (enabled)");
+  });
+});
+
+test("plugin install uses the manifest registry and notifies a running daemon", async () => {
+  await withMarketHome(async (home) => {
+    const harness = createHarness(baseConfig());
+    harness.deps.pluginHome = home;
+    const notified: string[] = [];
+    harness.deps.installMarketPlugin = async ({ source }) => {
+      expect(source).toEqual({ kind: "local", path: join(home, "plugin") });
+      return marketRecord(join(home, "plugin"));
+    };
+    harness.deps.notifyPluginMarket = async ({ action, pluginId }) => { notified.push(`${action}:${pluginId}`); };
+
+    const code = await handlePluginCli(["install", join(home, "plugin")], harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.lines).toContain(t().pluginCli.pluginInstalled("Demo Web"));
+    expect(harness.lines).toContain("web-ui: web/index.js");
+    expect(notified).toEqual(["reload:demo-web"]);
+  });
+});
+
+test("plugin disable and enable persist the registry instead of config", async () => {
+  await withMarketHome(async (home) => {
+    await writePluginRegistry(home, { schemaVersion: 1, plugins: { "demo-web": marketRecord(join(home, "local", "demo-web")) } });
+    const harness = createHarness(baseConfig());
+    harness.deps.pluginHome = home;
+    const notified: string[] = [];
+    harness.deps.notifyPluginMarket = async ({ action, pluginId }) => { notified.push(`${action}:${pluginId}`); };
+
+    expect(await handlePluginCli(["disable", "demo-web"], harness.deps)).toBe(0);
+    expect((await readPluginRegistry(home)).plugins["demo-web"]?.enabled).toBe(false);
+    expect(await handlePluginCli(["enable", "demo-web"], harness.deps)).toBe(0);
+    expect((await readPluginRegistry(home)).plugins["demo-web"]?.enabled).toBe(true);
+    expect(notified).toEqual(["reload:demo-web", "reload:demo-web"]);
+  });
+});
+
+test("plugin uninstall --purge removes a local plugin directory and the registry entry", async () => {
+  await withMarketHome(async (home) => {
+    const pluginDir = join(home, "local", "demo-web");
+    await mkdir(pluginDir, { recursive: true });
+    await writeFile(join(pluginDir, "xacpx-plugin.json"), "{}");
+    await writePluginRegistry(home, { schemaVersion: 1, plugins: { "demo-web": marketRecord(pluginDir) } });
+    const harness = createHarness(baseConfig());
+    harness.deps.pluginHome = home;
+    const notified: Array<{ action: string; pluginId: string; purgeFiles?: boolean }> = [];
+    harness.deps.notifyPluginMarket = async (input) => { notified.push(input); };
+
+    const code = await handlePluginCli(["uninstall", "demo-web", "--purge"], harness.deps);
+
+    expect(code).toBe(0);
+    expect(harness.lines).toContain(t().pluginCli.pluginRemoved("demo-web"));
+    expect((await readPluginRegistry(home)).plugins["demo-web"]).toBeUndefined();
+    expect(existsSync(pluginDir)).toBe(false);
+    expect(notified).toEqual([{ action: "uninstall", pluginId: "demo-web", purgeFiles: true }]);
+  });
 });
