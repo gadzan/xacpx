@@ -5,6 +5,7 @@ import {
   mergeThreadEvent,
   scopeKey,
 } from "../../thread/store";
+import { ThreadRpcError } from "../../thread/client";
 import {
   deferred,
   fakeClient,
@@ -458,5 +459,48 @@ describe("thread store actions", () => {
     store.setAuthToken("relay-token");
     expect(fake.tokens).toEqual(["relay-token"]);
     expect(store.data.authRequired).toBe(false);
+  });
+});
+
+describe("thread store slash commands", () => {
+  it("loads commands once and tolerates a kernel without CommandsPlugin", async () => {
+    const fake = fakeClient({
+      "plugin.commands.list": () => ({ commands: [
+        { name: "/help", aliases: [], description: "List commands" },
+        { name: "/status", aliases: [], description: "Show status" },
+      ] }),
+    });
+    const store = createThreadEngine(fake.client);
+    expect(store.commandsFor("i1")).toEqual([]);
+    const commands = await store.loadCommands("i1");
+    expect(commands.map((command) => command.name)).toEqual(["/help", "/status"]);
+    expect(store.commandsFor("i1")).toHaveLength(2);
+    await store.loadCommands("i1");
+    expect(fake.calls.filter((call) => call.name === "plugin.commands.list")).toHaveLength(1);
+
+    const missing = createThreadEngine(fakeClient({}).client);
+    expect(await missing.loadCommands("i1")).toEqual([]);
+  });
+
+  it("records a handled reply and leaves an unhandled command to turns.send", async () => {
+    const fake = fakeClient({
+      "plugin.commands.exec": (input) => String((input as { text: string }).text) === "/help"
+        ? { handled: true, reply: "Available commands" }
+        : { handled: false },
+    });
+    const store = createThreadEngine(fake.client);
+    const result = await store.execCommand(scopeA, "/help");
+    expect(result).toEqual({ handled: true, reply: "Available commands" });
+    expect(store.pane(scopeA)?.commandReplies[0]?.text).toBe("Available commands");
+
+    expect(await store.execCommand(scopeA, "/etc/hosts")).toEqual({ handled: false });
+  });
+
+  it("treats a missing command RPC as unavailable instead of failing the send", async () => {
+    const fake = fakeClient({
+      "plugin.commands.exec": () => { throw new ThreadRpcError("unknown-rpc", 404, "unknown RPC plugin.commands.exec"); },
+    });
+    const store = createThreadEngine(fake.client);
+    expect(await store.execCommand(scopeA, "/help")).toEqual({ handled: false });
   });
 });

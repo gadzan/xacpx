@@ -73,11 +73,11 @@ Controls how xacpx runs agent sessions. A turn always goes: one in-process nativ
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `type` | `"acpx-bridge"` | No | The only supported topology (default: `"acpx-bridge"`). A config still holding the removed `"acpx-cli"` value is migrated on load |
-| `sessionInitTimeoutMs` | `number` | No | Legacy; parsed but the current kernel does not apply it to `RuntimeSession` startup |
+| `sessionInitTimeoutMs` | `number` | No | Maximum ACP session ensure time before `RUNTIME_SESSION_INIT_TIMEOUT` (default `120000`) |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | No | Permission mode; **defaults to `"approve-all"` when omitted**, so non-interactive prompt turns do not stop on permission requests unless a stricter policy is explicitly configured |
 | `nonInteractivePermissions` | `"deny"` \| `"fail"` | No | Policy for non-interactive scenarios (default: `"deny"`). `"fail"` makes the runtime refuse to start a session instead of answering without a human |
 | `permissionPolicy` | `string` | No | Permission policy as inline JSON or a readable file path; parsed by xacpx itself |
-| `turnIdleTimeoutSeconds` | `number` | No | Legacy; parsed but the current kernel has no turn watchdog. Long silent tool calls are not aborted by this field |
+| `turnIdleTimeoutSeconds` | `number` | No | Inactivity watchdog for in-flight Turns; no streamed agent activity for this many seconds fails the Turn with `RUNTIME_TURN_IDLE_TIMEOUT`. Resets on every streamed event; `0` disables. Default `600` |
 | `preferLocalAgents` | `boolean` | No | Prefer a locally-installed native agent CLI over the managed `npx -y <pkg>` adapter pin when one is on `PATH` (currently `opencode`, `kilocode`, plus the local-fallback drivers `reasonix` and `omp`). Avoids a per-cold-start npm-registry fetch — faster and immune to network blips (e.g. `ECONNRESET` during agent init). Defaults to `true`; set `false` to always use the pinned adapter. A per-agent `command` override still takes precedence |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | No | Local exact-version overrides for xacpx-managed ACP adapters. Values must be exact semver versions, not ranges or tags. Omitted entries use xacpx's tested defaults (`codex` `2.2.2`, `claude` `0.107.2` in this release). Prefer the `xacpx adapter` CLI below over editing this object by hand |
 | `adapterRegistry` | `string` | No | npm registry used only for xacpx-managed Codex/Claude adapters. Defaults to `https://registry.npmjs.org/` and does **not** inherit the machine/company npm default. Change it with `xacpx adapter registry set <url>`; only credential-free HTTP(S) URLs are accepted |

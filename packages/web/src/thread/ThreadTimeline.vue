@@ -4,10 +4,12 @@ import type { ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
 import { adapterFor } from "./kind-adapters";
+import type { ThreadCommandNotice } from "./types";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
   events: ThreadEvent[];
+  notices?: ThreadCommandNotice[];
   kind: ThreadKind;
   driver?: string | null;
   loading?: boolean;
@@ -81,7 +83,7 @@ function streaming(event: ThreadEvent, index: number): boolean {
     <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
       {{ t('loading') }}
     </div>
-    <div v-else-if="events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-empty">
+    <div v-else-if="events.length === 0 && !notices?.length" class="thread-timeline-empty" data-test="thread-timeline-empty">
       {{ t('noMessages') }}
     </div>
 
@@ -109,6 +111,13 @@ function streaming(event: ThreadEvent, index: number): boolean {
         </details>
       </li>
     </ol>
+
+    <ul v-if="notices?.length" class="thread-command-notices" data-test="thread-command-replies">
+      <li v-for="notice in notices" :key="notice.id" class="thread-command-notice" data-test="thread-command-reply">
+        <span class="thread-command-notice-label">{{ t('commandResult') }}</span>
+        <StreamMarkdown :text="notice.text" />
+      </li>
+    </ul>
   </section>
 </template>
 
@@ -142,6 +151,28 @@ function streaming(event: ThreadEvent, index: number): boolean {
   color: var(--fg-muted);
   text-align: center;
   padding: 2rem 1rem;
+}
+.thread-command-notices {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.thread-command-notice {
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+}
+.thread-command-notice-label {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 .thread-event {
   border: 1px solid var(--border);

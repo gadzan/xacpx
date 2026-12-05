@@ -74,11 +74,11 @@ xacpx 如何运行 agent 会话。一个回合始终经过进程内原生 ACP �
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `type` | `"acpx-bridge"` | 否 | 唯一支持的拓扑，默认 `"acpx-bridge"`。配置中若仍保留已移除的 `"acpx-cli"` 值，会在加载时迁移，而不是被拒绝 |
-| `sessionInitTimeoutMs` | `number` | 否 | 旧键；仍解析，但当前内核不把它应用到 `RuntimeSession` 启动 |
+| `sessionInitTimeoutMs` | `number` | 否 | 单次 ACP 会话初始化的最长时长（毫秒）。超时后该次尝试以 `RUNTIME_SESSION_INIT_TIMEOUT` 失败，并关闭半初始化的会话。默认 `120000`（2 分钟） |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | 否 | 权限模式，默认 `"approve-all"` |
 | `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互场景权限策略，默认 `"deny"`。`"fail"` 会让运行时拒绝启动会话，而不是在没有人可询问时直接作答 |
 | `permissionPolicy` | `string` | 否 | 权限策略，可写内联 JSON 或可读文件路径；由 xacpx 自身解析。不填则不启用 |
-| `turnIdleTimeoutSeconds` | `number` | 否 | 旧键；仍解析，但当前内核没有回合看门狗。长时间静默的工具调用不会因此字段被中止 |
+| `turnIdleTimeoutSeconds` | `number` | 否 | 运行中 Turn 的空闲看门狗。连续这么多秒没有流式 agent 活动时，运行时取消该 Turn 并以 `RUNTIME_TURN_IDLE_TIMEOUT`（`turn idle timeout after Ns`）失败。每个流式事件都会重置计时，因此长时间但持续有活动的 Turn 不受影响；单个静默的工具调用仍可能触发。默认 `600`；设为 `0` 可关闭 |
 | `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生 agent CLI 时，优先用它而不是受管的 `npx -y <pkg>` adapter pin（当前为 `opencode`、`kilocode`，以及本地回退 driver `reasonix` 和 `omp`）。避免每次冷启动时去 npm registry 拉取——更快，也不受网络抖动影响（例如 agent 初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用 pin 住的 adapter。单个 agent 的 `command` 覆盖仍然优先 |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | 否 | xacpx 托管的 ACP adapter 的本地精确版本覆盖。取值必须是精确 semver 版本，不能是范围或 tag。未填的条目使用 xacpx 测试过的默认值（本版本为 `codex` `2.2.2`、`claude` `0.107.2`）。建议用下方的 `xacpx adapter` CLI，而不是手改这个对象 |
 | `adapterRegistry` | `string` | 否 | 仅用于 xacpx 托管的 Codex/Claude adapter 的 npm registry。默认 `https://registry.npmjs.org/`，且**不**继承机器/公司的 npm 默认值。用 `xacpx adapter registry set <url>` 修改；只接受不带凭据的 HTTP(S) URL |
@@ -205,9 +205,19 @@ xacpx 不再向 ACP 会话注入 orchestration MCP server。内核 MCP 工具注
 - 用 `xacpx channel set-reply-mode`（或直接改配置）修改，然后重启 daemon
 - `final` 只影响文本是否实时发送，不改变 transport 的输出生成方式
 
-### `channel.ownerIds`（旧键，已忽略）
+### `channel.ownerIds`
 
-`ownerIds` 仍会被解析，以便旧配置加载，但当前内核不再执行 owner 门槛的命令鉴权，也不影响 `ChannelBridge`、`threads.create`、命令执行或权限决策。不要把它当作访问控制边界；限制 bot 可达范围应使用频道准入（`dmPolicy`、`groupPolicy`、`allowFrom`）与平台自身的账号权限。
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `ownerIds` | `string[]` | 否 | 非空时启用 owner-only 命令检查：`/plugins`、`/ws`、`/thread delete`。`senderId` 不在列表中的调用者会收到 `forbidden`；省略或空数组保持历史上的全部允许行为。 |
+
+说明：
+
+- 只有列表非空时才启用检查。加入一个 id 不会默认拒绝其他命令，只保护上面的 owner-only 操作。
+- `channel.ownerIds` 与所有 `channels[].ownerIds` 会在内核启动时合并为一个集合。使用各平台的发送者 id 格式（微信 `from_user_id`、飞书 `open_id`、元宝账号 id）。
+- 空数组（`[]`）不是撤销：行为与省略字段相同，命令不受限制。
+- Web 命令 RPC（`plugin.commands.exec`）是进程内受信任调用，因此 Web 斜杠命令不受 `ownerIds` 过滤。
+- 飞书 `trustGroupOwner` 会记录 owner 元数据，但该命令检查不读取它。
 ### 兼容旧配置
 
 旧配置文件中的 `wechat.replyMode` 仍然可以正常使用，加载时会自动映射到 `channel.replyMode`。保存后会写入 `channel` 格式。
@@ -243,7 +253,7 @@ xacpx restart
 | `type` | `string` | 是 | 已安装插件注册的频道类型，例如 `web`、`weixin`、`feishu`、`yuanbao`、`discord` 或 `relay`。 |
 | `enabled` | `boolean` | 否 | 是否启用。默认 `true` |
 | `replyMode` | `"stream"` \| `"final"` \| `"verbose"` | 否 | 按频道的默认回复模式。设置后会覆盖该频道的全局 `channel.replyMode`；不填时该频道回退到 `channel.replyMode`。没有 Thread 级覆盖。 |
-| `ownerIds` | `string[]` | 否 | 旧键，仍解析但内核忽略。见 [`channel.ownerIds`](#channelownerids-旧键已忽略)。 |
+| `ownerIds` | `string[]` | 否 | 添加到统一 owner 集合的发送者 id，供 owner-only 命令使用。见 [`channel.ownerIds`](#channelownerids)。 |
 | `options` | `object` | 视频道而定 | 频道配置（飞书/元宝字段见下方） |
 
 ### 飞书频道配置（`options`）
@@ -263,9 +273,9 @@ xacpx restart
 | `options.groupPolicy` | `"open"` \| `"allowlist"` \| `"disabled"` | 否 | 群聊准入策略，默认 `"open"`。语义同 `dmPolicy`，`requireMention` 仍然独立生效 |
 | `options.allowFrom` | `string[]` | 否 | 发送者 `open_id` 白名单；只在任一 policy 为 `"allowlist"` 时生效。包含 `"*"` 等价于"任何带 open_id 的发送者"。`allowlist` 模式下不能为空 |
 | `options.replyMode` | `"static"` \| `"streaming"` \| `"auto"` | 否 | 回复呈现方式。默认 `"auto"`(私聊走 streaming、群聊走 static);`"static"` 为多条独立文本消息;`"streaming"` 改为一张 CardKit v2 交互卡片在一条消息里原地更新(thinking → streaming → complete/aborted/error,带耗时 footer 实时跳动、自动 reasoning 折叠、verbose 模式下工具调用渲染为可折叠 **🔧 工具调用** 面板而非内联文本、markdown 图片 URL → image_key 解析、字符级流式更新、daemon 退出时自动把卡片驱动到"已停止"状态)。机器人需具有 `cardkit:card:write` + `im:message:send_as_bot` 权限;首次创建卡片失败时会自动回退到 static 并打印 `feishu.streaming.fallback` 日志(权限缺失还会一次性把授权链接发给用户)。也可在 `options.accounts.<id>.replyMode` 上做账号级覆盖 |
-| `options.trustGroupOwner` | `boolean` | 否 | 旧的群主提示。为 `true` 时飞书插件会查询群主（GET `/im/v1/chats/{chat_id}`，缓存 5 分钟，10 秒超时；需要 `im:chat:readonly`）并在群聊回合记录 `isOwner` 元数据。当前内核不用该标记授权命令，因此它不是访问控制功能。默认 `false`。 |
+| `options.trustGroupOwner` | `boolean` | 否 | 为 `true` 时飞书插件会查询群主（GET `/im/v1/chats/{chat_id}`，缓存 5 分钟，10 秒超时；需要 `im:chat:readonly`）并在群聊 Turn 记录 `isOwner` 元数据。内核不会用该元数据做 owner-only 命令检查；请使用 `ownerIds`。默认 `false`。 |
 
-对于绑定 Thread 的飞书群消息，`trustGroupOwner` 可能使用缓存的群主结果，但内核不会把它变成命令权限。限制 bot 可达范围应在平台与频道准入层完成。
+对于绑定 Thread 的飞书群消息，`trustGroupOwner` 可能使用缓存的群主结果记录 `isOwner` 元数据，但不会授予命令权限；owner-only 命令由 `ownerIds` 控制。限制 bot 可达范围仍应在平台与频道准入层完成。
 
 ### 元宝频道配置（`options`，由 `@ganglion/xacpx-channel-yuanbao` 提供）
 
@@ -672,13 +682,13 @@ orchestration 服务及其委派/worker 策略已不存在。`orchestration` 配
 
 ---
 
-## `files`（旧键）
+## `files`
 
 ### `files.writeEnabled`
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `writeEnabled` | `boolean` | 否 | 仅为向后兼容而解析。当前内核的 `files.write` RPC 只校验 workspace 边界与可选修订号，并**不**读取该开关。不要把它当作写入屏障；应限制可写调用方或 workspace 本身。写入时默认 `false` |
+| `writeEnabled` | `boolean` | 否 | 启用 `files.write` RPC。省略时默认启用；设为 `false` 时 `files.write` 以 `files-write-disabled` 失败，`files.read` 与 `files.diff` 仍可用 |
 
 ### 示例
 

@@ -12,20 +12,20 @@
     "reconciledAt": "2026-12-05T00:20:40.865Z"
   },
   "docs/commands-module.md": {
-    "hash": "fb5e10995aa4acfd62c5d052ca709ba55c3c10658e8bcb1272f556363db411fa",
-    "reconciledAt": "2026-12-05T00:11:59.648Z"
+    "hash": "d8c3100c3224124f0425c6c417a5892c0b1a743de584f5e3fee22895c793b617",
+    "reconciledAt": "2026-12-05T02:15:11.729Z"
   },
   "docs/commands.md": {
-    "hash": "0b25ebbf818ed0d7bf84ac513337196c3e9402bdcf84dc96fc063987b8a984d0",
-    "reconciledAt": "2026-12-05T00:17:02.761Z"
+    "hash": "d07d7e0733c931af2f9faa2158b52c376600ce8e295cf1ecac962bb12cc4fa62",
+    "reconciledAt": "2026-12-05T02:15:11.724Z"
   },
   "docs/config-command.md": {
     "hash": "942dbc336100b0324847f62e4703f8432b0c653dfecd13723fc89110db30fb7b",
     "reconciledAt": "2026-12-04T23:46:54.924Z"
   },
   "docs/config-reference.md": {
-    "hash": "23e85801642b34468248143a69aaa15fbbf361ecf32bd8081ab44b38a6b9729d",
-    "reconciledAt": "2026-12-05T00:17:02.768Z"
+    "hash": "992d84d0097325202aec42ac6a737bb9e41774d7ab0d4bbe28373cfdbaac64cc",
+    "reconciledAt": "2026-12-05T02:15:11.729Z"
   },
   "docs/daemon-module.md": {
     "hash": "675470438ef06063c0d88e4cd85925e0b3f38435de0efe174537b4315398a305",

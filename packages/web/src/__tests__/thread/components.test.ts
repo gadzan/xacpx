@@ -87,6 +87,26 @@ describe("ThreadComposer", () => {
     expect(wrapper.emitted("stopAll")).toHaveLength(1);
   });
 
+  it("shows slash-command hints and completes the selected command", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [
+          { name: "/help", aliases: [], description: "List every registered command" },
+          { name: "/status", aliases: [], description: "Show runtime health" },
+        ],
+      },
+    });
+    await wrapper.get('[data-test="thread-composer-text"]').setValue("/he");
+    await nextTick();
+    expect(wrapper.emitted("commandsNeeded")).toHaveLength(1);
+    const items = wrapper.findAll('[data-test="thread-command-item"]');
+    expect(items).toHaveLength(1);
+    expect(items[0]?.text()).toContain("/help");
+    await items[0]!.trigger("mousedown");
+    expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("/help ");
+  });
+
   it("keeps drafts isolated by instance+thread and clears the sent draft", async () => {
     localStorage.clear();
     const first = mount(ThreadComposer, {
@@ -230,6 +250,55 @@ describe("ThreadSwitchControl", () => {
 });
 
 describe("ThreadPane", () => {
+  it("executes a handled slash command and publishes its local reply", async () => {
+    const fake = fakeClient({
+      "plugin.commands.exec": () => ({ handled: true, reply: "Available commands: /help" }),
+      "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Scoped" }) }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    store.pane(scope)!.thread = makeThread({ id: "t1", title: "Scoped" });
+
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    await wrapper.get('[data-test="thread-composer-text"]').setValue("/help");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "plugin.commands.exec")?.input).toMatchObject({
+      instanceId: "i1",
+      threadId: "t1",
+      text: "/help",
+    });
+    expect(fake.calls.some((entry) => entry.name === "turns.send")).toBe(false);
+    expect(wrapper.get('[data-test="thread-command-reply"]').text()).toContain("Available commands: /help");
+  });
+
+  it("falls back to a prompt when the command is not handled", async () => {
+    const fake = fakeClient({
+      "plugin.commands.exec": () => ({ handled: false }),
+      "turns.send": (input) => ({
+        turn: makeTurn("t1", { id: "turn-new", state: "running" }),
+        event: makeEvent("t1", 2, { payload: { text: (input as { text: string }).text, role: "user" } }),
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    store.pane(scope)!.thread = makeThread({ id: "t1", title: "Scoped" });
+
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    await wrapper.get('[data-test="thread-composer-text"]').setValue("/etc/hosts");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "turns.send")?.input).toMatchObject({
+      threadId: "t1",
+      text: "/etc/hosts",
+    });
+  });
+
   it("opens the trace drawer for the newest run and loads its events", async () => {
     const fake = fakeClient({
       "turns.trace.get": () => ({

@@ -21,8 +21,10 @@ import type {
 import { randomUuid } from "../lib/random-id";
 import {
   createBrowserThreadClient,
+  ThreadRpcError,
   type ThreadClient,
 } from "./client";
+import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
 
 export interface ThreadScope {
   instanceId: string;
@@ -101,6 +103,8 @@ export interface ThreadPaneState {
   trace: ThreadTracePage | null;
   switchPending: ThreadSwitchTarget | null;
   switchError: string | null;
+  /** Local replies from handled slash commands; server events stay authoritative. */
+  commandReplies: ThreadCommandNotice[];
   error: string | null;
   timelineError: string | null;
   epochs: Record<ThreadPaneChannel, number>;
@@ -149,6 +153,7 @@ export interface ThreadStoreData {
   remoteInstances: RuntimeStatus[];
   remoteAgents: Record<string, ThreadRemoteAgent[]>;
   workspaces: Record<string, Workspace[]>;
+  commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
   terminals: Record<string, { generation: string; epoch: number; sequence: number; dataBase64: string }>;
@@ -197,6 +202,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     trace: null,
     switchPending: null,
     switchError: null,
+    commandReplies: [],
     error: null,
     timelineError: null,
     epochs: emptyEpochs(),
@@ -205,6 +211,19 @@ function createPane(scope: ThreadScope): ThreadPaneState {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function pluginRpc<T>(client: ThreadClient, name: string, input: unknown): Promise<T> {
+  const dynamic = client.rpc as unknown as Record<string, (value: unknown) => Promise<unknown>>;
+  return dynamic[name]!(input) as Promise<T>;
+}
+
+function commandRpcUnavailable(error: unknown): boolean {
+  if (!(error instanceof ThreadRpcError)) return false;
+  return error.status === 404
+    || error.code === "unknown-rpc"
+    || error.code === "invalid-rpc-name"
+    || error.code === "not-found";
 }
 
 function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
@@ -258,11 +277,14 @@ export function createThreadEngine(client: ThreadClient) {
     remoteInstances: [],
     remoteAgents: shallowReactive<Record<string, ThreadRemoteAgent[]>>({}),
     workspaces: shallowReactive<Record<string, Workspace[]>>({}),
+    commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
     plugins: [],
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
     terminals: shallowReactive<Record<string, ThreadStoreData["terminals"][string]>>({}),
     authRequired: false,
   });
+
+  const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
 
   let unsubscribe: (() => void) | null = null;
   let unsubscribeReconnect: (() => void) | null = null;
@@ -549,6 +571,7 @@ export function createThreadEngine(client: ThreadClient) {
     const result = await client.rpc["threads.update"]({ ...scope, settings: { clear: true } });
     applyThread(p, result.thread);
     p.events = [];
+    p.commandReplies = [];
     p.hasMore = false;
     p.nextSeq = undefined;
     p.clearEpoch = result.thread.clearEpoch;
@@ -669,6 +692,68 @@ export function createThreadEngine(client: ThreadClient) {
     p.turns = upsertById(p.turns, result.turn);
     p.events = mergeThreadEvent(p.events, result.event);
     return result;
+  }
+
+  async function loadCommands(instanceId: string): Promise<ThreadCommandSummary[]> {
+    const cached = data.commands[instanceId];
+    if (cached) return cached;
+    const pending = commandLoads.get(instanceId);
+    if (pending) return pending;
+    const load = (async () => {
+      try {
+        const result = await pluginRpc<{ commands?: ThreadCommandSummary[] }>(
+          client,
+          "plugin.commands.list",
+          { instanceId },
+        );
+        const commands = Array.isArray(result?.commands)
+          ? result.commands
+            .filter((command) => command && typeof command.name === "string")
+            .map((command) => ({
+              ...command,
+              aliases: Array.isArray(command.aliases) ? command.aliases : [],
+              description: typeof command.description === "string" ? command.description : "",
+            }))
+          : [];
+        data.commands[instanceId] = commands;
+        return commands;
+      } catch (error) {
+        // A kernel without CommandsPlugin simply has no slash commands.
+        if (commandRpcUnavailable(error)) data.commands[instanceId] = [];
+        return [];
+      } finally {
+        commandLoads.delete(instanceId);
+      }
+    })();
+    commandLoads.set(instanceId, load);
+    return load;
+  }
+
+  function commandsFor(instanceId: string): ThreadCommandSummary[] {
+    return data.commands[instanceId] ?? [];
+  }
+
+  async function execCommand(scope: ThreadScope, text: string): Promise<ThreadCommandResult> {
+    try {
+      const result = await pluginRpc<ThreadCommandResult>(client, "plugin.commands.exec", {
+        instanceId: scope.instanceId,
+        threadId: scope.threadId,
+        text,
+      });
+      if (!result || typeof result.handled !== "boolean") return { handled: false };
+      if (result.handled && typeof result.reply === "string" && result.reply.length > 0) {
+        const p = ensurePane(scope);
+        p.commandReplies = [...p.commandReplies, {
+          id: randomUuid(),
+          text: result.reply,
+          createdAt: new Date().toISOString(),
+        }].slice(-20);
+      }
+      return result;
+    } catch (error) {
+      if (commandRpcUnavailable(error)) return { handled: false };
+      throw error;
+    }
   }
 
   async function cancel(scope: ThreadScope, draft: ThreadCancelDraft): Promise<Turn> {
@@ -1062,10 +1147,12 @@ export function createThreadEngine(client: ThreadClient) {
     data.remoteInstances = [];
     data.remoteAgents = {};
     data.workspaces = {};
+    data.commands = {};
     data.plugins = [];
     data.pluginStates = {};
     data.terminals = {};
     data.authRequired = false;
+    commandLoads.clear();
   }
 
   return {
@@ -1087,6 +1174,9 @@ export function createThreadEngine(client: ThreadClient) {
     switchSet,
     switchCancel,
     send,
+    loadCommands,
+    commandsFor,
+    execCommand,
     cancel,
     loadQueue,
     cancelQueue,

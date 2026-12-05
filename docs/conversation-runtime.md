@@ -88,7 +88,7 @@ The next accepted Turn reads the target. A running Turn is never mutated underne
 | `group` | `/thread new group` | Multiple members; lead/mentions/roundtable routing |
 | `topic` | Child of a parent Thread (`parentThreadId` required) | Bounded fork or split; inherits workspace and can carry a handoff summary |
 
-`threads.fork` copies events through a message or run boundary and clones enabled members into a new Thread, recording `policy.forkedFrom = { threadId, throughSeq }`. Topic forks additionally require a parent Thread. Fork is a data copy, not a runtime session clone; the first Turn in the fork starts a fresh ACP session. The RPC schema accepts `targetAgent`, `handoffMode`, and `executionInstanceId`, but the current handler does not apply them.
+`threads.fork` copies events through a message or run boundary and clones enabled members into a new Thread, recording `policy.forkedFrom = { threadId, throughSeq }` and a `handoff` lifecycle event. Topic forks additionally require a parent Thread. `targetAgent` creates or selects a profile for that agent in the source workspace and makes it the fork lead; `executionInstanceId` sets the execution machine and clears a driver that belonged to the old target. `handoffMode` is `none` (default), `summary` (inject the last three source messages), or `full` (inject every message through the boundary, capped at 32 KB) into the fork's first Turn; summary and full are consumed after that Turn settles. Fork is a data copy, not a runtime session clone; the first Turn starts a fresh ACP session.
 
 `policy.isolation` is stored (`shared`, `dedicated`, `worktree`). The kernel currently executes in the Thread's workspace `cwd`; there is no managed worktree lifecycle hidden behind this flag.
 

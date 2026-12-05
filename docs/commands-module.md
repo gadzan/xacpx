@@ -1,23 +1,27 @@
 # Commands Block (`src/kernel/commands-plugin.ts`)
 
-Slash commands are a kernel service, not a channel feature. They execute on channel input (WeChat, Feishu, Discord, Yuanbao, Relay chat) through `ChannelBridge`. The Web workbench uses UI controls instead; text in the Web composer is sent as a Turn, so a slash string there is a prompt.
+Slash commands are a kernel service, not a channel feature. Every input surface feeds the same registry: channel messages (WeChat, Feishu, Discord, Yuanbao, Relay chat) go through `ChannelBridge`, and the Web composer submits candidate commands through `plugin.commands.exec`. A registered command returns a reply in place; text the command layer does not handle falls back to a Turn.
 
 ## 1. Execution path
 
 ```text
 inbound text
    │
-   ├── registered command ──► CommandsPlugin.execute() ──► CommandResult
+   ├── registered command ──► CommandsPlugin.execute() ──► CommandResult ──► reply
    │
-   └── other text ─────────► ChannelBridge ──► turns.send ──► Thread
+   └── other text ─────────► turns.send ──► Thread
 ```
 
+- Channel input enters through `ChannelBridge`; the Web composer calls `plugin.commands.exec` with `{ instanceId, threadId, text }` and renders `reply` when `handled === true`.
+- When `handled === false`, or the command RPC is unavailable, the Web composer sends the same text through `turns.send` without surfacing a command error. Paths such as `/etc/hosts` therefore still reach the agent.
+- `plugin.commands.list` returns `{ commands: [{ name, aliases, description, usage? }] }` for Web slash hints; the composer loads it lazily on the first leading `/`.
 - `CommandsPlugin.execute()` parses only registered names. An unknown `/foo` falls through and is sent to the agent as ordinary text; it is not a command error.
 - A command result can be text, `{ text, threadId?, silent? }`, or a promise of either.
 - `threadId` binds the current chat to a Thread (used by `/thread new` and `/thread use`).
 - `silent: true` suppresses the text reply.
 - For a channel message with a stable platform `messageId`, `ChannelBridge` derives a request id and stores the command result in `channel_command_receipts`. A platform replay returns the cached result and does not execute twice.
-- Web calls go through `turns.send` for prompts; the Web composer does not execute slash commands. Command hints and execution belong to channel surfaces.
+- Web command replies are shown as local UI notices and the RPC also appends a `lifecycle` event with `action: command.exec` (reply text capped at 500 characters) so the command remains visible in the timeline after reload.
+- When `channel.ownerIds` or any `channels[].ownerIds` is non-empty, channel input restricts `/plugins`, `/ws`, and `/thread delete` to ids in that merged set. The Web `plugin.commands.exec` RPC runs as a trusted in-process caller and is not owner-filtered.
 
 ## 2. Context
 
@@ -113,6 +117,8 @@ Commands must not:
 - `tests/unit/kernel/commands-plugin.test.ts` — parsing, aliases, usage, fiber disposal.
 - `tests/unit/kernel/bootstrap-e2e.test.ts` — commands and Thread routing through a booted kernel.
 - `tests/unit/channels/*` — per-channel command surfaces.
+- `packages/web/src/__tests__/thread/store.test.ts` — command loading, handled replies, missing-RPC fallback.
+- `packages/web/e2e/workbench.spec.ts` — slash command executes without `turns.send`; a path falls back to `turns.send`.
 
 ## 9. Related documents
 
