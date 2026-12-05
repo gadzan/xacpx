@@ -1,13 +1,14 @@
 # 配置参考
 
-`~/.xacpx/config.json` 是 xacpx 的主配置文件。若需从终端管理本地 Web 工作台或可选聊天频道（微信、飞书、元宝），请参阅[频道管理](/zh/guide/channel-management)。若需从聊天界面修改部分字段，请参阅 [/config 命令](/zh/reference/config-command)。
+`~/.xacpx/config.json` 是 xacpx 的主配置文件。若需从终端管理本地 Web 工作台或可选聊天频道（微信、飞书、元宝），请参阅[频道管理](/zh/guide/channel-management)。设置也可在 Web 工作台修改；旧的 `/config` 命令已[移除](/zh/reference/config-command)。
 
 ## 文件位置
 
 | 文件 | 默认路径 | 用途 |
 |------|----------|------|
 | 配置文件 | `~/.xacpx/config.json` | 主配置 |
-| 状态文件 | `~/.xacpx/state.json` | 会话、聊天上下文、守护进程状态 |
+| 运行时数据库 | `~/.xacpx/xacpx.sqlite` | Threads、Turns、WorkItems、Attempts、events、receipts、绑定 |
+| 原生会话历史 | `~/.xacpx/acp-sessions/` | ACP 对话记录 |
 | 插件目录 | `~/.xacpx/plugins/` | 由 `xacpx plugin add` 安装的插件包 |
 | 运行时日志 | `~/.xacpx/runtime/app.log` | 应用日志 |
 | 性能日志 | `~/.xacpx/runtime/perf.log` | 性能调试日志（启用后生效） |
@@ -17,7 +18,7 @@
 | 变量 | 说明 |
 |------|------|
 | `XACPX_CONFIG`（旧 `WEACPX_CONFIG`） | 覆盖配置文件路径（默认：`~/.xacpx/config.json`） |
-| `XACPX_STATE`（旧 `WEACPX_STATE`） | 覆盖状态文件路径（默认：`~/.xacpx/state.json`） |
+| `XACPX_STATE`（旧 `WEACPX_STATE`） | 覆盖 daemon/consumer-lock 记录的运行时元数据路径（默认：`~/.xacpx/state.json`）；对话状态在 `~/.xacpx/xacpx.sqlite` |
 | `XACPX_ILINK_APP_ID`（旧 `WEACPX_ILINK_APP_ID`） | 微信频道出站请求中发送的 `iLink-App-Id` 请求头；省略则不发送该头（向后兼容） |
 
 不存在 `WEACPX_WEIXIN_SDK` 覆盖项——`weixin-agent-sdk` 入口由依赖解析，而非环境变量。
@@ -34,20 +35,17 @@
   "plugins": [ ... ],
   "agents": { ... },
   "workspaces": { ... },
-  "orchestration": { ... },
-  "remoteExecution": { ... },
-  "later": { ... }
+  "remoteExecution": { ... }
 }
 ```
 
-**最小可用配置：** 以下内容即可启动 xacpx。`transport.type` 默认为 `"acpx-bridge"`；`agents` 和 `workspaces` 可在之后通过聊天命令填充。
+**最小可用配置：** 以下内容即可启动 xacpx。`transport.type` 默认为 `"acpx-bridge"`；`agents` 和 `workspaces` 可在 Web 工作台或终端创建。
 
 ```json
 {
   "transport": {},
   "agents": {},
-  "workspaces": {},
-  "orchestration": {}
+  "workspaces": {}
 }
 ```
 
@@ -60,30 +58,30 @@
 | `enabled` | `boolean` | 否 | 是否把本 daemon 暴露为远程执行宿主，默认 `false`。 |
 | `allowedAgents` | `string[]` | 否 | 允许为对端执行的 agent 名称，默认 `[]`（全部拒绝）。 |
 
-Session 和 Bot 可以设置 `executionInstanceId`；省略表示本机。切换实例时始终执行完整交接，绝不复用跨机停泊的 native session。
+Thread 可以设置 `executionInstanceId`；省略表示本机。切换实例时始终执行完整交接，绝不复用跨机停泊的 native session。
 
 ## 语言
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
-| `language` | `"en"` \| `"zh"` | 否 | 选择 xacpx 所有运行时输出（聊天回复、CLI 输出、编排提示词、消息等）的语言；缺省时首次启动按系统 locale（`$LC_ALL`/`$LC_MESSAGES`/`$LANG`，以 `zh` 开头 → 中文，否则英文）推断并写入配置；可用 `/config set language en` 修改；改后需 `xacpx restart` 生效 |
+| `language` | `"en"` \| `"zh"` | 否 | 选择 xacpx 所有运行时输出（聊天回复、CLI 输出、编排提示词、消息等）的语言；缺省时首次启动按系统 locale（`$LC_ALL`/`$LC_MESSAGES`/`$LANG`，以 `zh` 开头 → 中文，否则英文）推断并写入配置；没有聊天命令，需编辑 `config.json` 并重启 daemon。 |
 
 ## 传输层配置
 
-控制 xacpx 如何运行 Agent 会话。每个回合始终经过：一个桥接子进程 → 原生 ACP 引擎 → 你的 Agent。该路径中没有外部 CLI。
+控制 xacpx 如何运行 Agent 会话。每个回合始终经过：一个进程内原生 ACP 引擎 → 一个 ACP Agent 子进程 → 你的 Agent。执行路径中没有桥接子进程、工作线程或外部 CLI。
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
 | `type` | `"acpx-bridge"` | 否 | 唯一支持的拓扑（默认：`"acpx-bridge"`）。若配置仍保留已移除的 `"acpx-cli"` 值，加载时会自动迁移 |
-| `sessionInitTimeoutMs` | `number` | 否 | 会话初始化超时时间（毫秒，默认：`120000`） |
+| `sessionInitTimeoutMs` | `number` | 否 | 旧键；仍解析，但当前内核不把它应用到 `RuntimeSession` 启动 |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | 否 | 权限模式；**省略时默认为 `"approve-all"`**，即非交互式提示词回合不会因权限请求停止，除非显式配置更严格的策略 |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互式场景的权限策略（默认：`"deny"`）。`"fail"` 会在 Agent 无法询问人工时拒绝启动和创建会话 |
-| `permissionPolicy` | `string` | 否 | 内联 JSON 权限策略，由 xacpx 自身解析（不是文件路径） |
-| `turnIdleTimeoutSeconds` | `number` | 否 | 针对进行中代理回合的不活跃看门狗。若某回合在指定秒数内未产生任何流式代理活动（output/tool/thought/usage/plan/command 事件），该回合将被中止并报告为 `Turn timed out due to inactivity`，同时释放其占用的槽位。计时器会在每个流式事件到来时重置，因此耗时较长但持续有活动的回合不受影响——**但若单个工具调用在整个窗口内保持静默（例如 `sleep`、无交错输出的长时间编译/克隆）仍会触发**；对于存在长时间静默操作的工作负载，请调大该值或设为 `0`。默认 `600`（10 分钟）；`0` 禁用看门狗。每次回收都会记录 `control.turn.idle_timeout`（含会话及具体阈值）以便诊断 |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互式场景的权限策略（默认：`"deny"`）。`"fail"` 会让运行时拒绝启动会话，而不是在没有人可询问时直接作答 |
+| `permissionPolicy` | `string` | 否 | 权限策略，可写内联 JSON 或可读文件路径；由 xacpx 自身解析 |
+| `turnIdleTimeoutSeconds` | `number` | 否 | 旧键；仍解析，但当前内核没有回合看门狗。长时间静默的工具调用不会因此字段被中止 |
 | `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生代理 CLI 时，优先使用它而非托管的 `npx -y <pkg>` 适配器固定版本（目前为 `opencode`、`kilocode`，以及本地回退驱动 `reasonix` 和 `omp`）。可避免每次冷启动时的 npm registry 拉取——更快，且不受网络波动影响（例如代理初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用固定版本适配器。代理级的 `command` 覆盖仍然优先 |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | 否 | xacpx 管理的 ACP 适配器的本地精确版本覆盖。取值必须是精确的 semver 版本，不能是范围或标签。省略的条目使用 xacpx 经过测试的默认值（本版本为 `codex` `2.2.2`、`claude` `0.107.2`）。建议使用下方的 `xacpx adapter` CLI，而非手工编辑该对象 |
 | `adapterRegistry` | `string` | 否 | 仅用于 xacpx 管理的 Codex/Claude 适配器的 npm registry。默认 `https://registry.npmjs.org/`，且**不会**继承机器/公司的 npm 默认设置。可通过 `xacpx adapter registry set <url>` 修改；仅接受无凭据的 HTTP(S) URL |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 Agent → 宿主入站 ACP 消息的默认 64 MiB 上限。适用于运行时工作线程通道（宿主进程环境，绝不传给 Agent 环境）。`null`/缺省遵循默认值；`0` 禁用该限制（不推荐）。修改后需要回收预热的工作线程。 |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 Agent → 宿主入站 ACP 消息的默认 64 MiB 上限。适用于 daemon 进程内的 ACP 会话（宿主进程环境，绝不传给 Agent 环境）。`null`/缺省遵循默认值；`0` 禁用该限制（不推荐）。修改后需要重启。 |
 | `acpxTerminalMaxOutputBytes` | `number` \| `null` | 否 | 高级：对保留的终端 stdout+stderr 字节数的宿主级上限。`null`/缺省遵循默认行为。回收要求同上。 |
 | `agentEnvAllow` | `string[]` | 否 | 指定 Agent 子进程可从守护进程继承的环境变量名称。设置后（包括空数组），子进程只继承进程必需项、这些名称以及 `ACPX_AUTH_*` 授权；缺省时继承全部环境变量。 |
 | `agentEnvBlock` | `string[]` | 否 | 在 `agentEnvAllow` 之后应用的屏蔽名单；不设置则不屏蔽任何名称。 |
@@ -92,37 +90,25 @@ Session 和 Bot 可以设置 `executionInstanceId`；省略表示本机。切换
 
 ### 回合的运行方式
 
-持久的桥接子进程（`bridge-main.ts`）托管原生 ACP 引擎。每个会话都有一个运行时工作线程子进程，它通过 ACP 与 Agent 通信，并通过桥接的 stdin/stdout NDJSON 协议回流事件。工作线程崩溃不会拖垮守护进程。
+一个进程内 `RuntimeEngine` 持有 `RuntimeSessionPool`。每个会话持有一个 ACP Agent 子进程，通过原生 ACP 客户端回流事件。Agent 子进程崩溃由所属 `RuntimeSession` 隔离，不会拖垮守护进程。
 
-预热的工作线程会复用已初始化的 ACP 会话，因此下一条消息可跳过适配器启动和 `session/load`。工作线程约一分钟没有流量就会被回收，下一条消息将重新经历冷启动。`sessionInitTimeoutMs` 限制启动时间；安装本地 Agent 二进制文件时，`preferLocalAgents` 可避免首次冷启动时的 npm 拉取。
+预热会话会复用已初始化的 ACP 会话，因此下一条消息可跳过适配器启动和 `session/load`。会话约一分钟没有流量就会被冷却，下一条消息将重新经历冷启动。安装本地 Agent 二进制文件时，`preferLocalAgents` 可避免首次冷启动时的 npm 拉取。
 
-守护进程停止后不会残留工作线程：关闭流程会释放自己拥有的工作线程进程；孤儿清理绑定进程句柄，绝不会猜测 PID。
+守护进程停止后不会残留 Agent 子进程：关闭会销毁内核，由内核销毁运行时及其会话；孤儿清理绑定进程句柄，绝不会猜测 PID。
 
 ### 已退役的 `transport` 字段
 
 `command`、`engine` 和 `queueOwnerTtlSeconds` 已不存在。包含这些字段的配置文件仍可加载，但字段会被忽略。引擎自行启动 Agent，因此没有可覆盖的外部二进制路径——请使用 `agents.<name>.command` 或 `agents.<name>.argv` 覆盖特定 Agent。
 
-### 编排 MCP 自动注入
+### 内核 MCP 工具
 
-当 xacpx 启动带有编排身份（`mcpCoordinatorSession`，可选 `mcpSourceHandle`）的会话时，运行时会在创建会话之前，向 ACP 会话的 `mcpServers` 添加一个名为 `xacpx` 的 MCP stdio 服务器。因此 MCP 工具前缀为 `mcp__xacpx__*`（例如 `mcp__xacpx__delegate_request`），使托管 Agent 能够访问编排工具（`delegate_request` 等）和定时任务工具。没有编排身份的会话不会注入该服务器。
+xacpx 不再向 ACP 会话注入 orchestration MCP server。内核 MCP 工具注册在 `ctx.mcp`，通过 `plugin.mcp.list` / `plugin.mcp.call` 暴露；工作台与频道直接使用这些 RPC。Agent 收到的 `mcpServers` 来自自己的适配器/会话配置。
 
-由于服务器通过 ACP 会话参数传递，不会向工作目录或 Agent 自有配置写入任何内容。
-
-注入命令解析顺序：
-1. 环境变量 `XACPX_CLI_COMMAND`（仍兼容旧名 `WEACPX_CLI_COMMAND`）
-2. `XACPX_DAEMON_ARG0` + 当前 Node 可执行文件（回退旧名 `WEACPX_DAEMON_ARG0`）
-3. `process.argv[1]` + 当前 Node 可执行文件
-4. `xacpx`
-
-若 xacpx 不是通过标准 CLI 或守护进程方式启动，请显式设置 `XACPX_CLI_COMMAND`：
-
-```bash
-XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
-```
+内核 block 用 `ctx.mcp.registerTool(spec, handler)` 增加工具；见[插件开发](/zh/plugins/development)。
 
 ## 代理
 
-已注册的代理映射表。键为代理名称，用于 `/agent add`、`/session new --agent` 等命令。
+已注册的代理映射表。键为代理名称，由 `xacpx agent add` 与 Web 工作台管理。
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
@@ -169,7 +155,7 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 | `fx` | `"fx"` |
 | `junie` | `"junie"` |
 
-通过聊天使用 `/agent add <name>` 添加模板，或在终端使用 `xacpx agent add <name>` 添加。添加配置完全相同的代理是幂等的；若名称冲突但配置不同，会提示先删除现有代理。
+在终端使用 `xacpx agent add <name>` 添加模板。添加配置完全相同的代理是幂等的；若名称冲突但配置不同，会提示先删除现有代理。
 
 `hermes` 使用 xacpx 内置的 ACP shim；`antigravity` 直接使用内置 runtime 启动，交互问题由正常 elicitation 流程处理。
 
@@ -186,14 +172,14 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 
 ## 工作区
 
-已注册的工作区映射表。键为工作区名称，用于 `/workspace new`、`/session new --ws` 等命令。
+已注册的工作区映射表。键为工作区名称，由 `xacpx workspace add` / `/ws create` 管理。
 
 首次运行时会自动创建 `home` 工作区（`cwd: "~"`）；可使用 `xacpx workspace rm home` 删除。
 
 | 字段 | 类型 | 是否必填 | 说明 |
 |------|------|----------|------|
 | `cwd` | `string` | 是 | 作为工作目录传给 Agent 的工作区路径；支持 `~` 展开 |
-| `description` | `string` | 否 | 在 `/workspaces` 输出中显示的描述 |
+| `description` | `string` | 否 | 供工作台展示的 workspace 元数据；`/ws list` 只打印 id 与 cwd |
 
 ```json
 {
@@ -312,15 +298,15 @@ xacpx restart
 
 ## 权限
 
-`/pm`（或 `/permission`）命令在聊天中暴露以下配置值：
+`/pm` 与 `/permission` 聊天命令已移除。请在 `config.json` 中配置权限（需重启），或使用运行时权限策略；交互式审批通过 Thread 交互完成。
 
-| `/pm` 命令 | 配置值 | 效果 |
-|-----------|--------|------|
-| `/pm set allow` | `transport.permissionMode: "approve-all"` | 更多操作自动批准 |
-| `/pm set read` | `transport.permissionMode: "approve-reads"` | 读取自动批准；写入更为谨慎 |
-| `/pm set deny` | `transport.permissionMode: "deny-all"` | 拒绝需要审批的操作 |
-| `/pm auto deny` | `transport.nonInteractivePermissions: "deny"` | 非交互式场景自动拒绝 |
-| `/pm auto fail` | `transport.nonInteractivePermissions: "fail"` | 非交互式场景立即失败 |
+| 配置值 | 效果 |
+|--------|------|
+| `transport.permissionMode: "approve-all"` | 更多操作自动批准 |
+| `transport.permissionMode: "approve-reads"` | 读取自动批准；写入更为谨慎 |
+| `transport.permissionMode: "deny-all"` | 拒绝需要审批的操作 |
+| `transport.nonInteractivePermissions: "deny"` | 非交互式场景自动拒绝 |
+| `transport.nonInteractivePermissions: "fail"` | 非交互式场景拒绝启动会话 |
 
 ## 默认值
 
@@ -341,22 +327,11 @@ xacpx restart
 
 ### 回复模式
 
-`channel.replyMode` 默认为 `"verbose"`。使用 `/replymode` 设置会话级覆盖；使用 `/replymode reset` 清除覆盖。
+`channel.replyMode`（或每个频道自己的 `replyMode`）控制文本投递：`stream`、`final`、`verbose`。它是配置字段；当前内核不注册旧的 `/replymode` 聊天命令。
 
-### 定时任务
+### 调度与编排
 
-`later.defaultMode` 默认为 `"temp"`（在临时会话中执行）。设置为 `"bind"` 可在创建任务的会话中执行。
-
-### 编排
-
-| 字段 | 默认值 |
-|------|--------|
-| `orchestration.maxPendingAgentRequestsPerCoordinator` | `3` |
-| `orchestration.allowWorkerChainedRequests` | `false` |
-| `orchestration.allowedAgentRequestTargets` | `[]`（无限制） |
-| `orchestration.allowedAgentRequestRoles` | `[]`（无限制） |
-| `orchestration.progressHeartbeatSeconds` | `300`（非有限值时回退为 `300`） |
-| `orchestration.maxParallelTasksPerAgent` | `3` |
+旧的 `/later` 配置与 `orchestration` 限制已不在运行时中。持久调度是 `/schedule`，由调度 block 支撑；群组路由/协作是 Thread 策略（`policies.update`）。`orchestration` 对象仍会为兼容而解析，但没有内核 block 读取它。
 
 ## 示例
 
@@ -367,7 +342,6 @@ xacpx restart
   "language": "zh",
   "transport": {
     "type": "acpx-bridge",
-    "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
     "nonInteractivePermissions": "deny"
   },
@@ -397,16 +371,6 @@ xacpx restart
       "cwd": "/absolute/path/to/backend",
       "description": "backend repo"
     }
-  },
-  "orchestration": {
-    "maxPendingAgentRequestsPerCoordinator": 3,
-    "allowWorkerChainedRequests": false,
-    "allowedAgentRequestTargets": [],
-    "allowedAgentRequestRoles": [],
-    "maxParallelTasksPerAgent": 3
-  },
-  "later": {
-    "defaultMode": "temp"
   }
 }
 ```
@@ -479,16 +443,17 @@ xacpx restart
 }
 ```
 
-### 更严格的编排限制
+### Thread 策略
+
+群组路由与协作是 Thread 状态，不是全局配置：
 
 ```json
 {
-  "orchestration": {
-    "maxPendingAgentRequestsPerCoordinator": 5,
-    "allowWorkerChainedRequests": false,
-    "allowedAgentRequestTargets": ["claude", "codex"],
-    "allowedAgentRequestRoles": ["reviewer", "planner"],
-    "maxParallelTasksPerAgent": 5
-  }
+  "routing": "lead",
+  "collaboration": "roundtable",
+  "memory": "on",
+  "isolation": "shared"
 }
 ```
+
+通过 `policies.update` 应用（`expectedRevision` 防止并发写入）。

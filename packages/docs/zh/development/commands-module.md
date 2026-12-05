@@ -1,144 +1,97 @@
-# 命令模块
+# 命令 Block
 
 ## 模块目标
 
-`src/commands` 将从聊天频道接收到的文本命令转换为系统操作。
+Slash 命令是内核服务（`src/kernel/commands-plugin.ts`），在频道输入上通过 `ChannelBridge` 执行（微信、飞书、Discord、元宝、Relay 聊天）。Web 工作台使用 UI 控件；Web 输入框的文本会变成 Turn，因此斜杠字符串是 prompt。这个 block 只做三件事：
 
-它精确地解决三个问题：
-- **识别命令** — 将 `/session new ...`、`/agent add ...` 等输入解析为结构化命令对象。
-- **路由命令** — 按命令类型将请求分发给对应的处理器。
-- **返回结果** — 将执行结果格式化为统一的文本响应。
+- **识别**已注册命令并解析参数/flags。
+- **执行**轻薄 handler，通过内核读写 Thread 状态。
+- **返回**一段用户可见文本，可选把聊天绑定到 Thread。
 
-这是**命令入口层**——不是业务存储层，也不是传输实现层。
+它不是存储层、传输层或频道渲染层。
 
-## 职责
+## 执行路径
 
-调用链如下：
-
+```text
+入站文本
+   │
+   ├── 已注册命令 ──► CommandsPlugin.execute() ──► CommandResult
+   │
+   └── 其他文本 ────► ChannelBridge ──► turns.send ──► Thread
 ```
-Chat message → ConsoleAgent → CommandRouter → handler → SessionService / SessionTransport / ConfigStore → text response
+
+未知的 `/foo` 会落回普通文本发给 Agent。已注册命令可以返回 `{ text, threadId?, silent? }`；`threadId` 绑定当前聊天，`silent` 抑制回复。
+
+`ChannelBridge` 从平台 message id 派生 request id，并把命令结果写入 `channel_command_receipts`，因此平台重放不会执行两次。
+
+## 上下文
+
+```ts
+interface CommandExecutionContext {
+  instanceId: string;
+  threadId?: string;
+  workspace?: string;
+  channelId?: string;
+  accountId?: string;
+  chatKey?: string;
+  senderId?: string;
+  agent?: string;
+  args: string[];
+  flags: Record<string, string | true>;
+  raw: string;
+  bindThread?(threadId: string): void;
+}
 ```
 
-职责边界：
+解析支持引号参数与 `--flag` / `--flag=value`。参数要求声明在 spec 上。
 
-- `src/commands` 回答"**用户说了什么，谁来处理**"。
-- `src/sessions` 回答"**逻辑会话如何存储和切换**"。
-- `src/transport` 回答"**如何与 acpx 会话通信**"。
-- `src/config` 回答"**智能体 / 工作区 / 传输配置如何读写**"。
+## 内置命令
 
-## 解析器边界
+| 命令 | 别名 | 用途 |
+|---|---|---|
+| `/help` | | 列出所有已注册命令 |
+| `/status` | | Thread、workspace、Agent、模型、运行时健康、队列深度 |
+| `/thread` | `/session` | `new`、`list`、`use`、`rename`、`fork`、`clear`、`archive`、`delete confirm` |
+| `/model` | | 查看或设置下一轮模型 |
+| `/effort` | | 查看或设置推理强度 |
+| `/switch` | | 设置 Agent/模型/推理强度，或取消待生效切换 |
+| `/cancel` | `/stop` | 取消当前运行 |
+| `/schedule` | | 管理持久定时 Turn |
+| `/ws` | `/workspace` | Workspace 列表/创建/重命名/删除 |
+| `/agents` | | 远程 Agent 与模型目录 |
+| `/plugins` | | 列出、启停内核插件 |
 
-### `parse-command.ts`
+## 注册命令
 
-命令解析器。职责：
+```ts
+ctx.commands.register(
+  {
+    name: "/hello",
+    description: "Say hello",
+    usage: "/hello [name]",
+    args: [{ name: "name", required: false }],
+  },
+  (context) => `hello ${context.args[0] ?? "world"}`,
+);
+```
 
-- 识别斜杠命令。
-- 提取参数、选项和 prompt 文本。
-- 输出统一的命令结构供路由器消费。
+名字与别名必须唯一（`duplicate-command`）。注册属于调用方 fiber：禁用插件后命令会从 `/help` 与频道提示中消失。`/schedule` 来自调度 block，而非 `CommandsPlugin`，但两者共用 `ctx.commands`。
 
-解析器只**读取输入**——不执行任何操作。
+handler 保持轻薄。使用 `ctx.rpc` 或 `ctx.threads` 并返回文本；不要另开数据库连接或直接启动 Agent。
 
-别名解析已内置：`/ss` → `/session`，`/ws` → `/workspace`，`/stop` → `/cancel`。源码：[`src/commands/parse-command.ts`](https://github.com/gadzan/xacpx/blob/main/src/commands/parse-command.ts)
+## 频道行为
 
-## 路由器边界
+- `channelId`、`accountId`、`chatKey`、`senderId` 来自已认证频道，不来自消息文本。
+- 频道不能 `/thread use` 绑定之外的 Thread（`forbidden`）。
+- 频道的 `/thread list` 只显示已绑定 Thread；完整列表是 Web 操作。
+- 没有交互 UI 时，权限交互遵循运行时 fail-closed 策略。
 
-### `command-router.ts`
+## 边界
 
-模块的主入口点。职责：
+命令可以读写 Thread、绑定聊天、返回引导文本。命令不得持有对话状态、渲染频道专属 UI、直接调用 transport，或在频道包内重复实现 `/thread` / `/model` / `/switch`。
 
-- 调用 `parseCommand()` 解析输入。
-- 根据 `command.kind` 进行分发。
-- 组装每个处理器所需的上下文和操作对象。
-- 组合并委派给 `TransportInvoker` 和 `SessionControlService`；为会话 CRUD 方法保留公开转发。
-- 捕获传输错误，记录日志，并生成诊断摘要。
+## 测试
 
-将其视为**精简路由器 + 上下文组装器**——不是存放业务逻辑的地方。传输调用包装和"会话 CRUD + 传输"逻辑已抽取到 `TransportInvoker` 和 `SessionControlService`；路由器仅将它们接入处理器的 ops，并转发 CRUD 调用。
-
-面向处理器的传输操作位于 `TransportInvoker`（[`src/commands/transport-invoker.ts`](https://github.com/gadzan/xacpx/blob/main/src/commands/transport-invoker.ts)），而非路由器中：
-
-- `ensureTransportSession()` — 支持缺失可选依赖的自动安装和二次验证。
-- `promptTransportSession()` — 统一转发 `reply` / `quota` / `media`，并确保 `mcpCoordinatorSession` 的默认值。
-- `measureTransportCall()` — 统一记录成功/失败日志；从 `PromptCommandError` 中提取 `stdout`/`stderr` 诊断摘要。
-
-源码：[`src/commands/command-router.ts`](https://github.com/gadzan/xacpx/blob/main/src/commands/command-router.ts)
-
-### `router-types.ts`
-
-路由层的共享类型定义：
-
-- `RouterResponse` — 所有处理器返回的统一响应类型。
-- `CommandRouterContext` — 传入处理器的上下文对象。
-- 会话操作接口（`SessionLifecycleOps`、`SessionInteractionOps`、`SessionRecoveryOps` 等）。
-
-这些类型使路由器的能力依赖关系显式化，而非散落在各个处理器中。源码：[`src/commands/router-types.ts`](https://github.com/gadzan/xacpx/blob/main/src/commands/router-types.ts)
-
-## 处理器约定
-
-### `handlers/`
-
-处理器按**职责边界**拆分，而非按命令名称：
-
-| 文件 | 职责 |
-| --- | --- |
-| `help-handler.ts` | 帮助命令 |
-| `agent-handler.ts` | 智能体配置管理 |
-| `workspace-handler.ts` | 工作区配置管理 |
-| `permission-handler.ts` | 权限相关命令 |
-| `session-handler.ts` | 会话主流程——创建、切换、状态、prompt、取消 |
-| `session-shortcut-handler.ts` | 会话快捷方式创建/切换流程 |
-| `session-recovery-handler.ts` | 会话恢复与错误渲染 |
-| `session-reset-handler.ts` | 会话重置流程 |
-| `native-session-handler.ts` | 原生会话列表 / 附加流程 |
-| `orchestration-handler.ts` | 编排命令——委派、群组、任务批准/取消 |
-| `later-handler.ts` | 定时（`/later`）延迟任务命令 |
-| `config-handler.ts` | 配置命令——读写配置值 |
-
-这种拆分方式保持了 `command-router.ts` 与各大处理器之间的松耦合。当一个处理器积累了多个不同流程（主流程 + 恢复 + 重置 + 特化渲染）时，应及早拆分为独立文件，而不是继续向单个文件叠加。
-
-### 添加新命令
-
-请按以下顺序操作：
-
-1. 在 `parse-command.ts` 中定义输入结构。
-2. 在 `handlers/` 中添加或扩展对应的处理器。
-3. 在 `command-router.ts` 中注册分发 case。
-4. 在 `tests/unit/commands/` 中同步添加测试。
-
-### 哪些代码属于这里
-
-回答"**这条命令应该如何处理**"的代码：
-- 新的斜杠命令解析规则。
-- 新的命令路由分发 case。
-- 某类命令的文本响应组织方式。
-- 与命令执行直接相关的轻量编排逻辑。
-
-**不**属于这里的代码：
-- 会话状态持久化细节。
-- `acpx` 进程或桥接协议细节。
-- 配置文件读写细节。
-- 与命令无关的通用业务逻辑。
-
-### `transport-diagnostics.ts`
-
-传输错误诊断辅助模块。职责：
-- 提取传输错误摘要。
-- 提取 `ndjson` / 末尾输出 / 部分输出用于调试。
-- 在传输调用失败时生成稳定、可操作的用户可见消息和日志条目。
-
-该模块不处理恢复逻辑——仅负责诊断信息的组装。源码：[`src/commands/transport-diagnostics.ts`](https://github.com/gadzan/xacpx/blob/main/src/commands/transport-diagnostics.ts)
-
-## 测试说明
-
-- 单元测试在 `tests/unit/commands/` 下镜像 `src/commands/` 的结构。
-- 处理器测试注入虚假的 `SessionService`、`SessionTransport` 和 `ConfigStore` 实现——处理器不得依赖具体实现。
-- 解析器测试（`parse-command.test.ts`）输入原始文本字符串，并断言结果的命令 `kind` 和参数字段。
-- 路由器测试以虚假的 `reply` 回调运行 `CommandRouter.handle()`，并断言响应文本及下游调用情况。
-- 时间敏感的断言（例如并发 prompt 取消）必须对预期的 promise 使用 `await`，而不是使用 `Bun.sleep()`。
-
-模块结构所强制执行的设计原则：
-
-- **解析与执行分离** — `parse-command.ts` 无副作用。
-- **路由与实现分离** — `command-router.ts` 负责分发和组装，不包含业务细节。
-- **错误恢复隔离** — 恢复逻辑位于独立的处理器中，不在主流程中。
-- **能力依赖显式化** — 会话操作以小型接口的形式声明在 `router-types.ts` 中。
-- **响应统一化** — 路由层始终返回 `RouterResponse`，便于调用方消费。
+- `tests/unit/kernel/commands-plugin.test.ts`
+- `tests/unit/kernel/bootstrap-e2e.test.ts`
+- `tests/unit/channels/*`

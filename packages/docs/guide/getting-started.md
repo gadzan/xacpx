@@ -28,7 +28,7 @@ xacpx start
 xacpx status
 ```
 
-Open **http://127.0.0.1:7138**. Register a workspace or select a project directory, choose an Agent, and create your first session. Use `xacpx run` for foreground mode; `start` / `run` / `status` print the effective Web address.
+Open **http://127.0.0.1:7138**. Register a workspace or select a project directory, choose an Agent, and create your first Thread. Use `xacpx run` for foreground mode; `start` / `run` / `status` print the effective Web address.
 
 `@ganglion/xacpx` ships `@ganglion/xacpx-channel-web`. When `channels` is empty, xacpx enables the local Web workbench automatically in memory for that process; nothing is written to `config.json`. No Relay Hub, messaging account, phone, or extra plugin command is required.
 
@@ -63,16 +63,16 @@ Or persist a disabled channel in `~/.xacpx/config.json`:
 
 ## What you can do next
 
-- **Split sessions** to run multiple Agents or projects side by side.
-- **Create a Direct Bot** for a persistent single-Agent conversation.
+- **Split Threads** to run multiple Agents or projects side by side.
+- **Create a Direct Thread** for a persistent single-Agent Thread.
 - **Create an Agent group** for routed or roundtable collaboration.
 - **Inspect Trace** to understand tool calls, handoffs, and execution history.
-- **Use Git Worktrees** to isolate parallel changes.
+- **Register a Git worktree** as a workspace when you want isolated parallel changes.
 - **Open the terminal or desktop view** without leaving the workbench.
 
-## Seamless in-session switching
+## Seamless in-Thread switching
 
-Open the switch control inside a conversation and choose a different model, Agent, or execution machine. xacpx keeps the conversation boundary, parks the current engine, and hands context to the new target.
+Open the switch control inside a Thread and choose a different model, Agent, or execution machine. The Thread keeps its history; xacpx moves the execution target for the next Turn.
 
 Typical switches:
 
@@ -134,10 +134,10 @@ xacpx restart
 
 To clear a saved WeChat login without removing the channel, run `xacpx channel logout weixin`.
 
-In a connected channel, create a session with:
+In a connected channel, create a Thread with:
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
 /help
 ```
 

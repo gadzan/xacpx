@@ -128,7 +128,7 @@ xacpx restart
 
 ```text
 @你的Bot /help
-@你的Bot /ss codex -d /项目的绝对路径
+@你的Bot /thread new session my-project
 @你的Bot 检查一下当前 git diff
 ```
 
@@ -136,7 +136,7 @@ xacpx restart
 
 ```text
 /help
-/ss codex -d /项目的绝对路径
+/thread new session my-project
 跑一下测试并总结失败原因
 ```
 

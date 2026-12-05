@@ -16,15 +16,15 @@
 
 调用链大致是：
 
-`CLI start/status/stop -> daemon controller -> daemon runtime files/status -> run-console -> SDK/agent 主循环`
+`CLI start/status/stop -> daemon controller -> daemon runtime files/status -> runConsole -> buildApp -> bootXacpxKernel`
 
 职责边界是：
 - `src/cli.ts` 负责“**用户执行了哪个命令**”。
 - `src/daemon` 负责“**后台进程怎么启动、怎么判活、怎么停止**”。
 - `src/run-console.ts` 负责“**daemon 进程里实际跑什么**”。
-- 其他业务模块负责“**进程活着之后具体提供什么能力**”。
+- `src/kernel/` 负责“**那个进程里哪些服务与 block 存活**”。
 
-Windows 下 daemon 启动时会在 `runtime/orphans/` 发布 generation identity，并获取规范化的 named-pipe consumer guard。托管预安装 adapter 的启动在 argv、intent、owner 与 residual 记录中使用同一个 UUID。启动、周期 sweep、关停和 `xacpx stop` 都共用 handle-stable 的进程身份核验。运行时 worker 使用以 generation 命名的 Job Object。supervisor 在创建 worker 前先加入该 Job，并持有其不可继承的 kill-on-close 句柄。准入会把两个进程身份以及已验证的 Job 成员关系持久化进 durable worker fence。替换和硬删除都要求两个进程都已退出，且上一代 generation 的 Job 已空或不存在。没有 Job 证据的旧 fence 需要操作者显式恢复。参见 [session 恢复 CLI](./cli-reference_zh.md)。
+Windows 下 daemon 启动时会在 `runtime/orphans/` 发布 generation identity，并获取规范化的 named-pipe consumer guard。托管预安装 adapter 的启动在 argv、intent、owner 与 residual 记录中使用同一个 UUID。启动、周期 sweep、关停和 `xacpx stop` 都共用 handle-stable 的进程身份核验。ACP agent 子进程由进程内的 `RuntimeSession` 持有；不再有 runtime-worker 子进程或 supervisor Job 需要 fence。orphan 记录保存 daemon owner 与 agent command，后续 sweep 可以识别遗留进程，而不靠裸 pid 猜。替换和硬删除要求记录的进程身份匹配；没有该证据的旧 fence 需要操作者显式恢复。参见 [`orphans` CLI](./cli-reference_zh.md#orphans-cli)。
 
 ## 目录结构
 

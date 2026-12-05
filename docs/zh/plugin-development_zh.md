@@ -1,27 +1,31 @@
-# xacpx 频道插件开发参考
+# xacpx 插件开发参考
 
-> 面向开发者的插件 API 参考手册。所有可用类型、方法、字段、错误码都列在这里。
+> 面向开发者的两类扩展面：**频道插件**（连接消息平台的 npm 包）与 **内核 block**（组合服务、RPC、命令、MCP 工具与 Thread 钩子的 Cordis 组件）。
 > 用户向导请看 [docs/channel-management.md](./channel-management_zh.md)。
 
-`xacpx` 把消息频道做成了 npm 插件。一个频道插件就是一个 npm 包，默认导出一个 `XacpxPlugin`（旧名 `WeacpxPlugin` 仍可用），里面声明若干个 `ChannelPluginDefinition`。daemon 在启动时会读 `~/.xacpx/config.json` 里的 `plugins[]`，从 `~/.xacpx/plugins/node_modules/<plugin-name>` 动态 import 插件包，注册其频道工厂和 CLI provider。
+`xacpx` 有两层插件：
 
-> **改名说明（0.8.0）：** 项目已从 `weacpx` 改名为 `xacpx`。请从 `xacpx/plugin-api` 导入，peer 依赖用 `xacpx`，并优先使用新名 `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`。为向后兼容，旧名 `WeacpxPlugin` / `minWeacpxVersion` / `compatibleWeacpxVersions` 仍被核心读取（两者同时声明时新名优先），已发布的老插件无需改动即可继续工作。本文档下方示例仍沿用旧名以减少改动，等价替换为新名即可。
+- **频道插件**是 npm 包，默认导出 `XacpxPlugin`，其中声明一个或多个 `ChannelPluginDefinition`。daemon 启动时读取 `~/.xacpx/config.json` 的 `plugins[]`，从 `~/.xacpx/plugins/node_modules/<plugin-name>` 动态 import，并注册频道工厂与 CLI provider。
+- **内核 block** 是通过 `BootXacpxKernelOptions.plugins` 注册的 Cordis 组件。它们可以增加 RPC、Slash 命令、MCP 工具、服务、路由钩子与频道注册。生命周期由内核持有，Web 工作台可在运行时启停与配置。
+
+增加一个消息平台时走频道路径；扩展工作台本身（自定义 RPC、命令、MCP 工具、路由策略）时走内核 block。
 
 ---
 
 ## 目录
 
 - [谁应该看这份文档](#谁应该看这份文档)
-- [快速开始：最小可运行插件](#快速开始最小可运行插件)
+- [内核 block：组合工作台](#内核-block组合工作台)
+- [快速开始：最小可运行频道插件](#快速开始最小可运行频道插件)
 - [工程结构](#工程结构)
-- [1. 插件入口：`WeacpxPlugin`](#1-插件入口weacpxplugin)
+- [1. 插件入口：`XacpxPlugin`](#1-插件入口xacpxplugin)
 - [2. 频道注册：`ChannelPluginDefinition`](#2-频道注册channelplugindefinition)
 - [3. 频道工厂：`ChannelFactory`](#3-频道工厂channelfactory)
 - [4. 频道运行时：`MessageChannelRuntime`](#4-频道运行时messagechannelruntime)
 - [5. 启动上下文：`ChannelStartInput`](#5-启动上下文channelstartinput)
 - [6. 出站配额：`OutboundQuota`](#6-出站配额outboundquota)
 - [7. 应用日志：`AppLogger`](#7-应用日志applogger)
-- [8. 编排回调：`OrchestrationDeliveryCallbacks`](#8-编排回调orchestrationdeliverycallbacks)
+- [8. 旧编排回调](#8-旧编排回调)
 - [9. 消费者锁：`ConsumerLock`](#9-消费者锁consumerlock)
 - [10. CLI provider：`ChannelCliProvider`](#10-cli-providerchannelcliprovider)
 - [11. CLI provider 辅助类型](#11-cli-provider-辅助类型)
@@ -38,15 +42,125 @@
 
 ## 谁应该看这份文档
 
-- 想为 xacpx 增加一个新频道（飞书、Discord、Slack、微信公众号 …）的开发者
-- 想把现有 IM 系统接入 xacpx 编排能力的工程
-- 想在自己的私有部署里 fork / 扩展频道行为的人
+- 想为 xacpx 增加消息频道（微信、飞书、Discord、Slack …）的开发者
+- 想用服务、RPC 命名空间、命令、MCP 工具或路由策略扩展内核的开发者
+- 想嵌入 xacpx 并注册自己 block 的团队
 
 如果你只是消费方（安装并使用别人写好的频道），看 [docs/channel-management.md](./channel-management_zh.md) 就够了。
 
 ---
 
-## 快速开始：最小可运行插件
+## 内核 block：组合工作台
+
+内核是 Cordis 服务图。block 就是组件；构造函数接收 context 与可选 config，`static inject` 声明依赖的服务。通过 `ctx` 注册的一切都属于该组件的 fiber，block 被禁用或卸载时会自动销毁。
+
+```ts
+// src/my-block.ts
+import {
+  Context,
+  Service,
+  defineRpc,
+  s,
+  type KernelPluginDefinition,
+} from "xacpx/plugin-api";
+
+interface HelloConfig {
+  greeting?: string;
+}
+
+class HelloBlock extends Service {
+  static inject = ["rpc", "commands", "mcp"] as const;
+
+  constructor(ctx: Context, private readonly config: HelloConfig = {}) {
+    super(ctx, "hello");
+
+    // 1. 类型化 RPC：plugin.<id>.<method>
+    ctx.rpc.register(
+      defineRpc(
+        "plugin.hello.echo",
+        "hello",
+        s.object({ text: s.string().max(2_000) }),
+        s.object({ text: s.string(), greeting: s.string() }),
+      ),
+      ({ text }) => ({
+        text,
+        greeting: this.config.greeting ?? "hello",
+      }),
+    );
+
+    // 2. Slash 命令，Web 与所有频道共享。
+    ctx.commands.register(
+      { name: "/hello", description: "Say hello through the kernel block" },
+      () => `${this.config.greeting ?? "hello"} from xacpx`,
+    );
+
+    // 3. 暴露给 Agent 的 MCP 工具。
+    ctx.mcp.registerTool(
+      {
+        name: "hello_echo",
+        description: "Echo text back with a greeting",
+        inputSchema: {
+          type: "object",
+          properties: { text: { type: "string" } },
+          required: ["text"],
+        },
+      },
+      (input) => {
+        const text = typeof input === "object" && input !== null && "text" in input
+          ? String((input as { text: unknown }).text)
+          : "";
+        return { text, greeting: this.config.greeting ?? "hello" };
+      },
+    );
+
+    // 4. 在路由前观察 Turn。
+    ctx.on("thread/turn.before", (event) => {
+      // 在这里做事；抛出异常会在创建 WorkItem 前中止 Turn。
+      void event.threadId;
+    });
+
+    // 5. 在默认 router 之前把路由强制指向 Codex 成员。
+    // 必须 `prepend`：DefaultRouterPlugin 先挂载，而 `ctx.bail` 返回第一个非 undefined 决策。`agent` 必须匹配已启用成员。
+    ctx.on("thread/route", (event) => {
+      if (event.target?.agent !== "hello") return;
+      return { agent: "codex", ...(event.target.model ? { model: event.target.model } : {}) };
+    }, { prepend: true });
+  }
+}
+
+export const helloPlugin: KernelPluginDefinition = {
+  id: "hello",
+  name: "Hello block",
+  version: "1.0.0",
+  component: HelloBlock,
+};
+```
+
+**路由优先级。** `ctx.bail("thread/route")` 在遇到第一个非 `undefined` 决策时停止，而 `DefaultRouterPlugin` 在第三方 block 之前挂载。因此路由钩子如需在默认 router 之前决策，必须用 `{ prepend: true }` 注册；否则监听器不会执行。返回 `undefined` 会继续下一个监听器。决策只选择**成员**——`{ memberIds }` 或匹配已启用成员的 `{ agent }`；模型、effort 与执行机器来自 Thread 的切换目标，不来自此钩子。
+
+启动内核时注册定义（in-tree，或由嵌入方带入内核源码）：
+
+```ts
+// src/kernel/bootstrap.ts 或你的嵌入入口
+import { bootXacpxKernel } from "./kernel/bootstrap.js";
+import { helloPlugin } from "./my-block.js";
+
+const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
+```
+
+这带来什么：
+
+- `plugin.hello.echo` 可通过 `POST /api/rpc`、`POST /api/instances/:id/rpc` 与 Web 客户端调用。
+- `/hello` 出现在 `/help` 与所有频道的命令提示中。
+- `hello_echo` 出现在 `plugin.mcp.list`，供使用 xacpx MCP server 的 Agent 调用。
+- 通过 `plugins.set` 或 Web `PluginsPanel` 禁用 block，会在一个 effect 中销毁它的 RPC、命令、工具与监听器。
+- 同一套 `plugins.list` / `plugins.set` 契约驱动 Web 面板；启用时 config 会传给组件。
+
+> 内核 block 目前以编程方式注册（in-tree，或由嵌入方引入内核）。频道插件才是今天可通过 npm 安装的插件面。`plugins.list` / `plugins.set` 与 Web `PluginsPanel` 只操作宿主已注册的定义，不会从 `config.json` 自动发现 block。
+
+---
+
+## 快速开始：最小可运行频道插件
 
 ```ts
 // src/index.ts
@@ -54,7 +168,7 @@ import type {
   ChannelStartInput,
   CoordinatorMessageInput,
   MessageChannelRuntime,
-  WeacpxPlugin,
+  XacpxPlugin,
 } from "xacpx/plugin-api";
 
 class HelloChannel implements MessageChannelRuntime {
@@ -74,10 +188,10 @@ class HelloChannel implements MessageChannelRuntime {
   async sendCoordinatorMessage(_: CoordinatorMessageInput): Promise<void> {}
 }
 
-const plugin: WeacpxPlugin = {
+const plugin: XacpxPlugin = {
   apiVersion: 1,
   name: "xacpx-channel-hello",
-  minWeacpxVersion: "0.5.0",
+  minXacpxVersion: "0.5.0",
   channels: [
     {
       type: "hello",
@@ -122,7 +236,7 @@ my-channel/
 ├── tsconfig.json          # extends xacpx 顶层 tsconfig（一方包）或独立配置
 ├── README.md
 ├── src/
-│   ├── index.ts           # default export WeacpxPlugin
+│   ├── index.ts           # default export XacpxPlugin
 │   ├── channel.ts         # implements MessageChannelRuntime
 │   ├── cli-provider.ts    # implements ChannelCliProvider（可选但强推）
 │   ├── config.ts          # 解析 / 校验 options
@@ -153,26 +267,18 @@ my-channel/
 
 ---
 
-## 1. 插件入口：`WeacpxPlugin`
+## 1. 插件入口：`XacpxPlugin`
 
 ```ts
-import type { WeacpxPlugin } from "xacpx/plugin-api";
+import type { XacpxPlugin } from "xacpx/plugin-api";
 import {
-  WEACPX_PLUGIN_API_VERSION,
-  WEACPX_PLUGIN_MIN_CORE_VERSION,
+  XACPX_PLUGIN_API_VERSION,
+  XACPX_PLUGIN_MIN_CORE_VERSION,
 } from "xacpx/plugin-api";
 
-export interface WeacpxPlugin {
-  apiVersion: 1;
-  name?: string;
-  minWeacpxVersion?: string;
-  compatibleWeacpxVersions?: string;
-  channels?: ChannelPluginDefinition[];
-}
-
-const plugin: WeacpxPlugin = {
-  apiVersion: WEACPX_PLUGIN_API_VERSION,        // 当前固定为 1
-  minXacpxVersion: XACPX_PLUGIN_MIN_CORE_VERSION, // 例如 "0.5.0"
+const plugin: XacpxPlugin = {
+  apiVersion: XACPX_PLUGIN_API_VERSION,            // 当前固定为 1
+  minXacpxVersion: XACPX_PLUGIN_MIN_CORE_VERSION,  // 例如 "0.5.0"
   channels: [/* ... */],
 };
 
@@ -181,11 +287,13 @@ export default plugin;
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `apiVersion` | 是 | 当前必须是字面量 `1`。xacpx 后续 breaking change 会升 API 版本。从 `WEACPX_PLUGIN_API_SUPPORTED_VERSIONS` 可读到当前 xacpx 接受的版本集合。 |
+| `apiVersion` | 是 | 当前必须是字面量 `1`。xacpx 后续 breaking change 会升 API 版本。从 `XACPX_PLUGIN_API_SUPPORTED_VERSIONS` 可读到当前 xacpx 接受的版本集合。 |
 | `name` | 否 | 显式声明插件名。如果填了，必须等于安装时的 npm 包名（含 scope），否则启动校验会拒绝。 |
-| `minWeacpxVersion` | 推荐 | 该插件能正常工作的 **xacpx 核心最小版本**（如 `"0.5.0"`）。当前 xacpx 低于这个版本时，插件加载会失败并提示 `upgrade xacpx`。第一方插件必须声明；第三方插件强烈建议声明。 |
-| `compatibleWeacpxVersions` | 否 | 显式 xacpx 兼容范围；支持 `x.y.z` / `>=x.y.z` / `^x.y.z`。和 `minWeacpxVersion` 同时声明则两者都需满足。 |
+| `minXacpxVersion` | 推荐 | 该插件能正常工作的 **xacpx 核心最小版本**（如 `"0.5.0"`）。当前 xacpx 低于这个版本时，插件加载会失败并提示 `upgrade xacpx`。第一方插件必须声明；第三方插件强烈建议声明。 |
+| `compatibleXacpxVersions` | 否 | 显式 xacpx 兼容范围；支持 `x.y.z` / `>=x.y.z` / `^x.y.z`。和 `minXacpxVersion` 同时声明则两者都需满足。 |
 | `channels` | 否 | 频道定义列表。允许为空（保留给未来非频道扩展点）。 |
+
+`WeacpxPlugin`、`minWeacpxVersion`、`compatibleWeacpxVersions` 仍对已发布插件有效；新插件请使用 `Xacpx` 命名。
 
 约束：
 
@@ -200,7 +308,7 @@ export default plugin;
 | --- | --- | --- |
 | `requires xacpx >=X.Y.Z; ... upgrade xacpx` | 插件比当前 xacpx 新 | 升级 `xacpx` 到 ≥ 该版本，或换装与当前 xacpx 兼容的旧插件版本 |
 | `apiVersion N; supported: ...; install a compatible plugin` | 插件用的是 xacpx 不识别的 API 版本 | 升级或降级**插件**到与本地 `xacpx` 兼容的版本 |
-| `invalid plugin metadata` | `minWeacpxVersion` / `compatibleWeacpxVersions` 字段非法 | 联系插件作者或检查发布元数据 |
+| `invalid plugin metadata` | `minXacpxVersion` / `compatibleXacpxVersions` 字段非法 | 联系插件作者或检查发布元数据 |
 
 `xacpx plugin doctor` 也会把这些错误以 `ERROR <plugin>: ...` 的形式打印出来，可以放在 CI 或发布流程里作为前置检查。
 
@@ -345,23 +453,17 @@ async login(): Promise<string> {
 
 ### `configureOrchestration?(callbacks)`
 
-可选。daemon 在 wire 编排服务时调用，给你两个回调：`markTaskNoticeDelivered` 和 `markTaskNoticeFailed`。如果你的频道支持任务完成通知（`notifyTaskCompletion`），需要保存这两个回调，在送达成功 / 失败时调用以更新 orchestration 状态。详见 [§8](#8-编排回调orchestrationdeliverycallbacks)。
+**旧接口。** Cordis 内核不会调用它，因为不存在 orchestration 服务。已发布插件可保留签名以便编译；新插件应省略。见 [§8](#8-旧编排回调)。
 
 ### `notifyTaskCompletion(task): Promise<void>`
 
-被编排服务调用，通知用户某个 worker 任务已完成。`task.chatKey` 是路由目标。如果送达成功，调用 `markTaskNoticeDelivered(task.taskId, accountId)`；失败调用 `markTaskNoticeFailed(task.taskId, errorText)`。
-
-实现要点：
-
-- 如果 `task.chatKey` 不属于你的频道（看 prefix 判断），**直接返回**，不要报错。daemon 会广播给所有频道。
-- 内容生成可借用 xacpx 的 `renderTaskCompletion`（如果暴露了）或自己拼。
-- 注意配额：`notifyTaskCompletion` 算 final 出站，建议先 `quota.reserveFinal(chatKey)`。
+**旧接口。** 内核不再调用。定时与分组工作走 Thread，工作台直接读时间线。新插件实现为空操作。
 
 ### `notifyTaskProgress(task, text): Promise<void>`
 
-任务心跳通知（默认 60s 一次）。语义同上，但受 `progressHeartbeatSeconds` 控制，且通常不预留 final 配额。如果你的频道不支持中间心跳，写空实现即可。
+**旧接口。** 同上，实现为空操作。
 
-### `sendCoordinatorMessage(input: CoordinatorMessageInput): Promise<void>`
+### `sendCoordinatorMessage(input): Promise<void>`
 
 ```ts
 export interface CoordinatorMessageInput {
@@ -373,7 +475,7 @@ export interface CoordinatorMessageInput {
 }
 ```
 
-编排服务向 coordinator 会话所在频道发文本时调用。语义类似 `notifyTaskCompletion` 的简化版。`replyContextToken` 是回复上下文（飞书/yuanbao 用来 quote 父消息），可忽略。
+**旧接口。** 不存在 coordinator 会话或 orchestration 送达路径。仅为接口兼容保留。
 
 ---
 
@@ -382,37 +484,35 @@ export interface CoordinatorMessageInput {
 ```ts
 export interface ChannelStartInput {
   agent: ChatAgent;
-  routeConversation?: (request: ChatRequest) => ConversationChannelAgent | undefined;
   abortSignal: AbortSignal;
-  quota: OutboundQuota;
+  quota?: OutboundQuota;
   logger: AppLogger;
-  // 可选字段（核心按需注入）：
+  perfTracer?: PerfTracer;
   commandHints?: CommandHint[];   // xacpx 内置命令目录，供输入框命令提示用
   coreVersion?: string;           // xacpx 核心版本字符串
   locale?: Locale;                // 当前运行时语言（"en" | "zh"），见 §5.1 国际化
-}
-
-export interface ConversationChannelAgent extends ChatAgent {
-  prepareConversation?(request: ChatRequest): Promise<void | { stopPendingAcceptance: boolean }>;
+  rpcGateway?: RpcGatewayPort;    // POST /api/rpc 与 WS /ws/rpc 的入口
+  remoteAgentHost?: RemoteAgentHost;
+  remoteAgentTransportReady?: (input: { transport: RemoteSessionTransport; instanceId?: string }) => void;
 }
 ```
 
 | 字段 | 用途 |
 | --- | --- |
-| `agent` | 普通 Session/命令路由入口：`await agent.chat(request)` 返回 `ChatResponse`，也可以使用 `request.reply`。 |
-| `routeConversation?` | 准入之后、当前 Session 查找、活跃度跟踪或 Session 泳道选择之前调用。返回的 Agent 会在独立的 Conversation 执行器上处理本轮，没有 Session 别名，也没有前台/后台结果钩子。返回 undefined 则保持 Session 派发。需提供精确的 channel/account/chatKey/平台消息身份；完整的 chat request 必须携带已认证的人类元数据。见 [Conversation 绑定](../conversation-runtime.md#external-channel-bindings-pr10)。 |
+| `agent` | 命令/Thread 入口：`await agent.chat(request)` 返回 `ChatResponse`，也可以通过 `request.reply` 流式输出。 |
 | `abortSignal` | daemon shutdown 信号。监听 `aborted` 事件，停掉所有长连接和定时器。 |
-| `quota` | 出站速率/总量配额，详见下节。 |
+| `quota?` | 可选的频道自有出站预算，详见下节。 |
 | `logger` | 结构化日志器，详见 [§7](#7-应用日志applogger)。 |
 | `commandHints?` | xacpx 内置命令目录，供支持输入框命令提示的频道使用。 |
 | `coreVersion?` | xacpx 核心版本字符串，供需要它的频道（如命令同步元数据）使用。 |
-| `locale?` | 当前运行时语言（`"en"` \| `"zh"`，类型 `Locale`），由 `config.language` 解析得来。用它本地化你的频道输出，见 [§5.1](#51-国际化i18n)。 |
+| `locale?` | 当前运行时语言（`"en"` \| `"zh"`，类型 `Locale`），由 `config.language` 解析得来。用它本地化频道输出，见 [§5.1](#51-国际化i18n)。 |
+| `rpcGateway?` | 内核 RPC gateway。频道 Web 服务把 `POST /api/rpc` 与 `WS /ws/rpc` 转给它，不再维护第二套 API。 |
+| `remoteAgentHost?` | 当本实例可能替已配对机器执行任务时提供。 |
+| `remoteAgentTransportReady?` | 频道建立 connector 传输后回调；内核将它绑定到 remote Agent host 与 instance id。 |
 
-对于绑定了 Conversation 的轮次，要单独提供 `ChatRequest.humanStopSignal`。只有来自本轮所有者的、已准入的 Stop 才能中止它，并与普通的请求 `abortSignal` 一起中止。生命周期终止（`disabled`、`removed`、logout 或 shutdown）只中止 `abortSignal`：Conversation 调用方会脱离，已被接受的持久 Run 仍归核心运行时所有。普通的请求中止从不意味着人类取消。见 [Conversation 绑定](../conversation-runtime.md#external-channel-bindings-pr10)。在开始打字或初始化卡片之前，先调用所选 Agent 的 `prepareConversation?.(fullRequest)`。它会提交受理并安装结算/Stop 跟踪；在 Stop 选择时捕获所有者当前的 Conversation 任务。如果准备返回 `stopPendingAcceptance: true`，只在 UI 搭建之前向这些被捕获的任务发信号。不要从 Stop 文本或路由选择去推断这一点：只有一份新的持久 Stop 回执才会授予该标志，所以旧的平台 Stop 重放无法中止后续任务。普通 Session 任务和该 Stop 自己的任务被排除在外。随后 `chat(fullRequest)` 会 await 同一个准备好的结果。保留它的消息身份、内容和信号对象。对每条被准入的消息立即进入准备；核心 Topic 队列会串行化执行。较旧的 Run 或其频道投递不得让后续输入阻塞在频道内存泳道里。新的 Stop 准入还会为准备阶段内已归属的平台源提交取消墓碑（cancellation tombstones），包括 route/Bot 门控等待者；即使适配器始终没能向它们发信号，它们在重启后依然保持被拒绝。Stop 重放不会捕获后续的准备调用。
+结构化频道通过内核 `ChannelBridge` 把 `(channelId, accountId, chatKey)` 绑定到 Thread。入站文本走内核命令注册表与 `turns.send`；出站文本与交互都携带 `threadId`。频道不维护 Session 别名或第二套对话存储，也不得自己发明 Thread id。
 
-轮询和 webhook 插件应当从 `xacpx/plugin-api` 导入 `isConversationIngressRejection`。如果准备被拒绝且该断言返回 true，说明源侧决策已经持久化，可以确认/做检查点。其它错误必须保持未确认/可重试；仅匹配 code 字符串是不够的。该断言在插件与核心各自独立打包的副本之间同样有效。
-
-`ChatRequest` / `ChatResponse` 从 `xacpx/plugin-api` 导出。通过频道正常的回复机制投递所选 Agent 的响应。定时轮次仍使用普通 Agent。选择器只挑选路径；当所选 Agent 接受完整请求时，绑定与权限会被重新校验。核心会把持久绑定修订版本和目标元组一并冻结：移除再恢复同一绑定会让一个未被接受的选择失效。缓存的 owner 补充信息不得延误绑定准备；内置的飞书适配器使用未过期的缓存事实，并在受理后刷新以供后续轮次使用。
+`ChatRequest` / `ChatResponse` 从 `xacpx/plugin-api` 导出。通过频道正常的回复机制投递所选 Agent 的响应。Turn 被接受时，内核会重新校验绑定与执行权限。
 
 > **重要**：你的频道要持有一份 `agent` / `quota` / `logger` 引用直到 `stop()` / `logout()` 或 `abortSignal` 触发。`start()` 返回后这些不会再传一次。
 
@@ -534,7 +634,7 @@ await logger.info(eventCode: string, message: string, fields?: Record<string, un
 
 ---
 
-## 8. 编排回调：`OrchestrationDeliveryCallbacks`
+## 8. 旧编排回调
 
 ```ts
 export interface OrchestrationDeliveryCallbacks {
@@ -543,12 +643,9 @@ export interface OrchestrationDeliveryCallbacks {
 }
 ```
 
-daemon 在 buildApp 阶段调用 `configureOrchestration(callbacks)` 把这两个函数交给你。意义：
+这些类型以及 `configureOrchestration` / `notifyTaskCompletion` / `sendCoordinatorMessage` 方法仍保留在频道接口里，以便已发布插件继续加载与编译。Cordis 内核**不会**构造 orchestration 服务，也不会调用这些方法；定时与分组任务通过 Thread 与调度器运行。
 
-- 当你成功把"任务完成通知"投递到 IM 平台后，调 `markTaskNoticeDelivered(taskId, accountId)`。orchestration 服务会把 task 的 `noticeSentAt` 落盘，避免重启后重复投递。
-- 投递失败（接口报错、配额超限），调 `markTaskNoticeFailed(taskId, errorMessage)`。orchestration 会在下一次 inbound / 重启后 replay。
-
-未实现 `configureOrchestration` 的频道，所有 task 通知都会被认为"未送达"，可能导致重复投递。如果你的频道支持 `notifyTaskCompletion`，**强烈建议同时实现 `configureOrchestration`**。
+新频道插件应把 `notifyTaskCompletion` 与 `notifyTaskProgress` 实现为空操作，并省略 `configureOrchestration`。不要在这个 seam 上构建新行为。
 
 ---
 
@@ -765,11 +862,11 @@ export interface ChannelRuntimeConfig {
 
 `channelId` 不能含 `:`。`registerChannelFactory` 会强制校验，未通过的会在 daemon 启动时报错。
 
-### Conversation 绑定的 chat key
+### Thread 绑定的 chat key
 
-选择接入 `routeConversation` 的插件还必须满足外部绑定 key 契约：完整 key 最长 2048 字符，第一个 `:` 之后的后缀非空且不含空白字符。前缀是规范化 trim 后的已注册频道类型；大小写、下划线、内部空格以及超过 64 字符的类型都受支持。产品命名空间（`bot`、`control`、`relay`、`group-execution`）被排除在这条绑定接缝之外。
+结构化频道绑定把 `(channelId, accountId, chatKey)` → `threadId` 存在 `channel_threads`。完整 chatKey 最长 2048 字符，第一个 `:` 之后的后缀非空且不含空白字符。前缀是规范化 trim 后的已注册频道类型；支持大小写与下划线，但产品命名空间（`bot`、`control`、`relay`、`group-execution`）保留，不能作为频道类型。
 
-这些都是能力相关的限制。普通 Session 路由仍沿用上面的通用约定；一个在这些限制之外的、Session 兼容的 key 无法被绑定到 Conversation。插件可以把内部 id 编码进一个稳定的、无空白的、长度受限的后缀。为绑定支持任意不透明后缀仍是一个兼容性后续项。准入、准备与 Stop 要求见[外部 Conversation 绑定](../conversation-runtime.md#external-channel-bindings-pr10)。
+绑定按账号隔离：内核从已认证元组解析 Thread，不信任客户端传入的 id。见 [Thread 运行时](./conversation-runtime_zh.md#7-外部频道绑定)。
 
 ---
 
@@ -838,15 +935,21 @@ CLI 不会自动 disable 出错的插件——需要用户手工 `xacpx plugin d
 4. createMessageChannels 遍历 channels[].enabled === true：
    4.1 channelFactories.get(type)
    4.2 factory(options, deps) → MessageChannelRuntime
-5. runConsole(...)：
-   5.1 channel.configureOrchestration?.(callbacks)
-   5.2 取得必需且与渠道无关的核心 runtime ownership lock
-   5.3 为**每一个**提供 consumer lock 的渠道各取得一把 fence，按渠道 id 确定顺序串行取得（兼容旧 daemon 的 fence）；部分冲突时按相反顺序回滚
-   5.4 发布 daemon identity，再协调共享状态并清理陈旧 owner
-   5.5 报告 daemon ready，再执行 channel.start({ agent, abortSignal, quota, logger }) 与 scheduler.start()
-6. 收消息：channel → agent.chat(request) → router
-7. 出消息：orchestration → channel.notifyTaskCompletion / sendCoordinatorMessage
-8. SIGTERM / SIGINT：abortSignal aborted → 持有 ownership 完成 dispose/reap → registry.stopAll：channel.stop?()（回退：logout()）→ 按相反顺序释放所有渠道 fence，再释放核心锁 → daemon exit
+5. runConsole(...) → buildApp：
+   5.1 打开 ~/.xacpx/xacpx.sqlite 并安装 Thread 表
+   5.2 bootXacpxKernel({ instanceId, stateDir, config, channels }) → threads、rpc、
+       runtimeEngine、commands、mcp、scheduler、files
+   5.3 取得必需的核心 runtime ownership lock
+   5.4 为每个提供 consumer lock 的频道按渠道 id 确定顺序取得 fence；
+       冲突时按相反顺序回滚
+   5.5 发布 daemon identity，然后协调 orphan 记录
+6. 内核就绪，然后 channel.start({ agent, abortSignal, quota, logger, rpcGateway })
+   与调度 tick 启动
+7. 入站：channel → ChannelBridge → threads.create/accept/route → TurnScheduler
+8. 出站：内核 turn 事件 → 频道渲染；RPC 回复走 /api/rpc 与 /ws/rpc
+9. SIGTERM / SIGINT：abortSignal aborted → kernel.stop() 销毁 block 与
+   RuntimeSession 子进程 → channel.stopAll()（回退：logout()）→ 按相反顺序
+   释放所有频道 fence，再释放核心锁 → daemon exit
 ```
 
 正常退出走 `abortSignal` 加非破坏性的 `stop()`；破坏性的 `logout()` 只在显式的凭据移除命令（如 `xacpx channel rm <type>`）下被触发——唯一例外是没有实现 `stop()` 的遗留频道，关停时会回退到 `logout()`。

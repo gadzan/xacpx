@@ -1,14 +1,76 @@
 # Runtime Durable Queue
 
-`src/bridge/engine/runtime/runtime-queue.ts` — xacpx-owned durable FIFO for Runtime-bound sessions.
+Source: [`src/bridge/engine/runtime/runtime-queue.ts`](../src/bridge/engine/runtime/runtime-queue.ts), drained by [`src/bridge/engine/runtime-engine.ts`](../src/bridge/engine/runtime-engine.ts). The Thread-level scheduler is separate; see [Thread runtime](./conversation-runtime.md).
 
-- **Location:** `~/.xacpx/runtime/runtime-queue/<logicalSessionId>.json` (via `coreHomeDir(homedir())/runtime`), not `~/.acpx`.
-- **Schema:** `xacpx.runtime-queue.v2` with `logicalSessionId` and `items: RuntimePendingMessage[]` (`messageId`, `text`, `acceptedAt`, `mode: queue|auto`, optional `mcpCoordinatorSession`/`mcpSourceHandle` per head + `mcpIdentityKnown` discriminator). `v1` is legacy (no per-head discriminator) — readable, but any head with `mcpIdentityKnown !== true` (legacy `v1` or pre-discriminator `v2` mixed record after bump) fails closed on drain (`RUNTIME_INIT_FAILED`, keep head; operator clear required — no automatic migration, clearing will also drop subsequent known heads as FIFO cannot skip); new `v2` writes set `mcpIdentityKnown:true` (absence = intentional none).
-- **Atomicity:** `write tmp (0600) → fsync file → rename → readback validate` (`suspended` included in verify: `items.length` + `!!suspended`); corrupt/unreadable → `RUNTIME_INIT_FAILED` fail-closed, never empty. Durability is process-crash level (no directory fsync, so not power-loss durable).
-- **Idempotency:** same `messageId`+same `text` → idempotent queued receipt; same `messageId`+different `text` → `RUNTIME_QUEUE_CONFLICT` fail-closed.
-- **Limit:** `RUNTIME_QUEUE_MAX_DEPTH=20` → `RUNTIME_QUEUE_OVERFLOW`.
-- **Ack:** only after durable persist; `store.enqueue` holds per-key `withLock` that also gates `deleting`/`coolPending` so delete and enqueue share an atomic boundary.
-- **Drain:** `RuntimeEngine.drainLoop` is single-flight per `logicalSessionId` (`draining` map), reuses `executeRuntimeTurn` (same lifecycle as direct prompt), dequeues only on terminal `completed`/`failed`/`cancelled`/`permission_denied` (crash keeps head for at-least-once replay and re-kicks after backoff, respects `shuttingDown`). On daemon startup, `AcpxBridgeTransport.primeRuntimeQueues` sends authoritative runtime-bound sessions from the session catalog to the bridge host via the `primeRuntimeQueues` bridge RPC, calling `primeQueuesFromCatalog` on `RuntimeEngine` to enumerate queue journals and immediately resume draining without waiting for manual session interaction.
-- **Concurrency:** per-`logicalSessionId` `turnLease` (`turnLeases` map) serialises direct `prompt` vs `drainLoop` (maxConcurrent=1). `activeTurns` is a refcount `Map` (inc/dec) so `preparePolicyTransition` (plan §32) sees busy during lease wait; `acquireTurnLease` checks `shuttingDown` and releases on throw. `drainLoop` and `prompt` share the same lease.
-- **Archive suspend:** `queueSuspended` (`Set` + durable `suspended` flag in `runtime-queue/<id>.json`) is set by `freeWarmProcess` (archive) when a durable queue has pending items — `freeWarmProcess` persists `suspended=true` **before** adding to memory (fail-closed: on persist failure it throws `RUNTIME_INIT_FAILED` and does not cool), `prompt` persists `suspended=false` before deleting from memory (on failure it `decActiveTurn` and throws). `kickDrain`/`drainLoop` (entry, `while` head, and before `dequeueHead`) return immediately while suspended, keeping the head only for non-terminal (crash) replay; terminal `completed` heads are dequeued even when suspended — suspend only blocks the next head admission (the previous `keep-head` for terminal has been corrected). The suspend path also consumes `coolPending` (terminate + release) so the worker does not stay warm after archive; a direct `prompt` clears the suspend and re-kicks drain. `deleteSession` clears suspend in both inner and outer `finally`.
-See `src/bridge/engine/runtime-engine.ts` for TTL/delete/cancel integration and `tests/unit/bridge/engine/runtime/runtime-queue.test.ts` for gates.
+## Purpose
+
+The runtime queue keeps a bounded FIFO of prompts for one logical session while an ACP turn is running. It is durable across a daemon process crash and is replay-safe by message id. It is not a Thread timeline: the user-visible WorkItems live in SQLite, and this journal only protects agent-facing delivery.
+
+## Location and schema
+
+- **Path:** `~/.xacpx/runtime/runtime-queue/<logicalSessionId>.json`.
+- **Schema:** `xacpx.runtime-queue.v2` with `logicalSessionId`, `items[]`, and optional `suspended`.
+- Each item has `messageId`, `text`, `acceptedAt`, `mode: "queue" | "auto"`, and per-head MCP identity fields.
+- `v1` journals are readable but a head without `mcpIdentityKnown: true` fails closed with `RUNTIME_INIT_FAILED`. There is no automatic migration; clearing the journal also drops later heads because a FIFO cannot skip the head.
+
+## Guarantees
+
+| Property | Behavior |
+|---|---|
+| Depth | `RUNTIME_QUEUE_MAX_DEPTH = 20`; overflow throws `RUNTIME_QUEUE_OVERFLOW` |
+| Atomic write | temp file `0600` → file `fsync` → rename → read-back validation, including the `suspended` flag |
+| Corruption | unreadable or mismatched journal fails closed, never silently becomes empty |
+| Idempotency | same `messageId` + same text returns the queued receipt; same id + different text throws `RUNTIME_QUEUE_CONFLICT` |
+| Ack point | only after the journal is durably written |
+| Concurrency | per-key lock covers enqueue, dequeue, suspend, and delete |
+| Durability | process-crash durable; no directory fsync, so not power-loss durable |
+
+## Drain
+
+`RuntimeEngine` drains one logical session at a time:
+
+1. `kickDrain` schedules a single-flight drain for the key.
+2. The drain takes the same turn lease as a direct `prompt`, so the two paths never run concurrently.
+3. A head is dequeued only on a terminal result (`completed`, `failed`, `cancelled`, `permission_denied`).
+4. A crash or an unprovable outcome keeps the head. Replay is at-least-once and is fenced by the per-item message id and the Thread Attempt lease.
+5. `shuttingDown` prevents a new drain from starting; the current head stays for the next process.
+
+## Suspend
+
+Archiving or cooling a session may suspend the queue:
+
+- `setSuspended(key, true)` persists `suspended: true` before the runtime is cooled. If the write fails, cooling does not proceed (`RUNTIME_INIT_FAILED`).
+- A suspended queue does not admit the next head. The currently completed head can still be removed.
+- A direct `prompt` clears the suspend flag before enqueuing, then re-kicks the drain.
+- `setSuspended(key, false)` removes an empty journal.
+- Session deletion clears suspend in its cleanup path, including the error path.
+
+## Startup recovery
+
+`RuntimeTransport.primeRuntimeQueues()` forwards the authoritative session catalog to `RuntimeEngine.primeQueuesFromCatalog()`. The engine enumerates journals and immediately resumes draining, without waiting for the user to open the session.
+
+On startup the Thread scheduler also calls `recoverExpired()` for Attempt leases. Those are two different recovery layers:
+
+- Thread Attempts: SQLite, guarantees the user Turn reaches a terminal or `indeterminate` state.
+- Runtime queue: filesystem journal, guarantees an accepted agent prompt is not lost between turns.
+
+## Failure codes
+
+| Code | Meaning |
+|---|---|
+| `RUNTIME_QUEUE_OVERFLOW` | More than 20 pending prompts for one logical session |
+| `RUNTIME_QUEUE_CONFLICT` | Same message id reused with different text |
+| `RUNTIME_INIT_FAILED` | Corrupt journal, unreadable identity, or a failed suspend write |
+
+These are fail-closed: the daemon surfaces the error and keeps the data rather than dropping a message or inventing a new head.
+
+## Tests
+
+- `tests/unit/bridge/engine/runtime/runtime-queue.test.ts` — persistence, corruption, idempotency, suspend, depth.
+- `tests/unit/bridge/engine/runtime/runtime-in-process.test.ts` — in-process session lifecycle and drain behavior.
+
+## Related documents
+
+- [Thread runtime](./conversation-runtime.md)
+- [RPC surface](./control-module.md)
+- [Code Wiki](./code-wiki.md)

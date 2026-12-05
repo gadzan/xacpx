@@ -44,19 +44,13 @@ Example configuration:
 
 Existing configs that already have `channels[].type = "yuanbao"` remain valid after installing this plugin — no migration needed.
 
-## Real-time session switching
+## Threads and concurrency
 
-Each inbound prompt is **bound at dispatch time** to whatever session the chat is currently on, then runs on a **per-session lane**:
+Each chat is bound to one Thread. An inbound prompt becomes a Turn on that Thread and runs through the kernel scheduler:
 
-- **Different sessions run concurrently.** Switching to another session (`/use` / `/ss`) while a task is in flight lets you use the new session immediately — turns on different sessions do not block each other.
-- **Same-session turns serialize**, preserving order within a session.
-- **Switch and cancel commands preempt.** `/use`, `/ss`, `/cancel`, `/stop` run on a **control lane** and take effect immediately even while a prompt is running. The running prompt continues in the background.
+- Turns on the same Thread serialize through the WorkItem queue.
+- Different chats own different Threads and can run concurrently.
+- `/cancel` cancels the active Turn; it does not switch Threads.
+- `/switch`, `/model`, and `/effort` change the next Turn target, not an in-flight Turn.
 
-## Background execution semantics
-
-When you switch away from a running session, its turn keeps executing in the background. Yuanbao is a linear-text channel, so it follows the **WeChat "A-semantics"** (not Feishu's card-based B-semantics):
-
-- A backgrounded turn's **mid-stream output is suppressed** — it is not sent into the chat that now shows a different session.
-- On completion, its **final answer is stored** and a short ping is sent to the active chat: `✅ <alias> completed — /use <alias> to view result` (or `⚠️ <alias> failed — /use <alias> to view details`). Under `config.language: "zh"` these pings appear in Chinese (`✅ <alias> 已完成，/use <alias> 查看结果`).
-- Switching **back** to that session (`/use <alias>`) **replays** the stored result.
-- `/sessions` marks sessions with an unfinished or unread background completion using `●`.
+Yuanbao is a linear-text channel: a Turn's streamed output belongs to the chat that started it. There is no background-session replay, and `/sessions` is not a Web or Yuanbao route.

@@ -1,197 +1,122 @@
-# `src/commands` Module Notes
+# Commands Block (`src/kernel/commands-plugin.ts`)
 
-## Module Goal
+Slash commands are a kernel service, not a channel feature. They execute on channel input (WeChat, Feishu, Discord, Yuanbao, Relay chat) through `ChannelBridge`. The Web workbench uses UI controls instead; text in the Web composer is sent as a Turn, so a slash string there is a prompt.
 
-`src/commands` is responsible for converting text commands received on the WeChat side into actions executable within the system.
+## 1. Execution path
 
-It solves just three things:
-- **Recognizing commands**: parsing inputs like `/session new ...` and `/agent add ...` into structured commands.
-- **Routing commands**: dispatching to the corresponding handler by command type.
-- **Returning results**: organizing execution results into a unified text response.
+```text
+inbound text
+   │
+   ├── registered command ──► CommandsPlugin.execute() ──► CommandResult
+   │
+   └── other text ─────────► ChannelBridge ──► turns.send ──► Thread
+```
 
-In one sentence: this is the **command entry layer**, not the business storage layer, and not the transport implementation layer.
+- `CommandsPlugin.execute()` parses only registered names. An unknown `/foo` falls through and is sent to the agent as ordinary text; it is not a command error.
+- A command result can be text, `{ text, threadId?, silent? }`, or a promise of either.
+- `threadId` binds the current chat to a Thread (used by `/thread new` and `/thread use`).
+- `silent: true` suppresses the text reply.
+- For a channel message with a stable platform `messageId`, `ChannelBridge` derives a request id and stores the command result in `channel_command_receipts`. A platform replay returns the cached result and does not execute twice.
+- Web calls go through `turns.send` for prompts; the Web composer does not execute slash commands. Command hints and execution belong to channel surfaces.
 
-## Position in the Overall Architecture
+## 2. Context
 
-The call chain is roughly:
+```ts
+interface CommandExecutionContext {
+  instanceId: string;
+  threadId?: string;
+  workspace?: string;
+  channelId?: string;
+  accountId?: string;
+  chatKey?: string;
+  senderId?: string;
+  agent?: string;
+  args: string[];
+  flags: Record<string, string | true>;
+  raw: string;
+  bindThread?(threadId: string): void;
+}
+```
 
-`WeChat message -> console-agent -> CommandRouter -> handler -> SessionService / SessionTransport / ConfigStore -> text response`
+Parsing supports quoted arguments and `--flag` / `--flag=value`. Argument validation is declared on the spec (`required`, `variadic`); a violation returns a usage message.
 
-The responsibility boundaries here are:
-- `src/commands` is responsible for "**what the user said, and who to call**".
-- `src/sessions` is responsible for "**how logical sessions are stored and switched**".
-- `src/transport` is responsible for "**how to communicate with the agent session**".
-- `src/config` is responsible for "**how Agent / workspace / transport config is read and written**".
+## 3. Built-in commands
 
-## Directory Structure
+| Command | Aliases | Purpose |
+|---|---|---|
+| `/help` | | List every registered command |
+| `/status` | | Bound Thread, workspace, agent, model, runtime health, queue depth, revision |
+| `/thread` | `/session` | `new`, `list`, `use`, `rename`, `fork`, `clear`, `archive`, `delete confirm` |
+| `/model` | | Show or set the model for the current Thread's next Turn |
+| `/effort` | | Show or set reasoning effort |
+| `/switch` | | Set agent/model/effort, or `cancel` a pending switch |
+| `/cancel` | `/stop` | Cancel the active run |
+| `/schedule` | | Manage durable scheduled Turns (`list`, `once`, `every`, `cron`, `delete`, `toggle`) |
+| `/ws` | `/workspace` | `list`, `create`, `rename`, `remove` |
+| `/agents` | | Remote agents and runtime model catalog |
+| `/plugins` | | `list`, `enable <id>`, `disable <id>` |
 
-### `command-router.ts`
-The module's main entry.
+All command names are lower-case and must start with `/`. `/schedule` is registered by the scheduler block, not by `CommandsPlugin`; it still appears in `/help` and channel hints because both blocks share `ctx.commands`.
 
-Responsibilities:
-- Call `parseCommand()` to parse the input.
-- Do the overall dispatch based on `command.kind` (the 54-case switch).
-- Assemble the context and ops the handler needs (the `createXxxOps` factories).
-- Compose and delegate to `TransportInvoker` and `SessionControlService` (see below); keep public forwarders for the session-CRUD methods.
+## 4. Registering a command
 
-You can think of it as: **a thin router + a composition root**. The transport-call
-wrapping and the session-CRUD-with-transport logic were extracted into the two
-units below; the router no longer owns them, it just wires them into the handlers'
-ops and forwards the CRUD calls.
+A kernel block registers through `ctx.commands`:
 
-### `transport-invoker.ts`
-`TransportInvoker` — the transport-call wrapping layer for the **handler-facing**
-transport operations. Wraps these specific calls with perf/timing logging (via
-`measureTransportCall`), progress-heartbeat, cooperative abort, and error diagnostics.
-It does NOT wrap every `SessionTransport` method — the CRUD lifecycle in
-`SessionControlService` still calls some transport methods directly (see below).
+```ts
+ctx.commands.register(
+  {
+    name: "/hello",
+    description: "Say hello",
+    usage: "/hello [name]",
+    args: [{ name: "name", required: false }],
+  },
+  (context) => `hello ${context.args[0] ?? "world"}`,
+);
+```
 
-Responsibilities:
-- `ensureTransportSession` / `checkTransportSession` (with `createProgressHandler`
-  heartbeat + auto-install recovery of missing optional deps).
-- `promptTransportSession` (abort-before-dispatch handling, perf marks).
-- `setMode` / `setModel` / `getModel` / `cancelTransportSession`.
-- `refreshSessionTransportAgentCommand`.
-- `measureTransportCall` (the shared timing + success/failure log + `PromptCommandError`
-  diagnostic wrapper).
+- Names and aliases must be unique. A duplicate throws `duplicate-command`.
+- The registration is owned by the calling fiber. Disabling the plugin removes the command from `/help` and from channel hints.
+- Keep command handlers thin: dispatch an RPC or call `ctx.threads`, and return user-facing text. Do not open a second SQLite connection or spawn an agent directly.
 
-Holds no session-CRUD or dispatch state. The router constructs one and the
-`createSessionLifecycleOps`/`createSessionInteractionOps`/… factories delegate to it.
+## 5. Channel behavior
 
-### `session-control-service.ts`
-`SessionControlService` — the session-CRUD-with-transport lifecycle, coordinating
-`SessionService` + `SessionTransport` + `OrchestrationService`.
+`ChannelBridge` builds command context from the authenticated channel identity and the Thread binding:
 
-Responsibilities:
-- `createSessionWithTransport` / `attachNativeSessionWithTransport` (resolve → reserve
-  → ensure/resume → verify → bind → refresh, best-effort refresh). Native attach
-  calls `assertNativeSessionAddressable` before resume: product-owned native IDs
-  in the same native catalog (cwd + physical selector after ACP output-guard unwrap; not `driver` / overlay alias / workspace labels)
-  fail `hidden_session`; unproven product-owned candidates fail closed, including a managed launch alias `acpxAgent` whose argv is missing (a historical `agentCommand` is not enough to prove a raw selector). An unproven selector keeps a known cwd, so a broken hidden record only fail-closes that cwd.
-- `removeSessionWithTransport` (orchestration blocking-task guard → logical remove →
-  best-effort reference purge → transport delete only when no other alias shares it).
-- `archiveSessionWithTransport` (active-turn guard → cancel + free warm process when
-  unshared → flag archived) / `unarchiveSession`.
-- `listNativeSessionsForControl` (cwd + launch catalog query plus presentation
-  filter of product-owned native IDs; attach re-checks ownership).
+- `channelId`, `accountId`, `chatKey`, and `senderId` come from the channel, not from message text.
+- A channel cannot `/thread use` a Thread outside its binding; the command returns `forbidden`.
+- `/thread list` on a channel shows only the bound Thread. The full list is a Web operation.
+- If the channel does not implement an interactive UI, permission/elicitation commands fall back to the runtime's fail-closed policy.
 
-Composes a `TransportInvoker` (uses its `ensureTransportSession`/`checkTransportSession`/
-`refreshSessionTransportAgentCommand`) and takes `reserveLogicalTransportSession` as an
-injected callback. For the CRUD teardown/setup steps it also calls the transport
-**directly** — `deleteSession`, `cancel`, `freeWarmProcess`, `resumeAgentSession`,
-`listAgentSessions` — rather than through the invoker (these are one-shot lifecycle calls,
-not the repeatedly-wrapped handler operations). The router keeps byte-identical public
-forwarders for all six methods, so `main.ts` / control API / `console-agent.ts` call sites
-are unchanged.
+## 6. Internationalization
 
-Both units are guarded by a black-box golden oracle
-(`tests/unit/commands/golden/`) that records the router's ordered collaborator-call
-log; see the oracle test for the covered scenarios.
+Built-in command descriptions and replies come from `src/i18n/messages/<locale>/common.ts` and the CLI/commands catalogs. Channel plugins keep their own catalogs and read `ChannelStartInput.locale`. Chinese abort words (`停止`, `取消`) live in `src/i18n/messages/zh/common.ts`; they are matching constants, not localized output.
 
-### `parse-command.ts`
-The command parser.
+`src/` must contain no CJK string literals outside the message catalogs (`tests/unit/i18n/no-hardcoded-cjk.test.ts`).
 
-Responsibilities:
-- Recognize slash commands.
-- Extract arguments, options, and prompt text.
-- Output a unified command structure for the routing layer to consume.
+## 7. Boundaries
 
-It is only responsible for "**understanding the input**", not for execution.
+Commands may:
 
-### `handlers/`
-Command handlers split by responsibility.
+- read/update Threads through `ctx.rpc` or `ctx.threads`;
+- bind the current chat to a Thread;
+- return guidance text.
 
-Currently it mainly includes:
-- `help-handler.ts`: the help command.
-- `agent-handler.ts`: Agent config management.
-- `workspace-handler.ts`: workspace config management.
-- `permission-handler.ts`: permission-related commands.
-- `session-handler.ts`: the entry to the main session flow, such as create, switch, status, prompt, cancel.
-- `session-shortcut-handler.ts`: the session shortcut create/switch flow.
-- `session-recovery-handler.ts`: session recovery and error rendering.
-- `session-reset-handler.ts`: the session reset flow.
+Commands must not:
 
-The splitting principle is not piling up files by command name, but splitting by **responsibility boundary**:
-- The main flow
-- The shortcut flow
-- The recovery logic
-- The reset logic
-- Config-type commands
+- implement channel-specific rendering;
+- cache conversation state in memory instead of SQLite;
+- call a transport or bridge directly;
+- duplicate `/thread`, `/model`, or `/switch` semantics inside a channel plugin.
 
-The purpose of this is to reduce coupling between `command-router.ts` and a single large handler.
+## 8. Tests
 
-### `router-types.ts`
-Shared type definitions for the routing layer.
+- `tests/unit/kernel/commands-plugin.test.ts` — parsing, aliases, usage, fiber disposal.
+- `tests/unit/kernel/bootstrap-e2e.test.ts` — commands and Thread routing through a booted kernel.
+- `tests/unit/channels/*` — per-channel command surfaces.
 
-Responsibilities:
-- Define `RouterResponse`.
-- Define `CommandRouterContext`.
-- Define various session ops interfaces, such as lifecycle, interaction, recovery, reset, shortcut.
+## 9. Related documents
 
-Its value is making "**what capabilities the router depends on**" explicit, rather than scattering it across the individual handlers.
-
-### `transport-diagnostics.ts`
-A transport error diagnostics helper.
-
-Responsibilities:
-- Extract a transport error summary.
-- Extract debugging info such as ndjson / tail / partial output.
-- Let the routing layer provide more stable user hints and log info when reporting errors.
-
-It is not responsible for recovery, only for **organizing diagnostic info**.
-
-## Processing Flow
-
-Take a single command as an example:
-
-1. The outer layer passes the text to `CommandRouter.handle()`.
-2. `parseCommand()` parses out the `kind` and arguments.
-3. `command-router.ts` selects the corresponding handler by `kind`.
-4. The handler calls the underlying services:
-   - Session state goes through `SessionService`
-   - Agent interaction goes through `SessionTransport`
-   - Config changes go through `ConfigStore`
-5. The handler returns a unified `{ text }`.
-6. The outer layer sends the text back to WeChat.
-
-## Design Principles
-
-This module follows a few principles:
-
-- **Separation of parsing and execution**: `parse-command.ts` does not do business execution.
-- **Separation of routing and implementation**: `command-router.ts` is only responsible for dispatch and assembly, not stuffed full of business details.
-- **Error recovery is consolidated separately**: recovery logic is placed in a dedicated handler, not scattered across the main flow.
-- **Dependency capabilities are made explicit**: `router-types.ts` splits session-related capabilities into small interfaces.
-- **Unified responses**: the routing layer uniformly returns a `RouterResponse`, making it easy for the upper layer to consume.
-
-## Code That Belongs Here
-
-Code suitable for `src/commands`:
-- New slash command parsing rules.
-- New command routing dispatch.
-- The organization of text responses for a certain class of command.
-- Lightweight orchestration logic directly related to command execution.
-
-Code not suitable here:
-- Session-state persistence details.
-- Bridge protocol or runtime worker details.
-- Config-file read/write details.
-- General business logic unrelated to commands.
-
-The criterion is just one sentence: if the code answers "**how should this command be handled**", it usually belongs here; if it answers "**how is the underlying capability specifically implemented**", it usually does not belong here.
-
-## Modification Suggestions
-
-If you continue to extend commands later, it's recommended to change things in the following order:
-
-1. First define the input shape in `parse-command.ts`.
-2. Then add or extend the corresponding handler.
-3. Finally wire the dispatch into `command-router.ts`.
-
-If a command starts to contain:
-- A main flow
-- A recovery flow
-- A reset/retry flow
-- Dedicated rendering logic
-
-then it should be split into a standalone handler as early as possible — don't keep piling it into the same file.
+- [RPC surface](./control-module.md)
+- [Thread runtime](./conversation-runtime.md)
+- [Plugin development](./plugin-development.md)
+- [Chat commands](./commands.md)

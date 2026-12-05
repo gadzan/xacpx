@@ -28,14 +28,15 @@ xacpx is an open-source AI coding workbench for people who run more than one age
 
 It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents directly through a native ACP engine** — there is no external `acpx` CLI or transport dependency. Open a local Web workbench, split your work across sessions and machines, and move between agents without losing the thread.
 
-## Four core capabilities
+## Five core capabilities
 
 | | |
 |---|---|
-| **Multi-Agent Workbench** | Split multiple sessions side by side, run Direct Bots, route Agent groups and roundtables, inspect Trace execution, isolate work in Git Worktrees, and use the built-in terminal and desktop views. |
+| **Multi-Agent Workbench** | Split multiple Threads side by side, run Direct Threads, route Agent groups and roundtables, inspect Trace execution, isolate work in Git Worktrees, and use the built-in terminal and desktop views. |
 | **Multi-Machine Remote Agent** | Keep source code and files on machine A while the Agent process and model quota run on machine B. Relay Hub provides an encrypted, direct connection between them. |
-| **Seamless In-Session Switching** | Switch models, Agents, or execution machines inside the same conversation. xacpx parks the current engine and hands off context automatically. |
-| **Native ACP + Optional Channels** | A native ACP engine at the core. WeChat, Feishu, Discord, and Yuanbao are equal, optional channel plugins — install only what you use. |
+| **Seamless In-Thread Switching** | Switch models, Agents, or execution machines inside the same conversation. xacpx keeps one Thread and moves the execution target on the next Turn. |
+| **One Thread Runtime** | Session, Direct, Group, Topic, every Turn, retry, and receipt live in one SQLite-backed Thread model with a single typed RPC surface. |
+| **Native ACP + Plugin Kernel** | One in-process native ACP engine, a Cordis plugin kernel, and optional channel plugins. WeChat, Feishu, Discord, and Yuanbao are equal plugins — install only what you use. |
 
 ## Quick Start — local Web workbench
 
@@ -53,9 +54,9 @@ The `@ganglion/xacpx` package ships `@ganglion/xacpx-channel-web`, so a fresh in
 ### What to do first
 
 1. Register a project workspace or choose an existing directory.
-2. Create a session with your Agent of choice.
+2. Create a Thread with your Agent of choice.
 3. Split the pane to run another Agent or project in parallel.
-4. Switch model, Agent, or execution machine from the same conversation when the task changes.
+4. Switch model, Agent, or execution machine from the same Thread when the task changes.
 
 ## Cross-machine collaboration
 
@@ -102,10 +103,10 @@ xacpx restart
 
 Use `xacpx channel logout weixin` to clear the saved WeChat login, or `xacpx channel rm weixin` to remove the channel and its credentials.
 
-Then use the same session commands from your channel:
+Then use the same Thread commands from your channel:
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
 /help
 ```
 
@@ -115,11 +116,11 @@ Full credentials, access policies, and troubleshooting: [Channel Management](./d
 
 ## Built for real agent work
 
-- **Native ACP engine** — direct `@agentclientprotocol/sdk` runtime with streaming output, tool events, permissions, model/effort control, and native session attach.
-- **Conversation-first** — Direct Bot and Group conversations persist independently from any channel, with durable timelines and execution traces.
+- **Native ACP engine** — one in-process `RuntimeEngine` drives `@agentclientprotocol/sdk` directly, with streaming output, tool events, permissions, model/effort control, and native session attach.
+- **Thread-first** — Session, Direct, Group, and Topic are one SQLite-backed Thread model; Turns, WorkItems, Attempts, events, and receipts make retries and traces durable.
 - **Remote by design** — explicit execution-machine identity, encrypted Relay routing, and context handoff across machines.
 - **Local-first** — your repositories, configuration, session history, and runtime stay under your control.
-- **Extensible** — channel plugins share one generic runtime boundary; the core does not special-case a messaging vendor.
+- **Plugin kernel** — Cordis services and blocks expose `plugin.<id>.<method>` RPCs, slash commands, MCP tools, and routing hooks; enable and configure them from the Web workbench.
 
 ## Everyday CLI
 
@@ -139,17 +140,18 @@ Full reference: [CLI](./docs/cli-reference.md) · [Configuration](./docs/config-
 ## Architecture at a glance
 
 ```text
-Web Workbench / Optional Channel Plugins
+Web Workbench · Optional Channel Plugins · Relay Hub
+                 │
+                 ▼  44 schema-typed RPCs
+        Cordis plugin kernel
+   Threads · Commands · MCP · Plugins
                  │
                  ▼
-       Commands · Conversations · Control API
-                 │
-                 ▼
-       Native ACP Runtime Engine
+   RuntimeEngine → RuntimeSession → ACP agent
        Claude · Codex · OMP · Gemini · OpenCode
                  │
                  ▼
-       Local machine or Relay-connected remote Agent
+   Local machine or Relay-connected remote Agent
 ```
 
 For the system map, see the [Code Wiki](./docs/code-wiki.md).

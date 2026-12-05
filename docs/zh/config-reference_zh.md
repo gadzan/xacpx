@@ -2,11 +2,9 @@
 
 `~/.xacpx/config.json` 是 xacpx 的主配置文件。
 
-会话成员并发是 Topic 元数据，不是本文件中的守护进程级设置。通过 Control/Relay 创建 Topic 时可附带可选的 `maxConcurrentMemberTurns`（整数 1–64）；不填则保持现有调度。该限制仅在 Phase 10A 的创建时生效。它只限制成员的物理执行，不赋予文件系统并行能力。详见 [会话运行时](../conversation-runtime.md#topic-execution-concurrency-phase-10a)。
+对话状态不在这里。Thread、Turn、成员、事件与回执位于 `~/.xacpx/xacpx.sqlite`；本文件保存进程、Agent、workspace、频道、插件与远程执行设置。群组路由与协作是 Thread 策略（`policies.update`），不是 daemon 级配置。
 
-Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个干净的已注册 Git root，并使用托管的成员目录；没有任意路径覆盖。通过 Control/Relay 显式执行 preview/integration/recovery/cleanup 需要 `files.writeEnabled: true`。agent 权限与 Phase 10B 效果策略保持独立。详见 [托管 worktree](../conversation-runtime.md#managed-worktrees-and-explicit-integration-phase-10c)。
-
-如果你想管理本地 Web 工作台或可选消息频道，请看 [`docs/channel-management.md`](./channel-management_zh.md)。如果你想在聊天里直接修改一部分配置，而不是手改 JSON，请看 [`docs/config-command.md`](./config-command_zh.md)。
+如果只想管理本地 Web 工作台或可选消息频道，见 [`docs/channel-management.md`](./channel-management_zh.md)。设置可在 Web 工作台修改，或编辑本文件后重启 daemon。
 
 ## 完整示例
 
@@ -15,7 +13,6 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
   "language": "zh",
   "transport": {
     "type": "acpx-bridge",
-    "sessionInitTimeoutMs": 120000,
     "permissionMode": "approve-all",
     "nonInteractivePermissions": "deny",
     "adapterRegistry": "https://registry.npmjs.org/",
@@ -54,16 +51,6 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
       "cwd": "/absolute/path/to/backend",
       "description": "backend repo"
     }
-  },
-  "orchestration": {
-    "maxPendingAgentRequestsPerCoordinator": 3,
-    "allowWorkerChainedRequests": false,
-    "allowedAgentRequestTargets": [],
-    "allowedAgentRequestRoles": [],
-    "maxParallelTasksPerAgent": 3
-  },
-  "later": {
-    "defaultMode": "temp"
   }
 }
 ```
@@ -74,28 +61,28 @@ Phase 10C 的 `worktree-per-member` 同样是 Topic 元数据。它要求一个�
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `language` | `"en"` \| `"zh"` | 否 | 选择 xacpx 运行时输出（聊天回复、CLI 输出、编排提示词等）的语言；缺省时按系统 locale 推断：先看 `$LC_ALL`/`$LC_MESSAGES`/`$LANG`，再回退到系统 locale（`zh*` → 中文，否则英文）；可用 `/config set language en` 修改；改后需 `xacpx restart` 生效 |
+| `language` | `"en"` \| `"zh"` | 否 | 选择 xacpx 运行时输出（聊天回复、CLI 输出、内核提示词等）的语言；缺省时按系统 locale 推断：先看 `$LC_ALL`/`$LC_MESSAGES`/`$LANG`，再回退到系统 locale（`zh*` → 中文，否则英文）；没有聊天命令可改，需编辑配置并重启 daemon |
 
-> **Windows 提示**：`cmd.exe`/PowerShell 默认不设置 `LANG` 等 POSIX 环境变量，自动探测改为读取系统 locale（经 `Intl`，可识别中文 Windows）。若自动结果不准，显式设置最可靠：`/config set language zh`。
+> **Windows 提示**：`cmd.exe`/PowerShell 默认不设置 `LANG` 等 POSIX 环境变量，自动探测改为读取系统 locale（经 `Intl`，可识别中文 Windows）。若自动结果不准，直接在 `config.json` 中写 `"language": "zh"` 并重启 daemon。
 
 ---
 
 ## `transport`
 
-xacpx 如何运行 agent 会话。一个回合始终经过原生 ACP 运行时：`BridgeTransport` → bridge 子进程 → `RuntimeEngine` → 你的 ACP Agent。`acpx-bridge` 是历史配置键名，执行路径中没有外部 `acpx` CLI 或依赖。
+xacpx 如何运行 agent 会话。一个回合始终经过进程内原生 ACP 运行时：`RuntimeEngine` → `RuntimeSession` → 你的 ACP Agent。`acpx-bridge` 是历史配置键名，执行路径中没有 bridge 子进程、runtime worker、外部 `acpx` CLI 或依赖。
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `type` | `"acpx-bridge"` | 否 | 唯一支持的拓扑，默认 `"acpx-bridge"`。配置中若仍保留已移除的 `"acpx-cli"` 值，会在加载时迁移，而不是被拒绝 |
-| `sessionInitTimeoutMs` | `number` | 否 | session 初始化超时时间（毫秒），默认 `120000`（2分钟） |
+| `sessionInitTimeoutMs` | `number` | 否 | 旧键；仍解析，但当前内核不把它应用到 `RuntimeSession` 启动 |
 | `permissionMode` | `"approve-all"` \| `"approve-reads"` \| `"deny-all"` | 否 | 权限模式，默认 `"approve-all"` |
-| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互场景权限策略，默认 `"deny"`。`"fail"` 会在 agent 无法询问真人时拒绝启动与创建会话 |
-| `permissionPolicy` | `string` | 否 | 内联 JSON 权限策略，由 xacpx 自身解析（不是文件路径）；不填则不启用 |
-| `turnIdleTimeoutSeconds` | `number` | 否 | 正在执行的 agent 回合的空闲看门狗。若一个回合在这么多秒内没有产生任何流式 agent 活动（output/tool/thought/usage/plan/command 事件），就会被中止并报告为 `Turn timed out due to inactivity`，回收其占用的执行槽位。计时器会在每次流式事件时重置，因此耗时较长但持续活跃工作的回合不受影响——**但如果某次工具调用在整个窗口期内都保持静默（例如 `sleep`、没有中间输出的长时间编译/clone），仍会触发超时**；存在长时间静默操作的场景，请调大该值或设为 `0`。默认 `600`（10 分钟）；`0` 禁用该看门狗。每次回收都会记录一条 `control.turn.idle_timeout` 日志（含会话与具体阈值）便于排查 |
+| `nonInteractivePermissions` | `"deny"` \| `"fail"` | 否 | 非交互场景权限策略，默认 `"deny"`。`"fail"` 会让运行时拒绝启动会话，而不是在没有人可询问时直接作答 |
+| `permissionPolicy` | `string` | 否 | 权限策略，可写内联 JSON 或可读文件路径；由 xacpx 自身解析。不填则不启用 |
+| `turnIdleTimeoutSeconds` | `number` | 否 | 旧键；仍解析，但当前内核没有回合看门狗。长时间静默的工具调用不会因此字段被中止 |
 | `preferLocalAgents` | `boolean` | 否 | 当 PATH 上存在本地安装的原生 agent CLI 时，优先用它而不是受管的 `npx -y <pkg>` adapter pin（当前为 `opencode`、`kilocode`，以及本地回退 driver `reasonix` 和 `omp`）。避免每次冷启动时去 npm registry 拉取——更快，也不受网络抖动影响（例如 agent 初始化时的 `ECONNRESET`）。默认 `true`；设为 `false` 则始终使用 pin 住的 adapter。单个 agent 的 `command` 覆盖仍然优先 |
 | `adapterVersions` | `{ "codex"?: string, "claude"?: string }` | 否 | xacpx 托管的 ACP adapter 的本地精确版本覆盖。取值必须是精确 semver 版本，不能是范围或 tag。未填的条目使用 xacpx 测试过的默认值（本版本为 `codex` `2.2.2`、`claude` `0.107.2`）。建议用下方的 `xacpx adapter` CLI，而不是手改这个对象 |
 | `adapterRegistry` | `string` | 否 | 仅用于 xacpx 托管的 Codex/Claude adapter 的 npm registry。默认 `https://registry.npmjs.org/`，且**不**继承机器/公司的 npm 默认值。用 `xacpx adapter registry set <url>` 修改；只接受不带凭据的 HTTP(S) URL |
-| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 agent → 宿主的入站 ACP 消息的默认 64 MiB 上限。适用于 Runtime worker 通道（宿主进程 env，绝不是 agent env）。`null`/不填遵循默认值；`0` 禁用该限制（不推荐）。修改后需要回收热的 worker |
+| `acpxMaxIncomingMessageBytes` | `number` \| `null` | 否 | 高级：覆盖 agent → 宿主的入站 ACP 消息的默认 64 MiB 上限。适用于 daemon 进程内的 ACP 会话（宿主进程 env，绝不是 agent env）。`null`/不填遵循默认值；`0` 禁用该限制（不推荐）。修改后需要重启 |
 | `acpxTerminalMaxOutputBytes` | `number` \| `null` | 否 | 高级：对保留的终端 stdout+stderr 字节数的宿主上限。`null`/不填遵循默认行为。通道覆盖范围与回收要求同上 |
 | `agentEnvAllow` | `string[]` | 否 | 指定 agent 子进程可以从 daemon 继承的环境变量名。设置后（包括空数组），子进程只继承进程必需项、这些名称和 `ACPX_AUTH_*` 授权；不设置则继承全部 |
 | `agentEnvBlock` | `string[]` | 否 | 在 `agentEnvAllow` 之后应用的屏蔽名单；不设置则不屏蔽任何名称 |
@@ -128,7 +115,7 @@ registry URL 不得包含凭据；registry 范围的认证请在 npm 常规的 `
 
 ### `type`（`"acpx-bridge"`）
 
-启动一个 bridge 子进程（`src/bridge/bridge-main.ts`），由它承载原生 ACP `RuntimeEngine`。每个会话都会得到一个 Runtime worker 子进程，它与 agent 使用 ACP 通信，并通过 bridge 的 stdin/stdout NDJSON 协议把事件流式传回。daemon 自己从不直接驱动 agent，一个 worker 崩溃也不会带垮 daemon。
+这个历史键选择唯一剩下的拓扑：一个进程内 `RuntimeEngine` 持有 `RuntimeSessionPool`，每个会话持有一个 ACP agent 子进程。没有 bridge 进程，也没有 per-session worker 进程；agent 子进程崩溃由所属 `RuntimeSession` 隔离。
 
 早期版本曾提供第二种 `"acpx-cli"` 拓扑，每次操作都会 spawn 一个外部 CLI。它已经移除：配置中若仍带有 `"acpx-cli"`，会在加载时迁移为 `"acpx-bridge"`。
 
@@ -138,37 +125,21 @@ registry URL 不得包含凭据；registry 范围的认证请在 npm 常规的 `
 |------|------|
 | `command` | 已移除。引擎自行启动 agent，因此没有可覆盖的外部二进制路径。单个 agent 仍可用 `agents.<name>.command` 覆盖 |
 | `engine` | 已移除。只有一个引擎 |
-| `queueOwnerTtlSeconds` | 已移除。热的 Runtime worker 按自身的空闲策略回收，不再使用外部 owner TTL |
+| `queueOwnerTtlSeconds` | 已移除。Runtime 会话按引擎自身的空闲策略冷却 |
 
 包含这些键的配置文件仍然可以加载；这些键会被忽略。
 
-### 热 worker 与冷启动
+### 热会话与冷启动
 
-agent 会话状态保存在 Runtime worker 中，而不是 daemon 中。处理过回合的 worker 会保持热度，复用已初始化的 ACP 会话，因此下一条消息会跳过 adapter 启动和 `session/load`（通常数秒到数十秒）。worker 大约一分钟没有流量就会被回收，之后的下一条消息会再次付出冷启动成本。这里有两个关键选项：
+agent 会话状态保存在进程内 `RuntimeSession`。处理过回合的会话会保持热度，复用已初始化的 ACP 会话，因此下一条消息会跳过 adapter 启动和 `session/load`（通常数秒到数十秒）。会话大约一分钟没有流量就会被冷却，之后的下一条消息会再次付出冷启动成本。`preferLocalAgents` 在这里起作用：为 `true`（默认）时，即使首次冷启动，只要装有本地 agent 二进制，也会跳过 npm 拉取。
 
-- `sessionInitTimeoutMs` —— 启动在报告为初始化失败前可以等待多久。
-- `preferLocalAgents` —— 为 `true`（默认）时，即使首次冷启动，只要装有本地 agent 二进制，也会跳过 npm 拉取。
+daemon 停止后不会留下 agent 子进程：关闭会销毁内核，由内核销毁运行时及其会话；orphan sweep 基于句柄，绝不靠 PID 猜。
 
-daemon 停止后不会残留 worker：关闭时会释放自己拥有的 worker 进程；孤儿清理与进程句柄绑定，绝不会猜测 PID。
+### 内核 MCP 工具
 
-### orchestration MCP 自动注入
+xacpx 不再向 ACP 会话注入 orchestration MCP server。内核 MCP 工具注册在 `ctx.mcp`，通过 `plugin.mcp.list` / `plugin.mcp.call` RPC 暴露；Web 工作台与频道直接使用这些 RPC。agent 收到的 `mcpServers` 来自自己的 adapter/会话配置，不由 xacpx 改写会话请求。
 
-当 xacpx 启动一个带有编排身份（`mcpCoordinatorSession`，可选附带 `mcpSourceHandle`）的会话时，runtime 会在创建会话前，把一个名为 `xacpx` 的 stdio MCP server 加入 ACP 会话的 `mcpServers`。工具前缀因此为 `mcp__xacpx__*`（例如 `mcp__xacpx__delegate_request`、`mcp__xacpx__scheduled_create`），agent 因而能看到编排与定时任务工具。没有编排身份的会话不会注入该 server。
-
-由于 server 通过 ACP 会话参数传入，xacpx 不会向工作目录或 agent 自有的配置写入任何内容：不写 `.acpxrc.json`，不写 `~/.acpx/config.json`，也不替换 agent home。
-
-默认注入命令按以下顺序解析：
-
-1. `XACPX_CLI_COMMAND`（旧名 `WEACPX_CLI_COMMAND` 仍作为回退生效）
-2. `XACPX_DAEMON_ARG0` + 当前 Node 可执行文件（旧名 `WEACPX_DAEMON_ARG0` 回退）
-3. 当前进程入口 `process.argv[1]` + 当前 Node 可执行文件
-4. `xacpx`
-
-如果 xacpx 不是通过标准 CLI/daemon 启动，或路径需要特殊包装，可以显式设置 `XACPX_CLI_COMMAND`，例如：
-
-```bash
-XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
-```
+内核 block 可用 `ctx.mcp.registerTool(spec, handler)` 增加工具。见 [插件开发](./plugin-development_zh.md#内核-block组合工作台)。
 
 ---
 
@@ -230,34 +201,13 @@ XACPX_CLI_COMMAND="node /path/to/xacpx/dist/cli.js" xacpx run
 - `stream`：有中间文本分段时，优先流式发送
 - `final`：抑制中间文本分段，只在最后发送一次最终文本
 - `verbose`：在 stream 基础上额外发送工具调用等实时事件
-- 这个配置是**全局默认值**；频道可以通过 `channels[].replyMode` 覆盖它，会话可以通过 `/replymode` 覆盖两者。优先级：会话覆盖 → `channels[].replyMode` → `channel.replyMode` → `verbose`
-- 可以通过 `/replymode` 为**当前逻辑会话**设置覆盖值
-- `/replymode reset` 会清除当前会话覆盖，若设置了频道默认值（`channels[].replyMode`）则回退到它，否则回退到 `channel.replyMode`
+- 这个配置是**全局默认值**；频道可以通过 `channels[].replyMode` 覆盖它。优先级：`channels[].replyMode` → `channel.replyMode` → `verbose`。没有 Thread 级覆盖，也没有 `/replymode` 命令。
+- 用 `xacpx channel set-reply-mode`（或直接改配置）修改，然后重启 daemon
 - `final` 只影响文本是否实时发送，不改变 transport 的输出生成方式
 
-### `channel.ownerIds`
+### `channel.ownerIds`（旧键，已忽略）
 
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `ownerIds` | `string[]` | 否 | 操作者信任的频道 owner 发送者 id 列表。来自这些发送者的群聊消息可以通过 owner 门槛的命令鉴权（控制类命令、`/later`、会话内 `scheduled_*` 工具），即使该频道协议不携带群角色信息。 |
-
-说明：
-
-- 微信协议**不携带任何群角色信息**，所以不配置 `ownerIds` 时，微信群里所有人（包括操作者自己）的特权命令都会被拒绝。把自己的发送者 id 加进来即可给自己授权。
-- 同名字段也可以按频道配置在 `channels[].ownerIds`（使用对应频道的发送者 id 格式：微信 `from_user_id`、飞书 `open_id`、元宝账号 id）。
-- `ownerIds` 中的发送者在频道自身上报的 owner 判定（如元宝的 `bot_owner_id`）之外**额外**被视为 owner，两者叠加生效。
-- 把 `ownerIds` 设为空数组（`[]`）是显式撤销授权：该频道的回合会按 owner = false 记录（除非频道自身上报了 owner），并覆盖此前记录的 owner 状态。整个删掉该字段则表示「未配置」，不影响频道自身上报的 owner 判定。
-- **如何找到自己的发送者 id**：在群里发送任意特权命令（如 `/clear`），拒绝记录会写入 `~/.xacpx/runtime/app.log` 的 `command.blocked` 日志条目，其中的 `senderId` 字段就是要填进 `ownerIds` 的 id。
-
-```json
-{
-  "channel": {
-    "type": "weixin",
-    "ownerIds": ["wxid_xxxxxxxx"]
-  }
-}
-```
-
+`ownerIds` 仍会被解析，以便旧配置加载，但当前内核不再执行 owner 门槛的命令鉴权，也不影响 `ChannelBridge`、`threads.create`、命令执行或权限决策。不要把它当作访问控制边界；限制 bot 可达范围应使用频道准入（`dmPolicy`、`groupPolicy`、`allowFrom`）与平台自身的账号权限。
 ### 兼容旧配置
 
 旧配置文件中的 `wechat.replyMode` 仍然可以正常使用，加载时会自动映射到 `channel.replyMode`。保存后会写入 `channel` 格式。
@@ -292,8 +242,8 @@ xacpx restart
 | `id` | `string` | 是 | 频道唯一标识。核心当前要求 `id === type`；同类型的多个 bot 通过插件的 `accounts` 配置，而不是额外的 `channels[]` 条目。 |
 | `type` | `string` | 是 | 已安装插件注册的频道类型，例如 `web`、`weixin`、`feishu`、`yuanbao`、`discord` 或 `relay`。 |
 | `enabled` | `boolean` | 否 | 是否启用。默认 `true` |
-| `replyMode` | `"stream"` \| `"final"` \| `"verbose"` | 否 | 按频道的默认回复模式。设置后会覆盖该频道的全局 `channel.replyMode`；不填时该频道回退到 `channel.replyMode`。按会话的 `/replymode` 覆盖仍然优先于它。 |
-| `ownerIds` | `string[]` | 否 | 按频道配置的受信 owner 发送者 id 列表，见 [`channel.ownerIds`](#channelownerids)。来自这些发送者的群聊消息可以通过 owner 门槛的命令鉴权。 |
+| `replyMode` | `"stream"` \| `"final"` \| `"verbose"` | 否 | 按频道的默认回复模式。设置后会覆盖该频道的全局 `channel.replyMode`；不填时该频道回退到 `channel.replyMode`。没有 Thread 级覆盖。 |
+| `ownerIds` | `string[]` | 否 | 旧键，仍解析但内核忽略。见 [`channel.ownerIds`](#channelownerids-旧键已忽略)。 |
 | `options` | `object` | 视频道而定 | 频道配置（飞书/元宝字段见下方） |
 
 ### 飞书频道配置（`options`）
@@ -313,9 +263,9 @@ xacpx restart
 | `options.groupPolicy` | `"open"` \| `"allowlist"` \| `"disabled"` | 否 | 群聊准入策略，默认 `"open"`。语义同 `dmPolicy`，`requireMention` 仍然独立生效 |
 | `options.allowFrom` | `string[]` | 否 | 发送者 `open_id` 白名单；只在任一 policy 为 `"allowlist"` 时生效。包含 `"*"` 等价于"任何带 open_id 的发送者"。`allowlist` 模式下不能为空 |
 | `options.replyMode` | `"static"` \| `"streaming"` \| `"auto"` | 否 | 回复呈现方式。默认 `"auto"`(私聊走 streaming、群聊走 static);`"static"` 为多条独立文本消息;`"streaming"` 改为一张 CardKit v2 交互卡片在一条消息里原地更新(thinking → streaming → complete/aborted/error,带耗时 footer 实时跳动、自动 reasoning 折叠、verbose 模式下工具调用渲染为可折叠 **🔧 工具调用** 面板而非内联文本、markdown 图片 URL → image_key 解析、字符级流式更新、daemon 退出时自动把卡片驱动到"已停止"状态)。机器人需具有 `cardkit:card:write` + `im:message:send_as_bot` 权限;首次创建卡片失败时会自动回退到 static 并打印 `feishu.streaming.fallback` 日志(权限缺失还会一次性把授权链接发给用户)。也可在 `options.accounts.<id>.replyMode` 上做账号级覆盖 |
-| `options.trustGroupOwner` | `boolean` | 否 | 可选的群主命令鉴权。为 `true` 时，插件会查询飞书群主（GET `/im/v1/chats/{chat_id}`，缓存 5 分钟，10 秒超时；需要 `im:chat:readonly` scope），并对发送者即群主的群聊回合断言 `isOwner`，从而让 owner 门槛的控制类命令（`/use`、`/session new`、会话内 `scheduled_*` 工具，...）无需把发送者列进 [`channel.ownerIds`](#channelownerids) 也能使用。每个群聊回合都会记录一个显式的 owner 布尔值（非 owner、功能关闭、查询失败都记 `isOwner: false`），因此成员回合会覆盖此前 owner 回合在持久路由上的状态，而不是继承它。**只在你控制谁能把该 bot 拉进群时启用**：任何建群并把 bot 加进去的人就是群主，控制类命令以操作者权限执行；已被转让的 owner 在 5 分钟缓存过期前仍保留命令权限。失败或无群主的查询会短路缓存 30 秒，避免 scope 配错时每条群消息都付出一次 REST 请求。默认 `false` |
+| `options.trustGroupOwner` | `boolean` | 否 | 旧的群主提示。为 `true` 时飞书插件会查询群主（GET `/im/v1/chats/{chat_id}`，缓存 5 分钟，10 秒超时；需要 `im:chat:readonly`）并在群聊回合记录 `isOwner` 元数据。当前内核不用该标记授权命令，因此它不是访问控制功能。默认 `false`。 |
 
-对于绑定 Conversation 的飞书群消息，`trustGroupOwner` 在准入时只使用未过期的 owner 缓存条目。缓存未命中时 adapter 提供 `isOwner: false`；共享的 `channel.ownerIds` / `channels[].ownerIds` 策略仍会参与最终的持久 owner 标记。入站被接受时不等 REST；接受后的后台刷新可以授权后续回合，但绝不能授权已接受的回合。普通 Session 和控制类命令路径保留上述的等待式查询。
+对于绑定 Thread 的飞书群消息，`trustGroupOwner` 可能使用缓存的群主结果，但内核不会把它变成命令权限。限制 bot 可达范围应在平台与频道准入层完成。
 
 ### 元宝频道配置（`options`，由 `@ganglion/xacpx-channel-yuanbao` 提供）
 
@@ -515,7 +465,7 @@ xacpx channel add <channel-type>
 
 ## `agents`
 
-注册的 agent 映射表，key 为 agent 名称（供 `/agent add`、`/session new --agent` 使用）。
+注册的 agent 映射表，key 为 agent 名称（由 `xacpx agent add` 与 Web 工作台管理）。
 
 ### Agent 配置
 
@@ -524,13 +474,13 @@ xacpx channel add <channel-type>
 | `driver` | `string` | 是 | agent 驱动类型。xacpx 通过 [src/acp/agent-registry.ts](../../src/acp/agent-registry.ts) 中的表将其映射为启动方式 |
 | `command` | `string` | 否 | 显式指定 agent 的原始命令。优先级最高，包括高于 xacpx 托管的 Codex/Claude adapter pin。**与 `argv` 互斥**。Windows 上新建的多 token `command` 无法无损启动 —— 请改用 `argv`（见下）。历史 session 的 `transport_agent_command` 在能无损往返时仍按记录启动；否则会话 fail closed，直到被重写 |
 | `argv` | `string[]` | 否 | 精确的可执行文件 + 参数边界（如 `["C:\\Program Files\\agent.exe", "--acp", ...]`）。首元素必须是非空可执行文件；每个元素原样传给 agent（空格、反斜杠、空字符串均保留）。**与 `command` 互斥**。这是 Windows 上唯一无损的启动形式。修改 `argv` 会产生新的会话 identity（内容寻址 alias）；旧 session 保留其记录的 identity |
-| `model` | `string` | 否 | 该 agent 会话的默认 LLM 模型 id（如 `gpt-5.2[high]`），作为会话的初始模型应用。会话级模型（`/session new --model` 或 `/model`）会覆盖它。不填时使用 agent adapter 的默认值 |
+| `model` | `string` | 否 | 该 agent 的 Thread 默认 LLM 模型 id（如 `gpt-5.2[high]`），作为初始模型应用。Thread 级模型（`/model`）会覆盖它。不填时使用 agent adapter 的默认值 |
 | `modelCandidates` | `string[]` | 否 | 在 Relay Web 中作为建议展示的可选模型 id。它们未经 adapter 验证。修改 `command`、`argv` 或托管 adapter pin 会使能力缓存失效，因为启动 identity 变了。不要在这个列表里放 secret 或 adapter 命令 |
 | `settingsPolicy` | `"provider-only"` \| `"isolated"` \| `"full-user"` | 否 | Claude 用户设置策略。隐式默认值为 `"provider-only"`；其它 driver 忽略该字段。详见下方 |
 
-冷模型枚举走单一的 inspector 接缝：`src/transport/acpx-model-inspector.ts` 是原生 ACP 模型 inspector（`inspectNativeAcpModels`，75 秒超时；启动为 npx 冷启动时 120 秒）的唯一封装，它**不创建 session、也不需要用户 prompt** 就能读取 adapter 的模型目录 —— xacpx 在上游解析 agent argv，只把快照映射到 `AgentCapabilityProbeResult`。`control.agents.capabilities.get` 会读取一个 owned runtime、已保存的模型列表或普通会话，并可以运行该探测（显式刷新总是重新探测）。无法认证或无法枚举模型的探测会返回该状态。它不会凭空编造 Claude 或 Codex 的目录。
+冷模型枚举走单一的 inspector 接缝：`src/transport/acpx-model-inspector.ts` 是原生 ACP 模型 inspector（`inspectNativeAcpModels`，75 秒超时；启动为 npx 冷启动时 120 秒）的唯一封装，它**不创建 session、也不需要用户 prompt** 就能读取 adapter 的模型目录。xacpx 在上游解析 agent argv，并把快照映射到运行时能力结果。无法认证或无法枚举模型的探测会返回该状态；它不会凭空编造 Claude 或 Codex 的目录。
 
-已验证的模型列表持久化在 `state.json` 可再生的 `capability_lists` 段中，键为 agent + 启动 identity（driver、settings policy、adapter pin/command/argv、registry）+ 认证材料，因此 daemon 重启后仍然显示该列表。工作区 cwd 不在键中：该 agent 在此 daemon 上的每个工作区共用同一份列表。daemon 进程本身就是实例边界，另一个实例有自己的 `state.json`。改动其余任何一个键都会得到不同的键：旧列表绝不会被新的 adapter pin 复用，按旧的工作区作用域键保存的列表在保留期清理前不再被读取。刷新仍在请求它的那个工作区里探测，因此项目级配置公布了不同目录时，该工作区的一次刷新会覆盖其他工作区共享的列表，直到下次刷新；会话启动时 adapter 会重新校验 model id。显式的 "Fetch model list"（`probe: true`）总是重新探测，而不是重放已保存的列表；该刷新失败时仍会返回已保存的列表，但 state 会带一个 `reason` 标记它未经新鲜验证。损坏或格式错误的缓存条目在加载时被丢弃，绝不会阻塞启动。
+已验证的模型与能力列表由 `runtime.models.get`、`runtime.capabilities.get` 实时探测；`state.json` 中不再有 `capability_lists` 缓存。探测在请求它的工作区执行，adapter 无法检查时返回 `runtime-probe-unavailable`。会话启动时会重新校验 model id，过期 UI 选择无法跨越 adapter 或 registry 变更生效。
 
 #### Windows raw command 迁移
 
@@ -602,7 +552,7 @@ xacpx doctor --smoke --agent claude --workspace <workspace> --verbose
 
 ### 内置模板
 
-通过微信发送 `/agent add <name>`，或在终端运行 `xacpx agent add <name>` 时使用以下内置模板；终端也可以用 `xacpx agent templates` 查看模板列表。添加已存在且配置相同的 agent 是幂等操作；如果同名 agent 已有不同配置，命令会提示先删除，不会静默覆盖自定义配置。
+在终端运行 `xacpx agent add <name>` 时使用以下内置模板；`xacpx agent templates` 可查看模板列表。添加已存在且配置相同的 agent 是幂等操作；如果同名 agent 已有不同配置，命令会提示先删除，不会静默覆盖自定义配置。
 
 | 模板名 | driver | command |
 |--------|--------|---------|
@@ -674,23 +624,21 @@ Antigravity 还需要两项 xacpx 无法创建的东西，`xacpx doctor` 会报�
 
 ## `workspaces`
 
-注册的工作区映射表，key 为工作区名称（供 `/workspace new`、`/session new --ws` 使用）。
+注册的工作区映射表，key 为工作区名称（由 `xacpx workspace add` / `/ws create` 管理）。
 
 首次创建配置时会自动种入一个 `home` 工作区（`cwd` 为 `~`），让你开箱即用；不需要可用 `xacpx workspace rm home` 删除。
 
-新 Bot 默认使用由其 daemon 在 `~/.xacpx/bots/<workspace-name>/` 下创建的专用工作区。选择既有工作区时会使用该工作区。每个生成的目录都会以其路径、包含原 Bot 名称的描述和 `dedicated: true` 注册进 `workspaces`。专用工作区对该 Bot 私有：它从不出现在工作区选择器或列表中（dashboard、`/workspaces`、`xacpx workspace list`），其它 Bot、会话或群组 Topic 都无法选择它。删除 Bot（带删除工作区选项）会移除该目录及其注册。
+工作区可以用 `dedicated: true` 标记为保留。保留工作区会对工作区选择器隐藏，并在别处被显式指定为目标时拒绝；该标记由工具写入，不要手写。内核不再创建 `~/.xacpx/bots/<name>/` 目录或 Bot profile。
 
-编辑 Bot 的工作区也可能分配一个：dashboard 中既有 Bot 上的 "New workspace" 选项会让 daemon 创建并注册一个专用目录（以该 Bot 命名）并更新 profile。只有实例 advertise 了 `bots.dedicated-workspace-update.v1` 且该 Bot 尚未拥有专用工作区时才会提供该选项 —— 替换已有目录会使其注册失去 owner —— 否则请求会以 `dedicated_workspace_exists` 被拒绝。
-
-从非空输入自动派生且不含可用 ASCII 字符的工作区名使用稳定的 `workspace-<8hex>` 回退。例如，中文目录基名不再统统变成 `workspace`，dashboard 也能从中文路径创建会话。既有的 ASCII 规范化保留；已占用的名字会收到 `-2`、`-3` 等后缀。目录路径保留其原始字符，既有注册名不迁移。
+工作区名从非空输入自动派生且不含可用 ASCII 字符时，使用稳定的 `workspace-<8hex>` 回退。例如，中文目录基名不再统统变成 `workspace`，工作台也能从中文路径创建 Thread。既有的 ASCII 规范化保留；已占用的名字会收到 `-2`、`-3` 等后缀。目录路径保留其原始字符，既有注册名不迁移。
 
 ### Workspace 配置
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `cwd` | `string` | 是 | 作为工作目录传给 agent 的工作区路径；支持以 `~` 开头，加载时展开为用户主目录 |
-| `description` | `string` | 否 | 描述信息，供 `/workspaces` 命令展示用 |
-| `dedicated` | `boolean` | 否 | 仅由 daemon 写入：`true` 标记 Bot 的私有工作区，对选择器隐藏，并在别处被显式指定为目标时拒绝。不要手写该字段。 |
+| `description` | `string` | 否 | 供工作台与支持 workspace 的 UI 展示的元数据；`/ws list` 只打印 id 与 cwd |
+| `dedicated` | `boolean` | 否 | 仅由工具写入：`true` 标记保留工作区，对选择器隐藏，并在别处被显式指定为目标时拒绝。不要手写该字段。 |
 
 ### 示例
 
@@ -710,58 +658,27 @@ Antigravity 还需要两项 xacpx 无法创建的东西，`xacpx doctor` 会报�
 
 ---
 
-## `orchestration`
+## `orchestration`（旧键，已忽略）
 
-控制 agent 发起委派请求时的默认守卫策略。
+orchestration 服务及其委派/worker 策略已不存在。`orchestration` 配置对象仍会为兼容加载而解析，但没有任何内核 block 读取其字段；修改它们不会生效。群组路由与协作属于 Thread 策略（`policies.update`），不是配置级配额。
 
-### `orchestration.*`
-
-| 字段 | 类型 | 必填 | 默认值 | 说明 |
-|------|------|------|--------|------|
-| `maxPendingAgentRequestsPerCoordinator` | `number` | 否 | `3` | 单个 coordinator 下允许同时处于 `needs_confirmation` / `running` 的 agent 发起委派任务上限 |
-| `allowWorkerChainedRequests` | `boolean` | 否 | `false` | 是否允许 worker 会话再发起委派请求。默认拒绝，避免多跳扩散 |
-| `allowedAgentRequestTargets` | `string[]` | 否 | `[]` | 允许 agent 发起委派时指定的目标 agent 白名单。空数组表示不额外限制 |
-| `allowedAgentRequestRoles` | `string[]` | 否 | `[]` | 允许 agent 发起委派时使用的 role 白名单。空数组表示不额外限制 |
-| `maxParallelTasksPerAgent` | `number` | 否 | `3` | 每个 agent 可同时运行的并行委派任务上限（整数 ≥ 1），跨所有 coordinator 和工作区全局计数。超出上限的 `parallel: true` 任务创建为 `queued` 状态，不占用会话；有 slot 释放时自动按创建时间顺序升为 `running` 并开始执行。`queued` 任务仍计入 `maxPendingAgentRequestsPerCoordinator` 配额 |
-| `progressHeartbeatSeconds` | `number` | 否 | `300` | 长时间运行的委派任务发送进度心跳的间隔（秒）。接受任意有限数；缺省或非有限值时回退为 `300` |
-
-### 示例
-
-```json
-{
-  "orchestration": {
-    "maxPendingAgentRequestsPerCoordinator": 5,
-    "allowWorkerChainedRequests": false,
-    "allowedAgentRequestTargets": ["claude", "codex"],
-    "allowedAgentRequestRoles": ["reviewer", "planner"],
-    "maxParallelTasksPerAgent": 5
-  }
-}
-```
+用 `policies.get` / `policies.update` 管理 `routing`、`collaboration`、`memory`、`isolation`，用 `participants.*` 管理成员。
 
 ---
 
-## `later`
+## `later`（已移除）
 
-### `later.defaultMode`
-
-定时任务（`/lt`）的默认执行会话模式。
-
-- `"temp"`（默认）：到点新建临时会话执行，跑完即销毁。
-- `"bind"`：到点发送到创建时绑定的当前会话。
-- 单条任务可用 `--temp` / `--bind` 覆盖默认值。
+旧的 `/later` / `/lt` 定时任务命令与 `later.defaultMode` 配置已不存在。持久调度是 `/schedule`，由调度 block 的 `scheduled_jobs` 表支撑；没有临时会话模式，也没有可选的配置默认值。
 
 ---
 
-## `files`
-
-relay-web 文件浏览器的文件树操作配置。
+## `files`（旧键）
 
 ### `files.writeEnabled`
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `writeEnabled` | `boolean` | 否 | 启用或禁用 relay-web 中的文件写入和结构化 Git 变更。Git 变更包括 stage/unstage/commit、fetch、仅快进 pull、push、分支切换/创建、托管 worktree 创建，以及 Conversation worktree 的 preview/integration/recovery/cleanup。只读文件浏览/下载和 Git status 仍然可用。默认 `false`（禁用写入）。在 config.json 里写入该项会在 config watcher 上热应用，实例对话框的文件写入开关（`control.files.settings.update`）会立即应用它，无需重启 |
+| `writeEnabled` | `boolean` | 否 | 仅为向后兼容而解析。当前内核的 `files.write` RPC 只校验 workspace 边界与可选修订号，并**不**读取该开关。不要把它当作写入屏障；应限制可写调用方或 workspace 本身。写入时默认 `false` |
 
 ### 示例
 
@@ -791,79 +708,15 @@ relay-web 文件浏览器的文件树操作配置。
 }
 ```
 
-Session 和 Bot 可以设置可选的 `executionInstanceId`；省略表示在本机执行。切换到不同实例时始终执行完整交接，绝不复用停泊的 native session。
+Thread 可以设置可选的 `executionInstanceId`；省略表示在本机执行。切换到不同实例时始终执行完整交接，绝不复用停泊的 native session。
 
-## `conversations.followupRedispatch`
+## `conversations`（旧键，已忽略）
 
-多轮群组交接，默认开启。followup 唤醒可以派发新任务，一个 Run 的工作窗口会按 `max(8, shortage)` 续期（每个 `budgetEpoch` 审计一次），而不是在预算上失败；发送方的回归唤醒在派发时被预留；只有整个 Run 的等待图不再欠任何东西时，显式 Run 才完成。设为 `false` 可逐字节恢复 V2 之前的按批次范围行为。
+自动协作 router 与 `followupRedispatch` 策略已不存在。`conversations` 仍会被解析以便旧配置加载，但没有任何内核 block 读取它。群组路由与协作属于 Thread 策略（`policies.update`）；成员选择由 `DefaultRouterPlugin` 与 `thread/route` 钩子完成。
 
-```json
-{
-  "conversations": {
-    "followupRedispatch": true
-  }
-}
-```
+旧的 Jev 设置（`~/.xacpx/jev.json`）以及 `control.conversations.*` / `control.jev.*` RPC 也已移除。
 
 ---
-
-## `conversations.router`
-
-群组 Run 的自动协作。该段可选。不填，或 `enabled` 不为 `true`，功能即关闭。Relay Web 的实例管理对话框（会话标签页上的齿轮）是控制界面：它通过 `control.conversations.router.set` 翻转 `enabled`，没有 `command` 时由 daemon 自己补上，因此全新安装不需要操作者提供 router。`control.conversations.router.update` 为自带 router 的操作者补丁这三个字段中的任意一个。每个补丁只触及它点名的键，重新解析可用性，并热应用、无需重启，因此手编的 config.json 会保留所有不相关字段。手改文件继续可用，并在下次 daemon 启动（或下次写入）时被拾取。
-
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `enabled` | `boolean` | 否 | `true` 会在解析可用性时运行能力探测 —— 在 daemon 启动时以及每次翻转开关时。任何其它值都保持自动协作关闭 |
-| `command` | `string` | 否 | 可执行文件。它必须能应答 `--capabilities` 并在任何 `--decide` 进程开始前退出。缺失时打开开关，daemon 会写入下方的内置默认 router |
-| `authEnv` | `string` | 否 | 环境变量名。该变量在探测运行前必须非空。其值不写入日志 |
-
-`--capabilities` 打印一个 JSON 对象。下面每个字段都必须为 `true`。
-
-- `toolsDisabled`
-- `filesystemDisabled`
-- `terminalDisabled`
-- `permissionInteractionDisabled`
-- `messagingDisabled`
-- `orchestrationDisabled`
-- `structuredOutputOnly`
-
-告诉模型不要用工具的 prompt 并不是这种证明。启动状态是 `disabled-by-config`、`unsupported`、`ready` 或 `failed` 之一。`unsupported` 表示报告未证明该限制。`failed` 表示命令缺失、auth 为空、探测失败、探测超时或报告无法读取。`xacpx doctor` 报告同样的状态。`ready` 和默认关闭状态通过。`unsupported` 警告。`failed` 使检查失败。
-
-`control.conversations.router.get` 向 Relay Web 返回该可用性。`control.conversations.router.set` 翻转 `enabled` 并就地重新解析。`control.conversations.router.update` 补丁这三个字段中的任意一个，并返回可用性加已持久化的段，对话框由此可以显示已配置的内容，而不是给出一个空字段。
-
-### 内置默认 router
-
-配置了 Jev key 时，内置 router 每次决策最多做两次有限选择调用：先从持久结果中选择下一个动作，再选择一个启用的成员。它可以跨任务域进行调查、产出、验证、修订、回答、完成或请求人类输入。产出的工作在 "完成" 可用前需要验证最新的交付物；简单的回答不会强迫额外成员发言。动作置信度低于 0.6、未知动作或动作调用失败都会在有任何成员结果前回退为仅主控分析；其后的动作不确定性会暂停为 waiting-human。成员选择的不确定性保留一个有置信度的动作，并使用合格的 lead 或第一个候选，从而保留独立验证。重复的相同成员结果也会暂停。详见 [自动协作](../conversation-runtime.md#bundled-adaptive-collaboration)。
-
-没有 key 时，自动协作解析为 failed / jev-not-configured，composer 将其隐藏。daemon 只通过环境把 Jev 设置传给 `--decide`（`XACPX_JEV_ENDPOINT`、`XACPX_JEV_API_KEY`、`XACPX_JEV_PROXY`、`XACPX_JEV_MODEL`），绝不通过 argv。下文描述的分发只作为无 key 代码路径保留。
-
-### Jev 设置（`~/.xacpx/jev.json`）
-
-不属于 config.json。与配置同目录以 0600 模式原子写入，通过 `control.jev.update`（Relay Web 实例对话框）编辑。键：`endpoint`（默认 `https://api.typesafe.ai/v1/systemone`）、`apiKey`（只以 `keyMasked` 形式上报）、`proxyUrl`（可选；为空时使用 daemon 的 `HTTPS_PROXY`/`https_proxy`）、`model`（pin 住的 `jev-1.13.0`）。`control.jev.test` 做一次真实调用，并把 451 映射为 `region-blocked`、401/403 映射为 `bad-key`。
-
-- **代理选择。** 显式的 `proxyUrl` 优先于 `HTTPS_PROXY`/`https_proxy`；无论哪种方式，`NO_PROXY`/`no_proxy`（daemon 环境）对 endpoint 主机都生效，因此匹配的条目即使设置了显式 Jev 代理也会直接发送调用。匹配遵循 curl 约定：单独的 `*` 豁免一切；主机名匹配自身及其子域（按标签边界，`example.com`、`.example.com` 和 `*.example.com` 都匹配 `example.com` 和 `api.example.com`，绝不匹配 `badexample.com`）；IP 字面量（`10.0.0.1`、`::1`、`[::1]`）只匹配该地址，IP CIDR（`10.0.0.0/8`、`fd00::/8`）匹配其中的地址；可选的 `:port`（`example.com:8443`、`[::1]:8443`）把条目限制在目标的有效端口。条目以逗号和/或空白分隔；无法读取的条目被忽略。
-- **线上 secret。** `proxyUrl` 上报时会把任何 `user:pass@` 替换为 `***@`，把该掩码值保存回去会保留已存储的凭据；把 `keyMasked` 预览作为 `apiKey` 保存回去同样会保留已存储的 key（任何其它看起来像掩码的值都会被拒绝）。每条 Jev 失败消息（网络错误、代理 CONNECT 拒绝、`http-error` 响应摘录、`control.jev.test` 结果、router 回退原因）都会把代理凭据和 API key 打码成 `***`。
-
-打开开关且没有配置 `command` 时，会写入本仓库自己的 router `dist/conversations/default-router-main.js` 并对它探测。它是一个与任何操作者的 router 受同一契约约束的真实决策过程：它报告上述全部七项限制，`production-router.ts` 只在该报告被证明后才安装引擎，因此默认 router 是通过完全相同的证明赢得 `ready`，而不是特例。
-
-遗留的无 key 策略会把请求向每个启用的成员分发一次，并行执行，然后完成。生产自动模式使用上述的自适应 Jev 策略。配置的自定义 command 始终优先，daemon 只在没有时才写入默认值。受限 router 绝不访问文件系统或工具；成员通过普通的持久执行器完成具体工作。
-
-`unsupported` 状态仍然表示报告未证明该限制，`failed` 仍然表示命令缺失、auth 为空、探测失败、探测超时或报告无法读取。
-
-### 示例
-
-```json
-{
-  "conversations": {
-    "router": {
-      "enabled": false
-    }
-  }
-}
-```
-
----
-
 ## 环境变量覆盖
 
 **前缀规则：**规范前缀是 `XACPX_`。下面每个读取方都优先 `XACPX_<SUFFIX>`，并回退到旧前缀 `WEACPX_<SUFFIX>`（后缀相同），因此旧设置继续可用；新设置应使用 `XACPX_`。没有 `WEACPX_WEIXIN_SDK` 覆盖 —— weixin-agent-sdk 入口从依赖解析，而不是从环境变量。
@@ -871,13 +724,13 @@ Session 和 Bot 可以设置可选的 `executionInstanceId`；省略表示在本
 | 环境变量 | 说明 |
 |----------|------|
 | `XACPX_CONFIG`（旧名 `WEACPX_CONFIG`） | 配置文件路径（默认 `~/.xacpx/config.json`） |
-| `XACPX_STATE`（旧名 `WEACPX_STATE`） | 状态文件路径（默认 `~/.xacpx/state.json`） |
+| `XACPX_STATE`（旧名 `WEACPX_STATE`） | daemon/consumer-lock 记录的运行时元数据路径（默认 `~/.xacpx/state.json`）。对话状态在 `~/.xacpx/xacpx.sqlite` |
 | `XACPX_ILINK_APP_ID`（旧名 `WEACPX_ILINK_APP_ID`） | 微信频道出网请求所携带的 `iLink-App-Id` 头。留空时不发送该头（向后兼容） |
 | `XACPX_PLUGIN_HOME`（旧名 `WEACPX_PLUGIN_HOME`） | 插件安装根目录（默认 `~/.xacpx/plugins`） |
 | `XACPX_PLUGIN_REGISTRY`（旧名 `WEACPX_PLUGIN_REGISTRY`） | `xacpx plugin add/update` 使用的 npm registry（默认公共 npm，以免 bun/npm 继承会 404 `@ganglion/*` 可选包的公司镜像；必须是合法的 http(s) URL） |
-| `XACPX_CLI_COMMAND` / `XACPX_DAEMON_ARG0`（旧名 `WEACPX_*`） | 用于编排 MCP 注入的显式 xacpx 命令，见 [`transport`](#transport) 的 "orchestration MCP 自动注入" |
-| `XACPX_ORCHESTRATION_SOCKET`（旧名 `WEACPX_ORCHESTRATION_SOCKET`） | 编排 IPC socket 路径覆盖 |
-| `XACPX_BRIDGE_*`（旧名 `WEACPX_BRIDGE_*`） | daemon 为自己的 bridge 子进程设置：`PERMISSION_MODE`、`NON_INTERACTIVE_PERMISSIONS`、`PERMISSION_POLICY`、`ACPX_MAX_MESSAGE_BYTES`、`ACPX_TERMINAL_MAX_OUTPUT_BYTES`、`AGENT_ENV_ALLOW`、`AGENT_ENV_BLOCK`、`SESSION_INIT_TIMEOUT_MS`、`GENERATION_FILE`、`ELICITATION_FORM_CAPABLE`、`PERMISSION_INTERACTION_CAPABLE` |
+| `XACPX_DAEMON_ARG0`（旧名 `WEACPX_DAEMON_ARG0`） | daemon controller 写入的 argv[0]，供 POSIX 重启/停止脚本使用。`XACPX_CLI_COMMAND` 已不再读取 |
+| `XACPX_ORCHESTRATION_SOCKET`（旧名 `WEACPX_ORCHESTRATION_SOCKET`） | 已移除。不存在 orchestration IPC socket；请求走 `POST /api/rpc`、`WS /ws/rpc` 与 Relay 隧道 |
+| `XACPX_BRIDGE_*`（旧名 `WEACPX_BRIDGE_*`） | 已移除。没有进程内运行时会读取这些名字；权限、限制与环境策略请在 `config.json` 的 `transport.*` 中配置 |
 
 核心也会用规范名（`XACPX_DAEMON_RUN` 等）写自己的子进程 env；读取方仍然两种前缀都能解析。
 
@@ -891,23 +744,16 @@ Session 和 Bot 可以设置可选的 `executionInstanceId`；省略表示在本
 {
   "transport": {},
   "agents": {},
-  "workspaces": {},
-  "orchestration": {}
+  "workspaces": {}
 }
 ```
 
-`transport.type` 默认为 `"acpx-bridge"`，其他字段留空或省略即可。agents 和 workspaces 可以先留空，后续在聊天里通过命令创建。
+`transport.type` 默认为 `"acpx-bridge"`，其他字段留空或省略即可。`agents` 和 `workspaces` 可以先留空，后续在聊天里通过命令创建。
 
 ---
 
-## 通过聊天命令修改配置
+## 修改配置
 
-xacpx 支持通过 `/config` 和 `/config set <path> <value>` 修改**部分受支持字段**。
+编辑 `config.json` 后重启 daemon，或使用 Web 工作台的 **Settings** 面板。设置以带作用域的键值对通过 `settings.get` / `settings.update` 保存；实例级写入需要 `instanceId`。对话、成员、策略与 workspace 设置通过 Thread RPC 修改，不走本文件。
 
-注意：
-
-- `/config` 不是任意 JSON 编辑器
-- 只允许修改白名单中的路径
-- `agents.<name>.*` / `workspaces.<name>.*` 仅在目标已存在时允许修改
-
-详见 [`docs/config-command.md`](./config-command_zh.md)。
+[`docs/config-command.md`](./config-command_zh.md) 保留已移除的 `/config` 命令，供旧链接查阅。

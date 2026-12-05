@@ -16,15 +16,15 @@ In one sentence: this is the **background-process lifecycle management layer**, 
 
 The call chain is roughly:
 
-`CLI start/status/stop -> daemon controller -> daemon runtime files/status -> run-console -> SDK/agent main loop`
+`CLI start/status/stop -> daemon controller -> daemon runtime files/status -> runConsole -> buildApp -> bootXacpxKernel`
 
 The responsibility boundaries are:
 - `src/cli.ts` is responsible for "**which command the user executed**".
 - `src/daemon` is responsible for "**how the background process is started, how its liveness is judged, and how it is stopped**".
 - `src/run-console.ts` is responsible for "**what actually runs inside the daemon process**".
-- Other business modules are responsible for "**what specific capabilities are provided once the process is alive**".
+- `src/kernel/` is responsible for "**which services and blocks are alive inside that process**".
 
-On Windows, daemon startup publishes a generation identity under `runtime/orphans/` and acquires a canonical named-pipe consumer guard. Managed preinstalled-adapter launches use one UUID token across argv, intent, owner, and residual records. Startup, the periodic sweep, shutdown, and `xacpx stop` share handle-stable process identity checks. Runtime workers use a generation-named Job Object. A supervisor joins the Job before creating the worker and holds its non-inheritable kill-on-close handle. Admission persists both process identities and verified Job membership in the durable worker fence. Replacement and hard deletion require both processes to exit and the previous generation's Job to become empty or absent. Legacy fences without Job evidence require explicit operator recovery. See the [session recovery CLI](cli-reference.md#session-recovery-cli).
+On Windows, daemon startup publishes a generation identity under `runtime/orphans/` and acquires a canonical named-pipe consumer guard. Managed preinstalled-adapter launches use one UUID token across argv, intent, owner, and residual records. Startup, the periodic sweep, shutdown, and `xacpx stop` share handle-stable process identity checks. ACP agent children are owned by their in-process `RuntimeSession`; there is no runtime-worker subprocess or supervisor Job to fence. Orphan records capture the daemon owner and agent command so a later sweep can identify leftovers without guessing from a bare pid. Replacement and hard deletion require the recorded process identity to match; legacy fences without that evidence require explicit operator recovery. See the [`orphans` CLI](cli-reference.md#orphans-cli).
 
 ## Directory structure
 

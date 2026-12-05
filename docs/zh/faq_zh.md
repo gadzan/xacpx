@@ -21,11 +21,11 @@ xacpx start
 
 ## 怎么用另一台机器上的 agent？
 
-运行 Relay Hub，让每台机器通过 Relay 频道插件连上，再打开看板。Web 工作台会列出已连接实例，并允许你选择会话在哪台机器上执行。详见 [relay-module.md](../relay-module.md) 和 [channel-management_zh.md](./channel-management_zh.md)。
+运行 Relay Hub，让每台机器通过 Relay 频道插件连上，再打开 Web 工作台。它会列出已连接实例，并允许你选择 Thread 在哪台机器上执行。详见 [relay-module.md](../relay-module.md) 和 [channel-management_zh.md](./channel-management_zh.md)。
 
-## `/ss new` 失败怎么办？
+## 创建 Thread 失败怎么办？
 
-如果你在 Web 工作台或已连接频道里创建会话失败，最常见的原因不是 `xacpx` 命令格式错了，而是 agent 本身无法在该目录启动。
+如果你在 Web 工作台或已连接频道里创建 Thread 失败，最常见的原因不是 `xacpx` 命令格式错了，而是 agent 本身无法在该目录启动。
 
 运行 doctor 探测，它会报告真实原因（二进制缺失、凭据缺失、cwd 错误、权限策略问题）：
 
@@ -33,32 +33,24 @@ xacpx start
 xacpx doctor --smoke --agent codex --workspace backend --verbose
 ```
 
-也可以确认 agent 本身能在该目录独立工作——在终端里启动一次（例如 `codex`）并登录。
+也可以确认 agent 本身能在该目录独立工作——在终端里启动一次（例如 `codex`）并登录。然后用 `/thread new session <title>` 或 Web 侧栏创建 Thread。
 
-如果你想要的会话已经存在于 agent 自己的 CLI 中，挂载它，而不是新建：
+## 如何切换模型、推理强度或机器？
 
-```text
-/ssn codex --ws backend
-```
-
-也可以按 id 挂载指定会话：
+在 Web 工作台使用 Thread 切换控件。聊天中可用：
 
 ```text
-/ssn attach <sessionId> -a demo --ws backend
+/model <modelId>
+/effort <level>
+/switch <agent> [model] [effort]
+/switch cancel
 ```
 
-参见 [native-sessions.md](./native-sessions_zh.md)。
+只改模型或推理强度会保留当前执行机器。切换机器使用 Web 切换控件中的机器字段（带显式 `executionInstanceId` 的 `threads.switch.set`）。
 
-## `/mode <id>` 里的 `<id>` 是什么？
+## `/mode`、`/permission`、`/later` 去哪了？
 
-`/mode` 的可用值取决于你当前使用的 agent，`xacpx` 不会替你统一转换这些值。
-
-当前比较明确的已知值：
-
-- `codex`: `plan`
-- `cursor`: `agent`、`plan`、`ask`
-
-如果你不确定某个值能不能用，优先查对应 agent 的文档；如果填错，通常会直接收到无效参数之类的报错。
+当前内核不注册这些命令。模型与推理强度用 `/model`、`/effort`；权限用 `transport.permissionMode` / `transport.permissionPolicy` 配置，或通过 Thread 交互回答；`/later` 已由 `/schedule` 取代（`list`、`once`、`every`、`cron`、`delete`、`toggle`）。
 
 ## 为什么 adapter 下载会失败并报 npm E404？
 
@@ -75,4 +67,4 @@ xacpx adapter registry set https://registry.npmjs.org/
 xacpx restart
 ```
 
-如果公司策略要求用私有 registry，请让其管理员代理或放行 `@agentclientprotocol` scope，然后再用 `xacpx adapter registry set <url>` 配置该 registry。registry 级别的 token 放到 `.npmrc`；xacpx 拒绝嵌在 URL 里的凭据。在再次创建会话之前，`xacpx adapter check` 可以快速确认两个托管包都可见。
+如果公司策略要求用私有 registry，请让其管理员代理或放行 `@agentclientprotocol` scope，然后再用 `xacpx adapter registry set <url>` 配置该 registry。registry 级别的 token 放到 `.npmrc`；xacpx 拒绝嵌在 URL 里的凭据。在再次创建 Thread 之前，`xacpx adapter check` 可以快速确认两个托管包都可见。

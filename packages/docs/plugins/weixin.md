@@ -27,14 +27,14 @@ xacpx channel login weixin
 ```
 :::
 
-## First session
+## First Thread
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
 /help
 ```
 
-Then send plain text to prompt the current session.
+Then send plain text to prompt the bound Thread.
 
 ## Manage
 

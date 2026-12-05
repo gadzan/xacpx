@@ -26,8 +26,7 @@ xacpx agent | agents  list | add | rm | templates
 xacpx adapter  list | check | update | set | reset | registry | preinstall | uninstall
 xacpx workspace | ws  list | add [name] [--raw] | rm <name>
 xacpx later | lt  list | cancel <id>
-xacpx mcp-stdio [--coordinator-session <s>] [--source-handle <h>] [--workspace <name>]
-xacpx session  inspect <alias> | recover <alias> --expected-generation <gen> [--accept-legacy-orphan-risk]
+xacpx mcp-stdio
 xacpx orphans kill --confirm
 ```
 
@@ -42,7 +41,7 @@ xacpx orphans kill --confirm
 | `xacpx restart` | 重启后台实例，让频道/配置变更生效 |
 | `xacpx version` | 查看当前版本 |
 
-首次运行 `xacpx start` 或 `xacpx run` 时，如果没有会话、workspace 和插件，CLI 会询问是否把当前目录注册为 workspace，并让你选择一个内置 agent 模板，然后通过正常会话创建流程创建初始 Agent 会话。
+首次运行 `xacpx start` 或 `xacpx run` 时，如果没有 workspace 或插件，CLI 会询问是否把当前目录注册为 workspace，并让你选择一个内置 agent 模板。随后通过正常的 `threads.create` 路径创建初始 Direct Thread。
 
 ## 更新 —— `xacpx update`
 
@@ -128,7 +127,7 @@ xacpx doctor --fix
 - `--smoke` 会额外执行一次真实 transport 级别的最小 prompt 检查。
 - `--agent` / `--workspace` 只影响 `--smoke`。
 - 如果不传 `--smoke`，相关检查会显示为 `SKIP`。
-- `--fix` 会执行安全的本地修复（运行时目录权限、残留 consumer 锁、无效 state 记录）并重跑受影响的检查。会改动状态的修复在 daemon 运行期间会被扣留（提示先 stop daemon）。
+- `--fix` 会执行 doctor 暴露的两项安全修复（运行时目录权限、陈旧 daemon 锁）并重跑受影响的检查。其余只报告。
 
 ## 工作区 —— `xacpx workspace`
 
@@ -150,6 +149,8 @@ xacpx ws rm backend
 ```
 
 `workspace add` 总是注册**当前终端所在目录**。含空格/中文等字符的名称会被规范化为 `[a-zA-Z0-9._-]+`（例如 `My Project` → `My-Project`），重名时追加 `-2`、`-3`。加 `--raw` 保留原名；之后 `rm` / `--ws <name>` 需要用引号引用，例如 `xacpx workspace rm "My Project"`。
+
+`workspace rm` 在 daemon 运行中或状态不确定时会拒绝。请先停止 daemon，或通过 Web 工作台 / `workspaces.mutate` RPC 删除。即使 daemon 已停止，SQLite 仍有 Thread 或 profile 引用时也会拒绝。
 
 ## Agent —— `xacpx agent`
 
@@ -175,20 +176,13 @@ xacpx ws rm backend
 
 ## MCP 服务 —— `xacpx mcp-stdio`
 
-把 xacpx 的多 Agent 编排能力作为 stdio MCP server 暴露给外部 MCP host（Codex / Claude Code）。
+把内核的进程内 MCP 工具注册表通过 stdio 暴露给外部 MCP host（Codex / Claude Code）。
 
 ```bash
 xacpx mcp-stdio
-xacpx mcp-stdio --coordinator-session <session> --source-handle <handle> --workspace <name>
 ```
 
-| 参数 | 说明 |
-|---|---|
-| `--coordinator-session <s>` | 把 MCP server 绑定到指定的主控会话 |
-| `--source-handle <h>` | 主控绑定的 source handle |
-| `--workspace <name>` | 被委派 worker 的默认工作区 |
-
-身份规则、`workingDirectory` 语义、完整工具列表和故障排查见[外部 MCP 协调器](/zh/reference/external-mcp)。
+没有 coordinator/source/workspace 参数。工具包括 `threads.list`、`threads.members`、`threads.send`、`workspaces.list`、`remote.agents.list`、`files.read`、`files.write`。工具列表与协议说明见[外部 MCP](/zh/reference/external-mcp)。
 
 ## Relay hub — `xacpx-relay`
 

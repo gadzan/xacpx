@@ -46,15 +46,14 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx adapter list --installed` | List immutable local adapter releases and identify the active one |
 | `xacpx adapter uninstall <codex\|claude> <release-id>` | Remove one inactive, unreferenced release; refuses on uncertain state or orphan references |
 | `xacpx orphans kill --confirm` | Manually attempt fail-closed cleanup of durable Windows orphan records after operator review |
-| `xacpx session inspect <alias>` | Inspect the physical worker fence, generation, containment, and aliases sharing it |
-| `xacpx session recover <alias> --expected-generation <generation> [--accept-legacy-orphan-risk]` | Recover an offline worker fence after checking ownership evidence |
+| `xacpx mcp-stdio` | Serve the kernel MCP tool registry over stdio to an external MCP host |
 | `xacpx workspace list` | List workspaces registered on this machine |
 | `xacpx workspace add [name] [--raw]` | Register the current directory as a workspace; without `name`, uses the current directory name, and names with special characters are normalized automatically |
 | `xacpx workspace rm <name>` | Remove a workspace |
 | `xacpx later list` / `xacpx lt list` | List this machine's pending scheduled tasks in the terminal |
 | `xacpx later cancel <id>` / `xacpx lt cancel <id>` | Cancel a pending scheduled task in the terminal |
 
-The first time you run `xacpx start` or `xacpx run`, if there are no sessions, workspaces, or plugins, the CLI asks whether to register the current directory as a workspace and lets you choose a built-in agent template; after the service starts, it creates the initial session through the normal session-creation flow.
+The first time you run `xacpx start` or `xacpx run`, if there are no workspaces or plugins, the CLI asks whether to register the current directory as a workspace and lets you choose a built-in agent template. It then creates the initial Direct Thread through the normal `threads.create` path.
 
 `workspace` can also be abbreviated as `ws`:
 
@@ -64,23 +63,13 @@ xacpx ws list
 xacpx ws rm backend
 ```
 
-## `session` recovery CLI
+## `orphans` CLI
 
 ```bash
-xacpx session inspect backend
-xacpx session recover backend --expected-generation <generation-from-inspect>
-xacpx session recover backend --expected-generation <generation-from-inspect> --accept-legacy-orphan-risk
+xacpx orphans kill --confirm
 ```
 
-Stop the running foreground or background runtime before recovery. `recover` holds the runtime consumer lock and refuses while another runtime owns it. `inspect` is a point-in-time read. Both commands resolve the alias through the configured session transport and display the physical fence key and any other aliases sharing that fence; recovery affects that shared physical target.
-
-Recovery requires the exact inspected generation and a proven-gone worker identity, including discharged and spooled fences. Spooled fences also require readable residual records with none pending for that generation. Any Windows fence carrying Job evidence requires the canonical generation Job to be empty or absent and the supervisor to be provably gone; an attested admitted fence also requires its worker gone. A supervisor is only authorized to create its Job after the host has persisted its birth, so a claim with no recorded supervisor can never have acted, while a recorded supervisor that is still alive blocks recovery even if the Job is absent. Active or unknown evidence refuses recovery. Recovery is Windows-only: POSIX runtimes discharge their fences through the process-group gate. Claims without a Job name remain automatic-only.
-
-This CLI is not needed while the runtime is up: the online delete/close path applies the same proof from the quiescence probe and discharges the fence itself — a stale `claiming`/`owned` fence on a proven-gone owner, and a stale `admitted` fence once the supervisor is provably gone and the generation's Job is empty or absent (an attested record also needs its worker birth gone). Live, unknown, or Job-evidence-free records keep refusing there, which is when `recover` applies.
-
-Legacy admitted fences without Job evidence require `--accept-legacy-orphan-risk`, a proven-gone worker identity, and readable residual records with none pending. This explicitly accepts the risk that descendants outlived the recorded worker. The flag does not override live workers, unknown identities, malformed residual evidence, or incomplete Job containment proof.
-
-The commands use the runtime's normal fence directory settings. `--fence-dir <path>` overrides the fence directory; `--durable-dir <path>` selects its `worker-fences` child. Recovery writes an exclusive backup preserving the fence bytes and a separate JSON audit file before changing the fence. The audit records an attempt first and records `applied` only after retirement succeeds. Keep both files for diagnosis.
+This attempts fail-closed cleanup of durable Windows orphan records after operator review. It does not guess from a bare PID; records without handle-stable identity evidence require explicit recovery. There is no `xacpx session inspect/recover` command in the current CLI.
 
 ## `workspace` CLI
 
@@ -107,18 +96,17 @@ xacpx ws list
 xacpx ws rm frontend
 ```
 
-Once registered, you can use it directly in the Web workbench or a connected channel:
+Once registered, use it in the Web workbench, or create a Thread from a connected channel:
 
 ```text
-/ss codex --ws backend
-/ss new claude --ws frontend
+/thread new session my-project
 ```
 
-Note: `workspace add` always registers the **directory the terminal is currently in**. Without a name, it uses the current directory name as the workspace name. Names containing spaces, Chinese characters, etc. are normalized automatically to `[a-zA-Z0-9._-]+` (for example, the directory `My Project` is saved as `My-Project`), with `-2`, `-3` appended on collisions. To keep the original name, add `--raw`; afterwards `xacpx workspace rm`, `/ws rm`, and `--ws <name>` all need quoting, for example `xacpx workspace rm "My Project"`.
+Note: `workspace add` always registers the **directory the terminal is currently in**. Without a name, it uses the current directory name as the workspace name. Names containing spaces, Chinese characters, etc. are normalized automatically to `[a-zA-Z0-9._-]+` (for example, the directory `My Project` is saved as `My-Project`), with `-2`, `-3` appended on collisions. To keep the original name, add `--raw`; afterwards `xacpx workspace rm` and `--ws <name>` need quoting, for example `xacpx workspace rm "My Project"`.
 
-If a nonblank name loses all characters during normalization (for example, `测试项目`), its generated name is `workspace-<8hex>`, derived consistently from the trimmed original input. Different names can still collide, so the existing numeric suffix allocation also applies. Registered workspace names and directory paths are not renamed.
+If a nonblank name loses all characters during normalization (for example, `测试项目`), its generated name is `workspace-<8hex>`, derived consistently from the trimmed original input. Different names can still collide, so the existing numeric suffix allocation also applies. Registered workspace names and directory paths are not renamed. The CLI surface is `workspace list`, `workspace add`, and `workspace rm`; renaming a workspace is a Web/`workspaces.mutate` operation.
 
-`workspace rm` refuses to run while the xacpx daemon is running (or its state is indeterminate). The daemon keeps its own config snapshot and session bindings, and this terminal CLI has no control-IPC route to remove a workspace, so writing `config.json` behind it can race a live delegation. Use `/workspace rm` in the console or the Control API, or run `xacpx stop` first. Even with the daemon stopped, it refuses if `state.json` still contains sessions or worker bindings that reference the workspace; remove those through the daemon first.
+`workspace rm` refuses while the daemon is running or its state is indeterminate: the daemon keeps its own config snapshot, and the terminal CLI has no control-IPC route to remove a live workspace. Stop the daemon first, or remove it through the Web workbench / `workspaces.mutate` RPC. Even with the daemon stopped, removal refuses while SQLite still has Threads or profiles referencing the workspace; delete or move those first.
 
 ## `agent` CLI
 
@@ -149,7 +137,7 @@ hermes, iflow, kilocode, kimi, kiro, mcode, mux, octomind, omp,
 opencode, pool, qoder, qwen, reasonix, trae, zeroclaw
 ```
 
-Most templates only write `driver`. xacpx supplies exact npx pins for the managed `codex` and `claude` adapters; other launch commands come from the launch table in `src/acp/agent-registry.ts`. For example, `/agent add kimi` saves `{ "driver": "kimi" }`. `hermes` is not in that table, so xacpx injects a bundled ACP shim command at spawn time (nothing extra is written to config; see [config-reference.md](./config-reference.md) for details). `omp` and `reasonix` are also absent from the upstream table, but their native CLIs speak ACP via `<bin> acp`, so xacpx launches them directly. For config fields see [config-reference.md](./config-reference.md).
+Most templates only write `driver`. xacpx supplies exact npx pins for the managed `codex` and `claude` adapters; other launch commands come from the launch table in `src/acp/agent-registry.ts`. For example, `xacpx agent add kimi` saves `{ "driver": "kimi" }`. `hermes` is not in that table, so xacpx injects a bundled ACP shim command at spawn time (nothing extra is written to config; see [config-reference.md](./config-reference.md) for details). `omp` and `reasonix` are also absent from the upstream table, but their native CLIs speak ACP via `<bin> acp`, so xacpx launches them directly. For config fields see [config-reference.md](./config-reference.md).
 
 ## `adapter` CLI
 
@@ -188,7 +176,7 @@ Notes:
 - `--smoke` additionally runs a minimal real transport-level prompt check
 - `--agent` / `--workspace` only affect `--smoke`
 - Without `--smoke`, the related checks show as `SKIP`
-- `--fix` applies safe local repairs (runtime dir permissions, stale locks, invalid state records) and re-checks; state-mutating repairs are withheld while the daemon runs — see [doctor-command.md](./doctor-command.md)
+- `--fix` applies the two safe local repairs exposed by doctor (runtime directory permissions, stale daemon lock) and re-checks; everything else is report-only — see [doctor-command.md](./doctor-command.md)
 
 ## `update`
 

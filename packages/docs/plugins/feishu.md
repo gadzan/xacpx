@@ -120,22 +120,18 @@ While the agent is processing, the user can send any of: `stop`, `/stop`, `abort
 2. Renders a `Stopped` final state on the streaming card, or sends a `Stopped current task.` reply in static mode.
 3. Removes the typing reaction added to the user's original message.
 
-`/cancel <alias>` and `/stop <alias>` target a specific session's in-flight turn by alias — fuzzy alias resolution applies, the same as `/use`.
+`/cancel [runId]` targets the active Turn; the alias form and fuzzy session resolution were removed with the old Session model.
 
 ## Background execution semantics
 
-Each inbound prompt is **bound at dispatch time** to whatever session the chat is currently on, then runs on a **per-session lane**:
+Each chat is bound to one Thread. An inbound prompt becomes a Turn on that Thread and runs through the kernel scheduler:
 
-- **Different sessions run concurrently.** Switching to another session (`/use` / `/ss`) while a task is in flight lets you use the new session immediately — turns on different sessions do not block each other.
-- **Same-session turns serialize**, preserving order within a session.
-- **Switch and cancel commands preempt.** `/use`, `/ss`, `/cancel`, `/stop` run on a **control lane** and take effect immediately even while a prompt is running. The running prompt continues in the background.
+- Turns on the same Thread serialize through the WorkItem queue.
+- Different chats own different Threads and can run concurrently.
+- `/cancel` cancels the active Turn; it does not switch Threads.
+- Switching models/agents (`/switch`, `/model`, `/effort`) changes the next Turn target, not an in-flight Turn.
 
-When you switch away from a running session, its turn keeps executing. Feishu uses **"B-semantics"** (card-based):
-
-- The backgrounded session has its **own streaming card** that keeps refreshing **to completion in the chat timeline** — it is not gated or suppressed. The result stays on that card.
-- On completion, a short ping is sent to the chat: `✅ <alias> done` or `⚠️ <alias> failed`. Unlike the WeChat channel, there is **no `/use <alias> to view result` suffix** — there is nothing to replay because the card already holds the result.
-- Switching **back** to that session does **not** re-send the result.
-- `/sessions` marks sessions with an unfinished or unread background completion using `●`.
+Feishu uses card-based progress. The streaming card belongs to the current Turn; there is no separate background-session card to switch back to, and `/sessions` is not a Web or Feishu route.
 
 ## Permissions and fallback behavior
 

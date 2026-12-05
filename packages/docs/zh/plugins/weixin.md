@@ -27,14 +27,14 @@ xacpx channel login weixin
 ```
 :::
 
-## 第一个会话
+## 第一个 Thread
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
 /help
 ```
 
-之后直接发送普通文本即可向当前会话提问。
+之后直接发送普通文本即可向绑定的 Thread 提问。
 
 ## 管理
 

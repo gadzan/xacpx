@@ -1,11 +1,11 @@
 # AGENTS.md
 
-This file provides guidance to the AI agent when working with code in this repository.
+This file provides guidance to the AI agent when working with this repository.
 
 ## Build & Test Commands
 
 ```bash
-bun run build          # Build CLI to ./dist (outputs cli.js and bridge/bridge-main.js)
+bun run build          # Build CLI + plugin SDK to ./dist (cli.js, plugin-api.js, guards)
 npx tsc --noEmit       # Run TypeScript typecheck
 npm test               # Run typecheck, then all unit tests (tests/unit/**/*.test.ts)
 npm run test:unit      # Alias for above
@@ -28,7 +28,7 @@ A normal install is zero-config: `npm i -g @ganglion/xacpx` → `xacpx start`. `
 **Local dry-run (no channel needed):**
 
 ```bash
-bun run dry-run --chat-key wx:test -- "/session new demo --agent codex --ws backend" "/status"
+bun run dry-run --chat-key wx:test -- "/thread new direct demo" "/status"
 ```
 
 **Feature verification on the real surface (isolated daemon + hub + dashboard):**
@@ -49,16 +49,14 @@ node ./scripts/dev-channel-web.mjs --build   # build, link this checkout into th
 node ./dist/cli.js restart                   # daemon now loads packages/channel-web
 ```
 
-Iterate with `bun run build:channel-web && node ./dist/cli.js restart`, and go back to the published package with `node ./scripts/dev-channel-web.mjs --unlink`. Check `curl http://127.0.0.1:7138/api/instances` to confirm which build is loaded — the local instance reports `conversations.timeline.v1` only when the running code has the timeline probe, and without it the dashboard hides every conversation.
-
-See [`docs/local-web-plugin-dev.md`](docs/local-web-plugin-dev.md). Linking a plugin makes Node resolve `xacpx/plugin-api` from this checkout, so the script writes a shim into both trees; a missing shim makes every plugin fail to load and the daemon refuse to start.
+Iterate with `bun run build:channel-web && node ./dist/cli.js restart`, and go back to the published package with `node ./scripts/dev-channel-web.mjs --unlink`. Check `curl http://127.0.0.1:7138/api/instances` to confirm which build is loaded. See [`docs/local-web-plugin-dev.md`](docs/local-web-plugin-dev.md).
 
 _*Monorepo builds (packages/* are Bun workspaces):_*
 
 ```bash
 bun run build:packages       # Build root + all channel/relay packages
 bun run build:web            # Build the dashboard package (@ganglion/xacpx-web)
-bun run build:relay          # Build relay hub (depends on the dashboard and control-bridge packages)
+bun run build:relay          # Build relay hub
 bun run build:channel-relay  # Build relay channel plugin
 ```
 
@@ -66,41 +64,65 @@ bun run build:channel-relay  # Build relay channel plugin
 
 ### Core Purpose
 
-xacpx is an open-source, local-first AI coding workbench for multiple agents and multiple machines. The local Web workbench drives ACP agent sessions (Codex, Claude Code, and other ACP drivers) directly through xacpx's own native ACP runtime; optional channel plugins such as WeChat, Feishu, Yuanbao, Discord and Relay connect the same sessions from elsewhere.
+xacpx is an open-source, local-first AI coding workbench for multiple agents and multiple machines. The local Web workbench drives ACP agent sessions (Codex, Claude Code, and other ACP drivers) through xacpx's native ACP engine. Optional channel plugins (WeChat, Feishu, Yuanbao, Discord, Relay) and the Relay Hub connect the same workbench from elsewhere.
 
-### Execution Model (one engine, one transport)
+### Cordis Kernel
+
+The daemon is assembled as a Cordis plugin kernel in [`src/kernel/`](src/kernel/):
+
+- `bootXacpxKernel()` ([`bootstrap.ts`](src/kernel/bootstrap.ts)) mounts storage, the Thread engine, built-in blocks, the scheduler, MCP, optional third-party plugins, channels, and the RPC gateway.
+- `Context` exposes `ctx.rpc`, `ctx.runtimeEngine`, `ctx.threads`, `ctx.channelBridge`, `ctx.plugins`, `ctx.commands`, and (when the MCP block is mounted) `ctx.mcp`. Each service is owned by a Cordis fiber, so unloading a plugin disposes its RPCs, listeners, timers, and child resources automatically.
+- Kernel events: `thread/turn.before`, `thread/route` (replaceable routing decision), `thread/after-turn`, and `channel/register`.
+- Public SDK: [`src/plugin-api.ts`](src/plugin-api.ts) exports `Context`, `Service`, `defineRpc`, `s`, and kernel/thread event types. Third-party blocks are registered through `BootXacpxKernelOptions.plugins`; they are Cordis components, not separate npm channel packages.
+
+### Execution Model (one engine, in-process)
 
 There is exactly one way a turn runs:
 
-- **`BridgeTransport`** (`src/transport/bridge/`) is the only `SessionTransport`. It speaks a strict NDJSON request/response protocol to a bridge subprocess.
-- **`src/bridge/bridge-main.ts`** hosts **`RuntimeEngine`** (`src/bridge/engine/runtime-engine.ts`) and serves it through `BridgeServer`.
-- **`RuntimeEngine`** spawns a per-session **runtime worker** child process, which drives one ACP agent over **`src/acp/`** — xacpx's own ACP base built directly on `@agentclientprotocol/sdk`. Nothing shells out to a third-party CLI.
-- Sessions, bots, orchestration workers and chat commands all take this path; there is no second lane and no fallback.
+- `ctx.runtimeEngine` ([`src/kernel/runtime-service.ts`](src/kernel/runtime-service.ts)) owns one in-process `RuntimeEngine` ([`src/bridge/engine/runtime-engine.ts`](src/bridge/engine/runtime-engine.ts)).
+- `RuntimeSessionPool` keeps one `RuntimeSession` object per logical session. There is no bridge subprocess, no per-session worker process, and no NDJSON control plane.
+- Each `RuntimeSession` drives one ACP agent child process through xacpx's own ACP base ([`src/acp/`](src/acp/)), built directly on `@agentclientprotocol/sdk`. Nothing shells out to the retired `acpx` CLI.
+- The durable queue journal and the in-process scheduler remain the only retry/backpressure path. A crash in an ACP agent child is contained by the owning `RuntimeSession`, not by a supervisor process.
 
-`SessionTransport` exposes: `ensureSession`, `prompt`, `setMode`, `cancel`, `hasSession`, plus the lifecycle operations `releaseLogicalSession` / `deleteSession` / `removeSession`.
+`RuntimeEngine` exposes ensure/prompt/cancel/session lifecycle plus queue operators. There is no second execution lane.
 
-### Session Model
+### Thread Model
 
-There are two session concepts:
+All conversations, regardless of origin, are Threads in [`src/threads/`](src/threads/):
 
-1. **Logical session** (managed by `SessionService`) - tracks alias, agent, workspace, and chat context per user.
-2. **Transport session** - the named session the runtime worker drives; its ACP conversation (messages, tool parts, model/effort) is persisted in the native session store.
+- `ThreadKind` is `session`, `direct`, `group`, or `topic`.
+- A Turn is the user-visible request. It fans out into WorkItems (one per selected member), each of which is executed by lease-bound Attempts. Events form the append-only timeline; Receipts provide request-idempotency.
+- The Thread row carries the switch target (`agent`, optional `model`, `effort`, `executionInstanceId`), execution driver, workspace, `revision`, and `clearEpoch`. `threads.switch.set` changes the target without restarting the Thread.
+- `DefaultRouterPlugin` handles group/direct member selection and mentions; a `thread/route` hook registered with `{ prepend: true }` can decide before it (the first non-`undefined` decision wins), and an in-tree host can replace the component.
+- SQLite is the single store: `<xacpxHome>/xacpx.sqlite` (default `~/.xacpx/xacpx.sqlite`). The nine core tables are `workspaces`, `threads`, `profiles`, `members`, `turns`, `work_items`, `attempts`, `events`, and `receipts`. Channel chat bindings live in `channel_threads`; command idempotency in `channel_command_receipts`.
+- Native ACP conversation history (messages, tool parts, model/effort state) remains in `<core home>/acp-sessions/`, one JSON record per session key. `~/.acpx/sessions` belongs to the retired `acpx` CLI and is never read.
 
-`/session new` creates both. `/session attach` only creates the logical session and binds to an existing transport session. **Most bugs are mismatches between these two.**
+`/thread new` creates a Thread; `/thread use` binds the current chat; `/thread fork` copies history through a run boundary. `/session` is an alias for `/thread`.
+
+### RPC Surface
+
+- The contract is schema-first in [`packages/relay-protocol/src/rpc/`](packages/relay-protocol/src/rpc/): 44 typed core RPCs named `threads.*`, `turns.*`, `interactions.*`, `runtime.*`, `remote.*`, `workspaces.*`, `participants.*`, `policies.*`, `files.*`, `terminal.*`, `desktop.*`, `plugins.*`, and `settings.*`.
+- Plugins add their own `plugin.<id>.<method>` RPCs through `ctx.rpc.register(defineRpc(...), handler)`.
+- Transports: `POST /api/rpc` on channel-web, `POST /api/instances/:id/rpc` on Relay Hub, and `WS /ws/rpc` for realtime events (`thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed`).
+- Request/response envelopes are `{ ok: true, data }` or `{ ok: false, error, code }`. The retired 158-message control protocol is not part of the product surface.
+
+### Web Workbench
+
+[`packages/web/`](packages/web) is the single production UI. The entry route renders `views/WorkbenchView.vue`, which mounts `thread/WorkbenchShell.vue`. `thread/store.ts` holds per-thread panes and timelines, `thread/transport.ts` owns the one RPC socket, and `thread/PluginsPanel.vue` provides visual enable/disable plus configuration for kernel plugins. Legacy dashboard stores and views were deleted in Wave 4B.
 
 ### Config & State
 
-- Config (`~/.xacpx/config.json`) - transport, agents, workspaces. Written via `ConfigStore`.
-- State (`~/.xacpx/state.json`) - sessions, chat contexts. Written via `StateStore`.
-- Native session history - `<core home>/acp-sessions/` (`src/acp/acp-session-store.ts`, `<core home>` defaults to `~/.xacpx`), one JSON record per session key. `~/.acpx/sessions` belongs to the retired `acpx` CLI and is never read.
+- Config (`~/.xacpx/config.json`) — transport policy, agents, workspaces, channels, remote execution. Written via `ConfigStore`.
+- Runtime database (`~/.xacpx/xacpx.sqlite`) — Threads, Turns, WorkItems, Attempts, events, receipts, workspace registry, profiles, members, channel bindings.
+- Native session history (`~/.xacpx/acp-sessions/`) and runtime queue journals (`~/.xacpx/runtime/runtime-queue/`).
+- `~/.xacpx/state.json` is no longer the app state store. It survives only as a path recorded by daemon/consumer-lock metadata and legacy adapter tooling.
 
-`transport.type` is `"acpx-bridge"` only; a config file still holding the removed `"acpx-cli"` value is migrated on load rather than rejected. `transport.command`, `transport.engine` and `transport.queueOwnerTtlSeconds` no longer exist.
+`transport.type` is the historical `"acpx-bridge"` config key and remains accepted for compatibility. `transport.command`, `transport.engine`, and `transport.queueOwnerTtlSeconds` no longer exist.
 
 ### Runtime Lifecycle
 
-- Warm workers are kept per logical session; idle expiry is the runtime's own policy, not a third-party TTL setting.
-- Durable queue journals live under `~/.xacpx/runtime/runtime-queue/<logicalSessionId>.json` (see [`docs/runtime-queue.md`](docs/runtime-queue.md)).
-- A rejected or unsupported permission tuple fails closed: startup and session creation refuse rather than degrading into another execution lane.
+- Runtime sessions stay warm per logical key and cool on the engine's own idle policy, unless a durable queue has pending work.
+- A rejected or unsupported permission tuple fails closed: the runtime refuses to start a session and reports `RUNTIME_ENGINE_UNSUPPORTED` rather than degrading into another execution lane.
 - Orphan sweeps stay handle-bound (`src/transport/orphan-registry.ts`, `src/transport/windows-orphan-reaper.ts`) and only the daemon that owns the runtime may sweep.
 
 ### Managed ACP Adapters
@@ -110,10 +132,13 @@ There are two session concepts:
 
 ## Boundaries (where changes go)
 
-- Core channel infrastructure stays inside `src/channels/` — generic channel/plugin seams only. Every concrete channel, including WeChat, is a plugin package under `packages/channel-*` or an external npm plugin.
-- Command semantics live in `src/commands/` (parse + handlers + router).
-- Anything that touches the runtime engine goes through `src/transport/bridge/` and `src/bridge/engine/`; new ACP behaviour belongs in `src/acp/`.
-- Daemon lifecycle lives in `src/daemon/` and should remain compatible with `xacpx start/status/stop`.
+- Kernel composition, services, ports, and third-party plugin hosting live in `src/kernel/`.
+- Thread persistence, transitions, routing, scheduler, and RPC handlers live in `src/threads/`.
+- Command semantics live in `src/kernel/commands-plugin.ts`; channel plugins must not re-implement slash commands.
+- Anything that touches agent execution goes through `src/bridge/engine/`; new ACP behaviour belongs in `src/acp/`.
+- Core channel seams and shared platform-neutral helpers live in `src/channels/` and `src/channels/kit/`. Concrete channels are plugin packages under `packages/channel-*`.
+- Daemon lifecycle lives in `src/daemon/` and must remain compatible with `xacpx start/status/stop`.
+- RPC schemas and DTOs live in `packages/relay-protocol/`; the Web workbench consumes them through `packages/web/src/thread/`.
 - Windows process ownership and fail-closed orphan cleanup live in `src/transport/orphan-registry.ts` and `src/transport/windows-orphan-reaper.ts`; automatic kill paths must stay handle-bound.
 
 ## Docs to rely on (don't reverse-engineer from code first)
@@ -121,32 +146,26 @@ There are two session concepts:
 - Terminal CLI reference: [`docs/cli-reference.md`](docs/cli-reference.md)
 - Configuration schema and defaults: [`docs/config-reference.md`](docs/config-reference.md)
 - Feature verification stack (isolated daemon + hub + dashboard): [`docs/verification-stack.md`](docs/verification-stack.md)
-- WeChat command surface: [`docs/commands.md`](docs/commands.md)
+- Chat command surface: [`docs/commands.md`](docs/commands.md)
 - User-facing FAQ: [`docs/faq.md`](docs/faq.md)
 - Daemon subsystem: [`docs/daemon-module.md`](docs/daemon-module.md)
-- Commands module: [`docs/commands-module.md`](docs/commands-module.md)
-- MCP integration: [`docs/external-mcp.md`](docs/external-mcp.md)
-- Agent Messaging proposal: [`docs/superpowers/specs/2026-08-11-agent-messaging-design.md`](docs/superpowers/specs/2026-08-11-agent-messaging-design.md)
-- `xacpx doctor`: [`docs/doctor-command.md`](docs/doctor-command.md)
-- Control API: [`docs/control-module.md`](docs/control-module.md)
+- Commands block: [`docs/commands-module.md`](docs/commands-module.md)
+- Thread runtime: [`docs/conversation-runtime.md`](docs/conversation-runtime.md)
+- RPC surface: [`docs/control-module.md`](docs/control-module.md)
+- Durable queue: [`docs/runtime-queue.md`](docs/runtime-queue.md)
+- Plugin development (channels + kernel blocks): [`docs/plugin-development.md`](docs/plugin-development.md)
 - Relay Hub deployment: [`docs/relay-deployment.md`](docs/relay-deployment.md)
 - Relay Hub module: [`docs/relay-module.md`](docs/relay-module.md)
 - Relay release runbook: [`docs/relay-release.md`](docs/relay-release.md)
+- Relay Web workbench: [`docs/relay-web-module.md`](docs/relay-web-module.md)
 - Monorepo release automation (`scripts/release.mjs`: plan / apply / check / publish, version policy, derived-metadata table): [`docs/release-automation.md`](docs/release-automation.md)
-- Relay Web dashboard: [`docs/relay-web-module.md`](docs/relay-web-module.md)
-- Relay Hub RMUX terminal (process-owned): [`docs/superpowers/specs/2026-08-12-relay-web-rmux-process-owned-design.md`](docs/superpowers/specs/2026-08-12-relay-web-rmux-process-owned-design.md)
-- Relay RMUX terminal design (original lease-adopt): [`docs/superpowers/specs/2026-08-10-relay-web-rmux-terminal-design.md`](docs/superpowers/specs/2026-08-10-relay-web-rmux-terminal-design.md)
-- Discord channel plugin design (multi-account gateway, preview stream, table rendering): [`docs/superpowers/specs/2026-08-28-discord-channel-plugin-design-from-hy4.md`](docs/superpowers/specs/2026-08-28-discord-channel-plugin-design-from-hy4.md)
+- Discord channel plugin design: [`docs/superpowers/specs/2026-08-28-discord-channel-plugin-design-from-hy4.md`](docs/superpowers/specs/2026-08-28-discord-channel-plugin-design-from-hy4.md)
 - Code Wiki (architecture map): [`docs/code-wiki.md`](docs/code-wiki.md)
-- Runtime durable queue: [`docs/runtime-queue.md`](docs/runtime-queue.md)
 - Runtime permission: [`docs/runtime-permission.md`](docs/runtime-permission.md)
 - Runtime MCP: [`docs/runtime-mcp.md`](docs/runtime-mcp.md)
-- Instance desktop over RFB/VNC (setup, per-platform VNC servers, open-time errors): [`docs/desktop-rfb-setup.md`](docs/desktop-rfb-setup.md)
-- Conversation persistence + lifecycle: [`docs/conversation-runtime.md`](docs/conversation-runtime.md) (Direct, Group routing/handoff, and external channel bindings)
-- Automatic collaboration policy: [docs/conversation-runtime.md#bundled-adaptive-collaboration](docs/conversation-runtime.md#bundled-adaptive-collaboration)
-- Managed Conversation worktrees/integration: [`docs/conversation-runtime.md#managed-worktrees-and-explicit-integration-phase-10c`](docs/conversation-runtime.md#managed-worktrees-and-explicit-integration-phase-10c)
-- External Conversation channel binding/admission seam: [`docs/conversation-runtime.md#external-channel-bindings-pr10`](docs/conversation-runtime.md#external-channel-bindings-pr10)
-- Control / Relay Bot + Conversation public API: [`docs/control-module.md`](docs/control-module.md), [`docs/relay-module.md`](docs/relay-module.md)
+- Instance desktop over RFB/VNC: [`docs/desktop-rfb-setup.md`](docs/desktop-rfb-setup.md)
+- `xacpx doctor`: [`docs/doctor-command.md`](docs/doctor-command.md)
+
 ## Gotchas
 
 - **Version numbers and their derived metadata are generated, never hand-edited.** One release writes the same version into ~14 files (manifests, each compatible plugin's `peerDependencies.xacpx` and `minXacpxVersion`, the `@ganglion/xacpx-relay-protocol` ranges, the rmux-bridge platform versions, version literals baked into `tests/unit/packages/**`, and both lockfiles). A miss is green locally and fails only at tag-push time, when tags already exist and some packages may already be published. Use `node ./scripts/release.mjs apply` then `publish`; confirm with `check`. See [`docs/release-automation.md`](docs/release-automation.md).

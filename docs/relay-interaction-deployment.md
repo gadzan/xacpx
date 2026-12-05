@@ -1,5 +1,9 @@
 # Relay Interaction Deployment Runbook
 
+# Relay Interaction Deployment Runbook
+
+> **Historical design note (pre-Wave 2G).** The Direct Bot pane, `bot:<conversation>:<topic>` correlation, and `packages/web/src/stores/direct-bots.ts` no longer exist. Current interactions are Thread interactions with a `${threadId}:${turnId}:${workItemId}` id, settled by `interactions.respond` and delivered on `/ws/rpc`; see [RPC surface](./control-module.md) and [Thread runtime](./conversation-runtime.md). The authority and failure semantics below are kept as background for older deployments.
+
 How the **Direct Bot → relay hub → browser → human → back** interaction path is
 wired, what authority each Hop holds, and what happens when it breaks.
 

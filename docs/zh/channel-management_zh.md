@@ -7,7 +7,7 @@ xacpx 可以同时运行本地 Web 工作台和多个可选消息频道。所有
 - `feishu`：飞书频道，由 `@ganglion/xacpx-channel-feishu` 提供，使用飞书自建应用的 `App ID` / `App Secret`。
 - `yuanbao`：元宝频道，由 `@ganglion/xacpx-channel-yuanbao` 提供，使用 `appKey` / `appSecret`，内置元宝签名与 WebSocket gateway。
 - `discord`：Discord 频道，由 `@ganglion/xacpx-channel-discord` 提供，使用 Discord **Bot Token** 与 Gateway；机器人是「安装进服务器」，不是扫码配对。
-- `relay`：Relay Hub 连接器，由 `@ganglion/xacpx-channel-relay` 提供，把本机接入多机器 Web 看板。
+- `relay`：Relay Hub 连接器，由 `@ganglion/xacpx-channel-relay` 提供，把本机接入多机器 Web 工作台。
 
 日常用户可以从 README 的本地 Web 工作台开始。本文记录频道配置、配对、多账号管理与排错。
 
@@ -213,11 +213,12 @@ xacpx channel add feishu --no-restart
 把机器人加入会话后，在飞书里发送和微信相同的 xacpx 命令：
 
 ```text
-/ss codex -d /absolute/path/to/your/repo
+/thread new session my-project
+/help
 /help
 ```
 
-之后直接发送普通文本即可进入当前会话。
+之后直接发送普通文本即可进入当前 Thread。
 
 ---
 
@@ -380,7 +381,7 @@ xacpx restart
 
 > `xacpx plugin doctor` 对 Discord 只做**浅层配置诊断**（token 是否缺失 / 异常短、本地 `intents.messageContent` 是否为 false），**不是** live 的 token / Gateway 探测。真正是否连上，以 daemon 启动日志、机器人在 Discord 显示在线、以及一条测试消息能否往返为准。
 
-在 Discord 里用**已加入白名单的账号**发：`/help` → 有回复；`/ss codex -d /绝对路径/到/仓库` → 建 / 复用会话；再发普通文本 → 进入当前会话并收到 agent 回复。私聊不需要 @，服务器消息默认需要 @ 机器人（除非该频道 `requireMention=false`）。
+在 Discord 里用**已加入白名单的账号**发：`/help` → 有回复；`/thread new session my-project` → 创建 / 绑定会话；再发普通文本 → 进入当前会话并收到 agent 回复。私聊不需要 @，服务器消息默认需要 @ 机器人（除非该频道 `requireMention=false`）。
 
 ### Discord 多账号（同一频道多个机器人）
 
@@ -499,7 +500,7 @@ xacpx channel set-reply-mode feishu final
 xacpx restart
 ```
 
-`channels[].replyMode` 覆盖全局 `channel.replyMode`，但仍低于会话级 `/replymode`。优先级：会话覆盖 → 频道默认 → 全局默认 → `verbose`。`/config set channels.<id>.replyMode` 是运行时热改路径；`xacpx channel set-reply-mode` 改盘后需 `xacpx restart` 生效。
+`channels[].replyMode` 覆盖全局 `channel.replyMode`。优先级：频道默认 → 全局默认 → `verbose`。用 `xacpx channel set-reply-mode` 写入配置，之后需 `xacpx restart` 生效；当前没有运行时热改命令，也没有 Thread 级覆盖。
 
 完整字段说明见：[docs/config-reference.md](./config-reference_zh.md)。
 
@@ -573,10 +574,10 @@ xacpx channel rm feishu --account ops
 
 排错时一律用 `xacpx channel show feishu` 看每个账号是否被识别（`appSecret` 仍然脱敏为 `***`）。
 
-> ⚠️ **改 `defaultAccount` 会让旧 chatKey 失去路由**：state 文件里的会话保存的是 chatKey 前缀（如 `feishu:default:oc_xxx`）。如果你把 `defaultAccount` 从 `default` 改成别的值且**没**保留同名的 `accounts.default`，旧会话会因为 `feishu account "default" is not started` 而无法收发。两条出路：
+> ⚠️ **改 `defaultAccount` 会让旧 chatKey 失去路由**：`channel_threads` 行保存的是 chatKey 前缀（如 `feishu:default:oc_xxx`）。如果你把 `defaultAccount` 从 `default` 改成别的值且**没**保留同名的 `accounts.default`，旧 Thread 会因为 `feishu account "default" is not started` 而无法收发。两条出路：
 >
 > - 保留 `accounts.default`（推荐，零迁移）：`defaultAccount` 怎么改都行，只要 `accounts.default` 始终存在。
-> - 重新 attach 旧会话到新 accountId 的 chatKey 前缀，或直接清掉旧会话 state 重新开始。
+> - 删除旧的 `channel_threads` 绑定，把聊天重新绑到新的 Thread。
 
 ### 飞书 DM/群 准入策略
 

@@ -21,11 +21,11 @@ No. xacpx drives agents directly through its own native ACP runtime. Some histor
 
 ## How do I use agents on another machine?
 
-Run a Relay Hub, connect each machine with the Relay channel plugin, and open the dashboard. The Web workbench then shows every connected instance and lets a session run on the machine you choose. See [relay-module.md](./relay-module.md) and [channel-management.md](./channel-management.md).
+Run a Relay Hub, connect each machine with the Relay channel plugin, and open the Web workbench. It lists every connected instance and lets a Thread run on the machine you choose. See [relay-module.md](./relay-module.md) and [channel-management.md](./channel-management.md).
 
-## What if `/ss new` fails?
+## What if Thread creation fails?
 
-If session creation fails in the Web workbench or a connected channel, the most common cause is not a wrong `xacpx` command format, but that the agent itself could not start in that directory.
+If creating a Thread fails in the Web workbench or a connected channel, the most common cause is not a wrong `xacpx` command format, but that the agent itself could not start in that directory.
 
 Run the doctor probe, which reports the real cause (missing binary, missing credentials, wrong cwd, permission policy):
 
@@ -33,32 +33,24 @@ Run the doctor probe, which reports the real cause (missing binary, missing cred
 xacpx doctor --smoke --agent codex --workspace backend --verbose
 ```
 
-It also helps to confirm that the agent works on its own in that directory — start it once from a terminal (for example `codex`) and sign in.
+It also helps to confirm that the agent works on its own in that directory — start it once from a terminal (for example `codex`) and sign in. Then create a Thread with `/thread new session <title>` or from the Web sidebar.
 
-If the conversation you want already exists in the agent's own CLI, attach it instead of creating a new one:
+## How do I change the model, effort, or machine?
 
-```text
-/ssn codex --ws backend
-```
-
-Or attach a specific one by id:
+In the Web workbench use the Thread switch control. From chat:
 
 ```text
-/ssn attach <sessionId> -a demo --ws backend
+/model <modelId>
+/effort <level>
+/switch <agent> [model] [effort]
+/switch cancel
 ```
 
-See [native-sessions.md](./native-sessions.md).
+A model or effort change keeps the current execution machine. Moving to another machine uses the machine field in the Web switch control (`threads.switch.set` with an explicit `executionInstanceId`).
 
-## What is the `<id>` in `/mode <id>`?
+## What happened to `/mode`, `/permission`, and `/later`?
 
-The valid values for `/mode` depend on the agent you're currently using; `xacpx` does not normalize these values for you.
-
-Currently the more clearly known values are:
-
-- `codex`: `plan`
-- `cursor`: `agent`, `plan`, `ask`
-
-If you're unsure whether a value works, check the corresponding agent's docs first; if you get it wrong, you'll usually get an error such as an invalid argument.
+The current kernel does not register those commands. Model and effort control are `/model` and `/effort`; permissions are configured with `transport.permissionMode` / `transport.permissionPolicy` or answered through Thread interactions; `/later` is replaced by `/schedule` (`list`, `once`, `every`, `cron`, `delete`, `toggle`).
 
 ## Why does an adapter download fail with npm E404?
 
@@ -75,4 +67,4 @@ xacpx adapter registry set https://registry.npmjs.org/
 xacpx restart
 ```
 
-If company policy requires a private registry, ask its administrator to proxy or allowlist the `@agentclientprotocol` scope, then configure that registry with `xacpx adapter registry set <url>`. Put any registry-scoped token in `.npmrc`; xacpx rejects credentials embedded in the URL. `xacpx adapter check` is a quick way to verify that both managed packages are visible before creating another session.
+If company policy requires a private registry, ask its administrator to proxy or allowlist the `@agentclientprotocol` scope, then configure that registry with `xacpx adapter registry set <url>`. Put any registry-scoped token in `.npmrc`; xacpx rejects credentials embedded in the URL. `xacpx adapter check` is a quick way to verify that both managed packages are visible before creating another Thread.
