@@ -13,6 +13,7 @@ import {
 import { Service, symbols } from "cordis";
 
 import type { Context } from "../context";
+import { registerPluginAuthoringTools, type PluginAuthoringToolsOptions } from "./plugin-authoring-tools";
 
 export interface McpToolSpec {
   name: string;
@@ -54,15 +55,20 @@ function stringSchema(max = 100_000): ReturnType<typeof s.string> {
   return s.string().min(1).max(max);
 }
 
+export interface McpPluginOptions extends PluginAuthoringToolsOptions {
+  instanceId?: string;
+}
+
 /** In-process MCP tool registry consumed by ACP adapters and third-party plugins. */
 export class McpPlugin extends Service {
   static inject = ["rpc", "threads"] as const;
 
   private readonly entries = new Map<string, Entry>();
 
-  constructor(ctx: Context, private readonly options: { instanceId?: string } = {}) {
+  constructor(ctx: Context, private readonly options: McpPluginOptions = {}) {
     super(ctx, "mcp");
     this.registerBuiltins();
+    registerPluginAuthoringTools(this, this.ctx, this.options);
     this.ctx.rpc.register(listRpc, () => ({
       tools: this.listTools().map((tool) => ({ ...tool, inputSchema: (tool.inputSchema ?? {}) as JsonValue })),
     }));
@@ -106,7 +112,12 @@ export class McpPlugin extends Service {
       const value = await entry.handler(input ?? {}, context);
       return this.textResult(JSON.stringify(value) ?? "null");
     } catch (error) {
-      if (error instanceof RpcError || error instanceof SchemaError) return this.textResult(error.message, true);
+      if (error instanceof RpcError) {
+        return this.textResult(JSON.stringify({ error: { code: error.code, message: error.message } }), true);
+      }
+      if (error instanceof SchemaError) {
+        return this.textResult(JSON.stringify({ error: { code: "schema-error", message: error.message } }), true);
+      }
       throw error;
     }
   }
