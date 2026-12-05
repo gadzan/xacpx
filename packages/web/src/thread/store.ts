@@ -285,6 +285,7 @@ export function createThreadEngine(client: ThreadClient) {
   });
 
   const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
+  const eventListeners = new Set<(event: RealtimeEvent) => void>();
 
   let unsubscribe: (() => void) | null = null;
   let unsubscribeReconnect: (() => void) | null = null;
@@ -421,6 +422,7 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   function ingest(event: RealtimeEvent): void {
+    for (const listener of eventListeners) listener(event);
     if (event.type === "thread.event") {
       for (const p of Object.values(data.panes)) {
         if (p.instanceId !== event.instanceId || p.threadId !== event.threadId) continue;
@@ -475,6 +477,21 @@ export function createThreadEngine(client: ThreadClient) {
         dataBase64: event.dataBase64,
       };
     }
+  }
+
+  function subscribe(listener: (event: RealtimeEvent) => void): () => void {
+    ensureSubscription();
+    eventListeners.add(listener);
+    return () => { eventListeners.delete(listener); };
+  }
+
+  function onReconnect(listener: () => void): () => void {
+    ensureSubscription();
+    return client.onReconnect(listener);
+  }
+
+  function rpc<T = unknown>(name: string, input: unknown = {}): Promise<T> {
+    return pluginRpc<T>(client, name, input);
   }
 
   async function loadThread(scope: ThreadScope): Promise<Thread> {
@@ -1124,6 +1141,7 @@ export function createThreadEngine(client: ThreadClient) {
       ...panes.map((p) => loadThread(p)),
       ...panes.map((p) => loadTimeline(p)),
       ...panes.map((p) => loadInteractions(p)),
+      listPlugins(),
     ]);
   }
 
@@ -1153,11 +1171,15 @@ export function createThreadEngine(client: ThreadClient) {
     data.terminals = {};
     data.authRequired = false;
     commandLoads.clear();
+    eventListeners.clear();
   }
 
   return {
     data,
     client,
+    subscribe,
+    onReconnect,
+    rpc,
     pane,
     ensurePane,
     ingest,

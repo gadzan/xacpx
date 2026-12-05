@@ -5,7 +5,7 @@
 xacpx has two extension surfaces:
 
 - **Channel plugins** are npm packages that connect a messaging platform. A channel plugin exports an `XacpxPlugin` object (the legacy name `WeacpxPlugin` also works) declaring one or more `ChannelPluginDefinition` entries. When the daemon starts, it reads `plugins[]` from `~/.xacpx/config.json`, dynamically imports each enabled package from `~/.xacpx/plugins/node_modules/<plugin-name>`, and registers its channel factories and CLI providers.
-- **Kernel blocks** are Cordis components registered through `BootXacpxKernelOptions.plugins`. They add RPCs, slash commands, MCP tools, services, routing hooks, or channel registrations. Their lifecycle belongs to the kernel, and the Web workbench can enable, disable, and configure them at runtime.
+- **Kernel blocks** are Cordis components registered through `BootXacpxKernelOptions.plugins`. They add RPCs, slash commands, MCP tools, services, routing hooks, or channel registrations. Their lifecycle belongs to the kernel, and the Web workbench can enable, disable, and configure them at runtime. A block may also ship a browser module that extends the workbench UI.
 
 This reference covers the channel package contract and the kernel block contract. The repo-level source of truth is `docs/plugin-development.md`.
 
@@ -90,9 +90,50 @@ What this gives you:
 - Disabling the block through `plugins.set` or the Web `PluginsPanel` disposes its RPC, command, tool, and listeners in one effect.
 - Config passed on enable reaches the component constructor.
 
-> Kernel blocks are registered programmatically, in-tree or by an embedder. Channel plugins are the npm-installable surface today; `plugins.list` / `plugins.set` operate on whatever definitions the host registered.
+> Kernel blocks can be registered in-tree, by an embedder, or installed through the Plugin Center from npm or a local directory. `plugins.list` / `plugins.set` operate on the host registry; the kernel does not scan `config.json` for block definitions.
 
 > **Rename note (0.8.0):** imports come from `xacpx/plugin-api`. Prefer `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`; the legacy names remain recognized for published plugins.
+
+## Web workbench extensions
+
+A plugin can ship a browser module next to its kernel block. The workbench imports `webAssetUrl + "?v=" + webRevision`, loads optional `styleAssetUrl`, and calls `activate(ui)`. Disabling, reloading, or uninstalling the plugin removes every frontend registration and style.
+
+```ts
+export function activate(ui) {
+  ui.slot("topbar.right", (el) => { el.textContent = "My plugin"; });
+  ui.override("pane.empty", (el) => { el.textContent = "Plugin-owned empty state"; });
+  ui.messageRenderer("message", (el, ctx) => { el.textContent = ctx.event?.payload?.text ?? ""; });
+  ui.style(":root { --my-plugin-accent: #6d5dfc; }");
+  ui.registerView("board", { title: "Board", render: (el) => { el.textContent = "Board"; } });
+}
+```
+
+| SDK | Purpose |
+|---|---|
+| `slot` / `override` | Append to or replace a named region; returns cleanup from the renderer. |
+| `messageRenderer` | Own a message/event kind. |
+| `style` | Inject plugin-scoped CSS. |
+| `registerView` / `openDrawer` | Add a full view or right drawer. |
+| `toast` / `rpc` / `on` | Feedback, RPC access, and workbench events. |
+| `getState` / `effect` | Read workbench state and register cleanup. |
+
+The 20 slots are:
+
+- Top bar: `topbar.left`, `topbar.center`, `topbar.right`
+- Sidebar: `sidebar.top`, `sidebar.sections`, `sidebar.bottom`, `sidebar.thread-actions`
+- Pane: `pane.header.actions`, `pane.banner`, `pane.empty`
+- Timeline: `timeline.before`, `timeline.message-actions`, `timeline.after`
+- Composer: `composer.above`, `composer.toolbar`, `composer.below`
+- Whole surfaces: `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view`
+
+Every activation and render is isolated. A broken renderer shows an inline error card with **Disable plugin** and **Ask Agent to fix**; the repair action opens a Direct Thread with the stack. If activation is broken, open `?safe=1` to skip all plugin scripts/styles and recover from the Plugin Center or CLI:
+
+```bash
+xacpx plugin disable <id>
+xacpx plugin remove <id>
+```
+
+The Plugin Center's **Installed** tab handles enable/disable, reload, JSON Schema config, `loadError`, Web UI badges, and uninstall. **Marketplace** installs npm specs; **Local private** installs a directory or starts **Create a plugin with Agent**, which guides the Agent through `plugin_sdk_docs` → `plugin_scaffold` → code → `plugin_install_local`.
 
 ## Package shape
 

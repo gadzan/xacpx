@@ -9,6 +9,7 @@ import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "./ThreadComposer.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
+import PluginSlot from "./PluginSlot.vue";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import type { ThreadLocale } from "./text";
 
@@ -228,6 +229,7 @@ async function loadOlderTrace(): Promise<void> {
       :locale="locale"
     />
 
+    <PluginSlot name="pane.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
       {{ composerError }}
     </p>
@@ -278,9 +280,12 @@ async function loadOlderTrace(): Promise<void> {
       </dl>
     </aside>
 
+    <PluginSlot v-if="!pane?.events.length" name="pane.empty" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <ThreadTimeline
       :events="pane?.events ?? []"
       :notices="pane?.commandReplies ?? []"
+      :scope="scope"
+      :thread="pane?.thread ?? undefined"
       :kind="kind"
       :driver="store.driverFor(scope)"
       :loading="pane?.timelineLoading ?? false"
@@ -304,6 +309,8 @@ async function loadOlderTrace(): Promise<void> {
     <ThreadComposer
       :adapter="adapter"
       :commands="commands"
+      :scope="scope"
+      :thread="pane?.thread ?? undefined"
       :draft-key="`${scope.instanceId}:${scope.threadId}`"
       :locale="locale"
       :disabled="!pane?.thread"

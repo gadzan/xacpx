@@ -5,6 +5,7 @@ import type { Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
+import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
 const props = defineProps<{
@@ -176,6 +177,8 @@ function kindLabel(kind: ThreadKind): string {
       ><RefreshCw :size="16" :class="{ spinning: loading }" /></button>
     </header>
 
+    <PluginSlot name="sidebar.top" :context="{ scope: activeScope ?? undefined }" />
+    <PluginSlot name="sidebar.sections" :context="{ scope: activeScope ?? undefined }">
     <label class="thread-sidebar-search">
       <Search :size="15" aria-hidden="true" />
       <input
@@ -271,12 +274,15 @@ function kindLabel(kind: ThreadKind): string {
                   :aria-label="deleteKey === threadKey(instanceId, thread) ? t('confirmDeleteThread') : t('deleteThread')"
                   @click.stop="confirmDelete(instanceId, thread)"
                 ><Trash2 :size="14" /></button>
+                <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
               </div>
             </li>
           </ul>
         </template>
       </section>
     </div>
+    </PluginSlot>
+    <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
   </aside>
 </template>
 

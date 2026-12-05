@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -11,6 +11,8 @@ import ThreadPane from "./ThreadPane.vue";
 import ThreadSidebar from "./ThreadSidebar.vue";
 import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
+import PluginSlot from "./PluginSlot.vue";
+import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WorkbenchState } from "./plugin-ui";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
 import { i18n } from "../i18n";
@@ -101,6 +103,15 @@ onMounted(async () => {
     authReady.value = true;
   }
 });
+onMounted(() => {
+  if (!safeMode && !authGate.value) void pluginHost.refresh();
+  unsubscribePlugins = pluginHost.subscribe(() => {});
+  unsubscribeReconnect = store.onReconnect(() => { void pluginHost.refresh(); });
+});
+watch(authGate, (locked) => {
+  if (locked) void pluginHost.sync([]);
+  else if (!safeMode) void pluginHost.refresh();
+});
 const isMobile = useIsMobile();
 const focused = ref(0);
 const sidebarCollapsed = ref(false);
@@ -119,6 +130,33 @@ const activeTitle = computed(() => {
 });
 const hasPanes = computed(() => panes.value.length > 0);
 const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
+const safeMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("safe") === "1";
+const workbenchState = computed<WorkbenchState>(() => ({
+  safeMode,
+  activeScope: activeScope.value,
+  activeView: pluginHost.activeView.value,
+  locale: activeLocale.value,
+  theme: dark.value ? "dark" : "light",
+}));
+const workbenchContext = computed(() => ({
+  state: workbenchState.value,
+  scope: activeScope.value ?? undefined,
+  thread: activeScope.value ? store.pane(activeScope.value)?.thread : undefined,
+}));
+const pluginHost: PluginUIHost = new PluginUIHost({
+  store,
+  safeMode,
+  getState: () => workbenchState.value,
+  onDisable: disablePlugin,
+  onRepair: repairPlugin,
+});
+provide(PLUGIN_UI_HOST_KEY, pluginHost);
+const viewHost = ref<HTMLElement | null>(null);
+const drawerHost = ref<HTMLElement | null>(null);
+let viewCleanup: (() => void) | undefined;
+let drawerCleanup: (() => void) | undefined;
+let unsubscribePlugins: (() => void) | undefined;
+let unsubscribeReconnect: (() => void) | undefined;
 
 watch(activeScope, (scope) => emit("active-scope", scope), { immediate: true });
 
@@ -191,6 +229,85 @@ function created(payload: { scope: ThreadScope }): void {
 function openTool(next: ToolKind): void {
   tool.value = tool.value === next ? null : next;
 }
+
+async function startAgentTask(title: string, prompt: string): Promise<void> {
+  const instanceId = activeScope.value?.instanceId ?? store.data.remoteInstances[0]?.instanceId;
+  if (!instanceId) {
+    pluginHost.toast("No instance is available for the Agent.");
+    return;
+  }
+  try {
+    const thread = await store.createThread({ instanceId, kind: "direct", title });
+    const scope = { instanceId, threadId: thread.id };
+    openScope(scope, true);
+    await store.send(scope, { text: prompt });
+  } catch (error) {
+    pluginHost.toast(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function disablePlugin(pluginId: string): Promise<void> {
+  try {
+    await store.setPlugin(pluginId, false);
+    await pluginHost.refresh();
+    pluginHost.toast(`Disabled ${pluginId}`);
+  } catch (error) {
+    pluginHost.toast(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function repairPlugin(pluginId: string, error: unknown): Promise<void> {
+  const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+  await startAgentTask(
+    `Fix plugin ${pluginId}`,
+    `Repair the xacpx Web UI plugin "${pluginId}". Its frontend activation or slot renderer failed. `
+      + "Use plugin_sdk_docs and the local plugin tools, fix the code, then reinstall/reload it and verify the workbench. "
+      + `\n\nError stack:\n${detail}`,
+  );
+}
+
+function createWithAgent(): void {
+  void startAgentTask(
+    "Create an xacpx plugin",
+    "Help me create a private xacpx plugin with a Web workbench UI. "
+      + "First call plugin_sdk_docs, then plugin_scaffold, write the plugin code, and use plugin_install_local to install it from a local directory so it hot-loads immediately. "
+      + "Ask me for the plugin purpose and local path if they are not clear. Verify the installed plugin in the workbench when done.",
+  );
+}
+
+function renderPluginSurfaces(): void {
+  viewCleanup?.();
+  drawerCleanup?.();
+  viewCleanup = undefined;
+  drawerCleanup = undefined;
+  if (pluginHost.activeView.value && viewHost.value) {
+    viewCleanup = pluginHost.render("view", pluginHost.activeView.value, viewHost.value, workbenchContext.value);
+  }
+  if (pluginHost.drawer.value && drawerHost.value) {
+    drawerCleanup = pluginHost.render("drawer", String(pluginHost.drawer.value.id), drawerHost.value, workbenchContext.value);
+  }
+}
+
+watch(
+  [
+    () => pluginHost.activeView.value,
+    () => pluginHost.drawer.value?.id,
+    () => pluginHost.revision.value,
+    () => activeScope.value?.threadId,
+    () => activeLocale.value,
+    () => dark.value,
+    () => (activeScope.value ? store.pane(activeScope.value)?.thread?.revision : undefined),
+  ],
+  () => { void nextTick(renderPluginSurfaces); },
+  { flush: "post" },
+);
+onBeforeUnmount(() => {
+  unsubscribePlugins?.();
+  unsubscribeReconnect?.();
+  viewCleanup?.();
+  drawerCleanup?.();
+  pluginHost.dispose();
+});
 </script>
 
 <template>
@@ -198,6 +315,16 @@ function openTool(next: ToolKind): void {
     <LoginView />
   </div>
   <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile }">
+    <div v-if="safeMode" class="workbench-safe" data-test="workbench-safe-mode" role="status">
+      Safe mode is on. Plugin scripts and styles are skipped. CLI recovery: <code>xacpx plugin remove &lt;id&gt;</code>
+    </div>
+    <div v-if="pluginHost.failures.value.length" class="workbench-plugin-failures" data-test="plugin-load-failures">
+      <div v-for="failure in pluginHost.failures.value" :key="failure.pluginId">
+        <span>Plugin <code>{{ failure.pluginId }}</code> failed to load.</span>
+        <button type="button" @click="disablePlugin(failure.pluginId)">Disable</button>
+        <button type="button" @click="repairPlugin(failure.pluginId, failure.message)">Ask Agent</button>
+      </div>
+    </div>
     <div
       v-if="isMobile && mobileSidebarOpen"
       class="workbench-backdrop"
@@ -228,9 +355,22 @@ function openTool(next: ToolKind): void {
             <PanelLeftOpen v-else :size="17" />
           </button>
           <span class="workbench-title" data-test="workbench-title">{{ activeTitle }}</span>
+          <PluginSlot name="topbar.left" :context="workbenchContext" />
         </div>
 
-        <nav v-if="panes.length > 1" class="workbench-pane-tabs" :aria-label="t('openPanes')">
+        <PluginSlot name="topbar.center" :context="workbenchContext">
+          <nav v-if="pluginHost.views.value.length" class="workbench-pane-tabs" aria-label="Plugin views" data-test="plugin-view-tabs">
+            <button
+              v-for="view in pluginHost.views.value"
+              :key="view.id"
+              type="button"
+              class="workbench-pane-tab"
+              :class="{ active: pluginHost.activeView.value === view.id }"
+              :data-test="`plugin-view-${view.id}`"
+              @click="pluginHost.setActiveView(pluginHost.activeView.value === view.id ? null : view.id)"
+            >{{ view.icon }} {{ view.title }}</button>
+          </nav>
+          <nav v-if="panes.length > 1" class="workbench-pane-tabs" :aria-label="t('openPanes')">
           <button
             v-for="(scope, index) in panes"
             :key="scopeKey(scope)"
@@ -242,7 +382,8 @@ function openTool(next: ToolKind): void {
           >
             {{ store.pane(scope)?.thread?.title ?? scope.threadId }}
           </button>
-        </nav>
+          </nav>
+        </PluginSlot>
 
         <div class="workbench-toolbar-group">
           <button
@@ -294,78 +435,105 @@ function openTool(next: ToolKind): void {
           <button type="button" class="workbench-new" data-test="workbench-new" @click="openCreate('session')">
             <Plus :size="15" /> {{ t('newThread') }}
           </button>
+          <PluginSlot name="topbar.right" :context="workbenchContext" />
         </div>
       </header>
 
-      <div class="workbench-body">
-        <div v-if="!hasPanes && !tool" class="workbench-empty" data-test="workbench-empty">
-          <h2>{{ t('emptyTitle') }}</h2>
-          <p>{{ t('emptyBody') }}</p>
-          <button type="button" class="workbench-new" @click="openCreate('session')"><Plus :size="15" /> {{ t('newSession') }}</button>
-        </div>
+      <PluginSlot name="workbench.view" :context="workbenchContext">
+        <div class="workbench-body">
+          <div v-if="pluginHost.activeView.value" ref="viewHost" class="workbench-plugin-view" data-test="plugin-view-surface" />
 
-        <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile }">
-          <section
-            v-for="(scope, index) in panes"
-            :key="scopeKey(scope)"
-            class="workbench-pane"
-            :class="{ focused: focused === index, dragging: dragFrom === index }"
-            :data-test="`workbench-pane-${index}`"
-            @click="focus(index)"
-            @dragover.prevent
-            @drop.prevent="onDrop(index)"
-          >
-            <header
-              class="workbench-pane-bar"
-              draggable="true"
-              @dragstart="onDragStart(index)"
-              @dragend="dragFrom = null"
-            >
-              <span class="workbench-drag" aria-hidden="true">⋮⋮</span>
-              <span class="workbench-pane-title">{{ store.pane(scope)?.thread?.title ?? scope.threadId }}</span>
-              <button
-                type="button"
-                class="workbench-icon danger"
-                :data-test="`workbench-pane-close-${index}`"
-                :aria-label="t('closePane')"
-                @click.stop="closePane(index)"
-              ><X :size="14" /></button>
-            </header>
-            <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" />
-          </section>
-        </div>
+          <template v-else>
+            <div v-if="!hasPanes && !tool" class="workbench-empty" data-test="workbench-empty">
+              <h2>{{ t('emptyTitle') }}</h2>
+              <p>{{ t('emptyBody') }}</p>
+              <button type="button" class="workbench-new" @click="openCreate('session')"><Plus :size="15" /> {{ t('newSession') }}</button>
+            </div>
 
-        <section v-if="tool" class="workbench-tool-panel" :data-test="`workbench-tool-panel-${tool}`">
-          <header class="workbench-tool-panel-header">
-            <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
-            <button type="button" class="workbench-icon" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
-          </header>
-          <div class="workbench-tool-panel-body">
-            <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
-            <ThreadTerminal
-              v-else-if="tool === 'terminal' && activeScope"
-              :store="store"
-              :scope="activeScope"
-              :locale="activeLocale"
-            />
-            <slot v-else-if="tool === 'desktop' && $slots.desktop" name="desktop" :scope="activeScope" />
-            <ThreadDesktop
-              v-else-if="tool === 'desktop' && activeScope"
-              :store="store"
-              :scope="activeScope"
-              :locale="activeLocale"
-            />
-          </div>
-        </section>
-      </div>
+            <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile }">
+              <section
+                v-for="(scope, index) in panes"
+                :key="scopeKey(scope)"
+                class="workbench-pane"
+                :class="{ focused: focused === index, dragging: dragFrom === index }"
+                :data-test="`workbench-pane-${index}`"
+                @click="focus(index)"
+                @dragover.prevent
+                @drop.prevent="onDrop(index)"
+              >
+                <header
+                  class="workbench-pane-bar"
+                  draggable="true"
+                  @dragstart="onDragStart(index)"
+                  @dragend="dragFrom = null"
+                >
+                  <span class="workbench-drag" aria-hidden="true">⋮⋮</span>
+                  <span class="workbench-pane-title">{{ store.pane(scope)?.thread?.title ?? scope.threadId }}</span>
+                  <button
+                    type="button"
+                    class="workbench-icon danger"
+                    :data-test="`workbench-pane-close-${index}`"
+                    :aria-label="t('closePane')"
+                    @click.stop="closePane(index)"
+                  ><X :size="14" /></button>
+                </header>
+                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" />
+              </section>
+            </div>
+
+            <section v-if="tool" class="workbench-tool-panel" :data-test="`workbench-tool-panel-${tool}`">
+              <header class="workbench-tool-panel-header">
+                <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
+                <button type="button" class="workbench-icon" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
+              </header>
+              <div class="workbench-tool-panel-body">
+                <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
+                <ThreadTerminal
+                  v-else-if="tool === 'terminal' && activeScope"
+                  :store="store"
+                  :scope="activeScope"
+                  :locale="activeLocale"
+                />
+                <slot v-else-if="tool === 'desktop' && $slots.desktop" name="desktop" :scope="activeScope" />
+                <ThreadDesktop
+                  v-else-if="tool === 'desktop' && activeScope"
+                  :store="store"
+                  :scope="activeScope"
+                  :locale="activeLocale"
+                />
+              </div>
+            </section>
+          </template>
+          <PluginSlot name="panel.bottom" :context="workbenchContext" />
+        </div>
+      </PluginSlot>
     </main>
 
     <aside v-if="pluginsOpen" class="workbench-plugins" data-test="workbench-plugins">
       <button type="button" class="workbench-plugins-close" :aria-label="t('closePlugins')" @click="pluginsOpen = false">
         <X :size="16" />
       </button>
-      <PluginsPanel :store="store" :instance-id="activeScope?.instanceId" />
+      <PluginSlot name="drawer.right" :context="workbenchContext" />
+      <PluginsPanel :store="store" :instance-id="activeScope?.instanceId" @create-with-agent="createWithAgent" />
     </aside>
+
+    <div v-if="pluginHost.drawer.value" class="workbench-extension-drawer" data-test="plugin-drawer">
+      <header>
+        <strong>{{ pluginHost.drawer.value.title }}</strong>
+        <button type="button" class="workbench-icon" aria-label="Close plugin drawer" @click="pluginHost.closeDrawer()"><X :size="15" /></button>
+      </header>
+      <div ref="drawerHost" class="workbench-extension-drawer-body" />
+    </div>
+
+    <div class="workbench-toasts" aria-live="polite" data-test="plugin-toasts">
+      <div v-for="toast in pluginHost.toasts.value" :key="toast.id" class="workbench-toast">
+        <span>{{ toast.text }}</span>
+        <button v-if="toast.action" type="button" @click="pluginHost.runToastAction(toast.id)">{{ toast.action.label }}</button>
+        <button type="button" aria-label="Dismiss notification" @click="pluginHost.dismissToast(toast.id)">×</button>
+      </div>
+    </div>
+
+    <PluginSlot name="modal.overlay" :context="workbenchContext" />
 
     <ThreadDialog
       :open="dialogOpen"
@@ -618,6 +786,86 @@ function openTool(next: ToolKind): void {
   min-height: 0;
   overflow: auto;
 }
+.workbench-safe,
+.workbench-plugin-failures {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 44;
+  padding: 0.375rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  color: var(--fg);
+  font-size: 0.75rem;
+}
+.workbench-plugin-failures > div {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.125rem 0;
+}
+.workbench-plugin-failures button,
+.workbench-toast button {
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.125rem 0.375rem;
+  font: inherit;
+  cursor: pointer;
+}
+.workbench-plugin-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.workbench-extension-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  width: min(28rem, 92vw);
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: -1rem 0 3rem color-mix(in srgb, var(--bg) 45%, transparent);
+}
+.workbench-extension-drawer > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.5rem;
+  padding: 0 0.625rem;
+  border-bottom: 1px solid var(--border);
+}
+.workbench-extension-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.workbench-toasts {
+  position: fixed;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 60;
+  display: grid;
+  gap: 0.375rem;
+  max-width: min(24rem, 92vw);
+}
+.workbench-toast {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: 0 0.5rem 1.5rem color-mix(in srgb, black 18%, transparent);
+  font-size: 0.75rem;
+}
+.workbench-toast span { flex: 1; }
 @media (max-width: 1023px) {
   .workbench-sidebar {
     position: fixed;

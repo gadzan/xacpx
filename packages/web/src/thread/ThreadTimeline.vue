@@ -4,12 +4,16 @@ import type { ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
 import { adapterFor } from "./kind-adapters";
+import PluginSlot from "./PluginSlot.vue";
 import type { ThreadCommandNotice } from "./types";
+import type { ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
   events: ThreadEvent[];
   notices?: ThreadCommandNotice[];
+  scope?: ThreadScope;
+  thread?: unknown;
   kind: ThreadKind;
   driver?: string | null;
   loading?: boolean;
@@ -71,6 +75,7 @@ function streaming(event: ThreadEvent, index: number): boolean {
 
 <template>
   <section class="thread-timeline" data-test="thread-timeline" aria-live="polite">
+    <PluginSlot name="timeline.before" :context="{ scope, thread, threadId: events[0]?.threadId }" />
     <button
       v-if="hasMore || loadingOlder"
       type="button"
@@ -89,26 +94,29 @@ function streaming(event: ThreadEvent, index: number): boolean {
 
     <ol v-else class="thread-timeline-list">
       <li v-for="(event, index) in events" :key="event.id" :data-event-id="event.id" :data-event-seq="event.seq">
-        <template v-if="event.kind === 'message'">
-          <TranscriptRow
-            :row-id="event.id"
-            :driver="driver ?? undefined"
-            :speaker="messageOwn(event) ? undefined : messageSpeaker(event)"
-            :own="messageOwn(event)"
-            :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
-          >
-            <StreamMarkdown :text="messageText(event)" :streaming="streaming(event, index)" />
-          </TranscriptRow>
-        </template>
-        <details v-else class="thread-event" data-test="thread-event">
-          <summary class="thread-event-summary">
-            <span class="thread-event-kind">{{ event.kind }}</span>
-            <span class="thread-event-title">{{ eventSummary(event) }}</span>
-            <span class="thread-event-source">{{ eventSource(event) }}</span>
-            <span class="thread-event-seq">#{{ event.seq }}</span>
-          </summary>
-          <pre class="thread-event-payload">{{ detail(event) }}</pre>
-        </details>
+        <PluginSlot :name="event.kind" message :context="{ scope, thread, event }">
+          <template v-if="event.kind === 'message'">
+            <TranscriptRow
+              :row-id="event.id"
+              :driver="driver ?? undefined"
+              :speaker="messageOwn(event) ? undefined : messageSpeaker(event)"
+              :own="messageOwn(event)"
+              :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
+            >
+              <StreamMarkdown :text="messageText(event)" :streaming="streaming(event, index)" />
+            </TranscriptRow>
+          </template>
+          <details v-else class="thread-event" data-test="thread-event">
+            <summary class="thread-event-summary">
+              <span class="thread-event-kind">{{ event.kind }}</span>
+              <span class="thread-event-title">{{ eventSummary(event) }}</span>
+              <span class="thread-event-source">{{ eventSource(event) }}</span>
+              <span class="thread-event-seq">#{{ event.seq }}</span>
+            </summary>
+            <pre class="thread-event-payload">{{ detail(event) }}</pre>
+          </details>
+        </PluginSlot>
+        <PluginSlot name="timeline.message-actions" :context="{ scope, thread, event }" />
       </li>
     </ol>
 
@@ -118,6 +126,7 @@ function streaming(event: ThreadEvent, index: number): boolean {
         <StreamMarkdown :text="notice.text" />
       </li>
     </ul>
+    <PluginSlot name="timeline.after" :context="{ scope, thread, threadId: events[0]?.threadId }" />
   </section>
 </template>
 

@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { Activity, Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import ThreadSwitchControl from "./ThreadSwitchControl.vue";
+import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
 import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
@@ -143,6 +144,7 @@ const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.
           :aria-label="archived ? 'Unarchive thread' : 'Archive thread'"
           @click="emit('archive', !archived)"
         ><Archive :size="16" /></button>
+        <PluginSlot name="pane.header.actions" :context="{ scope, thread: thread ?? undefined }" />
       </div>
     </div>
 

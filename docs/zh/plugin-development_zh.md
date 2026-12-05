@@ -1,6 +1,6 @@
 # xacpx 插件开发参考
 
-> 面向开发者的两类扩展面：**频道插件**（连接消息平台的 npm 包）与 **内核 block**（组合服务、RPC、命令、MCP 工具与 Thread 钩子的 Cordis 组件）。
+> 面向开发者的两类扩展面：**频道插件**（连接消息平台的 npm 包）与 **内核 block**（组合服务、RPC、命令、MCP 工具与 Thread 钩子的 Cordis 组件）。内核 block 还可以附带 **Web 工作台模块**，改造 UI 的任意区域。
 > 用户向导请看 [docs/channel-management.md](./channel-management_zh.md)。
 
 `xacpx` 有两层插件：
@@ -16,6 +16,7 @@
 
 - [谁应该看这份文档](#谁应该看这份文档)
 - [内核 block：组合工作台](#内核-block组合工作台)
+- [Web 工作台扩展宿主](#web-工作台扩展宿主)
 - [快速开始：最小可运行频道插件](#快速开始最小可运行频道插件)
 - [工程结构](#工程结构)
 - [1. 插件入口：`XacpxPlugin`](#1-插件入口xacpxplugin)
@@ -156,7 +157,93 @@ const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
 - 通过 `plugins.set` 或 Web `PluginsPanel` 禁用 block，会在一个 effect 中销毁它的 RPC、命令、工具与监听器。
 - 同一套 `plugins.list` / `plugins.set` 契约驱动 Web 面板；启用时 config 会传给组件。
 
-> 内核 block 目前以编程方式注册（in-tree，或由嵌入方引入内核）。频道插件才是今天可通过 npm 安装的插件面。`plugins.list` / `plugins.set` 与 Web `PluginsPanel` 只操作宿主已注册的定义，不会从 `config.json` 自动发现 block。
+> 内核 block 可以在 in-tree 注册、由嵌入方注册，或通过插件中心从 npm / 本地目录安装。`plugins.list` / `plugins.set` 与 Web `PluginsPanel` 操作宿主注册表；内核不会直接扫描 `config.json` 寻找 block 定义。
+
+---
+
+## Web 工作台扩展宿主
+
+插件可以在内核 block 之外附带一个浏览器模块。插件启用时，工作台从插件 manifest 读取 `webAssetUrl`（以及可选的 `styleAssetUrl`），以 `webAssetUrl + "?v=" + webRevision` 动态导入模块，并调用导出的 `activate(ui)`。修订号查询参数让热重载保持确定；禁用、重载或卸载插件会销毁整个前端作用域。
+
+```ts
+// dist/web.js —— 不需要 Vue 构建步骤
+export function activate(ui) {
+  ui.slot("topbar.right", (el, ctx) => {
+    const button = document.createElement("button");
+    button.textContent = `Board for ${ctx.scope?.threadId ?? "all threads"}`;
+    el.append(button);
+  });
+
+  ui.override("pane.empty", (el) => {
+    el.textContent = "这个插件接管了 Thread 空状态。";
+  });
+
+  ui.messageRenderer("message", (el, ctx) => {
+    el.textContent = ctx.event?.payload?.text ?? "";
+  });
+
+  ui.style("[data-xacpx-plugin-board] { --board-accent: #6d5dfc; }");
+  ui.registerView("board", {
+    title: "Board",
+    render: (el) => { el.textContent = "独立的插件视图"; },
+  });
+
+  const timer = setInterval(() => ui.toast("still alive"), 30_000);
+  ui.effect(() => clearInterval(timer));
+}
+```
+
+### SDK 接口
+
+| 方法 | 用途 |
+|---|---|
+| `ui.slot(name, render)` | 向具名工作台区域追加原生 DOM。`render(el, ctx)` 可返回清理函数。 |
+| `ui.override(name, render)` | 替换区域原生内容；禁用插件后立即恢复。 |
+| `ui.messageRenderer(kind, render)` | 接管某种 message 或 event 的渲染。 |
+| `ui.style(css)` | 插入带 `data-xacpx-plugin` 的 `<style>`，卸载时删除。 |
+| `ui.registerView(id, { title, icon?, render })` | 注册完整工作台视图/Tab。 |
+| `ui.openDrawer(title, render)` | 打开隔离的右侧抽屉。 |
+| `ui.toast(message, { duration?, action? })` | 显示轻量提示，可附带操作。 |
+| `ui.rpc(name, input)` | 通过工作台传输调用任意核心或插件 RPC。 |
+| `ui.on(event, fn)` | 订阅工作台事件，返回取消订阅函数。 |
+| `ui.getState()` | 读取 `{ safeMode, activeScope, activeView, locale, theme }`。 |
+| `ui.effect(cleanup)` | 为定时器或其他外部资源注册显式清理。 |
+
+监听器与定时器请使用 `ui.on` / `ui.effect`。插件禁用或重载时，宿主会停止插件的 Vue `EffectScope`，执行全部清理函数，移除所有 Slot/Override/MessageRenderer/View 注册，并删除插件样式。
+
+### 20 个具名 Slot
+
+| 区域 | Slot 名称 |
+|---|---|
+| 顶栏 | `topbar.left`、`topbar.center`、`topbar.right` |
+| 侧边栏 | `sidebar.top`、`sidebar.sections`、`sidebar.bottom`、`sidebar.thread-actions` |
+| Thread 面板 | `pane.header.actions`、`pane.banner`、`pane.empty` |
+| 时间线 | `timeline.before`、`timeline.message-actions`、`timeline.after` |
+| 输入区 | `composer.above`、`composer.toolbar`、`composer.below` |
+| 抽屉与整页视图 | `drawer.right`、`panel.bottom`、`modal.overlay`、`workbench.view` |
+
+`timeline.message-actions` 为每个事件渲染，接收 `{ event }`；`sidebar.thread-actions` 接收 `{ scope, thread }`。其他 Thread Slot 接收当前 `{ scope, thread }`。宿主会把这些 context 与 `ui.getState()` 合并。
+
+### 故障隔离与急救
+
+每个插件的激活与每个 Slot 渲染都相互隔离。渲染失败只会在该区域替换为紧凑错误卡，提供 **Disable plugin** 与 **Ask Agent to fix**；工作台其余部分继续可用。修复操作会打开一个 Direct Thread，把错误堆栈交给 Agent 修复并重新安装。
+
+如果插件在激活阶段崩溃，使用 `?safe=1` 打开工作台。安全模式跳过所有插件前端脚本与样式，显示 CLI 急救提示，并保留插件中心可用。
+
+```bash
+xacpx plugin disable <id>   # 立即停用插件
+xacpx plugin remove <id>    # 界面不可用时卸载
+```
+
+### 插件中心与 Agent 创建流程
+
+工作台插件中心有三个 Tab：
+
+- **已安装** —— 启停、重载、根据 JSON Schema 配置、查看 `loadError`、识别 Web UI 标签、卸载。
+- **插件市场** —— 通过 `plugin.market.install { kind: "npm", spec }` 安装官方插件或任意 npm 包。
+- **本地私有** —— 通过 `plugin.market.install { kind: "local", path }` 安装本地目录，或点击 **用 Agent 创造插件**。
+
+Agent 快捷入口会创建 Direct Thread 并发送引导提示：先调用 `plugin_sdk_docs`，再调用 `plugin_scaffold`，写代码，最后调用 `plugin_install_local` 现场热安装。Agent 完成后应在工作台验证结果。
 
 ---
 

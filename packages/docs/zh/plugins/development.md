@@ -5,7 +5,7 @@
 xacpx 有两类扩展面：
 
 - **频道插件**：连接消息平台的 npm 包。默认导出 `XacpxPlugin` 对象（兼容旧名 `WeacpxPlugin`），其中声明一个或多个 `ChannelPluginDefinition`。守护进程启动时读取 `~/.xacpx/config.json` 的 `plugins[]`，从 `~/.xacpx/plugins/node_modules/<plugin-name>` 动态导入已启用的包，并注册频道工厂与 CLI 提供者。
-- **内核 block**：通过 `BootXacpxKernelOptions.plugins` 注册的 Cordis 组件。它们可以增加 RPC、Slash 命令、MCP 工具、服务、路由钩子或频道注册。生命周期由内核持有，Web 工作台可在运行时启停与配置。
+- **内核 block**：通过 `BootXacpxKernelOptions.plugins` 注册的 Cordis 组件。它们可以增加 RPC、Slash 命令、MCP 工具、服务、路由钩子或频道注册。生命周期由内核持有，Web 工作台可在运行时启停与配置。block 还可以附带浏览器模块来扩展工作台 UI。
 
 本文档涵盖频道包契约与内核 block 契约。仓库内的权威版本是 `docs/zh/plugin-development_zh.md`。
 
@@ -91,9 +91,50 @@ const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
 - 通过 `plugins.set` 或 Web `PluginsPanel` 禁用 block，会在一个 effect 中销毁其 RPC、命令、工具与监听器。
 - 启用时传入的 config 会到达组件构造函数。
 
-> 内核 block 目前以编程方式注册（in-tree 或由嵌入方引入）。频道插件才是今天可通过 npm 安装的插件面；`plugins.list` / `plugins.set` 只操作宿主已注册的定义。
+> 内核 block 可以在 in-tree 注册、由嵌入方注册，或通过插件中心从 npm / 本地目录安装。`plugins.list` / `plugins.set` 操作宿主注册表；内核不会扫描 `config.json` 寻找 block 定义。
 
 > **改名说明（0.8.0）：** 从 `xacpx/plugin-api` 导入；新插件优先使用 `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`，旧名称继续兼容已发布插件。
+
+## Web 工作台扩展
+
+插件可以在内核 block 旁附带浏览器模块。工作台以 `webAssetUrl + "?v=" + webRevision` 动态导入，加载可选 `styleAssetUrl`，并调用 `activate(ui)`。禁用、重载或卸载插件会移除全部前端注册与样式。
+
+```ts
+export function activate(ui) {
+  ui.slot("topbar.right", (el) => { el.textContent = "我的插件"; });
+  ui.override("pane.empty", (el) => { el.textContent = "插件接管的空状态"; });
+  ui.messageRenderer("message", (el, ctx) => { el.textContent = ctx.event?.payload?.text ?? ""; });
+  ui.style(":root { --my-plugin-accent: #6d5dfc; }");
+  ui.registerView("board", { title: "Board", render: (el) => { el.textContent = "Board"; } });
+}
+```
+
+| SDK | 用途 |
+|---|---|
+| `slot` / `override` | 向具名区域追加或替换内容；renderer 可返回清理函数。 |
+| `messageRenderer` | 接管某种 message/event。 |
+| `style` | 注入插件作用域 CSS。 |
+| `registerView` / `openDrawer` | 注册完整视图或右侧抽屉。 |
+| `toast` / `rpc` / `on` | 提示、RPC 调用与工作台事件。 |
+| `getState` / `effect` | 读取工作台状态并注册清理。 |
+
+20 个 Slot：
+
+- 顶栏：`topbar.left`、`topbar.center`、`topbar.right`
+- 侧边栏：`sidebar.top`、`sidebar.sections`、`sidebar.bottom`、`sidebar.thread-actions`
+- 面板：`pane.header.actions`、`pane.banner`、`pane.empty`
+- 时间线：`timeline.before`、`timeline.message-actions`、`timeline.after`
+- 输入区：`composer.above`、`composer.toolbar`、`composer.below`
+- 整块界面：`drawer.right`、`panel.bottom`、`modal.overlay`、`workbench.view`
+
+每次激活与渲染都相互隔离。渲染失败只在该区域显示错误卡，提供 **Disable plugin** 与 **Ask Agent to fix**；修复操作会打开 Direct Thread 并带入错误堆栈。如果激活阶段就崩溃，用 `?safe=1` 跳过所有插件脚本与样式，然后从插件中心或 CLI 急救：
+
+```bash
+xacpx plugin disable <id>
+xacpx plugin remove <id>
+```
+
+插件中心 **已安装** 支持启停、重载、JSON Schema 配置、`loadError`、Web UI 标签与卸载；**插件市场** 安装 npm 包；**本地私有** 安装本地目录，或点击 **用 Agent 创造插件**，引导 Agent 依次调用 `plugin_sdk_docs` → `plugin_scaffold` → 写代码 → `plugin_install_local`。
 
 ## 包结构
 
