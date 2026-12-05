@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch } from "vue";
 import type { ThreadKindAdapter } from "./kind-adapters";
 import type { ThreadCommandSummary, ThreadComposerPayload, ThreadMentionDraft } from "./types";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+import PluginSlot from "./PluginSlot.vue";
+import type { ThreadScope } from "./store";
 const props = defineProps<{
   adapter: ThreadKindAdapter;
   disabled?: boolean;
@@ -12,6 +14,8 @@ const props = defineProps<{
   draftKey?: string;
   /** Commands advertised by `plugin.commands.list`; empty when unavailable. */
   commands?: ThreadCommandSummary[];
+  scope?: ThreadScope;
+  thread?: unknown;
   locale?: ThreadLocale | string;
 }>();
 
@@ -183,6 +187,7 @@ function submit(): void {
 
 <template>
   <form class="thread-composer" data-test="thread-composer" @submit.prevent="submit">
+    <PluginSlot name="composer.above" :context="{ scope, thread, draftKey }" />
     <div v-if="$slots.attachments" class="thread-composer-attachments">
       <slot name="attachments" />
     </div>
@@ -215,6 +220,7 @@ function submit(): void {
         @keydown="onKeydown"
       />
       <div class="thread-composer-actions">
+        <PluginSlot name="composer.toolbar" :context="{ scope, thread, draftKey, disabled: disabled ?? false, streaming: streaming ?? false }" />
         <button
           v-if="streaming"
           type="button"
@@ -237,6 +243,7 @@ function submit(): void {
         >{{ t('send') }}</button>
       </div>
     </div>
+    <PluginSlot name="composer.below" :context="{ scope, thread, draftKey }" />
   </form>
 </template>
 

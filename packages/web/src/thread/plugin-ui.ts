@@ -1,0 +1,446 @@
+import { effectScope, ref, type EffectScope } from "vue";
+import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
+import type { ThreadEngine, ThreadScope } from "./store";
+
+export interface WebPluginManifest extends PluginManifest {
+  webAssetUrl?: string;
+  styleAssetUrl?: string;
+  webRevision?: number;
+  loadError?: string;
+}
+
+export interface WorkbenchState {
+  safeMode: boolean;
+  activeScope: ThreadScope | null;
+  activeView: string | null;
+  locale: string;
+  theme: "dark" | "light";
+}
+
+export interface PluginRenderContext {
+  state: WorkbenchState;
+  scope?: ThreadScope;
+  thread?: unknown;
+  event?: ThreadEvent;
+  [key: string]: unknown;
+}
+
+export type PluginRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void);
+
+export interface WorkbenchView {
+  title: string;
+  icon?: string;
+  render: PluginRender;
+}
+
+export interface WorkbenchUI {
+  slot(name: string, render: PluginRender): void;
+  override(name: string, render: PluginRender): void;
+  messageRenderer(kind: string, render: PluginRender): void;
+  style(css: string): void;
+  registerView(id: string, view: WorkbenchView): void;
+  openDrawer(title: string, render: PluginRender): void;
+  toast(message: string, options?: { duration?: number; action?: { label: string; run: () => void } }): void;
+  rpc<T = unknown>(name: string, input?: unknown): Promise<T>;
+  on(event: string, fn: (payload?: unknown) => void): () => void;
+  getState(): WorkbenchState;
+  effect(cleanup: () => void): void;
+}
+
+interface Registration {
+  pluginId: string;
+  key: string;
+  render: PluginRender;
+  runs: Map<HTMLElement, Array<() => void>>;
+}
+
+interface ActivePlugin {
+  manifest: WebPluginManifest;
+  signature: string;
+  scope: EffectScope;
+  cleanups: Array<() => void>;
+  registrations: Registration[];
+  disposed: boolean;
+}
+
+export interface PluginToast {
+  id: number;
+  text: string;
+  pluginId?: string;
+  action?: { label: string; run: () => void };
+}
+
+export interface PluginDrawer {
+  id: number;
+  title: string;
+  pluginId: string;
+}
+
+export interface PluginUIHostOptions {
+  store: ThreadEngine;
+  safeMode: boolean;
+  getState: () => WorkbenchState;
+  loadModule?: (url: string) => Promise<{ activate?: (ui: WorkbenchUI) => void | Promise<void> }>;
+  onDisable?: (pluginId: string) => void | Promise<void>;
+  onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
+}
+
+export const PLUGIN_UI_HOST_KEY = Symbol("xacpx-plugin-ui-host");
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.stack ?? error.message : String(error);
+}
+
+function errorCard(pluginId: string, error: unknown, host: PluginUIHost): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "xacpx-plugin-error";
+  card.dataset.test = "plugin-slot-error";
+  const title = document.createElement("strong");
+  title.textContent = `Plugin “${pluginId}” failed in this area.`;
+  const detail = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = "Error details";
+  const pre = document.createElement("pre");
+  pre.textContent = errorText(error);
+  detail.append(summary, pre);
+  const actions = document.createElement("div");
+  const disable = document.createElement("button");
+  disable.type = "button";
+  disable.dataset.test = "plugin-error-disable";
+  disable.textContent = "Disable plugin";
+  disable.addEventListener("click", () => { void host.disable(pluginId); });
+  const repair = document.createElement("button");
+  repair.type = "button";
+  repair.dataset.test = "plugin-error-repair";
+  repair.textContent = "Ask Agent to fix";
+  repair.addEventListener("click", () => { void host.repair(pluginId, error); });
+  actions.append(disable, repair);
+  card.append(title, detail, actions);
+  return card;
+}
+
+/** Native-DOM extension host. Every registration belongs to one plugin scope. */
+export class PluginUIHost {
+  readonly revision = ref(0);
+  readonly toasts = ref<PluginToast[]>([]);
+  readonly drawer = ref<PluginDrawer | null>(null);
+  readonly views = ref<Array<WorkbenchView & { id: string }>>([]);
+  readonly activeView = ref<string | null>(null);
+  readonly failures = ref<Array<{ pluginId: string; message: string }>>([]);
+  readonly safeMode: boolean;
+
+  private readonly store: ThreadEngine;
+  private readonly stateGetter: () => WorkbenchState;
+  private readonly loadModule: NonNullable<PluginUIHostOptions["loadModule"]>;
+  private readonly onDisable?: PluginUIHostOptions["onDisable"];
+  private readonly onRepair?: PluginUIHostOptions["onRepair"];
+  private readonly active = new Map<string, ActivePlugin>();
+  private readonly channels = new Map<string, Registration[]>();
+  private readonly listeners = new Map<string, Set<(payload?: unknown) => void>>();
+  private readonly toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private nextToast = 0;
+  private nextDrawer = 0;
+  private ready = false;
+  private refreshing: Promise<void> | null = null;
+  private refreshAgain = false;
+  private disposed = false;
+
+  constructor(options: PluginUIHostOptions) {
+    this.store = options.store;
+    this.safeMode = options.safeMode;
+    this.stateGetter = options.getState;
+    this.loadModule = options.loadModule ?? ((url) => import(/* @vite-ignore */ url));
+    this.onDisable = options.onDisable;
+    this.onRepair = options.onRepair;
+  }
+
+  getState(): WorkbenchState {
+    return this.stateGetter();
+  }
+
+  async refresh(): Promise<void> {
+    if (this.safeMode || this.disposed) return;
+    if (this.refreshing) {
+      this.refreshAgain = true;
+      return this.refreshing;
+    }
+    this.refreshing = (async () => {
+      do {
+        this.refreshAgain = false;
+        const [pluginsResult, catalogResult] = await Promise.allSettled([
+          this.store.listPlugins(),
+          this.store.rpc<{ plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] }>("plugin.market.catalog", {}),
+        ]);
+        const plugins = pluginsResult.status === "fulfilled"
+          ? [...pluginsResult.value] as WebPluginManifest[]
+          : [];
+        if (pluginsResult.status === "rejected") return;
+        if (catalogResult.status === "fulfilled") {
+          const catalog = new Map((catalogResult.value?.plugins ?? catalogResult.value?.catalog ?? []).map((entry) => [entry.id, entry]));
+          for (const plugin of plugins) {
+            const market = catalog.get(plugin.id);
+            if (!market) continue;
+            if (market.webAssetUrl) plugin.webAssetUrl = market.webAssetUrl;
+            if (market.styleAssetUrl) plugin.styleAssetUrl = market.styleAssetUrl;
+            if (market.webRevision !== undefined) plugin.webRevision = market.webRevision;
+          }
+        }
+        await this.sync(plugins);
+        this.ready = true;
+      } while (this.refreshAgain && !this.disposed);
+    })().finally(() => { this.refreshing = null; });
+    return this.refreshing;
+  }
+
+  async sync(plugins: WebPluginManifest[]): Promise<void> {
+    if (this.safeMode) return;
+    const enabled = new Map(plugins.filter((plugin) => plugin.enabled).map((plugin) => [plugin.id, plugin]));
+    for (const [id, record] of this.active) {
+      const next = enabled.get(id);
+      const signature = next ? this.signature(next) : "";
+      if (!next || signature !== record.signature) this.deactivate(id);
+    }
+    for (const [id, manifest] of enabled) {
+      if (!manifest.webAssetUrl || this.active.has(id)) continue;
+      await this.activate(manifest, this.ready);
+    }
+    this.revision.value += 1;
+  }
+
+  private signature(manifest: WebPluginManifest): string {
+    return `${manifest.revision}:${manifest.webRevision ?? ""}:${manifest.webAssetUrl ?? ""}:${manifest.styleAssetUrl ?? ""}`;
+  }
+
+  private async activate(manifest: WebPluginManifest, notify: boolean): Promise<void> {
+    const record: ActivePlugin = {
+      manifest,
+      signature: this.signature(manifest),
+      scope: effectScope(),
+      cleanups: [],
+      registrations: [],
+      disposed: false,
+    };
+    this.active.set(manifest.id, record);
+    this.failures.value = this.failures.value.filter((failure) => failure.pluginId !== manifest.id);
+    try {
+      if (manifest.styleAssetUrl) {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = `${manifest.styleAssetUrl}?v=${manifest.webRevision ?? manifest.revision}`;
+        link.dataset.xacpxPlugin = manifest.id;
+        document.head.append(link);
+        record.cleanups.push(() => link.remove());
+      }
+      const url = `${manifest.webAssetUrl}?v=${manifest.webRevision ?? manifest.revision}`;
+      const module = await record.scope.run(() => this.loadModule(url));
+      if (this.active.get(manifest.id) !== record || this.disposed) {
+        this.disposeRecord(record);
+        return;
+      }
+      await record.scope.run(() => module?.activate?.(this.uiFor(record)));
+      if (this.active.get(manifest.id) !== record || this.disposed) {
+        this.disposeRecord(record);
+        return;
+      }
+      if (notify) this.toast(`${manifest.name} loaded`, { pluginId: manifest.id, action: { label: "Disable", run: () => { void this.disable(manifest.id); } } });
+    } catch (error) {
+      if (this.active.get(manifest.id) === record) {
+        this.deactivate(manifest.id);
+        this.failures.value = [...this.failures.value, { pluginId: manifest.id, message: errorText(error) }];
+      } else {
+        this.disposeRecord(record);
+      }
+    }
+    this.revision.value += 1;
+  }
+
+  deactivate(pluginId: string): void {
+    const record = this.active.get(pluginId);
+    if (!record) return;
+    this.active.delete(pluginId);
+    this.disposeRecord(record);
+  }
+
+  private disposeRecord(record: ActivePlugin): void {
+    if (record.disposed) return;
+    record.disposed = true;
+    for (const registration of record.registrations) {
+      const list = this.channels.get(registration.key);
+      if (list) this.channels.set(registration.key, list.filter((entry) => entry !== registration));
+      for (const cleanups of registration.runs.values()) {
+        for (const cleanup of cleanups) {
+          try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
+        }
+      }
+      registration.runs.clear();
+    }
+    for (const cleanup of record.cleanups.reverse()) {
+      try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
+    }
+    try { record.scope.stop(); } catch (error) { console.error("plugin scope stop failed", error); }
+    this.views.value = this.views.value.filter((view) => this.viewOwners.get(view.id) !== record.manifest.id);
+    for (const [id, owner] of this.viewOwners) if (owner === record.manifest.id) this.viewOwners.delete(id);
+    if (this.activeView.value && !this.views.value.some((view) => view.id === this.activeView.value)) this.activeView.value = null;
+    if (this.drawer.value?.pluginId === record.manifest.id) this.drawer.value = null;
+    const removedToasts = this.toasts.value.filter((toast) => toast.pluginId === record.manifest.id);
+    this.toasts.value = this.toasts.value.filter((toast) => toast.pluginId !== record.manifest.id);
+    for (const toast of removedToasts) {
+      const timer = this.toastTimers.get(toast.id);
+      if (timer) clearTimeout(timer);
+      this.toastTimers.delete(toast.id);
+    }
+    this.revision.value += 1;
+  }
+
+  private readonly viewOwners = new Map<string, string>();
+
+  private register(record: ActivePlugin, key: string, render: PluginRender): void {
+    const registration: Registration = { pluginId: record.manifest.id, key, render, runs: new Map() };
+    const list = this.channels.get(key) ?? [];
+    list.push(registration);
+    this.channels.set(key, list);
+    record.registrations.push(registration);
+    this.revision.value += 1;
+  }
+
+  private uiFor(record: ActivePlugin): WorkbenchUI {
+    return {
+      slot: (name, render) => this.register(record, `slot:${name}`, render),
+      override: (name, render) => this.register(record, `override:${name}`, render),
+      messageRenderer: (kind, render) => this.register(record, `message:${kind}`, render),
+      style: (css) => {
+        const style = document.createElement("style");
+        style.dataset.xacpxPlugin = record.manifest.id;
+        style.textContent = css;
+        document.head.append(style);
+        record.cleanups.push(() => style.remove());
+      },
+      registerView: (id, view) => {
+        const registered = { ...view, id };
+        this.viewOwners.set(id, record.manifest.id);
+        this.views.value = [...this.views.value.filter((entry) => entry.id !== id), registered];
+        this.revision.value += 1;
+      },
+      openDrawer: (title, render) => {
+        const id = ++this.nextDrawer;
+        this.register(record, `drawer:${id}`, render);
+        this.drawer.value = { id, title, pluginId: record.manifest.id };
+        this.revision.value += 1;
+      },
+      toast: (message, options) => this.toast(message, { ...options, pluginId: record.manifest.id }),
+      rpc: (name, input) => this.store.rpc(name, input),
+      on: (event, fn) => this.on(event, fn, record),
+      getState: () => this.getState(),
+      effect: (cleanup) => { record.cleanups.push(cleanup); },
+    };
+  }
+
+  private on(event: string, fn: (payload?: unknown) => void, record?: ActivePlugin): () => void {
+    const listeners = this.listeners.get(event) ?? new Set();
+    listeners.add(fn);
+    this.listeners.set(event, listeners);
+    const off = () => { listeners.delete(fn); };
+    record?.cleanups.push(off);
+    return off;
+  }
+
+  emit(event: string, payload?: unknown): void {
+    for (const listener of this.listeners.get(event) ?? []) listener(payload);
+  }
+
+  subscribe(listener: (event: RealtimeEvent) => void): () => void {
+    return this.store.subscribe((event) => {
+      if (event.type === "plugin.changed") void this.refresh();
+      listener(event);
+    });
+  }
+
+  hasOverride(name: string, message = false): boolean {
+    return (this.channels.get(message ? `message:${name}` : `override:${name}`)?.length ?? 0) > 0;
+  }
+
+  render(channel: "slot" | "message" | "view" | "drawer", name: string, el: HTMLElement, ctx: PluginRenderContext): () => void {
+    el.replaceChildren();
+    const keys = channel === "slot" ? [`slot:${name}`, `override:${name}`] : [`${channel}:${name}`];
+    const registrations = keys.flatMap((key) => this.channels.get(key) ?? []);
+    const cleanups: Array<() => void> = [];
+    for (const registration of registrations) {
+      const mount = document.createElement("div");
+      mount.className = "xacpx-plugin-mount";
+      mount.dataset.plugin = registration.pluginId;
+      el.append(mount);
+      const run: Array<() => void> = [];
+      registration.runs.set(mount, run);
+      try {
+        const cleanup = registration.render(mount, ctx);
+        if (typeof cleanup === "function") {
+          let done = false;
+          run.push(() => { if (done) return; done = true; cleanup(); });
+        }
+      } catch (error) {
+        mount.replaceChildren(errorCard(registration.pluginId, error, this));
+      }
+      cleanups.push(() => {
+        for (const cleanup of run.reverse()) cleanup();
+        registration.runs.delete(mount);
+        mount.remove();
+      });
+    }
+    return () => {
+      if (cleanups.length === 0) return;
+      const pending = cleanups.splice(0).reverse();
+      for (const cleanup of pending) cleanup();
+      el.replaceChildren();
+    };
+  }
+
+  toast(message: string, options: { duration?: number; pluginId?: string; action?: { label: string; run: () => void } } = {}): void {
+    const id = ++this.nextToast;
+    this.toasts.value = [...this.toasts.value, { id, text: message, ...options }];
+    const timer = setTimeout(() => this.dismissToast(id), options.duration ?? 4_000);
+    this.toastTimers.set(id, timer);
+  }
+
+  dismissToast(id: number): void {
+    const timer = this.toastTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.toastTimers.delete(id);
+    this.toasts.value = this.toasts.value.filter((toast) => toast.id !== id);
+  }
+
+  runToastAction(id: number): void {
+    const toast = this.toasts.value.find((entry) => entry.id === id);
+    toast?.action?.run();
+    this.dismissToast(id);
+  }
+
+  setActiveView(id: string | null): void {
+    this.activeView.value = id;
+    this.emit("view:change", id);
+  }
+
+  closeDrawer(): void {
+    this.drawer.value = null;
+    this.revision.value += 1;
+  }
+
+  async disable(pluginId: string): Promise<void> {
+    await this.onDisable?.(pluginId);
+    await this.refresh();
+  }
+
+  async repair(pluginId: string, error: unknown): Promise<void> {
+    await this.onRepair?.(pluginId, error);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const id of [...this.active.keys()]) this.deactivate(id);
+    for (const timer of this.toastTimers.values()) clearTimeout(timer);
+    this.toastTimers.clear();
+    this.listeners.clear();
+    this.toasts.value = [];
+    this.drawer.value = null;
+    this.views.value = [];
+  }
+}

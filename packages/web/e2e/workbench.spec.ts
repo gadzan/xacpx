@@ -166,6 +166,62 @@ test("toggles a plugin from the workbench drawer", async ({ page, hub }) => {
   });
 });
 
+test("hot-loads, reloads, and uninstalls a Web UI plugin without residue", async ({ page, hub }) => {
+  await boot(page);
+  hub.enablePlugin("web");
+  hub.emitPluginChanged("web");
+  await expect(page.getByTestId("plugin-topbar")).toHaveText("Plugin v1");
+  await expect(page.locator('link[data-xacpx-plugin="web"]')).toHaveCount(1);
+  await openThread(page, "t2");
+  await expect(page.getByTestId("plugin-empty")).toHaveText("Plugin empty state");
+
+  await page.getByTestId("workbench-plugins-toggle").click();
+  await page.getByTestId("plugin-reload-web").click();
+  await expect(page.getByTestId("plugin-topbar")).toHaveText("Plugin v2");
+  await page.getByTestId("plugin-uninstall-web").click();
+  await expect(page.getByTestId("plugin-topbar")).toHaveCount(0);
+  await expect(page.locator('link[data-xacpx-plugin="web"]')).toHaveCount(0);
+});
+
+test("isolates a broken plugin and safe mode skips every frontend asset", async ({ page, hub }) => {
+  await boot(page);
+  hub.enablePlugin("bad");
+  hub.emitPluginChanged("bad");
+  await expect(page.getByTestId("plugin-slot-error")).toContainText("bad plugin boom");
+  await expect(page.getByTestId("workbench-shell")).toBeVisible();
+  await page.getByTestId("plugin-error-disable").click();
+  await expect(page.getByTestId("plugin-slot-error")).toHaveCount(0);
+
+  hub.enablePlugin("web");
+  const requests = hub.assetRequests.length;
+  await page.goto("/?safe=1", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-safe-mode")).toBeVisible();
+  await expect(page.getByTestId("plugin-topbar")).toHaveCount(0);
+  expect(hub.assetRequests).toHaveLength(requests);
+});
+
+test("installs marketplace and local plugins and starts the Agent-guided flow", async ({ page, hub }) => {
+  await boot(page);
+  await page.getByTestId("workbench-plugins-toggle").click();
+  await page.getByTestId("plugins-tab-market").click();
+  await page.getByTestId("market-install-official").click();
+  await expect.poll(() => hub.calls.some((call) => call.name === "plugin.market.install" && call.input.kind === "npm")).toBe(true);
+  await expect(page.getByTestId("plugin-topbar")).toBeVisible();
+
+  await page.getByTestId("plugins-tab-local").click();
+  await page.getByTestId("local-plugin-path").fill("D:/plugins/private");
+  await page.getByTestId("local-plugin-install").click();
+  await expect.poll(() => hub.calls.some((call) => call.name === "plugin.market.install" && call.input.kind === "local")).toBe(true);
+
+  await page.getByTestId("plugin-create-with-agent").click();
+  await expect.poll(() => hub.calls.some((call) => call.name === "threads.create" && call.input.kind === "direct")).toBe(true);
+  await expect.poll(() => hub.calls.some((call) => call.name === "turns.send" && String(call.input.text).includes("plugin_sdk_docs"))).toBe(true);
+  const prompt = hub.calls.find((call) => call.name === "turns.send")?.input.text;
+  expect(String(prompt)).toContain("plugin_sdk_docs");
+  expect(String(prompt)).toContain("plugin_scaffold");
+  expect(String(prompt)).toContain("plugin_install_local");
+});
+
 test("keeps the shell usable on a phone: drawer, create, theme and language", async ({ page }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);

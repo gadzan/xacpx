@@ -51,6 +51,12 @@ function setup(plugins: PluginManifest[] = [manifest()]) {
       value: { mode: "safe", retries: 2, dryRun: true, labels: { team: "core" } },
     }),
     "settings.update": () => ({ revision: 2 }),
+    "plugin.market.catalog": () => ({ plugins: [
+      { id: "official", name: "Official", spec: "@ganglion/xacpx-plugin-official", description: "Official plugin" },
+    ] }),
+    "plugin.market.install": () => ({ plugin: plugins[0] }),
+    "plugin.market.reload": () => ({ plugin: plugins[0] }),
+    "plugin.market.uninstall": () => ({ ok: true }),
   });
   return { fake, store: createThreadEngine(fake.client) };
 }
@@ -128,6 +134,39 @@ describe("PluginsPanel", () => {
       value: config,
     });
     expect(wrapper.find('[data-test="plugin-saved"]').exists()).toBe(true);
+  });
+
+  it("installs from the marketplace and from a local directory", async () => {
+    const { fake, store } = setup();
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    await wrapper.get('[data-test="plugins-tab-market"]').trigger("click");
+    await wrapper.get('[data-test="market-npm-spec"]').setValue("@scope/plugin");
+    await wrapper.get('[data-test="plugin-market"] form').trigger("submit");
+    await flushPromises();
+    expect(fake.calls.find((call) => call.name === "plugin.market.install")?.input).toEqual({ kind: "npm", spec: "@scope/plugin" });
+
+    await wrapper.get('[data-test="plugins-tab-local"]').trigger("click");
+    await wrapper.get('[data-test="local-plugin-path"]').setValue("D:/plugins/private");
+    await wrapper.get('[data-test="plugin-local"] form').trigger("submit");
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "plugin.market.install").at(-1)?.input).toEqual({ kind: "local", path: "D:/plugins/private" });
+  });
+
+  it("reloads, uninstalls, and opens the Agent-guided plugin flow", async () => {
+    const { fake, store } = setup();
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    await wrapper.get('[data-test="plugin-reload-acme"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.find((call) => call.name === "plugin.market.reload")?.input).toEqual({ pluginId: "acme" });
+    await wrapper.get('[data-test="plugin-uninstall-acme"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.find((call) => call.name === "plugin.market.uninstall")?.input).toEqual({ pluginId: "acme" });
+
+    await wrapper.get('[data-test="plugins-tab-local"]').trigger("click");
+    await wrapper.get('[data-test="plugin-create-with-agent"]').trigger("click");
+    expect(wrapper.emitted("createWithAgent")).toHaveLength(1);
   });
 
   it("renders plugins without a config schema without inventing fields", async () => {

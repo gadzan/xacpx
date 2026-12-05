@@ -36,10 +36,24 @@ type Interaction = {
   answer?: unknown;
   createdAt: string;
 };
+type MockPlugin = {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  revision: number;
+  webRevision?: number;
+  webAssetUrl?: string;
+  styleAssetUrl?: string;
+  rpcs: unknown[];
+};
 
 export interface MockHub {
   calls: Array<{ name: string; input: Record<string, unknown> }>;
+  assetRequests: string[];
   handle(name: string, input: Record<string, unknown>): unknown;
+  enablePlugin(id: string): void;
+  emitPluginChanged(id: string): void;
   emitThread(threadId: string, kind: string, payload: unknown): void;
   emitInteraction(threadId: string, kind?: Interaction["kind"]): void;
   setInteraction(threadId: string, kind: Interaction["kind"], prompt: string): void;
@@ -95,12 +109,31 @@ export const test = base.extend<{ hub: MockHub }>({
     const interactions: Interaction[] = [];
     const calls: MockHub["calls"] = [];
     sockets.length = 0;
-    const plugins = [{
+    const plugins: MockPlugin[] = [{
       id: "echo",
       name: "Echo",
       version: "1.0.0",
       enabled: false,
       revision: 1,
+      rpcs: [],
+    }, {
+      id: "web",
+      name: "Web UI",
+      version: "1.0.0",
+      enabled: false,
+      revision: 1,
+      webRevision: 1,
+      webAssetUrl: "/api/plugins/web/web/asset.js",
+      styleAssetUrl: "/api/plugins/web/web/style.css",
+      rpcs: [],
+    }, {
+      id: "bad",
+      name: "Bad Web UI",
+      version: "1.0.0",
+      enabled: false,
+      revision: 1,
+      webRevision: 1,
+      webAssetUrl: "/api/plugins/bad/web/asset.js",
       rpcs: [],
     }];
     let settingsRevision = 1;
@@ -275,6 +308,34 @@ export const test = base.extend<{ hub: MockHub }>({
           plugin.revision += 1;
           return { plugin };
         }
+        case "plugin.market.catalog":
+          return { plugins: [
+            { id: "official", name: "Web UI", spec: "@ganglion/xacpx-plugin-web", description: "Official Web UI plugin" },
+            { id: "echo", name: "Echo", spec: "@ganglion/xacpx-plugin-echo", description: "Official echo plugin" },
+          ] };
+        case "plugin.market.install": {
+          const id = input.kind === "local" ? "local-web" : String(input.spec).includes("echo") ? "echo" : "web";
+          let plugin = plugins.find((entry) => entry.id === id);
+          if (!plugin) {
+            plugin = { id, name: "Local Web UI", version: "1.0.0", enabled: true, revision: 1, webRevision: 1, webAssetUrl: `/api/plugins/${id}/web/asset.js`, rpcs: [] };
+            plugins.push(plugin);
+          }
+          plugin.enabled = true;
+          plugin.revision += 1;
+          return { plugin };
+        }
+        case "plugin.market.reload": {
+          const plugin = plugins.find((entry) => entry.id === input.pluginId);
+          if (!plugin) throw new Error("plugin not found");
+          plugin.revision += 1;
+          plugin.webRevision = (plugin.webRevision ?? 1) + 1;
+          return { plugin };
+        }
+        case "plugin.market.uninstall": {
+          const index = plugins.findIndex((entry) => entry.id === input.pluginId);
+          if (index >= 0) plugins.splice(index, 1);
+          return { ok: true };
+        }
         case "settings.get":
           return { value: null, revision: settingsRevision };
         case "settings.update":
@@ -306,7 +367,20 @@ export const test = base.extend<{ hub: MockHub }>({
 
     const hub: MockHub = {
       calls,
+      assetRequests: [],
       handle: respond,
+      enablePlugin(id) {
+        const plugin = plugins.find((entry) => entry.id === id);
+        if (!plugin) throw new Error(`unknown plugin ${id}`);
+        plugin.enabled = true;
+        plugin.revision += 1;
+      },
+      emitPluginChanged(id) {
+        const plugin = plugins.find((entry) => entry.id === id);
+        if (!plugin) throw new Error(`unknown plugin ${id}`);
+        const frame = { type: "plugin.changed", pluginId: id, enabled: plugin.enabled, revision: plugin.revision };
+        for (const socket of sockets) socket.send(JSON.stringify(frame));
+      },
       emitThread(threadId, kind, payload) {
         const thread = find(threadId);
         const event = makeEvent(thread, kind, payload);
@@ -379,6 +453,21 @@ export const test = base.extend<{ hub: MockHub }>({
       }
       if (url.pathname === "/api/login") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ username: "e2e" }) });
+      }
+      if (url.pathname.startsWith("/api/plugins/") && url.pathname.endsWith("/asset.js")) {
+        hub.assetRequests.push(url.pathname);
+        const bad = url.pathname.includes("/bad/");
+        return route.fulfill({
+          status: 200,
+          contentType: "application/javascript",
+          body: bad
+            ? 'export function activate(ui) { ui.slot("topbar.right", () => { throw new Error("bad plugin boom"); }); }'
+            : 'export function activate(ui) { const version = new URL(import.meta.url).searchParams.get("v"); ui.slot("topbar.right", (el) => { const button = document.createElement("button"); button.dataset.test = "plugin-topbar"; button.textContent = `Plugin v${version}`; el.append(button); }); ui.override("pane.empty", (el) => { const box = document.createElement("div"); box.dataset.test = "plugin-empty"; box.textContent = "Plugin empty state"; el.append(box); }); ui.style("[data-test=workbench-shell] { --xacpx-plugin-marker: 1; }"); }',
+        });
+      }
+      if (url.pathname.startsWith("/api/plugins/") && url.pathname.endsWith("/style.css")) {
+        hub.assetRequests.push(url.pathname);
+        return route.fulfill({ status: 200, contentType: "text/css", body: ":root { --xacpx-plugin-style: 1; }" });
       }
       if (url.pathname !== "/api/rpc") {
         return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not-found" }) });

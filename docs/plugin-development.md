@@ -1,6 +1,6 @@
 # xacpx Plugin Development Reference
 
-> Developer-facing reference for the two extension surfaces: **channel plugins** (npm packages that connect a messaging platform) and **kernel blocks** (Cordis components that compose services, RPCs, commands, MCP tools, and Thread hooks).
+> Developer-facing reference for the two extension surfaces: **channel plugins** (npm packages that connect a messaging platform) and **kernel blocks** (Cordis components that compose services, RPCs, commands, MCP tools, and Thread hooks). Kernel blocks may also ship a **Web workbench module** that extends any region of the UI.
 > For the user guide, see [docs/channel-management.md](./channel-management.md).
 
 `xacpx` has two plugin layers:
@@ -16,6 +16,7 @@ If you are adding a messaging platform, start with the channel path. If you are 
 
 - [Who should read this document](#who-should-read-this-document)
 - [Kernel blocks: compose the workbench](#kernel-blocks-compose-the-workbench)
+- [Web workbench extension host](#web-workbench-extension-host)
 - [Quick start: minimal runnable channel plugin](#quick-start-minimal-runnable-channel-plugin)
 - [Project structure](#project-structure)
 - [1. Plugin entry: `XacpxPlugin`](#1-plugin-entry-xacpxplugin)
@@ -157,7 +158,93 @@ What this gives you:
 - Disabling the block through `plugins.set` or the Web `PluginsPanel` disposes its RPC, command, tool, and listeners in one effect.
 - The same `plugins.list` / `plugins.set` contract drives the Web panel; config is passed to the component on enable.
 
-> Kernel blocks are registered programmatically, either in-tree or by an embedder that vendors the kernel. Channel plugins are the npm-installable plugin surface today. `plugins.list` / `plugins.set` and the Web `PluginsPanel` operate on whatever definitions the host registered; they do not discover a block from `config.json`.
+> Kernel blocks can be registered in-tree, by an embedder, or installed through the Plugin Center from npm or a local directory. `plugins.list` / `plugins.set` and the Web `PluginsPanel` operate on the host registry; the kernel does not scan `config.json` for block definitions.
+
+---
+
+## Web workbench extension host
+
+A plugin may ship a browser module alongside its kernel block. When the plugin is enabled, the workbench reads `webAssetUrl` (and optional `styleAssetUrl`) from the plugin manifest, imports the module as `webAssetUrl + "?v=" + webRevision`, and calls its exported `activate(ui)` function. The revision query makes hot reload deterministic; disabling, reloading, or uninstalling the plugin disposes the whole frontend scope.
+
+```ts
+// dist/web.js — no Vue build step required
+export function activate(ui) {
+  ui.slot("topbar.right", (el, ctx) => {
+    const button = document.createElement("button");
+    button.textContent = `Board for ${ctx.scope?.threadId ?? "all threads"}`;
+    el.append(button);
+  });
+
+  ui.override("pane.empty", (el) => {
+    el.textContent = "This plugin owns the empty Thread state.";
+  });
+
+  ui.messageRenderer("message", (el, ctx) => {
+    el.textContent = ctx.event?.payload?.text ?? "";
+  });
+
+  ui.style("[data-xacpx-plugin-board] { --board-accent: #6d5dfc; }");
+  ui.registerView("board", {
+    title: "Board",
+    render: (el) => { el.textContent = "Independent plugin view"; },
+  });
+
+  const timer = setInterval(() => ui.toast("still alive"), 30_000);
+  ui.effect(() => clearInterval(timer));
+}
+```
+
+### SDK surface
+
+| Method | Purpose |
+|---|---|
+| `ui.slot(name, render)` | Append native DOM to a named workbench region. `render(el, ctx)` may return a cleanup function. |
+| `ui.override(name, render)` | Replace the native content of a region; disabling the plugin restores it immediately. |
+| `ui.messageRenderer(kind, render)` | Own the rendering of a message or event kind. |
+| `ui.style(css)` | Inject a plugin-scoped `<style data-xacpx-plugin="…">`; removed on unload. |
+| `ui.registerView(id, { title, icon?, render })` | Add a full workbench view/tab. |
+| `ui.openDrawer(title, render)` | Open an isolated right-hand drawer. |
+| `ui.toast(message, { duration?, action? })` | Show lightweight feedback with an optional action. |
+| `ui.rpc(name, input)` | Call any core or plugin RPC through the workbench transport. |
+| `ui.on(event, fn)` | Subscribe to workbench events; returns an unsubscribe function. |
+| `ui.getState()` | Read `{ safeMode, activeScope, activeView, locale, theme }`. |
+| `ui.effect(cleanup)` | Register an explicit cleanup for timers or other external resources. |
+
+Use `ui.on` / `ui.effect` for listeners and timers. The host stops the plugin's Vue `EffectScope`, runs every registered cleanup, removes all Slot/Override/MessageRenderer/View registrations, and deletes plugin styles when the plugin is disabled or reloaded.
+
+### The 20 named slots
+
+| Area | Slot names |
+|---|---|
+| Top bar | `topbar.left`, `topbar.center`, `topbar.right` |
+| Sidebar | `sidebar.top`, `sidebar.sections`, `sidebar.bottom`, `sidebar.thread-actions` |
+| Thread pane | `pane.header.actions`, `pane.banner`, `pane.empty` |
+| Timeline | `timeline.before`, `timeline.message-actions`, `timeline.after` |
+| Composer | `composer.above`, `composer.toolbar`, `composer.below` |
+| Drawers and whole views | `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view` |
+
+`timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread slots receive the active `{ scope, thread }`. The host merges that context with `ui.getState()`.
+
+### Failure isolation and recovery
+
+Each plugin activation and each slot render is isolated. A failing renderer is replaced by a compact error card in that region with **Disable plugin** and **Ask Agent to fix** actions; the rest of the workbench stays usable. The repair action opens a Direct Thread with the error stack and asks the Agent to fix and reinstall the plugin.
+
+For a plugin that breaks activation before it can render, open the workbench with `?safe=1`. Safe mode skips every plugin frontend script and stylesheet, shows the CLI recovery hint, and leaves the Plugin Center available.
+
+```bash
+xacpx plugin disable <id>   # stop the plugin immediately
+xacpx plugin remove <id>    # uninstall it when the UI is unusable
+```
+
+### Plugin Center and Agent-guided creation
+
+The workbench Plugin Center has three tabs:
+
+- **Installed** — enable/disable, reload, configure from the plugin's JSON Schema, inspect `loadError`, see a Web UI badge, and uninstall.
+- **Marketplace** — install official packages or any npm package spec through `plugin.market.install { kind: "npm", spec }`.
+- **Local private** — install a directory through `plugin.market.install { kind: "local", path }`, or choose **Create a plugin with Agent**.
+
+The Agent shortcut creates a Direct Thread and sends a guided prompt: call `plugin_sdk_docs`, then `plugin_scaffold`, write the plugin, and call `plugin_install_local` to hot-install it. The Agent should verify the result in the workbench before finishing.
 
 ---
 
