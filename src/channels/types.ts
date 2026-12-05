@@ -208,12 +208,18 @@ export type RpcGatewayResponse =
   | { ok: true; data: unknown }
   | { ok: false; error: string; code: string };
 
+export interface PluginWebAsset {
+  body: Uint8Array;
+  contentType: string;
+}
+
 export interface RpcGatewayPort {
   dispatch(name: string, input: unknown): Promise<unknown>;
   handle(request: unknown): Promise<RpcGatewayResponse>;
   publish(event: unknown): RealtimeEvent | undefined;
   /** Realtime events are delivered as-is; the transport owns their wire shape. */
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
+  resolvePluginWebAsset(pluginId: string, relPath: string): Promise<PluginWebAsset>;
 }
 
 export interface ChannelStartInput {

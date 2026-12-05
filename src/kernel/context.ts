@@ -1,4 +1,5 @@
 import type { Component, Context as CordisContext, Fiber } from "cordis";
+import type { PluginManifest } from "@ganglion/xacpx-relay-protocol";
 
 import type { PluginHostService } from "./plugin-host.js";
 import type { CommandsPlugin } from "./commands-plugin.js";
@@ -54,6 +55,7 @@ declare module "cordis" {
     "thread/after-turn"(event: ThreadAfterTurnEvent): void | Promise<void>;
     /** Bridge for legacy data-shaped channel plugins until Wave 2B wires them. */
     "channel/register"(channels: readonly unknown[]): void;
+    "plugins.changed"(plugin: PluginManifest): void;
   }
 }
 

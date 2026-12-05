@@ -5,15 +5,24 @@ import {
   type RealtimeEvent,
 } from "@ganglion/xacpx-relay-protocol";
 
+export interface PluginWebAsset {
+  body: Uint8Array;
+  contentType: string;
+}
+
 export interface KernelRpcGateway {
   dispatch(name: string, input: unknown): Promise<unknown>;
   handle(request: unknown): Promise<{ ok: true; data: unknown } | { ok: false; error: string; code: string }>;
   publish(event: unknown): RealtimeEvent | undefined;
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
+  resolvePluginWebAsset(pluginId: string, relPath: string): Promise<PluginWebAsset>;
 }
 
 /** The same wire shape as packages/control-bridge's gateway, without a package dependency. */
-export function createKernelRpcGateway(rpc: { dispatch(name: string, input: unknown): Promise<unknown> }): KernelRpcGateway {
+export function createKernelRpcGateway(
+  rpc: { dispatch(name: string, input: unknown): Promise<unknown> },
+  resolvePluginWebAsset?: (pluginId: string, relPath: string) => Promise<PluginWebAsset>,
+): KernelRpcGateway {
   const listeners = new Set<(event: RealtimeEvent) => void>();
 
   return {
@@ -47,6 +56,11 @@ export function createKernelRpcGateway(rpc: { dispatch(name: string, input: unkn
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    async resolvePluginWebAsset(pluginId, relPath) {
+      if (!resolvePluginWebAsset) throw new RpcError("plugin-assets-unavailable", "plugin web assets are not configured");
+      return await resolvePluginWebAsset(pluginId, relPath);
     },
   };
 }

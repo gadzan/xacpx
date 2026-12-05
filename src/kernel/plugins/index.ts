@@ -4,6 +4,17 @@ export { filesPlugin } from "./files-plugin.js";
 export type { FilesPluginOptions } from "./files-plugin.js";
 export { McpPlugin } from "./mcp-plugin.js";
 export type { McpToolContext, McpToolHandler, McpToolResult, McpToolSpec } from "./mcp-plugin.js";
+export { pluginMarket } from "./market-plugin.js";
+export type {
+  InstalledPluginInfo,
+  InstalledPluginRecord,
+  PluginInstallSource,
+  PluginMarketApi,
+  PluginMarketItem,
+  PluginMarketPluginOptions,
+  PluginRegistry,
+  XacpxPluginManifest,
+} from "./market-plugin.js";
 export { remotePlugin } from "./remote-plugin.js";
 export type { RemoteAgent, RemotePluginOptions } from "./remote-plugin.js";
 export { runtimePlugin } from "./runtime-plugin.js";

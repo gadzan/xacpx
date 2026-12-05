@@ -31,7 +31,11 @@ async function kernelWithEcho() {
   return kernel;
 }
 
-async function makeApp(gatewayRpc: ReturnType<typeof createRpcGateway>) {
+async function makeApp(
+  gatewayRpc: ReturnType<typeof createRpcGateway>,
+  assetResponse?: (payload: unknown) => unknown,
+  marketResponse?: (payload: unknown) => unknown,
+) {
   const db = await createSqlDriver(":memory:");
   initSchema(db);
   const accounts = new AccountStore(db);
@@ -43,6 +47,10 @@ async function makeApp(gatewayRpc: ReturnType<typeof createRpcGateway>) {
     isOnline: () => true,
     sendRequest: async (instanceId: string, type: string, payload: unknown) => {
       calls.push({ instanceId, type, payload });
+      if (type === "plugin.web.asset" && assetResponse) return assetResponse(payload);
+      if (type === RELAY_RPC_REQUEST_TYPE && marketResponse && (payload as { name?: string }).name?.startsWith("plugin.market.")) {
+        return marketResponse(payload);
+      }
       return await gatewayRpc.handle(payload);
     },
   };
@@ -81,6 +89,56 @@ test("POST /api/instances/:id/rpc forwards { name, input } through the connector
     });
     expect(await response.json()).toEqual({ ok: true, data: { text: "hi" } });
     expect(calls).toEqual([{ instanceId, type: RELAY_RPC_REQUEST_TYPE, payload: { name: "plugin.acme.echo", input: { text: "hi" } } }]);
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test("POST /api/instances/:id/rpc rewrites plugin market asset URLs onto the instance route", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, login, pair } = await makeApp(rpc, undefined, () => ({
+    ok: true,
+    data: {
+      plugins: [{
+        id: "demo",
+        webAssetUrl: "/api/plugins/demo/web/web/app.js?v=1",
+        styleAssetUrl: "/api/plugins/demo/web/web/app.css?v=1",
+      }],
+    },
+  }));
+  try {
+    const cookie = await login();
+    const instanceId = await pair(cookie, "pc");
+    const response = await app.request(`/api/instances/${instanceId}/rpc`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "plugin.market.catalog", input: {} }),
+    });
+    const body = await response.json() as { data: { plugins: Array<{ webAssetUrl: string; styleAssetUrl: string }> } };
+    expect(body.data.plugins[0]?.webAssetUrl).toBe(`/api/instances/${instanceId}/plugins/demo/web/web/app.js?v=1`);
+    expect(body.data.plugins[0]?.styleAssetUrl).toBe(`/api/instances/${instanceId}/plugins/demo/web/web/app.css?v=1`);
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test("GET /api/instances/:id/plugins/:pluginId/web/* forwards the asset request to the connector", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, calls, login, pair } = await makeApp(rpc, (payload) => {
+    expect(payload).toEqual({ pluginId: "demo", path: "web/app.js" });
+    return { ok: true, bodyBase64: Buffer.from("export const ok = true;").toString("base64"), contentType: "text/javascript; charset=utf-8" };
+  });
+  try {
+    const cookie = await login();
+    const instanceId = await pair(cookie, "pc");
+    const response = await app.request(`/api/instances/${instanceId}/plugins/demo/web/web/app.js`, { headers: { cookie } });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.text()).toBe("export const ok = true;");
+    expect(calls).toEqual([{ instanceId, type: "plugin.web.asset", payload: { pluginId: "demo", path: "web/app.js" } }]);
   } finally {
     await kernel.stop();
   }

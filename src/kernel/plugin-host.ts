@@ -54,6 +54,7 @@ export class PluginHostService extends Service {
   static inject = ["rpc"] as const;
 
   private readonly entries = new Map<string, Entry>();
+  private changeListener?: (plugin: PluginManifest, config?: unknown) => void | Promise<void>;
 
   constructor(ctx: Context) {
     super(ctx, "plugins");
@@ -61,6 +62,14 @@ export class PluginHostService extends Service {
     this.ctx.rpc.register(CORE_RPCS["plugins.set"], async (input) => ({
       plugin: await this.set(input.pluginId, input.enabled, input.config),
     }));
+  }
+
+  onChange(listener: (plugin: PluginManifest, config?: unknown) => void | Promise<void>): void {
+    this.changeListener = listener;
+  }
+
+  has(id: string): boolean {
+    return this.entries.has(id);
   }
 
   register(definition: KernelPluginDefinition): PluginManifest {
@@ -115,20 +124,51 @@ export class PluginHostService extends Service {
     if (config !== undefined) entry.config = config;
     entry.enabled = enabled;
     entry.revision += 1;
-    return this.manifest(entry);
+    const manifest = this.manifest(entry);
+    await this.changeListener?.(manifest, entry.config);
+    return manifest;
   }
 
   async replace(id: string, component: Component): Promise<PluginManifest> {
+    return await this.replaceDefinition(id, { id, component });
+  }
+
+  async replaceDefinition(id: string, definition: KernelPluginDefinition): Promise<PluginManifest> {
     const entry = this.entries.get(id);
     if (!entry) throw new RpcError("unknown-plugin", `plugin not registered: ${id}`);
-    const previous = entry.component;
+    const component = componentOf(definition);
+    if (!isComponent(component)) {
+      throw new RpcError("invalid-plugin", `plugin "${definition.id}" is not a Cordis component`);
+    }
+    const previous = {
+      component: entry.component,
+      name: entry.name,
+      version: entry.version,
+      config: entry.config,
+    };
     entry.component = component;
+    entry.name = definition.name ?? entry.name;
+    entry.version = definition.version ?? entry.version;
+    if (definition.config !== undefined) entry.config = definition.config;
     if (entry.fiber) {
-      const fibers = this.ctx.registry.replace(previous, component);
+      const fibers = this.ctx.registry.replace(previous.component, component);
       await Promise.all(fibers.map((fiber) => fiber.await()));
     }
     entry.revision += 1;
-    return this.manifest(entry);
+    const manifest = this.manifest(entry);
+    await this.changeListener?.(manifest, entry.config);
+    return manifest;
+  }
+
+  async unregister(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    if (entry.fiber) {
+      const fiber = entry.fiber;
+      entry.fiber = undefined;
+      await fiber.dispose();
+    }
+    this.entries.delete(id);
   }
 
   private manifest(entry: Entry): PluginManifest {

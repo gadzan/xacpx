@@ -120,6 +120,23 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     instances: [{ id: LOCAL_INSTANCE_ID, name: instanceName, online: true }],
   }));
 
+  app.get("/api/plugins/:pluginId/web/*", async (c) => {
+    const pluginId = c.req.param("pluginId");
+    const relPath = c.req.path.slice(`/api/plugins/${pluginId}/web/`.length);
+    if (!options.rpcGateway) return c.json({ error: "plugin-assets-unavailable" }, 503);
+    try {
+      const asset = await options.rpcGateway.resolvePluginWebAsset(pluginId, relPath);
+      c.header("Cache-Control", "no-store");
+      c.header("X-Content-Type-Options", "nosniff");
+      return c.body(asset.body as Uint8Array<ArrayBuffer>, 200, { "Content-Type": asset.contentType });
+    } catch (error) {
+      const code = typeof (error as { code?: unknown }).code === "string"
+        ? (error as { code: string }).code
+        : "plugin-asset-not-found";
+      return c.json({ error: code }, code === "invalid-plugin-asset" ? 403 : 404);
+    }
+  });
+
   if (options.webRoot) {
     const root = options.webRoot;
     app.use("/*", async (c, next) => {
