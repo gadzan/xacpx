@@ -99,6 +99,37 @@ plugin.inject = ["rpc", "commands", "mcp"];
 export default plugin;
 \`\`\`
 
+## Plugin storage: isolated SQLite, KV and files
+Every plugin gets its own persistent space at \`<coreHome>/plugin-data/<pluginId>/\`. Access it through \`ctx.storage\`; never open the core \`xacpx.sqlite\` or another plugin's directory. The host closes every SQLite/KV handle when the plugin is disabled, replaced, unloaded or the kernel stops, while keeping the data on disk.
+
+- \`ctx.storage.pluginId\`, \`ctx.storage.dataDir\`, \`ctx.storage.ephemeral\`
+- \`ctx.storage.openSqlite(name = "plugin")\` → \`<dataDir>/<name>.sqlite\` (WAL + busy_timeout=5000; \`name\` matches \`^[a-z0-9][a-z0-9_-]{0,47}$\`)
+- \`ctx.storage.kv\` → \`get(key)\`, \`set(key, value)\`, \`delete(key)\`, \`list(prefix?)\`, \`clear()\`; persisted in \`_kv.sqlite\`
+- \`ctx.storage.readJson(path)\` / \`writeJson(path, value)\` (atomic), \`readFile\` / \`writeFile\` / \`remove\`
+- \`ctx.storage.resolve(relativePath)\` validates confinement; absolute paths, backslashes, \`..\` and symlink escapes are rejected
+
+SQLite and KV are independent databases: do not attempt cross-database transactions with the core database.
+
+\`\`\`js
+import { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
+
+function plugin(ctx) {
+  const db = ctx.storage.openSqlite("notes");
+  db.exec("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+  ctx.storage.kv.set("last-open", Date.now());
+  await ctx.storage.writeJson("meta.json", { version: 1 });
+
+  ctx.rpc.register(
+    defineRpc("plugin.my_plugin.notes", "my-plugin", s.object({}), s.object({ count: s.number() })),
+    () => ({ count: db.get("SELECT COUNT(*) AS count FROM notes").count }),
+  );
+}
+plugin.inject = ["rpc"];
+export default plugin;
+\`\`\`
+
+Operators can inspect the space with \`xacpx plugin data <id>\`. Uninstalling keeps data by default; \`xacpx plugin remove <id> --purge-data\` removes it explicitly.
+
 ## Emergency removal
 Run \`xacpx plugin remove <id>\`. If the Web UI is broken, append \`?safe=1\` to the workbench URL to disable plugin web activation for recovery.
 `;

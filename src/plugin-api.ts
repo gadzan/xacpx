@@ -243,6 +243,14 @@ export type {
 } from "./threads/types.js";
 export type { KernelPluginDefinition } from "./kernel/plugin-host.js";
 export type {
+  PluginKvStore,
+  PluginSqliteDb,
+  PluginSqliteParam,
+  PluginStorage,
+  PluginStorageInspection,
+  PluginStorageOptions,
+} from "./kernel/plugin-storage.js";
+export type {
   InstalledPluginInfo,
   InstalledPluginRecord,
   PluginInstallSource,
