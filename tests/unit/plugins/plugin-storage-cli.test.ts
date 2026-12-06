@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import type { AppConfig, PluginConfig } from "../../../src/config/types";
 import { handlePluginCli, type PluginCliDeps } from "../../../src/plugins/plugin-cli";
+import { readPluginRegistry } from "../../../src/kernel/plugins/market-plugin";
 import { rmTemp } from "../../helpers/rm-temp";
 
 const directories: string[] = [];
@@ -117,18 +118,20 @@ describe("plugin data CLI", () => {
     await seedData(root, "demo", { "keep.json": "{}" });
     const cli = harness(config(), root);
     cli.deps.pluginHome = pluginHome;
-    cli.deps.getDaemonStatus = async () => ({ state: "running", pid: 1 });
-    let online = false;
-    cli.deps.notifyPluginMarket = async () => {
-      if (!online) throw new Error("rpc unavailable");
-    };
+    let daemonRunning = true;
+    cli.deps.getDaemonStatus = async () => daemonRunning
+      ? { state: "running", pid: 1 }
+      : { state: "stopped" };
+    cli.deps.notifyPluginMarket = async () => { throw new Error("rpc unavailable"); };
 
     expect(await handlePluginCli(["remove", "demo", "--purge-data"], cli.deps)).toBe(1);
     expect(existsSync(join(root, "demo", "keep.json"))).toBe(true);
+    expect((await readPluginRegistry(pluginHome)).plugins.demo).toBeDefined();
 
-    await writeFile(join(pluginHome, "registry.json"), JSON.stringify({ schemaVersion: 1, plugins: { demo: record } }));
-    online = true;
+    daemonRunning = false;
+    delete cli.deps.notifyPluginMarket;
     expect(await handlePluginCli(["remove", "demo", "--purge-data"], cli.deps)).toBe(0);
+    expect((await readPluginRegistry(pluginHome)).plugins.demo).toBeUndefined();
     expect(existsSync(join(root, "demo"))).toBe(false);
   });
 

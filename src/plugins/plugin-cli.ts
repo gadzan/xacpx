@@ -437,23 +437,27 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
   const registry = await readPluginRegistry(pluginHome);
   const registered = findRegistryEntry(registry, packageName);
   if (registered) {
-    await updatePluginRegistry(pluginHome, (next) => { delete next.plugins[registered.id]; });
-    try {
-      if (registered.packageName) {
-        await removePluginPackage({ packageName: registered.packageName, pluginHome });
-      } else if (purge) {
-        await rm(registered.sourcePath, { recursive: true, force: true });
-      }
-    } catch (error) {
-      deps.print(t().pluginCli.pluginUninstallFailed(registered.id, describeError(error)));
-    }
-    deps.print(t().pluginCli.pluginRemoved(registered.id));
     const synced = await notifyPluginMarket(deps, "uninstall", registered.id, purge);
-    if (!purgeData) return 0;
     if (!synced) {
-      deps.print("Plugin data was kept because the running daemon could not unload the plugin. Run `xacpx stop`, then retry `xacpx plugin remove --purge-data`.");
+      deps.print("Plugin registry and data were kept because the running daemon could not unload the plugin. Run `xacpx stop`, then retry the same remove command.");
       return 1;
     }
+    const afterSync = await readPluginRegistry(pluginHome);
+    const stillRegistered = afterSync.plugins[registered.id];
+    await updatePluginRegistry(pluginHome, (next) => { delete next.plugins[registered.id]; });
+    if (stillRegistered) {
+      try {
+        if (registered.packageName) {
+          await removePluginPackage({ packageName: registered.packageName, pluginHome });
+        } else if (purge) {
+          await rm(registered.sourcePath, { recursive: true, force: true });
+        }
+      } catch (error) {
+        deps.print(t().pluginCli.pluginUninstallFailed(registered.id, describeError(error)));
+      }
+    }
+    deps.print(t().pluginCli.pluginRemoved(registered.id));
+    if (!purgeData) return 0;
     return await purgePluginData(registered.id, deps);
   }
 

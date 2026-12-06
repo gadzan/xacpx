@@ -135,6 +135,37 @@ test("plugin market refuses to install or uninstall official built-in plugins", 
   }
 });
 
+test("plugin market keeps the registry entry when uninstall cleanup fails", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-market-cleanup-"));
+  const packageName = "xacpx-channel-cleanup";
+  const kernel = await bootXacpxKernel({
+    dbPath: join(root, "xacpx.sqlite"),
+    stateDir: root,
+    instanceId: "i1",
+    workspaces: [{ name: "ws", cwd: root }],
+    marketPlugin: {
+      installPackage: async ({ packageName: name, pluginHome }) => {
+        const dir = join(pluginHome, "node_modules", name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+        writeFileSync(join(dir, "xacpx-plugin.json"), JSON.stringify({ id: "cleanup", name: "Cleanup", version: "1.0.0", server: "server.mjs" }));
+        writeFileSync(join(dir, "server.mjs"), "export default function plugin() {}\n");
+      },
+      removePackage: async () => { throw new Error("cleanup failed on purpose"); },
+    },
+  });
+  try {
+    await kernel.rpc.dispatch("plugin.market.install", { instanceId: "i1", kind: "npm", spec: `${packageName}@1.0.0` });
+    await expect(kernel.rpc.dispatch("plugin.market.uninstall", { instanceId: "i1", pluginId: "cleanup" }))
+      .rejects.toMatchObject({ code: "plugin-cleanup-failed" });
+    expect((await readPluginRegistry(join(root, "plugins"))).plugins.cleanup).toBeDefined();
+    expect(kernel.plugins.has("cleanup")).toBe(false);
+  } finally {
+    await kernel.stop();
+    removeTempHome(root);
+  }
+});
+
 test("plugin market installs an npm package into the managed plugin home", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-market-npm-"));
   const packageName = "xacpx-channel-demo";

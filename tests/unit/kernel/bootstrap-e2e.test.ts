@@ -40,7 +40,7 @@ function mockEngine(): MockEngine {
     async dispose() { engine.disposed += 1; },
     async prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void) {
       engine.prompts.push(input);
-      if (input.text.includes("permission")) {
+      if (input.text.trim().endsWith("permission please")) {
         request += 1;
         await (engine.options.onPermissionRequest as (payload: unknown) => Promise<unknown>)({
           logicalSessionId: input.logicalSessionId,
@@ -279,8 +279,8 @@ test("bootstrap assembles all 44 RPCs, threads, plugins, channels, and a clean s
       agent!.chat({ accountId: "account-1", conversationId: "chat-1", text: "two", reply: async (text) => { replies.push(text); }, metadata: { channel: "fake", channelMessageId: "message-3" } }),
     ]);
     expect(concurrent.every((answer) => answer.silent === true)).toBe(true);
-    expect(replies).toContain("echo:one");
-    expect(replies).toContain("echo:two");
+    expect(replies.some((reply) => reply.endsWith("one"))).toBe(true);
+    expect(replies.some((reply) => reply.endsWith("two"))).toBe(true);
     expect(quotaInbound).toBe(4);
     expect((await client.threads.list({ instanceId: "i1" })).items.length).toBeGreaterThanOrEqual(4);
     expect(channelEvents.some((event) => event.type === "thread.event")).toBe(true);

@@ -76,17 +76,16 @@ export async function inspectPlugins(input: InspectPluginsInput): Promise<Plugin
   const channelProviders = new Map<string, { plugin: string; enabled: boolean }>();
 
   for (const configPlugin of allConfigured) {
-    if (!(configPlugin.name in dependencies)) {
-      pushIfRelevant({ level: "error", plugin: configPlugin.name, message: `package not installed in plugin home; run xacpx plugin add ${configPlugin.name}`, suggestion: `xacpx plugin add ${configPlugin.name} && xacpx restart` });
-      continue;
-    }
-
     let moduleValue: unknown;
     try {
       moduleValue = await importPlugin(configPlugin.name, input.pluginHome);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      pushIfRelevant({ level: "error", plugin: configPlugin.name, message: `failed to import plugin: ${message}`, suggestion: `xacpx plugin add ${configPlugin.name} && xacpx restart` });
+      if (!(configPlugin.name in dependencies)) {
+        pushIfRelevant({ level: "error", plugin: configPlugin.name, message: `package not installed in plugin home; run xacpx plugin add ${configPlugin.name}`, suggestion: `xacpx plugin add ${configPlugin.name} && xacpx restart` });
+      } else {
+        pushIfRelevant({ level: "error", plugin: configPlugin.name, message: `failed to import plugin: ${message}`, suggestion: `xacpx plugin add ${configPlugin.name} && xacpx restart` });
+      }
       continue;
     }
 

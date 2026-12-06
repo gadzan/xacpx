@@ -137,7 +137,7 @@ export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {})
 
   const before = async (event: ThreadTurnBeforeEvent): Promise<void> => {
     const thread = (ctx.threads as unknown as { core: { getThread(id: string): { policy: Record<string, unknown> } } }).core.getThread(event.threadId);
-    if (thread.policy.memory !== "on") return;
+    if (thread.policy.memory === "off") return;
     let snapshot: ThreadMemorySnapshot;
     try {
       snapshot = (ctx.threads as unknown as { memory: { snapshot(scope: PluginTurnScope, limit: number): ThreadMemorySnapshot } })
@@ -195,7 +195,7 @@ export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {})
       threadId: thread.id,
       memberId: member.id,
       memoryCursor: Number(member.memoryCursor),
-      policy: thread.policy.memory === "on" ? "on" as const : "off" as const,
+      policy: thread.policy.memory === "off" ? "off" as const : "on" as const,
       clearEpoch: thread.clearEpoch,
       pending: [...bounds.values()]
         .filter((bound) => bound.scope.threadId === thread.id && bound.scope.memberId === member.id)
