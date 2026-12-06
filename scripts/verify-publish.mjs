@@ -98,7 +98,7 @@ export const DEFAULT_PACKAGES = [
     dir: "packages/relay",
     expectedName: "@ganglion/xacpx-relay",
     requiredFiles: ["dist/cli.js", "README.md", "package.json"],
-    requiredDependencies: ["@ganglion/xacpx-web", "@ganglion/xacpx-control-bridge"],
+    requiredDependencies: ["@ganglion/xacpx-web", "@ganglion/xacpx-relay-protocol"],
   },
   {
     id: "channel-relay",
@@ -108,7 +108,7 @@ export const DEFAULT_PACKAGES = [
     requiredPeer: "xacpx",
     forbiddenPeer: "weacpx",
     expectedExportedName: "@ganglion/xacpx-channel-relay",
-    requiredDependency: "@ganglion/xacpx-control-bridge",
+    requiredDependency: "@ganglion/xacpx-relay-protocol",
   },
   {
     id: "channel-web",
@@ -118,7 +118,7 @@ export const DEFAULT_PACKAGES = [
     requiredPeer: "xacpx",
     forbiddenPeer: "weacpx",
     expectedExportedName: "@ganglion/xacpx-channel-web",
-    requiredDependencies: ["@ganglion/xacpx-control-bridge", "@ganglion/xacpx-web"],
+    requiredDependencies: ["@ganglion/xacpx-web"],
   },
 ];
 
@@ -451,7 +451,7 @@ async function verifyRootRuntimeBundle(packageRoot, failures) {
   const cliPath = join(packageRoot, "dist/cli.js");
   if (!existsSync(cliPath)) return;
   const cli = await readFile(cliPath, "utf8");
-  for (const marker of ["IPC guard is already held", "XACPX_PROCESS_REQUEST", "adapter command failed trust-boundary decoding"]) {
+  for (const marker of ["IPC guard is already held", "XACPX_PROCESS_REQUEST", "validateAdapterRelease"]) {
     if (!cli.includes(marker)) failures.push(`root: dist/cli.js is missing runtime marker ${marker}`);
   }
 }
