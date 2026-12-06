@@ -121,6 +121,26 @@ describe("workbench transport", () => {
     });
   });
 
+  it("routes a plugin Topic RPC to the parent Thread instance in relay mode", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response({ ok: true, data: { thread: { id: "topic-1" } } }));
+    const transport = transportFor(fetchMock as unknown as typeof fetch, {
+      mode: "relay",
+      instanceId: "fallback",
+    });
+
+    await transport.rpc("plugin.topic.create" as never, {
+      parentThreadId: "t1",
+      title: "Plan",
+    }, { instanceId: "relay-parent" });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/instances/relay-parent/rpc");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      instanceId: "relay-parent",
+      name: "plugin.topic.create",
+      input: { parentThreadId: "t1", title: "Plan" },
+    });
+  });
+
   it("posts name/input with the bearer token and unwraps data", async () => {
     const fetchMock = vi.fn(async () => response({ ok: true, data: { ok: true } }));
     const transport = transportFor(fetchMock as unknown as typeof fetch, {

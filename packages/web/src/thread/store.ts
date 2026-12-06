@@ -24,6 +24,7 @@ import {
   ThreadRpcError,
   type ThreadClient,
 } from "./client";
+import type { RpcRouting } from "./transport";
 import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
 
 export interface ThreadScope {
@@ -213,9 +214,8 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function pluginRpc<T>(client: ThreadClient, name: string, input: unknown): Promise<T> {
-  const dynamic = client.rpc as unknown as Record<string, (value: unknown) => Promise<unknown>>;
-  return dynamic[name]!(input) as Promise<T>;
+function pluginRpc<T>(client: ThreadClient, name: string, input: unknown, routing?: RpcRouting): Promise<T> {
+  return client.pluginRpc<T>(name, input, routing);
 }
 
 function commandRpcUnavailable(error: unknown): boolean {
@@ -490,8 +490,8 @@ export function createThreadEngine(client: ThreadClient) {
     return client.onReconnect(listener);
   }
 
-  function rpc<T = unknown>(name: string, input: unknown = {}): Promise<T> {
-    return pluginRpc<T>(client, name, input);
+  function rpc<T = unknown>(name: string, input: unknown = {}, routing?: RpcRouting): Promise<T> {
+    return pluginRpc<T>(client, name, input, routing);
   }
 
   async function loadThread(scope: ThreadScope): Promise<Thread> {

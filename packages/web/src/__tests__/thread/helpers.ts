@@ -10,6 +10,7 @@ import type {
   Workspace,
 } from "@ganglion/xacpx-relay-protocol";
 import { createThreadClient, type ThreadClient, type ThreadTransport } from "../../thread/client";
+import type { RpcRouting } from "../../thread/transport";
 
 export function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
   const now = "2026-12-04T00:00:00.000Z";
@@ -118,6 +119,7 @@ export function makeRuntimeStatus(instanceId: string, overrides: Partial<Runtime
 export interface RpcCall {
   name: string;
   input: unknown;
+  routing?: RpcRouting;
 }
 
 export interface FakeThreadClient {
@@ -147,8 +149,8 @@ export function fakeClient(
   const transport: ThreadTransport = {
     ...(host.config ? { config: host.config } : {}),
     ...(host.instances ? { instances: host.instances } : {}),
-    async rpc(name, input) {
-      calls.push({ name, input });
+    async rpc(name, input, routing) {
+      calls.push({ name, input, ...(routing ? { routing } : {}) });
       const handler = handlers[name];
       if (!handler) throw new Error(`unhandled RPC ${name}`);
       return handler(input);

@@ -5,12 +5,14 @@ import { useI18n } from "vue-i18n";
 import { useAuthStore } from "../stores/auth";
 import { useRuntimeStore } from "../stores/runtime";
 import { forgetToken, readRememberedToken, rememberToken } from "../lib/login-token";
+import { safeInternalRedirect } from "../lib/redirect";
 import BrandLogo from "../components/BrandLogo.vue";
 
 const auth = useAuthStore();
 const runtime = useRuntimeStore();
 const localMode = computed(() => runtime.loaded && runtime.config.hostMode === "local");
 const router = useRouter();
+const redirectTarget = () => safeInternalRedirect(router.currentRoute.value.query.redirect);
 const { t, te } = useI18n();
 const token = ref(readRememberedToken());
 const remember = ref(token.value !== "");
@@ -27,7 +29,7 @@ onMounted(async () => {
   const config = await runtime.recheck();
   if (config.hostMode === "local" && !config.auth.required) {
     auth.account = { username: "local" };
-    await router.replace("/");
+    await router.replace(redirectTarget());
   }
 });
 
@@ -52,7 +54,7 @@ async function submit() {
   try {
     if (!(await auth.login(token.value))) return;
     if (remember.value) rememberToken(token.value);
-    router.replace("/");
+    router.replace(redirectTarget());
   } finally {
     pending.value = false;
   }

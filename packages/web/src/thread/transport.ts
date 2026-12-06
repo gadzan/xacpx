@@ -22,7 +22,7 @@ export class ThreadRpcError extends Error {
 
 /** The one transport seam the Thread engine needs. */
 export interface ThreadTransport {
-  rpc(name: CoreRpcName, input: unknown): Promise<unknown>;
+  rpc(name: CoreRpcName, input: unknown, routing?: RpcRouting): Promise<unknown>;
   /** Host metadata used to seed the local instance before remote discovery. */
   config?(): Promise<ThreadHostConfig>;
   /** Host-local instance list (`/api/instances`), when available. */
@@ -37,6 +37,11 @@ export interface ThreadTransport {
 }
 
 export type WorkbenchTransportMode = "local" | "relay";
+
+export interface RpcRouting {
+  /** Route the call to this instance without adding the field to the RPC input. */
+  instanceId?: string;
+}
 
 export interface ThreadHostConfig {
   hostMode?: WorkbenchTransportMode;
@@ -139,11 +144,12 @@ function instanceIdIn(input: unknown): string | undefined {
 export function rpcEndpoint(
   options: Pick<WorkbenchTransportOptions, "mode" | "baseUrl" | "instanceId" | "location">,
   input: unknown,
+  routingInstanceId?: string,
 ): string {
   const origin = originOf(options);
   const mode = options.mode ?? "local";
   if (mode === "relay") {
-    const instanceId = instanceIdIn(input) ?? options.instanceId;
+    const instanceId = routingInstanceId ?? instanceIdIn(input) ?? options.instanceId;
     if (instanceId) return `${origin}/api/instances/${encodeURIComponent(instanceId)}/rpc`;
   }
   return `${origin}/api/rpc`;
@@ -330,15 +336,19 @@ export function createWorkbenchTransport(
       return await response.json() as { instances: ThreadHostInstance[] };
     },
 
-    async rpc(name, input) {
-      const url = rpcEndpoint(options, input);
+    async rpc(name, input, routing) {
+      const url = rpcEndpoint(options, input, routing?.instanceId);
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (authToken) headers.authorization = `Bearer ${authToken}`;
       const response = await request(url, {
         method: "POST",
         credentials: "include",
         headers,
-        body: JSON.stringify({ name, input }),
+        body: JSON.stringify({
+          ...(routing?.instanceId ? { instanceId: routing.instanceId } : {}),
+          name,
+          ...(input === undefined ? {} : { input }),
+        }),
       });
       const body = await response.json().catch(() => undefined) as RpcEnvelope | undefined;
       if (!response.ok || body?.ok === false) {

@@ -37,6 +37,7 @@ const traceLoading = ref(false);
 const traceRunId = ref<string | null>(null);
 const topicTitle = ref("");
 const inheritTopicMembers = ref(true);
+const selectedTopicMemberIds = ref<string[]>([]);
 const topicBusy = ref(false);
 const topicError = ref<string | null>(null);
 
@@ -60,15 +61,21 @@ const topicPluginEnabled = computed(() => {
   const plugin = store.data.plugins.find((entry) => entry.id === "plugin-topic");
   return plugin?.enabled ?? true;
 });
-const explicitTopicMembers = computed(() =>
+const topicMemberOptions = computed(() =>
   (pane.value?.members ?? []).filter((member) => member.enabled),
+);
+const selectedTopicMembers = computed(() =>
+  topicMemberOptions.value.filter((member) => selectedTopicMemberIds.value.includes(member.id)),
 );
 const canCreateTopic = computed(() => Boolean(
   topicTitle.value.trim()
   && !topicBusy.value
   && pane.value?.thread
-  && (inheritTopicMembers.value || explicitTopicMembers.value.length > 0),
+  && (inheritTopicMembers.value || selectedTopicMembers.value.length > 0),
 ));
+watch(inheritTopicMembers, (inherit) => {
+  if (!inherit) selectedTopicMemberIds.value = [];
+});
 
 async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
@@ -235,12 +242,16 @@ async function createTopic(): Promise<void> {
       title,
     };
     if (!inheritTopicMembers.value) {
-      input.members = explicitTopicMembers.value.map((member) => ({
+      input.members = selectedTopicMembers.value.map((member) => ({
         profileId: member.profileId,
         role: member.role,
       }));
     }
-    const result = await store.rpc<{ thread: Thread }>("plugin.topic.create", input);
+    const result = await store.rpc<{ thread: Thread }>(
+      "plugin.topic.create",
+      input,
+      { instanceId: props.scope.instanceId },
+    );
     store.rememberThread(result.thread, props.scope.instanceId);
     const topicScope = { instanceId: props.scope.instanceId, threadId: result.thread.id };
     await store.loadThread(topicScope);
@@ -308,6 +319,20 @@ async function createTopic(): Promise<void> {
             <input v-model="inheritTopicMembers" type="checkbox" data-test="thread-topic-inherit" />
             <span>Inherit parent Thread members</span>
           </label>
+          <div v-if="!inheritTopicMembers" class="thread-topic-members" data-test="thread-topic-members">
+            <p class="thread-pane-muted">
+              {{ topicMemberOptions.length ? "Choose the members for this topic." : "The parent Thread has no enabled members." }}
+            </p>
+            <label v-for="member in topicMemberOptions" :key="member.id" class="thread-topic-member">
+              <input
+                v-model="selectedTopicMemberIds"
+                type="checkbox"
+                :value="member.id"
+                :data-test="`thread-topic-member-${member.id}`"
+              />
+              <span>{{ member.profileId }}</span>
+            </label>
+          </div>
           <button type="submit" data-test="thread-topic-create" :disabled="!canCreateTopic">
             {{ topicBusy ? "Creating…" : "New topic" }}
           </button>
@@ -475,6 +500,26 @@ async function createTopic(): Promise<void> {
   gap: 0.375rem;
 }
 .thread-topic-form .thread-topic-inherit input {
+  margin: 0;
+}
+.thread-topic-members {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+.thread-topic-members .thread-pane-muted {
+  font-size: 0.75rem;
+}
+.thread-topic-form .thread-topic-member {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--fg);
+  font-size: 0.8125rem;
+}
+.thread-topic-form .thread-topic-member input {
   margin: 0;
 }
 .thread-topic-form button {

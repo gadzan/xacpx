@@ -34,7 +34,9 @@ const props = withDefaults(defineProps<{
   authToken?: string;
   /** Locale override; otherwise the stored app locale is used. */
   locale?: ThreadLocale | string;
-}>(), { autoLoad: true });
+  /** Host-level safe mode; the URL also enables it when this is omitted. */
+  safeMode?: boolean;
+}>(), { autoLoad: true, safeMode: false });
 
 const emit = defineEmits<{
   "active-scope": [scope: ThreadScope | null];
@@ -135,11 +137,11 @@ const activeTitle = computed(() => {
 });
 const hasPanes = computed(() => panes.value.length > 0);
 const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
-const safeMode = typeof window !== "undefined" && (
+const safeMode = props.safeMode || (typeof window !== "undefined" && (
   new URLSearchParams(window.location.search).get("safe") === "1"
   || window.location.pathname === "/__rescue"
   || window.location.pathname.startsWith("/__rescue/")
-);
+));
 const rollbackParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
 const showWebShellRollback = computed(() => safeMode && rollbackParams.get("webShellRollback") === "1");
 const rollbackReason = rollbackParams.get("reason") ?? "";
