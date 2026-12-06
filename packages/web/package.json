@@ -1,6 +1,6 @@
 {
   "name": "@ganglion/xacpx-web",
-  "version": "0.1.1-beta.0",
+  "version": "0.1.1-beta.1",
   "description": "Web dashboard static assets for xacpx, shared by the relay hub and the local web channel.",
   "license": "MIT",
   "keywords": [

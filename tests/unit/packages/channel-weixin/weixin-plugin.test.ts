@@ -5,7 +5,7 @@ import plugin, { WeixinChannel, weixinCliProvider } from "../../../../packages/c
 import { validateWeacpxPlugin } from "../../../../src/plugins/validate-plugin";
 
 test("@ganglion/xacpx-channel-weixin exports a valid plugin definition", () => {
-  const validated = validateWeacpxPlugin(plugin, "@ganglion/xacpx-channel-weixin", { currentXacpxVersion: "0.24.11-beta.1" });
+  const validated = validateWeacpxPlugin(plugin, "@ganglion/xacpx-channel-weixin", { currentXacpxVersion: "0.24.11-beta.2" });
 
   expect(validated.name).toBe("@ganglion/xacpx-channel-weixin");
   expect(validated.channels?.map((channel) => channel.type)).toEqual(["weixin"]);
@@ -15,12 +15,12 @@ test("@ganglion/xacpx-channel-weixin exports a valid plugin definition", () => {
 
 test("@ganglion/xacpx-channel-weixin declares compatibility metadata", () => {
   expect(plugin.apiVersion).toBe(1);
-  expect(plugin.minXacpxVersion).toBe("0.24.11-beta.1");
+  expect(plugin.minXacpxVersion).toBe("0.24.11-beta.2");
   const pkg = JSON.parse(readFileSync("packages/channel-weixin/package.json", "utf8")) as {
     peerDependencies: { xacpx: string };
     dependencies: { "qrcode-terminal": string };
   };
-  expect(pkg.peerDependencies.xacpx).toBe(">=0.24.11-beta.1");
+  expect(pkg.peerDependencies.xacpx).toBe(">=0.24.11-beta.2");
   expect(pkg.dependencies["qrcode-terminal"]).toBe("^0.12.0");
   expect(() => validateWeacpxPlugin(plugin, "@ganglion/xacpx-channel-weixin", { currentXacpxVersion: "0.23.0" })).toThrow();
 });

@@ -16,10 +16,10 @@ test("root package publishes as xacpx and exposes plugin-api", () => {
   });
 });
 
-test("root package version is 0.24.11-beta.1", () => {
+test("root package version is 0.24.11-beta.2", () => {
   const pkg = readJson("package.json");
 
-  expect(pkg.version).toBe("0.24.11-beta.1");
+  expect(pkg.version).toBe("0.24.11-beta.2");
 });
 
 test("root package ships the local web workbench plugin", () => {
@@ -41,10 +41,10 @@ test("first-party channel plugins peer depend on xacpx", () => {
     expect(pkg.peerDependenciesMeta.weacpx).toBeUndefined();
     expect(pkg.publishConfig.access).toBe("public");
   }
-  expect(feishu.peerDependencies.xacpx).toBe(">=0.24.11-beta.1");
+  expect(feishu.peerDependencies.xacpx).toBe(">=0.24.11-beta.2");
   expect(yuanbao.peerDependencies.xacpx).toBe(">=0.17.0");
-  expect(discord.peerDependencies.xacpx).toBe(">=0.24.11-beta.1");
-  expect(weixin.peerDependencies.xacpx).toBe(">=0.24.11-beta.1");
+  expect(discord.peerDependencies.xacpx).toBe(">=0.24.11-beta.2");
+  expect(weixin.peerDependencies.xacpx).toBe(">=0.24.11-beta.2");
   expect(weixin.dependencies["qrcode-terminal"]).toBe("^0.12.0");
   expect(readJson("package.json").dependencies["qrcode-terminal"]).toBeUndefined();
   expect(readJson("package.json").dependencies.protobufjs).toBeUndefined();

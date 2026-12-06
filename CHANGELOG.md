@@ -1,4 +1,49 @@
 # Changelog
+
+## [web 0.1.1-beta.1] - 2026-12-06
+
+### Fixed
+
+- Registered `/__rescue` and `/__rescue/*` safe-mode routes with auth-redirect preservation and sticky safe-session state (#738).
+- Aligned local workbench instance discovery with paired UUIDs, auto-detected Relay routing in the browser client, added Topic creation in the Topic drawer, updated local host metadata, and protected built-in plugin cards (#738).
+- Preserved loaded workspaces on partial discovery errors and ignored cold `runtime-probe-unavailable` model probes in `ThreadDialog` (#740).
+
+## [relay 0.14.13-beta.2] - 2026-12-06
+
+### Fixed
+
+- Aggregated account-scoped `remote.instances.list` directly on Hub `/api/rpc` when no top-level `instanceId` is passed (#739).
+
+## [channel-relay 0.7.10-beta.2] - 2026-12-06
+
+- Republished so its published `xacpx` peer floor tracks `0.24.11-beta.2`.
+
+## [channel-web 0.1.1-beta.2] - 2026-12-06
+
+### Fixed
+
+- Aligned `/api/config`, `/api/instances`, and `/api/rpc` with the kernel's paired UUID (while rewriting legacy `local` aliases), disconnected active WebSockets on session logout, and handled WebSocket error events idempotently (#739).
+
+## [0.24.11-beta.2] - 2026-12-06
+
+### Fixed
+
+- Restored a Thread/Workspace-backed `SessionResourceCatalog` on the Cordis kernel so `channel-relay` starts cleanly with `terminal.enabled`, migrated legacy `local`-owned Threads on pairing, and exposed the local instance in `remote.instances.list` (#739).
+- Served local configured agents in `remote.agents.list` for local execution targets while staying fail-closed for remote targets (#740).
+- Fixed online `plugin remove` / `--purge-data` ordering and foreground/indeterminate lock fail-closed checks, unified default `policy.memory = "on"` with `clearEpoch` isolation, and taught `plugin doctor` to recognize core-bundled `@ganglion/xacpx-channel-web` (#737).
+
+## [channel-feishu 0.8.8-beta.2] - 2026-12-06
+
+- Republished so its published `xacpx` peer floor tracks `0.24.11-beta.2`.
+
+## [channel-discord 0.8.8-beta.2] - 2026-12-06
+
+- Republished so its published `xacpx` peer floor tracks `0.24.11-beta.2`.
+
+## [channel-weixin 0.24.11-beta.2] - 2026-12-06
+
+- Republished so its published `xacpx` peer floor tracks `0.24.11-beta.2`.
+
 ## [relay-protocol 0.6.5-beta.1] - 2026-12-06
 
 ### Added

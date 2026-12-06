@@ -47,7 +47,7 @@ const plugin: XacpxPlugin = {
   // runtime check cannot guard it. The only protection is refusing to load on
   // an older core, which is what this floor and `peerDependencies.xacpx`
   // express together.
-  minXacpxVersion: "0.24.11-beta.1",
+  minXacpxVersion: "0.24.11-beta.2",
   channels: [
     {
       type: "relay",
