@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref, watch } from "vue";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
-import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
+import type { JsonValue, Thread } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
@@ -20,6 +20,7 @@ const props = defineProps<{
   autoLoad?: boolean;
   locale?: ThreadLocale | string;
 }>();
+const emit = defineEmits<{ open: [scope: ThreadScope] }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -34,6 +35,10 @@ const showRoundtable = ref(false);
 const showTrace = ref(false);
 const traceLoading = ref(false);
 const traceRunId = ref<string | null>(null);
+const topicTitle = ref("");
+const inheritTopicMembers = ref(true);
+const topicBusy = ref(false);
+const topicError = ref<string | null>(null);
 
 const pane = computed(() => store.pane(props.scope));
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
@@ -49,6 +54,21 @@ const executionLabel = computed(() => {
   const execution = store.executionInstanceIdFor(props.scope);
   return execution === props.scope.instanceId ? undefined : execution;
 });
+const topicPluginEnabled = computed(() => {
+  const state = store.data.pluginStates["plugin-topic"];
+  if (state) return state.enabled;
+  const plugin = store.data.plugins.find((entry) => entry.id === "plugin-topic");
+  return plugin?.enabled ?? true;
+});
+const explicitTopicMembers = computed(() =>
+  (pane.value?.members ?? []).filter((member) => member.enabled),
+);
+const canCreateTopic = computed(() => Boolean(
+  topicTitle.value.trim()
+  && !topicBusy.value
+  && pane.value?.thread
+  && (inheritTopicMembers.value || explicitTopicMembers.value.length > 0),
+));
 
 async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
@@ -203,6 +223,35 @@ async function loadOlderTrace(): Promise<void> {
     traceLoading.value = false;
   }
 }
+
+async function createTopic(): Promise<void> {
+  const title = topicTitle.value.trim();
+  if (!canCreateTopic.value || !title) return;
+  topicBusy.value = true;
+  topicError.value = null;
+  try {
+    const input: Record<string, unknown> = {
+      parentThreadId: props.scope.threadId,
+      title,
+    };
+    if (!inheritTopicMembers.value) {
+      input.members = explicitTopicMembers.value.map((member) => ({
+        profileId: member.profileId,
+        role: member.role,
+      }));
+    }
+    const result = await store.rpc<{ thread: Thread }>("plugin.topic.create", input);
+    store.rememberThread(result.thread, props.scope.instanceId);
+    const topicScope = { instanceId: props.scope.instanceId, threadId: result.thread.id };
+    await store.loadThread(topicScope);
+    topicTitle.value = "";
+    emit("open", topicScope);
+  } catch (error) {
+    topicError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    topicBusy.value = false;
+  }
+}
 </script>
 
 <template>
@@ -249,6 +298,23 @@ async function loadOlderTrace(): Promise<void> {
       <p class="thread-pane-muted">
         {{ pane?.thread?.parentThreadId ? `Parent: ${pane.thread.parentThreadId}` : "Root thread" }}
       </p>
+      <template v-if="topicPluginEnabled">
+        <form class="thread-topic-form" data-test="thread-topic-form" @submit.prevent="createTopic">
+          <label>
+            <span>New topic</span>
+            <input v-model="topicTitle" data-test="thread-topic-title" maxlength="500" placeholder="Topic title" />
+          </label>
+          <label class="thread-topic-inherit">
+            <input v-model="inheritTopicMembers" type="checkbox" data-test="thread-topic-inherit" />
+            <span>Inherit parent Thread members</span>
+          </label>
+          <button type="submit" data-test="thread-topic-create" :disabled="!canCreateTopic">
+            {{ topicBusy ? "Creating…" : "New topic" }}
+          </button>
+        </form>
+        <p v-if="topicError" class="thread-pane-error" role="alert" data-test="thread-topic-error">{{ topicError }}</p>
+      </template>
+      <p v-else class="thread-pane-muted" data-test="thread-topic-disabled">The Topic plugin is disabled.</p>
     </aside>
 
     <aside v-if="showWorktree" class="thread-pane-panel" data-test="thread-worktree-panel">
@@ -382,5 +448,50 @@ async function loadOlderTrace(): Promise<void> {
 .thread-pane-muted {
   margin: 0;
   color: var(--fg-muted);
+}
+.thread-topic-form {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+}
+.thread-topic-form label {
+  display: grid;
+  gap: 0.25rem;
+  color: var(--fg-muted);
+}
+.thread-topic-form input[type="text"], .thread-topic-form input:not([type]) {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0.375rem 0.5rem;
+  font: inherit;
+}
+.thread-topic-form .thread-topic-inherit {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.thread-topic-form .thread-topic-inherit input {
+  margin: 0;
+}
+.thread-topic-form button {
+  justify-self: start;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0.375rem 0.625rem;
+  font: inherit;
+  cursor: pointer;
+}
+.thread-topic-form button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.thread-topic-form + .thread-pane-error {
+  margin-top: 0.5rem;
 }
 </style>

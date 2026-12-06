@@ -130,13 +130,23 @@ export interface FakeThreadClient {
   tokens: Array<string | undefined>;
 }
 
-export function fakeClient(handlers: Record<string, (input: unknown) => unknown>): FakeThreadClient {
+export interface FakeThreadHost {
+  config?: NonNullable<ThreadTransport["config"]>;
+  instances?: NonNullable<ThreadTransport["instances"]>;
+}
+
+export function fakeClient(
+  handlers: Record<string, (input: unknown) => unknown>,
+  host: FakeThreadHost = {},
+): FakeThreadClient {
   const calls: RpcCall[] = [];
   let listener: ((event: RealtimeEvent) => void) | null = null;
   const reconnectHandlers = new Set<() => void>();
   const unauthorizedHandlers = new Set<() => void>();
   const tokens: Array<string | undefined> = [];
   const transport: ThreadTransport = {
+    ...(host.config ? { config: host.config } : {}),
+    ...(host.instances ? { instances: host.instances } : {}),
     async rpc(name, input) {
       calls.push({ name, input });
       const handler = handlers[name];

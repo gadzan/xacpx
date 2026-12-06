@@ -3,5 +3,5 @@ import WorkbenchShell from "../thread/WorkbenchShell.vue";
 </script>
 
 <template>
-  <WorkbenchShell authenticate />
+  <WorkbenchShell :key="$route.fullPath" authenticate />
 </template>

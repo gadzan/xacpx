@@ -23,6 +23,10 @@ export class ThreadRpcError extends Error {
 /** The one transport seam the Thread engine needs. */
 export interface ThreadTransport {
   rpc(name: CoreRpcName, input: unknown): Promise<unknown>;
+  /** Host metadata used to seed the local instance before remote discovery. */
+  config?(): Promise<ThreadHostConfig>;
+  /** Host-local instance list (`/api/instances`), when available. */
+  instances?(): Promise<{ instances: ThreadHostInstance[] }>;
   subscribe(listener: RealtimeListener): () => void;
   /** Invoked after `/ws/rpc` re-opens following a drop. */
   onReconnect?(listener: ReconnectListener): () => void;
@@ -33,6 +37,17 @@ export interface ThreadTransport {
 }
 
 export type WorkbenchTransportMode = "local" | "relay";
+
+export interface ThreadHostConfig {
+  hostMode?: WorkbenchTransportMode;
+  defaultInstanceId?: string;
+}
+
+export interface ThreadHostInstance {
+  id: string;
+  name?: string;
+  online?: boolean;
+}
 
 export interface WorkbenchTransportOptions {
   /** Explicit routing mode. Defaults to local `/api/rpc`. */
@@ -293,6 +308,28 @@ export function createWorkbenchTransport(
   }
 
   const transport: ThreadTransport = {
+    async config() {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.authorization = `Bearer ${authToken}`;
+      const response = await request(`${originOf(options)}/api/config`, {
+        credentials: "include",
+        headers,
+      });
+      if (!response.ok) throw new ThreadRpcError("host-config-unavailable", response.status);
+      return await response.json() as ThreadHostConfig;
+    },
+
+    async instances() {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.authorization = `Bearer ${authToken}`;
+      const response = await request(`${originOf(options)}/api/instances`, {
+        credentials: "include",
+        headers,
+      });
+      if (!response.ok) throw new ThreadRpcError("host-instances-unavailable", response.status);
+      return await response.json() as { instances: ThreadHostInstance[] };
+    },
+
     async rpc(name, input) {
       const url = rpcEndpoint(options, input);
       const headers: Record<string, string> = { "content-type": "application/json" };

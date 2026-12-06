@@ -14,6 +14,7 @@ import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
 import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WorkbenchState } from "./plugin-ui";
+import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
 import { i18n } from "../i18n";
@@ -97,7 +98,8 @@ watch(() => auth?.account, (account) => {
 onMounted(async () => {
   if (!auth || !runtime) return;
   try {
-    await runtime.ensure();
+    const config = await runtime.ensure();
+    applyHostMetadata(config.hostMode);
     await auth.fetchMe();
   } catch {
     // A failed probe must leave the login form available, not a blank shell.
@@ -186,7 +188,7 @@ function focus(index: number): void {
   focused.value = index;
 }
 
-function openScope(scope: ThreadScope, split: boolean): void {
+function openScope(scope: ThreadScope, split = false): void {
   const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
   if (existing >= 0) {
     focus(existing);
@@ -569,7 +571,7 @@ onBeforeUnmount(() => {
                     @click.stop="closePane(index)"
                   ><X :size="14" /></button>
                 </header>
-                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" />
+                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" @open="openScope($event)" />
               </section>
             </div>
 

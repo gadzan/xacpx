@@ -70,6 +70,30 @@ afterEach(() => {
 });
 
 describe("WorkbenchShell", () => {
+  it("opens a usable new-thread dialog from a local host fallback", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [] }),
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "runtime.models.get": () => ({ models: [] }),
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
+      "plugins.list": () => ({ plugins: [] }),
+    }, { config: async () => ({ hostMode: "local", defaultInstanceId: "local" }) });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="workbench-new"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="thread-dialog-instance"]').element as HTMLSelectElement).value).toBe("local");
+    expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
+    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeUndefined();
+  });
+
   it("mounts multiple scoped panes, focuses them, and closes one without disturbing the other", async () => {
     const { wrapper } = await mountShell();
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);

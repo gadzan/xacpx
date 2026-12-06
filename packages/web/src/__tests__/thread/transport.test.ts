@@ -104,6 +104,23 @@ describe("workbench transport", () => {
     })).toBe("ws://hub.test/custom/rpc?token=a%20b");
   });
 
+  it("reads host config and the local instance list without the RPC envelope", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/config"
+      ? response({ hostMode: "local", defaultInstanceId: "local" })
+      : response({ instances: [{ id: "local", name: "This machine", online: true }] }));
+    const transport = transportFor(fetchMock as unknown as typeof fetch, { token: "secret" });
+
+    await expect(transport.config?.()).resolves.toEqual({ hostMode: "local", defaultInstanceId: "local" });
+    await expect(transport.instances?.()).resolves.toEqual({
+      instances: [{ id: "local", name: "This machine", online: true }],
+    });
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(["/api/config", "/api/instances"]);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/config", {
+      credentials: "include",
+      headers: { authorization: "Bearer secret" },
+    });
+  });
+
   it("posts name/input with the bearer token and unwraps data", async () => {
     const fetchMock = vi.fn(async () => response({ ok: true, data: { ok: true } }));
     const transport = transportFor(fetchMock as unknown as typeof fetch, {

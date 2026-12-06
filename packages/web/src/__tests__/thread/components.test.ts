@@ -12,7 +12,7 @@ import { adapterFor, KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
 import TranscriptRow from "../../components/TranscriptRow.vue";
 import StreamMarkdown from "../../components/StreamMarkdown.vue";
-import { fakeClient, makeEvent, makeInteraction, makeThread, makeTurn } from "./helpers";
+import { fakeClient, makeEvent, makeInteraction, makeMember, makeThread, makeTurn } from "./helpers";
 
 beforeEach(() => setActivePinia(createPinia()));
 
@@ -355,5 +355,86 @@ describe("ThreadPane", () => {
       answer: "yes",
     });
     expect(store.pane(scope)?.interactions[0]?.status).toBe("answered");
+  });
+
+  it("creates a topic from the drawer with inherited members and opens the new topic", async () => {
+    const fake = fakeClient({
+      "plugin.topic.create": () => ({
+        thread: makeThread({ id: "topic-1", kind: "topic", parentThreadId: "t1", title: "Plan" }),
+      }),
+      "threads.get": (input) => ({
+        thread: makeThread({
+          id: (input as { threadId: string }).threadId,
+          kind: "topic",
+          parentThreadId: "t1",
+          title: "Plan",
+        }),
+      }),
+      "threads.list": () => ({ items: [makeThread({ id: "t1", kind: "direct", title: "Parent" })] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1" });
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    const pane = store.pane(scope)!;
+    pane.thread = makeThread({ id: "t1", kind: "direct", title: "Parent" });
+    pane.members = [makeMember("t1", { id: "m1", profileId: "profile-1", role: "lead" })];
+
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    await wrapper.get('[data-test="thread-topic"]').trigger("click");
+    await wrapper.get('[data-test="thread-topic-title"]').setValue("Plan");
+    await wrapper.get('[data-test="thread-topic-form"]').trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.input).toEqual({
+      parentThreadId: "t1",
+      title: "Plan",
+    });
+    expect(wrapper.emitted("open")?.[0]?.[0]).toEqual({ instanceId: "i1", threadId: "topic-1" });
+    expect(store.pane({ instanceId: "i1", threadId: "topic-1" })?.thread?.title).toBe("Plan");
+    expect(store.threadsFor("i1").map((thread) => thread.id)).toContain("topic-1");
+  });
+
+  it("passes explicit parent members when inheritance is turned off", async () => {
+    const fake = fakeClient({
+      "plugin.topic.create": () => ({ thread: makeThread({ id: "topic-2", kind: "topic" }) }),
+      "threads.get": () => ({ thread: makeThread({ id: "topic-2", kind: "topic" }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    const pane = store.pane(scope)!;
+    pane.thread = makeThread({ id: "t1", kind: "direct" });
+    pane.members = [
+      makeMember("t1", { id: "m1", profileId: "profile-1", role: "lead" }),
+      makeMember("t1", { id: "m2", profileId: "profile-2", role: "observer", enabled: false }),
+    ];
+
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    await wrapper.get('[data-test="thread-topic"]').trigger("click");
+    await wrapper.get('[data-test="thread-topic-title"]').setValue("Plan");
+    await wrapper.get('[data-test="thread-topic-inherit"]').setValue(false);
+    await wrapper.get('[data-test="thread-topic-form"]').trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.input).toEqual({
+      parentThreadId: "t1",
+      title: "Plan",
+      members: [{ profileId: "profile-1", role: "lead" }],
+    });
+  });
+
+  it("hides the topic form when the Topic plugin is disabled", async () => {
+    const store = createThreadEngine(fakeClient({}).client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    store.data.pluginStates["plugin-topic"] = { pluginId: "plugin-topic", enabled: false, revision: 2 };
+    store.pane(scope)!.thread = makeThread({ id: "t1", kind: "direct" });
+
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    expect(wrapper.find('[data-test="thread-topic"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-topic"]').trigger("click");
+    expect(wrapper.find('[data-test="thread-topic-form"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-topic-disabled"]').exists()).toBe(true);
   });
 });
