@@ -282,8 +282,23 @@ export function activate(ui) {
 | `ui.on(event, fn)` | 订阅工作台事件，返回取消订阅函数。 |
 | `ui.getState()` | 读取 `{ safeMode, activeScope, activeView, locale, theme }`。 |
 | `ui.effect(cleanup)` | 为定时器或其他外部资源注册显式清理。 |
+| `ui.replaceApp(render)` | 接管整个工作台。renderer 可以是异步函数并返回清理函数；最后激活的插件优先。 |
 
 监听器与定时器请使用 `ui.on` / `ui.effect`。插件禁用或重载时，宿主会停止插件的 Vue `EffectScope`，执行全部清理函数，移除所有 Slot/Override/MessageRenderer/View 注册，并删除插件样式。
+
+需要整页接管时调用 `ui.replaceApp(render)`。宿主按完整视口渲染，插件停用或卸载后恢复官方外壳；同步抛错或异步 render 被拒绝时，会回退并显示失败卡片。自定义页面上方的低干扰 `xacpx` 控件和 `Esc` 可返回官方工作台或插件中心。安全模式会完全跳过插件模块。
+
+```ts
+export function activate(ui) {
+  ui.replaceApp(async (el) => {
+    el.innerHTML = "<main><h1>Plugin-owned workbench</h1></main>";
+    const timer = setInterval(() => ui.toast("still alive"), 30_000);
+    return () => clearInterval(timer);
+  });
+}
+```
+
+如果希望前端在插件模块加载前接管整个文档，应使用 Custom Web Root。浏览器 SDK、原生 Web Components、静态托管、Agent MCP 工具、Relay 账号隔离和恢复路径见[自定义 Web Shell](./custom-web-shell.md)。
 
 ### 20 个具名 Slot
 
@@ -311,11 +326,12 @@ xacpx plugin remove <id>    # 界面不可用时卸载
 
 ### 插件中心与 Agent 创建流程
 
-工作台插件中心有三个 Tab：
+工作台插件中心在主机声明 Web Shell 能力时有四个 Tab：
 
 - **已安装** —— 启停、重载、根据 JSON Schema 配置、查看 `loadError`、识别 Web UI 标签、卸载。
 - **插件市场** —— 通过 `plugin.market.install { kind: "npm", spec }` 安装官方插件或任意 npm 包。
 - **本地私有** —— 通过 `plugin.market.install { kind: "local", path }` 安装本地目录，或点击 **用 Agent 创造插件**。
+- **Web Shell** —— 管理本地 Custom Web Root 或 Relay 账号 Shell，预览、恢复内置工作台，或让 Agent 重新构建。
 
 Agent 快捷入口会创建 Direct Thread 并发送引导提示：先调用 `plugin_sdk_docs`，再调用 `plugin_scaffold`，写代码，最后调用 `plugin_install_local` 现场热安装。Agent 完成后应在工作台验证结果。
 

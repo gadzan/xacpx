@@ -20,6 +20,7 @@ xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | known
+xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate]
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
 xacpx agent | agents  list | add | rm | templates
@@ -120,6 +121,29 @@ xacpx restart
 A non-loopback `--host` requires `--token` and must be the address the browser opens, not `0.0.0.0`. The explicit channel enables the terminal tab by default; `--no-terminal` turns it off. To disable Web persistently, set `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }` in `~/.xacpx/config.json`.
 
 See [Channel Management](/guide/channel-management) for the end-to-end flow and [Channel Plugin Development](/plugins/development) for writing your own.
+
+## Custom Web Shell - `xacpx web`
+
+`xacpx web` manages the replaceable Web frontend directly from `<coreHome>/web-shell.json`, so it still works when the daemon or custom page is unavailable.
+
+| Command | Description |
+|---|---|
+| `xacpx web status` | Print active and preview state as JSON. |
+| `xacpx web use <dir>` | Activate a directory containing `index.html`. |
+| `xacpx web use builtin` | Return to the built-in workbench. |
+| `xacpx web preview <dir>` | Serve a directory at `/__preview/` without activating it. |
+| `xacpx web reset` | Restore the built-in workbench without deleting custom files. |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | Create `<coreHome>/web/<name>` and set it as preview, or activate immediately with `--activate`. |
+
+```bash
+xacpx web scaffold my-shell
+xacpx web status
+xacpx web preview <coreHome>/web/my-shell
+xacpx web use <coreHome>/web/my-shell
+xacpx web reset
+```
+
+See [Custom Web Shell](/plugins/custom-web-shell) for the browser SDK, Web Components, Agent MCP tools, `/__preview/`, Relay account isolation, and the three recovery layers.
 
 ## Diagnostics — `xacpx doctor`
 

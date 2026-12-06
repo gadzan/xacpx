@@ -186,6 +186,7 @@ export function activate(ui) {
 | `registerView` / `openDrawer` | Add a full view or right drawer. |
 | `toast` / `rpc` / `on` | Feedback, RPC access, and workbench events. |
 | `getState` / `effect` | Read workbench state and register cleanup. |
+| `replaceApp` | Take over the whole workbench. The renderer may be async and return cleanup; the last activation wins. |
 
 The 20 slots are:
 
@@ -203,7 +204,21 @@ xacpx plugin disable <id>
 xacpx plugin remove <id>
 ```
 
-The Plugin Center's **Installed** tab handles enable/disable, reload, JSON Schema config, `loadError`, Web UI badges, and uninstall. **Marketplace** installs npm specs; **Local private** installs a directory or starts **Create a plugin with Agent**, which guides the Agent through `plugin_sdk_docs` → `plugin_scaffold` → code → `plugin_install_local`.
+The Plugin Center's **Installed** tab handles enable/disable, reload, JSON Schema config, `loadError`, Web UI badges, and uninstall. **Marketplace** installs npm specs; **Local private** installs a directory or starts **Create a plugin with Agent**, which guides the Agent through `plugin_sdk_docs` → `plugin_scaffold` → code → `plugin_install_local`. When the host advertises the capability, **Web Shell** manages a local Custom Web Root or Relay account shell.
+
+For whole-page takeover, call `ui.replaceApp(render)`. The host renders at full viewport size, restores the official shell when the plugin is disabled or unloaded, and rolls back with a failure card if a synchronous or asynchronous renderer throws. A low-profile `xacpx` control and `Esc` return to the official workbench or Plugin Center. Safe mode skips the plugin module.
+
+```ts
+export function activate(ui) {
+  ui.replaceApp(async (el) => {
+    el.innerHTML = "<main><h1>Plugin-owned workbench</h1></main>";
+    const timer = setInterval(() => ui.toast("still alive"), 30_000);
+    return () => clearInterval(timer);
+  });
+}
+```
+
+Use [Custom Web Shell](/plugins/custom-web-shell) when the frontend should own the document before plugin modules load.
 
 ## Package shape
 

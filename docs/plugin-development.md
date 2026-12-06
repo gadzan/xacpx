@@ -283,8 +283,23 @@ export function activate(ui) {
 | `ui.on(event, fn)` | Subscribe to workbench events; returns an unsubscribe function. |
 | `ui.getState()` | Read `{ safeMode, activeScope, activeView, locale, theme }`. |
 | `ui.effect(cleanup)` | Register an explicit cleanup for timers or other external resources. |
+| `ui.replaceApp(render)` | Take over the whole workbench. The renderer may be async and may return a cleanup function; the last activation wins. |
 
 Use `ui.on` / `ui.effect` for listeners and timers. The host stops the plugin's Vue `EffectScope`, runs every registered cleanup, removes all Slot/Override/MessageRenderer/View registrations, and deletes plugin styles when the plugin is disabled or reloaded.
+
+For whole-page takeover, call `ui.replaceApp(render)`. The host renders it at full viewport size, restores the official shell when the plugin is disabled or unloaded, and rolls back with a failure card if a synchronous or asynchronous renderer throws. A low-profile `xacpx` control and `Esc` return to the official workbench or Plugin Center. Safe mode skips the plugin module.
+
+```ts
+export function activate(ui) {
+  ui.replaceApp(async (el) => {
+    el.innerHTML = "<main><h1>Plugin-owned workbench</h1></main>";
+    const timer = setInterval(() => ui.toast("still alive"), 30_000);
+    return () => clearInterval(timer);
+  });
+}
+```
+
+Use Custom Web Root instead when the frontend should own the document before plugin modules load. See [Custom Web Shell](./custom-web-shell.md) for the browser SDK, native Web Components, static hosting, Agent MCP tools, Relay account isolation, and recovery paths.
 
 ### The 20 named slots
 
@@ -312,11 +327,12 @@ xacpx plugin remove <id>    # uninstall it when the UI is unusable
 
 ### Plugin Center and Agent-guided creation
 
-The workbench Plugin Center has three tabs:
+The workbench Plugin Center has four tabs when the host advertises the Web Shell capability:
 
 - **Installed** — enable/disable, reload, configure from the plugin's JSON Schema, inspect `loadError`, see a Web UI badge, and uninstall.
 - **Marketplace** — install official packages or any npm package spec through `plugin.market.install { kind: "npm", spec }`.
 - **Local private** — install a directory through `plugin.market.install { kind: "local", path }`, or choose **Create a plugin with Agent**.
+- **Web Shell** — manage a local Custom Web Root or a Relay account shell, preview it, restore the built-in workbench, or ask the Agent to rebuild it.
 
 The Agent shortcut creates a Direct Thread and sends a guided prompt: call `plugin_sdk_docs`, then `plugin_scaffold`, write the plugin, and call `plugin_install_local` to hot-install it. The Agent should verify the result in the workbench before finishing.
 

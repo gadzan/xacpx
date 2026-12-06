@@ -1,12 +1,12 @@
 # Relay Hub Module (`packages/relay`)
 
-Relay Hub connects a Web client to daemons that may live on other machines. It is a transport and presence service: it authenticates accounts, pairs instances, forwards RPCs and streams, and never stores Threads or conversation history.
+Relay Hub connects a Web client to daemons that may live on other machines. It is a transport and presence service: it authenticates accounts, pairs instances, forwards RPCs and streams, hosts per-account static Web Shell bundles, and never stores Threads or conversation history.
 
 ## 1. Components
 
 | Package | Role |
 |---|---|
-| `packages/relay` | Hub: HTTP API, WebSocket endpoints, account/instance stores, connector tunnel, static workbench hosting |
+| `packages/relay` | Hub: HTTP API, WebSocket endpoints, account/instance stores, connector tunnel, static workbench hosting, per-account Custom Web Shells |
 | `packages/channel-relay` | Connector: runs beside a daemon, authenticates to the hub, reconnects, and carries RPC/remote-execution/terminal traffic |
 | `packages/channel-web` | Local Web surface; can also connect through a relay |
 | `packages/relay-protocol` | Shared RPC schemas, realtime events, tickets, and wire types |
@@ -15,12 +15,14 @@ There is no `control-bridge` layer. The hub forwards the same 44 core RPCs the l
 
 ## 2. Storage
 
-Relay keeps only identity and transport state in its own SQLite/JSON store:
+Relay keeps identity, transport state, and per-account static Web Shell bundles in its own SQLite/JSON store and bundle directory:
 
 - accounts and sessions;
 - invites and pairing tokens;
 - instances, names, presence, and connector auth;
-- web-push subscriptions.
+- web-push subscriptions;
+- per-account Web Shell mode and instance selection in `account_web_shells`;
+- uploaded account bundle files under the hub's `web-shells/<accountId>` directory.
 
 Conversation rows, Threads, Turns, and messages are not stored at the hub. The legacy history/messages tables are retired at startup (`retireMessageTables`), and there is no replay or recovery of old hub-owned history.
 
@@ -69,6 +71,7 @@ The remote-execution frame names are wire-compatible with the previous connector
 |---|---|
 | `POST /api/rpc` | Account-scoped local instance RPC |
 | `POST /api/instances/:id/rpc` | Forward to that instance through its connector |
+| `GET /api/rpc/schema` | Return the 44 core RPC and realtime schemas; `?instanceId=<id>` adds an online instance's dynamic plugin RPCs |
 | `WS /ws/rpc` | Account-scoped fan-out of `thread.event`, `interaction.updated`, `runtime.status`, `terminal.output`, `plugin.changed` |
 
 A forwarded request has a deadline and a budget. If the instance is offline or the connector does not answer before the deadline, the hub returns a structured error instead of hanging the client.
@@ -86,7 +89,34 @@ A forwarded request has a deadline and a budget. If the instance is offline or t
 - `/api/web-push/*` stores and removes browser subscriptions.
 - `maintenance.ts` garbage-collects expired sessions, pairing tokens, and invites only. It does not touch Threads or messages.
 
-## 9. Deployment
+## 9. Per-account Custom Web Shell
+
+Relay can replace the workbench for one authenticated account without changing the experience of any other account. `account_web_shells` stores `mode: builtin | instance | bundle`, the selected `instanceId`, parallel preview state, bundle counts/bytes, and `updatedAt`. Every operation derives the account from the session cookie and rechecks instance ownership against `(instanceId, accountId)`.
+
+| Route | Behavior |
+|---|---|
+| `GET /api/account/web-shell` | Return the current account's Web Shell status. |
+| `PUT /api/account/web-shell` | Update `mode`, `instanceId`, `previewMode`, or `previewInstanceId`. |
+| `PUT /api/account/web-shell/bundle` | Replace an `active` or `preview` static bundle. |
+| `DELETE /api/account/web-shell` | Reset the account to `builtin` and remove its uploaded bundles. |
+
+Bundle files are stored under `web-shells/<accountId>` and served only after account-scoped lookup. A bundle must contain `index.html`, at most 200 files, and at most 16 MiB of decoded content. Paths are validated as relative and realpathed under the bundle root. Instance-backed assets remain on the connector and are forwarded through the authenticated instance gateway.
+
+### Hosting and rescue boundaries
+
+- `/sdk/*` always serves the packaged browser SDK and Web Components.
+- `/login`, `/invite`, `/invite/*`, and `/__rescue` always serve the built-in workbench.
+- `/api/*`, `/ws/*`, and `/desktop/*` are never handled by a custom shell.
+- Unauthenticated requests receive the built-in workbench.
+- Account Web Shell API and custom asset responses use `Cache-Control: private, no-store` and `Vary: Cookie`.
+- `/?safe=1` and `/__rescue` bypass custom HTML and assets. Custom HTML also gets a 6-second `client.ready()` boot guard; failure redirects to `/?safe=1&webShellRollback=1&reason=...`.
+- An offline or unavailable instance redirects HTML navigation to the same rollback URL with `reason=instance-offline` or `reason=instance-unavailable`.
+- Missing instance assets fall back to built-in assets where possible.
+- `/__preview/` serves the account's preview mode without changing the active mode. Relay rewrites preview page assets under `/__preview/` and rescue assets under `/__rescue/`.
+
+See [Custom Web Shell](./custom-web-shell.md) for the complete SDK, Web Components, CLI, Agent MCP, and account API guide.
+
+## 10. Deployment
 
 ```bash
 npm install -g @ganglion/xacpx-relay
@@ -104,7 +134,7 @@ xacpx restart
 
 TLS terminates at the hub or a reverse proxy. Static workbench files are served from the packaged web build; `GET /api/version` reports the hub version. See [Relay deployment](./relay-deployment.md) and [Relay Web](./relay-web-module.md).
 
-## 10. Boundaries
+## 11. Boundaries
 
 - Hub code must not import `src/` or `packages/web`.
 - Connector code must not implement Thread or command semantics; it forwards RPCs.
