@@ -1,7 +1,8 @@
 import { readFile, rm } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { AppConfig, PluginConfig } from "../config/types.js";
+import { isProcessAlive, resolveRuntimeConsumerLockPath } from "../daemon/daemon-files.js";
 import { coreHomeDisplayPath } from "../runtime/core-home.js";
 import { ensurePluginHome, resolvePluginHome } from "./plugin-home.js";
 import { installPluginPackage, removePluginPackage, updatePluginPackage } from "./package-manager.js";
@@ -704,7 +705,7 @@ async function notifyPluginMarket(
       return result !== false;
     }
     const status = await deps.getDaemonStatus();
-    if (status.state === "stopped") return true;
+    if (status.state === "stopped" && !(await runtimeConsumerLockHeld(deps))) return true;
     if (status.state === "indeterminate") return false;
     const config = await deps.loadConfig();
     const explicit = (config.channels ?? []).find((channel) =>
@@ -742,6 +743,20 @@ async function notifyPluginMarket(
     return true;
   } catch (error) {
     deps.print(`${t().pluginCli.pluginHotSyncFailed(pluginId)}: ${describeError(error)}`);
+    return false;
+  }
+}
+
+async function runtimeConsumerLockHeld(deps: PluginCliDeps): Promise<boolean> {
+  if (!deps.pluginDataRoot) return false;
+  // Background daemons write pid/status files; a foreground `xacpx run` only owns
+  // this lock, so an apparently stopped daemon may still hold live plugin state.
+  // pluginDataRoot is <config dir>/plugin-data, so its parent owns runtime/.
+  const lockPath = resolveRuntimeConsumerLockPath(join(dirname(deps.pluginDataRoot), "runtime"));
+  try {
+    const parsed = JSON.parse(await readFile(lockPath, "utf8")) as { pid?: unknown };
+    return Number.isSafeInteger(parsed.pid) && Number(parsed.pid) > 0 && isProcessAlive(Number(parsed.pid));
+  } catch {
     return false;
   }
 }
