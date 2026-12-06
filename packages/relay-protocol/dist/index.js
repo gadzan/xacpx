@@ -82,6 +82,8 @@ var DESKTOP_BUFFERED_HARD_CLOSE_BYTES = 4 * 1024 * 1024;
 var ROUTER_COMMAND_MAX_LENGTH = 4096;
 var ROUTER_AUTH_ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 // packages/relay-protocol/src/messages.ts
+var WEB_SHELL_ASSET_REQUEST_TYPE = "web_shell_asset_request";
+var RPC_SCHEMA_REQUEST_TYPE = "rpc_schema_request";
 var MSG = {
   instanceRegister: "instance.register",
   instanceAuth: "instance.auth",
@@ -1201,7 +1203,7 @@ class RpcError extends Error {
     this.name = "RpcError";
   }
 }
-var pluginName = /^plugin\.[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/;
+var pluginName = /^plugin\.[a-z][a-z0-9_-]*\.[a-z][a-z0-9-]*$/;
 var coreNames = new Set(CORE_RPC_NAMES);
 var assertName = (name) => {
   if (!coreNames.has(name) && !pluginName.test(name)) {
@@ -1321,12 +1323,14 @@ export {
   REMOTE_SESSION_MAX_LEASES,
   ROUTER_AUTH_ENV_PATTERN,
   ROUTER_COMMAND_MAX_LENGTH,
+  RPC_SCHEMA_REQUEST_TYPE,
   RpcError,
   RpcRegistry,
   SchemaError,
   TERMINAL_ERROR_CODES,
   TERMINAL_EVENT_PAYLOAD_VALIDATORS,
   TERMINAL_REBASE_CHUNK_BYTES,
+  WEB_SHELL_ASSET_REQUEST_TYPE,
   attemptSchema,
   coreRpcDefinitions,
   createRpcClient,

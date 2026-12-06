@@ -50,6 +50,7 @@ import { readVersion } from "./version.js";
 import { handleChannelCli, type ChannelCliDeps } from "./channels/cli/channel-cli";
 import { applyLocalWebDefault, localWebAddress, resolveLocalWebChannel } from "./channels/local-web-default";
 import { handlePluginCli, type PluginCliDeps } from "./plugins/plugin-cli";
+import { handleWebCli, type WebCliDeps } from "./cli/web-cli.js";
 import { createStartupWaitUi } from "./cli/startup-wait-ui";
 import type { DaemonStartupWait } from "./daemon/daemon-controller";
 import { setLocale, resolveLocale, getLocale, t } from "./i18n";
@@ -98,6 +99,7 @@ interface CliDeps {
   cwd?: () => string;
   channelCliDeps?: Partial<ChannelCliDeps>;
   pluginCliDeps?: Partial<PluginCliDeps>;
+  webCliDeps?: Partial<WebCliDeps>;
   updateCliDeps?: Partial<UpdateCliDeps>;
   adapterCliDeps?: Partial<AdapterCliDeps>;
   loadConfiguredPluginsForChannelCli?: () => Promise<void>;
@@ -239,6 +241,13 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
           print(line);
         }
         return 1;
+      }
+      return result;
+    }
+    case "web": {
+      const result = await handleWebCli(args.slice(1), deps.webCliDeps);
+      if (result !== 0) {
+        for (const line of t().cli.helpLines) print(line);
       }
       return result;
     }

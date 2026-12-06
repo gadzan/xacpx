@@ -235,6 +235,7 @@ export type {
   XacpxPluginManifest,
 } from "./kernel/plugins/market-plugin.js";
 export type { PluginWebAsset } from "./kernel/ports/rpc-gateway.js";
+export type { WebShellAsset, WebShellConfig, WebShellStatus } from "./web-shell/web-shell.js";
 export { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 export type {
   Infer,

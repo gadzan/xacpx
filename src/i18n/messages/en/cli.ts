@@ -10,6 +10,7 @@ export const cli = {
     "xacpx update [--all|<name>] - Update xacpx and installed plugins",
     "xacpx channel|ch list|show|add|rm|enable|disable|login|logout [--account <id>] - Manage message channels (use --account for multi-bot)",
     "xacpx plugin list|add|install|update|remove|uninstall|enable|disable|doctor|known - Manage plugins",
+    "xacpx web status|use|preview|reset|scaffold - Manage the replaceable Web Shell (offline-safe)",
     "xacpx doctor - Run diagnostics",
     "xacpx version - Show version",
     "xacpx agent|agents list|add|rm|templates - Manage local agents",
@@ -122,6 +123,7 @@ export const cli = {
   laterNotFoundHint: "Run xacpx later list to see current pending tasks.",
   laterCancelled: (id: string) => `Scheduled task #${id} cancelled`,
   laterUsage: "Usage: xacpx later list | cancel <id>",
+  webUsage: "Usage: xacpx web status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate]",
 };
 
 export const cliUpdate = {

@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-
-import { serveStatic } from "@hono/node-server/serve-static";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { RpcGatewayPort } from "xacpx/plugin-api";
 
 import { LOCAL_INSTANCE_ID, localInstanceName, type WebChannelConfig } from "./config.js";
@@ -11,6 +11,77 @@ import { hostHeaderAllowed, jsonContentType, originAllowed, tokensMatch } from "
 export const SESSION_COOKIE = "xacpx_web_session";
 const LOCAL_ACCOUNT = "local";
 const RPC_BODY_MAX_BYTES = 16 * 1024 * 1024;
+const WEB_ASSET_MAX_BYTES = 16 * 1024 * 1024;
+
+function mimeFor(path: string): string {
+  switch (extname(path).toLowerCase()) {
+    case ".html":
+    case ".htm": return "text/html; charset=utf-8";
+    case ".js":
+    case ".mjs": return "text/javascript; charset=utf-8";
+    case ".css": return "text/css; charset=utf-8";
+    case ".json":
+    case ".map": return "application/json; charset=utf-8";
+    case ".svg": return "image/svg+xml";
+    case ".png": return "image/png";
+    case ".jpg":
+    case ".jpeg": return "image/jpeg";
+    case ".gif": return "image/gif";
+    case ".webp": return "image/webp";
+    case ".ico": return "image/x-icon";
+    case ".woff": return "font/woff";
+    case ".woff2": return "font/woff2";
+    case ".wasm": return "application/wasm";
+    default: return "application/octet-stream";
+  }
+}
+
+function inside(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
+}
+
+async function readBuiltinAsset(root: string, relPath: string, fallbackIndex: boolean): Promise<{ body: Uint8Array; contentType: string }> {
+  let decoded: string;
+  try { decoded = decodeURIComponent(relPath); } catch { throw Object.assign(new Error("invalid path"), { code: "invalid-web-shell-asset" }); }
+  if (decoded.includes("\u0000") || decoded.includes("\\") || isAbsolute(decoded) || decoded.split("/").includes("..")) {
+    throw Object.assign(new Error("invalid path"), { code: "invalid-web-shell-asset" });
+  }
+  const safePath = !decoded || decoded.endsWith("/") ? `${decoded}index.html` : decoded;
+  const realRoot = await realpath(root);
+  let candidate: string;
+  try {
+    candidate = await realpath(resolve(realRoot, safePath));
+    if ((await stat(candidate)).isDirectory()) candidate = await realpath(join(candidate, "index.html"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !fallbackIndex || extname(safePath)) throw error;
+    candidate = await realpath(join(realRoot, "index.html"));
+  }
+  if (!inside(realRoot, candidate)) throw Object.assign(new Error("asset escapes root"), { code: "invalid-web-shell-asset" });
+  const body = await readFile(candidate);
+  if (body.byteLength > WEB_ASSET_MAX_BYTES) throw Object.assign(new Error("asset too large"), { code: "web-shell-asset-too-large" });
+  return { body: new Uint8Array(body), contentType: mimeFor(candidate) };
+}
+
+function injectBootGuard(asset: { body: Uint8Array; contentType: string }, preview = false): { body: Uint8Array; contentType: string } {
+  if (!asset.contentType.includes("text/html")) return asset;
+  const html = new TextDecoder().decode(asset.body);
+  const guard = `<script>(()=>{if(window.__xacpxWebShellGuard)return;window.__xacpxWebShellGuard=true;const preview=${preview ? "true" : "false"};let ready=false;let sent=false;const fail=(reason)=>{if(ready||sent)return;sent=true;if(preview){const box=document.createElement('div');box.setAttribute('role','alert');box.style.cssText='position:fixed;inset:auto 16px 16px;z-index:2147483647;padding:14px 16px;background:#1f2937;color:#fff;border:1px solid #ef4444;border-radius:10px;font:14px system-ui';box.innerHTML='Web Shell failed to start: '+reason+'. <a href="/?safe=1" style="color:#93c5fd">Open safe mode</a>';document.body?.append(box)||document.documentElement.append(box);return;}if(new URLSearchParams(location.search).has('webShellRollback'))return;location.replace('/?safe=1&webShellRollback=1&reason='+encodeURIComponent(reason));};window.__xacpxWebReady=()=>{ready=true};window.__xacpxWebBoot='${preview ? "preview" : "custom"}';window.addEventListener('error',()=>fail('error'));window.addEventListener('unhandledrejection',()=>fail('error'));setTimeout(()=>fail('timeout'),6000);})();</script>`;
+  const body = html.includes("</head>") ? html.replace("</head>", `${guard}</head>`) : guard + html;
+  return { body: new TextEncoder().encode(body), contentType: asset.contentType };
+}
+
+function assetResponse(c: Context, asset: { body: Uint8Array; contentType: string }, cache = "no-store") {
+  c.header("Cache-Control", cache);
+  c.header("X-Content-Type-Options", "nosniff");
+  return c.body(asset.body as Uint8Array<ArrayBuffer>, 200, { "Content-Type": asset.contentType });
+}
+
+function assetError(c: Context, error: unknown) {
+  const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "web-shell-asset-not-found";
+  const status = code === "invalid-web-shell-asset" ? 403 : code === "web-shell-asset-too-large" ? 413 : code === "web-shell-unavailable" || code === "web-shell-not-configured" ? 503 : 404;
+  return c.json({ error: code }, status as 403 | 404 | 413 | 503);
+}
 
 export interface LocalWebApp {
   app: Hono;
@@ -73,6 +144,12 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     return c.json(await options.rpcGateway.handle(body));
   });
 
+  app.get("/api/rpc/schema", (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!options.rpcGateway) return c.json({ error: "rpc-unavailable", code: "rpc-unavailable" }, 503);
+    return c.json(options.rpcGateway.listRpcSchema());
+  });
+
   app.get("/api/config", (c) => {
     c.header("Cache-Control", "no-store");
     return c.json({
@@ -86,6 +163,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
         relayUpdate: false,
         terminal: true,
         desktop: true,
+        webShell: true,
       },
       defaultInstanceId: LOCAL_INSTANCE_ID,
       historyRetention: { mode: "client-side", days: 30, maxPerSession: 2000 },
@@ -137,28 +215,72 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     }
   });
 
-  if (options.webRoot) {
-    const root = options.webRoot;
-    app.use("/*", async (c, next) => {
-      await next();
-      if (c.req.path.startsWith("/api") || c.req.path.startsWith("/ws") || !c.res.ok) return;
-      const html = (c.res.headers.get("content-type") ?? "").includes("text/html");
-      c.header(
-        "Cache-Control",
-        !html && c.req.path.startsWith("/assets/")
-          ? "public, max-age=31536000, immutable"
-          : "no-cache",
-      );
-    });
-    app.use("/*", serveStatic({ root }));
-    app.get("/*", async (c, next) => {
-      if (c.req.path.startsWith("/assets/")) {
-        await next();
-        return;
+  const builtin = async (c: Context, relPath: string, fallbackIndex = true, cache = "no-store") => {
+    if (!options.webRoot) return c.json({ error: "web-root-unavailable" }, 503);
+    try {
+      return assetResponse(c, await readBuiltinAsset(options.webRoot, relPath, fallbackIndex), cache);
+    } catch (error) {
+      return assetError(c, error);
+    }
+  };
+
+  app.get("/sdk/*", (c) => builtin(c, c.req.path.slice(1), false));
+  app.get("/assets/*", async (c) => {
+    const relPath = c.req.path.slice(1);
+    const referer = c.req.header("referer") ?? "";
+    const rescue = c.req.query("safe") === "1" || referer.includes("safe=1") || referer.includes("/__rescue");
+    if (!rescue && options.rpcGateway) {
+      try {
+        const status = await options.rpcGateway.getWebShellStatus();
+        if (status.mode === "custom" && status.activeDir) {
+          try {
+            return assetResponse(c, await options.rpcGateway.resolveWebShellAsset("active", relPath));
+          } catch (error) {
+            const code = (error as { code?: unknown }).code;
+            if (code !== "web-shell-asset-not-found" && code !== "ENOENT") return assetError(c, error);
+          }
+        }
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "web-shell-unavailable") return assetError(c, error);
       }
-      return await serveStatic({ path: "index.html", root })(c, next);
-    });
-  }
+    }
+    return await builtin(c, relPath, false, "public, max-age=31536000, immutable");
+  });
+  app.get("/__rescue", (c) => builtin(c, "index.html", false));
+  app.get("/__rescue/*", (c) => builtin(c, c.req.path.slice("/__rescue/".length) || "index.html", true));
+
+  app.get("/__preview", (c) => c.redirect("/__preview/"));
+  app.get("/__preview/*", async (c) => {
+    if (!options.rpcGateway) return c.json({ error: "web-shell-unavailable" }, 503);
+    try {
+      const asset = await options.rpcGateway.resolveWebShellAsset("preview", c.req.path.slice("/__preview/".length));
+      return assetResponse(c, injectBootGuard(asset, true));
+    } catch (error) {
+      return assetError(c, error);
+    }
+  });
+
+  app.get("/*", async (c) => {
+    const path = c.req.path;
+    const safe = c.req.query("safe") === "1";
+    if (safe && (path === "/" || !extname(path) || [".html", ".htm"].includes(extname(path).toLowerCase()))) return await builtin(c, "index.html", false);
+    if (options.rpcGateway) {
+      try {
+        const status = await options.rpcGateway.getWebShellStatus();
+        if (status.mode === "custom" && status.activeDir) {
+          try {
+            const asset = await options.rpcGateway.resolveWebShellAsset("active", path === "/" ? "index.html" : path.slice(1));
+            return assetResponse(c, injectBootGuard(asset));
+          } catch (error) {
+            if (!path.startsWith("/assets/")) return assetError(c, error);
+          }
+        }
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "web-shell-unavailable") return assetError(c, error);
+      }
+    }
+    return await builtin(c, path === "/" ? "index.html" : path.slice(1), true);
+  });
 
   return {
     app,
