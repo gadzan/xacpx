@@ -161,6 +161,22 @@ describe("PluginsPanel", () => {
     expect(fake.calls.filter((call) => call.name === "plugin.market.install").at(-1)?.input).toEqual({ kind: "local", path: "D:/plugins/private" });
   });
 
+  it("marks official built-ins and hides their destructive actions", async () => {
+    const { store } = setup([
+      manifest({ id: "plugin-router", name: "Router" }),
+      manifest({ id: "acme", name: "Acme Review" }),
+    ]);
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="plugin-card-plugin-router"] [data-test="plugin-builtin-badge"]').text()).toBe("Built-in");
+    expect(wrapper.find('[data-test="plugin-reload-plugin-router"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugin-uninstall-plugin-router"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="plugin-builtin-badge"]').text()).toBe("Built-in");
+    expect(wrapper.find('[data-test="plugin-reload-acme"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="plugin-uninstall-acme"]').exists()).toBe(true);
+  });
+
   it("reloads, uninstalls, and opens the Agent-guided plugin flow", async () => {
     const { fake, store } = setup();
     const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1" } });

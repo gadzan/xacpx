@@ -22,7 +22,11 @@ export class ThreadRpcError extends Error {
 
 /** The one transport seam the Thread engine needs. */
 export interface ThreadTransport {
-  rpc(name: CoreRpcName, input: unknown): Promise<unknown>;
+  rpc(name: CoreRpcName, input: unknown, routing?: RpcRouting): Promise<unknown>;
+  /** Host metadata used to seed the local instance before remote discovery. */
+  config?(): Promise<ThreadHostConfig>;
+  /** Host-local instance list (`/api/instances`), when available. */
+  instances?(): Promise<{ instances: ThreadHostInstance[] }>;
   subscribe(listener: RealtimeListener): () => void;
   /** Invoked after `/ws/rpc` re-opens following a drop. */
   onReconnect?(listener: ReconnectListener): () => void;
@@ -33,6 +37,22 @@ export interface ThreadTransport {
 }
 
 export type WorkbenchTransportMode = "local" | "relay";
+
+export interface RpcRouting {
+  /** Route the call to this instance without adding the field to the RPC input. */
+  instanceId?: string;
+}
+
+export interface ThreadHostConfig {
+  hostMode?: WorkbenchTransportMode;
+  defaultInstanceId?: string;
+}
+
+export interface ThreadHostInstance {
+  id: string;
+  name?: string;
+  online?: boolean;
+}
 
 export interface WorkbenchTransportOptions {
   /** Explicit routing mode. Defaults to local `/api/rpc`. */
@@ -114,6 +134,12 @@ function instanceIdIn(input: unknown): string | undefined {
     : undefined;
 }
 
+function scopeInstanceIdIn(input: unknown): string | undefined {
+  if (typeof input !== "object" || input === null) return undefined;
+  const value = (input as { instanceId?: unknown }).instanceId;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 /**
  * Where one RPC goes.
  *
@@ -124,11 +150,12 @@ function instanceIdIn(input: unknown): string | undefined {
 export function rpcEndpoint(
   options: Pick<WorkbenchTransportOptions, "mode" | "baseUrl" | "instanceId" | "location">,
   input: unknown,
+  routingInstanceId?: string,
 ): string {
   const origin = originOf(options);
   const mode = options.mode ?? "local";
   if (mode === "relay") {
-    const instanceId = instanceIdIn(input) ?? options.instanceId;
+    const instanceId = routingInstanceId ?? instanceIdIn(input) ?? options.instanceId;
     if (instanceId) return `${origin}/api/instances/${encodeURIComponent(instanceId)}/rpc`;
   }
   return `${origin}/api/rpc`;
@@ -224,6 +251,45 @@ export function createWorkbenchTransport(
   let authToken = tokenValue(options);
   const reconnectBase = options.reconnect?.baseDelayMs ?? 250;
   const reconnectMax = options.reconnect?.maxDelayMs ?? 8_000;
+  let hostConfigPromise: Promise<ThreadHostConfig> | undefined;
+  let resolvedMode: WorkbenchTransportMode | undefined;
+  let modePromise: Promise<WorkbenchTransportMode> | undefined;
+
+  async function loadHostConfig(): Promise<ThreadHostConfig> {
+    const headers: Record<string, string> = {};
+    if (authToken) headers.authorization = `Bearer ${authToken}`;
+    const response = await request(`${originOf(options)}/api/config`, {
+      credentials: "include",
+      headers,
+    });
+    if (!response.ok) throw new ThreadRpcError("host-config-unavailable", response.status);
+    return await response.json() as ThreadHostConfig;
+  }
+
+  function hostConfig(): Promise<ThreadHostConfig> {
+    hostConfigPromise ??= loadHostConfig().catch((error) => {
+      hostConfigPromise = undefined;
+      throw error;
+    });
+    return hostConfigPromise;
+  }
+
+  async function effectiveMode(): Promise<WorkbenchTransportMode> {
+    if (options.mode) return options.mode;
+    if (resolvedMode) return resolvedMode;
+    modePromise ??= hostConfig()
+      .then((config) => {
+        resolvedMode = config.hostMode === "relay" ? "relay" : "local";
+        return resolvedMode;
+      })
+      .catch(() => {
+        // A config blip must not latch this transport into local routing. The
+        // next call retries; a successful host answer is cached above.
+        modePromise = undefined;
+        return "local";
+      });
+    return await modePromise;
+  }
 
   function notifyUnauthorized(): void {
     options.onUnauthorized?.();
@@ -293,15 +359,36 @@ export function createWorkbenchTransport(
   }
 
   const transport: ThreadTransport = {
-    async rpc(name, input) {
-      const url = rpcEndpoint(options, input);
+    async config() {
+      return await hostConfig();
+    },
+
+    async instances() {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.authorization = `Bearer ${authToken}`;
+      const response = await request(`${originOf(options)}/api/instances`, {
+        credentials: "include",
+        headers,
+      });
+      if (!response.ok) throw new ThreadRpcError("host-instances-unavailable", response.status);
+      return await response.json() as { instances: ThreadHostInstance[] };
+    },
+
+    async rpc(name, input, routing) {
+      const mode = await effectiveMode();
+      const scopeInstanceId = routing?.instanceId ?? scopeInstanceIdIn(input);
+      const url = rpcEndpoint({ ...options, mode }, input, scopeInstanceId);
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (authToken) headers.authorization = `Bearer ${authToken}`;
       const response = await request(url, {
         method: "POST",
         credentials: "include",
         headers,
-        body: JSON.stringify({ name, input }),
+        body: JSON.stringify({
+          ...(mode === "relay" && scopeInstanceId ? { instanceId: scopeInstanceId } : {}),
+          name,
+          ...(input === undefined ? {} : { input }),
+        }),
       });
       const body = await response.json().catch(() => undefined) as RpcEnvelope | undefined;
       if (!response.ok || body?.ok === false) {

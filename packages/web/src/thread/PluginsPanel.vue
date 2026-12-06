@@ -16,6 +16,14 @@ const props = defineProps<{
   hostMode?: "local" | "relay";
   authToken?: string;
 }>();
+const BUILTIN_PLUGIN_IDS = new Set([
+  "plugin-router",
+  "plugin-persona-bot",
+  "plugin-memory",
+  "plugin-group",
+  "plugin-topic",
+]);
+function isBuiltinPlugin(pluginId: string): boolean { return BUILTIN_PLUGIN_IDS.has(pluginId); }
 const emit = defineEmits<{ createWithAgent: []; createWebShellWithAgent: [] }>();
 const store: ThreadEngine = props.store ?? useThreadStore();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -366,12 +374,12 @@ watch(() => props.authToken, () => {
       <article v-for="plugin in plugins" :key="plugin.id" class="plugin-card" :data-test="`plugin-card-${plugin.id}`">
         <header class="plugin-card-header">
           <div class="plugin-card-identity">
-            <h3>{{ plugin.name }} <span v-if="plugin.webAssetUrl" class="plugin-badge" data-test="plugin-web-ui-badge">Web UI</span></h3>
+            <h3>{{ plugin.name }} <span v-if="isBuiltinPlugin(plugin.id)" class="plugin-badge plugin-badge-builtin" data-test="plugin-builtin-badge">Built-in</span><span v-if="plugin.webAssetUrl" class="plugin-badge" data-test="plugin-web-ui-badge">Web UI</span></h3>
             <p><code>{{ plugin.id }}</code> · v{{ plugin.version }}</p>
           </div>
           <div class="plugin-card-tools">
-            <button type="button" class="plugins-panel-icon" :data-test="`plugin-reload-${plugin.id}`" aria-label="Reload plugin" :disabled="busy[plugin.id]" @click="reload(plugin)"><RotateCw :size="15" /></button>
-            <button type="button" class="plugins-panel-icon danger" :data-test="`plugin-uninstall-${plugin.id}`" aria-label="Uninstall plugin" :disabled="busy[plugin.id]" @click="uninstall(plugin)"><Trash2 :size="15" /></button>
+            <button v-if="!isBuiltinPlugin(plugin.id)" type="button" class="plugins-panel-icon" :data-test="`plugin-reload-${plugin.id}`" aria-label="Reload plugin" :disabled="busy[plugin.id]" @click="reload(plugin)"><RotateCw :size="15" /></button>
+            <button v-if="!isBuiltinPlugin(plugin.id)" type="button" class="plugins-panel-icon danger" :data-test="`plugin-uninstall-${plugin.id}`" aria-label="Uninstall plugin" :disabled="busy[plugin.id]" @click="uninstall(plugin)"><Trash2 :size="15" /></button>
             <button type="button" role="switch" class="plugin-switch" :class="{ on: plugin.enabled }" :aria-checked="plugin.enabled" :aria-label="`${plugin.enabled ? 'Disable' : 'Enable'} ${plugin.name}`" :data-test="`plugin-toggle-${plugin.id}`" :disabled="busy[plugin.id]" @click="toggle(plugin)"><span /></button>
           </div>
         </header>
@@ -490,6 +498,7 @@ watch(() => props.authToken, () => {
 .plugin-card-identity h3 { margin: 0; font-size: 0.875rem; }
 .plugin-card-identity p { margin: 0.125rem 0 0; color: var(--fg-muted); font-size: 0.6875rem; }
 .plugin-badge { display: inline-block; margin-left: 0.25rem; border-radius: 999px; background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); padding: 0.0625rem 0.375rem; font-size: 0.625rem; vertical-align: middle; }
+.plugin-badge-builtin { background: var(--surface); color: var(--fg-muted); }
 .plugin-card-tools { display: flex; align-items: center; gap: 0.125rem; }
 .plugin-switch { flex: none; position: relative; width: 2.125rem; height: 1.25rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); cursor: pointer; transition: background 160ms ease, border-color 160ms ease; }
 .plugin-switch span { position: absolute; top: 0.125rem; left: 0.125rem; width: 0.875rem; height: 0.875rem; border-radius: 999px; background: var(--fg-muted); transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), background 160ms ease; }

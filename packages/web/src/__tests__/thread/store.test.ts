@@ -422,6 +422,73 @@ describe("thread store actions", () => {
     expect(store.data.plugins[0]?.enabled).toBe(false);
   });
 
+  it("seeds the local instance from host metadata when no remote connector reports it", async () => {
+    const fake = fakeClient(
+      { "remote.instances.list": () => ({ instances: [] }) },
+      { config: async () => ({ hostMode: "local", defaultInstanceId: "d47b4c36-local" }) },
+    );
+    const store = createThreadEngine(fake.client);
+
+    expect(await store.loadRemoteInstances()).toEqual([
+      { instanceId: "d47b4c36-local", online: true, capabilities: [] },
+    ]);
+    expect(store.data.remoteInstances).toHaveLength(1);
+  });
+
+  it("uses /api/instances to complete a local default that remote discovery omitted", async () => {
+    const fake = fakeClient(
+      {
+        "remote.instances.list": () => ({ instances: [makeRuntimeStatus("remote")] }),
+      },
+      {
+        config: async () => ({ hostMode: "local", defaultInstanceId: "local" }),
+        instances: async () => ({ instances: [{ id: "local", name: "This machine", online: true }] }),
+      },
+    );
+    const store = createThreadEngine(fake.client);
+
+    expect(await store.loadRemoteInstances()).toEqual([
+      { instanceId: "local", online: true, capabilities: [] },
+      makeRuntimeStatus("remote"),
+    ]);
+  });
+
+  it("keeps a remote local entry and does not duplicate it", async () => {
+    const local = makeRuntimeStatus("local", { online: false });
+    const fake = fakeClient(
+      { "remote.instances.list": () => ({ instances: [local, makeRuntimeStatus("remote")] }) },
+      { config: async () => ({ hostMode: "local", defaultInstanceId: "local" }) },
+    );
+    const store = createThreadEngine(fake.client);
+
+    expect(await store.loadRemoteInstances()).toEqual([local, makeRuntimeStatus("remote")]);
+  });
+
+  it("uses /api/instances when the local config carries no default instance", async () => {
+    const fake = fakeClient(
+      { "remote.instances.list": () => ({ instances: [] }) },
+      {
+        config: async () => ({ hostMode: "local" }),
+        instances: async () => ({ instances: [{ id: "local", name: "This machine", online: false }] }),
+      },
+    );
+    const store = createThreadEngine(fake.client);
+
+    expect(await store.loadRemoteInstances()).toEqual([
+      { instanceId: "local", online: false, capabilities: [] },
+    ]);
+  });
+
+  it("does not fabricate a local instance on a Relay host", async () => {
+    const fake = fakeClient(
+      { "remote.instances.list": () => ({ instances: [] }) },
+      { config: async () => ({ hostMode: "relay" }) },
+    );
+    const store = createThreadEngine(fake.client);
+
+    expect(await store.loadRemoteInstances()).toEqual([]);
+  });
+
   it("unsubscribes and clears every pane on dispose", () => {
     const fake = fakeClient({});
     const store = createThreadEngine(fake.client);

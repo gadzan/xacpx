@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
+import type { RealtimeEvent, Thread } from "@ganglion/xacpx-relay-protocol";
 import {
   ThreadRpcError,
   createWorkbenchTransport,
@@ -8,7 +8,9 @@ import {
   toRealtimeEvent,
   type WorkbenchTransportOptions,
 } from "../../thread/transport";
-import { makeEvent } from "./helpers";
+import { createBrowserThreadClient } from "../../thread/client";
+import { createThreadEngine } from "../../thread/store";
+import { makeEvent, makeThread } from "./helpers";
 
 class FakeSocket {
   static instances: FakeSocket[] = [];
@@ -104,6 +106,82 @@ describe("workbench transport", () => {
     })).toBe("ws://hub.test/custom/rpc?token=a%20b");
   });
 
+  it("reads host config and the local instance list without the RPC envelope", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => String(input) === "/api/config"
+      ? response({ hostMode: "local", defaultInstanceId: "local" })
+      : response({ instances: [{ id: "local", name: "This machine", online: true }] }));
+    const transport = transportFor(fetchMock as unknown as typeof fetch, { token: "secret" });
+
+    await expect(transport.config?.()).resolves.toEqual({ hostMode: "local", defaultInstanceId: "local" });
+    await expect(transport.instances?.()).resolves.toEqual({
+      instances: [{ id: "local", name: "This machine", online: true }],
+    });
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual(["/api/config", "/api/instances"]);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/config", {
+      credentials: "include",
+      headers: { authorization: "Bearer secret" },
+    });
+  });
+
+  it("routes a plugin Topic RPC to the parent Thread instance in relay mode", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response({ ok: true, data: { thread: { id: "topic-1" } } }));
+    const transport = transportFor(fetchMock as unknown as typeof fetch, {
+      mode: "relay",
+      instanceId: "fallback",
+    });
+
+    await transport.rpc("plugin.topic.create" as never, {
+      parentThreadId: "t1",
+      title: "Plan",
+    }, { instanceId: "relay-parent" });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/instances/relay-parent/rpc");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      instanceId: "relay-parent",
+      name: "plugin.topic.create",
+      input: { parentThreadId: "t1", title: "Plan" },
+    });
+  });
+
+  it("auto-detects Relay mode for the production browser client and routes Topic load", async () => {
+    const thread = makeThread({ id: "topic-1", kind: "topic", parentThreadId: "t1" });
+    const rpcCalls: Array<{ url: string; body: { name: string; instanceId?: string; input: unknown } }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/config") return response({ hostMode: "relay" });
+      const body = JSON.parse(String(init?.body)) as { name: string; instanceId?: string; input: unknown };
+      rpcCalls.push({ url, body });
+      if (body.name === "remote.instances.list") return response({ ok: true, data: { instances: [] } });
+      return response({ ok: true, data: { thread } });
+    });
+    const store = createThreadEngine(createBrowserThreadClient({
+      fetch: fetchMock as unknown as typeof fetch,
+    }));
+
+    const created = await store.rpc<{ thread: Thread }>(
+      "plugin.topic.create",
+      { parentThreadId: "t1", title: "Plan" },
+      { instanceId: "relay-parent" },
+    );
+    await store.loadThread({ instanceId: "relay-parent", threadId: created.thread.id });
+
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === "/api/config")).toHaveLength(1);
+    expect(rpcCalls.map((call) => call.url)).toEqual([
+      "/api/instances/relay-parent/rpc",
+      "/api/instances/relay-parent/rpc",
+    ]);
+    expect(rpcCalls.map((call) => call.body.name)).toEqual(["plugin.topic.create", "threads.get"]);
+    expect(rpcCalls.map((call) => call.body.instanceId)).toEqual(["relay-parent", "relay-parent"]);
+    expect(rpcCalls[0]?.body.input).toEqual({ parentThreadId: "t1", title: "Plan" });
+    expect(rpcCalls[1]?.body.input).toEqual({ instanceId: "relay-parent", threadId: "topic-1" });
+    expect(store.pane({ instanceId: "relay-parent", threadId: "topic-1" })?.thread?.id).toBe("topic-1");
+
+    await store.loadRemoteInstances();
+    expect(rpcCalls[2]?.url).toBe("/api/rpc");
+    expect(rpcCalls[2]?.body.name).toBe("remote.instances.list");
+    expect(rpcCalls[2]?.body.instanceId).toBeUndefined();
+  });
+
   it("posts name/input with the bearer token and unwraps data", async () => {
     const fetchMock = vi.fn(async () => response({ ok: true, data: { ok: true } }));
     const transport = transportFor(fetchMock as unknown as typeof fetch, {
@@ -119,7 +197,7 @@ describe("workbench transport", () => {
         "content-type": "application/json",
         authorization: "Bearer secret",
       },
-      body: JSON.stringify({ name: "threads.get", input: { instanceId: "i2", threadId: "t1" } }),
+      body: JSON.stringify({ instanceId: "i2", name: "threads.get", input: { instanceId: "i2", threadId: "t1" } }),
     });
   });
 

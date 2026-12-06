@@ -9,6 +9,9 @@ import {
   createWorkbenchTransport,
   toRealtimeEvent,
   type ThreadTransport,
+  type ThreadHostConfig,
+  type ThreadHostInstance,
+  type RpcRouting,
   type WorkbenchTransportOptions,
 } from "./transport";
 
@@ -19,6 +22,9 @@ export type ThreadRpcClient = RpcClient<CoreRpcMap>;
 
 export interface ThreadClient {
   readonly rpc: ThreadRpcClient;
+  pluginRpc<T>(name: string, input: unknown, routing?: RpcRouting): Promise<T>;
+  config?(): Promise<ThreadHostConfig>;
+  instances?(): Promise<{ instances: ThreadHostInstance[] }>;
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
   onReconnect(listener: () => void): () => void;
   onUnauthorized(listener: () => void): () => void;
@@ -30,6 +36,10 @@ export interface ThreadClient {
 export function createThreadClient(transport: ThreadTransport): ThreadClient {
   return {
     rpc: createRpcClient<CoreRpcMap>((name, input) => transport.rpc(name as CoreRpcName, input)),
+    pluginRpc: <T>(name: string, input: unknown, routing?: RpcRouting) =>
+      transport.rpc(name as CoreRpcName, input, routing) as Promise<T>,
+    config: transport.config?.bind(transport),
+    instances: transport.instances?.bind(transport),
     subscribe: (listener) => transport.subscribe(listener),
     onReconnect: (listener) => transport.onReconnect?.(listener) ?? (() => {}),
     onUnauthorized: (listener) => transport.onUnauthorized?.(listener) ?? (() => {}),

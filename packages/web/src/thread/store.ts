@@ -24,6 +24,7 @@ import {
   ThreadRpcError,
   type ThreadClient,
 } from "./client";
+import type { RpcRouting } from "./transport";
 import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
 
 export interface ThreadScope {
@@ -213,9 +214,8 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function pluginRpc<T>(client: ThreadClient, name: string, input: unknown): Promise<T> {
-  const dynamic = client.rpc as unknown as Record<string, (value: unknown) => Promise<unknown>>;
-  return dynamic[name]!(input) as Promise<T>;
+function pluginRpc<T>(client: ThreadClient, name: string, input: unknown, routing?: RpcRouting): Promise<T> {
+  return client.pluginRpc<T>(name, input, routing);
 }
 
 function commandRpcUnavailable(error: unknown): boolean {
@@ -490,8 +490,8 @@ export function createThreadEngine(client: ThreadClient) {
     return client.onReconnect(listener);
   }
 
-  function rpc<T = unknown>(name: string, input: unknown = {}): Promise<T> {
-    return pluginRpc<T>(client, name, input);
+  function rpc<T = unknown>(name: string, input: unknown = {}, routing?: RpcRouting): Promise<T> {
+    return pluginRpc<T>(client, name, input, routing);
   }
 
   async function loadThread(scope: ThreadScope): Promise<Thread> {
@@ -1006,9 +1006,41 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   async function loadRemoteInstances(includeOffline = false): Promise<RuntimeStatus[]> {
-    const result = await client.rpc["remote.instances.list"]({ includeOffline });
-    data.remoteInstances = result.instances;
-    return result.instances;
+    const config = await client.config?.().catch(() => undefined);
+    let instances: RuntimeStatus[];
+    try {
+      const result = await client.rpc["remote.instances.list"]({ includeOffline });
+      instances = result.instances;
+    } catch (error) {
+      if (config?.hostMode !== "local") throw error;
+      instances = [];
+    }
+
+    // The local daemon is not a remote connector. Seed it from host metadata so
+    // the sidebar and creation dialog work before any realtime frame arrives.
+    if (config?.hostMode === "local") {
+      const configuredId = config.defaultInstanceId?.trim();
+      let local = configuredId
+        ? instances.find((instance) => instance.instanceId === configuredId)
+        : undefined;
+      if (!local) {
+        const hostInstances = await client.instances?.().catch(() => undefined);
+        const fallback = hostInstances?.instances.find((instance) => instance.id === configuredId)
+          ?? hostInstances?.instances[0];
+        const instanceId = configuredId || fallback?.id;
+        if (instanceId) {
+          local = {
+            instanceId,
+            online: fallback?.online !== false,
+            capabilities: [],
+          };
+        }
+      }
+      if (local) instances = [local, ...instances.filter((instance) => instance.instanceId !== local!.instanceId)];
+    }
+
+    data.remoteInstances = instances;
+    return instances;
   }
 
   async function loadRemoteAgents(executionInstanceId: string): Promise<ThreadRemoteAgent[]> {
@@ -1234,6 +1266,7 @@ export function createThreadEngine(client: ThreadClient) {
     workspacesForInstance,
     remoteAgentsFor,
     threadsFor,
+    rememberThread,
     resync,
     setAuthToken,
     dispose,

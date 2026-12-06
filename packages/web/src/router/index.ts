@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from "vue-router";
 import type { WebRuntimeConfig } from "../lib/runtime-config";
+import { safeInternalRedirect } from "../lib/redirect";
 import { useAuthStore } from "../stores/auth";
 import { useRuntimeStore } from "../stores/runtime";
 
@@ -23,6 +24,8 @@ const routes: RouteRecordRaw[] = [
   { path: "/login", name: "login", component: () => import("../views/LoginView.vue") },
   { path: "/invite/:code", name: "invite", component: () => import("../views/InviteView.vue") },
   { path: "/", name: "dashboard", component: () => import("../views/WorkbenchView.vue") },
+  { path: "/__rescue", name: "rescue", component: () => import("../views/WorkbenchView.vue") },
+  { path: "/__rescue/:pathMatch(.*)*", name: "rescue-subpath", component: () => import("../views/WorkbenchView.vue") },
   { path: "/settings", name: "settings", component: () => import("../views/SettingsView.vue") },
 ];
 
@@ -39,5 +42,7 @@ router.beforeEach(async (to) => {
   if (decision !== "check-session") return decision;
   if (auth.account) return true;
   const ok = await auth.fetchMe();
-  return ok ? true : { name: "login" };
+  if (ok) return true;
+  const redirect = safeInternalRedirect(to.fullPath, "");
+  return redirect ? { name: "login", query: { redirect } } : { name: "login" };
 });

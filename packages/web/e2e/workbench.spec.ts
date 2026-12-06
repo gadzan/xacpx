@@ -200,6 +200,24 @@ test("isolates a broken plugin and safe mode skips every frontend asset", async 
   expect(hub.assetRequests).toHaveLength(requests);
 });
 
+test("enters safe mode from an in-page query change and survives query cleanup", async ({ page }) => {
+  await boot(page);
+  await expect(page.getByTestId("workbench-shell")).toBeVisible();
+
+  await page.evaluate(() => {
+    window.history.pushState({}, "", "/?safe=1");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page.getByTestId("workbench-safe-mode")).toBeVisible();
+
+  await page.evaluate(() => {
+    window.history.replaceState({ xacpx: null }, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByTestId("workbench-safe-mode")).toBeVisible();
+});
+
 test("installs marketplace and local plugins and starts the Agent-guided flow", async ({ page, hub }) => {
   await boot(page);
   await page.getByTestId("workbench-plugins-toggle").click();
