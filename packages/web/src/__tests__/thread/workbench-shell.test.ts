@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 
 vi.mock("../../lib/terminal-adapter", () => ({
   createTerminalAdapter: () => ({
@@ -19,7 +20,10 @@ vi.mock("../../lib/terminal-adapter", () => ({
   }),
 }));
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
+import PluginSlot from "../../thread/PluginSlot.vue";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
+import { i18n } from "../../i18n";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 function setup() {
@@ -57,7 +61,12 @@ async function mountShell(options: { slots?: Record<string, string> } = {}) {
 }
 
 afterEach(() => {
+  i18n.global.locale.value = "en";
+  localStorage.removeItem("relay-locale");
+  document.documentElement.lang = "en";
   window.innerWidth = 1280;
+  window.history.replaceState({}, "", "/");
+  vi.unstubAllGlobals();
 });
 
 describe("WorkbenchShell", () => {
@@ -173,5 +182,74 @@ describe("WorkbenchShell", () => {
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
     await flushPromises();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t2" });
+  });
+
+  it("lets a plugin take over the whole app and escape back to the native shell", async () => {
+    const { wrapper } = await mountShell();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    host.rootApp.value = {
+      pluginId: "web",
+      render: (el) => { el.textContent = "custom root app"; },
+    };
+    await nextTick();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="workbench-shell"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="root-app"]').text()).toContain("custom root app");
+    await wrapper.get('[data-test="root-app-escape"] button').trigger("click");
+    expect(wrapper.get('[data-test="root-app-escape"]').text()).toContain("Plugin Center");
+    await wrapper.get('[data-test="root-app-escape"]').findAll("button")[1]!.trigger("click");
+    await nextTick();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="root-app"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="workbench-shell"]').exists()).toBe(true);
+  });
+
+  it("falls back to the native shell when a root renderer throws", async () => {
+    const { wrapper } = await mountShell();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    host.rootApp.value = {
+      pluginId: "web",
+      render: async () => { throw new Error("custom root crashed"); },
+    };
+    await nextTick();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="root-app"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="workbench-shell"]').text()).toContain("custom root crashed");
+  });
+
+  it("ignores root takeovers in safe mode and offers a rollback banner", async () => {
+    window.history.replaceState({}, "", "/?safe=1&webShellRollback=1&reason=ready-timeout");
+    const { wrapper } = await mountShell();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    host.rootApp.value = { pluginId: "web", render: () => {} };
+    await nextTick();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="root-app"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="workbench-safe-mode"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="web-shell-rollback"]').text()).toContain("ready-timeout");
+  });
+
+  it("restores the built-in Web Shell from the rollback banner", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      const body = String(input) === "/api/config" ? { hostMode: "local" } : { ok: true, data: { mode: "builtin" } };
+      return { ok: true, status: 200, json: async () => body } as Response;
+    }));
+    window.history.replaceState({}, "", "/?safe=1&webShellRollback=1");
+    const { wrapper } = await mountShell();
+    await wrapper.get('[data-test="web-shell-reset"]').trigger("click");
+    await flushPromises();
+
+    const reset = calls.find((call) => call.url === "/api/rpc");
+    expect(JSON.parse(String(reset?.init?.body))).toEqual({ name: "plugin.web_shell.reset", input: {} });
+    expect(wrapper.get('[data-test="plugin-toasts"]').text()).toContain("built-in Web Shell is active");
   });
 });

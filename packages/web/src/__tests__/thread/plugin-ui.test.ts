@@ -197,4 +197,72 @@ describe("PluginUIHost", () => {
     expect(wrapper.text()).not.toContain("plugin empty");
     host.dispose();
   });
+
+  it("takes over the root app and restores the native shell on clear", async () => {
+    const { host } = setup(async () => ({
+      activate(ui) { ui.replaceApp((el) => { el.textContent = "custom root"; }); },
+    }));
+    await host.refresh();
+    expect(host.hasRootApp).toBe(true);
+    const root = document.createElement("div");
+    const stop = host.renderRoot(root, { state });
+    expect(root.textContent).toContain("custom root");
+    host.clearRootApp();
+    stop();
+    expect(host.hasRootApp).toBe(false);
+    expect(root.textContent).toBe("");
+    host.dispose();
+  });
+
+  it("rolls back an async root takeover and records the failure", async () => {
+    const { host } = setup(async () => ({
+      activate(ui) { ui.replaceApp(async () => { throw new Error("root boom"); }); },
+    }));
+    await host.refresh();
+    const root = document.createElement("div");
+    host.renderRoot(root, { state });
+    await flushPromises();
+    expect(host.hasRootApp).toBe(false);
+    expect(host.failures.value[0]?.message).toContain("root boom");
+    host.dispose();
+  });
+
+  it("runs a late async root cleanup after unmount and ignores post-disable takeovers", async () => {
+    let resolveRender: ((cleanup: () => void) => void) | undefined;
+    let uiRef: WorkbenchUI | undefined;
+    let cleaned = 0;
+    const { host } = setup(async () => ({
+      activate(ui) {
+        uiRef = ui;
+        ui.replaceApp(() => new Promise((resolve) => { resolveRender = resolve; }));
+      },
+    }));
+    await host.refresh();
+    const root = document.createElement("div");
+    const stop = host.renderRoot(root, { state });
+    stop();
+    resolveRender?.(() => { cleaned += 1; });
+    await flushPromises();
+    expect(cleaned).toBe(1);
+
+    host.clearRootApp();
+    await host.sync([]);
+    uiRef!.replaceApp(() => {});
+    expect(host.hasRootApp).toBe(false);
+    const stale = document.createElement("div");
+    host.renderRoot(stale, { state });
+    expect(stale.textContent).toBe("");
+    host.dispose();
+  });
+
+  it("never exposes a root takeover in safe mode", async () => {
+    const loadModule = vi.fn(async () => ({
+      activate(ui: WorkbenchUI) { ui.replaceApp(() => {}); },
+    }));
+    const { host } = setup(loadModule, true);
+    await host.refresh();
+    expect(loadModule).not.toHaveBeenCalled();
+    expect(host.hasRootApp).toBe(false);
+    host.dispose();
+  });
 });
