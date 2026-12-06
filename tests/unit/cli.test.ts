@@ -201,6 +201,24 @@ test("workspace rm refuses dedicated workspaces and running daemons", async () =
   });
 });
 
+test("plugin data uses the state directory that owns the active config", async () => {
+  await withTempHome(async (home) => {
+    const configPath = join(home, "custom-state", "config.json");
+    process.env.XACPX_CONFIG = configPath;
+    const dataDir = join(home, "custom-state", "plugin-data", "demo");
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(join(dataDir, "a.json"), "1234");
+    const lines: string[] = [];
+    expect(await runCli(["plugin", "data", "demo"], { print: (line) => lines.push(line) })).toBe(0);
+    expect(lines).toEqual([
+      `Data directory: ${dataDir}`,
+      "Exists: yes",
+      "Files: 1",
+      "Bytes: 4",
+    ]);
+  });
+});
+
 test("agent templates and add/list/rm still work", async () => {
   await withTempHome(async (home) => {
     const lines: string[] = [];

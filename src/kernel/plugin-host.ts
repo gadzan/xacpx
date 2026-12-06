@@ -24,6 +24,8 @@ export interface KernelPluginDefinition {
   service?: Component;
   channels?: readonly unknown[];
   config?: unknown;
+  /** Extra RPC prefixes this plugin owns beyond `plugin.<id>.`. */
+  rpcPrefixes?: readonly string[];
 }
 
 interface Entry {
@@ -34,6 +36,7 @@ interface Entry {
   config?: unknown;
   fiber?: Fiber;
   storage?: PluginStorageHandle;
+  rpcPrefixes: readonly string[];
   enabled: boolean;
   revision: number;
 }
@@ -102,6 +105,7 @@ export class PluginHostService extends Service {
       version: definition.version ?? "0.0.0",
       component,
       ...(definition.config !== undefined ? { config: definition.config } : {}),
+      rpcPrefixes: definition.rpcPrefixes ?? [],
       enabled: false,
       revision: 0,
     };
@@ -156,6 +160,7 @@ export class PluginHostService extends Service {
     entry.name = definition.name ?? entry.name;
     entry.version = definition.version ?? entry.version;
     if (definition.config !== undefined) entry.config = definition.config;
+    if (definition.rpcPrefixes !== undefined) entry.rpcPrefixes = definition.rpcPrefixes;
     const wasEnabled = entry.enabled;
     if (entry.fiber || entry.storage) await this.stopEntry(entry);
     if (wasEnabled) {
@@ -221,6 +226,7 @@ export class PluginHostService extends Service {
 
   private manifest(entry: Entry): PluginManifest {
     const prefix = `plugin.${entry.id}.`;
+    const prefixes = [prefix, ...entry.rpcPrefixes];
     return {
       id: entry.id,
       name: entry.name,
@@ -228,7 +234,7 @@ export class PluginHostService extends Service {
       enabled: entry.enabled,
       revision: entry.revision,
       rpcs: this.ctx.rpc.listManifest()
-        .filter((rpc) => rpc.name.startsWith(prefix))
+        .filter((rpc) => prefixes.some((candidate) => rpc.name.startsWith(candidate)))
         .map((rpc) => ({
           name: rpc.name,
           input: rpc.input as JsonValue,

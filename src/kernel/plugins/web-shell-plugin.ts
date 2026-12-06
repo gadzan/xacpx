@@ -37,11 +37,16 @@ const resetRpc = defineRpc("plugin.web_shell.reset", "web-shell", s.object(insta
   webHome: s.string(),
   updatedAt: s.string().nullable(),
 }));
-const scaffoldRpc = defineRpc("plugin.web_shell.scaffold", "web-shell", s.object({
-  ...instanceInput,
+const scaffoldFields = {
   name: s.string().min(1).max(48).pattern(/^[a-z0-9][a-z0-9-]{0,47}$/),
   template: s.enum("minimal", "blank").optional(),
   activate: s.boolean().optional(),
+  overwrite: s.boolean().optional(),
+};
+const scaffoldSchema = s.object(scaffoldFields);
+const scaffoldRpc = defineRpc("plugin.web_shell.scaffold", "web-shell", s.object({
+  ...instanceInput,
+  ...scaffoldFields,
 }), s.object({
   dir: s.string(),
   files: s.array(s.string()).max(100),
@@ -85,6 +90,7 @@ export const webShellPlugin: KernelPlugin<WebShellPluginOptions> = async (ctx, o
       name: input.name,
       template: input.template,
       activate: input.activate,
+      overwrite: input.overwrite,
     });
     return { ...result, status: await changed(result.status) };
   });
@@ -101,8 +107,8 @@ export const webShellPlugin: KernelPlugin<WebShellPluginOptions> = async (ctx, o
     };
     mcp.registerTool({ name: "web_shell_docs", description: "Read the Open Web Platform SDK, preview, rescue and Relay replacement guide", inputSchema: s.object({}).toJsonSchema() }, () => WEB_SHELL_DOCS);
     mcp.registerTool({ name: "web_shell_status", description: "Show the active, preview and built-in Web Shell state", inputSchema: s.object({}).toJsonSchema() }, () => call(() => service.status()));
-    mcp.registerTool({ name: "web_shell_scaffold", description: "Create a zero-build Web Shell under <coreHome>/web", inputSchema: s.object({ name: s.string().min(1).max(48), template: s.enum("minimal", "blank").optional(), activate: s.boolean().optional() }).toJsonSchema() }, (raw) => {
-      const input = s.object({ name: s.string().min(1).max(48), template: s.enum("minimal", "blank").optional(), activate: s.boolean().optional() }).parse(raw);
+    mcp.registerTool({ name: "web_shell_scaffold", description: "Create a zero-build Web Shell under <coreHome>/web", inputSchema: scaffoldSchema.toJsonSchema() }, (raw) => {
+      const input = scaffoldSchema.parse(raw);
       return call(() => service.scaffold(input));
     });
     mcp.registerTool({ name: "web_shell_activate", description: "Activate a Web Shell directory containing index.html", inputSchema: s.object({ dir: s.string().min(1).max(4096) }).toJsonSchema() }, (raw) => {

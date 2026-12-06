@@ -133,6 +133,13 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     return next();
   });
 
+  for (const path of ["/__preview", "/__preview/*"]) {
+    app.use(path, async (c, next) => {
+      if (!signedIn(getCookie(c, SESSION_COOKIE))) return c.json({ error: "unauthorized" }, 401);
+      return next();
+    });
+  }
+
   app.post("/api/rpc", async (c) => {
     if (!options.rpcGateway) {
       return c.json({ ok: false, error: "rpc-unavailable", code: "rpc-unavailable" }, 503);
@@ -229,7 +236,17 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     const relPath = c.req.path.slice(1);
     const referer = c.req.header("referer") ?? "";
     const rescue = c.req.query("safe") === "1" || referer.includes("safe=1") || referer.includes("/__rescue");
-    if (!rescue && options.rpcGateway) {
+    const custom = !rescue && signedIn(getCookie(c, SESSION_COOKIE));
+    const previewRef = custom && referer.includes("/__preview/");
+    if (previewRef && options.rpcGateway) {
+      try {
+        return assetResponse(c, await options.rpcGateway.resolveWebShellAsset("preview", relPath));
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        if (code !== "web-shell-asset-not-found" && code !== "ENOENT") return assetError(c, error);
+      }
+    }
+    if (!previewRef && custom && options.rpcGateway) {
       try {
         const status = await options.rpcGateway.getWebShellStatus();
         if (status.mode === "custom" && status.activeDir) {
@@ -264,7 +281,20 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     const path = c.req.path;
     const safe = c.req.query("safe") === "1";
     if (safe && (path === "/" || !extname(path) || [".html", ".htm"].includes(extname(path).toLowerCase()))) return await builtin(c, "index.html", false);
-    if (options.rpcGateway) {
+    const referer = c.req.header("referer") ?? "";
+    const custom = !safe && !referer.includes("safe=1") && !referer.includes("/__rescue")
+      && signedIn(getCookie(c, SESSION_COOKIE));
+    const previewRef = custom && referer.includes("/__preview/");
+    if (previewRef && options.rpcGateway) {
+      try {
+        const asset = await options.rpcGateway.resolveWebShellAsset("preview", path === "/" ? "index.html" : path.slice(1));
+        return assetResponse(c, injectBootGuard(asset, true));
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        if (code !== "web-shell-asset-not-found" && code !== "ENOENT") return assetError(c, error);
+      }
+    }
+    if (!previewRef && custom && options.rpcGateway) {
       try {
         const status = await options.rpcGateway.getWebShellStatus();
         if (status.mode === "custom" && status.activeDir) {

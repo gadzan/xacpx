@@ -128,7 +128,7 @@ export interface PluginCliDeps {
   validateInstalledPlugin?: (packageName: string) => Promise<{ name: string; channels: string[] }>;
   inspectPlugins?: (input: { config: AppConfig; pluginHome: string; pluginName?: string }) => Promise<PluginDoctorIssue[]>;
   installMarketPlugin?: (input: { source: PluginInstallSource; pluginHome: string; enable?: boolean }) => Promise<InstalledPluginRecord>;
-  notifyPluginMarket?: (input: { action: "reload" | "uninstall"; pluginId: string; purgeFiles?: boolean }) => Promise<void>;
+  notifyPluginMarket?: (input: { action: "reload" | "uninstall"; pluginId: string; purgeFiles?: boolean }) => Promise<void | boolean>;
   /** Test seam: spec validation depends on the target shell (cmd.exe on win32). */
   platform?: NodeJS.Platform;
 }
@@ -448,8 +448,13 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
       deps.print(t().pluginCli.pluginUninstallFailed(registered.id, describeError(error)));
     }
     deps.print(t().pluginCli.pluginRemoved(registered.id));
-    await notifyPluginMarket(deps, "uninstall", registered.id, purge);
-    return purgeData ? await purgePluginData(registered.id, deps) : 0;
+    const synced = await notifyPluginMarket(deps, "uninstall", registered.id, purge);
+    if (!purgeData) return 0;
+    if (!synced) {
+      deps.print("Plugin data was kept because the running daemon could not unload the plugin. Run `xacpx stop`, then retry `xacpx plugin remove --purge-data`.");
+      return 1;
+    }
+    return await purgePluginData(registered.id, deps);
   }
 
   const config = await deps.loadConfig();
@@ -688,20 +693,20 @@ async function notifyPluginMarket(
   action: "reload" | "uninstall",
   pluginId: string,
   purgeFiles?: boolean,
-): Promise<void> {
+): Promise<boolean> {
   try {
     if (deps.notifyPluginMarket) {
-      await deps.notifyPluginMarket({ action, pluginId, ...(purgeFiles !== undefined ? { purgeFiles } : {}) });
-      return;
+      const result = await deps.notifyPluginMarket({ action, pluginId, ...(purgeFiles !== undefined ? { purgeFiles } : {}) });
+      return result !== false;
     }
     const status = await deps.getDaemonStatus();
-    if (status.state !== "running") return;
+    if (status.state !== "running") return true;
     const config = await deps.loadConfig();
     const explicit = (config.channels ?? []).find((channel) =>
       (channel.type === "web" || channel.id === "web") && channel.enabled !== false,
     );
     const web = resolveLocalWebChannel(config)?.channel ?? explicit;
-    if (!web) return;
+    if (!web) return false;
     const { url: base } = localWebAddress(web);
     const token = typeof web.options?.token === "string" ? web.options.token : undefined;
     let cookie: string | undefined;
@@ -729,8 +734,10 @@ async function notifyPluginMarket(
     });
     const result = await response.json().catch(() => ({})) as { ok?: boolean; error?: string };
     if (!response.ok || result.ok !== true) throw new Error(result.error ?? `rpc failed: ${response.status}`);
+    return true;
   } catch (error) {
     deps.print(`${t().pluginCli.pluginHotSyncFailed(pluginId)}: ${describeError(error)}`);
+    return false;
   }
 }
 

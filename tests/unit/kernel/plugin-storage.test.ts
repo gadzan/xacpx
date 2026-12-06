@@ -151,6 +151,10 @@ describe("plugin isolated storage", () => {
     mkdirSync(storage.dataDir, { recursive: true });
     symlinkSync(outside, join(storage.dataDir, "escape"), process.platform === "win32" ? "junction" : "dir");
     expect(() => storage.resolve("escape/secret.txt")).toThrow("escapes");
+
+    const linked = join(rootDir, "linked");
+    symlinkSync(outside, linked, process.platform === "win32" ? "junction" : "dir");
+    expect(() => manager.create("linked")).toThrow("symlink");
     storage.close();
     await manager.dispose();
   });
@@ -171,6 +175,8 @@ describe("plugin isolated storage", () => {
     const manager = new PluginStorageManager({ rootDir });
     const storage = manager.create("alpha");
     await storage.writeJson("nested/meta.json", { version: 1, enabled: true });
+    await storage.writeFile("nested/deeper/raw.txt", "nested bytes");
+    expect(await manager.inspect("alpha")).toMatchObject({ exists: true, files: 2 });
     expect(await storage.readJson("nested/meta.json")).toEqual({ version: 1, enabled: true });
     expect(await storage.readJson("missing.json")).toBeUndefined();
     const raw = await storage.readFile("nested/meta.json");

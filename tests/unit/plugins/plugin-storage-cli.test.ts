@@ -98,6 +98,40 @@ describe("plugin data CLI", () => {
     expect(existsSync(join(root, "other", "keep.json"))).toBe(true);
   });
 
+  test("remove --purge-data keeps data when a running daemon cannot unload the plugin", async () => {
+    const root = await tempDir();
+    const pluginHome = join(root, "plugins");
+    await mkdir(pluginHome, { recursive: true });
+    const record = {
+      id: "demo",
+      name: "Demo",
+      version: "1.0.0",
+      kind: "local",
+      sourcePath: join(root, "source"),
+      manifest: { id: "demo", name: "Demo", version: "1.0.0" },
+      enabled: true,
+      webRevision: 1,
+      installedAt: "2026-01-01T00:00:00.000Z",
+    };
+    await writeFile(join(pluginHome, "registry.json"), JSON.stringify({ schemaVersion: 1, plugins: { demo: record } }));
+    await seedData(root, "demo", { "keep.json": "{}" });
+    const cli = harness(config(), root);
+    cli.deps.pluginHome = pluginHome;
+    cli.deps.getDaemonStatus = async () => ({ state: "running", pid: 1 });
+    let online = false;
+    cli.deps.notifyPluginMarket = async () => {
+      if (!online) throw new Error("rpc unavailable");
+    };
+
+    expect(await handlePluginCli(["remove", "demo", "--purge-data"], cli.deps)).toBe(1);
+    expect(existsSync(join(root, "demo", "keep.json"))).toBe(true);
+
+    await writeFile(join(pluginHome, "registry.json"), JSON.stringify({ schemaVersion: 1, plugins: { demo: record } }));
+    online = true;
+    expect(await handlePluginCli(["remove", "demo", "--purge-data"], cli.deps)).toBe(0);
+    expect(existsSync(join(root, "demo"))).toBe(false);
+  });
+
   test("invalid plugin ids are rejected without touching the filesystem", async () => {
     const root = await tempDir();
     await seedData(root, "safe", { "keep.json": "{}" });

@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -34,6 +34,7 @@ export interface ScaffoldWebShellOptions {
   name: string;
   template?: "minimal" | "blank";
   activate?: boolean;
+  overwrite?: boolean;
   now?: () => Date;
 }
 
@@ -169,6 +170,22 @@ export class WebShellService {
   async scaffold(options: Omit<ScaffoldWebShellOptions, "stateDir">): Promise<{ dir: string; files: string[]; status: WebShellStatus }> {
     if (!NAME_RE.test(options.name)) throw new RpcError("invalid-web-shell-name", "name must match ^[a-z0-9][a-z0-9-]{0,47}$");
     const dir = join(this.webHome, options.name);
+    await mkdir(this.webHome, { recursive: true });
+    const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (info?.isSymbolicLink()) {
+      if (!within(await realpath(this.webHome), await realpath(dir))) {
+        throw new RpcError("invalid-web-shell-dir", "scaffold target must stay inside the web shell home");
+      }
+    } else if (info && !info.isDirectory()) {
+      throw new RpcError("web-shell-already-exists", `scaffold target is not a directory: ${dir}`);
+    }
+    if (info && !options.overwrite) {
+      const entries = await readdir(dir);
+      if (entries.length > 0) throw new RpcError("web-shell-already-exists", `scaffold target is not empty: ${dir} (pass overwrite to replace it)`);
+    }
     await mkdir(dir, { recursive: true });
     const files: string[] = [];
     const write = async (name: string, body: string): Promise<void> => {
@@ -240,12 +257,12 @@ const MINIMAL_HTML = `<!doctype html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>xacpx Web Shell</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <header><strong>xacpx Web Shell</strong><a href="/?safe=1&webShellRollback=1">Safe mode / rescue</a></header>
   <main id="app"><p>Loading the live kernel…</p></main>
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>
 `;
