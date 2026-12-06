@@ -4,6 +4,7 @@ import { LoaderCircle, X } from "lucide-vue-next";
 import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels, ThreadRemoteAgent } from "./store";
 import { useThreadStore } from "./store";
+import { ThreadRpcError } from "./transport";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
 type CreateKind = ThreadKind;
@@ -139,7 +140,11 @@ async function loadModels(): Promise<void> {
     effortOptions.value = [];
     model.value = "";
     effort.value = "";
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    // A cold runtime without an active probe is expected before any session runs;
+    // model selection is optional and must not block or alarm the creation form.
+    if (!(cause instanceof ThreadRpcError && cause.code === "runtime-probe-unavailable")) {
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    }
   } finally {
     loadingModels.value = false;
   }
@@ -149,6 +154,7 @@ async function refreshTarget(initial: boolean): Promise<void> {
   const target = executionInstanceId.value || targetInstance.value;
   if (!target) return;
   loading.value = true;
+  error.value = null;
   try {
     agentOptions.value = [];
     workspaceOptions.value = [];
@@ -158,10 +164,12 @@ async function refreshTarget(initial: boolean): Promise<void> {
       model.value = "";
       effort.value = "";
     }
-    const [loadedAgents, loadedWorkspaces] = await Promise.all([
+    const [agentsResult, workspacesResult] = await Promise.allSettled([
       store.loadRemoteAgents(target),
       store.loadInstanceWorkspaces(targetInstance.value, target),
     ]);
+    const loadedAgents = agentsResult.status === "fulfilled" ? agentsResult.value : [];
+    const loadedWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
     agentOptions.value = loadedAgents;
     workspaceOptions.value = loadedWorkspaces;
     suppressSelectionWatch = true;
@@ -172,6 +180,13 @@ async function refreshTarget(initial: boolean): Promise<void> {
       workspaceId.value = loadedWorkspaces[0]?.id ?? "";
     }
     suppressSelectionWatch = false;
+    if (agentsResult.status === "rejected") {
+      const cause = agentsResult.reason;
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    } else if (workspacesResult.status === "rejected") {
+      const cause = workspacesResult.reason;
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    }
     await loadModels();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);

@@ -13,6 +13,8 @@ export interface RemotePluginOptions {
   listInstances?: (includeOffline: boolean) => RuntimeStatus[] | Promise<RuntimeStatus[]>;
   /** The kernel's own instance, so local discovery never depends on a relay transport. */
   localInstance?: () => RuntimeStatus;
+  /** The kernel's own configured agents, served only when executionInstanceId targets this instance. */
+  localAgents?: () => readonly RemoteAgent[];
   /** Must query the target instance; missing means remote discovery is unavailable. */
   listAgents?: (executionInstanceId: string) => Promise<readonly RemoteAgent[]>;
 }
@@ -40,10 +42,16 @@ export const remotePlugin: KernelPlugin<RemotePluginOptions> = (ctx, options = {
   });
 
   ctx.rpc.register(CORE_RPCS["remote.agents.list"], async (input) => {
-    if (!options.listAgents) {
+    const local = options.localInstance?.();
+    const isLocalTarget = local !== undefined && input.executionInstanceId === local.instanceId;
+    let agents: readonly RemoteAgent[];
+    if (options.listAgents) {
+      agents = await options.listAgents(input.executionInstanceId);
+    } else if (isLocalTarget && options.localAgents) {
+      agents = options.localAgents();
+    } else {
       throw new RpcError("remote-unavailable", "remote agent discovery is unavailable");
     }
-    const agents = await options.listAgents(input.executionInstanceId);
     return {
       agents: agents
         .filter((agent) => typeof agent.driver === "string" && agent.driver.length > 0)

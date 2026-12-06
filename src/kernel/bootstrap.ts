@@ -287,6 +287,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
               ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
             ],
           }),
+          localAgents: () => {
+            const workspaceNames = workspace!.refs().map((ref) => ref.name);
+            return Object.entries(config?.agents ?? {}).map(([name, agent]) => ({
+              name,
+              driver: agent.driver,
+              ...(workspaceNames.length > 0 ? { workspaces: workspaceNames } : {}),
+            }));
+          },
         },
         workspaces: workspace.options,
         files: filesOptions,

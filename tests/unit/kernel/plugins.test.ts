@@ -105,6 +105,27 @@ test("remote plugin filters unconfirmed drivers instead of borrowing local ones"
   }
 });
 
+test("remote plugin serves localAgents only for the local instance and fails closed for remote targets", async () => {
+  const kernel = await kernelWithFakeRuntime();
+  const fiber = await kernel.plugin(remotePlugin, {
+    localInstance: () => ({ instanceId: "local-uuid", online: true, capabilities: ["workspace:xacpx"] }),
+    localAgents: () => [
+      { name: "codex", driver: "codex", workspaces: ["xacpx"] },
+      { name: "broken-no-driver" },
+    ],
+  });
+
+  try {
+    await expect(kernel.rpc.dispatch("remote.agents.list", { executionInstanceId: "local-uuid" }))
+      .resolves.toEqual({ agents: [{ name: "codex", driver: "codex", workspaces: ["xacpx"] }] });
+    await expect(kernel.rpc.dispatch("remote.agents.list", { executionInstanceId: "other-machine" }))
+      .rejects.toThrow(/remote agent discovery is unavailable/);
+  } finally {
+    await fiber.dispose();
+    await kernel.stop();
+  }
+});
+
 test("workspaces plugin projects records and applies create/rename/remove mutations", async () => {
   const kernel = await kernelWithFakeRuntime();
   const records: WorkspaceRecord[] = [{ id: "w1", name: "alpha", cwd: "/tmp/alpha" }];

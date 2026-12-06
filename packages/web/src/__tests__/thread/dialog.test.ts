@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
 import { createThreadEngine } from "../../thread/store";
+import { ThreadRpcError } from "../../thread/transport";
 import {
   fakeClient,
   makeMember,
@@ -165,5 +166,46 @@ describe("ThreadDialog", () => {
       memory: "on",
       isolation: "worktree",
     });
+  });
+
+  it("ignores cold runtime-probe-unavailable when loading optional models and keeps create enabled", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("local-uuid")] }),
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", workspaces: ["w1"] }] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "runtime.models.get": () => {
+        throw new ThreadRpcError("runtime-probe-unavailable", 200, "the runtime engine has no cold capability probe");
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDialog, {
+      props: { open: true, kind: "session", instanceId: "local-uuid", store },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
+    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+    expect((wrapper.get('[data-test="thread-dialog-submit"]').element as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("retains loaded workspaces even if remote agent discovery fails", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "remote.agents.list": () => {
+        throw new ThreadRpcError("remote-unavailable", 200, "remote agent discovery is unavailable");
+      },
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDialog, {
+      props: { open: true, kind: "session", instanceId: "i1", store },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.text()).toContain("remote agent discovery is unavailable");
   });
 });
