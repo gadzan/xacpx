@@ -204,6 +204,18 @@ export function initSchema(db: SqlDriver): void {
       PRIMARY KEY (account_id, endpoint)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_push_subscriptions_endpoint ON push_subscriptions (endpoint);
+    CREATE TABLE IF NOT EXISTS account_web_shells (
+      account_id TEXT PRIMARY KEY,
+      mode TEXT NOT NULL DEFAULT 'builtin',
+      instance_id TEXT,
+      preview_mode TEXT NOT NULL DEFAULT 'none',
+      preview_instance_id TEXT,
+      bundle_files INTEGER NOT NULL DEFAULT 0,
+      bundle_bytes INTEGER NOT NULL DEFAULT 0,
+      preview_bundle_files INTEGER NOT NULL DEFAULT 0,
+      preview_bundle_bytes INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT
+    );
   `);
 
   // Idempotent column add for pre-existing local dev DBs (create-only schema otherwise).

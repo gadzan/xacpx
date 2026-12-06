@@ -1,6 +1,10 @@
 import type { IncomingMessage } from "node:http";
 import { createServer } from "node:http";
 import type { Duplex } from "node:stream";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { serve, type ServerType } from "@hono/node-server";
 import { WebSocketServer } from "ws";
 import {
@@ -14,6 +18,7 @@ import { createSqlDriver, initSchema, retireMessageTables, type SqlDriver } from
 import { AccountStore } from "./stores/accounts.js";
 import { InstanceStore } from "./stores/instances.js";
 import { PushSubscriptionStore } from "./stores/push-subscriptions.js";
+import { WebShellStore } from "./stores/web-shells.js";
 import { DEFAULT_REQUEST_TIMEOUT_MS, InstanceGateway } from "./gateway/instance-gateway.js";
 import { TUNNEL } from "./gateway/protocol.js";
 import { RpcWebGateway } from "./gateway/rpc-web-gateway.js";
@@ -31,6 +36,7 @@ export interface RelayRuntime {
   accounts: AccountStore;
   instances: InstanceStore;
   pushSubscriptions: PushSubscriptionStore;
+  webShells: WebShellStore;
   gateway: InstanceGateway;
   rpcWeb: RpcWebGateway;
   desktop: DesktopStreamGateway;
@@ -40,6 +46,7 @@ export interface RelayRuntime {
 
 export interface CreateRuntimeOptions {
   webRoot?: string;
+  webShellBundleRoot?: string;
   requestTimeoutMs?: number;
   trustProxy?: boolean;
   serving?: boolean;
@@ -70,6 +77,11 @@ export async function createRelayRuntime(
   const accounts = new AccountStore(db);
   const instances = new InstanceStore(db);
   const pushSubscriptions = new PushSubscriptionStore(db);
+  const temporaryWebShellBundleRoot = !options.webShellBundleRoot && dbPath === ":memory:"
+    ? join(tmpdir(), "xacpx-relay-web-shells", randomUUID())
+    : undefined;
+  const webShellBundleRoot = options.webShellBundleRoot ?? temporaryWebShellBundleRoot ?? join(dirname(resolve(dbPath)), "web-shells");
+  const webShells = new WebShellStore(db, { bundleRoot: webShellBundleRoot });
   const rpcWeb = new RpcWebGateway({ logger });
   const desktop = new DesktopStreamGateway({ logger });
   const gateway = new InstanceGateway({
@@ -107,6 +119,7 @@ export async function createRelayRuntime(
     checkUpdate,
     ...(validatedVapid ? { vapidPublicKey: () => validatedVapid.publicKey } : {}),
     pushSubscriptions,
+    webShells,
     logger,
   });
 
@@ -115,12 +128,14 @@ export async function createRelayRuntime(
     accounts,
     instances,
     pushSubscriptions,
+    webShells,
     gateway,
     rpcWeb,
     desktop,
     app,
     close: () => {
       rpcWeb.close();
+      if (temporaryWebShellBundleRoot) rmSync(temporaryWebShellBundleRoot, { recursive: true, force: true });
       db.close();
     },
   };
@@ -132,6 +147,7 @@ export interface StartRelayOptions {
   wsPort?: number;
   host?: string;
   webRoot?: string;
+  webShellBundleRoot?: string;
   requestTimeoutMs?: number;
   trustProxy?: boolean;
   vapid?: VapidConfig | null;
@@ -148,6 +164,7 @@ export interface RunningRelay {
 export async function startRelayServer(options: StartRelayOptions): Promise<RunningRelay> {
   const runtime = await createRelayRuntime(options.dbPath, {
     ...(options.webRoot ? { webRoot: options.webRoot } : {}),
+    ...(options.webShellBundleRoot ? { webShellBundleRoot: options.webShellBundleRoot } : {}),
     serving: true,
     ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
     ...(options.vapid !== undefined ? { vapid: options.vapid } : {}),

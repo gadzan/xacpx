@@ -296,6 +296,7 @@ export async function runRelayCli(args: string[], io: RelayCliIo): Promise<numbe
         io.print(`token not found: ${valueOrId}`);
         return 1;
       }
+      await runtime.webShells.reset(accountId);
       runtime.accounts.deleteAccountCascade(accountId);
       io.print("removed");
       return 0;
