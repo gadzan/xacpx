@@ -1,6 +1,7 @@
-import { effectScope, ref, type EffectScope } from "vue";
+import { computed, effectScope, ref, type EffectScope } from "vue";
 import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
+import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 
 export interface WebPluginManifest extends PluginManifest {
   webAssetUrl?: string;
@@ -52,6 +53,7 @@ export interface WorkbenchUI {
   getState(): WorkbenchState;
   effect(cleanup: () => void): void;
   replaceApp(render: RootAppRender): void;
+  registerThreadKind(registration: ThreadKindRegistration): () => void;
 }
 
 interface Registration {
@@ -136,6 +138,8 @@ export class PluginUIHost {
   readonly activeView = ref<string | null>(null);
   readonly failures = ref<Array<{ pluginId: string; message: string }>>([]);
   readonly rootApp = ref<RootAppTakeover | null>(null);
+  readonly kindRegistry = new KindRegistry();
+  readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
   readonly safeMode: boolean;
 
   private readonly store: ThreadEngine;
@@ -169,6 +173,10 @@ export class PluginUIHost {
 
   get hasRootApp(): boolean {
     return !this.safeMode && this.rootApp.value !== null;
+  }
+
+  adapterFor(kind: string | undefined): ThreadKindAdapter {
+    return this.kindRegistry.adapterFor(kind);
   }
 
   async refresh(): Promise<void> {
@@ -358,6 +366,18 @@ export class PluginUIHost {
         record.rootApp = takeover;
         this.rootApp.value = takeover;
         this.revision.value += 1;
+      },
+      registerThreadKind: (registration) => {
+        if (this.safeMode || record.disposed) return () => {};
+        const unregister = this.kindRegistry.register(
+          // A plugin contribution outweighs a built-in by default. An explicit
+          // priority can opt into the lexical tie-break instead.
+          { ...registration, priority: registration.priority ?? 10 },
+          record.manifest.id,
+        );
+        record.cleanups.push(unregister);
+        this.revision.value += 1;
+        return unregister;
       },
     };
   }

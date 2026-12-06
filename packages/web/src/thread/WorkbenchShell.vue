@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
 import { useIsMobile } from "../lib/use-dropdown";
@@ -19,7 +20,7 @@ import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
 
-type CreateKind = "session" | "direct" | "group";
+type CreateKind = ThreadKind;
 type ToolKind = "terminal" | "desktop";
 
 const props = withDefaults(defineProps<{
@@ -122,6 +123,7 @@ const tool = ref<ToolKind | null>(null);
 const dragFrom = ref<number | null>(null);
 const dialogOpen = ref(false);
 const dialogKind = ref<CreateKind>("session");
+const defaultCreateKind = computed(() => pluginHost.creatableKinds.value[0]?.kind ?? null);
 const dialogInstanceId = ref("");
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
@@ -222,7 +224,8 @@ function onDrop(index: number): void {
   focused.value = index;
 }
 
-function openCreate(kind: CreateKind = "session", instanceId?: string): void {
+function openCreate(kind: CreateKind | null = defaultCreateKind.value, instanceId?: string): void {
+  if (!kind) return;
   dialogKind.value = kind;
   dialogInstanceId.value = instanceId ?? activeScope.value?.instanceId ?? store.data.remoteInstances[0]?.instanceId ?? "";
   dialogOpen.value = true;
@@ -517,7 +520,7 @@ onBeforeUnmount(() => {
             href="/settings"
             :aria-label="t('settings')"
           ><Settings :size="16" /></a>
-          <button type="button" class="workbench-new" data-test="workbench-new" @click="openCreate('session')">
+          <button v-if="defaultCreateKind" type="button" class="workbench-new" data-test="workbench-new" @click="openCreate(defaultCreateKind)">
             <Plus :size="15" /> {{ t('newThread') }}
           </button>
           <PluginSlot name="topbar.right" :context="workbenchContext" />
@@ -532,7 +535,7 @@ onBeforeUnmount(() => {
             <div v-if="!hasPanes && !tool" class="workbench-empty" data-test="workbench-empty">
               <h2>{{ t('emptyTitle') }}</h2>
               <p>{{ t('emptyBody') }}</p>
-              <button type="button" class="workbench-new" @click="openCreate('session')"><Plus :size="15" /> {{ t('newSession') }}</button>
+              <button v-if="defaultCreateKind" type="button" class="workbench-new" @click="openCreate(defaultCreateKind)"><Plus :size="15" /> {{ t('newThread') }}</button>
             </div>
 
             <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile }">
