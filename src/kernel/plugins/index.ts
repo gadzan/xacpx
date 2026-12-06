@@ -29,6 +29,19 @@ export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";
 export type { WorkspaceRecord, WorkspacesPluginOptions } from "./workspaces-plugin.js";
+export {
+  BUILTIN_PLUGIN_STATE_FILE,
+  GROUP_PLUGIN_ID,
+  MEMORY_PLUGIN_ID,
+  OFFICIAL_BOT_PLUGIN_IDS,
+  PERSONA_BOT_PLUGIN_ID,
+  ROUTER_PLUGIN_ID,
+  TOPIC_PLUGIN_ID,
+  loadBuiltinPluginState,
+  officialBotPluginDefinitions,
+  persistBuiltinPluginEnabled,
+} from "./bot-lego/index.js";
+export type { OfficialBotPluginConfig, OfficialBotPluginsOptions } from "./bot-lego/index.js";
 
 import type { Context, Fiber } from "../context.js";
 import { desktopPlugin, type DesktopPluginOptions } from "./desktop-plugin.js";

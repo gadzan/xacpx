@@ -86,7 +86,7 @@ test("CommandsPlugin runs built-ins through ChannelBridge and scopes third-party
     expect(switched.thread.switchTarget?.agent).toBe("claude");
     expect(await run("/status")).toContain("Model: model-2");
     expect(await run("/cancel")).toBe("No active run.");
-    expect(await run("/plugins")).toBe("No plugins.");
+    expect(await run("/plugins")).toContain("plugin-router  enabled");
     expect(runtime.prompts).toHaveLength(0);
 
     expect(await direct("/thread rename Renamed", directThread.id)).toMatchObject({ text: expect.stringContaining("Renamed thread") });

@@ -10,6 +10,13 @@ import type { RuntimeServiceOptions } from "./runtime-service";
 import { Context, type Fiber, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
+import {
+  BUILTIN_PLUGIN_STATE_FILE,
+  OFFICIAL_BOT_PLUGIN_IDS,
+  loadBuiltinPluginState,
+  officialBotPluginDefinitions,
+  persistBuiltinPluginEnabled,
+} from "./plugins/bot-lego/index";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
@@ -19,7 +26,6 @@ import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
 import { ThreadsPlugin, type ThreadsPluginConfig } from "../threads/plugin/threads-plugin";
-import { DefaultRouterPlugin } from "../threads/plugin/default-router-plugin";
 import { CommandsPlugin, type CommandsPluginOptions } from "./commands-plugin";
 import {
   ChannelBridge,
@@ -60,6 +66,8 @@ export interface BootXacpxKernelOptions {
   marketPlugin?: false | PluginMarketPluginOptions;
   /** Mounted by default; custom shells live under `<stateDir>/web`. */
   webShellPlugin?: false | WebShellPluginOptions;
+  /** Defaults to true for durable databases; pass true to persist a memory database too. */
+  persistBuiltinPlugins?: boolean;
 }
 
 export interface BootedXacpxKernel extends XacpxKernel {
@@ -87,8 +95,9 @@ function workspaceSeeds(options: BootXacpxKernelOptions, config: AppConfig | und
 
 /**
  * One call assembles the whole Cordis kernel: storage, threads, the 44 core
- * RPCs, the seven built-in blocks, scheduler and MCP blocks, third-party plugins,
- * channels, and the gateway consumed by channel-web / channel-relay.
+ * RPCs, the seven built-in blocks, the five official Bot Lego blocks, scheduler
+ * and MCP blocks, third-party plugins, channels, and the gateway consumed by
+ * channel-web / channel-relay.
  */
 export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Promise<BootedXacpxKernel> {
   let currentInstanceId = options.instanceId ?? "local";
@@ -96,6 +105,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   const stateDir = options.stateDir ?? join(homedir(), ".xacpx");
   const dbPath = options.dbPath ?? join(stateDir, "xacpx.sqlite");
   if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
+  const pluginHome = options.marketPlugin === false
+    ? join(stateDir, "plugins")
+    : options.marketPlugin?.pluginHome ?? join(stateDir, "plugins");
+  const builtinPluginStatePath = join(pluginHome, BUILTIN_PLUGIN_STATE_FILE);
+  const persistBuiltinPlugins = options.persistBuiltinPlugins ?? dbPath !== ":memory:";
+  const disabledOfficialPlugins = persistBuiltinPlugins
+    ? await loadBuiltinPluginState(builtinPluginStatePath)
+    : new Set<string>();
 
   let gateway: KernelRpcGateway | undefined;
   let channels: ChannelBridge | undefined;
@@ -118,7 +135,19 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         instanceId: currentInstanceId,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
-      await ctx.plugin(DefaultRouterPlugin);
+      const officialPlugins = officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId });
+      for (const definition of officialPlugins) ctx.plugins.register(definition);
+      for (const definition of officialPlugins) {
+        if (!disabledOfficialPlugins.has(definition.id)) await ctx.plugins.set(definition.id, true);
+      }
+      // Without the market block, persist explicit enable/disable changes here.
+      if (options.marketPlugin === false && persistBuiltinPlugins) {
+        ctx.plugins.onChange(async (plugin) => {
+          if (OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id)) {
+            await persistBuiltinPluginEnabled(builtinPluginStatePath, plugin.id, plugin.enabled);
+          }
+        });
+      }
       const ownerIds = [...new Set([
         ...(config?.channel.ownerIds ?? []),
         ...(config?.channels ?? []).flatMap((channel) => channel.ownerIds ?? []),
@@ -206,8 +235,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ? undefined
         : {
             ...(options.marketPlugin ?? {}),
-            pluginHome: options.marketPlugin?.pluginHome ?? join(stateDir, "plugins"),
+            pluginHome,
             localInstanceId: currentInstanceId,
+            persistBuiltinPlugins,
             publish: (event) => gateway?.publish(event),
             onApi: (api) => { market = api; },
           };
@@ -250,7 +280,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         channelOptions.instanceId = next;
       };
 
-      for (const definition of options.plugins ?? []) ctx.plugins.register(definition);
+      for (const definition of options.plugins ?? []) {
+        if (!OFFICIAL_BOT_PLUGIN_IDS.has(definition.id)) ctx.plugins.register(definition);
+      }
 
       const pluginQueues = new Map<string, Promise<void>>();
       const rpc = {

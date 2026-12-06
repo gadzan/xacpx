@@ -13,6 +13,33 @@ function leadOrFirst(candidates: readonly ThreadRouteCandidate[]): string[] {
   return (leads.length > 0 ? leads : candidates.slice(0, 1)).map((candidate) => candidate.memberId);
 }
 
+export function defaultRoute(snapshot: ThreadRouteSnapshot): ThreadRouteDecision {
+  const candidates = snapshot.candidates;
+  if (candidates.length === 0) return { kind: "pass" };
+  const targetAgent = snapshot.target?.agent;
+  if (snapshot.kind !== "group") {
+    const selected = targetAgent
+      ? candidates.filter((candidate) => candidate.agent === targetAgent)
+      : candidates.filter((candidate) => candidate.role === "lead");
+    return { kind: "select", memberIds: [(selected.length > 0 ? selected : candidates)[0]!.memberId] };
+  }
+  const mentions = [...snapshot.text.matchAll(/@([^\s@]+)/g)]
+    .map((match) => match[1] ?? "")
+    .filter(Boolean);
+  if (mentions.length > 0) {
+    const selected = candidates.filter((candidate) => mentions.some((handle) => matches(candidate, handle)));
+    if (selected.length > 0) return { kind: "select", memberIds: selected.map((candidate) => candidate.memberId) };
+  }
+  if (snapshot.policy.collaboration === "roundtable") {
+    return { kind: "select", memberIds: candidates.map((candidate) => candidate.memberId) };
+  }
+  if (targetAgent) {
+    const selected = candidates.filter((candidate) => candidate.agent === targetAgent);
+    if (selected.length > 0) return { kind: "select", memberIds: selected.map((candidate) => candidate.memberId) };
+  }
+  return { kind: "select", memberIds: leadOrFirst(candidates) };
+}
+
 /**
  * Replaceable default routing block. It reads the routing snapshot and answers
  * with a decision — no database access, no host-only shortcuts — so a plugin
@@ -30,29 +57,6 @@ export class DefaultRouterPlugin {
     ctx.effect(() => () => dispose(), "default-router");
   }
   private route(snapshot: ThreadRouteSnapshot): ThreadRouteDecision {
-    const candidates = snapshot.candidates;
-    if (candidates.length === 0) return { kind: "pass" };
-    const targetAgent = snapshot.target?.agent;
-    if (snapshot.kind !== "group") {
-      const selected = targetAgent
-        ? candidates.filter((candidate) => candidate.agent === targetAgent)
-        : candidates.filter((candidate) => candidate.role === "lead");
-      return { kind: "select", memberIds: [(selected.length > 0 ? selected : candidates)[0]!.memberId] };
-    }
-    const mentions = [...snapshot.text.matchAll(/@([^\s@]+)/g)]
-      .map((match) => match[1] ?? "")
-      .filter(Boolean);
-    if (mentions.length > 0) {
-      const selected = candidates.filter((candidate) => mentions.some((handle) => matches(candidate, handle)));
-      if (selected.length > 0) return { kind: "select", memberIds: selected.map((candidate) => candidate.memberId) };
-    }
-    if (snapshot.policy.collaboration === "roundtable") {
-      return { kind: "select", memberIds: candidates.map((candidate) => candidate.memberId) };
-    }
-    if (targetAgent) {
-      const selected = candidates.filter((candidate) => candidate.agent === targetAgent);
-      if (selected.length > 0) return { kind: "select", memberIds: selected.map((candidate) => candidate.memberId) };
-    }
-    return { kind: "select", memberIds: leadOrFirst(candidates) };
+    return defaultRoute(snapshot);
   }
 }

@@ -20,6 +20,11 @@ import { ensurePluginHome, resolvePluginHome } from "../../plugins/plugin-home.j
 import { listKnownPlugins } from "../../plugins/known-plugins.js";
 import { registerChannelPlugin, unregisterChannelPlugin } from "../../channels/plugin.js";
 import { expandHome } from "../../util/path.js";
+import {
+  BUILTIN_PLUGIN_STATE_FILE,
+  OFFICIAL_BOT_PLUGIN_IDS,
+  persistBuiltinPluginEnabled,
+} from "./bot-lego/index.js";
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const ASSET_EXTENSIONS = new Set([
@@ -93,6 +98,7 @@ export type PluginInstallSource =
 export interface PluginMarketPluginOptions {
   pluginHome?: string;
   localInstanceId?: string;
+  persistBuiltinPlugins?: boolean;
   publish?: (event: unknown) => void;
   installPackage?: typeof installPluginPackage;
   removePackage?: typeof removePluginPackage;
@@ -570,6 +576,12 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
 
   ctx.plugins.onChange(async (manifest, config) => {
     if (!active) return;
+    if (OFFICIAL_BOT_PLUGIN_IDS.has(manifest.id)) {
+      if (options.persistBuiltinPlugins !== false) {
+        await persistBuiltinPluginEnabled(join(pluginHome, BUILTIN_PLUGIN_STATE_FILE), manifest.id, manifest.enabled);
+      }
+      return;
+    }
     await persist((registry) => {
       const entry = registry.plugins[manifest.id];
       if (!entry) return;

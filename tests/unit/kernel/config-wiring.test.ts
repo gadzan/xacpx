@@ -91,8 +91,8 @@ test("ownerIds restricts privileged channel commands while the Web command RPC s
 
   try {
     expect((await chat("/plugins", "intruder")).text).toContain("Only configured owners");
-    expect((await chat("/plugins", "owner")).text).toBe("No plugins.");
-    expect((await chat("/plugins", "channel-owner")).text).toBe("No plugins.");
+    expect((await chat("/plugins", "owner")).text).toContain("plugin-router  enabled");
+    expect((await chat("/plugins", "channel-owner")).text).toContain("plugin-router  enabled");
 
     expect((await chat("/thread new direct Demo", "intruder")).text).toContain("Created direct thread");
     const threads = await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as { items: Array<{ id: string; title: string }> };
@@ -102,7 +102,7 @@ test("ownerIds restricts privileged channel commands while the Web command RPC s
       instanceId: "i1",
       threadId: thread.id,
       text: "/plugins",
-    })).toEqual({ handled: true, reply: "No plugins." });
+    })).toMatchObject({ handled: true, reply: expect.stringContaining("plugin-router  enabled") });
     expect((await chat("/thread delete confirm", "intruder")).text).toContain("Only configured owners");
     expect((await chat("/thread delete confirm", "owner")).text).toContain("Deleted thread");
   } finally {
@@ -129,7 +129,7 @@ test("an empty ownerIds list keeps commands open", async () => {
 
   try {
     expect(await boot.commands.execute("/plugins", { instanceId: "i1", senderId: "anyone" }))
-      .toEqual({ text: "No plugins." });
+      .toMatchObject({ text: expect.stringContaining("plugin-router  enabled") });
   } finally {
     await boot.stop();
     await removeTemp(root);

@@ -63,7 +63,7 @@ test("CommandsPlugin exposes list/exec RPCs for built-ins, plugin commands, and 
     expect(await exec("/status")).toMatchObject({ handled: true, reply: expect.stringContaining("Instance: i1") });
     expect(await exec("/model")).toMatchObject({ handled: true, reply: "Model: default" });
     expect(await exec("/cancel")).toMatchObject({ handled: true, reply: "No active run." });
-    expect(await exec("/plugins")).toMatchObject({ handled: true, reply: "No plugins." });
+    expect(await exec("/plugins")).toMatchObject({ handled: true, reply: expect.stringContaining("plugin-router  enabled") });
     expect(await exec("/etc/hosts")).toEqual({ handled: false });
     expect(await exec("ordinary text")).toEqual({ handled: false });
 

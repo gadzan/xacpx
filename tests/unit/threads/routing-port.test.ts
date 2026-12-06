@@ -107,7 +107,7 @@ describe("routing port", () => {
     const calls: string[] = [];
     plugin.routing.register((snapshot) => {
       calls.push("first");
-      return { kind: "select", memberIds: [snapshot.candidates[1]!.memberId] };
+      return { kind: "select", memberIds: [snapshot.candidates.find((candidate) => candidate.agent === "beta")!.memberId] };
     }, { priority: 9 });
     plugin.routing.register(() => { calls.push("second"); return { kind: "select", memberIds: [alphaMemberId] }; });
     const decided = await plugin.core.route(turnId);
