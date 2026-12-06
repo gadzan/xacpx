@@ -19,6 +19,12 @@ interface ThreadBinding {
   thread_id: string;
 }
 
+type BindingLookup =
+  | { kind: "bound"; threadId: string }
+  | { kind: "absent" }
+  | { kind: "ambiguous" }
+  | { kind: "foreign" };
+
 interface WorkspaceRow {
   id: string;
   name: string;
@@ -53,11 +59,15 @@ export class KernelSessionResourceCatalog implements SessionResourceCatalog {
     const rows = this.threadsFor(channelId);
     const bareAlias = alias.startsWith(`${channelId}:`) ? alias.slice(channelId.length + 1) : alias;
     const explicit = rows.find((row) => row.id === alias || row.id === bareAlias);
-    const bound = this.boundThreadId(channelId, chatKey);
-    const thread = explicit
-      ?? (bound ? rows.find((row) => row.id === bound) : rows.find((row) => row.title === alias || row.title === bareAlias));
-    if (!thread) return null;
-    return this.descriptor(channelId, thread);
+    if (explicit) return this.descriptor(channelId, explicit);
+    const binding = this.boundThreadId(channelId, chatKey);
+    if (binding.kind !== "absent") {
+      if (binding.kind !== "bound") return null;
+      const bound = rows.find((row) => row.id === binding.threadId);
+      return bound ? this.descriptor(channelId, bound) : null;
+    }
+    const titleMatches = rows.filter((row) => row.title === alias || row.title === bareAlias);
+    return titleMatches.length === 1 ? this.descriptor(channelId, titleMatches[0]!) : null;
   }
 
   async list(channelId: string): Promise<SessionResourceDescriptor[]> {
@@ -142,18 +152,18 @@ export class KernelSessionResourceCatalog implements SessionResourceCatalog {
     return this.threadRows().filter((thread) => bound.has(thread.id));
   }
 
-  private boundThreadId(channelId: string, chatKey: string): string | undefined {
+  private boundThreadId(channelId: string, chatKey: string): BindingLookup {
     const rows = this.options.db.transaction((session) => session.all<ThreadBinding>(
       "SELECT channel_id, account_id, chat_key, thread_id FROM channel_threads WHERE channel_id = ? AND chat_key = ?",
       [channelId, chatKey],
     ), "deferred");
-    if (rows.length === 0) return undefined;
+    if (rows.length === 0) return accountIdForChatKey(chatKey) ? { kind: "foreign" } : { kind: "absent" };
     const accountId = accountIdForChatKey(chatKey);
-    if (accountId && !rows.some((row) => row.account_id === accountId)) return undefined;
     const candidates = accountId ? rows.filter((row) => row.account_id === accountId) : rows;
+    if (candidates.length === 0) return { kind: "foreign" };
     return new Set(candidates.map((row) => row.thread_id)).size === 1
-      ? candidates[0]?.thread_id
-      : undefined;
+      ? { kind: "bound", threadId: candidates[0]!.thread_id }
+      : { kind: "ambiguous" };
   }
 
   private descriptor(channelId: string, row: ThreadRow): SessionResourceDescriptor | null {

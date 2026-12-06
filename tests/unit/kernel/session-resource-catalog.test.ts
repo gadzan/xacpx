@@ -135,10 +135,10 @@ test("catalog resolves an explicit thread id before the current chat binding", a
   const a = await create("Bound thread A");
   const b = await create("Explicit thread B");
   const db = kernel.db as unknown as DbService;
-  const bind = (accountId: string, threadId: string): void => {
+  const bind = (accountId: string, threadId: string, chatKey = "bot:alpha:chat"): void => {
     db.transaction((session) => session.run(
       "INSERT INTO channel_threads(channel_id, account_id, chat_key, thread_id) VALUES (?, ?, ?, ?)",
-      ["relay", accountId, "bot:alpha:chat", threadId],
+      ["relay", accountId, chatKey, threadId],
     ), "immediate");
   };
   bind("beta", b);
@@ -146,7 +146,15 @@ test("catalog resolves an explicit thread id before the current chat binding", a
 
   expect((await kernel.sessionResources.resolve("bot:alpha:chat", b))?.logicalSessionId).toBe(b);
   expect((await kernel.sessionResources.resolve("bot:alpha:chat", ""))?.logicalSessionId).toBe(a);
-  expect(await kernel.sessionResources.resolve("bot:gamma:chat", "")).toBeNull();
+  expect(await kernel.sessionResources.resolve("bot:gamma:chat", "Bound thread A")).toBeNull();
+
+  const duplicateA = await create("Duplicate title");
+  await create("Duplicate title");
+  expect(await kernel.sessionResources.resolve("relay:free", "Duplicate title")).toBeNull();
+  bind("alpha", a, "bot:shared");
+  bind("beta", duplicateA, "bot:shared");
+  expect(await kernel.sessionResources.resolve("bot:shared", "")).toBeNull();
+  expect(await kernel.sessionResources.resolve("bot:shared", "Bound thread A")).toBeNull();
 
   await kernel.rpc.dispatch("threads.archive", {
     instanceId: "paired-instance",
