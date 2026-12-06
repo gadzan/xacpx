@@ -1,6 +1,6 @@
 {
   "name": "@ganglion/xacpx-control-bridge",
-  "version": "0.1.0",
+  "version": "0.1.1-beta.0",
   "description": "Minimal Cordis RPC gateway shared by xacpx relay and web transports.",
   "license": "MIT",
   "keywords": [
@@ -30,7 +30,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.0"
+    "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.1"
   },
   "peerDependencies": {
     "xacpx": ">=0.24.10"

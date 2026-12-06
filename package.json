@@ -1,6 +1,6 @@
 {
   "name": "@ganglion/xacpx",
-  "version": "0.24.11-beta.0",
+  "version": "0.24.11-beta.1",
   "description": "Multi-agent, multi-machine collaboration workbench with a built-in ACP runtime and pluggable chat channels.",
   "keywords": [
     "xacpx",
@@ -107,7 +107,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "1.9.0",
-    "@ganglion/xacpx-channel-web": "^0.1.1-beta.0",
+    "@ganglion/xacpx-channel-web": "^0.1.1-beta.1",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",

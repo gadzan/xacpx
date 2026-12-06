@@ -1,4 +1,134 @@
 # Changelog
+## [relay-protocol 0.6.5-beta.1] - 2026-12-06
+
+### Added
+
+- Schema-driven 44-RPC contract layer (`CORE_RPCS`, `RpcRegistry`, `parseRealtimeEvent`) for local and Relay hosts (#694).
+- Cross-instance remote execution, seamless in-Thread switching, and `WEB_SHELL_ASSET_REQUEST_TYPE` / `RPC_SCHEMA_REQUEST_TYPE` transport constants (#651, #660, #663, #725).
+
+### Changed
+
+- Removed legacy Relay RPC planes in favor of the unified schema-driven RPC surface (#715).
+
+### Fixed
+
+- Hardened remote execution, permission routing, and switch rollback boundaries (#665, #667, #669, #671, #672, #679).
+
+## [web 0.1.1-beta.0] - 2026-12-06
+
+### Added
+
+- Unified Thread workbench shell (`WorkbenchShell`, `ThreadEngine`, split panes, slash command execution) over the 44-RPC contract (#695, #698, #707, #712, #718).
+- Plugin UI extension host (20 named slots, `ui.slot`, `ui.override`, `ui.registerView`, `ui.openDrawer`, `ui.replaceApp`) and Plugin Center (#720, #726).
+- Zero-dependency browser SDK (`/sdk/xacpx-client.js`), native Web Components (`/sdk/xacpx-elements.js`: `<xacpx-markdown>`, `<xacpx-terminal>`, `<xacpx-desktop>`), custom Web Shell management, and rollback recovery banner (#726).
+- Reactive `KindRegistry` and `ui.registerThreadKind()` with safe generic Thread fallback when Bot/Group plugins are disabled (#730).
+
+### Changed
+
+- Removed legacy chat/direct/group UI controllers and dead compatibility paths (#691, #712).
+
+### Fixed
+
+- Treated `/__rescue` as safe mode and auto-configured Relay preview mode before opening `/__preview/` (#734).
+- Fixed seamless switch pickers, remote driver identity, and live timeline replay edge cases (#664, #668, #673, #674, #677, #681).
+
+## [control-bridge 0.1.1-beta.0] - 2026-12-06
+
+### Added
+
+- Built-in Cordis RPC gateway forwarding `listRpcSchema()`, `resolvePluginWebAsset()`, and `resolveWebShellAsset()` (#699, #725).
+- Remote execution and seamless switch boundary support (#660, #663).
+
+### Changed
+
+- Removed legacy Relay RPC surfaces (#715).
+
+## [relay 0.14.13-beta.1] - 2026-12-06
+
+### Added
+
+- Per-account isolated custom Web Shell hosting (`account_web_shells`, `builtin | instance | bundle` modes, `/api/account/web-shell*`, `/api/rpc/schema`, `/__preview/*`, `/__rescue*`) with `private, no-store` + `Vary: Cookie` isolation and offline-instance auto-rescue (#728).
+- Unified Cordis RPC gateway, plugin market asset proxy, and cross-instance remote execution routing (#651, #663, #703, #721).
+
+### Changed
+
+- Removed legacy Relay RPC planes (#713).
+
+### Fixed
+
+- Added `Clear-Site-Data: "storage"` on `/api/logout` and closed pluginization audit gaps (#735).
+
+## [channel-relay 0.7.10-beta.1] - 2026-12-06
+
+### Added
+
+- Cordis gateway transport, plugin asset proxy, and `WEB_SHELL_ASSET_REQUEST_TYPE` / `RPC_SCHEMA_REQUEST_TYPE` forwarding for per-user Relay custom Web Shells (#703, #708, #721, #728).
+- Remote execution host and seamless switch transport (#659, #663).
+
+### Changed
+
+- Removed legacy RPC planes from Relay connectors (#713).
+
+## [channel-web 0.1.1-beta.1] - 2026-12-06
+
+### Added
+
+- Zero-config default local Web workbench (`http://127.0.0.1:7138`) bundled with `@ganglion/xacpx` (#689).
+- Open Web Shell hosting (`/api/rpc/schema`, `/sdk/*`, `/__preview/*`, `/__rescue*`, custom Web root with `/assets/*` custom-first fallback and 6s boot-heartbeat auto-rollback) (#725).
+- Unified Cordis RPC gateway and plugin web asset hosting (#703, #708, #721).
+
+### Fixed
+
+- Enforced token authentication on custom Web root and `/__preview/*` when local token auth is configured, plus `/__preview/` Referer routing (#735).
+
+## [0.24.11-beta.1] - 2026-12-06
+
+### Added
+
+- Native in-process ACP runtime engine (no external `acpx` CLI), cross-machine remote execution, and seamless in-Thread switching (#648, #649, #652, #655, #656, #660, #663).
+- Cordis 4 plugin kernel, single-SQLite 9-table durable Thread runtime, declarative commands, built-in scheduler and MCP blocks (#696, #697, #699, #701, #704, #706, #708, #709, #711).
+- Zero-config local Web workbench and independent WeChat channel plugin split (#688, #689).
+- One-click Plugin Market, Agent plugin-authoring MCP tools, and offline `xacpx plugin` rescue CLI (#719, #721).
+- Open Web Platform core: `src/web-shell/`, `plugin.web_shell.*` RPCs, `web_shell_*` Agent MCP tools, and offline `xacpx web status|use|preview|reset|scaffold` CLI (#725).
+- Bot Lego pluginization: `ctx.threads.routing`, `ctx.threads.creation.createBundle`, `ctx.threads.memory`, formalized turn hooks, and 5 default-enabled official plugins (`plugin-router`, `plugin-persona-bot`, `plugin-memory`, `plugin-group`, `plugin-topic`) with persisted toggle state (#731, #732).
+- Per-plugin isolated persistent storage (`ctx.storage`: dual-runtime SQLite with WAL + auto-close on disable/reload, `kv`, atomic files under `<stateDir>/plugin-data/<pluginId>/`) and `xacpx plugin data` / `remove --purge-data` CLI (#733).
+
+### Changed
+
+- Collapsed daemon, execution, and dry-run onto the Cordis kernel and unified 44-RPC surface; extracted shared channel kit for IM plugins (#693, #700, #702, #710, #714, #715).
+
+### Fixed
+
+- Hardened pluginization audit findings: scaffold overwrite protection, relative minimal scaffold assets, `--purge-data` live-daemon lock guard, official plugin ID protection in market, assistant reply + budget-safe memory cursor in `plugin-memory`, `plugins.list` RPC prefix discovery, nested `inspectPluginStorage`, and serialized `builtin-plugins.json` writes (#717, #735).
+
+## [channel-feishu 0.8.8-beta.1] - 2026-12-06
+
+### Changed
+
+- Adopted the shared channel kit (`src/channels/kit`) and bumped `minXacpxVersion` / `peerDependencies.xacpx` floor to `>=0.24.11-beta.1` (#702).
+
+## [channel-discord 0.8.8-beta.1] - 2026-12-06
+
+### Changed
+
+- Adopted the shared channel kit (`src/channels/kit`) and bumped `minXacpxVersion` / `peerDependencies.xacpx` floor to `>=0.24.11-beta.1` (#702).
+
+## [channel-weixin 0.24.11-beta.1] - 2026-12-06
+
+### Added
+
+- Split WeChat out of core into an independent, equal optional channel plugin package (`@ganglion/xacpx-channel-weixin`) (#688).
+
+### Changed
+
+- Adopted the shared channel kit and aligned `minXacpxVersion` / `peerDependencies.xacpx` floor to `>=0.24.11-beta.1` (#702).
+
+## [channel-yuanbao 0.6.2-beta.1] - 2026-12-06
+
+### Changed
+
+- Adopted the shared channel kit (`src/channels/kit`) and bumped `minXacpxVersion` / `peerDependencies.xacpx` floor to `>=0.24.11-beta.1` (#702).
+
 ## [relay-protocol 0.6.5-beta.0] - 2026-11-24
 
 ### Added

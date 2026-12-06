@@ -6,7 +6,7 @@
       "name": "@ganglion/xacpx",
       "dependencies": {
         "@agentclientprotocol/sdk": "1.9.0",
-        "@ganglion/xacpx-channel-web": "^0.1.1-beta.0",
+        "@ganglion/xacpx-channel-web": "^0.1.1-beta.1",
         "@modelcontextprotocol/sdk": "^1.29.0",
         "ajv": "^8.17.1",
         "ajv-formats": "^3.0.1",
@@ -33,12 +33,12 @@
     },
     "packages/channel-discord": {
       "name": "@ganglion/xacpx-channel-discord",
-      "version": "0.8.8-beta.0",
+      "version": "0.8.8-beta.1",
       "dependencies": {
         "discord.js": "^14.26.0",
       },
       "peerDependencies": {
-        "xacpx": ">=0.24.11-beta.0",
+        "xacpx": ">=0.24.11-beta.1",
       },
       "optionalPeers": [
         "xacpx",
@@ -46,12 +46,12 @@
     },
     "packages/channel-feishu": {
       "name": "@ganglion/xacpx-channel-feishu",
-      "version": "0.8.8-beta.0",
+      "version": "0.8.8-beta.1",
       "dependencies": {
         "@larksuiteoapi/node-sdk": "~1.60.0",
       },
       "peerDependencies": {
-        "xacpx": ">=0.24.11-beta.0",
+        "xacpx": ">=0.24.11-beta.1",
       },
       "optionalPeers": [
         "xacpx",
@@ -59,20 +59,20 @@
     },
     "packages/channel-relay": {
       "name": "@ganglion/xacpx-channel-relay",
-      "version": "0.7.10-beta.0",
+      "version": "0.7.10-beta.1",
       "dependencies": {
-        "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.0",
+        "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.1",
         "ws": "^8.20.0",
       },
       "optionalDependencies": {
-        "@ganglion/xacpx-rmux-bridge-darwin-arm64": "0.7.10-beta.0",
-        "@ganglion/xacpx-rmux-bridge-darwin-x64": "0.7.10-beta.0",
-        "@ganglion/xacpx-rmux-bridge-linux-arm64": "0.7.10-beta.0",
-        "@ganglion/xacpx-rmux-bridge-linux-x64": "0.7.10-beta.0",
-        "@ganglion/xacpx-rmux-bridge-win32-x64": "0.7.10-beta.0",
+        "@ganglion/xacpx-rmux-bridge-darwin-arm64": "0.7.10-beta.1",
+        "@ganglion/xacpx-rmux-bridge-darwin-x64": "0.7.10-beta.1",
+        "@ganglion/xacpx-rmux-bridge-linux-arm64": "0.7.10-beta.1",
+        "@ganglion/xacpx-rmux-bridge-linux-x64": "0.7.10-beta.1",
+        "@ganglion/xacpx-rmux-bridge-win32-x64": "0.7.10-beta.1",
       },
       "peerDependencies": {
-        "xacpx": ">=0.24.11-beta.0",
+        "xacpx": ">=0.24.11-beta.1",
       },
       "optionalPeers": [
         "xacpx",
@@ -80,7 +80,7 @@
     },
     "packages/channel-web": {
       "name": "@ganglion/xacpx-channel-web",
-      "version": "0.1.1-beta.0",
+      "version": "0.1.1-beta.1",
       "dependencies": {
         "@ganglion/xacpx-web": "^0.1.0",
         "@hono/node-server": "^1.13.0",
@@ -96,12 +96,12 @@
     },
     "packages/channel-weixin": {
       "name": "@ganglion/xacpx-channel-weixin",
-      "version": "0.24.11-beta.0",
+      "version": "0.24.11-beta.1",
       "dependencies": {
         "qrcode-terminal": "^0.12.0",
       },
       "peerDependencies": {
-        "xacpx": ">=0.24.11-beta.0",
+        "xacpx": ">=0.24.11-beta.1",
       },
       "optionalPeers": [
         "xacpx",
@@ -109,7 +109,7 @@
     },
     "packages/channel-yuanbao": {
       "name": "@ganglion/xacpx-channel-yuanbao",
-      "version": "0.6.2-beta.0",
+      "version": "0.6.2-beta.1",
       "dependencies": {
         "protobufjs": "^7.5.6",
         "ws": "^8.20.0",
@@ -123,7 +123,7 @@
     },
     "packages/control-bridge": {
       "name": "@ganglion/xacpx-control-bridge",
-      "version": "0.1.0",
+      "version": "0.1.1-beta.0",
       "dependencies": {
         "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.0",
       },
@@ -144,12 +144,12 @@
     },
     "packages/relay": {
       "name": "@ganglion/xacpx-relay",
-      "version": "0.14.13-beta.0",
+      "version": "0.14.13-beta.1",
       "bin": {
         "xacpx-relay": "./dist/cli.js",
       },
       "dependencies": {
-        "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.0",
+        "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.1",
         "@ganglion/xacpx-web": "^0.1.0",
         "@hono/node-server": "^1.13.0",
         "hono": "^4.6.0",
@@ -158,11 +158,11 @@
     },
     "packages/relay-protocol": {
       "name": "@ganglion/xacpx-relay-protocol",
-      "version": "0.6.5-beta.0",
+      "version": "0.6.5-beta.1",
     },
     "packages/web": {
       "name": "@ganglion/xacpx-web",
-      "version": "0.1.0",
+      "version": "0.1.1-beta.0",
       "devDependencies": {
         "@codemirror/commands": "^6.0.0",
         "@codemirror/lang-css": "^6.0.0",
@@ -181,7 +181,7 @@
         "@codemirror/view": "^6.0.0",
         "@fontsource/inter": "^5.2.8",
         "@fontsource/jetbrains-mono": "^5.2.8",
-        "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.0",
+        "@ganglion/xacpx-relay-protocol": "^0.6.5-beta.1",
         "@intlify/message-compiler": "^9.14.5",
         "@lezer/highlight": "^1.0.0",
         "@lobehub/icons-static-svg": "1.91.0",
@@ -587,16 +587,6 @@
 
     "@ganglion/xacpx-relay-protocol": ["@ganglion/xacpx-relay-protocol@workspace:packages/relay-protocol"],
 
-    "@ganglion/xacpx-rmux-bridge-darwin-arm64": ["@ganglion/xacpx-rmux-bridge-darwin-arm64@0.7.10-beta.0", "", { "os": "darwin", "cpu": "arm64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-GuHN9tXXBVVTNhuTwbJwxSmMpRIfh69B0U5nGoUgEXK60T9MOq0QIp0RfWp3STvRhbdRlIzO6gZtY1RLlpophQ=="],
-
-    "@ganglion/xacpx-rmux-bridge-darwin-x64": ["@ganglion/xacpx-rmux-bridge-darwin-x64@0.7.10-beta.0", "", { "os": "darwin", "cpu": "x64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-yVVgfc3T2IJOFo1SpsAEIg9qkrwYlRkttVzbGfd7XC/OxH4N+4jc94ekI1SQl5Bl6rWT9bxaCq6DJKXfIqSHDA=="],
-
-    "@ganglion/xacpx-rmux-bridge-linux-arm64": ["@ganglion/xacpx-rmux-bridge-linux-arm64@0.7.10-beta.0", "", { "os": "linux", "cpu": "arm64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-Lb+x0sm6znoXnGl0XgWab7y9rp/7GQsi5eTZHi0lmldryYVNn3WsVwPjSggY0qYYEyCQHdUCu12uX61YrgLnCg=="],
-
-    "@ganglion/xacpx-rmux-bridge-linux-x64": ["@ganglion/xacpx-rmux-bridge-linux-x64@0.7.10-beta.0", "", { "os": "linux", "cpu": "x64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge" } }, "sha512-zshPA24EM3MUvVqVd25cHRuLyjrkcC+27Bj1UFXNeZ0ZlsZXahEYj64GgxrSRY2k8LUv7gd2yr5ckHBGPtAu2g=="],
-
-    "@ganglion/xacpx-rmux-bridge-win32-x64": ["@ganglion/xacpx-rmux-bridge-win32-x64@0.7.10-beta.0", "", { "os": "win32", "cpu": "x64", "bin": { "xacpx-rmux-bridge": "bin/xacpx-rmux-bridge.exe" } }, "sha512-1N9Qx29GtknE0m6W/0OLahSA3yiZEWCSrDqBbufHjqgWBhKpf68pK0OK0Z33OeHeW3Z7X81nexL5JViel/wpOw=="],
-
     "@ganglion/xacpx-web": ["@ganglion/xacpx-web@workspace:packages/web"],
 
     "@hono/node-server": ["@hono/node-server@1.19.14", "https://registry.npmmirror.com/@hono/node-server/-/node-server-1.19.14.tgz", { "peerDependencies": { "hono": "^4" } }, ""],
@@ -869,8 +859,6 @@
 
     "@types/web-bluetooth": ["@types/web-bluetooth@0.0.21", "https://registry.npmmirror.com/@types/web-bluetooth/-/web-bluetooth-0.0.21.tgz", {}, ""],
 
-    "@types/web-push": ["@types/web-push@3.6.4", "https://registry.npmmirror.com/@types/web-push/-/web-push-3.6.4.tgz", { "dependencies": { "@types/node": "*" } }, "sha512-GnJmSr40H3RAnj0s34FNTcJi1hmWFV5KXugE0mYWnYhgTAHLJ/dJKAwDmvPJYMke0RplY2XE9LnM4hqSqKIjhQ=="],
-
     "@types/write-file-atomic": ["@types/write-file-atomic@4.0.3", "https://registry.npmmirror.com/@types/write-file-atomic/-/write-file-atomic-4.0.3.tgz", { "dependencies": { "@types/node": "*" } }, ""],
 
     "@types/ws": ["@types/ws@8.18.1", "https://registry.npmmirror.com/@types/ws/-/ws-8.18.1.tgz", { "dependencies": { "@types/node": "*" } }, ""],
@@ -975,8 +963,6 @@
 
     "arraybuffer.prototype.slice": ["arraybuffer.prototype.slice@1.0.4", "https://registry.npmmirror.com/arraybuffer.prototype.slice/-/arraybuffer.prototype.slice-1.0.4.tgz", { "dependencies": { "array-buffer-byte-length": "^1.0.1", "call-bind": "^1.0.8", "define-properties": "^1.2.1", "es-abstract": "^1.23.5", "es-errors": "^1.3.0", "get-intrinsic": "^1.2.6", "is-array-buffer": "^3.0.4" } }, ""],
 
-    "asn1.js": ["asn1.js@5.4.1", "https://registry.npmmirror.com/asn1.js/-/asn1.js-5.4.1.tgz", { "dependencies": { "bn.js": "^4.0.0", "inherits": "^2.0.1", "minimalistic-assert": "^1.0.0", "safer-buffer": "^2.1.0" } }, "sha512-+I//4cYPccV8LdmBLiX8CYvf9Sp3vQsrqu2QNXRcrbiWvcx/UdlFiqUJJzxRQxgsZmvhXhn4cSKeSmoFjVdupA=="],
-
     "assertion-error": ["assertion-error@2.0.1", "https://registry.npmmirror.com/assertion-error/-/assertion-error-2.0.1.tgz", {}, ""],
 
     "async": ["async@3.2.6", "https://registry.npmmirror.com/async/-/async-3.2.6.tgz", {}, ""],
@@ -1007,8 +993,6 @@
 
     "birpc": ["birpc@2.9.0", "https://registry.npmmirror.com/birpc/-/birpc-2.9.0.tgz", {}, ""],
 
-    "bn.js": ["bn.js@4.12.5", "https://registry.npmmirror.com/bn.js/-/bn.js-4.12.5.tgz", {}, "sha512-3aRg6/JxfffFD+OlOjOFR3Vo79l39ooBTFucxx+MT3dhCtzn3EmiUPQo+6/OZuI2jbXi3YKgmiTFBgChQMwIRQ=="],
-
     "body-parser": ["body-parser@2.2.2", "https://registry.npmmirror.com/body-parser/-/body-parser-2.2.2.tgz", { "dependencies": { "bytes": "^3.1.2", "content-type": "^1.0.5", "debug": "^4.4.3", "http-errors": "^2.0.0", "iconv-lite": "^0.7.0", "on-finished": "^2.4.1", "qs": "^6.14.1", "raw-body": "^3.0.1", "type-is": "^2.0.1" } }, ""],
 
     "brace-expansion": ["brace-expansion@2.1.1", "https://registry.npmmirror.com/brace-expansion/-/brace-expansion-2.1.1.tgz", { "dependencies": { "balanced-match": "^1.0.0" } }, ""],
@@ -1016,8 +1000,6 @@
     "braces": ["braces@3.0.3", "https://registry.npmmirror.com/braces/-/braces-3.0.3.tgz", { "dependencies": { "fill-range": "^7.1.1" } }, ""],
 
     "browserslist": ["browserslist@4.28.2", "https://registry.npmmirror.com/browserslist/-/browserslist-4.28.2.tgz", { "dependencies": { "baseline-browser-mapping": "^2.10.12", "caniuse-lite": "^1.0.30001782", "electron-to-chromium": "^1.5.328", "node-releases": "^2.0.36", "update-browserslist-db": "^1.2.3" }, "bin": "cli.js" }, ""],
-
-    "buffer-equal-constant-time": ["buffer-equal-constant-time@1.0.1", "https://registry.npmmirror.com/buffer-equal-constant-time/-/buffer-equal-constant-time-1.0.1.tgz", {}, "sha512-zRpUiDwd/xk6ADqPMATG8vc9VPrkck7T07OIx0gnjmJAnHnTVXNQG3vfvWNuiZIkwu9KrKdA1iJKfsfTVxE6NA=="],
 
     "buffer-from": ["buffer-from@1.1.2", "https://registry.npmmirror.com/buffer-from/-/buffer-from-1.1.2.tgz", {}, ""],
 
@@ -1219,8 +1201,6 @@
 
     "eastasianwidth": ["eastasianwidth@0.2.0", "https://registry.npmmirror.com/eastasianwidth/-/eastasianwidth-0.2.0.tgz", {}, ""],
 
-    "ecdsa-sig-formatter": ["ecdsa-sig-formatter@1.0.11", "https://registry.npmmirror.com/ecdsa-sig-formatter/-/ecdsa-sig-formatter-1.0.11.tgz", { "dependencies": { "safe-buffer": "^5.0.1" } }, "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ=="],
-
     "editorconfig": ["editorconfig@1.0.7", "https://registry.npmmirror.com/editorconfig/-/editorconfig-1.0.7.tgz", { "dependencies": { "@one-ini/wasm": "0.1.1", "commander": "^10.0.0", "minimatch": "^9.0.1", "semver": "^7.5.3" }, "bin": "bin/editorconfig" }, ""],
 
     "ee-first": ["ee-first@1.1.1", "https://registry.npmmirror.com/ee-first/-/ee-first-1.1.1.tgz", {}, ""],
@@ -1381,8 +1361,6 @@
 
     "http-proxy-agent": ["http-proxy-agent@7.0.2", "https://registry.npmmirror.com/http-proxy-agent/-/http-proxy-agent-7.0.2.tgz", { "dependencies": { "agent-base": "^7.1.0", "debug": "^4.3.4" } }, ""],
 
-    "http_ece": ["http_ece@1.2.0", "https://registry.npmmirror.com/http_ece/-/http_ece-1.2.0.tgz", {}, "sha512-JrF8SSLVmcvc5NducxgyOrKXe3EsyHMgBFgSaIUGmArKe+rwr0uphRkRXvwiom3I+fpIfoItveHrfudL8/rxuA=="],
-
     "https-proxy-agent": ["https-proxy-agent@7.0.6", "https://registry.npmmirror.com/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz", { "dependencies": { "agent-base": "^7.1.2", "debug": "4" } }, ""],
 
     "iconv-lite": ["iconv-lite@0.7.2", "https://registry.npmmirror.com/iconv-lite/-/iconv-lite-0.7.2.tgz", { "dependencies": { "safer-buffer": ">= 2.1.2 < 3.0.0" } }, ""],
@@ -1505,10 +1483,6 @@
 
     "jsonpointer": ["jsonpointer@5.0.1", "https://registry.npmmirror.com/jsonpointer/-/jsonpointer-5.0.1.tgz", {}, ""],
 
-    "jwa": ["jwa@2.0.1", "https://registry.npmmirror.com/jwa/-/jwa-2.0.1.tgz", { "dependencies": { "buffer-equal-constant-time": "^1.0.1", "ecdsa-sig-formatter": "1.0.11", "safe-buffer": "^5.0.1" } }, "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg=="],
-
-    "jws": ["jws@4.0.1", "https://registry.npmmirror.com/jws/-/jws-4.0.1.tgz", { "dependencies": { "jwa": "^2.0.1", "safe-buffer": "^5.0.1" } }, "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA=="],
-
     "katex": ["katex@0.16.47", "https://registry.npmmirror.com/katex/-/katex-0.16.47.tgz", { "dependencies": { "commander": "^8.3.0" }, "bin": "cli.js" }, ""],
 
     "khroma": ["khroma@2.1.0", "https://registry.npmmirror.com/khroma/-/khroma-2.1.0.tgz", {}, ""],
@@ -1587,11 +1561,7 @@
 
     "mime-types": ["mime-types@3.0.2", "https://registry.npmmirror.com/mime-types/-/mime-types-3.0.2.tgz", { "dependencies": { "mime-db": "^1.54.0" } }, ""],
 
-    "minimalistic-assert": ["minimalistic-assert@1.0.1", "https://registry.npmmirror.com/minimalistic-assert/-/minimalistic-assert-1.0.1.tgz", {}, "sha512-UtJcAD4yEaGtjPezWuO9wC4nwUnVH/8/Im3yEHQP4b67cXlD/Qr9hdITCU1xDbSEXg2XKNaP8jsReV7vQd00/A=="],
-
     "minimatch": ["minimatch@9.0.9", "https://registry.npmmirror.com/minimatch/-/minimatch-9.0.9.tgz", { "dependencies": { "brace-expansion": "^2.0.2" } }, ""],
-
-    "minimist": ["minimist@1.2.8", "https://registry.npmmirror.com/minimist/-/minimist-1.2.8.tgz", {}, "sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA=="],
 
     "minipass": ["minipass@7.1.3", "https://registry.npmmirror.com/minipass/-/minipass-7.1.3.tgz", {}, ""],
 
@@ -1784,8 +1754,6 @@
     "rw": ["rw@1.3.3", "https://registry.npmmirror.com/rw/-/rw-1.3.3.tgz", {}, ""],
 
     "safe-array-concat": ["safe-array-concat@1.1.4", "https://registry.npmmirror.com/safe-array-concat/-/safe-array-concat-1.1.4.tgz", { "dependencies": { "call-bind": "^1.0.9", "call-bound": "^1.0.4", "get-intrinsic": "^1.3.0", "has-symbols": "^1.1.0", "isarray": "^2.0.5" } }, ""],
-
-    "safe-buffer": ["safe-buffer@5.2.1", "https://registry.npmmirror.com/safe-buffer/-/safe-buffer-5.2.1.tgz", {}, "sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ=="],
 
     "safe-push-apply": ["safe-push-apply@1.0.0", "https://registry.npmmirror.com/safe-push-apply/-/safe-push-apply-1.0.0.tgz", { "dependencies": { "es-errors": "^1.3.0", "isarray": "^2.0.5" } }, ""],
 
@@ -2022,8 +1990,6 @@
     "w3c-keyname": ["w3c-keyname@2.2.8", "https://registry.npmmirror.com/w3c-keyname/-/w3c-keyname-2.2.8.tgz", {}, ""],
 
     "w3c-xmlserializer": ["w3c-xmlserializer@5.0.0", "https://registry.npmmirror.com/w3c-xmlserializer/-/w3c-xmlserializer-5.0.0.tgz", { "dependencies": { "xml-name-validator": "^5.0.0" } }, ""],
-
-    "web-push": ["web-push@3.6.7", "https://registry.npmmirror.com/web-push/-/web-push-3.6.7.tgz", { "dependencies": { "asn1.js": "^5.3.0", "http_ece": "1.2.0", "https-proxy-agent": "^7.0.0", "jws": "^4.0.0", "minimist": "^1.2.5" }, "bin": { "web-push": "src/cli.js" } }, "sha512-OpiIUe8cuGjrj3mMBFWY+e4MMIkW3SVT+7vEIjvD9kejGUypv8GPDf84JdPWskK8zMRIJ6xYGm+Kxr8YkPyA0A=="],
 
     "webidl-conversions": ["webidl-conversions@7.0.0", "https://registry.npmmirror.com/webidl-conversions/-/webidl-conversions-7.0.0.tgz", {}, ""],
 

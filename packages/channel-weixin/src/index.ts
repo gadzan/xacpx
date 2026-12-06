@@ -9,7 +9,7 @@ export { weixinCliProvider } from "./weixin-provider.js";
 const plugin: XacpxPlugin = {
   apiVersion: 1,
   name: "@ganglion/xacpx-channel-weixin",
-  minXacpxVersion: "0.24.11-beta.0",
+  minXacpxVersion: "0.24.11-beta.1",
   channels: [
     {
       type: "weixin",

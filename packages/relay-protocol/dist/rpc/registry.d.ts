@@ -26,30 +26,30 @@ export declare function createRpcClient<M extends Record<string, RpcDefinition> 
 export declare const realtimeEventSchema: Schema<({
     event: {
         id: string;
-        kind: "message" | "handoff" | "interaction" | "trace" | "route" | "switch" | "lifecycle";
-        createdAt: string;
+        kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
         seq: number;
-        payload: import("./schema.js").JsonValue;
+        createdAt: string;
         threadId: string;
+        payload: import("./schema.js").JsonValue;
     } & {
         turnId?: string | undefined;
         memberId?: string | undefined;
         workItemId?: string | undefined;
     };
     type: "thread.event";
-    instanceId: string;
     seq: number;
     threadId: string;
+    instanceId: string;
 } & {}) | ({
     type: "interaction.updated";
     interaction: {
-        status: "cancelled" | "expired" | "open" | "answered";
         id: string;
-        kind: "permission" | "question" | "approval";
-        prompt: string;
-        instanceId: string;
+        status: "open" | "answered" | "cancelled" | "expired";
+        kind: "question" | "permission" | "approval";
         createdAt: string;
         threadId: string;
+        prompt: string;
+        instanceId: string;
     } & {
         expiresAt?: string | undefined;
         turnId?: string | undefined;
@@ -67,12 +67,12 @@ export declare const realtimeEventSchema: Schema<({
     type: "runtime.status";
 } & {}) | ({
     type: "terminal.output";
-    terminalId: string;
-    instanceId: string;
     generation: string;
+    terminalId: string;
     epoch: number;
     dataBase64: string;
     sequence: number;
+    instanceId: string;
 } & {}) | ({
     type: "plugin.changed";
     revision: number;
@@ -82,27 +82,27 @@ export declare const realtimeEventSchema: Schema<({
 export type RealtimeEvent = Infer<typeof realtimeEventSchema>;
 export declare const parseRealtimeEvent: (value: unknown) => RealtimeEvent;
 export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
-    kind?: "session" | "topic" | "group" | "direct" | undefined;
-    instanceId?: string | undefined;
+    kind?: "session" | "direct" | "group" | "topic" | undefined;
     limit?: number | undefined;
+    instanceId?: string | undefined;
     cursor?: string | undefined;
 }>, Schema<{
     items: any[];
 } & {
     nextCursor?: string | undefined;
 }>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {}>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -110,10 +110,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -125,26 +125,26 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    kind: "session" | "topic" | "group" | "direct";
+    kind: "session" | "direct" | "group" | "topic";
     instanceId: string;
 } & {
-    agent?: string | undefined;
-    title?: string | undefined;
     botId?: string | undefined;
+    agent?: string | undefined;
     workspace?: string | undefined;
+    title?: string | undefined;
     executionInstanceId?: string | undefined;
     parentThreadId?: string | undefined;
     groupId?: string | undefined;
 }>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -152,10 +152,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -167,22 +167,22 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {
     title?: string | undefined;
-    expectedRevision?: number | undefined;
     settings?: Record<string, import("./schema.js").JsonValue> | undefined;
+    expectedRevision?: number | undefined;
 }>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -190,10 +190,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -205,21 +205,21 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     archived: boolean;
     threadId: string;
+    instanceId: string;
 } & {
     expectedRevision?: number | undefined;
 }>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -227,10 +227,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -242,32 +242,32 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
-    mode: "delete" | "detach";
     threadId: string;
+    instanceId: string;
+    mode: "detach" | "delete";
 } & {
     expectedRevision?: number | undefined;
 }>, Schema<{
     ok: true;
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {
-    handoffMode?: "summary" | "none" | "full" | undefined;
     executionInstanceId?: string | undefined;
-    targetAgent?: string | undefined;
     atMessageId?: string | undefined;
     atRunId?: string | undefined;
+    targetAgent?: string | undefined;
+    handoffMode?: "none" | "summary" | "full" | undefined;
 }>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -275,10 +275,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -290,7 +290,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
+    threadId: string;
     target: {
         agent: string;
     } & {
@@ -298,19 +298,19 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         effort?: string | undefined;
         executionInstanceId?: string | undefined;
     };
-    threadId: string;
+    instanceId: string;
 } & {
     expectedRevision?: number | undefined;
 }>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -318,10 +318,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -333,19 +333,19 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     revision: number;
     threadId: string;
+    instanceId: string;
 } & {}>, Schema<{
     thread: {
-        status: "active" | "archived" | "deleting" | "deleted";
         id: string;
-        kind: "session" | "topic" | "group" | "direct";
-        createdAt: string;
-        revision: number;
+        status: "active" | "archived" | "deleting" | "deleted";
+        kind: "session" | "direct" | "group" | "topic";
         clearEpoch: number;
-        updatedAt: string;
         nextSeq: number;
+        revision: number;
+        createdAt: string;
+        updatedAt: string;
     } & {
         title?: string | undefined;
         executionInstanceId?: string | undefined;
@@ -353,10 +353,10 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         profileId?: string | undefined;
         workspaceId?: string | undefined;
         policy?: ({
-            isolation: "shared" | "worktree" | "dedicated";
-            routing: "lead" | "automatic" | "manual";
-            collaboration: "none" | "roundtable" | "dispatch";
-            memory: "off" | "on";
+            routing: "automatic" | "lead" | "manual";
+            collaboration: "roundtable" | "none" | "dispatch";
+            memory: "on" | "off";
+            isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
@@ -368,22 +368,22 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         }) | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {
     limit?: number | undefined;
-    afterSeq?: number | undefined;
     beforeSeq?: number | undefined;
+    afterSeq?: number | undefined;
 }>, Schema<{
-    revision: number;
     clearEpoch: number;
+    revision: number;
     events: ({
         id: string;
-        kind: "message" | "handoff" | "interaction" | "trace" | "route" | "switch" | "lifecycle";
-        createdAt: string;
+        kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
         seq: number;
-        payload: import("./schema.js").JsonValue;
+        createdAt: string;
         threadId: string;
+        payload: import("./schema.js").JsonValue;
     } & {
         turnId?: string | undefined;
         memberId?: string | undefined;
@@ -393,18 +393,11 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
 } & {
     nextSeq?: number | undefined;
 }>> | RpcDefinition<Schema<{
-    text: string;
-    instanceId: string;
     requestId: string;
+    text: string;
     threadId: string;
+    instanceId: string;
 } & {
-    target?: ({
-        agent: string;
-    } & {
-        model?: string | undefined;
-        effort?: string | undefined;
-        executionInstanceId?: string | undefined;
-    }) | undefined;
     attachments?: ({
         id: string;
         kind: "image" | "file" | "audio" | "video";
@@ -414,33 +407,41 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     } & {
         filePath?: string | undefined;
     })[] | undefined;
+    target?: ({
+        agent: string;
+    } & {
+        model?: string | undefined;
+        effort?: string | undefined;
+        executionInstanceId?: string | undefined;
+    }) | undefined;
     mentions?: ({
-        handle: string;
         range: number[];
+        handle: string;
     } & {})[] | undefined;
 }>, Schema<{
     event: {
         id: string;
-        kind: "message" | "handoff" | "interaction" | "trace" | "route" | "switch" | "lifecycle";
-        createdAt: string;
+        kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
         seq: number;
-        payload: import("./schema.js").JsonValue;
+        createdAt: string;
         threadId: string;
+        payload: import("./schema.js").JsonValue;
     } & {
         turnId?: string | undefined;
         memberId?: string | undefined;
         workItemId?: string | undefined;
     };
     turn: {
-        source: "prompt" | "group" | "orchestration" | "schedule";
         id: string;
-        createdAt: string;
         requestId: string;
+        state: "routing" | "accepted" | "running" | "waiting-human" | "paused" | "terminal";
+        createdAt: string;
         updatedAt: string;
-        state: "running" | "waiting-human" | "paused" | "routing" | "terminal" | "accepted";
         threadId: string;
+        source: "group" | "prompt" | "orchestration" | "schedule";
         routingGeneration: number;
     } & {
+        messageEventId?: string | undefined;
         target?: ({
             agent: string;
         } & {
@@ -448,25 +449,25 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
-        messageEventId?: string | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {
-    runId?: string | undefined;
     requestId?: string | undefined;
+    runId?: string | undefined;
 }>, Schema<{
     turn: {
-        source: "prompt" | "group" | "orchestration" | "schedule";
         id: string;
-        createdAt: string;
         requestId: string;
+        state: "routing" | "accepted" | "running" | "waiting-human" | "paused" | "terminal";
+        createdAt: string;
         updatedAt: string;
-        state: "running" | "waiting-human" | "paused" | "routing" | "terminal" | "accepted";
         threadId: string;
+        source: "group" | "prompt" | "orchestration" | "schedule";
         routingGeneration: number;
     } & {
+        messageEventId?: string | undefined;
         target?: ({
             agent: string;
         } & {
@@ -474,33 +475,32 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
-        messageEventId?: string | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {}>, Schema<{
     items: ({
         id: string;
+        state: "running" | "terminal" | "queued" | "blocked";
         kind: "roundtable" | "assignment" | "member-turn";
-        attempt: number;
         revision: number;
-        state: "queued" | "running" | "terminal" | "blocked";
-        dependsOn: string[];
         threadId: string;
         turnId: string;
+        dependsOn: string[];
+        attempt: number;
     } & {
         memberId?: string | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
+    threadId: string;
     instanceId: string;
     queueItemId: string;
-    threadId: string;
 } & {}>, Schema<{
     ok: true;
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {
     limit?: number | undefined;
     cursor?: string | undefined;
@@ -509,31 +509,21 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
 } & {
     nextCursor?: string | undefined;
 }>> | RpcDefinition<Schema<{
-    instanceId: string;
     runId: string;
     threadId: string;
+    instanceId: string;
 } & {}>, Schema<{
-    attempts: ({
-        id: string;
-        revision: number;
-        clearEpoch: number;
-        state: "pending" | "indeterminate" | "claimed" | "started" | "settled";
-        generation: number;
-        workItemId: string;
-    } & {
-        owner?: string | undefined;
-        leaseExpiresAt?: string | undefined;
-    })[];
     turn: {
-        source: "prompt" | "group" | "orchestration" | "schedule";
         id: string;
-        createdAt: string;
         requestId: string;
+        state: "routing" | "accepted" | "running" | "waiting-human" | "paused" | "terminal";
+        createdAt: string;
         updatedAt: string;
-        state: "running" | "waiting-human" | "paused" | "routing" | "terminal" | "accepted";
         threadId: string;
+        source: "group" | "prompt" | "orchestration" | "schedule";
         routingGeneration: number;
     } & {
+        messageEventId?: string | undefined;
         target?: ({
             agent: string;
         } & {
@@ -541,59 +531,69 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
-        messageEventId?: string | undefined;
     };
     workItems: ({
         id: string;
+        state: "running" | "terminal" | "queued" | "blocked";
         kind: "roundtable" | "assignment" | "member-turn";
-        attempt: number;
         revision: number;
-        state: "queued" | "running" | "terminal" | "blocked";
-        dependsOn: string[];
         threadId: string;
         turnId: string;
+        dependsOn: string[];
+        attempt: number;
     } & {
         memberId?: string | undefined;
     })[];
+    attempts: ({
+        id: string;
+        state: "pending" | "claimed" | "started" | "settled" | "indeterminate";
+        generation: number;
+        clearEpoch: number;
+        revision: number;
+        workItemId: string;
+    } & {
+        owner?: string | undefined;
+        leaseExpiresAt?: string | undefined;
+    })[];
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     runId: string;
     threadId: string;
+    instanceId: string;
 } & {
-    memberTurnId?: string | undefined;
-    attempt?: number | undefined;
     limit?: number | undefined;
+    attempt?: number | undefined;
     cursor?: number | undefined;
+    memberTurnId?: string | undefined;
 }>, Schema<{
-    recordingState: "unavailable" | "recording" | "complete" | "interrupted";
     events: ({
         id: string;
-        kind: "message" | "handoff" | "interaction" | "trace" | "route" | "switch" | "lifecycle";
-        createdAt: string;
+        kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
         seq: number;
-        payload: import("./schema.js").JsonValue;
+        createdAt: string;
         threadId: string;
+        payload: import("./schema.js").JsonValue;
     } & {
         turnId?: string | undefined;
         memberId?: string | undefined;
         workItemId?: string | undefined;
     })[];
     hasMore: boolean;
+    recordingState: "recording" | "complete" | "interrupted" | "unavailable";
 } & {
-    completenessReason?: string | undefined;
     nextSeq?: number | undefined;
+    completenessReason?: string | undefined;
 }>> | RpcDefinition<Schema<{} & {
-    instanceId?: string | undefined;
     limit?: number | undefined;
+    instanceId?: string | undefined;
 }>, Schema<{
     interactions: ({
-        status: "cancelled" | "expired" | "open" | "answered";
         id: string;
-        kind: "permission" | "question" | "approval";
-        prompt: string;
-        instanceId: string;
+        status: "open" | "answered" | "cancelled" | "expired";
+        kind: "question" | "permission" | "approval";
         createdAt: string;
         threadId: string;
+        prompt: string;
+        instanceId: string;
     } & {
         expiresAt?: string | undefined;
         turnId?: string | undefined;
@@ -601,20 +601,20 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         answer?: import("./schema.js").JsonValue | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     interactionId: string;
+    instanceId: string;
     answer: string | Record<string, import("./schema.js").JsonValue>;
 } & {
     requestId?: string | undefined;
 }>, Schema<{
     interaction: {
-        status: "cancelled" | "expired" | "open" | "answered";
         id: string;
-        kind: "permission" | "question" | "approval";
-        prompt: string;
-        instanceId: string;
+        status: "open" | "answered" | "cancelled" | "expired";
+        kind: "question" | "permission" | "approval";
         createdAt: string;
         threadId: string;
+        prompt: string;
+        instanceId: string;
     } & {
         expiresAt?: string | undefined;
         turnId?: string | undefined;
@@ -623,34 +623,34 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     };
 } & {}>> | RpcDefinition<Schema<{
     agent: string;
-    instanceId: string;
     workspace: string;
+    instanceId: string;
 } & {
     executionInstanceId?: string | undefined;
 }>, Schema<{
     models: ({
         modelId: string;
     } & {
-        source?: string | undefined;
         name?: string | undefined;
+        source?: string | undefined;
         capabilities?: string[] | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
     agent: string;
-    instanceId: string;
     workspace: string;
+    instanceId: string;
 } & {
     botId?: string | undefined;
     executionInstanceId?: string | undefined;
 }>, Schema<{
-    efforts: Record<string, import("./schema.js").JsonValue>;
     models: ({
         modelId: string;
     } & {
-        source?: string | undefined;
         name?: string | undefined;
+        source?: string | undefined;
         capabilities?: string[] | undefined;
     })[];
+    efforts: Record<string, import("./schema.js").JsonValue>;
     commands: Record<string, import("./schema.js").JsonValue>;
 } & {}>> | RpcDefinition<Schema<{
     instanceId: string;
@@ -687,78 +687,78 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     executionInstanceId?: string | undefined;
 }>, Schema<{
     workspaces: ({
-        status: "active" | "archived" | "removing" | "removed";
-        name: string;
         id: string;
-        kind: "worktree" | "dedicated" | "registered";
-        createdAt: string;
+        status: "active" | "archived" | "removing" | "removed";
+        kind: "dedicated" | "worktree" | "registered";
         cwd: string;
+        name: string;
         revision: number;
+        createdAt: string;
         updatedAt: string;
     } & {
         instanceId?: string | undefined;
         parentWorkspaceId?: string | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<({
+    cwd: string;
     name: string;
     instanceId: string;
-    cwd: string;
     action: "create";
 } & {
     executionInstanceId?: string | undefined;
 }) | ({
+    workspaceId: string;
     instanceId: string;
     action: "remove";
-    workspaceId: string;
 } & {
     executionInstanceId?: string | undefined;
 }) | ({
     name: string;
+    workspaceId: string;
     instanceId: string;
     action: "rename";
-    workspaceId: string;
 } & {
     executionInstanceId?: string | undefined;
 })>, Schema<{
     workspace: {
-        status: "active" | "archived" | "removing" | "removed";
-        name: string;
         id: string;
-        kind: "worktree" | "dedicated" | "registered";
-        createdAt: string;
+        status: "active" | "archived" | "removing" | "removed";
+        kind: "dedicated" | "worktree" | "registered";
         cwd: string;
+        name: string;
         revision: number;
+        createdAt: string;
         updatedAt: string;
     } & {
         instanceId?: string | undefined;
         parentWorkspaceId?: string | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {}>, Schema<{
     members: ({
         id: string;
-        revision: number;
         role: "lead" | "member" | "observer";
-        enabled: boolean;
         profileId: string;
+        revision: number;
         threadId: string;
+        enabled: boolean;
     } & {
         memoryCursor?: string | undefined;
         runtimeBinding?: Record<string, import("./schema.js").JsonValue> | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<({
-    instanceId: string;
     botId: string;
-    action: "add";
     threadId: string;
+    instanceId: string;
+    action: "add";
 } & {
     role?: "lead" | "member" | "observer" | undefined;
 }) | ({
+    threadId: string;
     instanceId: string;
     action: "update";
-    threadId: string;
     participantId: string;
 } & {
     role?: "lead" | "member" | "observer" | undefined;
@@ -766,51 +766,51 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
 })>, Schema<{
     member: {
         id: string;
-        revision: number;
         role: "lead" | "member" | "observer";
-        enabled: boolean;
         profileId: string;
+        revision: number;
         threadId: string;
+        enabled: boolean;
     } & {
         memoryCursor?: string | undefined;
         runtimeBinding?: Record<string, import("./schema.js").JsonValue> | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
     participantId: string;
 } & {}>, Schema<{
     ok: true;
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
+    instanceId: string;
 } & {}>, Schema<{
     policy: {
-        isolation: "shared" | "worktree" | "dedicated";
-        routing: "lead" | "automatic" | "manual";
-        collaboration: "none" | "roundtable" | "dispatch";
-        memory: "off" | "on";
+        routing: "automatic" | "lead" | "manual";
+        collaboration: "roundtable" | "none" | "dispatch";
+        memory: "on" | "off";
+        isolation: "shared" | "dedicated" | "worktree";
     } & {};
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     threadId: string;
-} & {
-    isolation?: "shared" | "worktree" | "dedicated" | undefined;
-    routing?: "lead" | "automatic" | "manual" | undefined;
-    expectedRevision?: number | undefined;
-    collaboration?: "none" | "roundtable" | "dispatch" | undefined;
-    memory?: "off" | "on" | undefined;
-}>, Schema<{
-    revision: number;
-    policy: {
-        isolation: "shared" | "worktree" | "dedicated";
-        routing: "lead" | "automatic" | "manual";
-        collaboration: "none" | "roundtable" | "dispatch";
-        memory: "off" | "on";
-    } & {};
-} & {}>> | RpcDefinition<Schema<{
-    path: string;
     instanceId: string;
+} & {
+    routing?: "automatic" | "lead" | "manual" | undefined;
+    collaboration?: "roundtable" | "none" | "dispatch" | undefined;
+    memory?: "on" | "off" | undefined;
+    isolation?: "shared" | "dedicated" | "worktree" | undefined;
+    expectedRevision?: number | undefined;
+}>, Schema<{
+    policy: {
+        routing: "automatic" | "lead" | "manual";
+        collaboration: "roundtable" | "none" | "dispatch";
+        memory: "on" | "off";
+        isolation: "shared" | "dedicated" | "worktree";
+    } & {};
+    revision: number;
+} & {}>> | RpcDefinition<Schema<{
+    instanceId: string;
+    path: string;
 } & {
     executionInstanceId?: string | undefined;
 }>, Schema<{
@@ -820,17 +820,17 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     revision?: number | undefined;
 }>> | RpcDefinition<Schema<{
     content: string;
-    path: string;
     instanceId: string;
+    path: string;
 } & {
     executionInstanceId?: string | undefined;
     expectedRevision?: number | undefined;
 }>, Schema<{
-    path: string;
     revision: number;
+    path: string;
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     workspace: string;
+    instanceId: string;
 } & {
     executionInstanceId?: string | undefined;
 }>, Schema<{
@@ -842,21 +842,21 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     rows?: number | undefined;
     threadId?: string | undefined;
 }>, Schema<{
-    terminalId: string;
+    cols: number;
+    rows: number;
     generation: string;
-    cols: number;
-    rows: number;
+    terminalId: string;
 } & {}>> | RpcDefinition<Schema<{
     terminalId: string;
-    instanceId: string;
     dataBase64: string;
+    instanceId: string;
 } & {}>, Schema<{
     ok: true;
 } & {}>> | RpcDefinition<Schema<{
-    terminalId: string;
-    instanceId: string;
     cols: number;
     rows: number;
+    terminalId: string;
+    instanceId: string;
 } & {}>, Schema<{
     ok: true;
 } & {}>> | RpcDefinition<Schema<{
@@ -867,26 +867,26 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
 } & {}>> | RpcDefinition<Schema<{
     instanceId: string;
 } & {}>, Schema<{
+    streamId: string;
     expiresAt: number;
-    streamId: string;
     wsPath: string;
-    security: "none" | "password" | "token";
+    security: "password" | "token" | "none";
 } & {}>> | RpcDefinition<Schema<{
-    instanceId: string;
     streamId: string;
+    instanceId: string;
 } & {}>, Schema<{
     ok: true;
 } & {}>> | RpcDefinition<Schema<{} & {}>, Schema<{
     plugins: ({
-        name: string;
         id: string;
-        version: string;
+        name: string;
         revision: number;
         enabled: boolean;
+        version: string;
         rpcs: ({
             name: string;
-            output: import("./schema.js").JsonValue;
             input: import("./schema.js").JsonValue;
+            output: import("./schema.js").JsonValue;
         } & {})[];
     } & {})[];
 } & {}>> | RpcDefinition<Schema<{
@@ -896,27 +896,27 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     config?: import("./schema.js").JsonValue | undefined;
 }>, Schema<{
     plugin: {
-        name: string;
         id: string;
-        version: string;
+        name: string;
         revision: number;
         enabled: boolean;
+        version: string;
         rpcs: ({
             name: string;
-            output: import("./schema.js").JsonValue;
             input: import("./schema.js").JsonValue;
+            output: import("./schema.js").JsonValue;
         } & {})[];
     } & {};
 } & {}>> | RpcDefinition<Schema<{
     scope: "user" | "instance";
 } & {
-    instanceId?: string | undefined;
     key?: string | undefined;
+    instanceId?: string | undefined;
 }>, Schema<{
     value: import("./schema.js").JsonValue;
 } & {}>> | RpcDefinition<Schema<{
-    value: import("./schema.js").JsonValue;
     key: string;
+    value: import("./schema.js").JsonValue;
     scope: "user" | "instance";
 } & {
     instanceId?: string | undefined;

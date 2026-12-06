@@ -1,6 +1,6 @@
 {
   "name": "@ganglion/xacpx-channel-weixin",
-  "version": "0.24.11-beta.0",
+  "version": "0.24.11-beta.1",
   "description": "WeChat channel plugin for xacpx.",
   "license": "MIT",
   "keywords": [
@@ -28,7 +28,7 @@
     "dist"
   ],
   "peerDependencies": {
-    "xacpx": ">=0.24.11-beta.0"
+    "xacpx": ">=0.24.11-beta.1"
   },
   "peerDependenciesMeta": {
     "xacpx": {

@@ -1,6 +1,6 @@
 {
   "name": "@ganglion/xacpx-channel-web",
-  "version": "0.1.1-beta.0",
+  "version": "0.1.1-beta.1",
   "description": "Local web console channel plugin for xacpx. Serves the shared dashboard on this machine without a relay hub.",
   "license": "MIT",
   "keywords": [
@@ -39,7 +39,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@ganglion/xacpx-web": "^0.1.0",
+    "@ganglion/xacpx-web": "^0.1.1-beta.0",
     "@hono/node-server": "^1.13.0",
     "hono": "^4.6.0",
     "ws": "^8.20.0"

@@ -5,7 +5,7 @@ export declare const seqSchema: import("./schema.js").NumberSchema;
 export declare const timestampSchema: import("./schema.js").StringSchema;
 export declare const limitSchema: import("./schema.js").NumberSchema;
 export declare const cursorSchema: import("./schema.js").StringSchema;
-export declare const threadKindSchema: import("./schema.js").Schema<"session" | "topic" | "group" | "direct">;
+export declare const threadKindSchema: import("./schema.js").Schema<"session" | "direct" | "group" | "topic">;
 export type ThreadKind = Infer<typeof threadKindSchema>;
 export declare const switchTargetSchema: import("./schema.js").Schema<{
     agent: string;
@@ -16,21 +16,21 @@ export declare const switchTargetSchema: import("./schema.js").Schema<{
 }>;
 export type SwitchTarget = Infer<typeof switchTargetSchema>;
 export declare const policySchema: import("./schema.js").Schema<{
-    isolation: "shared" | "worktree" | "dedicated";
-    routing: "lead" | "automatic" | "manual";
-    collaboration: "none" | "roundtable" | "dispatch";
-    memory: "off" | "on";
+    routing: "automatic" | "lead" | "manual";
+    collaboration: "roundtable" | "none" | "dispatch";
+    memory: "on" | "off";
+    isolation: "shared" | "dedicated" | "worktree";
 } & {}>;
 export type Policy = Infer<typeof policySchema>;
 export declare const threadSchema: import("./schema.js").Schema<{
-    status: "active" | "archived" | "deleting" | "deleted";
     id: string;
-    kind: "session" | "topic" | "group" | "direct";
-    createdAt: string;
-    revision: number;
+    status: "active" | "archived" | "deleting" | "deleted";
+    kind: "session" | "direct" | "group" | "topic";
     clearEpoch: number;
-    updatedAt: string;
     nextSeq: number;
+    revision: number;
+    createdAt: string;
+    updatedAt: string;
 } & {
     title?: string | undefined;
     executionInstanceId?: string | undefined;
@@ -38,10 +38,10 @@ export declare const threadSchema: import("./schema.js").Schema<{
     profileId?: string | undefined;
     workspaceId?: string | undefined;
     policy?: ({
-        isolation: "shared" | "worktree" | "dedicated";
-        routing: "lead" | "automatic" | "manual";
-        collaboration: "none" | "roundtable" | "dispatch";
-        memory: "off" | "on";
+        routing: "automatic" | "lead" | "manual";
+        collaboration: "roundtable" | "none" | "dispatch";
+        memory: "on" | "off";
+        isolation: "shared" | "dedicated" | "worktree";
     } & {}) | undefined;
     executionDriver?: string | undefined;
     switchTarget?: ({
@@ -54,43 +54,44 @@ export declare const threadSchema: import("./schema.js").Schema<{
 }>;
 export type Thread = Infer<typeof threadSchema>;
 export declare const profileSchema: import("./schema.js").Schema<{
-    name: string;
     id: string;
-    kind: "agent" | "bot";
     agent: string;
-    createdAt: string;
+    kind: "agent" | "bot";
+    name: string;
     revision: number;
+    createdAt: string;
     updatedAt: string;
     removalPhase: "active" | "removing" | "removed";
 } & {
-    avatar?: import("./schema.js").JsonValue | undefined;
     driver?: string | undefined;
+    avatar?: import("./schema.js").JsonValue | undefined;
     instructions?: string | undefined;
     memoryCursor?: string | undefined;
 }>;
 export type Profile = Infer<typeof profileSchema>;
 export declare const memberSchema: import("./schema.js").Schema<{
     id: string;
-    revision: number;
     role: "lead" | "member" | "observer";
-    enabled: boolean;
     profileId: string;
+    revision: number;
     threadId: string;
+    enabled: boolean;
 } & {
     memoryCursor?: string | undefined;
     runtimeBinding?: Record<string, import("./schema.js").JsonValue> | undefined;
 }>;
 export type Member = Infer<typeof memberSchema>;
 export declare const turnSchema: import("./schema.js").Schema<{
-    source: "prompt" | "group" | "orchestration" | "schedule";
     id: string;
-    createdAt: string;
     requestId: string;
+    state: "routing" | "accepted" | "running" | "waiting-human" | "paused" | "terminal";
+    createdAt: string;
     updatedAt: string;
-    state: "running" | "waiting-human" | "paused" | "routing" | "terminal" | "accepted";
     threadId: string;
+    source: "group" | "prompt" | "orchestration" | "schedule";
     routingGeneration: number;
 } & {
+    messageEventId?: string | undefined;
     target?: ({
         agent: string;
     } & {
@@ -98,42 +99,41 @@ export declare const turnSchema: import("./schema.js").Schema<{
         effort?: string | undefined;
         executionInstanceId?: string | undefined;
     }) | undefined;
-    messageEventId?: string | undefined;
 }>;
 export type Turn = Infer<typeof turnSchema>;
 export declare const workItemSchema: import("./schema.js").Schema<{
     id: string;
+    state: "running" | "terminal" | "queued" | "blocked";
     kind: "roundtable" | "assignment" | "member-turn";
-    attempt: number;
     revision: number;
-    state: "queued" | "running" | "terminal" | "blocked";
-    dependsOn: string[];
     threadId: string;
     turnId: string;
+    dependsOn: string[];
+    attempt: number;
 } & {
     memberId?: string | undefined;
 }>;
 export type WorkItem = Infer<typeof workItemSchema>;
 export declare const attemptSchema: import("./schema.js").Schema<{
     id: string;
-    revision: number;
-    clearEpoch: number;
-    state: "pending" | "indeterminate" | "claimed" | "started" | "settled";
+    state: "pending" | "claimed" | "started" | "settled" | "indeterminate";
     generation: number;
+    clearEpoch: number;
+    revision: number;
     workItemId: string;
 } & {
     owner?: string | undefined;
     leaseExpiresAt?: string | undefined;
 }>;
 export type Attempt = Infer<typeof attemptSchema>;
-export declare const threadEventKindSchema: import("./schema.js").Schema<"message" | "handoff" | "interaction" | "trace" | "route" | "switch" | "lifecycle">;
+export declare const threadEventKindSchema: import("./schema.js").Schema<"message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle">;
 export declare const threadEventSchema: import("./schema.js").Schema<{
     id: string;
-    kind: "message" | "handoff" | "interaction" | "trace" | "route" | "switch" | "lifecycle";
-    createdAt: string;
+    kind: "message" | "handoff" | "trace" | "route" | "switch" | "interaction" | "lifecycle";
     seq: number;
-    payload: import("./schema.js").JsonValue;
+    createdAt: string;
     threadId: string;
+    payload: import("./schema.js").JsonValue;
 } & {
     turnId?: string | undefined;
     memberId?: string | undefined;
@@ -141,13 +141,13 @@ export declare const threadEventSchema: import("./schema.js").Schema<{
 }>;
 export type ThreadEvent = Infer<typeof threadEventSchema>;
 export declare const workspaceSchema: import("./schema.js").Schema<{
-    status: "active" | "archived" | "removing" | "removed";
-    name: string;
     id: string;
-    kind: "worktree" | "dedicated" | "registered";
-    createdAt: string;
+    status: "active" | "archived" | "removing" | "removed";
+    kind: "dedicated" | "worktree" | "registered";
     cwd: string;
+    name: string;
     revision: number;
+    createdAt: string;
     updatedAt: string;
 } & {
     instanceId?: string | undefined;
@@ -155,13 +155,13 @@ export declare const workspaceSchema: import("./schema.js").Schema<{
 }>;
 export type Workspace = Infer<typeof workspaceSchema>;
 export declare const interactionSchema: import("./schema.js").Schema<{
-    status: "cancelled" | "expired" | "open" | "answered";
     id: string;
-    kind: "permission" | "question" | "approval";
-    prompt: string;
-    instanceId: string;
+    status: "open" | "answered" | "cancelled" | "expired";
+    kind: "question" | "permission" | "approval";
     createdAt: string;
     threadId: string;
+    prompt: string;
+    instanceId: string;
 } & {
     expiresAt?: string | undefined;
     turnId?: string | undefined;
@@ -179,19 +179,19 @@ export declare const runtimeStatusSchema: import("./schema.js").Schema<{
 export type RuntimeStatus = Infer<typeof runtimeStatusSchema>;
 export declare const pluginRpcManifestSchema: import("./schema.js").Schema<{
     name: string;
-    output: import("./schema.js").JsonValue;
     input: import("./schema.js").JsonValue;
+    output: import("./schema.js").JsonValue;
 } & {}>;
 export declare const pluginManifestSchema: import("./schema.js").Schema<{
-    name: string;
     id: string;
-    version: string;
+    name: string;
     revision: number;
     enabled: boolean;
+    version: string;
     rpcs: ({
         name: string;
-        output: import("./schema.js").JsonValue;
         input: import("./schema.js").JsonValue;
+        output: import("./schema.js").JsonValue;
     } & {})[];
 } & {}>;
 export type PluginManifest = Infer<typeof pluginManifestSchema>;
