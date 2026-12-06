@@ -52,8 +52,8 @@
     "reconciledAt": "2026-12-05T00:11:59.647Z"
   },
   "docs/plugin-development.md": {
-    "hash": "5c0a2af0922251f23ce43ae8bf3ff34700a7f8437c0c62b4483a5058deffa06a",
-    "reconciledAt": "2026-12-06T08:07:54.153Z"
+    "hash": "a4c6a4b4cec6a3ef0869fef99bc0d1f7742f1ba21f900f1c7a9cff3cf62b07be",
+    "reconciledAt": "2026-12-06T11:15:46.780Z"
   },
   "docs/testing.md": {
     "hash": "ebb9bb544c0434542a26dc4f2c4813ae8526badf823e6e47506f25632a901d79",
@@ -80,7 +80,7 @@
     "reconciledAt": "2026-12-03T07:57:53.744Z"
   },
   "README.md": {
-    "hash": "2575617dfb0f6ea7bc5a0dc687dc7514a30bb153a00d5cbf38533690f30f929c",
-    "reconciledAt": "2026-12-05T06:06:25.938Z"
+    "hash": "103272ef3f9dad13b29890e9ab766be40798c6c2f8831d3bdcc2c7b1d02c4b8d",
+    "reconciledAt": "2026-12-06T11:08:13.174Z"
   }
 }

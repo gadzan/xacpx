@@ -242,7 +242,7 @@ const marqueeItems = [
         <!-- Left Column: Kinetic Headline + Magnetic CTAs -->
         <div class="xl-hero-left">
           <div class="xl-eyebrow xl-enter" style="--d: 0ms">
-            <span>{{ zh ? '原生 ACP 引擎 · Cordis 4 插件内核' : 'Native ACP Engine · Cordis 4 Kernel' }}</span>
+            <span>{{ zh ? '原生 ACP 引擎 · Bot 乐高 · 插件独立存储' : 'Native ACP Engine · Bot Lego · Per-Plugin Storage' }}</span>
           </div>
 
           <h1 id="xl-hero-title" class="xl-h1">
@@ -261,8 +261,8 @@ const marqueeItems = [
           <p class="xl-sub xl-enter" style="--d: 300ms">
             {{
               zh
-                ? '在一个 Thread 跨机驱动 Claude、Codex 与 Gemini。聊一句，让 Agent 现场写出私有插件实时改造任意界面。'
-                : 'Drive Claude, Codex, and Gemini across machines in one Thread. Prompt your agent to build and hot-install UI plugins live.'
+                ? '五个官方乐高插件自由组合 Bot 行为，每个插件拥有独立 SQLite 空间，整站 Web 可替换，也能让 Agent 现场重写。一个 Thread 跨机驱动 Claude、Codex 与 Gemini。'
+                : 'Compose Bot behavior with five official Lego plugins, give each plugin its own SQLite space, and replace the whole Web shell or let an Agent rewrite it live. One Thread drives Claude, Codex, and Gemini across machines.'
             }}
           </p>
 
