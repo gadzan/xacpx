@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, inject, onMounted, ref } from "vue";
 import { Archive, FolderTree, Plus, RefreshCw, Search, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
 import type { Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
-import { adapterFor } from "./kind-adapters";
+import { adapterFor, creatableKinds as defaultCreatableKinds } from "./kind-adapters";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
@@ -16,10 +17,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   open: [payload: { scope: ThreadScope; split: boolean }];
-  create: [payload: { instanceId: string; kind: "session" | "direct" | "group" }];
+  create: [payload: { instanceId: string; kind: ThreadKind }];
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const createKinds = computed(() => pluginHost?.creatableKinds.value ?? defaultCreatableKinds());
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const search = ref("");
 const archiveFilter = ref<"active" | "archived" | "all">("active");
@@ -127,7 +130,7 @@ async function confirmDelete(instanceId: string, thread: Thread): Promise<void> 
   }
 }
 
-function chooseCreate(instanceId: string, kind: "session" | "direct" | "group"): void {
+function chooseCreate(instanceId: string, kind: ThreadKind): void {
   createMenuFor.value = null;
   emit("create", { instanceId, kind });
 }
@@ -156,7 +159,11 @@ function kindLabel(kind: ThreadKind): string {
   if (kind === "direct") return t("kindDirect");
   if (kind === "group") return t("kindGroup");
   if (kind === "topic") return t("kindTopic");
-  return adapterFor(kind).fallbackTitle;
+  return pluginHost?.adapterFor(kind).fallbackTitle ?? adapterFor(kind).fallbackTitle;
+}
+
+function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }): string {
+  return item.pluginId === "builtin" ? kindLabel(item.kind) : item.label;
 }
 </script>
 
@@ -219,9 +226,7 @@ function kindLabel(kind: ThreadKind): string {
         </div>
 
         <div v-if="createMenuFor === instanceId" class="thread-create-menu" :data-test="`thread-create-menu-${instanceId}`">
-          <button type="button" data-test="thread-create-session" @click="chooseCreate(instanceId, 'session')">{{ kindLabel('session') }}</button>
-          <button type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ kindLabel('direct') }}</button>
-          <button type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ kindLabel('group') }}</button>
+          <button v-for="item in createKinds" :key="item.kind" type="button" :data-test="`thread-create-${item.kind}`" @click="chooseCreate(instanceId, item.kind)">{{ createLabel(item) }}</button>
         </div>
 
         <template v-if="isExpanded(instanceId)">

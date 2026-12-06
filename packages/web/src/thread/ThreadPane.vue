@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, inject, onMounted, ref, watch } from "vue";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import ThreadHeader from "./ThreadHeader.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "./ThreadComposer.vue";
@@ -21,6 +22,7 @@ const props = defineProps<{
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(null);
 const showMembers = ref(false);
@@ -36,7 +38,7 @@ const traceRunId = ref<string | null>(null);
 const pane = computed(() => store.pane(props.scope));
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
-const adapter = computed(() => adapterFor(kind.value));
+const adapter = computed(() => pluginHost?.adapterFor(kind.value) ?? adapterFor(kind.value));
 const openInteraction = computed(() =>
   pane.value?.interactions.find((interaction) => interaction.status === "open") ?? null,
 );

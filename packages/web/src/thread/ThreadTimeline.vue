@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import type { ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
 import { adapterFor } from "./kind-adapters";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadCommandNotice } from "./types";
 import type { ThreadScope } from "./store";
@@ -23,7 +24,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{ loadOlder: [] }>();
-const adapter = computed(() => adapterFor(props.kind));
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 
 function payload(event: ThreadEvent): Record<string, unknown> {

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
 import { LoaderCircle, X } from "lucide-vue-next";
-import type { Policy, Thread } from "@ganglion/xacpx-relay-protocol";
+import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels, ThreadRemoteAgent } from "./store";
 import { useThreadStore } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
-type CreateKind = "session" | "direct" | "group";
+type CreateKind = ThreadKind;
 
 const props = defineProps<{
   open: boolean;
@@ -69,6 +69,12 @@ const models = computed<ThreadRuntimeModels>(() => modelOptions.value);
 const efforts = computed(() => effortOptions.value);
 const isGroup = computed(() => props.kind === "group");
 const isDirect = computed(() => props.kind === "direct");
+const dialogTitle = computed(() => {
+  if (props.kind === "session") return t("kindSession");
+  if (props.kind === "direct") return t("kindDirect");
+  if (props.kind === "group") return t("kindGroup");
+  return t("kindTopic");
+});
 const canCreate = computed(() =>
   Boolean(targetInstance.value && agent.value.trim() && workspaceId.value.trim() && !submitting.value),
 );
@@ -276,7 +282,7 @@ function close(): void {
       <header class="thread-dialog-header">
         <div>
           <p class="thread-dialog-eyebrow">{{ t('dialogEyebrow') }}</p>
-          <h2 class="thread-dialog-title">{{ kind === "session" ? t('kindSession') : kind === "direct" ? t('kindDirect') : t('kindGroup') }}</h2>
+          <h2 class="thread-dialog-title">{{ dialogTitle }}</h2>
         </div>
         <button type="button" class="thread-dialog-close" data-test="thread-dialog-close" aria-label="Close" :disabled="submitting" @click="close">
           <X :size="18" />

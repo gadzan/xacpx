@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, inject } from "vue";
 import { Activity, Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
 import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
@@ -35,7 +36,9 @@ const emit = defineEmits<{
   trace: [];
 }>();
 
-const title = computed(() => props.thread?.title || props.adapter.fallbackTitle);
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const adapter = computed(() => pluginHost?.adapterFor(props.thread?.kind ?? props.adapter.kind) ?? props.adapter);
+const title = computed(() => props.thread?.title || adapter.value.fallbackTitle);
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const archived = computed(() => props.thread?.status === "archived");
 const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
