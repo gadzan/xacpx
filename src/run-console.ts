@@ -197,6 +197,8 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
       coreVersion: XACPX_CORE_VERSION,
       locale: getLocale(),
       control: kernelControlFacade(),
+      sessionResources: kernel?.sessionResources,
+      getInstanceId: () => kernel?.getInstanceId() ?? "local",
       remoteAgentHost: runtime.remoteAgentHost,
       rpcGateway: kernel?.rpcGateway,
       remoteAgentTransportReady: ({ transport, instanceId }) => {

@@ -96,7 +96,39 @@ export interface LocalWebAppOptions {
   port: number;
   webRoot?: string;
   rpcGateway?: RpcGatewayPort;
+  /** Real kernel identity once this installation is paired; falls back to "local". */
+  getInstanceId?: () => string;
+  /** Called after a session is removed so its WebSocket connections can close. */
+  onSessionClosed?: (session: string) => void;
   now?: () => number;
+}
+
+function alignLocalInstance(body: unknown, instanceId: string): unknown {
+  if (instanceId === LOCAL_INSTANCE_ID || typeof body !== "object" || body === null || Array.isArray(body)) {
+    return body;
+  }
+  const request = { ...(body as Record<string, unknown>) };
+  const input = request.input;
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return request;
+  const aligned = { ...(input as Record<string, unknown>) };
+  let changed = false;
+  for (const key of ["instanceId", "executionInstanceId"]) {
+    if (aligned[key] === LOCAL_INSTANCE_ID) {
+      aligned[key] = instanceId;
+      changed = true;
+    }
+  }
+  const target = aligned.target;
+  if (typeof target === "object" && target !== null && !Array.isArray(target)) {
+    const nextTarget = { ...(target as Record<string, unknown>) };
+    if (nextTarget.executionInstanceId === LOCAL_INSTANCE_ID) {
+      nextTarget.executionInstanceId = instanceId;
+      aligned.target = nextTarget;
+      changed = true;
+    }
+  }
+  if (changed) request.input = aligned;
+  return request;
 }
 
 export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
@@ -104,6 +136,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
   const ports = { current: options.port };
   const sessions = new Set<string>();
   const instanceName = localInstanceName(config);
+  const currentInstanceId = () => options.getInstanceId?.() || LOCAL_INSTANCE_ID;
   const app = new Hono();
 
   app.use("*", async (c, next) => {
@@ -148,7 +181,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
       return c.json({ ok: false, error: "request-too-large", code: "request-too-large" }, 413);
     }
     const body = (await c.req.json().catch(() => undefined)) as unknown;
-    return c.json(await options.rpcGateway.handle(body));
+    return c.json(await options.rpcGateway.handle(alignLocalInstance(body, currentInstanceId())));
   });
 
   app.get("/api/rpc/schema", (c) => {
@@ -172,7 +205,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
         desktop: true,
         webShell: true,
       },
-      defaultInstanceId: LOCAL_INSTANCE_ID,
+      defaultInstanceId: currentInstanceId(),
       historyRetention: { mode: "client-side", days: 30, maxPerSession: 2000 },
     });
   });
@@ -194,7 +227,10 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
 
   app.post("/api/logout", (c) => {
     const session = getCookie(c, SESSION_COOKIE);
-    if (session) sessions.delete(session);
+    if (session) {
+      sessions.delete(session);
+      options.onSessionClosed?.(session);
+    }
     deleteCookie(c, SESSION_COOKIE, { path: "/" });
     return c.body(null, 204);
   });
@@ -202,7 +238,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
   app.get("/api/me", (c) => c.json({ username: LOCAL_ACCOUNT }));
 
   app.get("/api/instances", (c) => c.json({
-    instances: [{ id: LOCAL_INSTANCE_ID, name: instanceName, online: true }],
+    instances: [{ id: currentInstanceId(), name: instanceName, online: true }],
   }));
 
   app.get("/api/plugins/:pluginId/web/*", async (c) => {
@@ -317,6 +353,9 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     ports,
     ...(options.rpcGateway ? { rpcGateway: options.rpcGateway } : {}),
     allows: (session) => !config.token || (session !== undefined && sessions.has(session)),
-    close: () => sessions.clear(),
+    close: () => {
+      for (const session of sessions) options.onSessionClosed?.(session);
+      sessions.clear();
+    },
   };
 }

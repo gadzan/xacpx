@@ -588,8 +588,24 @@ export function createApp(deps: AppDeps): Hono<Vars> {
       return c.json({ error: "payload-too-large" }, 413);
     }
     const body = (await c.req.json().catch(() => ({}))) as { instanceId?: unknown; name?: unknown; input?: unknown };
-    const instanceId = body.instanceId;
-    if (typeof instanceId !== "string" || !isUnifiedRpcRequest(body)) {
+    if (!isUnifiedRpcRequest(body)) {
+      return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
+    }
+    const request = body as { name: string; input?: unknown; instanceId?: unknown };
+    if (request.instanceId === undefined && body.name === "remote.instances.list") {
+      const input = typeof body.input === "object" && body.input !== null ? body.input as Record<string, unknown> : {};
+      const includeOffline = input.includeOffline === true;
+      const instances = deps.instances.listByAccount(account.id)
+        .map((row) => ({
+          instanceId: row.id,
+          online: deps.gateway.isOnline(row.id),
+          capabilities: row.capabilities,
+        }))
+        .filter((instance) => includeOffline || instance.online);
+      return c.json({ ok: true, data: { instances } });
+    }
+    const instanceId = request.instanceId;
+    if (typeof instanceId !== "string") {
       return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
     }
     if (!deps.instances.getOwned(instanceId, account.id)) return c.json({ error: "not-found" }, 404);

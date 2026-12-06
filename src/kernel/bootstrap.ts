@@ -39,6 +39,8 @@ import { createKernelRpcGateway, type KernelRpcGateway } from "./ports/rpc-gatew
 import { createSettingsStore } from "./ports/settings-port";
 import { createTerminalPort, type TerminalPort, type TerminalPortInput } from "./ports/terminal-port";
 import { createWorkspacePort, type WorkspacePort, type WorkspaceSeed } from "./ports/workspace-port";
+import { KernelSessionResourceCatalog } from "./session-resource-catalog";
+import type { SessionResourceCatalog } from "../channels/types";
 
 export interface BootXacpxKernelOptions {
   instanceId?: string;
@@ -75,11 +77,62 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly channels: ChannelBridge;
   readonly workspace: WorkspacePort;
   readonly terminal: TerminalPort;
+  readonly sessionResources: SessionResourceCatalog;
   readonly market?: PluginMarketApi;
   readonly webShell?: WebShellService;
   readonly getInstanceId: () => string;
   /** Re-targets the local blocks after relay pairing, without a daemon restart. */
   readonly setInstanceId: (instanceId: string) => Promise<void>;
+}
+
+/** Move threads created before pairing off the legacy `local` identity. */
+function alignLegacyLocalThreads(db: DbService, instanceId: string): void {
+  if (instanceId === "local") return;
+  db.transaction((session) => {
+    const rows = session.all<{
+      id: string;
+      policy_json: string;
+      switch_target_json: string | null;
+    }>("SELECT id, policy_json, switch_target_json FROM threads");
+    for (const row of rows) {
+      let policy: Record<string, unknown>;
+      try {
+        policy = JSON.parse(row.policy_json) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      let changed = false;
+      if (policy.instanceId === "local") {
+        policy.instanceId = instanceId;
+        changed = true;
+      }
+      let switchTarget = row.switch_target_json;
+      if (switchTarget) {
+        try {
+          const target = JSON.parse(switchTarget) as Record<string, unknown>;
+          if (target.executionInstanceId === "local") {
+            target.executionInstanceId = instanceId;
+            switchTarget = JSON.stringify(target);
+            changed = true;
+          }
+        } catch {
+          // Keep an unreadable switch target untouched; the thread itself is still usable.
+        }
+      }
+      if (changed) {
+        session.run(
+          "UPDATE threads SET policy_json = ?, switch_target_json = ? WHERE id = ?",
+          [JSON.stringify(policy), switchTarget, row.id],
+        );
+      }
+    }
+    session.run("UPDATE threads SET execution_instance_id = ? WHERE execution_instance_id = 'local'", [instanceId]);
+    session.run("UPDATE workspaces SET execution_instance_id = ? WHERE execution_instance_id = 'local'", [instanceId]);
+    const columns = session.all<{ name: string }>("PRAGMA table_info(threads)");
+    if (columns.some((column) => column.name === "owner_instance_id")) {
+      session.run("UPDATE threads SET owner_instance_id = ? WHERE owner_instance_id = 'local'", [instanceId]);
+    }
+  }, "immediate");
 }
 
 function workspaceSeeds(options: BootXacpxKernelOptions, config: AppConfig | undefined): WorkspaceSeed[] {
@@ -118,6 +171,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let channels: ChannelBridge | undefined;
   let workspace: WorkspacePort | undefined;
   let terminal: TerminalPort | undefined;
+  let sessionResources: KernelSessionResourceCatalog | undefined;
   let market: PluginMarketApi | undefined;
   let marketOptions: PluginMarketPluginOptions | undefined;
   let mcpService: McpPlugin | undefined;
@@ -126,6 +180,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let schedulerFiber: Fiber | undefined;
   let schedulerOptions: SchedulerPluginOptions | undefined;
   let applyInstanceId: ((instanceId: string) => void) | undefined;
+  let alignLegacyThreads: ((instanceId: string) => void) | undefined;
 
   const kernel = await createXacpxKernel({
     ...(options.runtime ? { runtime: options.runtime } : {}),
@@ -134,6 +189,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(DbPlugin, { path: dbPath });
       await ctx.plugin(ThreadsPlugin, {
         instanceId: currentInstanceId,
+        getInstanceId: () => currentInstanceId,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       const officialPlugins = officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId });
@@ -160,6 +216,8 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(CommandsPlugin, commandsOptions);
 
       const db = ctx.db as unknown as DbService;
+      alignLegacyThreads = (instanceId: string): void => alignLegacyLocalThreads(db, instanceId);
+      alignLegacyThreads(currentInstanceId);
       const syncWorkspace = {
         create: (seed: WorkspaceSeed): void => {
           const now = new Date().toISOString();
@@ -185,6 +243,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       });
       for (const seed of workspace.refs()) syncWorkspace.create(seed);
       const settings = options.settings ?? createSettingsStore(ctx.db as unknown as DbService);
+      sessionResources = new KernelSessionResourceCatalog({
+        ctx,
+        db,
+        workspaces: () => workspace!.refs(),
+      });
+      ctx.effect(() => () => sessionResources?.dispose(), "kernel-session-resources");
       const terminalInput = options.terminal ?? {};
       terminal = createTerminalPort({
         ...terminalInput,
@@ -211,7 +275,19 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       const settingsOptions = { store: settings, localInstanceId: currentInstanceId };
       await installBuiltinBlocks(ctx, {
         runtime: runtimeOptions,
-        remote: createRemotePort(options.remote),
+        remote: {
+          ...createRemotePort(options.remote),
+          localInstance: () => ({
+            instanceId: currentInstanceId,
+            online: true,
+            capabilities: [
+              "terminal",
+              "desktop",
+              "webShell",
+              ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
+            ],
+          }),
+        },
         workspaces: workspace.options,
         files: filesOptions,
         terminal: terminal.options,
@@ -261,6 +337,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       const channelOptions: ChannelBridgeOptions = {
         instanceId: currentInstanceId,
         workspace: { id: defaultWorkspace.name, name: defaultWorkspace.name, cwd: defaultWorkspace.cwd },
+        startInput: {
+          sessionResources,
+          getInstanceId: () => currentInstanceId,
+        },
         ...options.channelBridge,
         ...(options.channels ? { channels: options.channels } : {}),
         ...(options.channelRuntimes ? { runtimes: options.channelRuntimes } : {}),
@@ -279,6 +359,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         if (marketOptions) marketOptions.localInstanceId = next;
         if (webShellOptions) webShellOptions.localInstanceId = next;
         channelOptions.instanceId = next;
+        alignLegacyThreads?.(next);
       };
 
       for (const definition of options.plugins ?? []) {
@@ -312,6 +393,10 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         getWebShellStatus: () => webShell!.status(),
       } : undefined);
       const liveGateway = gateway;
+      channelOptions.startInput = {
+        ...channelOptions.startInput,
+        rpcGateway: liveGateway,
+      };
 
       ctx.on("thread.event", (event) => liveGateway.publish(event));
       ctx.on("interaction.updated", (interaction) => liveGateway.publish({ type: "interaction.updated", interaction }));
@@ -348,7 +433,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     },
   });
 
-  if (!gateway || !channels || !workspace || !terminal) {
+  if (!gateway || !channels || !workspace || !terminal || !sessionResources) {
     await kernel.stop();
     throw new Error("kernel bootstrap did not complete");
   }
@@ -378,6 +463,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     channels,
     workspace,
     terminal,
+    sessionResources,
     ...(market ? { market } : {}),
     ...(webShell ? { webShell } : {}),
     getInstanceId: () => currentInstanceId,

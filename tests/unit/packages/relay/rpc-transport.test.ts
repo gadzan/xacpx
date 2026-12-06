@@ -171,6 +171,42 @@ test("POST /api/rpc names the instance and refuses an instance owned by another 
   }
 });
 
+test("POST /api/rpc remote.instances.list aggregates only the logged-in account", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, accounts, instances, login, pair } = await makeApp(rpc);
+  try {
+    const cookie = await login();
+    const a1 = await pair(cookie, "a-1");
+    const a2 = await pair(cookie, "a-2");
+    instances.setCapabilities(a1, ["terminal", "desktop"]);
+    instances.setCapabilities(a2, ["webShell"]);
+
+    const other = accounts.createAccount("other");
+    const b1 = instances.redeemPairingToken(instances.issuePairingToken(other.id, "b-1", 60_000).token)!.instanceId;
+
+    const response = await app.request("/api/rpc", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "remote.instances.list", input: { includeOffline: true } }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json() as {
+      ok: boolean;
+      data: { instances: Array<{ instanceId: string; online: boolean; capabilities: string[] }> };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.data.instances).toHaveLength(2);
+    expect(body.data.instances).toEqual(expect.arrayContaining([
+      { instanceId: a1, online: true, capabilities: ["terminal", "desktop"] },
+      { instanceId: a2, online: true, capabilities: ["webShell"] },
+    ]));
+    expect(body.data.instances.map((instance) => instance.instanceId)).not.toContain(b1);
+  } finally {
+    await kernel.stop();
+  }
+});
+
 test("connector offline surfaces the gateway's error code instead of a bare 500", async () => {
   const app = await (async () => {
     const db = await createSqlDriver(":memory:");
