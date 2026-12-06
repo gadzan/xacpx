@@ -7,6 +7,13 @@ import {
 import { Service, type Fiber } from "cordis";
 
 import type { Component, Context } from "./context.js";
+import {
+  PluginStorageManager,
+  assertPluginId,
+  type PluginStorageHandle,
+  type PluginStorageInspection,
+  type PluginStorageOptions,
+} from "./plugin-storage.js";
 
 export interface KernelPluginDefinition {
   id: string;
@@ -26,6 +33,7 @@ interface Entry {
   component: Component;
   config?: unknown;
   fiber?: Fiber;
+  storage?: PluginStorageHandle;
   enabled: boolean;
   revision: number;
 }
@@ -54,10 +62,13 @@ export class PluginHostService extends Service {
   static inject = ["rpc"] as const;
 
   private readonly entries = new Map<string, Entry>();
+  private readonly storage: PluginStorageManager;
   private changeListener?: (plugin: PluginManifest, config?: unknown) => void | Promise<void>;
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: PluginStorageOptions = {}) {
     super(ctx, "plugins");
+    this.storage = new PluginStorageManager(config);
+    ctx.effect(() => () => this.storage.dispose(), "plugin-storage-root");
     this.ctx.rpc.register(CORE_RPCS["plugins.list"], () => ({ plugins: this.list() }));
     this.ctx.rpc.register(CORE_RPCS["plugins.set"], async (input) => ({
       plugin: await this.set(input.pluginId, input.enabled, input.config),
@@ -75,6 +86,11 @@ export class PluginHostService extends Service {
   register(definition: KernelPluginDefinition): PluginManifest {
     if (this.entries.has(definition.id)) {
       throw new RpcError("duplicate-plugin", `plugin already registered: ${definition.id}`);
+    }
+    try {
+      assertPluginId(definition.id);
+    } catch (error) {
+      throw new RpcError("invalid-plugin-id", error instanceof Error ? error.message : String(error));
     }
     const component = componentOf(definition);
     if (!isComponent(component)) {
@@ -103,23 +119,19 @@ export class PluginHostService extends Service {
     const entry = this.entries.get(id);
     if (!entry) throw new RpcError("unknown-plugin", `plugin not registered: ${id}`);
     if (enabled) {
-      if (entry.fiber) {
-        if (config !== undefined) await entry.fiber.update(config);
-      } else {
-        const fiber = this.ctx.plugin(entry.component, config ?? entry.config ?? {}) as Fiber;
-        entry.fiber = fiber;
-        try {
-          await fiber;
-        } catch (error) {
-          entry.fiber = undefined;
-          await fiber.dispose().catch(() => {});
-          throw error;
-        }
+      if (entry.fiber && config !== undefined) {
+        // A config update is a new incarnation: close old handles before the
+        // component runs again instead of handing it a closed storage object.
+        entry.config = config;
+        await this.stopEntry(entry);
+        entry.enabled = false;
+        await this.startEntry(entry);
+        entry.enabled = true;
+      } else if (!entry.fiber) {
+        await this.startEntry(entry, config);
       }
-    } else if (entry.fiber) {
-      const fiber = entry.fiber;
-      entry.fiber = undefined;
-      await fiber.dispose();
+    } else if (entry.fiber || entry.storage) {
+      await this.stopEntry(entry);
     }
     if (config !== undefined) entry.config = config;
     entry.enabled = enabled;
@@ -140,19 +152,16 @@ export class PluginHostService extends Service {
     if (!isComponent(component)) {
       throw new RpcError("invalid-plugin", `plugin "${definition.id}" is not a Cordis component`);
     }
-    const previous = {
-      component: entry.component,
-      name: entry.name,
-      version: entry.version,
-      config: entry.config,
-    };
     entry.component = component;
     entry.name = definition.name ?? entry.name;
     entry.version = definition.version ?? entry.version;
     if (definition.config !== undefined) entry.config = definition.config;
-    if (entry.fiber) {
-      const fibers = this.ctx.registry.replace(previous.component, component);
-      await Promise.all(fibers.map((fiber) => fiber.await()));
+    const wasEnabled = entry.enabled;
+    if (entry.fiber || entry.storage) await this.stopEntry(entry);
+    if (wasEnabled) {
+      entry.enabled = false;
+      await this.startEntry(entry);
+      entry.enabled = true;
     }
     entry.revision += 1;
     const manifest = this.manifest(entry);
@@ -163,12 +172,51 @@ export class PluginHostService extends Service {
   async unregister(id: string): Promise<void> {
     const entry = this.entries.get(id);
     if (!entry) return;
-    if (entry.fiber) {
-      const fiber = entry.fiber;
-      entry.fiber = undefined;
-      await fiber.dispose();
-    }
+    await this.stopEntry(entry);
     this.entries.delete(id);
+  }
+
+  storageDir(pluginId: string): string {
+    return this.storage.storageDir(pluginId);
+  }
+
+  inspectStorage(pluginId: string): Promise<PluginStorageInspection> {
+    return this.storage.inspect(pluginId);
+  }
+
+  async purgeStorage(pluginId: string): Promise<void> {
+    assertPluginId(pluginId);
+    const entry = this.entries.get(pluginId);
+    if (entry?.enabled || entry?.fiber) {
+      throw new RpcError("plugin-storage-in-use", `disable plugin before purging its data: ${pluginId}`);
+    }
+    await this.storage.purge(pluginId);
+  }
+
+  private async startEntry(entry: Entry, config: unknown = entry.config): Promise<void> {
+    const storage = this.storage.create(entry.id);
+    entry.storage = storage;
+    const scoped = this.ctx.extend({ storage });
+    const fiber = scoped.plugin(entry.component, config ?? {}) as Fiber;
+    entry.fiber = fiber;
+    try {
+      await fiber;
+      fiber.effect(() => () => storage.close(), "plugin-storage");
+    } catch (error) {
+      entry.fiber = undefined;
+      entry.storage = undefined;
+      await fiber.dispose().catch(() => {});
+      storage.close();
+      throw error;
+    }
+  }
+
+  private async stopEntry(entry: Entry): Promise<void> {
+    const fiber = entry.fiber;
+    entry.fiber = undefined;
+    if (fiber) await fiber.dispose();
+    entry.storage?.close();
+    entry.storage = undefined;
   }
 
   private manifest(entry: Entry): PluginManifest {

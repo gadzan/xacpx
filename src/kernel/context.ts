@@ -6,6 +6,7 @@ import type { CommandsPlugin } from "./commands-plugin.js";
 import type { RpcService } from "./rpc-service.js";
 import type { RuntimeService } from "./runtime-service.js";
 import type { PluginTurnScope, ThreadAfterTurnEvent, ThreadRouteDecision, ThreadRouteEvent, ThreadTurnBeforeEvent } from "../threads/types.js";
+import type { PluginStorage } from "./plugin-storage.js";
 
 export type {
   PluginTurnScope,
@@ -30,6 +31,8 @@ declare module "cordis" {
     runtimeEngine: RuntimeService;
     plugins: PluginHostService;
     commands: CommandsPlugin;
+    /** Present only inside a plugin-owned scoped context. */
+    storage?: PluginStorage;
   }
 
   interface Events {

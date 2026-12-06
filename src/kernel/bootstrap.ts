@@ -129,6 +129,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
 
   const kernel = await createXacpxKernel({
     ...(options.runtime ? { runtime: options.runtime } : {}),
+    storage: { rootDir: join(stateDir, "plugin-data"), ephemeral: dbPath === ":memory:" },
     setup: async (ctx: Context) => {
       await ctx.plugin(DbPlugin, { path: dbPath });
       await ctx.plugin(ThreadsPlugin, {

@@ -20,6 +20,12 @@ import {
   type PluginInstallSource,
 } from "../kernel/plugins/market-plugin.js";
 import { t } from "../i18n";
+import {
+  assertPluginId,
+  defaultPluginDataRoot,
+  inspectPluginStorage,
+  purgePluginStorage,
+} from "../kernel/plugin-storage.js";
 
 // User-supplied install specs reach the package manager through cmd.exe on
 // win32 (shellSpawnPlan in package-manager.ts wraps args in bare double
@@ -114,6 +120,8 @@ export interface PluginCliDeps {
   isInteractive: () => boolean;
   promptText: (message: string) => Promise<string>;
   pluginHome?: string;
+  /** Offline plugin data root; defaults to <coreHome>/plugin-data. */
+  pluginDataRoot?: string;
   installPackage?: (input: { packageName: string; version?: string }) => Promise<void>;
   updatePackage?: (input: { packageName: string; version?: string }) => Promise<void>;
   removePackage?: (packageName: string) => Promise<void>;
@@ -154,6 +162,9 @@ export async function handlePluginCli(args: string[], deps: PluginCliDeps): Prom
     case "doctor":
       if (args.length > 2) return null;
       return await doctorPlugins(args[1], deps);
+    case "data":
+      if (args.length !== 2 || !args[1]) return null;
+      return await pluginData(args[1], deps);
     case "known":
       return await knownPlugins(args.slice(1), deps);
     default:
@@ -382,9 +393,37 @@ async function addPlugin(packageSpec: string, rawArgs: string[], deps: PluginCli
   return await maybeRestartAfterMutation(flags.restart, deps);
 }
 
+async function pluginData(pluginId: string, deps: PluginCliDeps): Promise<number> {
+  try {
+    assertPluginId(pluginId);
+    const root = deps.pluginDataRoot ?? defaultPluginDataRoot();
+    const info = await inspectPluginStorage(root, pluginId);
+    deps.print(`Data directory: ${info.dataDir}`);
+    deps.print(`Exists: ${info.exists ? "yes" : "no"}`);
+    deps.print(`Files: ${info.files}`);
+    deps.print(`Bytes: ${info.bytes}`);
+    return 0;
+  } catch (error) {
+    deps.print(describeError(error));
+    return 1;
+  }
+}
+
+async function purgePluginData(pluginId: string, deps: PluginCliDeps): Promise<number> {
+  try {
+    assertPluginId(pluginId);
+    await purgePluginStorage(deps.pluginDataRoot ?? defaultPluginDataRoot(), pluginId);
+    return 0;
+  } catch (error) {
+    deps.print(`Failed to purge plugin data: ${describeError(error)}`);
+    return 1;
+  }
+}
+
 async function removePlugin(packageName: string, rawArgs: string[], deps: PluginCliDeps): Promise<number> {
+  const purgeData = rawArgs.includes("--purge-data");
   const purge = rawArgs.includes("--purge");
-  const flags = parseRestartAndVersionFlags(rawArgs.filter((arg) => arg !== "--purge"));
+  const flags = parseRestartAndVersionFlags(rawArgs.filter((arg) => arg !== "--purge" && arg !== "--purge-data"));
   if (!flags.ok) {
     deps.print(flags.message);
     return 1;
@@ -410,7 +449,7 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
     }
     deps.print(t().pluginCli.pluginRemoved(registered.id));
     await notifyPluginMarket(deps, "uninstall", registered.id, purge);
-    return 0;
+    return purgeData ? await purgePluginData(registered.id, deps) : 0;
   }
 
   const config = await deps.loadConfig();
@@ -444,7 +483,8 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
   config.plugins = config.plugins.filter((entry) => entry.name !== existing.name);
   await deps.savePlugins(config.plugins);
   deps.print(t().pluginCli.pluginRemoved(existing.name));
-  return await maybeRestartAfterMutation(flags.restart, deps);
+  const restartCode = await maybeRestartAfterMutation(flags.restart, deps);
+  return purgeData ? await purgePluginData(existing.name, deps) : restartCode;
 }
 
 async function updatePlugins(args: string[], deps: PluginCliDeps): Promise<number> {

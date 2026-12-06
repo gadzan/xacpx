@@ -2,9 +2,12 @@ import { Context, type XacpxKernel } from "./context.js";
 import { PluginHostService } from "./plugin-host.js";
 import { RpcService } from "./rpc-service.js";
 import { RuntimeService, type RuntimeServiceOptions } from "./runtime-service.js";
+import type { PluginStorageOptions } from "./plugin-storage.js";
 
 export interface CreateXacpxKernelOptions {
   runtime?: RuntimeServiceOptions;
+  /** Persistent plugin data root; tests can opt into an isolated temporary root. */
+  storage?: PluginStorageOptions;
   /** Extra kernel blocks; runs on the root context after the core services. */
   setup?: (ctx: Context) => void | Promise<void>;
 }
@@ -15,7 +18,7 @@ export async function createXacpxKernel(options: CreateXacpxKernelOptions = {}):
   try {
     await ctx.plugin(RpcService);
     await ctx.plugin(RuntimeService, options.runtime);
-    await ctx.plugin(PluginHostService);
+    await ctx.plugin(PluginHostService, options.storage);
     await options.setup?.(ctx);
   } catch (error) {
     await ctx.fiber.dispose().catch(() => {});
