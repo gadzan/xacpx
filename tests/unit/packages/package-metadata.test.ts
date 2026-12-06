@@ -129,7 +129,7 @@ test("relay and channel-relay no longer install the retired control bridge", () 
   const relay = readJson("packages/relay/package.json");
   const channel = readJson("packages/channel-relay/package.json");
   expect(bridge.name).toBe("@ganglion/xacpx-control-bridge");
-  expect(bridge.version).toBe("0.1.0");
+  expect(bridge.version).toBe("0.1.1-beta.0");
   expect(relay.dependencies ?? {}).not.toHaveProperty("@ganglion/xacpx-control-bridge");
   expect(channel.dependencies ?? {}).not.toHaveProperty("@ganglion/xacpx-control-bridge");
 });
