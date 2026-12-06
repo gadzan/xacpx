@@ -753,11 +753,19 @@ async function runtimeConsumerLockHeld(deps: PluginCliDeps): Promise<boolean> {
   // this lock, so an apparently stopped daemon may still hold live plugin state.
   // pluginDataRoot is <config dir>/plugin-data, so its parent owns runtime/.
   const lockPath = resolveRuntimeConsumerLockPath(join(dirname(deps.pluginDataRoot), "runtime"));
+  let raw: string;
   try {
-    const parsed = JSON.parse(await readFile(lockPath, "utf8")) as { pid?: unknown };
-    return Number.isSafeInteger(parsed.pid) && Number(parsed.pid) > 0 && isProcessAlive(Number(parsed.pid));
+    raw = await readFile(lockPath, "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  try {
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (!Number.isSafeInteger(parsed.pid) || Number(parsed.pid) <= 0) return true;
+    return isProcessAlive(Number(parsed.pid));
   } catch {
-    return false;
+    // A half-written lock file may belong to a live foreground instance.
+    return true;
   }
 }
 

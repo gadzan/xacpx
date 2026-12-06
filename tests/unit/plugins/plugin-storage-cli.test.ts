@@ -198,6 +198,37 @@ describe("plugin data CLI", () => {
     expect(cli.lines.at(-1)).toContain("could not be confirmed stopped");
   });
 
+  test("remove fails closed when an existing consumer lock cannot be parsed", async () => {
+    for (const contents of ["", "{not-json"]) {
+      const root = await tempDir();
+      const pluginHome = join(root, "plugins");
+      const runtimeDir = join(root, "runtime");
+      await mkdir(pluginHome, { recursive: true });
+      await mkdir(runtimeDir, { recursive: true });
+      const record = {
+        id: "demo",
+        name: "Demo",
+        version: "1.0.0",
+        kind: "local",
+        sourcePath: join(root, "source"),
+        manifest: { id: "demo", name: "Demo", version: "1.0.0" },
+        enabled: true,
+        webRevision: 1,
+        installedAt: "2026-01-01T00:00:00.000Z",
+      };
+      await writeFile(join(pluginHome, "registry.json"), JSON.stringify({ schemaVersion: 1, plugins: { demo: record } }));
+      await writeFile(join(runtimeDir, "runtime-consumer.lock.json"), contents);
+      await seedData(join(root, "plugin-data"), "demo", { "keep.json": "{}" });
+      const cli = harness(config(), join(root, "plugin-data"));
+      cli.deps.pluginHome = pluginHome;
+
+      expect(await handlePluginCli(["remove", "demo", "--purge-data"], cli.deps)).toBe(1);
+      expect((await readPluginRegistry(pluginHome)).plugins.demo).toBeDefined();
+      expect(existsSync(join(root, "plugin-data", "demo", "keep.json"))).toBe(true);
+      expect(cli.lines.at(-1)).toContain("could not be confirmed stopped");
+    }
+  });
+
   test("invalid plugin ids are rejected without touching the filesystem", async () => {
     const root = await tempDir();
     await seedData(root, "safe", { "keep.json": "{}" });
