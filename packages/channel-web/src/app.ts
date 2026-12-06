@@ -118,6 +118,15 @@ function alignLocalInstance(body: unknown, instanceId: string): unknown {
       changed = true;
     }
   }
+  const target = aligned.target;
+  if (typeof target === "object" && target !== null && !Array.isArray(target)) {
+    const nextTarget = { ...(target as Record<string, unknown>) };
+    if (nextTarget.executionInstanceId === LOCAL_INSTANCE_ID) {
+      nextTarget.executionInstanceId = instanceId;
+      aligned.target = nextTarget;
+      changed = true;
+    }
+  }
   if (changed) request.input = aligned;
   return request;
 }

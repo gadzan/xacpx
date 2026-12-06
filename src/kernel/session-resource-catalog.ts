@@ -52,11 +52,10 @@ export class KernelSessionResourceCatalog implements SessionResourceCatalog {
     const channelId = channelIdForChatKey(chatKey);
     const rows = this.threadsFor(channelId);
     const bareAlias = alias.startsWith(`${channelId}:`) ? alias.slice(channelId.length + 1) : alias;
+    const explicit = rows.find((row) => row.id === alias || row.id === bareAlias);
     const bound = this.boundThreadId(channelId, chatKey);
-    const thread = bound
-      ? rows.find((row) => row.id === bound)
-      : rows.find((row) => row.id === alias || row.title === alias
-        || row.id === bareAlias || row.title === bareAlias);
+    const thread = explicit
+      ?? (bound ? rows.find((row) => row.id === bound) : rows.find((row) => row.title === alias || row.title === bareAlias));
     if (!thread) return null;
     return this.descriptor(channelId, thread);
   }
@@ -144,10 +143,17 @@ export class KernelSessionResourceCatalog implements SessionResourceCatalog {
   }
 
   private boundThreadId(channelId: string, chatKey: string): string | undefined {
-    return this.options.db.transaction((session) => session.get<{ thread_id: string }>(
-      "SELECT thread_id FROM channel_threads WHERE channel_id = ? AND chat_key = ? LIMIT 1",
+    const rows = this.options.db.transaction((session) => session.all<ThreadBinding>(
+      "SELECT channel_id, account_id, chat_key, thread_id FROM channel_threads WHERE channel_id = ? AND chat_key = ?",
       [channelId, chatKey],
-    ), "deferred")?.thread_id;
+    ), "deferred");
+    if (rows.length === 0) return undefined;
+    const accountId = accountIdForChatKey(chatKey);
+    if (accountId && !rows.some((row) => row.account_id === accountId)) return undefined;
+    const candidates = accountId ? rows.filter((row) => row.account_id === accountId) : rows;
+    return new Set(candidates.map((row) => row.thread_id)).size === 1
+      ? candidates[0]?.thread_id
+      : undefined;
   }
 
   private descriptor(channelId: string, row: ThreadRow): SessionResourceDescriptor | null {
@@ -184,4 +190,9 @@ function channelIdForChatKey(chatKey: string): string {
   if (chatKey.startsWith("bot:")) return "relay";
   const separator = chatKey.indexOf(":");
   return separator > 0 ? chatKey.slice(0, separator) : "weixin";
+}
+
+function accountIdForChatKey(chatKey: string): string | undefined {
+  const parts = chatKey.split(":");
+  return parts.length >= 3 ? parts[1] : undefined;
 }

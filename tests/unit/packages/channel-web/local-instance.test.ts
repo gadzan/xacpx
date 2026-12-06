@@ -91,6 +91,30 @@ test("paired channel-web exposes the kernel instance and accepts the local alias
     expect(discovered.instances).toHaveLength(1);
     expect(discovered.instances[0]).toMatchObject({ instanceId: "paired-uuid", online: true });
     expect(discovered.instances[0]!.capabilities).toContain("workspace:ws");
+
+    const created = await kernel.rpc.dispatch("threads.create", {
+      instanceId: "paired-uuid",
+      kind: "direct",
+      workspace: "ws",
+      agent: "alpha",
+      title: "Nested target thread",
+    }) as { thread: { id: string } };
+    const switched = await fetch(`${origin}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "threads.switch.set",
+        input: {
+          instanceId: "paired-uuid",
+          threadId: created.thread.id,
+          target: { agent: "alpha", executionInstanceId: "local" },
+        },
+      }),
+    });
+    expect(await switched.json()).toMatchObject({
+      ok: true,
+      data: { thread: { switchTarget: { executionInstanceId: "paired-uuid" } } },
+    });
   } finally {
     await server.close();
     resources[resources.length - 1]!.server = undefined;

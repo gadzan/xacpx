@@ -14,6 +14,7 @@ export interface ThreadRpcDependencies {
   db: DbService;
   threads: ThreadService;
   instanceId: string;
+  getInstanceId?: () => string;
   scheduler?: TurnScheduler;
 }
 const now = (): string => new Date().toISOString();
@@ -50,10 +51,15 @@ export class ThreadRpcHandlers {
   }
   private listThreads(input: CoreRpcInput<"threads.list">): CoreRpcOutput<"threads.list"> {
     const cursor = input.cursor ? decodeTurnCursor(input.cursor) : undefined;
+    const requestedInstanceId = this.normalizeInstance(input.instanceId);
     const all = this.deps.db.transaction((db) => db.all<Parameters<typeof toThread>[0]>(
       "SELECT * FROM threads ORDER BY updated_at DESC, id DESC",
     ).map(toThread), "deferred")
-      .filter((thread) => !input.instanceId || !thread.policy.instanceId || thread.policy.instanceId === input.instanceId)
+      .filter((thread) => {
+        const policyInstanceId = typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : undefined;
+        return !requestedInstanceId || !policyInstanceId
+          || this.normalizeInstance(policyInstanceId) === requestedInstanceId;
+      })
       .filter((thread) => !input.kind || thread.kind === input.kind);
     const filtered = cursor
       ? all.filter((thread) => thread.updatedAt < cursor.createdAt
@@ -67,15 +73,16 @@ export class ThreadRpcHandlers {
     };
   }
   private createThread(input: CoreRpcInput<"threads.create">): CoreRpcOutput<"threads.create"> {
-    const workspaceId = input.workspace ?? `ws_${input.instanceId}`;
+    const instanceId = this.normalizeInstance(input.instanceId)!;
+    const workspaceId = input.workspace ?? `ws_${instanceId}`;
     const profileId = input.botId ?? input.agent;
     const bundle = this.deps.threads.createBundle({
-      ownerInstanceId: input.instanceId,
+      ownerInstanceId: instanceId,
       thread: {
         kind: input.kind,
         ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
         title: input.title ?? `${input.kind} thread`,
-        ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
+        ...(input.executionInstanceId ? { executionInstanceId: this.normalizeInstance(input.executionInstanceId) } : {}),
       },
       workspace: {
         ensure: {
@@ -83,7 +90,7 @@ export class ThreadRpcHandlers {
           name: workspaceId,
           path: process.cwd(),
           kind: "registered",
-          executionInstanceId: input.instanceId,
+          executionInstanceId: instanceId,
         },
       },
       members: profileId
@@ -152,7 +159,9 @@ export class ThreadRpcHandlers {
       sourceThreadId: source.id,
       ...(boundary !== undefined ? { throughSeq: boundary } : {}),
       title: `${source.title} (fork)`.slice(0, 500),
-      ...(input.executionInstanceId !== undefined ? { executionInstanceId: input.executionInstanceId } : {}),
+      ...(input.executionInstanceId !== undefined
+        ? { executionInstanceId: this.normalizeInstance(input.executionInstanceId) }
+        : {}),
       ...(input.targetAgent !== undefined ? { targetAgent: input.targetAgent } : {}),
       ...(input.handoffMode !== undefined ? { handoffMode: input.handoffMode } : {}),
     });
@@ -163,7 +172,7 @@ export class ThreadRpcHandlers {
   private setSwitch(input: CoreRpcInput<"threads.switch.set">): CoreRpcOutput<"threads.switch.set"> {
     const thread = this.requireThread(input.threadId, input.instanceId);
     this.assertRevision(thread, input.expectedRevision);
-    const updated = this.deps.threads.switchSet(thread.id, input.target);
+    const updated = this.deps.threads.switchSet(thread.id, this.normalizeTarget(input.target));
     this.emitLatest(updated);
     return { thread: this.threadOutput(updated) };
   }
@@ -198,7 +207,7 @@ export class ThreadRpcHandlers {
     const thread = this.requireThread(input.threadId, input.instanceId);
     if (input.attachments?.some((attachment) => !attachment.filePath)) throw new RpcError("invalid-attachment", "attachment has no readable filePath");
     const switchTarget = recordValue(thread.switchTarget);
-    const target = input.target ?? (typeof switchTarget.agent === "string" ? switchTarget as SwitchTarget : undefined);
+    const target = this.normalizeTarget(input.target ?? (typeof switchTarget.agent === "string" ? switchTarget as SwitchTarget : undefined));
     const member = this.sendMember(thread, target);
     const accepted = this.deps.threads.accept({
       threadId: thread.id,
@@ -449,10 +458,26 @@ export class ThreadRpcHandlers {
   }
   private requireThread(threadId: string, instanceId: string): Thread {
     const thread = this.deps.threads.getThread(threadId);
-    if (thread.policy.instanceId && thread.policy.instanceId !== instanceId) {
+    const policyInstanceId = typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : undefined;
+    if (policyInstanceId
+      && this.normalizeInstance(policyInstanceId) !== this.normalizeInstance(instanceId)) {
       throw new RpcError("not-found", "thread not found");
     }
     return thread;
+  }
+  private currentInstanceId(): string {
+    return this.deps.getInstanceId?.() ?? this.deps.instanceId;
+  }
+  private normalizeInstance(instanceId: string | undefined): string | undefined {
+    if (!instanceId) return undefined;
+    return instanceId === "local" ? this.currentInstanceId() : instanceId;
+  }
+  private normalizeTarget(target: SwitchTarget | undefined): SwitchTarget | undefined {
+    if (!target?.executionInstanceId) return target;
+    const executionInstanceId = this.normalizeInstance(target.executionInstanceId)!;
+    return executionInstanceId === target.executionInstanceId
+      ? target
+      : { ...target, executionInstanceId };
   }
   private threadOutput(thread: Thread) {
     const profileId = this.deps.db.transaction((db) => firstProfileId(db, thread.id), "deferred");
@@ -519,6 +544,7 @@ export class ThreadRpcHandlers {
     if (event) this.emitEvent(thread, event);
   }
   private emitEvent(thread: Thread, event: Parameters<typeof toRpcEvent>[0]): void {
-    emitThreadEvent(this.deps.ctx, threadInstance(thread, this.deps.instanceId), toRpcEvent(event));
+    const instanceId = this.normalizeInstance(threadInstance(thread, this.currentInstanceId()))!;
+    emitThreadEvent(this.deps.ctx, instanceId, toRpcEvent(event));
   }
 }

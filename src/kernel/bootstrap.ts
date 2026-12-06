@@ -85,6 +85,56 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly setInstanceId: (instanceId: string) => Promise<void>;
 }
 
+/** Move threads created before pairing off the legacy `local` identity. */
+function alignLegacyLocalThreads(db: DbService, instanceId: string): void {
+  if (instanceId === "local") return;
+  db.transaction((session) => {
+    const rows = session.all<{
+      id: string;
+      policy_json: string;
+      switch_target_json: string | null;
+    }>("SELECT id, policy_json, switch_target_json FROM threads");
+    for (const row of rows) {
+      let policy: Record<string, unknown>;
+      try {
+        policy = JSON.parse(row.policy_json) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      let changed = false;
+      if (policy.instanceId === "local") {
+        policy.instanceId = instanceId;
+        changed = true;
+      }
+      let switchTarget = row.switch_target_json;
+      if (switchTarget) {
+        try {
+          const target = JSON.parse(switchTarget) as Record<string, unknown>;
+          if (target.executionInstanceId === "local") {
+            target.executionInstanceId = instanceId;
+            switchTarget = JSON.stringify(target);
+            changed = true;
+          }
+        } catch {
+          // Keep an unreadable switch target untouched; the thread itself is still usable.
+        }
+      }
+      if (changed) {
+        session.run(
+          "UPDATE threads SET policy_json = ?, switch_target_json = ? WHERE id = ?",
+          [JSON.stringify(policy), switchTarget, row.id],
+        );
+      }
+    }
+    session.run("UPDATE threads SET execution_instance_id = ? WHERE execution_instance_id = 'local'", [instanceId]);
+    session.run("UPDATE workspaces SET execution_instance_id = ? WHERE execution_instance_id = 'local'", [instanceId]);
+    const columns = session.all<{ name: string }>("PRAGMA table_info(threads)");
+    if (columns.some((column) => column.name === "owner_instance_id")) {
+      session.run("UPDATE threads SET owner_instance_id = ? WHERE owner_instance_id = 'local'", [instanceId]);
+    }
+  }, "immediate");
+}
+
 function workspaceSeeds(options: BootXacpxKernelOptions, config: AppConfig | undefined): WorkspaceSeed[] {
   const fromConfig = Object.entries(config?.workspaces ?? {}).map(([name, workspace]) => ({
     name,
@@ -130,6 +180,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let schedulerFiber: Fiber | undefined;
   let schedulerOptions: SchedulerPluginOptions | undefined;
   let applyInstanceId: ((instanceId: string) => void) | undefined;
+  let alignLegacyThreads: ((instanceId: string) => void) | undefined;
 
   const kernel = await createXacpxKernel({
     ...(options.runtime ? { runtime: options.runtime } : {}),
@@ -138,6 +189,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(DbPlugin, { path: dbPath });
       await ctx.plugin(ThreadsPlugin, {
         instanceId: currentInstanceId,
+        getInstanceId: () => currentInstanceId,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       const officialPlugins = officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId });
@@ -164,6 +216,8 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(CommandsPlugin, commandsOptions);
 
       const db = ctx.db as unknown as DbService;
+      alignLegacyThreads = (instanceId: string): void => alignLegacyLocalThreads(db, instanceId);
+      alignLegacyThreads(currentInstanceId);
       const syncWorkspace = {
         create: (seed: WorkspaceSeed): void => {
           const now = new Date().toISOString();
@@ -305,6 +359,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         if (marketOptions) marketOptions.localInstanceId = next;
         if (webShellOptions) webShellOptions.localInstanceId = next;
         channelOptions.instanceId = next;
+        alignLegacyThreads?.(next);
       };
 
       for (const definition of options.plugins ?? []) {

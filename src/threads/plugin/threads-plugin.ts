@@ -31,7 +31,12 @@ import { ThreadRpcHandlers } from "./rpc-handlers";
 import { memberProfile, messagePayload, recordValue } from "./store";
 import { TurnScheduler, type SchedulerRuntime, type TurnSchedulerConfig } from "./turn-scheduler";
 
-export interface ThreadsPluginConfig { instanceId?: string; scheduler?: boolean | TurnSchedulerConfig }
+export interface ThreadsPluginConfig {
+  instanceId?: string;
+  /** Live identity after relay pairing; `instanceId` remains the boot-time fallback. */
+  getInstanceId?: () => string;
+  scheduler?: boolean | TurnSchedulerConfig;
+}
 
 /** A hook may rewrite the provider input, never beyond this many characters. */
 export const MAX_HOOK_INPUT_CHARS = 200_000;
@@ -43,7 +48,8 @@ export class ThreadsPlugin extends Service {
   static inject = ["db", "rpc"] as const;
   readonly core: ThreadService;
   readonly db: DbService;
-  readonly instanceId: string;
+  readonly getInstanceId: () => string;
+  get instanceId(): string { return this.getInstanceId(); }
   readonly routing: SqliteThreadRouting;
   readonly creation: ThreadCreationPort;
   readonly memory: ThreadMemoryPort;
@@ -51,7 +57,8 @@ export class ThreadsPlugin extends Service {
   constructor(ctx: Context, config: ThreadsPluginConfig = {}) {
     super(ctx, "threads");
     this.db = ctx.db as unknown as DbService;
-    this.instanceId = config.instanceId ?? "local";
+    const bootInstanceId = config.instanceId ?? "local";
+    this.getInstanceId = config.getInstanceId ?? (() => bootInstanceId);
     this.routing = new SqliteThreadRouting(this.db);
     this.memory = new SqliteThreadMemory(this.db);
     const hooks: ThreadHooks = {
@@ -66,10 +73,14 @@ export class ThreadsPlugin extends Service {
     const runtime = this.runtimeEngine(ctx);
     if (runtime && config.scheduler !== false) {
       const schedulerConfig = typeof config.scheduler === "object" ? config.scheduler : {};
-      this.scheduler = new TurnScheduler({ ctx, db: this.db, threads: this.core, runtime, instanceId: this.instanceId, ...schedulerConfig });
+      this.scheduler = new TurnScheduler({
+        ctx, db: this.db, threads: this.core, runtime, instanceId: this.instanceId,
+        getInstanceId: () => this.instanceId, ...schedulerConfig,
+      });
     }
     new ThreadRpcHandlers({
       ctx, db: this.db, threads: this.core, instanceId: this.instanceId,
+      getInstanceId: () => this.instanceId,
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
     }).registerAll();
     ctx.effect(() => () => this.scheduler?.stop(), "threads-scheduler");

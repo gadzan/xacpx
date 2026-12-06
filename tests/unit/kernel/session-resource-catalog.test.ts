@@ -7,6 +7,7 @@ import { RelayChannel } from "../../../packages/channel-relay/src/channel";
 import { createNoopAppLogger } from "../../../src/logging/app-logger";
 import { bootXacpxKernel, type BootedXacpxKernel } from "../../../src/kernel/bootstrap";
 import type { ChannelStartInput, SessionResourceLifecycleEvent } from "../../../src/channels/types";
+import type { DbService } from "../../../src/threads/db";
 import { InMemoryRmuxDriver } from "../../helpers/in-memory-rmux-driver";
 
 const resources: Array<{ boot: BootedXacpxKernel; dir: string }> = [];
@@ -116,6 +117,46 @@ test("kernel catalog reflects real threads and workspace lifecycle", async () =>
   expect(removed.session.logicalSessionId).toBe(threadId);
   expect(await kernel.sessionResources.list("relay")).toEqual([]);
   unsubscribe();
+});
+
+test("catalog resolves an explicit thread id before the current chat binding", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-catalog-explicit-"));
+  const kernel = await boot(root);
+  resources.push({ boot: kernel, dir: root });
+  const create = async (title: string): Promise<string> => {
+    const result = await kernel.rpc.dispatch("threads.create", {
+      instanceId: "paired-instance",
+      kind: "direct",
+      workspace: "ws",
+      title,
+    }) as { thread: { id: string } };
+    return result.thread.id;
+  };
+  const a = await create("Bound thread A");
+  const b = await create("Explicit thread B");
+  const db = kernel.db as unknown as DbService;
+  const bind = (accountId: string, threadId: string): void => {
+    db.transaction((session) => session.run(
+      "INSERT INTO channel_threads(channel_id, account_id, chat_key, thread_id) VALUES (?, ?, ?, ?)",
+      ["relay", accountId, "bot:alpha:chat", threadId],
+    ), "immediate");
+  };
+  bind("beta", b);
+  bind("alpha", a);
+
+  expect((await kernel.sessionResources.resolve("bot:alpha:chat", b))?.logicalSessionId).toBe(b);
+  expect((await kernel.sessionResources.resolve("bot:alpha:chat", ""))?.logicalSessionId).toBe(a);
+  expect(await kernel.sessionResources.resolve("bot:gamma:chat", "")).toBeNull();
+
+  await kernel.rpc.dispatch("threads.archive", {
+    instanceId: "paired-instance",
+    threadId: a,
+    archived: true,
+  });
+  expect((await kernel.sessionResources.resolve("bot:alpha:chat", b))?.logicalSessionId).toBe(b);
+  const bound = await kernel.sessionResources.resolve("bot:alpha:chat", "");
+  expect(bound?.logicalSessionId).toBe(a);
+  expect(bound?.archived).toBe(true);
 });
 
 test("channel bridge forwards the catalog and live instance id to every runtime", async () => {

@@ -28,6 +28,8 @@ export interface SchedulerRuntime {
 export interface TurnSchedulerConfig { intervalMs?: number; leaseMs?: number; maxConcurrent?: number }
 export interface SchedulerOptions extends TurnSchedulerConfig {
   ctx: Context; db: DbService; threads: ThreadService; runtime?: SchedulerRuntime; instanceId: string;
+  /** Live owner identity; the constructor-time `instanceId` is the fallback. */
+  getInstanceId?: () => string;
 }
 interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
@@ -249,10 +251,14 @@ export class TurnScheduler {
       const targetInstanceId = typeof target.executionInstanceId === "string"
         ? target.executionInstanceId
         : thread.executionInstanceId;
-      const remoteExecution = targetInstanceId !== undefined && targetInstanceId !== this.options.instanceId;
+      const currentInstanceId = this.currentInstanceId();
+      const normalizedTargetInstanceId = targetInstanceId === "local" ? currentInstanceId : targetInstanceId;
+      const remoteExecution = normalizedTargetInstanceId !== undefined && normalizedTargetInstanceId !== currentInstanceId;
       return {
         thread, turn: foundTurn, attempt: foundAttempt, runtime,
-        instanceId: typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : this.options.instanceId,
+        instanceId: this.normalizeInstance(
+          typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : currentInstanceId,
+        ),
         workItem: {
           id: work.id, turnId: work.turn_id, threadId: work.thread_id, memberId: work.member_id,
           status: work.status, dependsOn: JSON.parse(work.depends_on_json) as string[],
@@ -375,9 +381,20 @@ export class TurnScheduler {
   private emitLatest(thread: Thread | undefined): void {
     if (!thread) return;
     const event = this.options.db.transaction((db) => latestEvent(db, thread.id), "deferred");
-    if (event) this.emitEvent(typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : this.options.instanceId, event);
+    if (event) {
+      const instanceId = typeof thread.policy.instanceId === "string"
+        ? thread.policy.instanceId
+        : this.currentInstanceId();
+      this.emitEvent(this.normalizeInstance(instanceId), event);
+    }
   }
   private emitEvent(instanceId: string, event: Parameters<typeof toRpcEvent>[0]): void {
     emitThreadEvent(this.options.ctx, instanceId, toRpcEvent(event));
+  }
+  private currentInstanceId(): string {
+    return this.options.getInstanceId?.() ?? this.options.instanceId;
+  }
+  private normalizeInstance(instanceId: string): string {
+    return instanceId === "local" ? this.currentInstanceId() : instanceId;
   }
 }
