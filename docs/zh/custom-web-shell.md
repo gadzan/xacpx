@@ -38,7 +38,7 @@ xacpx web use builtin
 xacpx web reset
 ```
 
-`scaffold` 还支持 `--template minimal|blank` 和 `--activate`。默认模板是 `minimal`；`--activate` 会立即切换，而不是只设置预览目录。
+`scaffold` 还支持 `--template minimal|blank`、`--activate` 和 `--overwrite`。默认模板是 `minimal`；`--activate` 会立即切换，而不是只设置预览目录。除非显式传入 `--overwrite`，否则不会覆盖已有脚手架目录。
 
 ### 状态与文件
 
@@ -162,6 +162,12 @@ SDK 的 `webShell` 对象提供：
 | `resetRelay()` | `DELETE /api/account/web-shell` |
 
 本地状态结果包含 `mode`、`activeDir`、`previewDir`、`webHome` 和 `updatedAt`。Relay 状态见下文。
+
+## 认证与登出
+
+- **本地主机配置 access token：** 未认证的 HTML 导航会收到内置登录工作台，而不是自定义 Shell。`/api/config` 与 `/api/login` 始终是平台路由；登录成功后正常提供自定义 Shell。
+- **Relay：** `/login`、`/invite` 与 `/invite/*` 始终使用内置工作台。登出会删除 Relay 会话 Cookie，并返回 `Clear-Site-Data: "storage"`，要求浏览器清理 Relay 来源的存储。
+- **同源边界：** `Clear-Site-Data` 只作用于返回响应的来源。xacpx 使用独立来源时这是安全的；如果同一来源还托管无关应用，它们的浏览器存储也会被清理。它不会清理其他来源上的自定义 Shell；跨源 Shell 需要自行清理所属来源。
 
 ## 原生 Web Components
 

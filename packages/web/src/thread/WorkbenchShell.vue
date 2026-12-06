@@ -133,7 +133,11 @@ const activeTitle = computed(() => {
 });
 const hasPanes = computed(() => panes.value.length > 0);
 const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
-const safeMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("safe") === "1";
+const safeMode = typeof window !== "undefined" && (
+  new URLSearchParams(window.location.search).get("safe") === "1"
+  || window.location.pathname === "/__rescue"
+  || window.location.pathname.startsWith("/__rescue/")
+);
 const rollbackParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
 const showWebShellRollback = computed(() => safeMode && rollbackParams.get("webShellRollback") === "1");
 const rollbackReason = rollbackParams.get("reason") ?? "";

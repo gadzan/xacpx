@@ -19,8 +19,8 @@ xacpx start
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
-xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | known
-xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate]
+xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | data | known
+xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate] [--overwrite]
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
 xacpx agent | agents  list | add | rm | templates
@@ -89,7 +89,8 @@ xacpx update <name>     # 更新单个目标（本体，或某个具体插件包
 | `xacpx plugin install <npm-spec\|local-path>` | 走插件中心的市场安装路径；路径必须包含 `xacpx-plugin.json` |
 | `xacpx plugin add <package>` | 通过配置管理路径安装频道包 |
 | `xacpx plugin update <name>` | 更新单个已安装插件 |
-| `xacpx plugin remove <name>` / `uninstall <name>` | 取消注册；加 `--purge` 同时删除本地插件源目录 |
+| `xacpx plugin remove <name>` / `uninstall <name>` | 取消注册；加 `--purge` 删除本地源码，加 `--purge-data` 删除私有运行时数据，两者都需显式指定 |
+| `xacpx plugin data <id>` | 输出私有数据目录、是否存在、文件数与字节数 |
 | `xacpx plugin enable <name>` | 启用插件；守护进程在线时立即热重载 |
 | `xacpx plugin disable <name>` | 停用但保留文件；在线时立即热重载 |
 | `xacpx plugin doctor` | 诊断插件安装/加载问题 |
@@ -104,6 +105,8 @@ xacpx restart
 xacpx plugin list
 xacpx plugin disable pomodoro
 xacpx plugin remove pomodoro --purge
+xacpx plugin data pomodoro
+xacpx plugin remove pomodoro --purge --purge-data
 ```
 
 基于注册表的操作都会尝试通过本地 Web RPC 立即同步；守护进程未运行也不影响，注册表已经落盘，下次启动生效。打开 `http://127.0.0.1:7138/?safe=1` 可跳过全部插件前端脚本，同时保留插件中心。清单与市场 RPC 契约见[插件开发](/zh/plugins/development#本地插件包与市场)。
@@ -133,13 +136,14 @@ xacpx restart
 | `xacpx web use builtin` | 回到内置工作台。 |
 | `xacpx web preview <dir>` | 在 `/__preview/` 提供目录预览，不激活。 |
 | `xacpx web reset` | 恢复内置工作台，不删除自定义文件。 |
-| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | 创建 `<coreHome>/web/<name>` 并设为预览；加 `--activate` 可立即激活。 |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate] [--overwrite]` | 创建 `<coreHome>/web/<name>` 并设为预览；加 `--activate` 可立即激活。已有目录必须显式指定 `--overwrite`。 |
 
 ```bash
 xacpx web scaffold my-shell
 xacpx web status
 xacpx web preview <coreHome>/web/my-shell
 xacpx web use <coreHome>/web/my-shell
+xacpx web scaffold my-shell --overwrite
 xacpx web reset
 ```
 

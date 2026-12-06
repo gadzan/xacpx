@@ -36,7 +36,7 @@ xacpx web use builtin
 xacpx web reset
 ```
 
-`scaffold` 支持 `--template minimal|blank` 和 `--activate`。默认 `minimal` 模板包含 `index.html`、`app.js` 和 `style.css`，并自动把新目录设为预览。
+`scaffold` 支持 `--template minimal|blank`、`--activate` 和 `--overwrite`。默认 `minimal` 模板包含 `index.html`、`app.js` 和 `style.css`，并自动把新目录设为预览。已有目录必须显式指定 `--overwrite`。
 
 | 路径 | 内容 |
 |---|---|
@@ -127,6 +127,12 @@ Relay 实例选择顺序为：显式选项、`input.instanceId`、`input.executi
 | `setRelayMode(payload)` | `PUT /api/account/web-shell` |
 | `uploadRelayBundle(payload)` | `PUT /api/account/web-shell/bundle` |
 | `resetRelay()` | `DELETE /api/account/web-shell` |
+
+## 认证与登出
+
+- 本地主机配置 access token 时，未认证的 HTML 导航会收到内置登录工作台，而不是自定义 Shell。`/api/config` 与 `/api/login` 始终是平台路由；登录后加载自定义 Shell。
+- Relay 的 `/login`、`/invite` 与 `/invite/*` 始终使用内置工作台。登出会删除会话 Cookie，并为 Relay 来源返回 `Clear-Site-Data: "storage"`。
+- `Clear-Site-Data` 作用于整个来源。请为 xacpx 使用独立来源；同源无关应用也会丢失浏览器存储。其他来源上的自定义 Shell 需要自行清理存储。
 
 ## 原生 Web Components
 

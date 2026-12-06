@@ -36,7 +36,7 @@ xacpx web use builtin
 xacpx web reset
 ```
 
-`scaffold` supports `--template minimal|blank` and `--activate`. The default `minimal` template includes `index.html`, `app.js`, and `style.css`, and sets the new directory as the preview.
+`scaffold` supports `--template minimal|blank`, `--activate`, and `--overwrite`. The default `minimal` template includes `index.html`, `app.js`, and `style.css`, and sets the new directory as the preview. Existing directories require explicit `--overwrite`.
 
 | Path | Contents |
 |---|---|
@@ -127,6 +127,12 @@ Relay instance selection uses the explicit option, `input.instanceId`, `input.ex
 | `setRelayMode(payload)` | `PUT /api/account/web-shell` |
 | `uploadRelayBundle(payload)` | `PUT /api/account/web-shell/bundle` |
 | `resetRelay()` | `DELETE /api/account/web-shell` |
+
+## Authentication and logout
+
+- A local host with an access token serves the built-in login workbench to unauthenticated HTML navigations, not the custom shell. `/api/config` and `/api/login` stay platform routes; the custom shell loads after login.
+- Relay keeps `/login`, `/invite`, and `/invite/*` on the built-in workbench. Logout deletes the session cookie and returns `Clear-Site-Data: "storage"` for the Relay origin.
+- `Clear-Site-Data` is origin-wide. Use a dedicated xacpx origin; unrelated apps on the same origin would also lose browser storage. A custom shell on another origin must clear its own storage separately.
 
 ## Native Web Components
 

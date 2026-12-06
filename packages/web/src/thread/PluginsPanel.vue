@@ -261,13 +261,44 @@ async function scaffoldShell(): Promise<void> {
 async function previewShell(): Promise<void> {
   shellBusy.value = true;
   shellError.value = null;
+  let pendingPreview: Window | null = null;
   try {
     if (shellHostMode.value === "local" && shellClient) {
       const dir = shellDir.value.trim() || shellDirectory();
       if (dir) await shellClient.webShell.preview(dir);
+      window.open("/__preview/", "_blank", "noopener,noreferrer");
+      return;
     }
-    window.open("/__preview/", "_blank", "noopener,noreferrer");
-  } catch (cause) { shellError.value = cause instanceof Error ? cause.message : String(cause); }
+
+    const previewMode = shellStatus.value?.previewMode;
+    const needsPreviewTarget = shellHostMode.value === "relay"
+      && (previewMode === undefined || previewMode === "none" || previewMode === "");
+    if (!needsPreviewTarget) {
+      window.open("/__preview/", "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (!shellClient) throw new Error("Web Shell is still loading");
+
+    const instanceId = shellInstanceId.value.trim();
+    const hasBundle = typeof shellStatus.value?.bundleFiles === "number" && shellStatus.value.bundleFiles > 0;
+    if (!instanceId && !hasBundle) throw new Error("Select an online instance before previewing");
+
+    // Open during the click gesture, then navigate after the account target is
+    // configured. Browsers otherwise block the delayed window.open().
+    const previewWindow = window.open("about:blank", "_blank");
+    pendingPreview = previewWindow;
+    if (previewWindow) previewWindow.opener = null;
+    await shellClient.webShell.setRelayMode(hasBundle && !instanceId
+      ? { previewMode: "bundle" }
+      : { previewMode: "instance", previewInstanceId: instanceId });
+    await loadWebShell();
+    if (previewWindow) previewWindow.location.href = "/__preview/";
+    else window.open("/__preview/", "_blank", "noopener,noreferrer");
+    pendingPreview = null;
+  } catch (cause) {
+    pendingPreview?.close();
+    shellError.value = cause instanceof Error ? cause.message : String(cause);
+  }
   finally { shellBusy.value = false; }
 }
 async function resetShell(): Promise<void> {

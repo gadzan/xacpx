@@ -19,8 +19,8 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
-xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | known
-xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate]
+xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | data | known
+xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate] [--overwrite]
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
 xacpx agent | agents  list | add | rm | templates
@@ -89,7 +89,8 @@ When several bots share a channel, `--account <id>` selects which account a `sho
 | `xacpx plugin install <npm-spec\|local-path>` | Install through Plugin Center's market path. A path must contain `xacpx-plugin.json` |
 | `xacpx plugin add <package>` | Install a channel package through the config-managed path |
 | `xacpx plugin update <name>` | Update a single installed plugin |
-| `xacpx plugin remove <name>` / `uninstall <name>` | Unregister a plugin. Add `--purge` to delete a local plugin's source directory |
+| `xacpx plugin remove <name>` / `uninstall <name>` | Unregister a plugin. Add `--purge` to delete local source and `--purge-data` to delete private runtime data; both are opt-in |
+| `xacpx plugin data <id>` | Print the private data directory, existence, file count, and bytes |
 | `xacpx plugin enable <name>` | Enable an installed plugin and hot-reload it when the daemon is online |
 | `xacpx plugin disable <name>` | Disable without removing it, and hot-reload when online |
 | `xacpx plugin doctor` | Diagnose plugin installation/load issues |
@@ -104,6 +105,8 @@ xacpx restart
 xacpx plugin list
 xacpx plugin disable pomodoro
 xacpx plugin remove pomodoro --purge
+xacpx plugin data pomodoro
+xacpx plugin remove pomodoro --purge --purge-data
 ```
 
 Registry-backed operations try a hot sync through the local Web RPC. If the daemon is stopped, the registry change is already on disk and applies on the next start. Open `http://127.0.0.1:7138/?safe=1` to skip every plugin frontend script while keeping Plugin Center available. See [Plugin Development](/plugins/development#local-plugin-packages-and-the-market) for the manifest and market RPC contract.
@@ -133,13 +136,14 @@ See [Channel Management](/guide/channel-management) for the end-to-end flow and 
 | `xacpx web use builtin` | Return to the built-in workbench. |
 | `xacpx web preview <dir>` | Serve a directory at `/__preview/` without activating it. |
 | `xacpx web reset` | Restore the built-in workbench without deleting custom files. |
-| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | Create `<coreHome>/web/<name>` and set it as preview, or activate immediately with `--activate`. |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate] [--overwrite]` | Create `<coreHome>/web/<name>` and set it as preview, or activate immediately with `--activate`. Existing directories require explicit `--overwrite`. |
 
 ```bash
 xacpx web scaffold my-shell
 xacpx web status
 xacpx web preview <coreHome>/web/my-shell
 xacpx web use <coreHome>/web/my-shell
+xacpx web scaffold my-shell --overwrite
 xacpx web reset
 ```
 

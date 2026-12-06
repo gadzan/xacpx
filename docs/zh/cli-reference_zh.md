@@ -26,12 +26,12 @@ xacpx start
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | 管理频道；多个 bot 共用一个频道时，用 `--account <id>` 指定其中一个（多 bot） |
 | `xacpx channel login weixin` | 通过二维码配对可选的微信频道 |
 | `xacpx channel logout weixin` | 清除已保存的微信登录 |
-| `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|known` | 管理插件：列出/安装/更新/删除、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
+| `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|data\|known` | 管理插件：列出/安装/更新/删除、检查私有数据、启用停用、运行 `doctor`，或用 `known` 查看官方包清单 |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | 安装、添加并配对可选的微信频道 |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | 安装并添加元宝频道，会提示输入元宝 appKey/appSecret |
 | `xacpx channel add web --port 8080` | 持久化显式 Web 频道配置；支持 `--host`、`--port`、`--token`、`--no-terminal`，并覆盖自动默认值 |
-| `xacpx web status\|use <dir\|builtin>\|preview <dir>\|reset\|scaffold <name> [--template minimal\|blank] [--activate]` | 直接管理可替换的 Custom Web Shell 状态，支持离线救砖 |
+| `xacpx web status\|use <dir\|builtin>\|preview <dir>\|reset\|scaffold <name> [--template minimal\|blank] [--activate] [--overwrite]` | 直接管理可替换的 Custom Web Shell 状态，支持离线救砖 |
 | `xacpx doctor` | 运行环境诊断 |
 | `xacpx version` | 查看当前版本 |
 | `xacpx agent list` | 查看本机已注册的 agent |
@@ -72,14 +72,18 @@ xacpx ws rm backend
 | `xacpx plugin install <npm-spec\|local-path>` | 走与插件中心相同的安装路径。路径必须指向包含 `xacpx-plugin.json` 的目录；npm 包可带精确 `@version`。 |
 | `xacpx plugin disable <id>` | 保留包与文件，写入 `enabled: false`；守护进程在线时立即热重载。 |
 | `xacpx plugin enable <id>` | 写入 `enabled: true` 并热重载。 |
-| `xacpx plugin remove <id>` / `xacpx plugin uninstall <id>` | 取消注册并移除 npm 包。本地插件的源目录默认保留，除非加上 `--purge`。 |
-| `xacpx plugin remove <id> --purge` | 同时删除本地插件源目录，用于彻底丢弃私有插件。 |
+| `xacpx plugin remove <id>` / `xacpx plugin uninstall <id>` | 取消注册并移除 npm 包。本地插件源目录与私有运行时数据默认保留，除非显式清除。 |
+| `xacpx plugin remove <id> --purge` | 同时删除本地插件源目录；私有运行时数据仍保留。 |
+| `xacpx plugin remove <id> --purge-data` | 同时删除 `<coreHome>/plugin-data/<id>/`。只有确定彻底丢弃插件时才与 `--purge` 一起使用。 |
+| `xacpx plugin data <id>` | 不打开数据库，直接输出私有数据目录、是否存在、文件数与总字节数。 |
 
 ```bash
 # 白屏急救不依赖工作台或守护进程
 xacpx plugin list
 xacpx plugin disable pomodoro
 xacpx plugin remove pomodoro --purge
+xacpx plugin data pomodoro
+xacpx plugin remove pomodoro --purge --purge-data
 
 # 安装官方包、任意 npm 包或本地目录
 xacpx plugin install @ganglion/xacpx-channel-feishu
@@ -101,13 +105,16 @@ xacpx plugin install ./plugins/pomodoro
 | `xacpx web use builtin` | 清除自定义激活状态，回到内置工作台。 |
 | `xacpx web preview <dir>` | 在 `/__preview/` 提供目录预览，不激活。 |
 | `xacpx web reset` | 恢复内置工作台，不删除自定义源码文件。 |
-| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | 创建 `<coreHome>/web/<name>`。默认模板为 `minimal`；未指定 `--activate` 时只设置预览。 |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate] [--overwrite]` | 创建 `<coreHome>/web/<name>`。默认模板为 `minimal`；未指定 `--activate` 时只设置预览。除非显式传入 `--overwrite`，否则不会覆盖已有目录。 |
 
 ```bash
 xacpx web scaffold my-shell
 xacpx web status
 xacpx web preview <coreHome>/web/my-shell
 xacpx web use <coreHome>/web/my-shell
+
+# 只有确认可以替换文件时，才重建已有脚手架
+xacpx web scaffold my-shell --overwrite
 
 # 离线救砖：不依赖 Web UI，也不要求 daemon 正在运行
 xacpx web reset

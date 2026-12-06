@@ -28,12 +28,12 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
 | `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |
-| `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|known` | Manage plugins: list/install/update/remove, toggle, run `doctor`, or list official packages with `known` |
+| `xacpx plugin list\|add\|install\|update\|remove\|uninstall\|enable\|disable\|doctor\|data\|known` | Manage plugins: list/install/update/remove, inspect private data, toggle, run `doctor`, or list official packages with `known` |
 | `xacpx plugin add @ganglion/xacpx-channel-weixin && xacpx channel add weixin && xacpx channel login weixin` | Install, add, and pair the optional WeChat channel |
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | Install and add the Feishu channel; prompts for Feishu app credentials |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | Install and add the Yuanbao channel; prompts for Yuanbao appKey/appSecret |
 | `xacpx channel add web --port 8080` | Persist an explicit Web channel config; accepts `--host`, `--port`, `--token`, `--no-terminal`, and overrides the automatic default |
-| `xacpx web status\|use <dir\|builtin>\|preview <dir>\|reset\|scaffold <name> [--template minimal\|blank] [--activate]` | Manage the replaceable Custom Web Shell directly from disk, including offline recovery |
+| `xacpx web status\|use <dir\|builtin>\|preview <dir>\|reset\|scaffold <name> [--template minimal\|blank] [--activate] [--overwrite]` | Manage the replaceable Custom Web Shell directly from disk, including offline recovery |
 | `xacpx doctor` | Run environment diagnostics |
 | `xacpx version` | Show the current version |
 | `xacpx agent list` | List agents registered on this machine |
@@ -74,14 +74,18 @@ xacpx ws rm backend
 | `xacpx plugin install <npm-spec\|local-path>` | Install through the same market path as Plugin Center. A path must point to a directory containing `xacpx-plugin.json`; a package spec may include an exact `@version`. |
 | `xacpx plugin disable <id>` | Keep the package and files, write `enabled: false`, and hot-reload the plugin when the daemon is running. |
 | `xacpx plugin enable <id>` | Write `enabled: true` and hot-reload it. |
-| `xacpx plugin remove <id>` / `xacpx plugin uninstall <id>` | Unregister the plugin and remove an npm package. A local plugin's source directory stays unless you add `--purge`. |
-| `xacpx plugin remove <id> --purge` | Also delete a local plugin's source directory. Use this when you want to discard a private plugin completely. |
+| `xacpx plugin remove <id>` / `xacpx plugin uninstall <id>` | Unregister the plugin and remove an npm package. A local plugin's source directory and private runtime data stay unless you explicitly purge them. |
+| `xacpx plugin remove <id> --purge` | Also delete a local plugin's source directory. Private runtime data is still kept. |
+| `xacpx plugin remove <id> --purge-data` | Also delete `<coreHome>/plugin-data/<id>/`. Combine with `--purge` only when discarding the plugin completely. |
+| `xacpx plugin data <id>` | Print the private data directory, whether it exists, file count, and total bytes without opening the database. |
 
 ```bash
 # A white-screen rescue does not depend on the workbench or daemon
 xacpx plugin list
 xacpx plugin disable pomodoro
 xacpx plugin remove pomodoro --purge
+xacpx plugin data pomodoro
+xacpx plugin remove pomodoro --purge --purge-data
 
 # Install an official package, any npm spec, or a local directory
 xacpx plugin install @ganglion/xacpx-channel-feishu
@@ -103,13 +107,16 @@ Open `http://127.0.0.1:7138/?safe=1` to skip every plugin frontend script and st
 | `xacpx web use builtin` | Clear the custom activation and return to the built-in workbench. |
 | `xacpx web preview <dir>` | Serve a directory at `/__preview/` without activating it. |
 | `xacpx web reset` | Restore the built-in workbench without deleting custom source files. |
-| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | Create `<coreHome>/web/<name>`. The default template is `minimal`; the new directory becomes the preview unless `--activate` is set. |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate] [--overwrite]` | Create `<coreHome>/web/<name>`. The default template is `minimal`; the new directory becomes the preview unless `--activate` is set. Existing directories are never overwritten unless `--overwrite` is explicit. |
 
 ```bash
 xacpx web scaffold my-shell
 xacpx web status
 xacpx web preview <coreHome>/web/my-shell
 xacpx web use <coreHome>/web/my-shell
+
+# Recreate an existing scaffold only when its files may be replaced
+xacpx web scaffold my-shell --overwrite
 
 # Offline rescue: no Web UI or running daemon is required
 xacpx web reset

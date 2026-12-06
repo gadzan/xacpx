@@ -236,6 +236,20 @@ describe("WorkbenchShell", () => {
     expect(wrapper.get('[data-test="web-shell-rollback"]').text()).toContain("ready-timeout");
   });
 
+  it("treats the rescue path as safe mode and never loads plugin assets", async () => {
+    window.history.replaceState({}, "", "/__rescue");
+    const { fake, wrapper } = await mountShell();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    host.rootApp.value = { pluginId: "web", render: () => {} };
+    await nextTick();
+    await flushPromises();
+
+    expect(fake.calls.some((call) => call.name === "plugins.list")).toBe(false);
+    expect(wrapper.find('[data-test="root-app"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="workbench-safe-mode"]').exists()).toBe(true);
+  });
+
   it("restores the built-in Web Shell from the rollback banner", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
