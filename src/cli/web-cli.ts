@@ -42,10 +42,12 @@ export async function handleWebCli(args: string[], deps: WebCliDeps = {}): Promi
         if (!name) return usage(print);
         let template: "minimal" | "blank" = "minimal";
         let activate = false;
+        let overwrite = false;
         const rest = args.slice(2);
         for (let i = 0; i < rest.length; i += 1) {
           const arg = rest[i]!;
           if (arg === "--activate") activate = true;
+          else if (arg === "--overwrite") overwrite = true;
           else if (arg === "--template") {
             const value = rest[++i];
             if (value !== "minimal" && value !== "blank") return usage(print);
@@ -56,7 +58,7 @@ export async function handleWebCli(args: string[], deps: WebCliDeps = {}): Promi
             template = value;
           } else return usage(print);
         }
-        const result = await service.scaffold({ name, template, activate });
+        const result = await service.scaffold({ name, template, activate, overwrite });
         print(JSON.stringify(result, null, 2));
         return 0;
       }

@@ -34,8 +34,14 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function eventLine(event: ThreadEvent): string | undefined {
+  const payload = record(event.payload);
+  if (event.kind === "turn.settled") {
+    const result = record(payload.result);
+    const text = typeof result.text === "string" ? result.text : payload.text;
+    return typeof text === "string" && text.trim() ? `assistant: ${text.trim()}` : undefined;
+  }
   if (event.kind !== "message") return undefined;
-  const text = record(event.payload).text;
+  const text = payload.text;
   return typeof text === "string" && text.trim() ? `${event.actor}: ${text.trim()}` : undefined;
 }
 
@@ -48,29 +54,45 @@ function currentTurnStart(events: readonly ThreadEvent[], scope: PluginTurnScope
   return start;
 }
 
+interface MemoryPrefix {
+  text: string;
+  /** Cursor can advance here only when no older message was skipped for budget. */
+  throughSeq: number;
+}
+
 function buildMemoryText(
   events: readonly ThreadEvent[],
   scope: PluginTurnScope,
   original: string,
   beforeSeq: number,
-): string | undefined {
+  cursor: number,
+  boundary: number,
+): MemoryPrefix | undefined {
   const header = "[Conversation memory]\n";
   const footer = "\n[End conversation memory]\n\n";
   const available = Math.min(MEMORY_CHAR_BUDGET, MAX_HOOK_INPUT_CHARS - original.length) - header.length - footer.length;
   if (available <= 0) return undefined;
   const lines: string[] = [];
   let used = 0;
+  let skipped = false;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!;
     if (event.seq >= beforeSeq || event.turnId === scope.turnId) continue;
     const line = eventLine(event);
     if (!line) continue;
     const cost = line.length + (lines.length > 0 ? 1 : 0);
-    if (used + cost > available) break;
+    if (used + cost > available) {
+      skipped = true;
+      break;
+    }
     lines.unshift(line);
     used += cost;
   }
-  return lines.length > 0 ? `${header}${lines.join("\n")}${footer}` : undefined;
+  if (lines.length === 0) return undefined;
+  // Events are read newest-first, so a budget break skips older messages. The
+  // cursor must not move past them or they could never be replayed.
+  const throughSeq = skipped ? cursor : memoryBoundary(events, scope, cursor, boundary, beforeSeq);
+  return { text: `${header}${lines.join("\n")}${footer}`, throughSeq };
 }
 
 /** Never advance past the current turn's first event, or its message would be lost. */
@@ -124,18 +146,15 @@ export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {})
       return;
     }
     const beforeSeq = currentTurnStart(snapshot.events, event);
-    const prefix = buildMemoryText(snapshot.events, event, event.input.text, beforeSeq);
-    if (snapshot.events.length === 0) return;
-    const boundary = memoryBoundary(snapshot.events, event, snapshot.cursor, snapshot.throughSeq, beforeSeq);
-    if (prefix) {
-      event.input.text = prefix + event.input.text;
-      event.annotations.memoryExpectedCursor = snapshot.cursor;
-      event.annotations.memoryThroughSeq = boundary;
-    }
+    const prefix = buildMemoryText(snapshot.events, event, event.input.text, beforeSeq, snapshot.cursor, snapshot.throughSeq);
+    if (!prefix || snapshot.events.length === 0) return;
+    event.input.text = prefix.text + event.input.text;
+    event.annotations.memoryExpectedCursor = snapshot.cursor;
+    event.annotations.memoryThroughSeq = prefix.throughSeq;
     bounds.set(event.attemptId, {
       scope: event,
       expectedCursor: snapshot.cursor,
-      throughSeq: boundary,
+      throughSeq: prefix.throughSeq,
     });
     while (bounds.size > MAX_PENDING) bounds.delete(bounds.keys().next().value!);
   };

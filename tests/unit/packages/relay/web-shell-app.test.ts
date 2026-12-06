@@ -307,3 +307,18 @@ test("instance shells, preview bundles, schema introspection, and offline rollba
     await cleanup(root, db);
   }
 });
+
+test("relay logout clears both the session cookie and browser storage", async () => {
+  const { root, db, app, cookieA } = await setup();
+  try {
+    const response = await app.request("/api/logout", {
+      method: "POST",
+      headers: { cookie: cookieA },
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("clear-site-data")).toBe('"storage"');
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+  } finally {
+    await cleanup(root, db);
+  }
+});

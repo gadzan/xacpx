@@ -245,6 +245,7 @@ class PluginStorageImpl implements PluginStorageHandle {
 
   resolve(relPath: string): string {
     this.assertOpen();
+    assertNotSymlink(this.dataDir);
     const target = join(this.dataDir, ...safeRelativePath(relPath));
     if (!isInside(realPathWithMissing(this.dataDir), realPathWithMissing(target))) {
       throw new Error("plugin storage path escapes the plugin data directory");
@@ -333,10 +334,20 @@ export function defaultPluginDataRoot(home = homedir()): string {
   return join(coreHomeDir(home), "plugin-data");
 }
 
+function assertNotSymlink(path: string): void {
+  try {
+    if (lstatSync(path).isSymbolicLink()) throw new Error(`plugin data directory must not be a symlink: ${path}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
 function storageTarget(rootDir: string, pluginId: string): string {
   assertPluginId(pluginId);
+  const root = realPathWithMissing(rootDir);
   const target = join(rootDir, pluginId);
-  if (!isInside(realPathWithMissing(rootDir), realPathWithMissing(target))) {
+  assertNotSymlink(target);
+  if (!isInside(root, realPathWithMissing(target))) {
     throw new Error("plugin data directory escapes the storage root");
   }
   return target;
@@ -348,19 +359,19 @@ export async function inspectPluginStorage(rootDir: string, pluginId: string): P
     const root = await readdir(dataDir, { withFileTypes: true });
     let files = 0;
     let bytes = 0;
-    const walk = async (entries: Dirent[]): Promise<void> => {
+    const walk = async (dir: string, entries: Dirent[]): Promise<void> => {
       for (const entry of entries) {
-        const full = join(dataDir, entry.name);
+        const full = join(dir, entry.name);
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
-          await walk(await readdir(full, { withFileTypes: true }));
+          await walk(full, await readdir(full, { withFileTypes: true }));
         } else if (entry.isFile()) {
           files += 1;
           bytes += lstatSync(full).size;
         }
       }
     };
-    await walk(root);
+    await walk(dataDir, root);
     return { pluginId, dataDir, exists: true, files, bytes };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { pluginId, dataDir, exists: false, files: 0, bytes: 0 };
@@ -401,15 +412,14 @@ export class PluginStorageManager {
   }
 
   create(pluginId: string): PluginStorageHandle {
-    assertPluginId(pluginId);
-    const storage = new PluginStorageImpl(pluginId, join(this.rootDir(), pluginId), this.ephemeral, () => this.storages.delete(storage));
+    const dataDir = storageTarget(this.rootDir(), pluginId);
+    const storage = new PluginStorageImpl(pluginId, dataDir, this.ephemeral, () => this.storages.delete(storage));
     this.storages.add(storage);
     return storage;
   }
 
   storageDir(pluginId: string): string {
-    assertPluginId(pluginId);
-    return join(this.rootDir(), pluginId);
+    return storageTarget(this.rootDir(), pluginId);
   }
 
   inspect(pluginId: string): Promise<PluginStorageInspection> {

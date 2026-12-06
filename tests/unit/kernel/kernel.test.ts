@@ -167,6 +167,35 @@ test("plugins.list and plugins.set are the same manifest RPCs the UI calls", asy
   }
 });
 
+test("plugins.list follows custom RPC prefixes declared by a plugin", async () => {
+  const kernel = await createXacpxKernel({ runtime: { createEngine: fakeRuntime().createEngine } });
+  const demo = (ctx: import("cordis").Context) => {
+    const ping = (name: string) => ctx.rpc.register(
+      defineRpc(name, "demo", s.object({}), s.object({ ok: s.boolean() })),
+      () => ({ ok: true }),
+    );
+    ping("plugin.demo.echo");
+    ping("plugin.acme.ping");
+  };
+  demo.inject = ["rpc"];
+  try {
+    kernel.plugins.register({
+      id: "demo",
+      name: "Demo",
+      component: demo,
+      rpcPrefixes: ["plugin.acme."],
+    });
+    await kernel.plugins.set("demo", true);
+    const listed = await kernel.rpc.dispatch("plugins.list", {}) as {
+      plugins: Array<{ id: string; rpcs: Array<{ name: string }> }>;
+    };
+    expect(listed.plugins[0]?.rpcs.map((rpc) => rpc.name).sort())
+      .toEqual(["plugin.acme.ping", "plugin.demo.echo"]);
+  } finally {
+    await kernel.stop();
+  }
+});
+
 test("a failing setup disposes the runtime it already started", async () => {
   const runtime = fakeRuntime();
   await expect(createXacpxKernel({

@@ -106,6 +106,35 @@ test("plugin market installs a local plugin, serves confined assets, reloads its
   }
 });
 
+test("plugin market refuses to install or uninstall official built-in plugins", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-market-builtin-"));
+  const official = join(root, "official");
+  mkdirSync(official, { recursive: true });
+  writeFileSync(join(official, "xacpx-plugin.json"), JSON.stringify({
+    id: "plugin-router", name: "Router", version: "1.0.0", server: "server.mjs",
+  }));
+  writeFileSync(join(official, "server.mjs"), "export default function plugin() {}\n");
+  const kernel = await boot(root);
+  try {
+    await expect(kernel.rpc.dispatch("plugin.market.install", {
+      instanceId: "i1",
+      kind: "local",
+      path: official,
+    })).rejects.toMatchObject({ code: "builtin-plugin-protected" });
+    expect((await readPluginRegistry(join(root, "plugins"))).plugins["plugin-router"]).toBeUndefined();
+    expect(kernel.plugins.has("plugin-router")).toBe(true);
+
+    for (const pluginId of ["plugin-router", "plugin-persona-bot"]) {
+      await expect(kernel.rpc.dispatch("plugin.market.uninstall", { instanceId: "i1", pluginId }))
+        .rejects.toMatchObject({ code: "builtin-plugin-protected" });
+      expect(kernel.plugins.has(pluginId)).toBe(true);
+    }
+  } finally {
+    await kernel.stop();
+    removeTempHome(root);
+  }
+});
+
 test("plugin market installs an npm package into the managed plugin home", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-market-npm-"));
   const packageName = "xacpx-channel-demo";

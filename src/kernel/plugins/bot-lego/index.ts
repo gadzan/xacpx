@@ -31,9 +31,33 @@ export function officialBotPluginDefinitions(options: OfficialBotPluginsOptions 
   const topic = Object.assign((ctx: Context) => pluginTopic(ctx, config), { inject: pluginTopic.inject });
   return [
     { id: ROUTER_PLUGIN_ID, name: "Router", version: "1.0.0", component: pluginRouter },
-    { id: PERSONA_BOT_PLUGIN_ID, name: "Persona Bot", version: "1.0.0", component: persona },
-    { id: MEMORY_PLUGIN_ID, name: "Memory", version: "1.0.0", component: memory },
-    { id: GROUP_PLUGIN_ID, name: "Group", version: "1.0.0", component: group },
-    { id: TOPIC_PLUGIN_ID, name: "Topic", version: "1.0.0", component: topic },
+    {
+      id: PERSONA_BOT_PLUGIN_ID,
+      name: "Persona Bot",
+      version: "1.0.0",
+      component: persona,
+      rpcPrefixes: ["plugin.persona_bot."],
+    },
+    {
+      id: MEMORY_PLUGIN_ID,
+      name: "Memory",
+      version: "1.0.0",
+      component: memory,
+      rpcPrefixes: ["plugin.memory."],
+    },
+    {
+      id: GROUP_PLUGIN_ID,
+      name: "Group",
+      version: "1.0.0",
+      component: group,
+      rpcPrefixes: ["plugin.group."],
+    },
+    {
+      id: TOPIC_PLUGIN_ID,
+      name: "Topic",
+      version: "1.0.0",
+      component: topic,
+      rpcPrefixes: ["plugin.topic."],
+    },
   ];
 }

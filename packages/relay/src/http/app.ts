@@ -395,6 +395,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     const token = getCookie(c, SESSION_COOKIE);
     if (token) deps.accounts.deleteWebSession(token);
     deleteCookie(c, SESSION_COOKIE, { path: "/" });
+    c.header("Clear-Site-Data", '"storage"');
     return c.json({ ok: true });
   });
 

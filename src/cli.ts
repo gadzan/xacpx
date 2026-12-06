@@ -1298,6 +1298,7 @@ async function createPluginCliDeps(input: {
       return { state: "stopped" as const };
     },
     restartDaemon: async () => await restartDaemonCli(controller, input.print),
+    pluginDataRoot: join(dirname(resolveConfigPathForCurrentEnv()), "plugin-data"),
   };
   return { ...base, ...input.overrides };
 }

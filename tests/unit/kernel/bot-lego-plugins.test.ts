@@ -197,9 +197,21 @@ describe("official Bot Lego plugins", () => {
   test("router is the default provider and follows plugin enable/disable", async () => {
     const { boot } = await start();
     const port = routing(boot);
-    const listed = await boot.rpc.dispatch("plugins.list", {}) as { plugins: Array<{ id: string; enabled: boolean }> };
+    const listed = await boot.rpc.dispatch("plugins.list", {}) as {
+      plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }>;
+    };
     expect(listed.plugins).toHaveLength(5);
     expect(listed.plugins.every((plugin) => plugin.enabled)).toBe(true);
+    const rpcNames = (pluginId: string) => listed.plugins.find((plugin) => plugin.id === pluginId)
+      ?.rpcs.map((rpc) => rpc.name) ?? [];
+    expect(rpcNames("plugin-persona-bot")).toEqual(expect.arrayContaining([
+      "plugin.persona_bot.presets", "plugin.persona_bot.create",
+    ]));
+    expect(rpcNames("plugin-memory")).toContain("plugin.memory.status");
+    expect(rpcNames("plugin-group")).toEqual(expect.arrayContaining([
+      "plugin.group.templates", "plugin.group.create",
+    ]));
+    expect(rpcNames("plugin-topic")).toContain("plugin.topic.create");
 
     expect(await port.decide(routeSnapshot({ kind: "direct", target: { agent: "beta" } })))
       .toEqual({ kind: "select", memberIds: ["m-beta"] });
