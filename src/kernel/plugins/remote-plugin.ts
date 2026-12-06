@@ -11,6 +11,8 @@ export interface RemoteAgent {
 
 export interface RemotePluginOptions {
   listInstances?: (includeOffline: boolean) => RuntimeStatus[] | Promise<RuntimeStatus[]>;
+  /** The kernel's own instance, so local discovery never depends on a relay transport. */
+  localInstance?: () => RuntimeStatus;
   /** Must query the target instance; missing means remote discovery is unavailable. */
   listAgents?: (executionInstanceId: string) => Promise<readonly RemoteAgent[]>;
 }
@@ -21,8 +23,19 @@ export interface RemotePluginOptions {
  */
 export const remotePlugin: KernelPlugin<RemotePluginOptions> = (ctx, options = {}) => {
   ctx.rpc.register(CORE_RPCS["remote.instances.list"], async (input) => {
-    if (!options.listInstances) return { instances: [] };
-    const instances = await options.listInstances(input.includeOffline === true);
+    const local = options.localInstance?.();
+    const discovered = options.listInstances
+      ? await options.listInstances(input.includeOffline === true)
+      : [];
+    const seen = new Set(local ? [local.instanceId] : []);
+    const instances = [
+      ...(local ? [local] : []),
+      ...discovered.filter((instance) => {
+        if (seen.has(instance.instanceId)) return false;
+        seen.add(instance.instanceId);
+        return true;
+      }),
+    ];
     return { instances: instances.filter((instance) => input.includeOffline === true || instance.online) };
   });
 

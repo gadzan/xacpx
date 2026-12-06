@@ -293,6 +293,8 @@ export interface ChannelStartInput {
    * `POST /api/rpc` and `/ws/rpc` over it; text-only channels ignore it.
    */
   rpcGateway?: RpcGatewayPort;
+  /** Current local kernel instance id, so structured channels can align aliases. */
+  getInstanceId?: () => string;
   /** A-side Relay transport + authenticated instance identity, when connected. */
   remoteAgentTransportReady?: (input: {
     transport: RemoteSessionTransport;

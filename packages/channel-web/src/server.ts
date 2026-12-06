@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 
 import { getRequestListener } from "@hono/node-server";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 
 import { createLocalWebApp, SESSION_COOKIE, type LocalWebApp, type LocalWebAppOptions } from "./app.js";
 import { hostHeaderAllowed, originAllowed } from "./security.js";
@@ -13,7 +13,19 @@ export interface LocalWebServer {
 }
 
 export async function startLocalWebServer(options: LocalWebAppOptions): Promise<LocalWebServer> {
-  const local = createLocalWebApp(options);
+  const socketsBySession = new Map<string, Set<WebSocket>>();
+  const local = createLocalWebApp({
+    ...options,
+    onSessionClosed: (session) => {
+      options.onSessionClosed?.(session);
+      const sockets = socketsBySession.get(session);
+      if (!sockets) return;
+      socketsBySession.delete(session);
+      for (const ws of sockets) {
+        if (ws.readyState === ws.OPEN) ws.close(1000, "logged-out");
+      }
+    },
+  });
   const server = createServer(getRequestListener(local.app.fetch));
   const rpcSockets = new WebSocketServer({ noServer: true });
 
@@ -37,10 +49,24 @@ export async function startLocalWebServer(options: LocalWebAppOptions): Promise<
       return;
     }
     rpcSockets.handleUpgrade(request, socket, head, (ws) => {
+      if (session) {
+        let sockets = socketsBySession.get(session);
+        if (!sockets) {
+          sockets = new Set();
+          socketsBySession.set(session, sockets);
+        }
+        sockets.add(ws);
+      }
       const unsubscribe = rpc.subscribe((event) => {
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
       });
-      ws.on("close", unsubscribe);
+      ws.on("close", () => {
+        unsubscribe();
+        if (!session) return;
+        const sockets = socketsBySession.get(session);
+        sockets?.delete(ws);
+        if (sockets?.size === 0) socketsBySession.delete(session);
+      });
     });
   });
 

@@ -46,6 +46,8 @@ export type BridgeRuntime = Pick<MessageChannelRuntime, "id" | "start"> & {
 export interface ChannelBridgeOptions {
   instanceId: string;
   workspace: { id: string; name: string; cwd: string };
+  /** Structured start fields forwarded to every channel runtime. */
+  startInput?: Omit<ChannelStartInput, "agent" | "abortSignal" | "logger">;
   agent?: string;
   driver?: string;
   logger?: ReturnType<typeof createNoopAppLogger>;
@@ -155,6 +157,7 @@ export class ChannelBridge extends Service {
     this.runtimes.set(runtime.id, { runtime, controller });
     try {
       await runtime.start({
+        ...this.options.startInput,
         agent: this.agentFor(runtime.id),
         abortSignal: controller.signal,
         logger: this.options.logger ?? createNoopAppLogger(),
