@@ -38,7 +38,7 @@ xacpx web use builtin
 xacpx web reset
 ```
 
-`scaffold` also accepts `--template minimal|blank` and `--activate`. The default template is `minimal`; `--activate` switches to it immediately instead of only setting the preview directory.
+`scaffold` also accepts `--template minimal|blank`, `--activate`, and `--overwrite`. The default template is `minimal`; `--activate` switches to it immediately instead of only setting the preview directory. An existing scaffold directory is never overwritten unless `--overwrite` is explicit.
 
 ### State and files
 
@@ -162,6 +162,12 @@ The SDK's `webShell` object exposes:
 | `resetRelay()` | `DELETE /api/account/web-shell` |
 
 The local status result contains `mode`, `activeDir`, `previewDir`, `webHome`, and `updatedAt`. Relay status is described below.
+
+## Authentication and logout
+
+- **Local host with an access token:** an unauthenticated HTML navigation receives the built-in login workbench, not the custom shell. `/api/config` and `/api/login` remain platform routes; after a successful login, the custom shell is served normally.
+- **Relay:** `/login`, `/invite`, and `/invite/*` always use the built-in workbench. Logout deletes the Relay session cookie and returns `Clear-Site-Data: "storage"`, asking the browser to clear storage for the Relay origin.
+- **Same-origin boundary:** `Clear-Site-Data` applies to the origin that returned the response. It is safe when xacpx has a dedicated origin; unrelated applications hosted on the same origin would also have their browser storage cleared. It does not clear storage for a custom shell hosted on another origin, so a cross-origin shell must clear its own origin when needed.
 
 ## Native Web Components
 

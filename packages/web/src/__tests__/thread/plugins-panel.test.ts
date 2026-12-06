@@ -249,6 +249,43 @@ describe("PluginsPanel", () => {
     expect(wrapper.emitted("createWebShellWithAgent")).toHaveLength(1);
   });
 
+  it("configures a missing Relay preview target before opening the preview", async () => {
+    let previewMode = "none";
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      calls.push({ method, url, body });
+      if (url === "/api/config") return response({ hostMode: "relay" });
+      if (url === "/api/instances") return response({ ok: true, data: { instances: [
+        { id: "i1", name: "Laptop", online: true },
+      ] } });
+      if (url === "/api/account/web-shell" && method === "PUT") {
+        const input = JSON.parse(String(body)) as { previewMode?: string; previewInstanceId?: string };
+        previewMode = input.previewMode ?? previewMode;
+        return response({ mode: "builtin", previewMode, previewInstanceId: input.previewInstanceId });
+      }
+      return response({ mode: "builtin", previewMode, bundleFiles: 0 });
+    }));
+    const previewWindow = { opener: {}, location: { href: "" } };
+    const open = vi.fn(() => previewWindow);
+    vi.stubGlobal("open", open);
+
+    const { store } = setup();
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1", webShellEnabled: true, hostMode: "relay" } });
+    await flushPromises();
+    await wrapper.get('[data-test="plugins-tab-web-shell"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.get('[data-test="web-shell-preview"]').trigger("click");
+    await flushPromises();
+    const put = calls.find((call) => call.method === "PUT" && call.url === "/api/account/web-shell");
+    expect(JSON.parse(String(put?.body))).toEqual({ previewMode: "instance", previewInstanceId: "i1" });
+    expect(open).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(previewWindow.location.href).toBe("/__preview/");
+  });
+
   it("manages a per-account Relay custom Web Shell", async () => {
     let selected = "i1";
     let mode = "instance";

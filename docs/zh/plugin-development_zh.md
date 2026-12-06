@@ -163,6 +163,78 @@ const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
 
 > 内核 block 可以在 in-tree 注册、由嵌入方注册，或通过插件中心从 npm / 本地目录安装。`plugins.list` / `plugins.set` 与 Web `PluginsPanel` 操作宿主注册表；内核不会直接扫描 `config.json` 寻找 block 定义。
 
+### 插件存储：隔离的 SQLite、KV 与文件
+
+每个插件都有独立存储根目录 `<coreHome>/plugin-data/<pluginId>/`（`<coreHome>` 默认为 `~/.xacpx`）。请通过 `ctx.storage` 访问，不要打开核心数据库或其他插件的目录。宿主会按需创建根目录，并在插件禁用、重载、替换、卸载或内核停止时关闭全部 SQLite/KV 句柄。持久数据在这些生命周期变化后仍保留在磁盘上。
+
+| API | 行为 |
+|---|---|
+| `ctx.storage.pluginId`、`dataDir`、`ephemeral` | 标识所属插件、绝对数据目录，以及内核是否运行在临时测试模式。 |
+| `openSqlite(name = "plugin")` | 打开 `<dataDir>/<name>.sqlite`。名称匹配 `^[a-z0-9][a-z0-9_-]{0,47}$`。Node 使用 `node:sqlite`，Bun 使用 `bun:sqlite`，并启用 WAL 与 `busy_timeout = 5000`。 |
+| `kv` | 由 `_kv.sqlite` 支撑的小型 JSON KV：`get`、`set`、`delete`、`list(prefix?)`、`clear`。 |
+| `readJson(path)` / `writeJson(path, value)` | 读取 JSON 或原子替换 JSON 文件。`readJson` 遇到不存在的文件返回 `undefined`。 |
+| `readFile` / `writeFile` / `remove` | 在插件根目录内读写二进制或文本文件、删除文件。 |
+| `resolve(relativePath)` | 校验并解析受限路径；拒绝绝对路径、反斜杠、点段与符号链接逃逸。 |
+
+```ts
+import { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
+
+export default function notesPlugin(ctx) {
+  const db = ctx.storage.openSqlite("notes");
+  db.exec("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+  ctx.storage.kv.set("last-open", Date.now());
+  await ctx.storage.writeJson("meta.json", { version: 1 });
+
+  ctx.rpc.register(
+    defineRpc("plugin.notes.count", "notes", s.object({}), s.object({ count: s.number() })),
+    () => ({ count: db.get("SELECT COUNT(*) AS count FROM notes").count }),
+  );
+}
+```
+
+SQLite 与 KV 是独立数据库，不要尝试与核心数据库做跨库事务。内存内核使用临时存储，不会写入真实 core home。
+
+可通过 CLI 检查或显式清除插件数据：
+
+```bash
+xacpx plugin data <id>                 # 输出路径、是否存在、文件数与字节数
+xacpx plugin remove <id> --purge-data  # 取消注册并删除私有数据目录
+```
+
+卸载默认保留数据。`--purge` 删除本地插件源码目录；`--purge-data` 删除运行时数据。只有确定要彻底丢弃插件时才同时使用两者。
+
+### 官方 Bot 乐高插件与 Thread 端口
+
+内核将五个官方 Bot 乐高插件作为普通 Plugin Host 条目挂载，默认全部启用。它们可以像其他插件一样在插件中心或通过 CLI 停用。
+
+| 插件 id | 职责 |
+|---|---|
+| `plugin-router` | 默认路由提供者，以回退优先级 `-1000` 注册；停用后仍保留 Core 的中立成员回退。 |
+| `plugin-persona-bot` | 人设预设、Direct Thread 创建，以及 Turn 前有界的人设注入。 |
+| `plugin-memory` | 有界会话记忆快照、状态查询，以及完成尝试后单调推进的成员级游标。 |
+| `plugin-group` | 群组模板与群组创建，包括成员、角色和策略。 |
+| `plugin-topic` | 从父 Thread 创建 Topic，包括成员继承与可选交接上下文。 |
+
+三个内核端口：
+
+- `ctx.threads.routing`：只读路由快照与 `register(handler, { priority?, pluginId? })`。提供者按优先级降序、插件 id、注册顺序执行；第一个 `select` 或 `reject` 生效，`pass` 继续。提供者先于 Core 回退，`plugin-router` 故意位于回退之下。
+- `ctx.threads.creation`：`createBundle(input)` 一次性创建 Thread、workspace、成员与初始事件。官方 Persona/Group/Topic 插件使用该端口并发布返回事件。
+- `ctx.threads.memory`：`snapshot(scope, limit)` 返回有界的成员级事件窗口；`advance({ scope, expectedCursor, throughSeq })` 是单调 CAS，只有已完成的尝试可以提交。
+
+不需要官方行为时停用对应插件。要替换路由，用高于内置 router 的优先级注册自定义提供者，并随插件 fiber 清理：
+
+```ts
+const unregister = ctx.threads.routing.register(
+  (snapshot) => snapshot.candidates.length
+    ? { kind: "select", memberIds: [snapshot.candidates[0].memberId] }
+    : { kind: "pass" },
+  { priority: 100, pluginId: "my-router" },
+);
+ctx.effect(() => unregister, "my-router");
+```
+
+`creation` 与 `memory` 是直接服务端口，不是优先级队列。自定义 block 可以调用它们复用 Core 的原子语义；要替换官方行为，停用对应官方插件，并在自定义 block 中实现所需策略。
+
 ---
 
 ## 本地插件包与市场
@@ -283,6 +355,7 @@ export function activate(ui) {
 | `ui.getState()` | 读取 `{ safeMode, activeScope, activeView, locale, theme }`。 |
 | `ui.effect(cleanup)` | 为定时器或其他外部资源注册显式清理。 |
 | `ui.replaceApp(render)` | 接管整个工作台。renderer 可以是异步函数并返回清理函数；最后激活的插件优先。 |
+| `ui.registerThreadKind(registration)` | 为当前插件注册或覆盖 Thread kind adapter 与创建入口；返回幂等的取消注册函数。 |
 
 监听器与定时器请使用 `ui.on` / `ui.effect`。插件禁用或重载时，宿主会停止插件的 Vue `EffectScope`，执行全部清理函数，移除所有 Slot/Override/MessageRenderer/View 注册，并删除插件样式。
 
@@ -299,6 +372,38 @@ export function activate(ui) {
 ```
 
 如果希望前端在插件模块加载前接管整个文档，应使用 Custom Web Root。浏览器 SDK、原生 Web Components、静态托管、Agent MCP 工具、Relay 账号隔离和恢复路径见[自定义 Web Shell](./custom-web-shell.md)。
+
+### 动态 Thread kind 与安全降级
+
+`ui.registerThreadKind(registration)` 贡献一个不含 `kind` 的 `ThreadKindAdapter`，并可附带创建入口与优先级。内置 `session`、`direct`、`group`、`topic` 以优先级 `0`、owner `builtin` 注册。Web 插件贡献默认优先级为 `10`；优先级越高越优先，同优先级按插件 id 字典序解析，同一 owner 的最新贡献优先。
+
+```ts
+ui.registerThreadKind({
+  kind: "direct",
+  adapter: {
+    fallbackTitle: "Bot",
+    capabilities: {
+      participants: false, policies: false, switchTarget: true, fork: true,
+      worktree: false, mentions: false, roundtable: false, stopAll: false,
+      persona: true, topicDrawer: false,
+    },
+    composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
+    header: {
+      showExecutionMachine: true, showParticipants: false, showPersona: true,
+      showTopicDrawer: false, showStopAll: false,
+    },
+  },
+  create: { label: "New bot" },
+  priority: 20,
+});
+```
+
+- `create: { label }` 重命名该 kind 的创建入口；`create: false` 隐藏入口。省略 `create` 时继承下一层提供者的创建决策，因此只覆盖 adapter 不会删掉内置菜单项。
+- 禁用、重载或卸载插件会自动移除其贡献。已打开的 Thread 会响应式回退到下一层提供者、内置 adapter 或通用 adapter，无需重新选择。
+- 未知 kind，或提供者全部被移除的 kind，使用 `GENERIC_THREAD_ADAPTER`。标题、时间线/历史、Composer 发送/取消、目标切换与 fork 仍可用；`participants`、`policies`、`mentions`、`roundtable`、`worktree`、`persona`、`topicDrawer`、`stopAll` 在提供者恢复前关闭。
+- 安全模式（`?safe=1` 或 `/__rescue`）忽略插件 kind 覆盖，只使用内置 adapter。
+
+高级工作台组件可读取注入 host 的 `kindRegistry`、调用 `adapterFor(kind)` 或观察 `creatableKinds`；独立组件回退到默认注册表。
 
 ### 20 个具名 Slot
 
@@ -317,7 +422,7 @@ export function activate(ui) {
 
 每个插件的激活与每个 Slot 渲染都相互隔离。渲染失败只会在该区域替换为紧凑错误卡，提供 **Disable plugin** 与 **Ask Agent to fix**；工作台其余部分继续可用。修复操作会打开一个 Direct Thread，把错误堆栈交给 Agent 修复并重新安装。
 
-如果插件在激活阶段崩溃，使用 `?safe=1` 打开工作台。安全模式跳过所有插件前端脚本与样式，显示 CLI 急救提示，并保留插件中心可用。
+如果插件在激活阶段崩溃，使用 `?safe=1` 或 `/__rescue` 打开工作台。安全模式跳过所有插件前端脚本与样式，显示 CLI 急救提示，并保留插件中心可用。
 
 ```bash
 xacpx plugin disable <id>   # 立即停用插件

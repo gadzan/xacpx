@@ -94,6 +94,67 @@ What this gives you:
 
 > **Rename note (0.8.0):** imports come from `xacpx/plugin-api`. Prefer `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`; the legacy names remain recognized for published plugins.
 
+## Plugin storage
+
+Each plugin owns `<coreHome>/plugin-data/<pluginId>/` and accesses it through `ctx.storage`. The host closes every SQLite/KV handle on disable, reload, replacement, unload, or kernel stop, while keeping persistent data on disk.
+
+| API | Purpose |
+|---|---|
+| `pluginId`, `dataDir`, `ephemeral` | Identify the plugin root and test mode. |
+| `openSqlite(name = "plugin")` | Open `<name>.sqlite` with `node:sqlite` or `bun:sqlite`, WAL, and a 5-second busy timeout. Names match `^[a-z0-9][a-z0-9_-]{0,47}$`. |
+| `kv` | JSON KV in `_kv.sqlite`: `get`, `set`, `delete`, `list(prefix?)`, `clear`. |
+| `readJson` / `writeJson` | Read JSON or atomically replace a JSON file. |
+| `readFile` / `writeFile` / `remove` | Confined binary/text file helpers. |
+| `resolve(relativePath)` | Resolve inside the plugin root; rejects absolute paths, backslashes, dot segments, and symlink escapes. |
+
+```ts
+const db = ctx.storage.openSqlite("notes");
+db.exec("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+ctx.storage.kv.set("last-open", Date.now());
+await ctx.storage.writeJson("meta.json", { version: 1 });
+```
+
+SQLite and KV are separate databases; do not attempt cross-database transactions with the core database. In-memory kernels use ephemeral storage.
+
+```bash
+xacpx plugin data <id>
+xacpx plugin remove <id> --purge-data
+```
+
+Uninstall keeps data by default. `--purge` removes local plugin source; `--purge-data` removes runtime data.
+
+## Official Bot Lego plugins
+
+Five official plugins are ordinary Plugin Host entries and are enabled by default:
+
+| Id | Responsibility |
+|---|---|
+| `plugin-router` | Default routing provider at fallback priority `-1000`; disabling it keeps Core's neutral member fallback. |
+| `plugin-persona-bot` | Persona presets, Direct Thread creation, and bounded persona injection. |
+| `plugin-memory` | Bounded memory snapshots, status, and monotonic per-member cursors after completed attempts. |
+| `plugin-group` | Group templates and group creation with members, roles, and policy. |
+| `plugin-topic` | Topic creation from a parent Thread with member inheritance and optional handoff. |
+
+The kernel exposes three ports:
+
+- `ctx.threads.routing`: snapshots plus `register(handler, { priority?, pluginId? })`. Descending priority, then plugin id and registration order; first `select`/`reject` wins, `pass` falls through. Providers run before Core's fallback and `plugin-router` sits below it.
+- `ctx.threads.creation`: `createBundle(input)` atomically creates the Thread, workspace, members, and initial event.
+- `ctx.threads.memory`: `snapshot(scope, limit)` and monotonic CAS `advance({ scope, expectedCursor, throughSeq })`; only completed attempts may commit.
+
+Disable an official plugin to remove its behavior. Replace routing with a higher-priority provider and dispose it with the plugin fiber:
+
+```ts
+const off = ctx.threads.routing.register(
+  (snapshot) => snapshot.candidates.length
+    ? { kind: "select", memberIds: [snapshot.candidates[0].memberId] }
+    : { kind: "pass" },
+  { priority: 100, pluginId: "my-router" },
+);
+ctx.effect(() => off, "my-router");
+```
+
+`creation` and `memory` are direct service ports, not priority queues. Call them to reuse Core semantics; to replace official behavior, disable the corresponding official plugin and implement the policy in a custom block.
+
 ## Local plugin packages and the market
 
 A local plugin is a directory with `xacpx-plugin.json` at its root. Plugin Center, the `plugin.market.*` RPCs and the Agent authoring tools all use this one contract.
@@ -187,6 +248,7 @@ export function activate(ui) {
 | `toast` / `rpc` / `on` | Feedback, RPC access, and workbench events. |
 | `getState` / `effect` | Read workbench state and register cleanup. |
 | `replaceApp` | Take over the whole workbench. The renderer may be async and return cleanup; the last activation wins. |
+| `registerThreadKind` | Register or override a Thread kind adapter and creation entry; returns an idempotent unregister function. |
 
 The 20 slots are:
 
@@ -197,7 +259,7 @@ The 20 slots are:
 - Composer: `composer.above`, `composer.toolbar`, `composer.below`
 - Whole surfaces: `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view`
 
-Every activation and render is isolated. A broken renderer shows an inline error card with **Disable plugin** and **Ask Agent to fix**; the repair action opens a Direct Thread with the stack. If activation is broken, open `?safe=1` to skip all plugin scripts/styles and recover from the Plugin Center or CLI:
+Every activation and render is isolated. A broken renderer shows an inline error card with **Disable plugin** and **Ask Agent to fix**; the repair action opens a Direct Thread with the stack. If activation is broken, open `?safe=1` or `/__rescue` to skip all plugin scripts/styles and recover from the Plugin Center or CLI:
 
 ```bash
 xacpx plugin disable <id>
@@ -219,6 +281,35 @@ export function activate(ui) {
 ```
 
 Use [Custom Web Shell](/plugins/custom-web-shell) when the frontend should own the document before plugin modules load.
+
+## Dynamic Thread kinds
+
+`ui.registerThreadKind(registration)` contributes an adapter without `kind`, plus `create?: { label } | false` and an optional priority. Built-in adapters use priority `0` and owner `builtin`; Web plugin contributions default to priority `10`. Higher priority wins, equal priority uses lexicographic plugin id, then the latest same-owner contribution.
+
+```ts
+ui.registerThreadKind({
+  kind: "direct",
+  adapter: {
+    fallbackTitle: "Bot",
+    capabilities: {
+      participants: false, policies: false, switchTarget: true, fork: true,
+      worktree: false, mentions: false, roundtable: false, stopAll: false,
+      persona: true, topicDrawer: false,
+    },
+    composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
+    header: {
+      showExecutionMachine: true, showParticipants: false, showPersona: true,
+      showTopicDrawer: false, showStopAll: false,
+    },
+  },
+  create: { label: "New bot" },
+  priority: 20,
+});
+```
+
+`create: false` hides a creation entry. Omitting `create` inherits the next lower provider's decision, so an adapter-only override keeps the built-in menu item. Disable, reload, and unload remove the contribution automatically; an open Thread falls back to the next provider, built-in, or generic adapter without being reselected.
+
+The generic adapter keeps title, timeline/history, Composer send/cancel, target switching, and fork. It disables `participants`, `policies`, `mentions`, `roundtable`, `worktree`, `persona`, `topicDrawer`, and `stopAll`. Safe mode (`?safe=1` or `/__rescue`) ignores plugin overrides. Components can read the injected host's `kindRegistry`, `adapterFor(kind)`, and `creatableKinds`.
 
 ## Package shape
 
