@@ -732,7 +732,9 @@ export class SqliteThreadService implements ThreadService {
       db.run(`UPDATE turns SET status = 'cancelled', revision = revision + 1, updated_at = ?
         WHERE thread_id = ? AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, threadId]);
       this.appendEvent(db, threadId, { kind: "thread.cleared", actor: "system", payload: { clearEpoch: thread.clearEpoch + 1 } });
-      return this.requireThread(db, threadId);
+      const cleared = this.requireThread(db, threadId);
+      db.run("UPDATE members SET memory_cursor = MAX(memory_cursor, ?) WHERE thread_id = ?", [cleared.nextSeq, threadId]);
+      return cleared;
     });
   }
 

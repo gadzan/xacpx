@@ -133,7 +133,7 @@ test("CommandsPlugin runs built-ins through ChannelBridge and scopes third-party
     const unknown = await agent!.chat({ accountId: "account-1", conversationId: "chat-1", text: "/unknown" });
     expect(unknown.text).toBe("echo:/unknown");
     const ordinary = await agent!.chat({ accountId: "account-1", conversationId: "chat-1", text: "hello" });
-    expect(ordinary.text).toBe("echo:hello");
+    expect(ordinary.text.endsWith("hello")).toBe(true);
     expect(runtime.prompts).toHaveLength(2);
   } finally {
     await boot.stop();

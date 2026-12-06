@@ -26,11 +26,16 @@ export class SqliteThreadMemory implements ThreadMemoryPort {
       if (!thread) throw new Error(`thread not found: ${scope.threadId}`);
       if (thread.clear_epoch !== scope.clearEpoch) throw new Error("memory scope is stale: the thread was cleared");
       const cursor = member.memory_cursor;
+      const latestClearSeq = session.get<{ seq: number | null }>(
+        "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND kind = 'thread.cleared'",
+        [scope.threadId],
+      )?.seq ?? 0;
+      const effectiveFloor = Math.max(cursor, latestClearSeq);
       const events = session.all<EventRow>(
         "SELECT * FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-        [scope.threadId, cursor, bounded],
+        [scope.threadId, effectiveFloor, bounded],
       ).map(toEvent);
-      return { cursor, throughSeq: events.at(-1)?.seq ?? cursor, events };
+      return { cursor: effectiveFloor, throughSeq: events.at(-1)?.seq ?? effectiveFloor, events };
     }, "deferred");
   }
 
@@ -53,8 +58,13 @@ export class SqliteThreadMemory implements ThreadMemoryPort {
       ) return "stale";
       if (!Number.isSafeInteger(input.throughSeq) || input.throughSeq < 0 || input.throughSeq > thread.next_seq) return "stale";
       const current = member.memory_cursor;
-      if (input.throughSeq === current) return "unchanged";
-      if (input.throughSeq < current || current !== input.expectedCursor) return "stale";
+      const latestClearSeq = session.get<{ seq: number | null }>(
+        "SELECT MAX(seq) AS seq FROM events WHERE thread_id = ? AND kind = 'thread.cleared'",
+        [scope.threadId],
+      )?.seq ?? 0;
+      const effectiveCurrent = Math.max(current, latestClearSeq);
+      if (input.throughSeq === effectiveCurrent) return "unchanged";
+      if (input.throughSeq < effectiveCurrent || effectiveCurrent !== input.expectedCursor) return "stale";
       const boundary = session.get<{ seq: number }>(
         "SELECT seq FROM events WHERE thread_id = ? AND seq = ?",
         [scope.threadId, input.throughSeq],

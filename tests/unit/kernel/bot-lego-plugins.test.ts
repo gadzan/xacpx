@@ -260,6 +260,7 @@ describe("official Bot Lego plugins", () => {
     }) as { thread: { id: string; kind: string }; members: Array<{ profileId: string }> };
     expect(created.thread.kind).toBe("direct");
     expect(created.members).toHaveLength(1);
+    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: created.thread.id, memory: "off" });
 
     await send(boot, created.thread.id, "hello", "persona-1");
     expect(prompts.at(-1)?.text).toContain("[BOT PERSONA");
@@ -302,11 +303,12 @@ describe("official Bot Lego plugins", () => {
     await expect(boot.rpc.dispatch("plugin.persona_bot.presets", {})).resolves.toBeDefined();
   });
 
-  test("memory injects only for policy=on and advances only after a completed turn", async () => {
+  test("memory defaults to on and advances only after a completed turn", async () => {
     const { boot, prompts } = await start();
     const thread = await createDirect(boot, "Memory");
-    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: thread.id, memory: "on" });
     const member = (await listMembers(boot, thread.id))[0]!;
+    const defaultStatus = await boot.rpc.dispatch("plugin.memory.status", { threadId: thread.id }) as { policy: string };
+    expect(defaultStatus.policy).toBe("on");
 
     await send(boot, thread.id, "first", "memory-1");
     await send(boot, thread.id, "second", "memory-2");
@@ -333,6 +335,7 @@ describe("official Bot Lego plugins", () => {
 
     const offThread = await createDirect(boot, "No memory");
     const offMember = (await listMembers(boot, offThread.id))[0]!;
+    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: offThread.id, memory: "off" });
     await send(boot, offThread.id, "plain", "memory-off");
     expect(prompts.at(-1)?.text).toBe("plain");
     const offStatus = await boot.rpc.dispatch("plugin.memory.status", { threadId: offThread.id }) as { memoryCursor: number; policy: string };
@@ -341,6 +344,34 @@ describe("official Bot Lego plugins", () => {
     await emitBefore(boot, offBefore);
     expect(offBefore.input.text).toBe("still plain");
     expect(offBefore.annotations).toEqual({});
+  });
+
+  test("clearing a default-on thread never re-injects pre-clear history", async () => {
+    const { boot, prompts } = await start();
+    const thread = await createDirect(boot, "Cleared memory");
+    const member = (await listMembers(boot, thread.id))[0]!;
+    await send(boot, thread.id, "before-clear", "clear-1");
+    expect(prompts.at(-1)?.text).toBe("before-clear");
+
+    const current = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: thread.id }) as {
+      thread: { revision: number };
+    };
+    const cleared = await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1",
+      threadId: thread.id,
+      settings: { clear: true },
+      expectedRevision: current.thread.revision,
+    }) as { thread: { clearEpoch: number } };
+
+    await send(boot, thread.id, "after-clear", "clear-2");
+    expect(prompts.at(-1)?.text).toBe("after-clear");
+    const memory = (boot as unknown as { threads: ThreadsPlugin }).threads.memory;
+    const page = memory.snapshot({
+      ...manualScope(thread.id, member.id, "after-clear"),
+      clearEpoch: cleared.thread.clearEpoch,
+    }, 200);
+    expect(page.events.every((event) => event.seq > page.cursor)).toBe(true);
+    expect(page.events.some((event) => JSON.stringify(event.payload).includes("before-clear"))).toBe(false);
   });
 
   test("disabling memory stops injection and keeps the committed cursor", async () => {

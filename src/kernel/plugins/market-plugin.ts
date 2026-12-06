@@ -574,8 +574,8 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
     await updatePluginRegistry(pluginHome, update);
   };
 
-  const assertNotBuiltin = (pluginId: string, registry: PluginRegistry): void => {
-    if (OFFICIAL_BOT_PLUGIN_IDS.has(pluginId) || (ctx.plugins.has(pluginId) && !registry.plugins[pluginId])) {
+  const assertNotBuiltin = (pluginId: string): void => {
+    if (OFFICIAL_BOT_PLUGIN_IDS.has(pluginId)) {
       throw new RpcError("builtin-plugin-protected", `plugin ${pluginId} is an official built-in and cannot be installed or uninstalled through the market`);
     }
   };
@@ -647,10 +647,10 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
     const registryBefore = await readPluginRegistry(pluginHome);
     if (source.kind === "local") {
       const manifest = await readManifestIfPresent(resolve(expandHome(source.path)));
-      if (manifest) assertNotBuiltin(manifest.id, registryBefore);
+      if (manifest) assertNotBuiltin(manifest.id);
     } else {
       const { packageName } = parseNpmSpec(source.spec);
-      assertNotBuiltin(pluginIdFromPackageName(packageName), registryBefore);
+      assertNotBuiltin(pluginIdFromPackageName(packageName));
     }
     const record = await preparePluginRecord({
       source,
@@ -661,7 +661,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
     });
     const previous = registryBefore.plugins[record.id];
     try {
-      assertNotBuiltin(record.id, registryBefore);
+      assertNotBuiltin(record.id);
     } catch (error) {
       if (!previous && record.packageName) {
         await (options.removePackage ?? removePluginPackage)({
@@ -749,14 +749,13 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
 
   const uninstall = async (pluginId: string, purgeFiles = false): Promise<{ pluginId: string; uninstalled: true }> => {
     const registry = await readPluginRegistry(pluginHome);
-    assertNotBuiltin(pluginId, registry);
+    assertNotBuiltin(pluginId);
     const current = registry.plugins[pluginId];
     if (ctx.plugins.has(pluginId)) {
       await ctx.plugins.set(pluginId, false).catch(() => {});
       await ctx.plugins.unregister(pluginId);
     }
     components.delete(pluginId);
-    await persist((next) => { delete next.plugins[pluginId]; });
     let cleanupError: unknown;
     try {
       if (current?.packageName) {
@@ -772,8 +771,9 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
     } catch (error) {
       cleanupError = error;
     }
-    publish({ type: "plugin.changed", pluginId, enabled: false, revision: (current?.webRevision ?? 0) + 1 });
     if (cleanupError) throw new RpcError("plugin-cleanup-failed", formatError(cleanupError));
+    await persist((next) => { delete next.plugins[pluginId]; });
+    publish({ type: "plugin.changed", pluginId, enabled: false, revision: (current?.webRevision ?? 0) + 1 });
     return { pluginId, uninstalled: true };
   };
 

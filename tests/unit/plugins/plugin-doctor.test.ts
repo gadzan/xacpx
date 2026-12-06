@@ -54,10 +54,37 @@ test("doctor reports missing dependency error", async () => {
     const issues = await inspectPlugins({
       pluginHome,
       config: baseConfig({ plugins: [{ name: "weacpx-channel-demo", enabled: true }] }),
-      importPlugin: async () => ({ default: { apiVersion: 1, name: "weacpx-channel-demo", channels: [] } }),
+      importPlugin: async () => { throw new Error("module not found"); },
     });
 
     expect(issues).toContainEqual({ level: "error", plugin: "weacpx-channel-demo", message: "package not installed in plugin home; run xacpx plugin add weacpx-channel-demo", suggestion: "xacpx plugin add weacpx-channel-demo && xacpx restart" });
+  } finally {
+    await rm(pluginHome, { recursive: true, force: true });
+  }
+});
+
+test("doctor accepts a core-resolved builtin plugin that is absent from the plugin home", async () => {
+  const pluginHome = await createPluginHome();
+  try {
+    const issues = await inspectPlugins({
+      pluginHome,
+      config: baseConfig({
+        plugins: [{ name: "@ganglion/xacpx-channel-web", enabled: true }],
+        channels: [{ id: "web", type: "web", enabled: true }],
+      }),
+      importPlugin: async () => ({ default: {
+        apiVersion: 1,
+        name: "@ganglion/xacpx-channel-web",
+        channels: [{ type: "web", factory: () => ({ id: "web", start: async () => {}, stop: async () => {} }) }],
+      } }),
+    });
+
+    expect(issues).toContainEqual({
+      level: "ok",
+      plugin: "@ganglion/xacpx-channel-web",
+      message: "plugin is installed and valid; channels: web",
+    });
+    expect(issues.some((issue) => issue.level === "error")).toBe(false);
   } finally {
     await rm(pluginHome, { recursive: true, force: true });
   }

@@ -126,9 +126,37 @@ describe("thread memory port", () => {
     const { claim, scope } = await startedTurn(services.threads, services.thread.id, "req-1");
     await services.threads.settle({ claim, status: "completed" });
     const boundary = services.memory.snapshot(scope, 10).throughSeq;
-    services.threads.clear(services.thread.id);
+    const cleared = services.threads.clear(services.thread.id);
+    expect(cursorOf(services)).toBe(cleared.nextSeq);
     expect(() => services.memory.snapshot(scope, 10)).toThrow("thread was cleared");
     expect(services.memory.advance({ scope, expectedCursor: 0, throughSeq: boundary })).toBe("stale");
-    expect(cursorOf(services)).toBe(0);
+  });
+
+  test("a cleared thread never replays pre-clear events, including legacy cursors", async () => {
+    const services = setup();
+    const first = await startedTurn(services.threads, services.thread.id, "req-1");
+    await services.threads.settle({ claim: first.claim, status: "completed" });
+    const beforeClear = services.memory.snapshot(first.scope, 10).throughSeq;
+    expect(services.memory.advance({ scope: first.scope, expectedCursor: 0, throughSeq: beforeClear })).toBe("advanced");
+
+    const cleared = services.threads.clear(services.thread.id);
+    // Simulate a thread cleared before clear advanced member cursors.
+    services.db.transaction((session) => session.run(
+      "UPDATE members SET memory_cursor = 0 WHERE id = ?", ["member"],
+    ), "immediate");
+
+    const second = await startedTurn(services.threads, services.thread.id, "req-2");
+    const page = services.memory.snapshot(second.scope, 10);
+    expect(page.cursor).toBe(cleared.nextSeq);
+    expect(page.events.every((event) => event.seq > cleared.nextSeq)).toBe(true);
+    expect(page.events.some((event) => JSON.stringify(event.payload).includes("text req-1"))).toBe(false);
+
+    await services.threads.settle({ claim: second.claim, status: "completed" });
+    expect(services.memory.advance({
+      scope: second.scope,
+      expectedCursor: page.cursor,
+      throughSeq: page.throughSeq,
+    })).toBe("advanced");
+    expect(cursorOf(services)).toBe(page.throughSeq);
   });
 });

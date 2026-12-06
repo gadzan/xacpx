@@ -734,6 +734,31 @@ test("plugin disable and enable persist the registry instead of config", async (
   });
 });
 
+test("plugin remove asks the running daemon to uninstall before deleting local registry state", async () => {
+  await withMarketHome(async (home) => {
+    const pluginDir = join(home, "local", "demo-web");
+    await mkdir(pluginDir, { recursive: true });
+    await writeFile(join(pluginDir, "xacpx-plugin.json"), "{}");
+    await writePluginRegistry(home, { schemaVersion: 1, plugins: { "demo-web": marketRecord(pluginDir) } });
+    const harness = createHarness(baseConfig());
+    harness.deps.pluginHome = home;
+    let registrySeenDuringSync = false;
+    harness.deps.notifyPluginMarket = async ({ action, pluginId, purgeFiles }) => {
+      expect(action).toBe("uninstall");
+      expect(pluginId).toBe("demo-web");
+      expect(purgeFiles).toBe(true);
+      registrySeenDuringSync = (await readPluginRegistry(home)).plugins["demo-web"] !== undefined;
+      await writePluginRegistry(home, { schemaVersion: 1, plugins: {} });
+      await rm(pluginDir, { recursive: true, force: true });
+    };
+
+    expect(await handlePluginCli(["remove", "demo-web", "--purge"], harness.deps)).toBe(0);
+    expect(registrySeenDuringSync).toBe(true);
+    expect((await readPluginRegistry(home)).plugins["demo-web"]).toBeUndefined();
+    expect(existsSync(pluginDir)).toBe(false);
+  });
+});
+
 test("plugin uninstall --purge removes a local plugin directory and the registry entry", async () => {
   await withMarketHome(async (home) => {
     const pluginDir = join(home, "local", "demo-web");
