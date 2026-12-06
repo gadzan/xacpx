@@ -346,6 +346,34 @@ describe("official Bot Lego plugins", () => {
     expect(offBefore.annotations).toEqual({});
   });
 
+  test("clearing a default-on thread never re-injects pre-clear history", async () => {
+    const { boot, prompts } = await start();
+    const thread = await createDirect(boot, "Cleared memory");
+    const member = (await listMembers(boot, thread.id))[0]!;
+    await send(boot, thread.id, "before-clear", "clear-1");
+    expect(prompts.at(-1)?.text).toBe("before-clear");
+
+    const current = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: thread.id }) as {
+      thread: { revision: number };
+    };
+    const cleared = await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1",
+      threadId: thread.id,
+      settings: { clear: true },
+      expectedRevision: current.thread.revision,
+    }) as { thread: { clearEpoch: number } };
+
+    await send(boot, thread.id, "after-clear", "clear-2");
+    expect(prompts.at(-1)?.text).toBe("after-clear");
+    const memory = (boot as unknown as { threads: ThreadsPlugin }).threads.memory;
+    const page = memory.snapshot({
+      ...manualScope(thread.id, member.id, "after-clear"),
+      clearEpoch: cleared.thread.clearEpoch,
+    }, 200);
+    expect(page.events.every((event) => event.seq > page.cursor)).toBe(true);
+    expect(page.events.some((event) => JSON.stringify(event.payload).includes("before-clear"))).toBe(false);
+  });
+
   test("disabling memory stops injection and keeps the committed cursor", async () => {
     const { boot, prompts } = await start();
     const thread = await createDirect(boot, "Memory cursor");

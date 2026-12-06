@@ -135,6 +135,34 @@ describe("plugin data CLI", () => {
     expect(existsSync(join(root, "demo"))).toBe(false);
   });
 
+  test("remove refuses an indeterminate daemon without deleting registry or data", async () => {
+    const root = await tempDir();
+    const pluginHome = join(root, "plugins");
+    await mkdir(pluginHome, { recursive: true });
+    const record = {
+      id: "demo",
+      name: "Demo",
+      version: "1.0.0",
+      kind: "local",
+      sourcePath: join(root, "source"),
+      manifest: { id: "demo", name: "Demo", version: "1.0.0" },
+      enabled: true,
+      webRevision: 1,
+      installedAt: "2026-01-01T00:00:00.000Z",
+    };
+    await writeFile(join(pluginHome, "registry.json"), JSON.stringify({ schemaVersion: 1, plugins: { demo: record } }));
+    await seedData(root, "demo", { "keep.json": "{}" });
+    const cli = harness(config(), root);
+    cli.deps.pluginHome = pluginHome;
+    cli.deps.getDaemonStatus = async () => ({ state: "indeterminate", pid: 1, reason: "missing-status" });
+
+    expect(await handlePluginCli(["remove", "demo"], cli.deps)).toBe(1);
+    expect(await handlePluginCli(["remove", "demo", "--purge-data"], cli.deps)).toBe(1);
+    expect((await readPluginRegistry(pluginHome)).plugins.demo).toBeDefined();
+    expect(existsSync(join(root, "demo", "keep.json"))).toBe(true);
+    expect(cli.lines.at(-1)).toContain("could not be confirmed stopped");
+  });
+
   test("invalid plugin ids are rejected without touching the filesystem", async () => {
     const root = await tempDir();
     await seedData(root, "safe", { "keep.json": "{}" });

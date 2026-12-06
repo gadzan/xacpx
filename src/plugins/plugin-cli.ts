@@ -439,7 +439,7 @@ async function removePlugin(packageName: string, rawArgs: string[], deps: Plugin
   if (registered) {
     const synced = await notifyPluginMarket(deps, "uninstall", registered.id, purge);
     if (!synced) {
-      deps.print("Plugin registry and data were kept because the running daemon could not unload the plugin. Run `xacpx stop`, then retry the same remove command.");
+      deps.print("Plugin registry and data were kept because the daemon could not be confirmed stopped or could not unload the plugin. Confirm the daemon is stopped (or run `xacpx stop`), then retry the same remove command.");
       return 1;
     }
     const afterSync = await readPluginRegistry(pluginHome);
@@ -704,7 +704,8 @@ async function notifyPluginMarket(
       return result !== false;
     }
     const status = await deps.getDaemonStatus();
-    if (status.state !== "running") return true;
+    if (status.state === "stopped") return true;
+    if (status.state === "indeterminate") return false;
     const config = await deps.loadConfig();
     const explicit = (config.channels ?? []).find((channel) =>
       (channel.type === "web" || channel.id === "web") && channel.enabled !== false,
