@@ -1,34 +1,68 @@
 import { Service } from "cordis";
-import type {
-  Context, ThreadAfterTurnEvent, ThreadRouteDecision, ThreadRouteEvent, ThreadTurnBeforeEvent,
-} from "../../kernel/context";
+import type { Context } from "../../kernel/context";
 import type { RuntimeService } from "../../kernel/runtime-service";
 import type { DbService } from "../db";
+import { SqliteThreadMemory } from "../memory";
+import { SqliteThreadRouting, fallbackRouteMembers, legacyRouteEvent } from "../routing";
 import { SqliteThreadService } from "../thread-service";
-import type { AfterTurnInput, BeforeTurnInput, RouteInput, ThreadHooks, ThreadService } from "../types";
+import type {
+  AfterTurnInput,
+  BeforeTurnInput,
+  BeforeTurnDecision,
+  CreateThreadBundleInput,
+  CreateThreadBundleResult,
+  PluginTurnScope,
+  RouteDecision,
+  RouteInput,
+  Thread,
+  ThreadAfterTurnEvent,
+  ThreadCreationPort,
+  ThreadHooks,
+  ThreadMemoryPort,
+  ThreadRouteDecision,
+  ThreadRouteSnapshot,
+  ThreadService,
+  ThreadTurnBeforeEvent,
+  Turn,
+  TurnStatus,
+  WorkItem,
+} from "../types";
 import { ThreadRpcHandlers } from "./rpc-handlers";
-import { messagePayload, recordValue } from "./store";
+import { memberProfile, messagePayload, recordValue } from "./store";
 import { TurnScheduler, type SchedulerRuntime, type TurnSchedulerConfig } from "./turn-scheduler";
+
 export interface ThreadsPluginConfig { instanceId?: string; scheduler?: boolean | TurnSchedulerConfig }
-interface MutableBeforeEvent extends ThreadTurnBeforeEvent { veto?: string; annotations?: Record<string, unknown> }
-interface MutableRouteDecision extends ThreadRouteDecision { memberIds?: string[] }
-/** `ctx.threads` owns the durable kernel RPCs, hooks and scheduler timer. */
+
+/** A hook may rewrite the provider input, never beyond this many characters. */
+export const MAX_HOOK_INPUT_CHARS = 200_000;
+
+const TERMINAL_TURN_STATUSES: readonly TurnStatus[] = ["completed", "failed", "cancelled", "indeterminate"];
+
+/** `ctx.threads` owns the durable kernel RPCs, hook contracts, ports and scheduler timer. */
 export class ThreadsPlugin extends Service {
   static inject = ["db", "rpc"] as const;
   readonly core: ThreadService;
   readonly db: DbService;
   readonly instanceId: string;
+  readonly routing: SqliteThreadRouting;
+  readonly creation: ThreadCreationPort;
+  readonly memory: ThreadMemoryPort;
   readonly scheduler?: TurnScheduler;
   constructor(ctx: Context, config: ThreadsPluginConfig = {}) {
     super(ctx, "threads");
     this.db = ctx.db as unknown as DbService;
     this.instanceId = config.instanceId ?? "local";
+    this.routing = new SqliteThreadRouting(this.db);
+    this.memory = new SqliteThreadMemory(this.db);
     const hooks: ThreadHooks = {
       beforeTurn: (input) => this.beforeTurn(input),
       route: (input) => this.route(input),
       afterTurn: (input) => this.afterTurn(input),
     };
     this.core = new SqliteThreadService(this.db, hooks);
+    this.creation = { createBundle: (input: CreateThreadBundleInput): CreateThreadBundleResult => this.core.createBundle(input) };
+    const disposeLegacyRoute = this.routing.register((snapshot) => this.legacyRoute(snapshot), { pluginId: "core:legacy" });
+    ctx.effect(() => () => disposeLegacyRoute(), "threads-routing");
     const runtime = this.runtimeEngine(ctx);
     if (runtime && config.scheduler !== false) {
       const schedulerConfig = typeof config.scheduler === "object" ? config.scheduler : {};
@@ -45,77 +79,89 @@ export class ThreadsPlugin extends Service {
     const engine = (ctx.get("runtimeEngine", false) as RuntimeService | undefined)?.engine as SchedulerRuntime | undefined;
     return engine && typeof engine.prompt === "function" ? engine : undefined;
   }
-  private async beforeTurn(input: BeforeTurnInput): Promise<{ veto?: string; annotations?: Record<string, unknown> }> {
-    const payload = this.db.transaction((db) => messagePayload(db, input.turn.id), "deferred");
-    const original = typeof payload.text === "string" ? payload.text : "";
-    const handoff = recordValue(input.thread.policy.handoff);
-    const handoffMode = handoff.mode;
-    let text = original;
-    if ((handoffMode === "none" || handoffMode === "summary" || handoffMode === "full") && handoff.consumed !== true) {
-      if (handoffMode === "summary" || handoffMode === "full") {
-        const context = this.db.transaction((db) => {
-          const current = db.get<{ seq: number }>(
-            "SELECT seq FROM events WHERE turn_id = ? AND kind = 'message' ORDER BY seq LIMIT 1",
-            [input.turn.id],
-          );
-          const boundary = typeof handoff.throughSeq === "number"
-            ? handoff.throughSeq
-            : current?.seq ?? Number.MAX_SAFE_INTEGER;
-          const rows = db.all<{ payload_json: string }>(
-            "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq <= ? ORDER BY seq",
-            [input.thread.id, boundary],
-          );
-          const messages = rows.flatMap((row) => {
-            const message = recordValue(JSON.parse(row.payload_json));
-            return typeof message.text === "string" && message.text.length > 0 ? [message.text] : [];
-          });
-          return (handoffMode === "full" ? messages : messages.slice(-3)).join("\n\n").slice(-32_000);
-        }, "deferred");
-        if (context) text = `Fork handoff (${handoffMode}) from ${String(handoff.sourceThreadId ?? "source")}:\n${context}\n\n${text}`;
-      }
-    }
-    const event: MutableBeforeEvent = { threadId: input.thread.id, turnId: input.turn.id, input: { text } };
+  private scopeOf(thread: Thread, turn: Turn, workItem: WorkItem, attemptId: string, generation: number): PluginTurnScope {
+    return {
+      threadId: thread.id,
+      turnId: turn.id,
+      workItemId: workItem.id,
+      attemptId,
+      memberId: workItem.memberId,
+      clearEpoch: turn.clearEpoch,
+      attemptGeneration: generation,
+    };
+  }
+  private async beforeTurn(input: BeforeTurnInput): Promise<BeforeTurnDecision> {
+    const read = this.db.transaction((db) => ({
+      payload: messagePayload(db, input.turn.id),
+      member: memberProfile(db, input.workItem.memberId),
+    }), "deferred");
+    if (!read.member) throw new Error("before-turn profile is unavailable");
+    const original = typeof read.payload.text === "string" ? read.payload.text : "";
+    const event: ThreadTurnBeforeEvent = {
+      ...this.scopeOf(input.thread, input.turn, input.workItem, input.claim.attemptId, input.claim.generation),
+      input: { text: this.deliveredText(input, original) },
+      profile: {
+        id: read.member.profile.id,
+        name: read.member.profile.name,
+        agent: read.member.profile.agent,
+        ...(read.member.profile.persona ? { persona: read.member.profile.persona } : {}),
+        ...(read.member.profile.instructions ? { instructions: read.member.profile.instructions } : {}),
+      },
+      annotations: {},
+    };
     await this.ctx.serial("thread/turn.before", event);
-    const annotations = { ...(event.annotations ?? {}), ...(event.input.text !== original ? { text: event.input.text } : {}) };
+    const text = event.input.text;
+    if (typeof text !== "string") throw new Error("before-turn text must be a string");
+    if (text.length > MAX_HOOK_INPUT_CHARS) throw new Error(`before-turn text exceeds ${MAX_HOOK_INPUT_CHARS} characters`);
+    // The persisted run snapshot always carries the text the provider will see;
+    // the original user message stays untouched in its `message` event.
     return {
       ...(event.veto ? { veto: event.veto } : {}),
-      ...(Object.keys(annotations).length > 0 ? { annotations } : {}),
+      annotations: { ...event.annotations, text },
     };
   }
-  private async route(input: RouteInput): Promise<{ memberIds: string[] }> {
-    const threadTarget = recordValue(input.thread.switchTarget);
-    const metadata = recordValue(this.db.transaction((db) => messagePayload(db, input.turn.id).metadata, "deferred"));
-    const target = { ...threadTarget, ...recordValue(metadata.target) };
-    const routeTarget = typeof target.agent === "string" ? {
-      agent: target.agent,
-      ...(typeof target.model === "string" ? { model: target.model } : {}),
-      ...(typeof target.effort === "string" ? { effort: target.effort } : {}),
-      ...(typeof target.executionInstanceId === "string" ? { executionInstanceId: target.executionInstanceId } : {}),
-    } : undefined;
-    const event: ThreadRouteEvent = { threadId: input.thread.id, turnId: input.turn.id, ...(routeTarget ? { target: routeTarget } : {}) };
-    const decision = await this.ctx.bail("thread/route", event) as MutableRouteDecision | undefined;
-    if (decision?.memberIds?.length) return { memberIds: decision.memberIds };
-    if (decision?.agent) {
-      const matched = this.memberForAgent(input.thread.id, decision.agent);
-      if (matched) return { memberIds: [matched] };
-    }
-    if (input.requestedMemberIds?.length) return { memberIds: input.requestedMemberIds };
-    const live = this.db.transaction((db) => db.all<{ member_id: string }>(
-      `SELECT DISTINCT w.member_id FROM work_items w JOIN turns t ON t.id = w.turn_id
-       WHERE t.id = ? AND w.status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')`,
-      [input.turn.id],
-    ).map((row) => row.member_id), "deferred");
-    if (live.length > 0) return { memberIds: live };
-    return {
-      memberIds: this.db.transaction((db) => db.all<{ id: string }>(
-        "SELECT id FROM members WHERE thread_id = ? AND enabled = 1 ORDER BY CASE role WHEN 'lead' THEN 0 ELSE 1 END, id",
-        [input.thread.id],
-      ).map((row) => row.id), "deferred"),
-    };
+  /** One-shot fork handoff folded into the provider input, never into the stored message. */
+  private deliveredText(input: BeforeTurnInput, original: string): string {
+    const handoff = recordValue(input.thread.policy.handoff);
+    const mode = handoff.mode;
+    if ((mode !== "none" && mode !== "summary" && mode !== "full") || handoff.consumed === true) return original;
+    if (mode === "none") return original;
+    const context = this.db.transaction((db) => {
+      const current = db.get<{ seq: number }>(
+        "SELECT seq FROM events WHERE turn_id = ? AND kind = 'message' ORDER BY seq LIMIT 1",
+        [input.turn.id],
+      );
+      const boundary = typeof handoff.throughSeq === "number" ? handoff.throughSeq : current?.seq ?? Number.MAX_SAFE_INTEGER;
+      const rows = db.all<{ payload_json: string }>(
+        "SELECT payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq <= ? ORDER BY seq",
+        [input.thread.id, boundary],
+      );
+      const messages = rows.flatMap((row) => {
+        const message = recordValue(JSON.parse(row.payload_json));
+        return typeof message.text === "string" && message.text.length > 0 ? [message.text] : [];
+      });
+      return (mode === "full" ? messages : messages.slice(-3)).join("\n\n").slice(-32_000);
+    }, "deferred");
+    return context
+      ? `Fork handoff (${mode}) from ${String(handoff.sourceThreadId ?? "source")}:\n${context}\n\n${original}`
+      : original;
+  }
+  private async route(input: RouteInput): Promise<RouteDecision> {
+    const snapshot = this.routing.build(input.turn.id, input.requestedMemberIds);
+    const candidateMemberIds = snapshot.candidates.map((candidate) => candidate.memberId);
+    const decision = await this.routing.decide(snapshot);
+    if (decision.kind === "reject") throw new Error(`routing rejected the turn: ${decision.reason}`);
+    if (decision.kind === "select") return { memberIds: [...decision.memberIds], candidateMemberIds };
+    const fallback = snapshot.requestedMemberIds.length > 0
+      ? [...snapshot.requestedMemberIds]
+      : fallbackRouteMembers(snapshot.candidates);
+    return { memberIds: fallback, candidateMemberIds };
+  }
+  private legacyRoute(snapshot: ThreadRouteSnapshot): Promise<ThreadRouteDecision | void> {
+    return this.ctx.bail("thread/route", legacyRouteEvent(snapshot)) as Promise<ThreadRouteDecision | void>;
   }
   private async afterTurn(input: AfterTurnInput): Promise<void> {
-    const status = input.turn.status === "completed" ? "completed" : input.turn.status === "cancelled" ? "cancelled" : input.turn.status === "failed" ? "failed" : undefined;
-    if (!status) return;
+    if (!TERMINAL_TURN_STATUSES.includes(input.turn.status)) return;
     const handoff = recordValue(input.thread.policy.handoff);
     if (handoff.deliveredTurnId === input.turn.id && handoff.consumed !== true) {
       this.db.transaction((db) => db.run(
@@ -125,15 +171,11 @@ export class ThreadsPlugin extends Service {
     }
     const result = recordValue(input.attempt.result);
     const text = typeof result.result === "object" && result.result !== null ? recordValue(result.result).text : undefined;
-    await this.ctx.parallel("thread/after-turn", {
-      threadId: input.thread.id, turnId: input.turn.id, status, ...(typeof text === "string" ? { text } : {}),
-    });
-  }
-  private memberForAgent(threadId: string, agent: string): string | undefined {
-    return this.db.transaction((db) => db.get<{ id: string }>(
-      `SELECT m.id FROM members m JOIN profiles p ON p.id = m.profile_id
-       WHERE m.thread_id = ? AND m.enabled = 1 AND p.agent = ? ORDER BY m.id LIMIT 1`,
-      [threadId, agent],
-    )?.id, "deferred");
+    const event: ThreadAfterTurnEvent = {
+      ...this.scopeOf(input.thread, input.turn, input.workItem, input.attempt.id, input.attempt.generation),
+      status: input.turn.status as ThreadAfterTurnEvent["status"],
+      ...(typeof text === "string" ? { text } : {}),
+    };
+    await this.ctx.parallel("thread/after-turn", event);
   }
 }

@@ -5,37 +5,20 @@ import type { PluginHostService } from "./plugin-host.js";
 import type { CommandsPlugin } from "./commands-plugin.js";
 import type { RpcService } from "./rpc-service.js";
 import type { RuntimeService } from "./runtime-service.js";
+import type { PluginTurnScope, ThreadAfterTurnEvent, ThreadRouteDecision, ThreadRouteEvent, ThreadTurnBeforeEvent } from "../threads/types.js";
+
+export type {
+  PluginTurnScope,
+  ThreadAfterTurnEvent,
+  ThreadRouteDecision,
+  ThreadRouteEvent,
+  ThreadTurnBeforeEvent,
+} from "../threads/types.js";
 
 /** Cordis' effect scope for one plugin incarnation. */
 export type ForkScope = Fiber;
 /** A Cordis component: function / constructor / `{ apply }` object. */
 export type Plugin<T = unknown> = Component<T>;
-
-export interface ThreadTurnBeforeEvent {
-  threadId: string;
-  turnId: string;
-  input: { text: string; attachments?: unknown[]; target?: unknown };
-}
-
-export interface ThreadRouteEvent {
-  threadId: string;
-  turnId: string;
-  target?: { agent?: string; model?: string; effort?: string; executionInstanceId?: string };
-}
-
-export interface ThreadRouteDecision {
-  agent?: string;
-  model?: string;
-  effort?: string;
-  executionInstanceId?: string;
-}
-
-export interface ThreadAfterTurnEvent {
-  threadId: string;
-  turnId: string;
-  status: "completed" | "cancelled" | "failed";
-  text?: string;
-}
 
 declare module "cordis" {
   interface Context {

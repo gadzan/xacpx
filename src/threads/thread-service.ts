@@ -7,6 +7,8 @@ import type {
   Attempt,
   Claim,
   CreateProfileInput,
+  CreateThreadBundleInput,
+  CreateThreadBundleResult,
   CreateThreadInput,
   CreateWorkspaceInput,
   ForkInput,
@@ -18,6 +20,7 @@ import type {
   Thread,
   ThreadEvent,
   ThreadHooks,
+  ThreadPolicy,
   ThreadService,
   TimelineInput,
   TimelineResult,
@@ -86,8 +89,60 @@ function fingerprint(input: AcceptInput): string {
 
 export class SqliteThreadService implements ThreadService {
   private readonly routingTurns = new Set<string>();
+  private readonly removalBarrierPhases = ["deleting", "indeterminate", "retired"];
 
   constructor(private readonly db: DbService, private readonly hooks: ThreadHooks = {}) {}
+
+  /**
+   * One transaction owns workspace resolution, the thread row, every member and
+   * the creation event. A failure at any step leaves nothing behind, and the
+   * caller publishes the returned event only after the commit.
+   */
+  createBundle(input: CreateThreadBundleInput): CreateThreadBundleResult {
+    return this.db.transaction((db) => {
+      const timestamp = now();
+      const workspaceId = "id" in input.workspace
+        ? this.requireWorkspace(db, input.workspace.id).id
+        : this.ensureWorkspace(db, input.workspace.ensure, timestamp);
+      if (input.thread.kind === "topic" && !input.thread.parentThreadId) throw new Error("topic requires parentThreadId");
+      if (input.thread.parentThreadId) this.assertThreadUsable(db, this.requireThread(db, input.thread.parentThreadId));
+      const threadId = input.thread.id ?? id("th");
+      const policy: ThreadPolicy = { instanceId: input.ownerInstanceId, ...(input.thread.policy ?? {}) };
+      db.run(`INSERT INTO threads(
+        id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        threadId,
+        input.thread.kind,
+        input.thread.parentThreadId ?? null,
+        input.thread.title,
+        workspaceId,
+        JSON.stringify(policy),
+        jsonText(policy.switch),
+        input.thread.executionInstanceId ?? null,
+        input.thread.executionDriver ?? null,
+        timestamp,
+        timestamp,
+      ]);
+      const members: Member[] = [];
+      const claimed = new Set<string>();
+      for (const spec of input.members) {
+        if (typeof spec.role !== "string" || spec.role.length === 0) throw new Error("member role is required");
+        const profileId = "profileId" in spec.profile
+          ? this.requireProfile(db, spec.profile.profileId).id
+          : this.ensureProfile(db, { ...spec.profile.ensure, workspaceId }, timestamp);
+        const profile = this.requireProfile(db, profileId);
+        if (this.removalBarrierPhases.includes(profile.removalPhase)) throw new Error("profile removal barrier");
+        if (claimed.has(profileId)) throw new Error(`duplicate member profile: ${profileId}`);
+        claimed.add(profileId);
+        const memberId = id("mb");
+        db.run(`INSERT INTO members(id, thread_id, profile_id, role, runtime_binding_json)
+          VALUES (?, ?, ?, ?, ?)`, [memberId, threadId, profileId, spec.role, null]);
+        members.push(this.requireMember(db, memberId));
+      }
+      const event = this.appendEvent(db, threadId, { kind: "thread.created", actor: "human", payload: { action: "thread.created" } });
+      return { thread: this.requireThread(db, threadId), members, event };
+    }, "immediate");
+  }
 
   createThread(input: CreateThreadInput): Thread {
     return this.db.transaction((db) => {
@@ -169,7 +224,7 @@ export class SqliteThreadService implements ThreadService {
       const thread = this.requireThread(db, input.threadId);
       const profile = this.requireProfile(db, input.profileId);
       this.assertThreadUsable(db, thread);
-      if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
+      if (this.removalBarrierPhases.includes(profile.removalPhase)) throw new Error("profile removal barrier");
       const memberId = input.id ?? id("mb");
       db.run(`INSERT INTO members(id, thread_id, profile_id, role, runtime_binding_json)
         VALUES (?, ?, ?, ?, ?)`, [
@@ -278,14 +333,20 @@ export class SqliteThreadService implements ThreadService {
     const decision = this.hooks.route
       ? await this.hooks.route({ thread: initial.thread, turn: initial.turn, requestedMemberIds })
       : { memberIds: requestedMemberIds ?? initial.liveMemberIds };
+    if (decision.memberIds.length === 0) throw new Error("route requires at least one member");
     const memberIds = [...new Set(decision.memberIds)];
-    if (memberIds.length === 0) throw new Error("route requires at least one member");
+    if (memberIds.length !== decision.memberIds.length) throw new Error("route decision repeats a member");
+    const offered = decision.candidateMemberIds;
+    if (offered && memberIds.some((memberId) => !offered.includes(memberId))) {
+      throw new Error("route decision selects a member outside the snapshot");
+    }
 
     return this.db.transaction((db) => {
       const thread = this.requireThread(db, initial.thread.id);
       const turn = this.requireTurn(db, turnId);
       if (turn.status !== "accepted" && turn.status !== "routing") throw new Error("turn is not routable");
       if (turn.clearEpoch !== thread.clearEpoch) throw new Error("stale turn epoch");
+      if (turn.revision !== initial.turn.revision) throw new Error("turn changed while routing");
       this.assertThreadUsable(db, thread);
       const existingRows = db.all<WorkItemRow>(
         "SELECT * FROM work_items WHERE turn_id = ? AND status != 'cancelled' ORDER BY created_at, id",
@@ -516,7 +577,7 @@ export class SqliteThreadService implements ThreadService {
     }
   }
 
-  cancel(turnId: string): void {
+  cancel(turnId: string, reason?: string): void {
     this.db.transaction((db) => {
       const timestamp = now();
       const turn = this.requireTurn(db, turnId);
@@ -528,7 +589,7 @@ export class SqliteThreadService implements ThreadService {
       db.run(`UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ?
         WHERE work_item_id IN (SELECT id FROM work_items WHERE turn_id = ?)
           AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, turnId]);
-      this.appendEvent(db, turn.threadId, { turnId, kind: "turn.cancelled", actor: "system", payload: {} });
+      this.appendEvent(db, turn.threadId, { turnId, kind: "turn.cancelled", actor: "system", payload: reason ? { reason } : {} });
     });
   }
 
@@ -549,7 +610,7 @@ export class SqliteThreadService implements ThreadService {
       for (const member of members) {
         if (!member.enabled) continue;
         const profile = this.requireProfile(db, member.profile_id);
-        if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
+        if (this.removalBarrierPhases.includes(profile.removalPhase)) throw new Error("profile removal barrier");
         copiedMembers.push(member);
         copiedProfiles.set(member.id, profile);
       }
@@ -937,22 +998,23 @@ export class SqliteThreadService implements ThreadService {
     this.assertThreadUsable(db, thread);
     if (!member.enabled) throw new Error("member is disabled");
     const profile = this.requireProfile(db, member.profileId);
-    if (["deleting", "indeterminate", "retired"].includes(profile.removalPhase)) throw new Error("profile removal barrier");
+    if (this.removalBarrierPhases.includes(profile.removalPhase)) throw new Error("profile removal barrier");
   }
 
   private appendEvent(
     db: DbSession,
     threadId: string,
     input: { turnId?: string; workItemId?: string; kind: string; actor: string; payload: unknown; createdAt?: string },
-  ): void {
+  ): ThreadEvent {
     const timestamp = now();
     const eventCreatedAt = input.createdAt ?? timestamp;
+    const payload = JSON.parse(JSON.stringify(input.payload ?? {})) as unknown;
     const row = db.get<{ next_seq: number }>(
       "UPDATE threads SET next_seq = next_seq + 1, updated_at = ? WHERE id = ? RETURNING next_seq",
       [timestamp, threadId],
     );
     if (!row) throw new Error("thread not found while appending event");
-    db.run(`INSERT INTO events(seq, thread_id, turn_id, work_item_id, kind, actor, payload_json, created_at)
+    const inserted = db.run(`INSERT INTO events(seq, thread_id, turn_id, work_item_id, kind, actor, payload_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [
       row.next_seq,
       threadId,
@@ -960,9 +1022,62 @@ export class SqliteThreadService implements ThreadService {
       input.workItemId ?? null,
       input.kind,
       input.actor,
-      JSON.stringify(input.payload ?? {}),
+      JSON.stringify(payload),
       eventCreatedAt,
     ]);
+    return {
+      id: Number(inserted.lastInsertRowid),
+      seq: row.next_seq,
+      threadId,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+      ...(input.workItemId ? { workItemId: input.workItemId } : {}),
+      kind: input.kind,
+      actor: input.actor,
+      payload,
+      createdAt: eventCreatedAt,
+    };
+  }
+
+  private ensureWorkspace(db: DbSession, input: CreateWorkspaceInput, timestamp: string): string {
+    const workspaceId = input.id ?? id("ws");
+    if (db.get<{ id: string }>("SELECT id FROM workspaces WHERE id = ?", [workspaceId])) return workspaceId;
+    db.run(`INSERT INTO workspaces(
+      id, name, path, kind, parent_workspace_id, branch, execution_instance_id, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      workspaceId,
+      input.name,
+      input.path,
+      input.kind ?? "registered",
+      input.parentWorkspaceId ?? null,
+      input.branch ?? null,
+      input.executionInstanceId ?? null,
+      timestamp,
+      timestamp,
+    ]);
+    return workspaceId;
+  }
+
+  /** The bundle owns the workspace, so an ensured profile is anchored to it. */
+  private ensureProfile(db: DbSession, input: CreateProfileInput, timestamp: string): string {
+    const profileId = input.id ?? id("pf");
+    if (db.get<{ id: string }>("SELECT id FROM profiles WHERE id = ?", [profileId])) return profileId;
+    db.run(`INSERT INTO profiles(
+      id, name, agent, driver, model, effort, persona, instructions, avatar, workspace_id, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      profileId,
+      input.name,
+      input.agent,
+      input.driver,
+      input.model ?? null,
+      input.effort ?? null,
+      input.persona ?? null,
+      input.instructions ?? null,
+      jsonText(input.avatar),
+      input.workspaceId,
+      timestamp,
+      timestamp,
+    ]);
+    return profileId;
   }
 
   private requireThread(db: DbSession, threadId: string): Thread {

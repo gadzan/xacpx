@@ -468,45 +468,39 @@ export class ChannelBridge extends Service {
       }
     }
 
-    const workspaceId = this.ensureWorkspace();
-    const thread = this.threads.createThread({
-      kind: group ? "group" : "direct",
-      title: (text.trim() || `${channel.id} ${chatKey}`).slice(0, 120),
-      workspaceId,
-      policy: {
-        instanceId: this.options.instanceId,
-        settings: { channel: { id: channel.id, accountId, chatKey } },
+    const thread = this.threads.createBundle({
+      ownerInstanceId: this.options.instanceId,
+      thread: {
+        kind: group ? "group" : "direct",
+        title: (text.trim() || `${channel.id} ${chatKey}`).slice(0, 120),
+        policy: {
+          instanceId: this.options.instanceId,
+          settings: { channel: { id: channel.id, accountId, chatKey } },
+        },
       },
-    });
-    const profileId = `channel:${channel.id}:${accountId}`;
-    const profile = this.db.transaction((session) => session.get<{ id: string }>(
-      "SELECT id FROM profiles WHERE id = ?", [profileId],
-    ), "deferred") ?? this.threads.createProfile({
-      id: profileId,
-      name: channel.id,
-      agent: this.options.agent ?? "codex",
-      driver: this.options.driver ?? "codex",
-      workspaceId,
-    });
-    this.threads.addMember({ threadId: thread.id, profileId: profile.id, role: "lead" });
+      workspace: {
+        ensure: {
+          id: this.options.workspace.id,
+          name: this.options.workspace.name,
+          path: this.options.workspace.cwd,
+          kind: "registered",
+          executionInstanceId: this.options.instanceId,
+        },
+      },
+      members: [{
+        profile: {
+          ensure: {
+            id: `channel:${channel.id}:${accountId}`,
+            name: channel.id,
+            agent: this.options.agent ?? "codex",
+            driver: this.options.driver ?? "codex",
+          },
+        },
+        role: "lead",
+      }],
+    }).thread;
     this.bindThread(channel.id, accountId, chatKey, thread.id, channel);
     return thread.id;
-  }
-
-  private ensureWorkspace(): string {
-    const existing = this.db.transaction((session) => session.get<{ id: string }>(
-      "SELECT id FROM workspaces WHERE id = ?", [this.options.workspace.id],
-    ), "deferred");
-    if (!existing) {
-      this.threads.createWorkspace({
-        id: this.options.workspace.id,
-        name: this.options.workspace.name,
-        path: this.options.workspace.cwd,
-        kind: "registered",
-        executionInstanceId: this.options.instanceId,
-      });
-    }
-    return this.options.workspace.id;
   }
 
   private attachments(media: ChatRequest["media"]): Array<{
