@@ -61,6 +61,20 @@ XACPX_NO_DEFAULT_WEB=1 xacpx start
 { "channels": [{ "id": "web", "type": "web", "enabled": false }] }
 ```
 
+## 三层可拆卸能力
+
+### Bot 与 Thread 能力乐高化
+
+`plugin-router`、`plugin-persona-bot`、`plugin-memory`、`plugin-group`、`plugin-topic` 五个官方插件默认启用。它们是普通 Plugin Host 条目，不是硬编码分支。可用 `plugins.set` 启停、用更高优先级插件替换路由，或让 Agent 现场重写行为。内核继续使用原有九张核心 Thread 表与 44 个 Schema 类型化 RPC；lease、attempt generation 与 receipt 共同约束崩溃恢复。前端 `ui.registerThreadKind()` 可覆盖某类 Thread 的表现或隐藏创建入口，插件禁用后自动降级为仍可聊天的通用 Thread。[插件开发 →](/zh/plugins/development)
+
+### 每个插件都有独立持久化空间
+
+`ctx.storage` 自动注入每个插件，根目录为 `<stateDir>/plugin-data/<pluginId>/`。它提供 WAL + Node/Bun 双运行时的 `openSqlite()`、轻量 `kv`、受限路径与原子 JSON 读写。停用、重载、替换或卸载插件都会关闭全部数据库句柄（Windows 也不会锁文件）；持久数据默认保留，除非显式删除。用 `xacpx plugin data <id>` 检查，或用 `xacpx plugin remove <id> --purge --purge-data` 同时删除源码与运行时数据。[存储 API →](/zh/plugins/development#插件存储-隔离的-sqlite、kv-与文件)
+
+### 整站替换 Web 界面
+
+插件生命周期内用 `ui.replaceApp()` 接管页面；需要完整站点时，可在本地通过 `xacpx web`、让 Agent 通过授权 MCP 工具，或在 Relay Hub 上按账号使用 Custom Web Shell。每个 shell 都有 `/sdk/xacpx-client.js`、`/sdk/xacpx-elements.js`（`<xacpx-markdown>`、`<xacpx-terminal>`、`<xacpx-desktop>`）与 `/api/rpc/schema` 自省。如果 shell 启动失败，`/?safe=1`、`/__rescue` 与 6 秒启动守卫会自动回到内置工作台。[自定义 Web Shell →](/zh/plugins/custom-web-shell)
+
 ## 接下来可以做什么
 
 - **分屏 Thread**：并行运行多个 Agent 或项目。

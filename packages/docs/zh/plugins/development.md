@@ -57,10 +57,14 @@ class HelloBlock extends Service {
       void event.threadId;
     });
 
-    ctx.on("thread/route", (event) => {
-      if (event.target?.agent !== "hello") return;
-      return { agent: "codex" };
-    }, { prepend: true });
+    const unregister = ctx.threads.routing.register((snapshot) => {
+      if (!snapshot.text.includes("@codex")) return { kind: "pass" };
+      const codex = snapshot.candidates.find((candidate) => candidate.agent === "codex");
+      return codex
+        ? { kind: "select", memberIds: [codex.memberId] }
+        : { kind: "pass" };
+    }, { priority: 100, pluginId: "hello" });
+    ctx.effect(() => unregister, "hello-router");
   }
 }
 
@@ -72,7 +76,7 @@ export const helloPlugin: KernelPluginDefinition = {
 };
 ```
 
-`thread/route` 走 `ctx.bail`：第一个非 `undefined` 决策生效，而 `DefaultRouterPlugin` 在第三方 block 之前挂载。需要先于默认 router 决策时用 `{ prepend: true }` 注册；返回 `undefined` 则继续下一个监听器。决策只选择成员（`memberIds` 或 `agent`）；模型、effort 与机器仍由 Thread 的切换目标决定。
+`ctx.threads.routing` 按优先级降序、插件 id、注册顺序运行提供者。优先级 `100` 的自定义提供者先于 Core 在 `0` 注册的旧版 `thread/route` 桥，也先于官方 `plugin-router` 的 `-1000`。第一个 `select` 或 `reject` 结束路由；`pass` 与 `void` 继续向下。`select` 必须从快照候选成员中选择且不能重复；`reject` 会中止该 Turn 的路由。所有提供者都 pass 时，Core 优先使用 `requestedMemberIds`，否则按 lead 优先的成员顺序回退。模型、effort 与机器仍由 Thread 的切换目标决定。`thread/route` 事件作为兼容桥保留，新插件应使用端口。
 
 启动内核时注册定义（in-tree，或由嵌入方带入内核源码）：
 
@@ -95,67 +99,484 @@ const kernel = await bootXacpxKernel({ plugins: [helloPlugin] });
 
 > **改名说明（0.8.0）：** 从 `xacpx/plugin-api` 导入；新插件优先使用 `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`，旧名称继续兼容已发布插件。
 
-## 插件存储
+## 插件存储：隔离的 SQLite、KV 与文件
 
-每个插件拥有 `<coreHome>/plugin-data/<pluginId>/`，通过 `ctx.storage` 访问。插件禁用、重载、替换、卸载或内核停止时，宿主关闭全部 SQLite/KV 句柄，持久数据仍保留在磁盘上。
+每个插件都有独立存储根目录 `<stateDir>/plugin-data/<pluginId>/`。`<stateDir>` 就是 core home（当前安装为 `~/.xacpx`；已有 `~/.weacpx` 会在一次性迁移前继续使用）。请通过 `ctx.storage` 访问，不要打开核心数据库或其他插件的目录。宿主按需创建根目录，并在插件禁用、重载、替换、卸载或内核停止时关闭全部 SQLite/KV 句柄。持久数据在这些生命周期变化后仍保留在磁盘上。
 
-| API | 用途 |
+| API | 行为 |
 |---|---|
-| `pluginId`、`dataDir`、`ephemeral` | 标识插件根目录与测试模式。 |
-| `openSqlite(name = "plugin")` | 用 `node:sqlite` 或 `bun:sqlite` 打开 `<name>.sqlite`，启用 WAL 与 5 秒 busy timeout。名称匹配 `^[a-z0-9][a-z0-9_-]{0,47}$`。 |
-| `kv` | `_kv.sqlite` 中的 JSON KV：`get`、`set`、`delete`、`list(prefix?)`、`clear`。 |
-| `readJson` / `writeJson` | 读取 JSON 或原子替换 JSON 文件。 |
-| `readFile` / `writeFile` / `remove` | 受限的二进制/文本文件操作。 |
-| `resolve(relativePath)` | 解析到插件根目录内；拒绝绝对路径、反斜杠、点段与符号链接逃逸。 |
+| `ctx.storage.pluginId`、`dataDir`、`ephemeral` | 标识所属插件、绝对数据目录，以及内核是否运行在临时测试模式。 |
+| `openSqlite(name = "plugin")` | 打开 `<dataDir>/<name>.sqlite`。名称匹配 `^[a-z0-9][a-z0-9_-]{0,47}$`。Node 使用 `node:sqlite`，Bun 使用 `bun:sqlite`，并启用 WAL 与 `busy_timeout = 5000`。 |
+| `db.exec`、`db.run`、`db.get`、`db.all` | 执行 SQL。`run` 返回 `void`；需要新插入主键时读取 `last_insert_rowid()`。 |
+| `db.transaction(fn)` | `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`。回调必须同步，可以返回值。 |
+| `kv` | 由 `_kv.sqlite` 支撑的小型 JSON KV：`get`、`set`、`delete`、`list(prefix?)`、`clear`。全部同步。 |
+| `readJson(path)` / `writeJson(path, value)` | 读取 JSON 或原子替换 JSON 文件。`readJson` 遇到不存在的文件返回 `undefined`；`writeJson` 拒绝 `undefined`。 |
+| `readFile` / `writeFile` / `remove` | `readFile` 返回 `Uint8Array`；写入会自动创建父目录。 |
+| `resolve(relativePath)` | 校验并解析受限路径；拒绝绝对路径、盘符、反斜杠、NUL、空段/点段与符号链接逃逸。 |
 
-```ts
-const db = ctx.storage.openSqlite("notes");
-db.exec("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
-ctx.storage.kv.set("last-open", Date.now());
-await ctx.storage.writeJson("meta.json", { version: 1 });
+### 完整示例：带 SQLite、KV 与原子文件的 notes 插件
+
+```text
+my-notes/
+  xacpx-plugin.json
+  server.mjs
 ```
 
-SQLite 与 KV 是独立数据库，不要与核心数据库做跨库事务。内存内核使用临时存储。
+```json
+{
+  "id": "notes",
+  "name": "Notes",
+  "version": "0.1.0",
+  "description": "Private notes with SQLite, KV, and atomic JSON",
+  "server": "server.mjs"
+}
+```
+
+```js
+// server.mjs
+import { defineRpc, s } from "xacpx/plugin-api";
+
+const noteSchema = s.object({
+  id: s.number(),
+  body: s.string(),
+  createdAt: s.string(),
+});
+
+const addRpc = defineRpc(
+  "plugin.notes.add",
+  "notes",
+  s.object({ body: s.string().min(1).max(2_000) }),
+  noteSchema,
+);
+const listRpc = defineRpc(
+  "plugin.notes.list",
+  "notes",
+  s.object({ limit: s.number().optional() }),
+  s.object({ notes: s.array(noteSchema).max(200) }),
+);
+const metaRpc = defineRpc(
+  "plugin.notes.meta",
+  "notes",
+  s.object({}),
+  s.object({ runs: s.number(), lastId: s.number() }),
+);
+
+export default function notesPlugin(ctx) {
+  const db = ctx.storage.openSqlite("notes");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS notes(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  ctx.rpc.register(addRpc, ({ body }) => {
+    const createdAt = new Date().toISOString();
+    const id = db.transaction(() => {
+      db.run("INSERT INTO notes(body, created_at) VALUES (?, ?)", [body, createdAt]);
+      const row = db.get("SELECT last_insert_rowid() AS id");
+      return Number(row.id);
+    });
+    ctx.storage.kv.set("notes:last-id", id);
+    return { id, body, createdAt };
+  });
+
+  ctx.rpc.register(listRpc, ({ limit }) => ({
+    notes: db.all(
+      "SELECT id, body, created_at AS createdAt FROM notes ORDER BY id DESC LIMIT ?",
+      [Math.min(Math.max(limit ?? 20, 1), 200)],
+    ),
+  }));
+
+  ctx.rpc.register(metaRpc, async () => {
+    const meta = (await ctx.storage.readJson("meta.json")) ?? { runs: 0 };
+    const runs = Number(meta.runs ?? 0) + 1;
+    await ctx.storage.writeJson("meta.json", { runs });
+    await ctx.storage.writeFile("logs/last-run.txt", new Date().toISOString());
+    return { runs, lastId: Number(ctx.storage.kv.get("notes:last-id") ?? 0) };
+  });
+}
+
+notesPlugin.inject = ["rpc"];
+```
+
+安装并检查：
 
 ```bash
-xacpx plugin data <id>
-xacpx plugin remove <id> --purge-data
+xacpx plugin install ./my-notes
+xacpx plugin data notes
 ```
 
-卸载默认保留数据。`--purge` 删除本地插件源码；`--purge-data` 删除运行时数据。
+本示例导入 `xacpx/plugin-api`。在 `<stateDir>/plugins/local/<id>` 下由脚手架创建的插件会通过 Plugin Host shim 解析；放在其他目录时，需要该目录的 Node 解析路径能看到 `xacpx`。
 
-## 官方 Bot 乐高插件
+从 Web 客户端或任意频道调用：
 
-五个官方插件都是普通 Plugin Host 条目，默认启用：
+```js
+const { id } = await client.rpc("plugin.notes.add", { body: "first note" });
+const { notes } = await client.rpc("plugin.notes.list", { limit: 20 });
+```
 
-| Id | 职责 |
-|---|---|
-| `plugin-router` | 默认路由提供者，以回退优先级 `-1000` 注册；停用后仍保留 Core 的中立成员回退。 |
-| `plugin-persona-bot` | 人设预设、Direct Thread 创建与有界人设注入。 |
-| `plugin-memory` | 有界记忆快照、状态查询，以及完成尝试后单调推进的成员游标。 |
-| `plugin-group` | 群组模板与群组创建，包括成员、角色和策略。 |
-| `plugin-topic` | 从父 Thread 创建 Topic，包括成员继承与可选交接。 |
+SQLite、KV 与文件是三套独立存储，不要尝试与核心数据库做跨库事务。`db.transaction` 只覆盖单个插件 SQLite 文件。内存内核使用临时存储，不会写入真实 core home。
 
-内核提供三个端口：
+停用、重载、替换或卸载插件都会关闭 SQLite 与 KV 句柄。Windows 上正是这一点避免了更新或删除源码目录时的 `EBUSY`。持久数据会保留；卸载插件默认留下数据。
 
-- `ctx.threads.routing`：快照与 `register(handler, { priority?, pluginId? })`。优先级降序，再按插件 id 与注册顺序；第一个 `select`/`reject` 生效，`pass` 继续。提供者先于 Core 回退，`plugin-router` 位于回退之下。
-- `ctx.threads.creation`：`createBundle(input)` 原子创建 Thread、workspace、成员与初始事件。
-- `ctx.threads.memory`：`snapshot(scope, limit)` 与单调 CAS `advance({ scope, expectedCursor, throughSeq })`；只有完成的尝试可以提交。
+可通过 CLI 检查或显式清除插件数据：
 
-不需要官方行为时停用对应插件。替换路由时注册更高优先级的提供者，并随插件 fiber 清理：
+```bash
+xacpx plugin data <id>                 # 路径、是否存在、文件数与字节数
+xacpx plugin remove <id> --purge-data  # 取消注册并删除私有数据目录
+xacpx plugin remove <id> --purge --purge-data  # 同时删除本地源码
+```
+
+`--purge` 删除本地插件源码目录；`--purge-data` 删除运行时数据。如果 daemon 无法卸载插件，CLI 会保留数据并提示先停止 daemon 再重试。只有确定要彻底丢弃插件时才同时使用两者。
+
+## 官方 Bot 乐高插件与 Thread 端口
+
+内核将五个官方 Bot 乐高插件作为普通 Plugin Host 条目挂载，默认全部启用。可在插件中心或通过 `plugins.set` 启停：
+
+```js
+await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
+```
+
+| 插件 id | RPC 前缀 | 职责 |
+|---|---|---|
+| `plugin-router` | 无 | 默认路由提供者，以回退优先级 `-1000` 注册；停用后仍保留 Core 的中立成员回退。 |
+| `plugin-persona-bot` | `plugin.persona_bot.*` | 人设预设、Direct Thread 创建，以及 Turn 前有界的人设注入。 |
+| `plugin-memory` | `plugin.memory.*` | 有界记忆快照、状态查询，以及完成尝试后单调推进的成员级游标。 |
+| `plugin-group` | `plugin.group.*` | 群组模板与群组创建，包括成员、角色和策略。 |
+| `plugin-topic` | `plugin.topic.*` | 从父 Thread 创建 Topic，包括成员继承与可选交接上下文。 |
+
+这五个 ID 受市场保护。插件中心、`plugin.market.install` 与 `plugin.market.uninstall` 会以 `builtin-plugin-protected` 拒绝它们；请用 `plugins.set` 停用，或发布一个路由优先级更高的新 ID。不要为了改 Bot 行为去 fork 内核。
+
+新 ID 也是 Agent 现场重写 Bot 的路径：让它在 Direct Thread 中生成 block，用 `plugin_install_local` 以新 id 安装、启用、测试，并保留官方插件作为回滚。Agent 不能通过市场安装或卸载官方 ID，因此一次造插件流程不会毁掉内置行为。
+
+### 它组合的核心，而不是替换核心
+
+一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 44 个 Schema 类型化 Core RPC。
+
+崩溃恢复由数据库约束，而不是插件：
+
+- claim 携带 owner、lease 截止时间与 attempt generation；过期 generation 会被拒绝。
+- 部分唯一索引保证每个 work item 最多只有一个存活 attempt（`pending`、`claimed` 或 `started`）。崩溃不会制造第二个存活 attempt。
+- 重启后回收过期 claim，只重新排队非终态工作；已完成工作不会重放。
+- `receipts` 以 `(scope, source, request_id)` 为键，重试提交保持幂等。
+
+插件拆分是在这些行之上增加行为，不会建立第二套会话存储，也不会重编号已有 Thread、Turn 或事件。九表 Schema 使用 `CREATE TABLE IF NOT EXISTS` 创建，已有安装保留 Thread 身份与序列历史。
+
+### 端口 1：路由，优先级高者先运行
+
+`ctx.threads.routing.register(handler, { priority?, pluginId? })` 返回取消注册函数。提供者按优先级降序、插件 id、注册顺序运行。Core 在 `0` 注册旧版 `thread/route` 桥；`plugin-router` 注册在 `-1000`。
+
+handler 收到一个在事务内构建的只读快照：`threadId`、`turnId`、`kind`、`clearEpoch`、`threadRevision`、`turnRevision`、`text`、`policy`、`target`、`requestedMemberIds` 与 `candidates`（`memberId`、`profileId`、`name`、`agent`、`role`）。决策有三种：
+
+- `{ kind: "select", memberIds }`：用这些成员结束路由。必须来自 `snapshot.candidates`，非空且不重复。
+- `{ kind: "reject", reason }`：中止该 Turn 的路由。
+- `{ kind: "pass" }` 或 `undefined`：交给下一个提供者。
+
+完整的高优先级 router：
+
+```js
+// 插件 id 为 "my-router" 的 server.mjs
+export default function myRouter(ctx) {
+  const unregister = ctx.threads.routing.register((snapshot) => {
+    if (snapshot.text.startsWith("/reject")) {
+      return { kind: "reject", reason: "this Thread is paused" };
+    }
+
+    if (snapshot.text.includes("@reviewer")) {
+      const reviewer = snapshot.candidates.find(
+        (candidate) => candidate.agent === "claude" && candidate.role === "member",
+      );
+      if (reviewer) return { kind: "select", memberIds: [reviewer.memberId] };
+    }
+
+    return { kind: "pass" };
+  }, { priority: 100, pluginId: "my-router" });
+
+  ctx.effect(() => unregister, "my-router");
+}
+
+myRouter.inject = ["threads"];
+```
+
+优先级 `100` 会先于 Core 的旧版桥与 `plugin-router` 运行。返回 `pass` 时官方 router 继续负责。要完全替换官方 router，对你负责的 Thread 始终返回 `select` 或 `reject`，或用 `plugins.set` 停用 `plugin-router`。
+
+### 端口 2：人设与记忆钩子
+
+`thread/turn.before` 在用户消息已存储、提供者请求构建前运行。它收到可变的 `input.text`、不可变的持久化 `event.profile` 与 `annotations`。改写 `input.text` 只改变提供者看到的内容；原始 message 事件保持不变。运行时把提供者文本写入 attempt 的 run snapshot，因此重放与重试使用同一份注入文本。
+
+`ctx.threads.memory.snapshot(scope, limit)` 返回该 attempt 成员的 `{ cursor, throughSeq, events }`。`limit` 最多 200 个事件。`advance({ scope, expectedCursor, throughSeq })` 是单调 compare-and-set，返回 `"advanced"`、`"unchanged"` 或 `"stale"`；只有已完成的 attempt 能推进游标。
+
+下面这个完整 block 会替换官方 persona 与 memory 行为。先停用 `plugin-persona-bot` 与 `plugin-memory`，否则两套 block 会重复注入并同时推进同一个游标。
+
+```js
+// 插件 id 为 "persona-memory" 的 server.mjs
+const MAX_HOOK_TEXT = 200_000;
+const MAX_MEMORY_CHARS = 4_000;
+
+function messageLine(event) {
+  const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+  const text = typeof payload.text === "string" ? payload.text.trim() : "";
+  if (!text) return undefined;
+  return `${event.actor}: ${text.slice(0, 500)}`;
+}
+
+export default function personaMemory(ctx) {
+  const pending = new Map();
+
+  ctx.on("thread/turn.before", (event) => {
+    const original = event.input.text;
+    const persona = event.profile.instructions?.trim();
+
+    if (persona) {
+      const header = `[BOT PERSONA — ${event.profile.name}]\n`;
+      const footer = "\n[END BOT PERSONA]\n\n";
+      const room = MAX_HOOK_TEXT - original.length - header.length - footer.length;
+      if (room > 0) {
+        event.input.text = `${header}${persona.slice(0, room)}${footer}${event.input.text}`;
+        event.annotations.personaInjected = true;
+        event.annotations.personaProfileId = event.profile.id;
+      }
+    }
+
+    let snapshot;
+    try {
+      snapshot = ctx.threads.memory.snapshot(event, 50);
+    } catch {
+      return;
+    }
+
+    const priorEvents = snapshot.events.filter((entry) => entry.turnId !== event.turnId);
+    if (priorEvents.length === 0) return;
+
+    const lines = priorEvents
+      .filter((entry) => entry.kind === "message")
+      .map(messageLine)
+      .filter(Boolean)
+      .slice(-20);
+
+    if (lines.length > 0) {
+      const block = `[THREAD MEMORY]\n${lines.join("\n").slice(-MAX_MEMORY_CHARS)}\n[END THREAD MEMORY]\n\n`;
+      if (event.input.text.length + block.length <= MAX_HOOK_TEXT) {
+        event.input.text = block + event.input.text;
+        event.annotations.memoryCursor = snapshot.cursor;
+        event.annotations.memoryThroughSeq = priorEvents.at(-1).seq;
+      }
+    }
+
+    const throughSeq = priorEvents.at(-1).seq;
+    pending.set(event.attemptId, {
+      scope: event,
+      expectedCursor: snapshot.cursor,
+      throughSeq,
+    });
+  });
+
+  ctx.on("thread/after-turn", (event) => {
+    const bound = pending.get(event.attemptId);
+    if (!bound) return;
+    pending.delete(event.attemptId);
+    if (event.status !== "completed") return;
+
+    const outcome = ctx.threads.memory.advance(bound);
+    if (outcome === "stale") {
+      // 清空、更新的游标或失败尝试赢了竞争。不要盲目重试。
+      return;
+    }
+  });
+
+  ctx.effect(() => () => pending.clear(), "persona-memory");
+}
+
+personaMemory.inject = ["threads"];
+```
+
+避免常见错误的要点：
+
+- 只有 completed attempt 推进记忆。`cancelled`、`failed` 与 `indeterminate` 保持游标不变。
+- `throughSeq` 必须是同一 Thread 内真实存在的事件序列，且不能倒退。使用最后一条先前事件是安全的；盲用 `snapshot.throughSeq` 可能把当前 Turn 的事件也算进去。
+- `annotations` 是诊断元数据，不是持久化用户消息。它们出现在 run snapshot 中，便于审计 prompt 构建。
+- `threads.clear`、更新的 attempt 或竞争的记忆插件都可能让结果变成 `stale`。不要循环重试。
+- 如果 prompt 已满、无法注入记忆块，游标仍会推进。否则路由与生命周期事件可能挤占 200 条快照窗口，让旧消息永远读不到。
+
+### 端口 3：原子创建 Bot、Group 与 Topic
+
+`ctx.threads.creation.createBundle(input)` 在一个事务中创建 Thread 行、workspace、每个成员 profile 与初始事件。任一步抛错都不会留下半成品。输入为：
 
 ```ts
-const off = ctx.threads.routing.register(
-  (snapshot) => snapshot.candidates.length
-    ? { kind: "select", memberIds: [snapshot.candidates[0].memberId] }
-    : { kind: "pass" },
-  { priority: 100, pluginId: "my-router" },
-);
-ctx.effect(() => off, "my-router");
+type CreateThreadBundleInput = {
+  ownerInstanceId: string;
+  thread: {
+    kind: "session" | "direct" | "group" | "topic";
+    title: string;
+    parentThreadId?: string;   // topic 必填
+    policy?: ThreadPolicy;
+    executionInstanceId?: string;
+    executionDriver?: string;
+  };
+  workspace: { id: string } | { ensure: CreateWorkspaceInput };
+  members: Array<{
+    profile: { profileId: string } | { ensure: Omit<CreateProfileInput, "workspaceId"> };
+    role: string;
+  }>;
+};
 ```
 
-`creation` 与 `memory` 是直接服务端口，不是优先级队列。调用它们可复用 Core 语义；要替换官方行为，停用对应官方插件，在自定义 block 中实现策略。
+完整的工厂插件，每种 Thread 一个 RPC：
 
+```js
+// 插件 id 为 "bot-factory" 的 server.mjs
+import { defineRpc, s } from "xacpx/plugin-api";
+
+const memberSchema = s.object({
+  profileId: s.string().min(1).max(200).optional(),
+  name: s.string().min(1).max(200).optional(),
+  agent: s.string().min(1).max(100).optional(),
+  role: s.enum("lead", "member", "observer").optional(),
+  instructions: s.string().max(20_000).optional(),
+});
+const output = s.object({
+  threadId: s.string(),
+  memberIds: s.array(s.string()).max(16),
+  seq: s.number(),
+});
+const botRpc = defineRpc(
+  "plugin.bot_factory.bot",
+  "bot-factory",
+  s.object({
+    title: s.string().min(1).max(500).optional(),
+    workspaceId: s.string().min(1).max(200).optional(),
+    member: memberSchema,
+  }),
+  output,
+);
+const groupRpc = defineRpc(
+  "plugin.bot_factory.group",
+  "bot-factory",
+  s.object({
+    title: s.string().min(1).max(500).optional(),
+    workspaceId: s.string().min(1).max(200).optional(),
+    members: s.array(memberSchema).min(2).max(16),
+  }),
+  output,
+);
+const topicRpc = defineRpc(
+  "plugin.bot_factory.topic",
+  "bot-factory",
+  s.object({
+    parentThreadId: s.string().min(1).max(200),
+    title: s.string().min(1).max(500).optional(),
+    workspaceId: s.string().min(1).max(200).optional(),
+    members: s.array(memberSchema).max(16).optional(),
+  }),
+  output,
+);
+
+function profileRef(member) {
+  if (member.profileId) return { profileId: member.profileId };
+  if (!member.name || !member.agent) {
+    throw new Error("member requires profileId or name and agent");
+  }
+  return {
+    ensure: {
+      name: member.name,
+      agent: member.agent,
+      driver: member.agent,
+      ...(member.instructions ? { instructions: member.instructions } : {}),
+    },
+  };
+}
+
+function withLead(members) {
+  if (members.length === 0) throw new Error("at least one member is required");
+  const hasLead = members.some((member) => member.role === "lead");
+  const fallback = members.findIndex((member) => member.role === undefined);
+  return members.map((member, index) => ({
+    profile: profileRef(member),
+    role: member.role ?? (!hasLead && index === fallback ? "lead" : "member"),
+  }));
+}
+
+export default function botFactory(ctx) {
+  const instanceId = ctx.threads.instanceId ?? "local";
+
+  function workspaceRef(workspaceId) {
+    if (workspaceId) return { id: workspaceId };
+    return {
+      ensure: {
+        id: `ws_${instanceId}`,
+        name: `ws_${instanceId}`,
+        path: process.cwd(),
+        kind: "registered",
+        executionInstanceId: instanceId,
+      },
+    };
+  }
+
+  function create(input) {
+    const bundle = ctx.threads.creation.createBundle(input);
+    return {
+      threadId: bundle.thread.id,
+      memberIds: bundle.members.map((member) => member.id),
+      seq: bundle.event.seq,
+    };
+  }
+
+  ctx.rpc.register(botRpc, (input) => create({
+    ownerInstanceId: instanceId,
+    thread: { kind: "direct", title: input.title ?? "Bot" },
+    workspace: workspaceRef(input.workspaceId),
+    members: withLead([input.member]),
+  }));
+
+  ctx.rpc.register(groupRpc, (input) => create({
+    ownerInstanceId: instanceId,
+    thread: {
+      kind: "group",
+      title: input.title ?? "Group",
+      policy: { routing: "automatic", collaboration: "roundtable", memory: "on" },
+    },
+    workspace: workspaceRef(input.workspaceId),
+    members: withLead(input.members),
+  }));
+
+  ctx.rpc.register(topicRpc, async (input) => {
+    const parent = await ctx.rpc.dispatch("threads.get", {
+      instanceId,
+      threadId: input.parentThreadId,
+    });
+
+    const members = input.members?.length
+      ? withLead(input.members)
+      : (await ctx.rpc.dispatch("participants.list", {
+        instanceId,
+        threadId: input.parentThreadId,
+      })).members
+        .filter((member) => member.enabled)
+        .map((member) => ({ profile: { profileId: member.profileId }, role: member.role }));
+
+    if (members.length === 0) throw new Error("parent Thread has no members");
+
+    return create({
+      ownerInstanceId: instanceId,
+      thread: {
+        kind: "topic",
+        title: input.title ?? "Topic",
+        parentThreadId: input.parentThreadId,
+      },
+      workspace: workspaceRef(input.workspaceId ?? parent.thread.workspaceId),
+      members,
+    });
+  });
+}
+
+botFactory.inject = ["rpc", "threads"];
+```
+
+工厂返回稳定 ID，而不是把内部行重新塑造成 RPC DTO。调用后刷新 `threads.list` 或 `threads.timeline.get`。官方插件还会把返回事件发布为 `thread.event` 做实时扇出；发布是独立步骤，永远不属于该事务。
+
+Topic 必须有 `parentThreadId`。省略 `members` 时，本示例通过公开的 `participants.list` 继承父 Thread 的已启用成员。要替换官方 Persona/Group/Topic 行为，停用对应插件并沿用同名 RPC，或使用自己的新插件 id 与前缀。
 ## 本地插件包与市场
 
 本地插件就是一个根目录包含 `xacpx-plugin.json` 的目录。插件中心、`plugin.market.*` RPC 与 Agent 造插件工具共用这一份契约。
@@ -287,28 +708,55 @@ export function activate(ui) {
 
 `ui.registerThreadKind(registration)` 贡献一个不含 `kind` 的 adapter，并可附带 `create?: { label } | false` 与可选优先级。内置 adapter 使用优先级 `0`、owner `builtin`；Web 插件贡献默认优先级为 `10`。优先级越高越优先，同优先级按插件 id 字典序，再取同一 owner 的最新贡献。
 
-```ts
-ui.registerThreadKind({
-  kind: "direct",
-  adapter: {
-    fallbackTitle: "Bot",
-    capabilities: {
-      participants: false, policies: false, switchTarget: true, fork: true,
-      worktree: false, mentions: false, roundtable: false, stopAll: false,
-      persona: true, topicDrawer: false,
-    },
-    composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
-    header: {
-      showExecutionMachine: true, showParticipants: false, showPersona: true,
-      showTopicDrawer: false, showStopAll: false,
-    },
-  },
-  create: { label: "New bot" },
-  priority: 20,
-});
+一个完整的纯 UI 插件需要 server 组件、清单与浏览器模块：
+
+```text
+bot-studio/
+  xacpx-plugin.json
+  server.mjs
+  web.js
 ```
 
-`create: false` 隐藏创建入口。省略 `create` 时继承下一层提供者的决策，因此只覆盖 adapter 不会删掉内置菜单项。禁用、重载与卸载会自动移除贡献；已打开的 Thread 回退到下一层提供者、内置或通用 adapter，无需重新选择。
+```json
+{
+  "id": "bot-studio",
+  "name": "Bot Studio",
+  "version": "0.1.0",
+  "server": "server.mjs",
+  "web": "web.js"
+}
+```
+
+```js
+// server.mjs —— 没有内核行为，但清单仍需要一个组件
+export default function botStudio() {}
+```
+
+```js
+// web.js
+export function activate(ui) {
+  ui.registerThreadKind({
+    kind: "direct",
+    adapter: {
+      fallbackTitle: "Bot",
+      capabilities: {
+        participants: false, policies: false, switchTarget: true, fork: true,
+        worktree: false, mentions: false, roundtable: false, stopAll: false,
+        persona: true, topicDrawer: false,
+      },
+      composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
+      header: {
+        showExecutionMachine: true, showParticipants: false, showPersona: true,
+        showTopicDrawer: false, showStopAll: false,
+      },
+    },
+    create: { label: "New bot" },
+    priority: 20,
+  });
+}
+```
+
+`create: false` 隐藏创建入口。省略 `create` 时继承下一层提供者的决策，因此只覆盖 adapter 不会删掉内置菜单项。要隐藏本示例的 Direct 入口，把 `create: { label: "New bot" }` 改成 `create: false`，保留 adapter。禁用、重载与卸载会自动移除贡献；已打开的 Thread 回退到下一层提供者、内置或通用 adapter，无需重新选择。
 
 通用 adapter 保留标题、时间线/历史、Composer 发送/取消、目标切换与 fork；关闭 `participants`、`policies`、`mentions`、`roundtable`、`worktree`、`persona`、`topicDrawer`、`stopAll`。安全模式（`?safe=1` 或 `/__rescue`）忽略插件覆盖。组件可读取注入 host 的 `kindRegistry`、`adapterFor(kind)` 与 `creatableKinds`。
 

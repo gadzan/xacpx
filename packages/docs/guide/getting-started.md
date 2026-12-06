@@ -61,6 +61,20 @@ Or persist a disabled channel in `~/.xacpx/config.json`:
 { "channels": [{ "id": "web", "type": "web", "enabled": false }] }
 ```
 
+## Three blocks that make xacpx extensible
+
+### Composable Bot and Thread blocks
+
+Five official plugins are enabled by default: `plugin-router`, `plugin-persona-bot`, `plugin-memory`, `plugin-group`, and `plugin-topic`. They are ordinary Plugin Host entries, not hardcoded branches. Toggle one with `plugins.set`, replace routing with a higher-priority plugin, or ask an Agent to rewrite the behavior live. The kernel keeps the existing nine core Thread tables and 44 schema-typed RPCs; leases, attempt generations, and receipts fence crash recovery. On the frontend, `ui.registerThreadKind()` can override a kind's presentation or hide its creation entry, and a disabled plugin automatically falls back to a chat-ready generic Thread. [Plugin Development →](/plugins/development)
+
+### A private data space for every plugin
+
+`ctx.storage` is injected into each plugin and rooted at `<stateDir>/plugin-data/<pluginId>/`. It provides `openSqlite()` with WAL and Node/Bun support, a small `kv` store, confined paths, and atomic JSON reads/writes. Disabling, reloading, replacing, or unloading a plugin closes every database handle, including on Windows; persistent data is kept unless you explicitly remove it. Inspect a plugin with `xacpx plugin data <id>`, or delete both source and runtime data with `xacpx plugin remove <id> --purge --purge-data`. [Storage API →](/plugins/development#plugin-storage-isolated-sqlite-kv-and-files)
+
+### Replace the whole Web surface
+
+For a plugin-owned page inside the current lifecycle, call `ui.replaceApp()`. For a complete site, use Custom Web Shell locally through `xacpx web`, from an Agent through the authoring MCP tools, or per account on a Relay Hub. Every shell gets `/sdk/xacpx-client.js`, `/sdk/xacpx-elements.js` (`<xacpx-markdown>`, `<xacpx-terminal>`, `<xacpx-desktop>`), and `/api/rpc/schema` for discovery. If a shell fails to boot, `/?safe=1`, `/__rescue`, and the 6-second boot guard return to the built-in workbench automatically. [Custom Web Shell →](/plugins/custom-web-shell)
+
 ## What you can do next
 
 - **Split Threads** to run multiple Agents or projects side by side.

@@ -28,7 +28,7 @@ xacpx is an open-source AI coding workbench for people who run more than one age
 
 It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents directly through a native ACP engine** — there is no external `acpx` CLI or transport dependency. Open a local Web workbench, split your work across sessions and machines, and move between agents without losing the thread.
 
-## Six core capabilities
+## Nine core capabilities
 
 | | |
 |---|---|
@@ -37,7 +37,18 @@ It drives **Claude Code, Codex, OMP, Gemini, OpenCode, and other ACP agents dire
 | **Seamless In-Thread Switching** | Switch models, Agents, or execution machines inside the same conversation. xacpx keeps one Thread and moves the execution target on the next Turn. |
 | **One Thread Runtime** | Session, Direct, Group, Topic, every Turn, retry, and receipt live in one SQLite-backed Thread model with a single typed RPC surface. |
 | **Native ACP + Plugin Kernel** | One in-process native ACP engine, a Cordis 4 plugin kernel, and optional channel plugins. WeChat, Feishu, Discord, and Yuanbao are equal plugins. Install only what you use. |
-| **Plugin Center + Agent-built UI** | Install official or npm plugins in one click, or ask an Agent to scaffold and hot-install a private plugin that grows a topbar control or drawer in the live workbench. `?safe=1` and the offline `xacpx plugin` CLI keep a broken UI from trapping you. |
+| **Composable Bot & Thread Blocks** | Five official Bot Lego plugins are enabled by default: router, persona bot, memory, group, and topic. Toggle them with `plugins.set`, replace routing with a higher-priority plugin, or let an Agent rewrite the behavior live. |
+| **Per-Plugin Storage Space** | Every plugin gets an isolated `ctx.storage` root with SQLite, KV, and atomic files. Handles close on disable/reload, data survives until explicitly purged, and the CLI can inspect or remove it. |
+| **Open Web Platform** | Light takeover with `ui.replaceApp()` or whole-site replacement with Custom Web Shell. Local CLI, Agent MCP tools, Relay account isolation, browser SDK/Web Components, schema discovery, and zero-lockout rescue are built in. |
+| **Plugin Center + Agent-built UI** | Install official or npm plugins in one click, or ask an Agent to scaffold and hot-install a private plugin that grows a topbar control or drawer in the live workbench. `?safe=1`, `/__rescue`, and the offline `xacpx plugin` CLI keep a broken UI from trapping you. |
+
+## The Lego workbench: bots, storage, and the Web
+
+**Compose Bot behavior without forking the runtime.** `plugin-router`, `plugin-persona-bot`, `plugin-memory`, `plugin-group`, and `plugin-topic` are ordinary Plugin Host entries, enabled by default. The kernel exposes `ctx.threads.routing`, `ctx.threads.creation`, and `ctx.threads.memory`; the Web host exposes `ui.registerThreadKind()` and a `KindRegistry` that falls back to a chat-ready generic Thread when a plugin is disabled. The split keeps the existing nine core Thread tables and 44 schema-typed RPCs intact, while leases, attempt generations, and receipts fence crash recovery; existing Thread rows keep their identity and sequence history. See [Plugin Development](./docs/plugin-development.md).
+
+**Give every plugin its own durable data space.** `ctx.storage` lives under `<stateDir>/plugin-data/<pluginId>/` and provides `openSqlite()` with WAL plus Node/Bun support, `kv`, confined paths, and atomic JSON reads/writes. Disable or reload closes every handle, including on Windows; uninstall keeps data unless you pass `--purge-data`.
+
+**Replace the whole frontend, not just a panel.** Use `ui.replaceApp()` for plugin-owned pages inside the current lifecycle, or Custom Web Shell for a complete local or Relay-hosted site. `/sdk/xacpx-client.js`, `/sdk/xacpx-elements.js` (`<xacpx-markdown>`, `<xacpx-terminal>`, `<xacpx-desktop>`), and `/api/rpc/schema` are platform APIs. `/?safe=1`, `/__rescue`, and the 6-second boot guard automatically return to the built-in workbench. See [Custom Web Shell](./docs/custom-web-shell.md).
 
 ## Quick Start — local Web workbench
 
@@ -130,6 +141,8 @@ Full credentials, access policies, and troubleshooting: [Channel Management](./d
 | `xacpx start` / `stop` / `restart` / `status` | Manage the background workbench |
 | `xacpx channel add web --port 8080` | Persist an explicit Web channel config; explicit config overrides the automatic default |
 | `xacpx plugin add <package>` | Install an optional channel or integration |
+| `xacpx plugin data <id>` | Inspect a plugin's private storage directory |
+| `xacpx web use <dir\|builtin>` / `scaffold <name>` / `reset` | Activate, scaffold, or restore the Custom Web Shell |
 | `xacpx channel login weixin` | Pair the WeChat channel |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |
 | `xacpx workspace add` / `agent add <name>` | Register a project or Agent |
@@ -169,6 +182,8 @@ Development, verification, and contribution details: [Developer Guide](./docs/de
 ## Documentation
 
 - [Getting Started](https://gadzan.github.io/xacpx/guide/getting-started)
+- [Plugin Development](https://gadzan.github.io/xacpx/plugins/development)
+- [Custom Web Shell](https://gadzan.github.io/xacpx/plugins/custom-web-shell)
 - [CLI Reference](https://gadzan.github.io/xacpx/reference/cli)
 - [Configuration](https://gadzan.github.io/xacpx/reference/configuration)
 - [Relay Hub](https://gadzan.github.io/xacpx/guide/relay-self-hosting)

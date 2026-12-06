@@ -57,10 +57,14 @@ class HelloBlock extends Service {
       void event.threadId;
     });
 
-    ctx.on("thread/route", (event) => {
-      if (event.target?.agent !== "hello") return;
-      return { agent: "codex" };
-    }, { prepend: true });
+    const unregister = ctx.threads.routing.register((snapshot) => {
+      if (!snapshot.text.includes("@codex")) return { kind: "pass" };
+      const codex = snapshot.candidates.find((candidate) => candidate.agent === "codex");
+      return codex
+        ? { kind: "select", memberIds: [codex.memberId] }
+        : { kind: "pass" };
+    }, { priority: 100, pluginId: "hello" });
+    ctx.effect(() => unregister, "hello-router");
   }
 }
 
@@ -72,7 +76,7 @@ export const helloPlugin: KernelPluginDefinition = {
 };
 ```
 
-`thread/route` uses `ctx.bail`: the first non-`undefined` decision wins, and `DefaultRouterPlugin` is mounted before third-party blocks. Register a routing hook with `{ prepend: true }` to decide before the default router; return `undefined` to fall through. A decision selects members only (`memberIds` or `agent`); model, effort, and machine stay on the Thread switch target.
+`ctx.threads.routing` runs providers by descending priority, then plugin id, then registration order. A custom provider at priority `100` runs before Core's legacy `thread/route` bridge at `0` and before the official `plugin-router` at `-1000`. The first `select` or `reject` ends routing; `pass` and `void` fall through. A `select` must name candidates from the snapshot, with no duplicates; `reject` aborts routing for that Turn. If every provider passes, Core uses `requestedMemberIds` when present, otherwise lead-first member order. Model, effort, and machine stay on the Thread switch target. `thread/route` remains as a compatibility bridge; new plugins should use the port.
 
 Register the definition when booting the kernel (in-tree, or by an embedder that vendors the kernel):
 ```ts
@@ -94,67 +98,484 @@ What this gives you:
 
 > **Rename note (0.8.0):** imports come from `xacpx/plugin-api`. Prefer `XacpxPlugin` / `minXacpxVersion` / `compatibleXacpxVersions`; the legacy names remain recognized for published plugins.
 
-## Plugin storage
+## Plugin storage: isolated SQLite, KV, and files
 
-Each plugin owns `<coreHome>/plugin-data/<pluginId>/` and accesses it through `ctx.storage`. The host closes every SQLite/KV handle on disable, reload, replacement, unload, or kernel stop, while keeping persistent data on disk.
+Every plugin receives a private storage root at `<stateDir>/plugin-data/<pluginId>/`. `<stateDir>` is the core home (`~/.xacpx` on a current install; an existing `~/.weacpx` is still used until its one-time migration runs). Access it through `ctx.storage`; never open the core database or another plugin's directory. The host creates the root lazily and closes all SQLite/KV handles when the plugin is disabled, reloaded, replaced, unloaded, or when the kernel stops. Persistent data stays on disk across those lifecycle changes.
 
-| API | Purpose |
+| API | Behavior |
 |---|---|
-| `pluginId`, `dataDir`, `ephemeral` | Identify the plugin root and test mode. |
-| `openSqlite(name = "plugin")` | Open `<name>.sqlite` with `node:sqlite` or `bun:sqlite`, WAL, and a 5-second busy timeout. Names match `^[a-z0-9][a-z0-9_-]{0,47}$`. |
-| `kv` | JSON KV in `_kv.sqlite`: `get`, `set`, `delete`, `list(prefix?)`, `clear`. |
-| `readJson` / `writeJson` | Read JSON or atomically replace a JSON file. |
-| `readFile` / `writeFile` / `remove` | Confined binary/text file helpers. |
-| `resolve(relativePath)` | Resolve inside the plugin root; rejects absolute paths, backslashes, dot segments, and symlink escapes. |
+| `ctx.storage.pluginId`, `dataDir`, `ephemeral` | Identify the owning plugin, its absolute data directory, and whether the kernel is running in ephemeral test mode. |
+| `openSqlite(name = "plugin")` | Open `<dataDir>/<name>.sqlite`. Names match `^[a-z0-9][a-z0-9_-]{0,47}$`. Uses `node:sqlite` on Node and `bun:sqlite` on Bun, with WAL and `busy_timeout = 5000`. |
+| `db.exec`, `db.run`, `db.get`, `db.all` | Execute SQL. `run` returns `void`; read `last_insert_rowid()` when you need the inserted key. |
+| `db.transaction(fn)` | `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`. The callback must be synchronous and may return a value. |
+| `kv` | Small JSON KV store backed by `_kv.sqlite`: `get`, `set`, `delete`, `list(prefix?)`, and `clear`. Operations are synchronous. |
+| `readJson(path)` / `writeJson(path, value)` | Read JSON or atomically replace a JSON file. Missing `readJson` files return `undefined`; `writeJson` rejects `undefined`. |
+| `readFile` / `writeFile` / `remove` | `readFile` returns a `Uint8Array`. Writes create parent directories. |
+| `resolve(relativePath)` | Validate and resolve a confined path. Absolute paths, drive letters, backslashes, NUL bytes, empty/dot segments, and symlink escapes are rejected. |
 
-```ts
-const db = ctx.storage.openSqlite("notes");
-db.exec("CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
-ctx.storage.kv.set("last-open", Date.now());
-await ctx.storage.writeJson("meta.json", { version: 1 });
+### Complete example: a notes plugin with SQLite, KV, and atomic files
+
+```text
+my-notes/
+  xacpx-plugin.json
+  server.mjs
 ```
 
-SQLite and KV are separate databases; do not attempt cross-database transactions with the core database. In-memory kernels use ephemeral storage.
+```json
+{
+  "id": "notes",
+  "name": "Notes",
+  "version": "0.1.0",
+  "description": "Private notes with SQLite, KV, and atomic JSON",
+  "server": "server.mjs"
+}
+```
+
+```js
+// server.mjs
+import { defineRpc, s } from "xacpx/plugin-api";
+
+const noteSchema = s.object({
+  id: s.number(),
+  body: s.string(),
+  createdAt: s.string(),
+});
+
+const addRpc = defineRpc(
+  "plugin.notes.add",
+  "notes",
+  s.object({ body: s.string().min(1).max(2_000) }),
+  noteSchema,
+);
+const listRpc = defineRpc(
+  "plugin.notes.list",
+  "notes",
+  s.object({ limit: s.number().optional() }),
+  s.object({ notes: s.array(noteSchema).max(200) }),
+);
+const metaRpc = defineRpc(
+  "plugin.notes.meta",
+  "notes",
+  s.object({}),
+  s.object({ runs: s.number(), lastId: s.number() }),
+);
+
+export default function notesPlugin(ctx) {
+  const db = ctx.storage.openSqlite("notes");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS notes(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  ctx.rpc.register(addRpc, ({ body }) => {
+    const createdAt = new Date().toISOString();
+    const id = db.transaction(() => {
+      db.run("INSERT INTO notes(body, created_at) VALUES (?, ?)", [body, createdAt]);
+      const row = db.get("SELECT last_insert_rowid() AS id");
+      return Number(row.id);
+    });
+    ctx.storage.kv.set("notes:last-id", id);
+    return { id, body, createdAt };
+  });
+
+  ctx.rpc.register(listRpc, ({ limit }) => ({
+    notes: db.all(
+      "SELECT id, body, created_at AS createdAt FROM notes ORDER BY id DESC LIMIT ?",
+      [Math.min(Math.max(limit ?? 20, 1), 200)],
+    ),
+  }));
+
+  ctx.rpc.register(metaRpc, async () => {
+    const meta = (await ctx.storage.readJson("meta.json")) ?? { runs: 0 };
+    const runs = Number(meta.runs ?? 0) + 1;
+    await ctx.storage.writeJson("meta.json", { runs });
+    await ctx.storage.writeFile("logs/last-run.txt", new Date().toISOString());
+    return { runs, lastId: Number(ctx.storage.kv.get("notes:last-id") ?? 0) };
+  });
+}
+
+notesPlugin.inject = ["rpc"];
+```
+
+Install and inspect it:
 
 ```bash
-xacpx plugin data <id>
-xacpx plugin remove <id> --purge-data
+xacpx plugin install ./my-notes
+xacpx plugin data notes
 ```
 
-Uninstall keeps data by default. `--purge` removes local plugin source; `--purge-data` removes runtime data.
+The example imports `xacpx/plugin-api`. A plugin scaffolded under `<stateDir>/plugins/local/<id>` resolves it through the Plugin Host shim; a directory elsewhere needs `xacpx` visible from its Node resolution path.
 
-## Official Bot Lego plugins
+Call the RPC from the Web client or any channel:
 
-Five official plugins are ordinary Plugin Host entries and are enabled by default:
+```js
+const { id } = await client.rpc("plugin.notes.add", { body: "first note" });
+const { notes } = await client.rpc("plugin.notes.list", { limit: 20 });
+```
 
-| Id | Responsibility |
-|---|---|
-| `plugin-router` | Default routing provider at fallback priority `-1000`; disabling it keeps Core's neutral member fallback. |
-| `plugin-persona-bot` | Persona presets, Direct Thread creation, and bounded persona injection. |
-| `plugin-memory` | Bounded memory snapshots, status, and monotonic per-member cursors after completed attempts. |
-| `plugin-group` | Group templates and group creation with members, roles, and policy. |
-| `plugin-topic` | Topic creation from a parent Thread with member inheritance and optional handoff. |
+SQLite, KV, and files are separate stores. Do not attempt a cross-store transaction with the core database. `db.transaction` covers only one plugin SQLite file. In-memory kernels use ephemeral storage and never write below the real core home.
 
-The kernel exposes three ports:
+Disabling, reloading, replacing, or unloading the plugin closes its SQLite and KV handles. On Windows this is what prevents `EBUSY` when the source directory is updated or removed. Persistent data survives; a removed plugin leaves its data behind by default.
 
-- `ctx.threads.routing`: snapshots plus `register(handler, { priority?, pluginId? })`. Descending priority, then plugin id and registration order; first `select`/`reject` wins, `pass` falls through. Providers run before Core's fallback and `plugin-router` sits below it.
-- `ctx.threads.creation`: `createBundle(input)` atomically creates the Thread, workspace, members, and initial event.
-- `ctx.threads.memory`: `snapshot(scope, limit)` and monotonic CAS `advance({ scope, expectedCursor, throughSeq })`; only completed attempts may commit.
+Inspect or explicitly purge a plugin's data from the CLI:
 
-Disable an official plugin to remove its behavior. Replace routing with a higher-priority provider and dispose it with the plugin fiber:
+```bash
+xacpx plugin data <id>                 # path, existence, file count, and bytes
+xacpx plugin remove <id> --purge-data  # unregister and delete the private data directory
+xacpx plugin remove <id> --purge --purge-data  # also remove local source
+```
+
+`--purge` removes a local plugin's source tree; `--purge-data` removes its runtime data. If the daemon cannot unload the plugin, the CLI keeps the data and tells you to stop the daemon before retrying. Use both only when the plugin should be discarded completely.
+
+## Official Bot Lego plugins and Thread ports
+
+The kernel mounts five official Bot Lego plugins as ordinary, default-enabled Plugin Host entries. Toggle one through Plugin Center or `plugins.set`:
+
+```js
+await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
+```
+
+| Plugin id | RPC prefix | Responsibility |
+|---|---|---|
+| `plugin-router` | none | Default routing provider. Registers at fallback priority `-1000`; disabling it leaves Core's neutral member fallback. |
+| `plugin-persona-bot` | `plugin.persona_bot.*` | Persona presets, Direct Thread creation, and bounded persona injection before a Turn. |
+| `plugin-memory` | `plugin.memory.*` | Bounded memory snapshots, status, and monotonic per-member cursor advancement after completed attempts. |
+| `plugin-group` | `plugin.group.*` | Group templates and group creation with members, roles, and policy. |
+| `plugin-topic` | `plugin.topic.*` | Topic creation from a parent Thread, including member inheritance and optional handoff context. |
+
+These five IDs are market-protected. Plugin Center, `plugin.market.install`, and `plugin.market.uninstall` refuse them with `builtin-plugin-protected`; disable one with `plugins.set`, or ship a new ID whose routing priority is higher. Never fork the kernel to change Bot behavior.
+
+That new-ID path is also how an Agent rewrites a Bot live: ask it to create the block in a Direct Thread, install it with `plugin_install_local` under a fresh id, enable it, test it, and keep the official plugins available for rollback. The Agent cannot install or uninstall an official ID through the market, so the built-in behavior cannot be destroyed by an authoring run.
+
+### The core it composes, not replaces
+
+One SQLite database still owns every Thread. Its nine core tables are `workspaces`, `threads`, `profiles`, `members`, `turns`, `work_items`, `attempts`, `events`, and `receipts`; the public surface remains 44 schema-typed Core RPCs.
+
+Crash recovery is fenced by the database, not by the plugin:
+
+- A claim carries an owner, a lease deadline, and an attempt generation. A stale generation is rejected.
+- A partial unique index allows only one live attempt per work item (`pending`, `claimed`, or `started`). A crash cannot create a second live attempt.
+- On restart, expired claims are recovered and non-terminal work is re-queued; completed work is not replayed.
+- `receipts` keys on `(scope, source, request_id)` so a retried submit is idempotent.
+
+The plugin split adds behavior around these rows. It does not create a second conversation store or renumber existing Threads, Turns, or events. The nine-table schema is created with `CREATE TABLE IF NOT EXISTS`, so an existing install keeps its Thread identity and sequence history.
+
+### Port 1: routing, highest priority first
+
+`ctx.threads.routing.register(handler, { priority?, pluginId? })` returns an unregister function. Providers run by descending priority, then plugin id, then registration order. Core registers its legacy `thread/route` bridge at `0`; `plugin-router` registers at `-1000`.
+
+The handler receives a read-only snapshot built in one transaction: `threadId`, `turnId`, `kind`, `clearEpoch`, `threadRevision`, `turnRevision`, `text`, `policy`, `target`, `requestedMemberIds`, and `candidates` (`memberId`, `profileId`, `name`, `agent`, `role`). Decisions are:
+
+- `{ kind: "select", memberIds }`: finish routing with these members. They must come from `snapshot.candidates`, be non-empty, and contain no duplicates.
+- `{ kind: "reject", reason }`: abort routing for this Turn.
+- `{ kind: "pass" }` or `undefined`: let the next provider decide.
+
+A complete higher-priority router:
+
+```js
+// server.mjs of a plugin with id "my-router"
+export default function myRouter(ctx) {
+  const unregister = ctx.threads.routing.register((snapshot) => {
+    if (snapshot.text.startsWith("/reject")) {
+      return { kind: "reject", reason: "this Thread is paused" };
+    }
+
+    if (snapshot.text.includes("@reviewer")) {
+      const reviewer = snapshot.candidates.find(
+        (candidate) => candidate.agent === "claude" && candidate.role === "member",
+      );
+      if (reviewer) return { kind: "select", memberIds: [reviewer.memberId] };
+    }
+
+    return { kind: "pass" };
+  }, { priority: 100, pluginId: "my-router" });
+
+  ctx.effect(() => unregister, "my-router");
+}
+
+myRouter.inject = ["threads"];
+```
+
+At priority `100` this runs before Core's legacy bridge and before `plugin-router`. Returning `pass` keeps the official router in charge. To replace the official router entirely, always return `select` or `reject` for the Threads you own, or disable `plugin-router` with `plugins.set`.
+
+### Port 2: persona and memory hooks
+
+`thread/turn.before` runs after the user message is stored and before the provider request is built. It receives a mutable `input.text`, the immutable persisted `event.profile`, and an `annotations` object. Rewriting `input.text` changes what the provider sees; the original message event stays untouched. The runtime persists the provider text in the attempt's run snapshot, so replay and retry use the same injected text.
+
+`ctx.threads.memory.snapshot(scope, limit)` returns `{ cursor, throughSeq, events }` for the member in that attempt. `limit` is capped at 200 events. `advance({ scope, expectedCursor, throughSeq })` is a monotonic compare-and-set and returns `"advanced"`, `"unchanged"`, or `"stale"`; only a completed attempt can move the cursor.
+
+This complete block replaces the official persona and memory behavior. Disable `plugin-persona-bot` and `plugin-memory` first, otherwise both blocks inject and both advance the same cursor.
+
+```js
+// server.mjs of a plugin with id "persona-memory"
+const MAX_HOOK_TEXT = 200_000;
+const MAX_MEMORY_CHARS = 4_000;
+
+function messageLine(event) {
+  const payload = event.payload && typeof event.payload === "object" ? event.payload : {};
+  const text = typeof payload.text === "string" ? payload.text.trim() : "";
+  if (!text) return undefined;
+  return `${event.actor}: ${text.slice(0, 500)}`;
+}
+
+export default function personaMemory(ctx) {
+  const pending = new Map();
+
+  ctx.on("thread/turn.before", (event) => {
+    const original = event.input.text;
+    const persona = event.profile.instructions?.trim();
+
+    if (persona) {
+      const header = `[BOT PERSONA — ${event.profile.name}]\n`;
+      const footer = "\n[END BOT PERSONA]\n\n";
+      const room = MAX_HOOK_TEXT - original.length - header.length - footer.length;
+      if (room > 0) {
+        event.input.text = `${header}${persona.slice(0, room)}${footer}${event.input.text}`;
+        event.annotations.personaInjected = true;
+        event.annotations.personaProfileId = event.profile.id;
+      }
+    }
+
+    let snapshot;
+    try {
+      snapshot = ctx.threads.memory.snapshot(event, 50);
+    } catch {
+      return;
+    }
+
+    const priorEvents = snapshot.events.filter((entry) => entry.turnId !== event.turnId);
+    if (priorEvents.length === 0) return;
+
+    const lines = priorEvents
+      .filter((entry) => entry.kind === "message")
+      .map(messageLine)
+      .filter(Boolean)
+      .slice(-20);
+
+    if (lines.length > 0) {
+      const block = `[THREAD MEMORY]\n${lines.join("\n").slice(-MAX_MEMORY_CHARS)}\n[END THREAD MEMORY]\n\n`;
+      if (event.input.text.length + block.length <= MAX_HOOK_TEXT) {
+        event.input.text = block + event.input.text;
+        event.annotations.memoryCursor = snapshot.cursor;
+        event.annotations.memoryThroughSeq = priorEvents.at(-1).seq;
+      }
+    }
+
+    const throughSeq = priorEvents.at(-1).seq;
+    pending.set(event.attemptId, {
+      scope: event,
+      expectedCursor: snapshot.cursor,
+      throughSeq,
+    });
+  });
+
+  ctx.on("thread/after-turn", (event) => {
+    const bound = pending.get(event.attemptId);
+    if (!bound) return;
+    pending.delete(event.attemptId);
+    if (event.status !== "completed") return;
+
+    const outcome = ctx.threads.memory.advance(bound);
+    if (outcome === "stale") {
+      // A clear, a newer cursor, or a failed attempt won the race. Do not retry blind.
+      return;
+    }
+  });
+
+  ctx.effect(() => () => pending.clear(), "persona-memory");
+}
+
+personaMemory.inject = ["threads"];
+```
+
+Notes that prevent the usual mistakes:
+
+- Only completed attempts advance memory. `cancelled`, `failed`, and `indeterminate` attempts leave the cursor where it was.
+- `throughSeq` must be a real event sequence in the same Thread and must not move backward. Using the last prior event is safe; using `snapshot.throughSeq` blindly can include events from the current Turn.
+- `annotations` are diagnostic metadata, not the persisted user message. They appear in the run snapshot and are useful for auditing prompt construction.
+- A `stale` result is normal after `threads.clear`, a newer attempt, or a competing memory plugin. Never loop on it.
+- The cursor still advances when the prompt is too full to inject the memory block. Otherwise route and lifecycle events could starve the 200-event snapshot window.
+
+### Port 3: create Bot, Group, and Topic bundles atomically
+
+`ctx.threads.creation.createBundle(input)` creates the Thread row, workspace, every member profile, and the initial event in one transaction. If any step throws, nothing is written. The input is:
 
 ```ts
-const off = ctx.threads.routing.register(
-  (snapshot) => snapshot.candidates.length
-    ? { kind: "select", memberIds: [snapshot.candidates[0].memberId] }
-    : { kind: "pass" },
-  { priority: 100, pluginId: "my-router" },
-);
-ctx.effect(() => off, "my-router");
+type CreateThreadBundleInput = {
+  ownerInstanceId: string;
+  thread: {
+    kind: "session" | "direct" | "group" | "topic";
+    title: string;
+    parentThreadId?: string;   // required for topic
+    policy?: ThreadPolicy;
+    executionInstanceId?: string;
+    executionDriver?: string;
+  };
+  workspace: { id: string } | { ensure: CreateWorkspaceInput };
+  members: Array<{
+    profile: { profileId: string } | { ensure: Omit<CreateProfileInput, "workspaceId"> };
+    role: string;
+  }>;
+};
 ```
 
-`creation` and `memory` are direct service ports, not priority queues. Call them to reuse Core semantics; to replace official behavior, disable the corresponding official plugin and implement the policy in a custom block.
+A complete factory with one RPC per kind:
 
+```js
+// server.mjs of a plugin with id "bot-factory"
+import { defineRpc, s } from "xacpx/plugin-api";
+
+const memberSchema = s.object({
+  profileId: s.string().min(1).max(200).optional(),
+  name: s.string().min(1).max(200).optional(),
+  agent: s.string().min(1).max(100).optional(),
+  role: s.enum("lead", "member", "observer").optional(),
+  instructions: s.string().max(20_000).optional(),
+});
+const output = s.object({
+  threadId: s.string(),
+  memberIds: s.array(s.string()).max(16),
+  seq: s.number(),
+});
+const botRpc = defineRpc(
+  "plugin.bot_factory.bot",
+  "bot-factory",
+  s.object({
+    title: s.string().min(1).max(500).optional(),
+    workspaceId: s.string().min(1).max(200).optional(),
+    member: memberSchema,
+  }),
+  output,
+);
+const groupRpc = defineRpc(
+  "plugin.bot_factory.group",
+  "bot-factory",
+  s.object({
+    title: s.string().min(1).max(500).optional(),
+    workspaceId: s.string().min(1).max(200).optional(),
+    members: s.array(memberSchema).min(2).max(16),
+  }),
+  output,
+);
+const topicRpc = defineRpc(
+  "plugin.bot_factory.topic",
+  "bot-factory",
+  s.object({
+    parentThreadId: s.string().min(1).max(200),
+    title: s.string().min(1).max(500).optional(),
+    workspaceId: s.string().min(1).max(200).optional(),
+    members: s.array(memberSchema).max(16).optional(),
+  }),
+  output,
+);
+
+function profileRef(member) {
+  if (member.profileId) return { profileId: member.profileId };
+  if (!member.name || !member.agent) {
+    throw new Error("member requires profileId or name and agent");
+  }
+  return {
+    ensure: {
+      name: member.name,
+      agent: member.agent,
+      driver: member.agent,
+      ...(member.instructions ? { instructions: member.instructions } : {}),
+    },
+  };
+}
+
+function withLead(members) {
+  if (members.length === 0) throw new Error("at least one member is required");
+  const hasLead = members.some((member) => member.role === "lead");
+  const fallback = members.findIndex((member) => member.role === undefined);
+  return members.map((member, index) => ({
+    profile: profileRef(member),
+    role: member.role ?? (!hasLead && index === fallback ? "lead" : "member"),
+  }));
+}
+
+export default function botFactory(ctx) {
+  const instanceId = ctx.threads.instanceId ?? "local";
+
+  function workspaceRef(workspaceId) {
+    if (workspaceId) return { id: workspaceId };
+    return {
+      ensure: {
+        id: `ws_${instanceId}`,
+        name: `ws_${instanceId}`,
+        path: process.cwd(),
+        kind: "registered",
+        executionInstanceId: instanceId,
+      },
+    };
+  }
+
+  function create(input) {
+    const bundle = ctx.threads.creation.createBundle(input);
+    return {
+      threadId: bundle.thread.id,
+      memberIds: bundle.members.map((member) => member.id),
+      seq: bundle.event.seq,
+    };
+  }
+
+  ctx.rpc.register(botRpc, (input) => create({
+    ownerInstanceId: instanceId,
+    thread: { kind: "direct", title: input.title ?? "Bot" },
+    workspace: workspaceRef(input.workspaceId),
+    members: withLead([input.member]),
+  }));
+
+  ctx.rpc.register(groupRpc, (input) => create({
+    ownerInstanceId: instanceId,
+    thread: {
+      kind: "group",
+      title: input.title ?? "Group",
+      policy: { routing: "automatic", collaboration: "roundtable", memory: "on" },
+    },
+    workspace: workspaceRef(input.workspaceId),
+    members: withLead(input.members),
+  }));
+
+  ctx.rpc.register(topicRpc, async (input) => {
+    const parent = await ctx.rpc.dispatch("threads.get", {
+      instanceId,
+      threadId: input.parentThreadId,
+    });
+
+    const members = input.members?.length
+      ? withLead(input.members)
+      : (await ctx.rpc.dispatch("participants.list", {
+        instanceId,
+        threadId: input.parentThreadId,
+      })).members
+        .filter((member) => member.enabled)
+        .map((member) => ({ profile: { profileId: member.profileId }, role: member.role }));
+
+    if (members.length === 0) throw new Error("parent Thread has no members");
+
+    return create({
+      ownerInstanceId: instanceId,
+      thread: {
+        kind: "topic",
+        title: input.title ?? "Topic",
+        parentThreadId: input.parentThreadId,
+      },
+      workspace: workspaceRef(input.workspaceId ?? parent.thread.workspaceId),
+      members,
+    });
+  });
+}
+
+botFactory.inject = ["rpc", "threads"];
+```
+
+The factory returns stable IDs instead of re-shaping internal rows into RPC DTOs. Refresh `threads.list` or `threads.timeline.get` after the call. The official plugins additionally publish the returned event as `thread.event` for live fan-out; that publication is a separate step and never part of the transaction.
+
+A Topic needs `parentThreadId`. If `members` is omitted, this example inherits the parent's enabled members through the public `participants.list` RPC. To replace the official Persona/Group/Topic behavior, disable the corresponding plugin and keep the same RPC names, or use a new plugin id and its own prefix.
 ## Local plugin packages and the market
 
 A local plugin is a directory with `xacpx-plugin.json` at its root. Plugin Center, the `plugin.market.*` RPCs and the Agent authoring tools all use this one contract.
@@ -286,28 +707,55 @@ Use [Custom Web Shell](/plugins/custom-web-shell) when the frontend should own t
 
 `ui.registerThreadKind(registration)` contributes an adapter without `kind`, plus `create?: { label } | false` and an optional priority. Built-in adapters use priority `0` and owner `builtin`; Web plugin contributions default to priority `10`. Higher priority wins, equal priority uses lexicographic plugin id, then the latest same-owner contribution.
 
-```ts
-ui.registerThreadKind({
-  kind: "direct",
-  adapter: {
-    fallbackTitle: "Bot",
-    capabilities: {
-      participants: false, policies: false, switchTarget: true, fork: true,
-      worktree: false, mentions: false, roundtable: false, stopAll: false,
-      persona: true, topicDrawer: false,
-    },
-    composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
-    header: {
-      showExecutionMachine: true, showParticipants: false, showPersona: true,
-      showTopicDrawer: false, showStopAll: false,
-    },
-  },
-  create: { label: "New bot" },
-  priority: 20,
-});
+A complete UI-only plugin needs a server component, a manifest, and a browser module:
+
+```text
+bot-studio/
+  xacpx-plugin.json
+  server.mjs
+  web.js
 ```
 
-`create: false` hides a creation entry. Omitting `create` inherits the next lower provider's decision, so an adapter-only override keeps the built-in menu item. Disable, reload, and unload remove the contribution automatically; an open Thread falls back to the next provider, built-in, or generic adapter without being reselected.
+```json
+{
+  "id": "bot-studio",
+  "name": "Bot Studio",
+  "version": "0.1.0",
+  "server": "server.mjs",
+  "web": "web.js"
+}
+```
+
+```js
+// server.mjs — no kernel behavior, but the manifest still needs a component
+export default function botStudio() {}
+```
+
+```js
+// web.js
+export function activate(ui) {
+  ui.registerThreadKind({
+    kind: "direct",
+    adapter: {
+      fallbackTitle: "Bot",
+      capabilities: {
+        participants: false, policies: false, switchTarget: true, fork: true,
+        worktree: false, mentions: false, roundtable: false, stopAll: false,
+        persona: true, topicDrawer: false,
+      },
+      composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
+      header: {
+        showExecutionMachine: true, showParticipants: false, showPersona: true,
+        showTopicDrawer: false, showStopAll: false,
+      },
+    },
+    create: { label: "New bot" },
+    priority: 20,
+  });
+}
+```
+
+`create: false` hides a creation entry. Omitting `create` inherits the next lower provider's decision, so an adapter-only override keeps the built-in menu item. To hide the Direct entry in this example, replace `create: { label: "New bot" }` with `create: false` and keep the adapter. Disable, reload, and unload remove the contribution automatically; an open Thread falls back to the next provider, built-in, or generic adapter without being reselected.
 
 The generic adapter keeps title, timeline/history, Composer send/cancel, target switching, and fork. It disables `participants`, `policies`, `mentions`, `roundtable`, `worktree`, `persona`, `topicDrawer`, and `stopAll`. Safe mode (`?safe=1` or `/__rescue`) ignores plugin overrides. Components can read the injected host's `kindRegistry`, `adapterFor(kind)`, and `creatableKinds`.
 
