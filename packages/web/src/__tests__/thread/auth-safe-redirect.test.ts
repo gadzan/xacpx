@@ -76,6 +76,9 @@ describe("authenticated safe-mode redirect", () => {
     expect(safeInternalRedirect("/?safe=1")).toBe("/?safe=1");
     expect(safeInternalRedirect("//evil.com")).toBe("/");
     expect(safeInternalRedirect("https://evil.com")).toBe("/");
+    expect(safeInternalRedirect("/\\evil.com")).toBe("/");
+    expect(safeInternalRedirect("/__rescue\n")).toBe("/");
+    expect(safeInternalRedirect("/__rescue\u007f")).toBe("/");
     expect(safeInternalRedirect(undefined)).toBe("/");
   });
 });

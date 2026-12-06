@@ -35,7 +35,7 @@ describe("thread client", () => {
 
   it("posts the RPC name and input to the gateway and unwraps the { ok, data } envelope", async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ ok: true, data: { thread: makeThread({ id: "t1" }) } }));
-    const transport = createBrowserThreadTransport({ fetch: fetchMock as unknown as typeof fetch });
+    const transport = createBrowserThreadTransport({ fetch: fetchMock as unknown as typeof fetch, mode: "local" });
     await expect(transport.rpc("threads.get", { instanceId: "i1", threadId: "t1" })).resolves.toEqual({
       thread: makeThread({ id: "t1" }),
     });
