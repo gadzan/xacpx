@@ -1,3 +1,5 @@
+export declare const WEB_SHELL_ASSET_REQUEST_TYPE = "web_shell_asset_request";
+export declare const RPC_SCHEMA_REQUEST_TYPE = "rpc_schema_request";
 export declare const MSG: {
     readonly instanceRegister: "instance.register";
     readonly instanceAuth: "instance.auth";

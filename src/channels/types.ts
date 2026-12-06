@@ -213,6 +213,27 @@ export interface PluginWebAsset {
   contentType: string;
 }
 
+export interface RpcSchemaManifest {
+  name: string;
+  domain: string;
+  input: unknown;
+  output: unknown;
+}
+
+export interface RpcSchemaResponse {
+  version: 1;
+  rpcs: RpcSchemaManifest[];
+  realtimeEvents: Record<string, unknown>;
+}
+
+export interface WebShellStatus {
+  mode: "builtin" | "custom";
+  activeDir: string | null;
+  previewDir: string | null;
+  webHome: string;
+  updatedAt: string | null;
+}
+
 export interface RpcGatewayPort {
   dispatch(name: string, input: unknown): Promise<unknown>;
   handle(request: unknown): Promise<RpcGatewayResponse>;
@@ -220,6 +241,9 @@ export interface RpcGatewayPort {
   /** Realtime events are delivered as-is; the transport owns their wire shape. */
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
   resolvePluginWebAsset(pluginId: string, relPath: string): Promise<PluginWebAsset>;
+  listRpcSchema(): RpcSchemaResponse;
+  resolveWebShellAsset(target: "active" | "preview", relPath: string): Promise<PluginWebAsset>;
+  getWebShellStatus(): Promise<WebShellStatus>;
 }
 
 export interface ChannelStartInput {

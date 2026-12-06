@@ -1,8 +1,10 @@
 import {
   parseRealtimeEvent,
+  realtimeEventSchema,
   RpcError,
   SchemaError,
   type RealtimeEvent,
+  type RpcManifest,
   type RpcRegistry,
 } from "@ganglion/xacpx-relay-protocol";
 
@@ -17,8 +19,14 @@ export type RpcGatewayResponse =
 
 export interface RpcGatewayOptions {
   /** The Cordis RPC registry (or any object with the same dispatch shape). */
-  rpc: Pick<RpcRegistry, "dispatch">;
+  rpc: Pick<RpcRegistry, "dispatch"> & Partial<Pick<RpcRegistry, "listManifest">>;
+  resolveWebShellAsset?: (target: "active" | "preview", relPath: string) => Promise<WebShellAsset>;
+  getWebShellStatus?: () => Promise<WebShellStatus>;
 }
+
+export interface WebShellAsset { body: Uint8Array; contentType: string }
+export interface WebShellStatus { mode: "builtin" | "custom"; activeDir: string | null; previewDir: string | null; webHome: string; updatedAt: string | null }
+export interface RpcSchemaResponse { version: 1; rpcs: RpcManifest[]; realtimeEvents: Record<string, unknown> }
 
 export interface RpcGateway {
   /** Dispatch or throw; used by in-process callers. */
@@ -27,6 +35,9 @@ export interface RpcGateway {
   handle(request: unknown): Promise<RpcGatewayResponse>;
   publish(event: unknown): RealtimeEvent | undefined;
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
+  listRpcSchema(): RpcSchemaResponse;
+  resolveWebShellAsset(target: "active" | "preview", relPath: string): Promise<WebShellAsset>;
+  getWebShellStatus(): Promise<WebShellStatus>;
 }
 
 function isRequest(value: unknown): value is RpcGatewayRequest {
@@ -78,6 +89,20 @@ export function createRpcGateway(options: RpcGatewayOptions): RpcGateway {
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+
+    listRpcSchema() {
+      return { version: 1, rpcs: options.rpc.listManifest?.() ?? [], realtimeEvents: realtimeEventSchema.toJsonSchema() as Record<string, unknown> };
+    },
+
+    async resolveWebShellAsset(target, relPath) {
+      if (!options.resolveWebShellAsset) throw new RpcError("web-shell-unavailable", "web shell assets are not configured");
+      return await options.resolveWebShellAsset(target, relPath);
+    },
+
+    async getWebShellStatus() {
+      if (!options.getWebShellStatus) throw new RpcError("web-shell-unavailable", "web shell is not configured");
+      return await options.getWebShellStatus();
     },
   };
 }

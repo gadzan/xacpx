@@ -56,6 +56,7 @@ declare module "cordis" {
     /** Bridge for legacy data-shaped channel plugins until Wave 2B wires them. */
     "channel/register"(channels: readonly unknown[]): void;
     "plugins.changed"(plugin: PluginManifest): void;
+    "web-shell.changed"(status: import("../web-shell/web-shell.js").WebShellStatus): void;
   }
 }
 

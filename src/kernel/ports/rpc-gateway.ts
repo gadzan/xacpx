@@ -1,9 +1,12 @@
 import {
   parseRealtimeEvent,
+  realtimeEventSchema,
   RpcError,
   SchemaError,
   type RealtimeEvent,
+  type RpcManifest,
 } from "@ganglion/xacpx-relay-protocol";
+import type { WebShellStatus } from "../../web-shell/web-shell.js";
 
 export interface PluginWebAsset {
   body: Uint8Array;
@@ -16,12 +19,19 @@ export interface KernelRpcGateway {
   publish(event: unknown): RealtimeEvent | undefined;
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
   resolvePluginWebAsset(pluginId: string, relPath: string): Promise<PluginWebAsset>;
+  listRpcSchema(): { version: 1; rpcs: RpcManifest[]; realtimeEvents: Record<string, unknown> };
+  resolveWebShellAsset(target: "active" | "preview", relPath: string): Promise<PluginWebAsset>;
+  getWebShellStatus(): Promise<WebShellStatus>;
 }
 
 /** The same wire shape as packages/control-bridge's gateway, without a package dependency. */
 export function createKernelRpcGateway(
-  rpc: { dispatch(name: string, input: unknown): Promise<unknown> },
+  rpc: { dispatch(name: string, input: unknown): Promise<unknown>; listManifest?: () => RpcManifest[] },
   resolvePluginWebAsset?: (pluginId: string, relPath: string) => Promise<PluginWebAsset>,
+  webShell?: {
+    resolveWebShellAsset(target: "active" | "preview", relPath: string): Promise<PluginWebAsset>;
+    getWebShellStatus(): Promise<WebShellStatus>;
+  },
 ): KernelRpcGateway {
   const listeners = new Set<(event: RealtimeEvent) => void>();
 
@@ -61,6 +71,20 @@ export function createKernelRpcGateway(
     async resolvePluginWebAsset(pluginId, relPath) {
       if (!resolvePluginWebAsset) throw new RpcError("plugin-assets-unavailable", "plugin web assets are not configured");
       return await resolvePluginWebAsset(pluginId, relPath);
+    },
+
+    listRpcSchema() {
+      return { version: 1, rpcs: rpc.listManifest?.() ?? [], realtimeEvents: realtimeEventSchema.toJsonSchema() as Record<string, unknown> };
+    },
+
+    async resolveWebShellAsset(target, relPath) {
+      if (!webShell) throw new RpcError("web-shell-unavailable", "web shell assets are not configured");
+      return await webShell.resolveWebShellAsset(target, relPath);
+    },
+
+    async getWebShellStatus() {
+      if (!webShell) throw new RpcError("web-shell-unavailable", "web shell is not configured");
+      return await webShell.getWebShellStatus();
     },
   };
 }

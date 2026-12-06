@@ -15,6 +15,8 @@ export type {
   PluginRegistry,
   XacpxPluginManifest,
 } from "./market-plugin.js";
+export { webShellPlugin } from "./web-shell-plugin.js";
+export type { WebShellPluginOptions } from "./web-shell-plugin.js";
 export { remotePlugin } from "./remote-plugin.js";
 export type { RemoteAgent, RemotePluginOptions } from "./remote-plugin.js";
 export { runtimePlugin } from "./runtime-plugin.js";

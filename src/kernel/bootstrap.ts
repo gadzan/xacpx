@@ -12,6 +12,8 @@ import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
+import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
+import type { WebShellService } from "../web-shell/web-shell.js";
 import { schedulerPlugin, type SchedulerPluginOptions } from "./plugins/scheduler-plugin";
 import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
@@ -56,6 +58,8 @@ export interface BootXacpxKernelOptions {
   mcpPlugin?: false | { instanceId?: string };
   /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
   marketPlugin?: false | PluginMarketPluginOptions;
+  /** Mounted by default; custom shells live under `<stateDir>/web`. */
+  webShellPlugin?: false | WebShellPluginOptions;
 }
 
 export interface BootedXacpxKernel extends XacpxKernel {
@@ -64,6 +68,7 @@ export interface BootedXacpxKernel extends XacpxKernel {
   readonly workspace: WorkspacePort;
   readonly terminal: TerminalPort;
   readonly market?: PluginMarketApi;
+  readonly webShell?: WebShellService;
   readonly getInstanceId: () => string;
   /** Re-targets the local blocks after relay pairing, without a daemon restart. */
   readonly setInstanceId: (instanceId: string) => Promise<void>;
@@ -98,6 +103,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let terminal: TerminalPort | undefined;
   let market: PluginMarketApi | undefined;
   let marketOptions: PluginMarketPluginOptions | undefined;
+  let mcpService: McpPlugin | undefined;
+  let webShell: WebShellService | undefined;
+  let webShellOptions: WebShellPluginOptions | undefined;
   let schedulerFiber: Fiber | undefined;
   let schedulerOptions: SchedulerPluginOptions | undefined;
   let applyInstanceId: ((instanceId: string) => void) | undefined;
@@ -191,6 +199,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         : { ...(options.mcpPlugin ?? {}), instanceId: currentInstanceId };
       if (mcpOptions) {
         await ctx.plugin(McpPlugin, mcpOptions);
+        mcpService = ctx.mcp;
       }
 
       marketOptions = options.marketPlugin === false
@@ -205,6 +214,17 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       if (marketOptions) {
         await ctx.plugin(pluginMarket, marketOptions);
       }
+
+      webShellOptions = options.webShellPlugin === false
+        ? undefined
+        : {
+            ...(options.webShellPlugin ?? {}),
+            stateDir,
+            localInstanceId: currentInstanceId,
+            ...(mcpService ? { mcp: mcpService } : {}),
+            onApi: (api) => { webShell = api; },
+          };
+      if (webShellOptions) await ctx.plugin(webShellPlugin, webShellOptions);
 
       const defaultWorkspace = workspace.defaultWorkspace();
       const channelOptions: ChannelBridgeOptions = {
@@ -226,6 +246,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         if (schedulerOptions) schedulerOptions.instanceId = next;
         if (mcpOptions) mcpOptions.instanceId = next;
         if (marketOptions) marketOptions.localInstanceId = next;
+        if (webShellOptions) webShellOptions.localInstanceId = next;
         channelOptions.instanceId = next;
       };
 
@@ -248,11 +269,15 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           pluginQueues.set(pluginId, next.then(() => undefined, () => undefined));
           return next;
         },
+        listManifest: () => ctx.rpc.listManifest(),
       };
       gateway = createKernelRpcGateway(rpc, (pluginId, relPath) => {
         if (!market) throw new Error("plugin market is not configured");
         return market.resolveAsset(pluginId, relPath);
-      });
+      }, webShell ? {
+        resolveWebShellAsset: (target, relPath) => webShell!.resolveAsset(target, relPath),
+        getWebShellStatus: () => webShell!.status(),
+      } : undefined);
       const liveGateway = gateway;
 
       ctx.on("thread.event", (event) => liveGateway.publish(event));
@@ -321,6 +346,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
     workspace,
     terminal,
     ...(market ? { market } : {}),
+    ...(webShell ? { webShell } : {}),
     getInstanceId: () => currentInstanceId,
     setInstanceId,
   });
