@@ -20,7 +20,7 @@ import {
   defaultCredentialPath,
   type RelayCredential,
 } from "./credential-store.js";
-import { RELAY_PLUGIN_ASSET_REQUEST_TYPE, RELAY_RPC_EVENT_TYPE, RELAY_RPC_REQUEST_TYPE } from "./rpc-transport.js";
+import { RPC_SCHEMA_REQUEST_TYPE, RELAY_PLUGIN_ASSET_REQUEST_TYPE, RELAY_RPC_EVENT_TYPE, RELAY_RPC_REQUEST_TYPE, WEB_SHELL_ASSET_REQUEST_TYPE } from "./rpc-transport.js";
 import { RelayClient, type RelayClientOptions } from "./relay-client.js";
 import { TUNNEL, type RelayEnvelope } from "./tunnel.js";
 import {
@@ -315,6 +315,51 @@ export class RelayChannel implements MessageChannelRuntime {
           code: typeof (error as { code?: unknown }).code === "string"
             ? (error as { code: string }).code
             : "plugin-asset-not-found",
+        }));
+      return;
+    }
+    if (envelope.type === WEB_SHELL_ASSET_REQUEST_TYPE) {
+      const rpc = this.activeRpcGateway;
+      const payload = (envelope.payload ?? {}) as { target?: unknown; path?: unknown };
+      const target = payload.target === undefined || payload.target === "active"
+        ? "active"
+        : payload.target === "preview" ? "preview" : null;
+      const path = payload.path === undefined ? "index.html" : payload.path;
+      if (!rpc || typeof rpc.resolveWebShellAsset !== "function" || !target || typeof path !== "string") {
+        respond({ ok: false, error: "web-shell-assets-unavailable", code: "web-shell-assets-unavailable" });
+        return;
+      }
+      void Promise.resolve()
+        .then(() => rpc.resolveWebShellAsset(target, path))
+        .then((asset) => respond({
+          ok: true,
+          bodyBase64: Buffer.from(asset.body).toString("base64"),
+          contentType: asset.contentType,
+        }))
+        .catch((error: unknown) => respond({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          code: typeof (error as { code?: unknown }).code === "string"
+            ? (error as { code: string }).code
+            : "web-shell-asset-not-found",
+        }));
+      return;
+    }
+    if (envelope.type === RPC_SCHEMA_REQUEST_TYPE) {
+      const rpc = this.activeRpcGateway;
+      if (!rpc || typeof rpc.listRpcSchema !== "function") {
+        respond({ ok: false, error: "rpc-schema-unavailable", code: "rpc-schema-unavailable" });
+        return;
+      }
+      void Promise.resolve()
+        .then(() => rpc.listRpcSchema())
+        .then((schema) => respond({ ok: true, schema }))
+        .catch((error: unknown) => respond({
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          code: typeof (error as { code?: unknown }).code === "string"
+            ? (error as { code: string }).code
+            : "rpc-schema-failed",
         }));
       return;
     }

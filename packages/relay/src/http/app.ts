@@ -1,11 +1,19 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { serveStatic } from "@hono/node-server/serve-static";
 import { createECDH } from "node:crypto";
+import { extname } from "node:path";
+
+import {
+  coreRpcDefinitions,
+  realtimeEventSchema,
+  RPC_SCHEMA_REQUEST_TYPE,
+  WEB_SHELL_ASSET_REQUEST_TYPE,
+} from "@ganglion/xacpx-relay-protocol";
 
 import type { AccountRow, AccountStore } from "../stores/accounts.js";
 import type { InstanceStore } from "../stores/instances.js";
 import type { PushSubscriptionStore } from "../stores/push-subscriptions.js";
+import { readStaticAsset, type AccountWebShellStatus, type WebShellAsset, type WebShellStore } from "../stores/web-shells.js";
 import { isAllowedPushEndpoint } from "../push.js";
 import type { RelayLogger } from "../logging.js";
 import { clientIp } from "./client-ip.js";
@@ -26,6 +34,7 @@ export interface AppDeps {
   instances: InstanceStore;
   gateway: GatewayForApp;
   webRoot?: string;
+  webShells?: WebShellStore;
   sessionTtlMs?: number;
   pairingTtlMs?: number;
   checkUpdate?: () => Promise<UpdateCheck>;
@@ -46,6 +55,10 @@ export const GLOBAL_MAX_FAILURES = 200;
 const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
 const PLUGIN_ASSET_REQUEST_TYPE = "plugin.web.asset";
 const RPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
+const WEB_SHELL_MAX_BODY_BYTES = 24 * 1024 * 1024;
+const WEB_SHELL_MAX_ASSET_BYTES = 16 * 1024 * 1024;
+const WEB_SHELL_MAX_BASE64_LENGTH = 4 * Math.ceil(WEB_SHELL_MAX_ASSET_BYTES / 3);
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function rewritePluginAsset(asset: unknown, prefix: string): unknown {
   if (typeof asset !== "string" || !asset.startsWith("/api/plugins/")) return asset;
@@ -103,6 +116,30 @@ function requireJson(contentType: string | undefined): boolean {
   return (contentType ?? "").toLowerCase().includes("application/json");
 }
 
+async function readLimitedText(c: Context, maxBytes: number): Promise<string | null> {
+  const body = c.req.raw.body;
+  if (!body) return "";
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function isUnifiedRpcRequest(body: unknown): body is { name: string; input?: unknown } {
   return typeof body === "object"
     && body !== null
@@ -134,6 +171,111 @@ async function forwardUnifiedRpc(
         : "rpc-failed",
     };
   }
+}
+
+function coreRpcSchema(): { version: 1; rpcs: Array<{ name: string; domain: string; input: unknown; output: unknown }>; realtimeEvents: Record<string, unknown>; instanceOffline?: boolean } {
+  return {
+    version: 1,
+    rpcs: coreRpcDefinitions.map((definition) => ({
+      name: definition.name,
+      domain: definition.domain,
+      input: definition.input.toJsonSchema(),
+      output: definition.output.toJsonSchema(),
+    })),
+    realtimeEvents: realtimeEventSchema.toJsonSchema() as Record<string, unknown>,
+  };
+}
+
+function decodeInstanceAsset(value: string): Buffer {
+  if (value.length > WEB_SHELL_MAX_BASE64_LENGTH || value.length % 4 !== 0 || !BASE64.test(value)) {
+    throw Object.assign(new Error("invalid web shell asset encoding"), { code: "invalid-web-shell-asset" });
+  }
+  const body = Buffer.from(value, "base64");
+  if (body.byteLength > WEB_SHELL_MAX_ASSET_BYTES || body.toString("base64") !== value) {
+    throw Object.assign(new Error("invalid web shell asset encoding"), { code: "invalid-web-shell-asset" });
+  }
+  return body;
+}
+
+function injectBootGuard(asset: WebShellAsset, preview = false): WebShellAsset {
+  if (!asset.contentType.includes("text/html")) return asset;
+  const html = new TextDecoder().decode(asset.body);
+  const guard = `<script>(()=>{if(window.__xacpxWebShellGuard)return;window.__xacpxWebShellGuard=true;const preview=${preview ? "true" : "false"};let ready=false;let sent=false;const fail=(reason)=>{if(ready||sent)return;sent=true;if(preview){const box=document.createElement('div');box.setAttribute('role','alert');box.style.cssText='position:fixed;inset:auto 16px 16px;z-index:2147483647;padding:14px 16px;background:#1f2937;color:#fff;border:1px solid #ef4444;border-radius:10px;font:14px system-ui';box.innerHTML='Web Shell failed to start: '+reason+'. <a href="/?safe=1" style="color:#93c5fd">Open safe mode</a>';document.body?.append(box)||document.documentElement.append(box);return;}if(new URLSearchParams(location.search).has('webShellRollback'))return;location.replace('/?safe=1&webShellRollback=1&reason='+encodeURIComponent(reason));};window.__xacpxWebReady=()=>{ready=true};window.__xacpxWebBoot='${preview ? "preview" : "custom"}';window.addEventListener('error',()=>fail('error'));window.addEventListener('unhandledrejection',()=>fail('error'));setTimeout(()=>fail('timeout'),6000);})();</script>`;
+  const body = html.includes("</head>") ? html.replace("</head>", `${guard}</head>`) : guard + html;
+  return { body: new TextEncoder().encode(body), contentType: asset.contentType };
+}
+
+function rewriteScopedUrls(asset: WebShellAsset, prefix: "/__preview/" | "/__rescue/"): WebShellAsset {
+  const contentType = asset.contentType.toLowerCase();
+  const isHtml = contentType.includes("text/html");
+  const isCss = contentType.includes("text/css");
+  const isJs = contentType.includes("javascript");
+  if (!isHtml && !isCss && !isJs) return asset;
+  const excluded = (path: string) => /^(?:sdk|api|ws|desktop|__preview|__rescue)\//.test(path);
+  const assetPath = /^(?:assets\/|[^"']+\.(?:js|mjs|css|png|jpg|jpeg|gif|webp|svg|ico|woff2?|wasm|json|map)(?:[?#].*)?)$/i;
+  let text = new TextDecoder().decode(asset.body);
+  if (isHtml) {
+    text = text.replace(/\b(src|href)=(["'])\/(?!\/|sdk\/|api\/|ws\/|desktop\/|__preview\/|__rescue\/)([^"']+)\2/gi, (match, attribute: string, quote: string, path: string) => {
+      if (!assetPath.test(path)) return match;
+      return `${attribute}=${quote}${prefix}${path}${quote}`;
+    });
+  }
+  if (isCss) {
+    text = text.replace(/(@import\s+)(["'])\/([^"']+)\2/gi, (match, lead: string, quote: string, path: string) => excluded(path) ? match : `${lead}${quote}${prefix}${path}${quote}`);
+    text = text.replace(/url\(\s*(["']?)\/(?!\/|sdk\/|api\/|ws\/|desktop\/|__preview\/|__rescue\/)([^)"']+)\1\s*\)/gi, (_match, quote: string, path: string) => `url(${quote}${prefix}${path}${quote})`);
+  }
+  if (isJs) {
+    text = text.replace(/(["'])\/([^"']+)\1/g, (match, quote: string, path: string) => excluded(path) || !assetPath.test(path) ? match : `${quote}${prefix}${path}${quote}`);
+  }
+  return { body: new TextEncoder().encode(text), contentType: asset.contentType };
+}
+
+function rewritePreviewUrls(asset: WebShellAsset): WebShellAsset {
+  return rewriteScopedUrls(asset, "/__preview/");
+}
+
+function rewriteRescueUrls(asset: WebShellAsset): WebShellAsset {
+  return rewriteScopedUrls(asset, "/__rescue/");
+}
+
+function assetResponse(c: Context, asset: WebShellAsset, cache = "private, no-store"): Response {
+  c.header("Cache-Control", cache);
+  c.header("Vary", "Cookie");
+  c.header("X-Content-Type-Options", "nosniff");
+  return c.body(asset.body as Uint8Array<ArrayBuffer>, 200, { "Content-Type": asset.contentType });
+}
+
+function assetError(c: Context, error: unknown): Response {
+  c.header("Cache-Control", "private, no-store");
+  c.header("Vary", "Cookie");
+  const rawCode = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "";
+  const message = error instanceof Error ? error.message : String(error);
+  const code = rawCode || (/offline|timeout/i.test(message) ? "instance-offline" : "web-shell-asset-not-found");
+  const unavailable = code === "web-shell-unavailable" || code === "web-shell-assets-unavailable" || code === "web-shell-not-configured" || code === "rpc-failed" || /offline|timeout/i.test(code);
+  const status = code === "invalid-web-shell-asset" ? 403 : code === "web-shell-asset-too-large" ? 413 : unavailable ? 503 : 404;
+  return c.json({ error: code }, status as 403 | 404 | 413 | 503);
+}
+
+function webShellError(c: Context, error: unknown): Response {
+  c.header("Cache-Control", "private, no-store");
+  c.header("Vary", "Cookie");
+  const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "web-shell-failed";
+  const message = error instanceof Error ? error.message : String(error);
+  const status = code === "web-shell-bundle-too-large" ? 413
+    : code === "web-shell-not-configured" || code === "bundle-required" || code === "preview-bundle-required" ? 409
+      : code === "instance-not-owned" ? 404
+        : code.startsWith("invalid-") || code.endsWith("-required") ? 400 : 500;
+  return c.json({ error: code, message }, status as 400 | 404 | 409 | 413 | 500);
+}
+
+function isHtmlNavigation(c: Context): boolean {
+  const path = c.req.path;
+  return path === "/" || path.endsWith("/") || !extname(path) || [".html", ".htm"].includes(extname(path).toLowerCase());
+}
+
+function sessionAccount(c: Context, deps: AppDeps): AccountRow | null {
+  const token = getCookie(c, SESSION_COOKIE);
+  return token ? deps.accounts.getSessionAccount(token) : null;
 }
 
 export function createApp(deps: AppDeps): Hono<Vars> {
@@ -277,9 +419,89 @@ export function createApp(deps: AppDeps): Hono<Vars> {
         relayUpdate: true,
         terminal: true,
         desktop: true,
+        webShell: true,
       },
       historyRetention: { mode: "client-side", days: 30, maxPerSession: 2000 },
     });
+  });
+
+  app.get("/api/rpc/schema", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    const account = c.get("account");
+    const instanceId = c.req.query("instanceId");
+    if (!instanceId) return c.json(coreRpcSchema());
+    if (!deps.instances.getOwned(instanceId, account.id)) return c.json({ error: "not-found" }, 404);
+    if (deps.gateway.isOnline(instanceId)) {
+      try {
+        const result = await deps.gateway.sendRequest(instanceId, RPC_SCHEMA_REQUEST_TYPE, {}, { timeoutMs: 10_000 }) as { ok?: unknown; schema?: unknown };
+        if (result && result.ok === true && typeof result.schema === "object" && result.schema !== null
+          && Array.isArray((result.schema as { rpcs?: unknown }).rpcs)) {
+          return c.json(result.schema);
+        }
+      } catch {
+        // Offline or older connectors fall back to the built-in core schema.
+      }
+    }
+    return c.json({ ...coreRpcSchema(), instanceOffline: true });
+  });
+
+  app.get("/api/account/web-shell", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    if (!deps.webShells) return c.json({ error: "web-shell-unavailable" }, 503);
+    return c.json(deps.webShells.getStatus(c.get("account").id));
+  });
+
+  app.put("/api/account/web-shell", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    if (!requireJson(c.req.header("content-type"))) return c.json({ error: "unsupported-media-type" }, 415);
+    if (!deps.webShells) return c.json({ error: "web-shell-unavailable" }, 503);
+    const account = c.get("account");
+    const body = await c.req.json().catch(() => null) as unknown;
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return c.json({ error: "invalid-payload" }, 400);
+    try {
+      return c.json(await deps.webShells.update(account.id, body as Parameters<WebShellStore["update"]>[1], (instanceId, ownerId) => Boolean(deps.instances.getOwned(instanceId, ownerId))));
+    } catch (error) {
+      return webShellError(c, error);
+    }
+  });
+
+  app.put("/api/account/web-shell/bundle", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    if (!requireJson(c.req.header("content-type"))) return c.json({ error: "unsupported-media-type" }, 415);
+    const webShells = deps.webShells;
+    if (!webShells) return c.json({ error: "web-shell-unavailable" }, 503);
+    if (Number(c.req.header("content-length") ?? 0) > WEB_SHELL_MAX_BODY_BYTES) return c.json({ error: "payload-too-large" }, 413);
+    const text = await readLimitedText(c, WEB_SHELL_MAX_BODY_BYTES);
+    if (text === null) return c.json({ error: "payload-too-large" }, 413);
+    let body: { target?: unknown; files?: unknown };
+    try {
+      body = JSON.parse(text) as { target?: unknown; files?: unknown };
+    } catch {
+      return c.json({ error: "invalid-payload" }, 400);
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) return c.json({ error: "invalid-payload" }, 400);
+    const target = body.target === undefined ? "active" : body.target;
+    if (target !== "active" && target !== "preview") return c.json({ error: "invalid-target" }, 400);
+    try {
+      return c.json(await webShells.replaceBundle(c.get("account").id, target, body.files));
+    } catch (error) {
+      return webShellError(c, error);
+    }
+  });
+
+  app.delete("/api/account/web-shell", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    if (!deps.webShells) return c.json({ error: "web-shell-unavailable" }, 503);
+    try {
+      return c.json(await deps.webShells.reset(c.get("account").id));
+    } catch (error) {
+      return webShellError(c, error);
+    }
   });
 
   app.get("/api/version", async (c) => {
@@ -421,24 +643,151 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     }
   });
 
-  if (deps.webRoot) {
-    const root = deps.webRoot;
-    app.use("/*", async (c, next) => {
-      await next();
-      const path = c.req.path;
-      if (path.startsWith("/api") || path.startsWith("/ws")) return;
-      if (!c.res.ok) return;
-      const isHtml = (c.res.headers.get("content-type") ?? "").includes("text/html");
-      c.header(
-        "Cache-Control",
-        !isHtml && path.startsWith("/assets/")
-          ? "public, max-age=31536000, immutable"
-          : "no-cache",
-      );
-    });
-    app.use("/*", serveStatic({ root }));
-    app.get("/*", serveStatic({ path: "index.html", root }));
-  }
+  const builtin = async (c: Context, relPath: string, fallbackIndex = true, rescue = false): Promise<Response> => {
+    if (!deps.webRoot) return c.json({ error: "web-root-unavailable" }, 503);
+    try {
+      const asset = await readStaticAsset(deps.webRoot, relPath, fallbackIndex);
+      return assetResponse(c, rescue ? rewriteRescueUrls(asset) : asset);
+    } catch (error) {
+      return assetError(c, error);
+    }
+  };
+
+  const instanceAsset = async (instanceId: string, target: "active" | "preview", path: string): Promise<WebShellAsset> => {
+    const result = await deps.gateway.sendRequest(instanceId, WEB_SHELL_ASSET_REQUEST_TYPE, { target, path }, { timeoutMs: 10_000 }) as {
+      ok?: unknown;
+      bodyBase64?: unknown;
+      contentType?: unknown;
+      error?: unknown;
+      code?: unknown;
+    };
+    if (result.ok !== true || typeof result.bodyBase64 !== "string" || typeof result.contentType !== "string") {
+      const code = typeof result.code === "string" ? result.code : "web-shell-asset-not-found";
+      throw Object.assign(new Error(typeof result.error === "string" ? result.error : code), { code });
+    }
+    const body = decodeInstanceAsset(result.bodyBase64);
+    return { body: new Uint8Array(body), contentType: result.contentType };
+  };
+
+  const customAsset = async (
+    accountId: string,
+    status: AccountWebShellStatus,
+    target: "active" | "preview",
+    path: string,
+  ): Promise<WebShellAsset> => {
+    if (target === "preview") {
+      if (status.previewMode === "bundle" && deps.webShells) return await deps.webShells.readBundleAsset(accountId, "preview", path);
+      if (status.previewMode === "instance" && status.previewInstanceId
+        && deps.instances.getOwned(status.previewInstanceId, accountId)) {
+        return await instanceAsset(status.previewInstanceId, "preview", path);
+      }
+      throw Object.assign(new Error("preview web shell is not configured"), { code: "web-shell-not-configured" });
+    }
+    if (status.mode === "bundle" && deps.webShells) return await deps.webShells.readBundleAsset(accountId, "active", path);
+    if (status.mode === "instance" && status.instanceId
+      && deps.instances.getOwned(status.instanceId, accountId)) {
+      return await instanceAsset(status.instanceId, "active", path);
+    }
+    throw Object.assign(new Error("web shell is not configured"), { code: "web-shell-not-configured" });
+  };
+
+  app.get("/sdk/*", (c) => builtin(c, c.req.path.slice(1), false));
+  app.get("/__rescue", (c) => builtin(c, "index.html", false, true));
+  app.get("/__rescue/*", (c) => builtin(c, c.req.path.slice("/__rescue/".length) || "index.html", true, true));
+  app.get("/login", (c) => builtin(c, "index.html", false, true));
+  app.get("/invite", (c) => builtin(c, "index.html", false, true));
+  app.get("/invite/*", (c) => builtin(c, "index.html", false, true));
+
+  app.get("/__preview", (c) => {
+    if (!sessionAccount(c, deps)) return builtin(c, "index.html", false);
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    return c.redirect("/__preview/", 302);
+  });
+
+  app.get("/__preview/*", async (c) => {
+    const account = sessionAccount(c, deps);
+    if (!account) return builtin(c, "index.html", false);
+    c.header("Cache-Control", "private, no-store");
+    c.header("Vary", "Cookie");
+    if (!deps.webShells) return c.json({ error: "web-shell-unavailable" }, 503);
+    const status = deps.webShells.getStatus(account.id);
+    const path = c.req.path.slice("/__preview/".length) || "index.html";
+    try {
+      const asset = await customAsset(account.id, status, "preview", path);
+      return assetResponse(c, injectBootGuard(rewritePreviewUrls(asset), true));
+    } catch (error) {
+      return assetError(c, error);
+    }
+  });
+
+  app.get("/assets/*", async (c) => {
+    const relPath = c.req.path.slice(1);
+    const referer = c.req.header("referer") ?? "";
+    const rescue = c.req.query("safe") === "1" || referer.includes("safe=1") || referer.includes("/__rescue");
+    const preview = referer.includes("/__preview/");
+    const account = sessionAccount(c, deps);
+    if (!account || !deps.webShells) return builtin(c, relPath, false);
+    if (rescue) return builtin(c, relPath, false, true);
+    const status = deps.webShells.getStatus(account.id);
+    if (!preview && status.mode === "builtin") return builtin(c, relPath, false);
+    try {
+      const asset = await customAsset(account.id, status, preview ? "preview" : "active", relPath);
+      return assetResponse(c, injectBootGuard(preview ? rewritePreviewUrls(asset) : asset));
+    } catch (error) {
+      const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "";
+      const message = error instanceof Error ? error.message : String(error);
+      const notFound = code === "web-shell-asset-not-found" || code === "ENOENT";
+      if (notFound || /offline|timeout/i.test(message)) {
+        const fallback = await builtin(c, relPath, false);
+        if (fallback.status !== 404 || notFound) return fallback;
+      }
+      return assetError(c, error);
+    }
+  });
+
+  app.get("/*", async (c) => {
+    const path = c.req.path;
+    if (path === "/api" || path.startsWith("/api/") || path === "/ws" || path.startsWith("/ws/") || path === "/desktop" || path.startsWith("/desktop/")) {
+      return c.json({ error: "not-found" }, 404);
+    }
+    const relPath = path === "/" ? "index.html" : path.slice(1);
+    const account = sessionAccount(c, deps);
+    const referer = c.req.header("referer") ?? "";
+    const preview = referer.includes("/__preview/");
+    const rescueReferer = referer.includes("safe=1") || referer.includes("/__rescue");
+    if (!account) return builtin(c, relPath, true);
+    if (c.req.query("safe") === "1" || rescueReferer) return builtin(c, relPath, true, true);
+    if (!deps.webShells) return builtin(c, relPath, true);
+    const status = deps.webShells.getStatus(account.id);
+    if (!preview && status.mode === "builtin") return builtin(c, relPath, true);
+    try {
+      const asset = await customAsset(account.id, status, preview ? "preview" : "active", relPath);
+      return assetResponse(c, injectBootGuard(preview ? rewritePreviewUrls(asset) : asset));
+    } catch (error) {
+      const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "";
+      const message = error instanceof Error ? error.message : String(error);
+      const instanceId = preview ? status.previewInstanceId : status.instanceId;
+      const instanceBacked = preview ? status.previewMode === "instance" : status.mode === "instance";
+      if (!preview && instanceBacked && instanceId && isHtmlNavigation(c)) {
+        const offline = !deps.gateway.isOnline(instanceId) || /offline|timeout/i.test(message);
+        if (offline || code === "web-shell-assets-unavailable") {
+          c.header("Cache-Control", "private, no-store");
+          c.header("Vary", "Cookie");
+          return c.redirect(`/?safe=1&webShellRollback=1&reason=${offline ? "instance-offline" : "instance-unavailable"}`, 302);
+        }
+      }
+      if (instanceBacked && !isHtmlNavigation(c)) {
+        const notFound = code === "web-shell-asset-not-found" || code === "ENOENT";
+        if (notFound || /offline|timeout/i.test(message)) {
+          const fallback = await builtin(c, relPath, true);
+          if (fallback.status !== 404 || notFound) return fallback;
+        }
+        return assetError(c, error);
+      }
+      return assetError(c, error);
+    }
+  });
 
   return app;
 }
