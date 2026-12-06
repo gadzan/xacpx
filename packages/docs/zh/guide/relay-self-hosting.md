@@ -17,7 +17,7 @@
 
 - **单端口（默认）。** HTTP API、工作台的 `/ws/rpc` 广播与**实例** WebSocket 网关（xacpx 实例在此注册）全部共用 **8787**——连接器通过根路径上的 WebSocket 升级完成注册。仅当你想要一个可独立配置防火墙的专用网关端口时，才传入 `--ws-port`。
 - **多租户。** 每个 token 用户永远只能看到属于自己的实例和会话；服务端会在每次代理调用上打上身份标记。令牌、实例凭据和 Web 会话 Cookie 均以哈希形式存储。
-- **数据真相源仍在实例侧。** Thread、Turn、事件、终端流与设置都在各实例上。Hub 只保存认证、配对、在线状态和推送订阅，不缓存消息。
+- **数据真相源仍在实例侧。** Thread、Turn、事件、终端流与设置都在各实例上。Hub 只保存认证、配对、在线状态、推送订阅，以及按账号隔离的 Web Shell 元数据与上传包，不缓存消息。
 
 ## 环境要求
 
@@ -213,6 +213,41 @@ xacpx restart
 :::
 
 回到工作台，实例上线后会出现在侧栏，并带有一个绿色圆点。选中某个 Thread 即可聊天，或用机器/Agent/模型 chips 新建 Thread。终端与桌面作为窗格打开在该 Thread 上。
+
+## 按账号替换 Custom Web Shell
+
+已登录的 Relay 账号可以只替换自己的工作台，不影响其他账号。Hub 把选择保存在 `account_web_shells`；上传包位于 `web-shells/<accountId>`，实例模式的文件仍留在连接器上。
+
+| `mode` | 来源 |
+|---|---|
+| `builtin` | 包内内置工作台 |
+| `instance` | 当前账号拥有实例上的 Custom Web Root |
+| `bundle` | 上传到 Hub、属于当前账号的静态包 |
+
+| API | 用途 |
+|---|---|
+| `GET /api/account/web-shell` | 读取激活模式、实例、预览、包数量/字节数和更新时间。 |
+| `PUT /api/account/web-shell` | 更新 `mode`、`instanceId`、`previewMode` 或 `previewInstanceId`。 |
+| `PUT /api/account/web-shell/bundle` | 替换 `active` 或 `preview` 包。 |
+| `DELETE /api/account/web-shell` | 恢复 `builtin` 并删除上传包。 |
+
+每个请求都从会话 Cookie 推导账号，并重新校验实例归属。账号 API 和自定义资源响应使用 `Cache-Control: private, no-store` 与 `Vary: Cookie`。
+
+包必须包含 `index.html`，最多 200 个文件，解码后不超过 16 MiB。路径必须相对，不能包含空段、`.`、`..`、反斜杠、盘符前缀或 NUL。为容纳 base64 膨胀，JSON 请求体上限为 24 MiB。
+
+隔离边界如下：
+
+- `/sdk/*` 始终来自内置包。
+- `/login`、`/invite`、`/invite/*` 和 `/__rescue` 始终提供内置工作台。
+- `/api/*`、`/ws/*` 和 `/desktop/*` 永远不会自定义。
+- 未认证请求收到内置工作台。
+- `/?safe=1` 和 `/__rescue` 绕过自定义 HTML 与资源。
+- 自定义 HTML 有 6 秒 `client.ready()` 启动守卫；失败后跳转到 `/?safe=1&webShellRollback=1&reason=...`。
+- 实例离线或不可用时，HTML 导航跳转到同一恢复 URL，原因分别为 `instance-offline` 或 `instance-unavailable`。
+- 实例资源缺失时尽可能回退到内置资源。
+- `/__preview/` 只提供当前账号的预览，不改变激活模式；Relay 会把预览页面资源重写到 `/__preview/`，救砖资源重写到 `/__rescue/`。
+
+浏览器 SDK、原生 Web Components、本地 CLI、Agent MCP 工具和完整账号 API 见[自定义 Web Shell](/zh/plugins/custom-web-shell)。
 
 ## TLS 与反向代理 {#tls-reverse-proxy}
 

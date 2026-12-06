@@ -86,6 +86,7 @@ export default defineConfig({
               text: 'Plugins',
               items: [
                 { text: 'Plugin Development', link: '/plugins/development' },
+                { text: 'Custom Web Shell', link: '/plugins/custom-web-shell' },
                 { text: 'WeChat Channel', link: '/plugins/weixin' },
                 { text: 'Feishu Channel', link: '/plugins/feishu' },
                 { text: 'Yuanbao Channel', link: '/plugins/yuanbao' },
@@ -157,6 +158,7 @@ export default defineConfig({
               text: '插件',
               items: [
                 { text: '插件开发', link: '/zh/plugins/development' },
+                { text: '自定义 Web Shell', link: '/zh/plugins/custom-web-shell' },
                 { text: '微信频道', link: '/zh/plugins/weixin' },
                 { text: '飞书频道', link: '/zh/plugins/feishu' },
                 { text: '元宝频道', link: '/zh/plugins/yuanbao' },

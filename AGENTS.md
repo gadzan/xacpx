@@ -154,6 +154,7 @@ All conversations, regardless of origin, are Threads in [`src/threads/`](src/thr
 - RPC surface: [`docs/control-module.md`](docs/control-module.md)
 - Durable queue: [`docs/runtime-queue.md`](docs/runtime-queue.md)
 - Plugin development (channels + kernel blocks): [`docs/plugin-development.md`](docs/plugin-development.md)
+- Custom Web Shell, browser SDK, Web Components, and Relay account isolation: [`docs/custom-web-shell.md`](docs/custom-web-shell.md)
 - Relay Hub deployment: [`docs/relay-deployment.md`](docs/relay-deployment.md)
 - Relay Hub module: [`docs/relay-module.md`](docs/relay-module.md)
 - Relay release runbook: [`docs/relay-release.md`](docs/relay-release.md)

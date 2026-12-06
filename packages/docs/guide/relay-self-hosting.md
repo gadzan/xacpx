@@ -17,7 +17,7 @@ This guide walks an operator from nothing to a running hub with a paired instanc
 
 - **Single port (by default).** The HTTP API, the workbench's `/ws/rpc` fan-out, and the **instance** WebSocket gateway (where xacpx instances register) all share **8787** — connectors register via a WebSocket upgrade at the root path. Pass `--ws-port` only if you want a dedicated gateway port you can firewall independently.
 - **Multi-tenant.** Every token-user only ever sees its own instances and sessions; the server stamps identity on each proxied call. Tokens, instance credentials, and web-session cookies are stored hashed.
-- **Source of truth stays on the instances.** Threads, Turns, events, terminal streams, and settings live on each instance. The hub only keeps auth, pairing, presence, and push subscriptions; it does not cache messages.
+- **Source of truth stays on the instances.** Threads, Turns, events, terminal streams, and settings live on each instance. The hub only keeps auth, pairing, presence, push subscriptions, and per-account Web Shell metadata/bundles; it does not cache messages.
 
 ## Requirements
 
@@ -213,6 +213,41 @@ The default moved to a single port. A connector that was paired against the old 
 :::
 
 Back in the workbench, the instance appears in the sidebar with a green dot once it is online. Select a Thread to chat, or create a new Thread with the machine/agent/model chips. Terminal and Desktop open as panes on the live Thread.
+
+## Per-account Custom Web Shell
+
+A signed-in Relay account can replace the workbench for itself without changing the UI seen by any other account. The hub stores the selection in `account_web_shells`; uploaded bundles live under `web-shells/<accountId>`, while instance-backed files stay on the connector.
+
+| `mode` | Source |
+|---|---|
+| `builtin` | Packaged built-in workbench |
+| `instance` | Custom Web Root on an instance owned by the current account |
+| `bundle` | Static bundle uploaded to the hub for the current account |
+
+| API | Purpose |
+|---|---|
+| `GET /api/account/web-shell` | Read active mode, instance, preview, bundle counts/bytes, and update time. |
+| `PUT /api/account/web-shell` | Update `mode`, `instanceId`, `previewMode`, or `previewInstanceId`. |
+| `PUT /api/account/web-shell/bundle` | Replace an `active` or `preview` bundle. |
+| `DELETE /api/account/web-shell` | Reset to `builtin` and remove uploaded bundles. |
+
+Every call derives the account from the session cookie and rechecks instance ownership. Account API and custom asset responses use `Cache-Control: private, no-store` with `Vary: Cookie`.
+
+Bundles must contain `index.html`, at most 200 files, and at most 16 MiB of decoded content. Paths must be relative and cannot contain empty, `.` or `..` segments, backslashes, drive prefixes, or NUL. The JSON request body is limited to 24 MiB for base64 expansion.
+
+The isolation boundaries are deliberate:
+
+- `/sdk/*` always comes from the built-in package.
+- `/login`, `/invite`, `/invite/*`, and `/__rescue` always serve the built-in workbench.
+- `/api/*`, `/ws/*`, and `/desktop/*` are never custom.
+- Unauthenticated requests receive the built-in workbench.
+- `/?safe=1` and `/__rescue` bypass custom HTML and assets.
+- Custom HTML has a 6-second `client.ready()` boot guard. Failure redirects to `/?safe=1&webShellRollback=1&reason=...`.
+- Offline or unavailable instance HTML navigations redirect to the same recovery URL with `reason=instance-offline` or `reason=instance-unavailable`.
+- Missing instance assets fall back to built-in assets where possible.
+- `/__preview/` serves the account's preview without changing the active mode; Relay rewrites preview page assets under `/__preview/` and rescue assets under `/__rescue/`.
+
+See [Custom Web Shell](/plugins/custom-web-shell) for the browser SDK, native Web Components, local CLI, Agent MCP tools, and the complete account API.
 
 ## TLS & reverse proxy {#tls-reverse-proxy}
 

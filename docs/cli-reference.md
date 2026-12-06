@@ -33,6 +33,7 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | Install and add the Feishu channel; prompts for Feishu app credentials |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | Install and add the Yuanbao channel; prompts for Yuanbao appKey/appSecret |
 | `xacpx channel add web --port 8080` | Persist an explicit Web channel config; accepts `--host`, `--port`, `--token`, `--no-terminal`, and overrides the automatic default |
+| `xacpx web status\|use <dir\|builtin>\|preview <dir>\|reset\|scaffold <name> [--template minimal\|blank] [--activate]` | Manage the replaceable Custom Web Shell directly from disk, including offline recovery |
 | `xacpx doctor` | Run environment diagnostics |
 | `xacpx version` | Show the current version |
 | `xacpx agent list` | List agents registered on this machine |
@@ -90,6 +91,31 @@ xacpx plugin install ./plugins/pomodoro
 Every registry-backed install, enable, disable and remove tries a hot sync through the local Web RPC when the daemon is running. When it is stopped, the registry change is already on disk and applies on the next start. `install`, `add`, `remove` and `uninstall` also accept `--restart` / `--no-restart` where a restart still applies.
 
 Open `http://127.0.0.1:7138/?safe=1` to skip every plugin frontend script and stylesheet while keeping Plugin Center available. Safe mode is the browser-side companion to the offline CLI path.
+
+## Custom Web Shell CLI
+
+`xacpx web` manages the replaceable Web frontend. It reads and writes `<coreHome>/web-shell.json` directly, so the commands work when the daemon is stopped or the custom page cannot boot. See [Custom Web Shell](./custom-web-shell.md) for the browser SDK, Web Components, Agent MCP tools, preview sandbox, and Relay account replacement API.
+
+| Command | Description |
+|------|------|
+| `xacpx web status` | Print `mode`, `activeDir`, `previewDir`, `webHome`, and `updatedAt` as JSON. |
+| `xacpx web use <dir>` | Activate a directory containing `index.html`. |
+| `xacpx web use builtin` | Clear the custom activation and return to the built-in workbench. |
+| `xacpx web preview <dir>` | Serve a directory at `/__preview/` without activating it. |
+| `xacpx web reset` | Restore the built-in workbench without deleting custom source files. |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | Create `<coreHome>/web/<name>`. The default template is `minimal`; the new directory becomes the preview unless `--activate` is set. |
+
+```bash
+xacpx web scaffold my-shell
+xacpx web status
+xacpx web preview <coreHome>/web/my-shell
+xacpx web use <coreHome>/web/my-shell
+
+# Offline rescue: no Web UI or running daemon is required
+xacpx web reset
+```
+
+The browser rescue routes `/?safe=1` and `/__rescue` always serve the built-in workbench. Custom HTML also has a 6-second startup heartbeat: if it throws or never calls `client.ready()`, xacpx redirects to `/?safe=1&webShellRollback=1&reason=...`.
 
 ## `orphans` CLI
 

@@ -20,6 +20,7 @@ xacpx run | start | status | stop | restart
 xacpx update [--all | <name>]
 xacpx channel | ch  list | show | add | login | logout | rm | enable | disable  [--account <id>]
 xacpx plugin  list | add | install | update | remove | uninstall | enable | disable | doctor | known
+xacpx web  status | use <dir|builtin> | preview <dir> | reset | scaffold <name> [--template minimal|blank] [--activate]
 xacpx doctor [--verbose] [--smoke] [--agent <a>] [--workspace <w>] [--fix]
 xacpx version
 xacpx agent | agents  list | add | rm | templates
@@ -120,6 +121,29 @@ xacpx restart
 `--host` 如果是非回环地址必须同时给 `--token`，并且要写浏览器实际打开的地址，不能写 `0.0.0.0`。显式频道默认开启终端页，`--no-terminal` 关闭。如需持久禁用 Web，在 `~/.xacpx/config.json` 写入 `{ "channels": [{ "id": "web", "type": "web", "enabled": false }] }`。
 
 端到端流程见[频道管理](/zh/guide/channel-management)，自己写插件见[频道插件开发](/zh/plugins/development)。
+
+## 自定义 Web Shell - `xacpx web`
+
+`xacpx web` 直接管理 `<coreHome>/web-shell.json` 中的可替换 Web 前端，因此 daemon 或自定义页面不可用时仍然有效。
+
+| 命令 | 说明 |
+|---|---|
+| `xacpx web status` | 以 JSON 输出激活与预览状态。 |
+| `xacpx web use <dir>` | 激活包含 `index.html` 的目录。 |
+| `xacpx web use builtin` | 回到内置工作台。 |
+| `xacpx web preview <dir>` | 在 `/__preview/` 提供目录预览，不激活。 |
+| `xacpx web reset` | 恢复内置工作台，不删除自定义文件。 |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | 创建 `<coreHome>/web/<name>` 并设为预览；加 `--activate` 可立即激活。 |
+
+```bash
+xacpx web scaffold my-shell
+xacpx web status
+xacpx web preview <coreHome>/web/my-shell
+xacpx web use <coreHome>/web/my-shell
+xacpx web reset
+```
+
+浏览器 SDK、Web Components、Agent MCP 工具、`/__preview/`、Relay 账号隔离和三重救砖见[自定义 Web Shell](/zh/plugins/custom-web-shell)。
 
 ## 诊断 —— `xacpx doctor`
 

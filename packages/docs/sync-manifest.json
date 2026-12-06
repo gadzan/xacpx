@@ -21,6 +21,7 @@
     { "source": "docs/config-command.md", "site": { "en": "reference/config-command.md", "zh": "zh/reference/config-command.md" } },
     { "source": "docs/external-mcp.md", "site": { "en": "reference/external-mcp.md", "zh": "zh/reference/external-mcp.md" } },
     { "source": "docs/plugin-development.md", "site": { "en": "plugins/development.md", "zh": "zh/plugins/development.md" } },
+    { "source": "docs/custom-web-shell.md", "site": { "en": "plugins/custom-web-shell.md", "zh": "zh/plugins/custom-web-shell.md" } },
     { "source": "docs/channel-management.md", "site": { "en": "guide/channel-management.md", "zh": "zh/guide/channel-management.md" } },
     { "source": "docs/native-sessions.md", "site": { "en": "guide/native-sessions.md", "zh": "zh/guide/native-sessions.md" } },
     { "source": "docs/testing.md", "site": { "en": "guide/testing.md", "zh": "zh/guide/testing.md" } },

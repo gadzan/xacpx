@@ -187,6 +187,7 @@ export function activate(ui) {
 | `registerView` / `openDrawer` | 注册完整视图或右侧抽屉。 |
 | `toast` / `rpc` / `on` | 提示、RPC 调用与工作台事件。 |
 | `getState` / `effect` | 读取工作台状态并注册清理。 |
+| `replaceApp` | 接管整个工作台。renderer 可以是异步函数并返回清理函数；最后激活的插件优先。 |
 
 20 个 Slot：
 
@@ -204,7 +205,21 @@ xacpx plugin disable <id>
 xacpx plugin remove <id>
 ```
 
-插件中心 **已安装** 支持启停、重载、JSON Schema 配置、`loadError`、Web UI 标签与卸载；**插件市场** 安装 npm 包；**本地私有** 安装本地目录，或点击 **用 Agent 创造插件**，引导 Agent 依次调用 `plugin_sdk_docs` → `plugin_scaffold` → 写代码 → `plugin_install_local`。
+插件中心 **已安装** 支持启停、重载、JSON Schema 配置、`loadError`、Web UI 标签与卸载；**插件市场** 安装 npm 包；**本地私有** 安装本地目录，或点击 **用 Agent 创造插件**，引导 Agent 依次调用 `plugin_sdk_docs` → `plugin_scaffold` → 写代码 → `plugin_install_local`。主机声明 Web Shell 能力时，还会显示 **Web Shell**，用于管理本地 Custom Web Root 或 Relay 账号 Shell。
+
+需要整页接管时调用 `ui.replaceApp(render)`。宿主按完整视口渲染，插件停用或卸载后恢复官方外壳；同步抛错或异步 render 被拒绝时回退并显示失败卡片。自定义页面上方的低干扰 `xacpx` 控件和 `Esc` 可返回官方工作台或插件中心。安全模式会完全跳过插件模块。
+
+```ts
+export function activate(ui) {
+  ui.replaceApp(async (el) => {
+    el.innerHTML = "<main><h1>Plugin-owned workbench</h1></main>";
+    const timer = setInterval(() => ui.toast("still alive"), 30_000);
+    return () => clearInterval(timer);
+  });
+}
+```
+
+如果希望前端在插件模块加载前接管整个文档，见[自定义 Web Shell](/zh/plugins/custom-web-shell)。
 
 ## 包结构
 

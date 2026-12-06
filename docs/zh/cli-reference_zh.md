@@ -31,6 +31,7 @@ xacpx start
 | `xacpx plugin add @ganglion/xacpx-channel-feishu && xacpx channel add feishu` | 安装并添加飞书频道，会提示输入飞书应用凭据 |
 | `xacpx plugin add @ganglion/xacpx-channel-yuanbao && xacpx channel add yuanbao` | 安装并添加元宝频道，会提示输入元宝 appKey/appSecret |
 | `xacpx channel add web --port 8080` | 持久化显式 Web 频道配置；支持 `--host`、`--port`、`--token`、`--no-terminal`，并覆盖自动默认值 |
+| `xacpx web status\|use <dir\|builtin>\|preview <dir>\|reset\|scaffold <name> [--template minimal\|blank] [--activate]` | 直接管理可替换的 Custom Web Shell 状态，支持离线救砖 |
 | `xacpx doctor` | 运行环境诊断 |
 | `xacpx version` | 查看当前版本 |
 | `xacpx agent list` | 查看本机已注册的 agent |
@@ -88,6 +89,31 @@ xacpx plugin install ./plugins/pomodoro
 所有基于注册表的安装、启用、停用与删除都会尝试通过本地 Web RPC 立即同步；守护进程未运行也不影响，注册表已经落盘，下次启动生效。`install`、`add`、`remove` 与 `uninstall` 在仍需要重启时也接受 `--restart` / `--no-restart`。
 
 打开 `http://127.0.0.1:7138/?safe=1` 可以跳过全部插件前端脚本与样式，同时保留插件中心可用。安全模式是离线 CLI 在浏览器侧的对应入口。
+
+## 自定义 Web Shell CLI
+
+`xacpx web` 管理可替换的 Web 前端。它直接读写 `<coreHome>/web-shell.json`，因此 daemon 停止或自定义页面无法启动时仍然可用。浏览器 SDK、Web Components、Agent MCP 工具、预览沙箱和 Relay 账号替换 API 见[自定义 Web Shell](./custom-web-shell.md)。
+
+| 命令 | 说明 |
+|------|------|
+| `xacpx web status` | 以 JSON 输出 `mode`、`activeDir`、`previewDir`、`webHome` 和 `updatedAt`。 |
+| `xacpx web use <dir>` | 激活包含 `index.html` 的目录。 |
+| `xacpx web use builtin` | 清除自定义激活状态，回到内置工作台。 |
+| `xacpx web preview <dir>` | 在 `/__preview/` 提供目录预览，不激活。 |
+| `xacpx web reset` | 恢复内置工作台，不删除自定义源码文件。 |
+| `xacpx web scaffold <name> [--template minimal\|blank] [--activate]` | 创建 `<coreHome>/web/<name>`。默认模板为 `minimal`；未指定 `--activate` 时只设置预览。 |
+
+```bash
+xacpx web scaffold my-shell
+xacpx web status
+xacpx web preview <coreHome>/web/my-shell
+xacpx web use <coreHome>/web/my-shell
+
+# 离线救砖：不依赖 Web UI，也不要求 daemon 正在运行
+xacpx web reset
+```
+
+浏览器救砖路由 `/?safe=1` 和 `/__rescue` 始终提供内置工作台。自定义 HTML 还有 6 秒启动心跳：如果抛错或始终没有调用 `client.ready()`，xacpx 会跳转到 `/?safe=1&webShellRollback=1&reason=...`。
 
 ## `orphans` CLI
 
