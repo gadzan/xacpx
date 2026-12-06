@@ -17,6 +17,7 @@ import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
 import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+import { createXacpxClient } from "../sdk/xacpx-client";
 
 type CreateKind = "session" | "direct" | "group";
 type ToolKind = "terminal" | "desktop";
@@ -131,6 +132,9 @@ const activeTitle = computed(() => {
 const hasPanes = computed(() => panes.value.length > 0);
 const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
 const safeMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("safe") === "1";
+const rollbackParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : new URLSearchParams();
+const showWebShellRollback = computed(() => safeMode && rollbackParams.get("webShellRollback") === "1");
+const rollbackReason = rollbackParams.get("reason") ?? "";
 const workbenchState = computed<WorkbenchState>(() => ({
   safeMode,
   activeScope: activeScope.value,
@@ -153,8 +157,11 @@ const pluginHost: PluginUIHost = new PluginUIHost({
 provide(PLUGIN_UI_HOST_KEY, pluginHost);
 const viewHost = ref<HTMLElement | null>(null);
 const drawerHost = ref<HTMLElement | null>(null);
+const rootAppHost = ref<HTMLElement | null>(null);
+const rootEscapeCollapsed = ref(true);
 let viewCleanup: (() => void) | undefined;
 let drawerCleanup: (() => void) | undefined;
+let rootCleanup: (() => void) | undefined;
 let unsubscribePlugins: (() => void) | undefined;
 let unsubscribeReconnect: (() => void) | undefined;
 
@@ -275,16 +282,63 @@ function createWithAgent(): void {
   );
 }
 
+function createWebShellWithAgent(): void {
+  void startAgentTask(
+    "Rebuild the xacpx Web",
+    "Help me replace the entire xacpx Web workbench with a custom frontend. "
+      + "First inspect the current Web Shell status and SDK, then scaffold or edit the custom Web bundle. "
+      + "Use the Web Shell tools to preview and activate it, and verify that the custom UI calls the browser SDK ready() after mounting. "
+      + "Keep the built-in workbench and ?safe=1 recovery path available.",
+  );
+}
+
+function exitRootApp(openPlugins = false): void {
+  pluginHost.clearRootApp();
+  if (openPlugins) pluginsOpen.value = true;
+}
+
+function onRootEscapeKey(event: KeyboardEvent): void {
+  if (event.key === "Escape" && pluginHost.hasRootApp) exitRootApp();
+}
+
+async function resetToBuiltinWeb(): Promise<void> {
+  const client = createXacpxClient({ token: props.authToken });
+  try {
+    const config = await client.config();
+    if (config.hostMode === "relay") await client.webShell.resetRelay();
+    else await client.webShell.reset();
+    pluginHost.toast(i18n.global.t("webShell.resetDone"));
+  } catch (error) {
+    pluginHost.toast(error instanceof Error ? error.message : String(error));
+  } finally {
+    client.dispose();
+  }
+}
+
+function repairWebShell(): void {
+  void startAgentTask(
+    "Repair the custom xacpx Web",
+    "The custom Web Shell failed to start and xacpx fell back to the built-in workbench. "
+      + `Reason: ${rollbackReason || "startup failed or timed out"}. `
+      + "Inspect the Web Shell status and bundle, fix the startup or ready() heartbeat, preview it, and only activate it after the custom UI mounts successfully.",
+  );
+}
+
 function renderPluginSurfaces(): void {
   viewCleanup?.();
   drawerCleanup?.();
+  rootCleanup?.();
   viewCleanup = undefined;
   drawerCleanup = undefined;
+  rootCleanup = undefined;
   if (pluginHost.activeView.value && viewHost.value) {
     viewCleanup = pluginHost.render("view", pluginHost.activeView.value, viewHost.value, workbenchContext.value);
   }
   if (pluginHost.drawer.value && drawerHost.value) {
     drawerCleanup = pluginHost.render("drawer", String(pluginHost.drawer.value.id), drawerHost.value, workbenchContext.value);
+  }
+  if (pluginHost.hasRootApp && rootAppHost.value) {
+    rootCleanup = pluginHost.renderRoot(rootAppHost.value, workbenchContext.value);
   }
 }
 
@@ -292,6 +346,7 @@ watch(
   [
     () => pluginHost.activeView.value,
     () => pluginHost.drawer.value?.id,
+    () => pluginHost.rootApp.value,
     () => pluginHost.revision.value,
     () => activeScope.value?.threadId,
     () => activeLocale.value,
@@ -301,11 +356,16 @@ watch(
   () => { void nextTick(renderPluginSurfaces); },
   { flush: "post" },
 );
+onMounted(() => {
+  window.addEventListener("keydown", onRootEscapeKey);
+});
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onRootEscapeKey);
   unsubscribePlugins?.();
   unsubscribeReconnect?.();
   viewCleanup?.();
   drawerCleanup?.();
+  rootCleanup?.();
   pluginHost.dispose();
 });
 </script>
@@ -314,13 +374,38 @@ onBeforeUnmount(() => {
   <div v-if="authGate" data-test="workbench-auth">
     <LoginView />
   </div>
+  <div v-else-if="pluginHost.hasRootApp" class="workbench-root-app" data-test="root-app">
+    <div ref="rootAppHost" class="workbench-root-app-host" />
+    <div class="workbench-root-escape" data-test="root-app-escape">
+      <button type="button" class="workbench-root-escape-toggle" :aria-expanded="!rootEscapeCollapsed" @click="rootEscapeCollapsed = !rootEscapeCollapsed">
+        xacpx
+      </button>
+      <div v-if="!rootEscapeCollapsed" class="workbench-root-escape-actions">
+        <button type="button" @click="exitRootApp()">{{ i18n.global.t('webShell.builtinWorkbench') }}</button>
+        <button type="button" @click="exitRootApp(true)">{{ i18n.global.t('webShell.pluginCenter') }}</button>
+        <kbd>Esc</kbd>
+      </div>
+    </div>
+  </div>
   <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile }">
+    <div v-if="showWebShellRollback" class="workbench-web-shell-rollback" data-test="web-shell-rollback" role="alert">
+      <div>
+        <strong>{{ i18n.global.t('webShell.rollbackTitle') }}</strong>
+        <p>{{ i18n.global.t('webShell.rollbackBody') }}</p>
+        <p v-if="rollbackReason" class="workbench-web-shell-reason"><code>{{ rollbackReason }}</code></p>
+      </div>
+      <div class="workbench-web-shell-rollback-actions">
+        <button type="button" data-test="web-shell-reset" @click="resetToBuiltinWeb">{{ i18n.global.t('webShell.resetBuiltin') }}</button>
+        <button type="button" data-test="web-shell-repair" @click="repairWebShell">{{ i18n.global.t('webShell.repair') }}</button>
+      </div>
+    </div>
     <div v-if="safeMode" class="workbench-safe" data-test="workbench-safe-mode" role="status">
       Safe mode is on. Plugin scripts and styles are skipped. CLI recovery: <code>xacpx plugin remove &lt;id&gt;</code>
     </div>
     <div v-if="pluginHost.failures.value.length" class="workbench-plugin-failures" data-test="plugin-load-failures">
       <div v-for="failure in pluginHost.failures.value" :key="failure.pluginId">
         <span>Plugin <code>{{ failure.pluginId }}</code> failed to load.</span>
+        <p class="workbench-plugin-failure-message">{{ failure.message }}</p>
         <button type="button" @click="disablePlugin(failure.pluginId)">Disable</button>
         <button type="button" @click="repairPlugin(failure.pluginId, failure.message)">Ask Agent</button>
       </div>
@@ -514,7 +599,15 @@ onBeforeUnmount(() => {
         <X :size="16" />
       </button>
       <PluginSlot name="drawer.right" :context="workbenchContext" />
-      <PluginsPanel :store="store" :instance-id="activeScope?.instanceId" @create-with-agent="createWithAgent" />
+      <PluginsPanel
+        :store="store"
+        :instance-id="activeScope?.instanceId"
+        :web-shell-enabled="runtime?.config.capabilities.webShell ?? false"
+        :host-mode="runtime?.config.hostMode"
+        :auth-token="authToken"
+        @create-with-agent="createWithAgent"
+        @create-web-shell-with-agent="createWebShellWithAgent"
+      />
     </aside>
 
     <div v-if="pluginHost.drawer.value" class="workbench-extension-drawer" data-test="plugin-drawer">
@@ -556,6 +649,128 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
   background: var(--bg);
+}
+.workbench-root-app {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+}
+.workbench-root-app-host,
+.workbench-root-app-host > .xacpx-root-app-mount {
+  width: 100%;
+  height: 100%;
+}
+.workbench-root-escape {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  transform: translateX(-50%);
+  backdrop-filter: blur(12px);
+}
+.workbench-root-escape-toggle,
+.workbench-root-escape-actions button {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.workbench-root-escape-toggle {
+  color: var(--fg);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+.workbench-root-escape-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.workbench-root-escape-actions button:hover,
+.workbench-root-escape-toggle:hover {
+  background: var(--bg);
+  color: var(--fg);
+}
+.workbench-root-escape kbd {
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg-muted);
+  font: 10px ui-monospace, monospace;
+}
+.workbench-web-shell-rollback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 38%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--fg);
+}
+.workbench-web-shell-rollback strong {
+  font-size: 13px;
+}
+.workbench-web-shell-rollback p {
+  margin: 4px 0 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.workbench-web-shell-reason code {
+  display: inline-block;
+  max-width: 70vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.workbench-web-shell-rollback-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.workbench-web-shell-rollback-actions button {
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.workbench-web-shell-rollback-actions button:hover {
+  border-color: var(--fg-muted);
+}
+@media (max-width: 720px) {
+  .workbench-web-shell-rollback {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .workbench-web-shell-rollback-actions {
+    flex-wrap: wrap;
+  }
 }
 .workbench-sidebar {
   width: 18rem;
@@ -804,6 +1019,15 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 0.5rem;
   padding: 0.125rem 0;
+}
+.workbench-plugin-failure-message {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workbench-plugin-failures button,
 .workbench-toast button {

@@ -15,6 +15,7 @@ export interface WebRuntimeCapabilities {
   agentDirectory: boolean;
   terminal: boolean;
   desktop: boolean;
+  webShell: boolean;
 }
 
 export interface WebRuntimeConfig {
@@ -34,6 +35,7 @@ const RELAY_CAPABILITIES: WebRuntimeCapabilities = {
   agentDirectory: true,
   terminal: true,
   desktop: true,
+  webShell: false,
 };
 
 const LOCAL_CAPABILITIES: WebRuntimeCapabilities = {
@@ -45,6 +47,7 @@ const LOCAL_CAPABILITIES: WebRuntimeCapabilities = {
   agentDirectory: false,
   terminal: false,
   desktop: false,
+  webShell: false,
 };
 
 /** What an older hub (no hostMode) and a failed config request both mean. */
@@ -74,6 +77,7 @@ function capabilitiesFrom(raw: unknown, defaults: WebRuntimeCapabilities): WebRu
     agentDirectory: flag(body.agentDirectory, defaults.agentDirectory),
     terminal: flag(body.terminal, defaults.terminal),
     desktop: flag(body.desktop, defaults.desktop),
+    webShell: flag(body.webShell, false),
   };
 }
 

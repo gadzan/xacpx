@@ -33,7 +33,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc --noEmit && vite build && vite build --config vite.sdk.config.ts",
     "codemod:radius": "node scripts/codemod-radius.mjs",
     "codemod:type": "node scripts/codemod-type.mjs",
     "preview": "vite preview",

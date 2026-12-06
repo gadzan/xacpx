@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import type { PluginManifest } from "@ganglion/xacpx-relay-protocol";
 import PluginsPanel from "../../thread/PluginsPanel.vue";
@@ -60,6 +60,14 @@ function setup(plugins: PluginManifest[] = [manifest()]) {
   });
   return { fake, store: createThreadEngine(fake.client) };
 }
+
+function response(body: unknown): Response {
+  return { ok: true, status: 200, json: async () => body } as Response;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("plugin config schema", () => {
   it("derives form fields only from the dedicated config RPC", () => {
@@ -182,5 +190,114 @@ describe("PluginsPanel", () => {
 
     expect(wrapper.get('[data-test="plugin-card-plain"]').text()).toContain("declares no configuration schema");
     expect(wrapper.find('[data-test="plugin-field-plain-mode"]').exists()).toBe(false);
+  });
+
+  it("hides the Web Shell tab until the host advertises the capability", async () => {
+    const { store } = setup();
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="plugins-tab-web-shell"]').exists()).toBe(false);
+    await wrapper.setProps({ webShellEnabled: true });
+    expect(wrapper.find('[data-test="plugins-tab-web-shell"]').exists()).toBe(true);
+  });
+
+  it("manages a local custom Web Shell from the Plugin Center", async () => {
+    const rpcBodies: Array<{ name: string; input: Record<string, unknown> }> = [];
+    let directory = "D:/custom-web";
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/config") return response({ hostMode: "local" });
+      const body = JSON.parse(String(init?.body)) as { name: string; input: Record<string, unknown> };
+      rpcBodies.push(body);
+      if (body.name === "plugin.web_shell.activate") directory = String(body.input.dir);
+      if (body.name === "plugin.web_shell.scaffold") return response({ ok: true, data: { dir: "D:/scaffolded" } });
+      return response({ ok: true, data: { mode: "custom", activeDir: directory } });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+
+    const { store } = setup();
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1", webShellEnabled: true, hostMode: "local" } });
+    await flushPromises();
+    await wrapper.get('[data-test="plugins-tab-web-shell"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="web-shell-mode"]').text()).toBe("Custom directory");
+    expect(wrapper.get('[data-test="web-shell-directory"]').text()).toBe("D:/custom-web");
+
+    await wrapper.get('[data-test="web-shell-directory-input"]').setValue("D:/next-web");
+    await wrapper.get('[data-test="web-shell-activate"]').trigger("click");
+    await flushPromises();
+    expect(rpcBodies.find((body) => body.name === "plugin.web_shell.activate")?.input).toEqual({ dir: "D:/next-web" });
+
+    await wrapper.get('[data-test="web-shell-scaffold"]').trigger("click");
+    await flushPromises();
+    expect(rpcBodies.find((body) => body.name === "plugin.web_shell.scaffold")?.input).toEqual({ name: "next-web", template: "minimal" });
+    expect((wrapper.get('[data-test="web-shell-directory-input"]').element as HTMLInputElement).value).toBe("D:/scaffolded");
+
+    await wrapper.get('[data-test="web-shell-preview"]').trigger("click");
+    await flushPromises();
+    expect(rpcBodies.some((body) => body.name === "plugin.web_shell.preview")).toBe(true);
+    expect(open).toHaveBeenCalledWith("/__preview/", "_blank", "noopener,noreferrer");
+
+    await wrapper.get('[data-test="web-shell-reset"]').trigger("click");
+    await flushPromises();
+    expect(rpcBodies.some((body) => body.name === "plugin.web_shell.reset")).toBe(true);
+    expect(wrapper.emitted("createWebShellWithAgent")).toBeUndefined();
+    await wrapper.get('[data-test="web-shell-create-with-agent"]').trigger("click");
+    expect(wrapper.emitted("createWebShellWithAgent")).toHaveLength(1);
+  });
+
+  it("manages a per-account Relay custom Web Shell", async () => {
+    let selected = "i1";
+    let mode = "instance";
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ method, url, body: typeof init?.body === "string" ? init.body : undefined });
+      if (url === "/api/config") return response({ hostMode: "relay" });
+      if (url === "/api/instances") return response({ ok: true, data: { instances: [
+        { id: "i1", name: "Laptop", online: true },
+        { id: "i2", name: "Desktop", online: true },
+        { id: "i3", name: "Offline", online: false },
+      ] } });
+      if (url === "/api/account/web-shell" && method === "PUT") {
+        selected = JSON.parse(String(init?.body)).instanceId;
+        mode = "instance";
+        return response({ mode, instanceId: selected });
+      }
+      if (url === "/api/account/web-shell" && method === "DELETE") {
+        mode = "builtin";
+        return response({ mode });
+      }
+      return response({ mode, instanceId: selected });
+    }));
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+
+    const { store } = setup();
+    const wrapper = mount(PluginsPanel, { props: { store, instanceId: "i1", webShellEnabled: true, hostMode: "relay" } });
+    await flushPromises();
+    await wrapper.get('[data-test="plugins-tab-web-shell"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="web-shell-panel"]').text()).toContain("private to your Relay account");
+    expect(wrapper.get('[data-test="web-shell-instance"]').findAll("option")).toHaveLength(2);
+    await wrapper.get('[data-test="web-shell-instance"]').setValue("i2");
+    await flushPromises();
+    const put = calls.find((call) => call.method === "PUT");
+    expect(JSON.parse(String(put?.body))).toEqual({ mode: "instance", instanceId: "i2" });
+    expect(wrapper.get('[data-test="web-shell-mode"]').text()).toBe("Bound to one of my online machines");
+
+    await wrapper.get('[data-test="web-shell-preview"]').trigger("click");
+    await flushPromises();
+    expect(open).toHaveBeenCalledWith("/__preview/", "_blank", "noopener,noreferrer");
+
+    await wrapper.get('[data-test="web-shell-reset"]').trigger("click");
+    await flushPromises();
+    expect(calls.some((call) => call.method === "DELETE" && call.url === "/api/account/web-shell")).toBe(true);
+    expect(wrapper.get('[data-test="web-shell-mode"]').text()).toBe("Built-in workbench");
   });
 });

@@ -26,6 +26,12 @@ export interface PluginRenderContext {
 }
 
 export type PluginRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void);
+export type RootAppRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void) | Promise<void | (() => void)>;
+
+export interface RootAppTakeover {
+  pluginId: string;
+  render: RootAppRender;
+}
 
 export interface WorkbenchView {
   title: string;
@@ -45,6 +51,7 @@ export interface WorkbenchUI {
   on(event: string, fn: (payload?: unknown) => void): () => void;
   getState(): WorkbenchState;
   effect(cleanup: () => void): void;
+  replaceApp(render: RootAppRender): void;
 }
 
 interface Registration {
@@ -60,6 +67,7 @@ interface ActivePlugin {
   scope: EffectScope;
   cleanups: Array<() => void>;
   registrations: Registration[];
+  rootApp: RootAppTakeover | null;
   disposed: boolean;
 }
 
@@ -127,6 +135,7 @@ export class PluginUIHost {
   readonly views = ref<Array<WorkbenchView & { id: string }>>([]);
   readonly activeView = ref<string | null>(null);
   readonly failures = ref<Array<{ pluginId: string; message: string }>>([]);
+  readonly rootApp = ref<RootAppTakeover | null>(null);
   readonly safeMode: boolean;
 
   private readonly store: ThreadEngine;
@@ -156,6 +165,10 @@ export class PluginUIHost {
 
   getState(): WorkbenchState {
     return this.stateGetter();
+  }
+
+  get hasRootApp(): boolean {
+    return !this.safeMode && this.rootApp.value !== null;
   }
 
   async refresh(): Promise<void> {
@@ -218,6 +231,7 @@ export class PluginUIHost {
       scope: effectScope(),
       cleanups: [],
       registrations: [],
+      rootApp: null,
       disposed: false,
     };
     this.active.set(manifest.id, record);
@@ -258,6 +272,7 @@ export class PluginUIHost {
     const record = this.active.get(pluginId);
     if (!record) return;
     this.active.delete(pluginId);
+    if (this.rootApp.value?.pluginId === pluginId) this.rootApp.value = null;
     this.disposeRecord(record);
   }
 
@@ -332,6 +347,18 @@ export class PluginUIHost {
       on: (event, fn) => this.on(event, fn, record),
       getState: () => this.getState(),
       effect: (cleanup) => { record.cleanups.push(cleanup); },
+      replaceApp: (render) => {
+        if (record.disposed) return;
+        const previous = this.rootApp.value;
+        if (previous) {
+          const owner = this.active.get(previous.pluginId);
+          if (owner) owner.rootApp = null;
+        }
+        const takeover = { pluginId: record.manifest.id, render };
+        record.rootApp = takeover;
+        this.rootApp.value = takeover;
+        this.revision.value += 1;
+      },
     };
   }
 
@@ -357,6 +384,54 @@ export class PluginUIHost {
 
   hasOverride(name: string, message = false): boolean {
     return (this.channels.get(message ? `message:${name}` : `override:${name}`)?.length ?? 0) > 0;
+  }
+
+  clearRootApp(pluginId?: string): void {
+    if (pluginId && this.rootApp.value?.pluginId !== pluginId) return;
+    const current = this.rootApp.value;
+    if (current) {
+      const owner = this.active.get(current.pluginId);
+      if (owner?.rootApp === current) owner.rootApp = null;
+    }
+    this.rootApp.value = null;
+    this.revision.value += 1;
+  }
+
+  renderRoot(el: HTMLElement, ctx: PluginRenderContext): () => void {
+    el.replaceChildren();
+    const takeover = this.rootApp.value;
+    if (!takeover) return () => {};
+    const mount = document.createElement("div");
+    mount.className = "xacpx-plugin-mount xacpx-root-app-mount";
+    mount.dataset.plugin = takeover.pluginId;
+    el.append(mount);
+    let cleanup: (() => void) | undefined;
+    let done = false;
+    const fail = (error: unknown) => {
+      if (done || this.rootApp.value !== takeover) return;
+      this.clearRootApp(takeover.pluginId);
+      this.failures.value = [...this.failures.value, { pluginId: takeover.pluginId, message: errorText(error) }];
+    };
+    try {
+      const result = takeover.render(mount, ctx);
+      if (result instanceof Promise) {
+        void result.then((value) => {
+          if (typeof value !== "function") return;
+          if (!done && this.rootApp.value === takeover) cleanup = value;
+          else value();
+        }).catch(fail);
+      } else if (typeof result === "function") {
+        cleanup = result;
+      }
+    } catch (error) {
+      fail(error);
+    }
+    return () => {
+      if (done) return;
+      done = true;
+      try { cleanup?.(); } catch (error) { console.error("plugin root cleanup failed", error); }
+      mount.remove();
+    };
   }
 
   render(channel: "slot" | "message" | "view" | "drawer", name: string, el: HTMLElement, ctx: PluginRenderContext): () => void {
@@ -442,5 +517,6 @@ export class PluginUIHost {
     this.toasts.value = [];
     this.drawer.value = null;
     this.views.value = [];
+    this.rootApp.value = null;
   }
 }

@@ -1,0 +1,343 @@
+/**
+ * Zero-dependency browser SDK for xacpx hosts.
+ *
+ * This file is intentionally self-contained: the SDK build emits it as one ESM
+ * module with no package imports, so custom HTML, React, Vue, Svelte and vanilla
+ * pages can all load `/sdk/xacpx-client.js` directly.
+ */
+
+export type XacpxHostMode = "local" | "relay";
+
+export interface XacpxClientOptions {
+  baseUrl?: string;
+  token?: string;
+  instanceId?: string;
+  /** Kept false by default. Call ready() only after the custom UI has mounted. */
+  autoReady?: boolean;
+  /** Test seams; production browsers use the native globals. */
+  fetch?: typeof fetch;
+  WebSocket?: typeof WebSocket;
+  location?: Pick<Location, "protocol" | "host">;
+  reconnect?: { baseDelayMs?: number; maxDelayMs?: number };
+}
+
+export interface XacpxConfig {
+  hostMode: XacpxHostMode;
+  defaultInstanceId?: string;
+  capabilities?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface XacpxInstance {
+  id: string;
+  name?: string;
+  online?: boolean;
+  [key: string]: unknown;
+}
+
+export interface XacpxSchema {
+  version?: number | string;
+  rpcs?: unknown;
+  realtimeEvents?: unknown;
+  [key: string]: unknown;
+}
+
+export interface XacpxWebShellStatus {
+  mode?: string;
+  activeDir?: string | null;
+  previewDir?: string | null;
+  webHome?: string;
+  directory?: string;
+  dir?: string;
+  path?: string;
+  sourcePath?: string;
+  previewUrl?: string;
+  instanceId?: string;
+  [key: string]: unknown;
+}
+
+export interface XacpxClient {
+  config(): Promise<XacpxConfig>;
+  me(): Promise<unknown>;
+  login(token: string): Promise<unknown>;
+  logout(): Promise<unknown>;
+  instances(): Promise<{ instances: XacpxInstance[] }>;
+  rpc<T = unknown>(name: string, input?: unknown, opts?: { instanceId?: string }): Promise<T>;
+  schema(instanceId?: string): Promise<XacpxSchema>;
+  on(eventType: string, listener: (event: unknown) => void): () => void;
+  ready(): void;
+  rescueUrl(): string;
+  webShell: {
+    status(): Promise<XacpxWebShellStatus>;
+    activate(dir: string): Promise<unknown>;
+    preview(dir: string): Promise<unknown>;
+    reset(): Promise<unknown>;
+    scaffold(input: unknown): Promise<unknown>;
+    relayStatus(): Promise<XacpxWebShellStatus>;
+    setRelayMode(payload: unknown): Promise<unknown>;
+    uploadRelayBundle(payload: unknown): Promise<unknown>;
+    resetRelay(): Promise<unknown>;
+  };
+  dispose(): void;
+}
+
+export class XacpxRpcError extends Error {
+  constructor(
+    public readonly code: string,
+    public readonly status: number,
+    public readonly detail?: string,
+  ) {
+    super(detail || code);
+    this.name = "XacpxRpcError";
+  }
+}
+
+declare global {
+  interface Window {
+    __xacpxWebReady?: () => void;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function errorText(value: unknown): string {
+  if (value instanceof Error) return value.message;
+  return String(value);
+}
+
+function instanceIn(input: unknown): string | undefined {
+  if (!isRecord(input)) return undefined;
+  if (typeof input.instanceId === "string" && input.instanceId) return input.instanceId;
+  if (typeof input.executionInstanceId === "string" && input.executionInstanceId) return input.executionInstanceId;
+  return undefined;
+}
+
+export function createXacpxClient(options: XacpxClientOptions = {}): XacpxClient {
+  const request = options.fetch ?? (globalThis.fetch?.bind(globalThis) as typeof fetch);
+  const WebSocketCtor = options.WebSocket ?? globalThis.WebSocket;
+  const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
+  const location = options.location ?? (typeof globalThis.location === "undefined" ? undefined : globalThis.location);
+  let token = options.token;
+  let configPromise: Promise<XacpxConfig> | null = null;
+  let disposed = false;
+  let socket: WebSocket | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retry = 0;
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const reconnectBase = options.reconnect?.baseDelayMs ?? 250;
+  const reconnectMax = options.reconnect?.maxDelayMs ?? 8_000;
+
+  function endpoint(path: string): string {
+    return `${baseUrl}${path}`;
+  }
+
+  function socketUrl(): string {
+    const explicit = endpoint("/ws/rpc");
+    if (/^wss?:\/\//.test(explicit)) return withToken(explicit);
+    const origin = baseUrl || (location ? `${location.protocol}//${location.host}` : "");
+    const ws = origin.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+    return withToken(`${ws}/ws/rpc`);
+  }
+
+  function withToken(url: string): string {
+    if (!token) return url;
+    return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+  }
+
+  async function read(path: string, init: RequestInit = {}): Promise<unknown> {
+    if (!request) throw new Error("fetch is unavailable in this environment");
+    const headers = new Headers(init.headers);
+    headers.set("accept", "application/json");
+    if (token) headers.set("authorization", `Bearer ${token}`);
+    if (init.body !== undefined) headers.set("content-type", "application/json");
+    const response = await request(endpoint(path), { ...init, headers, credentials: "include" });
+    if (response.status === 204) return undefined;
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const record = isRecord(body) ? body : {};
+      const code = typeof record.code === "string" ? record.code : typeof record.error === "string" ? record.error : `http-${response.status}`;
+      const detail = typeof record.message === "string" ? record.message : typeof record.error === "string" ? record.error : undefined;
+      throw new XacpxRpcError(code, response.status, detail);
+    }
+    if (isRecord(body) && body.ok === false) {
+      const code = typeof body.code === "string" ? body.code : typeof body.error === "string" ? body.error : "rpc-failed";
+      const detail = typeof body.message === "string" ? body.message : typeof body.error === "string" ? body.error : undefined;
+      throw new XacpxRpcError(code, response.status, detail);
+    }
+    if (isRecord(body) && body.ok === true && "data" in body) return body.data;
+    return body;
+  }
+
+  async function post(path: string, value: unknown): Promise<unknown> {
+    return read(path, { method: "POST", body: JSON.stringify(value ?? {}) });
+  }
+
+  function config(): Promise<XacpxConfig> {
+    if (!configPromise) {
+      configPromise = read("/api/config").then((value) => {
+        const raw = isRecord(value) ? value : {};
+        return {
+          ...raw,
+          hostMode: raw.hostMode === "local" ? "local" : "relay",
+          ...(typeof raw.defaultInstanceId === "string" ? { defaultInstanceId: raw.defaultInstanceId } : {}),
+        } as XacpxConfig;
+      });
+    }
+    return configPromise;
+  }
+
+  async function resolveInstanceId(explicit?: string, input?: unknown): Promise<string> {
+    const fromInput = instanceIn(input);
+    if (explicit || fromInput || options.instanceId) return explicit || fromInput || options.instanceId!;
+    const current = await config();
+    if (current.defaultInstanceId) return current.defaultInstanceId;
+    const listed = await read("/api/instances") as { instances?: XacpxInstance[] };
+    const first = listed.instances?.find((entry) => entry.online !== false) ?? listed.instances?.[0];
+    if (!first?.id) throw new XacpxRpcError("instance-required", 400, "Relay mode requires an instance id");
+    return first.id;
+  }
+
+  async function rpc<T = unknown>(name: string, input: unknown = {}, opts: { instanceId?: string } = {}): Promise<T> {
+    const current = await config();
+    const path = current.hostMode === "relay"
+      ? `/api/instances/${encodeURIComponent(await resolveInstanceId(opts.instanceId, input))}/rpc`
+      : "/api/rpc";
+    return await post(path, { name, input }) as T;
+  }
+
+  async function schema(instanceId?: string): Promise<XacpxSchema> {
+    const current = await config();
+    const suffix = current.hostMode === "relay" && instanceId
+      ? `?instanceId=${encodeURIComponent(instanceId)}`
+      : "";
+    return await read(`/api/rpc/schema${suffix}`) as XacpxSchema;
+  }
+
+  function eventType(value: unknown): string | undefined {
+    if (!isRecord(value)) return undefined;
+    if (typeof value.type === "string") return value.type;
+    return eventType(value.data ?? value.event);
+  }
+
+  function accept(value: unknown): void {
+    const type = eventType(value);
+    if (!type) return;
+    for (const [filter, callbacks] of listeners) {
+      if (filter !== "*" && filter !== type) continue;
+      for (const callback of [...callbacks]) callback(value);
+    }
+  }
+
+  function scheduleReconnect(): void {
+    if (disposed || listeners.size === 0 || retryTimer) return;
+    retry = Math.min(retry + 1, 6);
+    const delay = Math.min(reconnectBase * 2 ** (retry - 1), reconnectMax);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      openSocket();
+    }, delay);
+  }
+
+  function openSocket(): void {
+    if (disposed || socket || listeners.size === 0 || !WebSocketCtor) return;
+    const ws = new WebSocketCtor(socketUrl());
+    socket = ws;
+    ws.onopen = () => {
+      if (socket !== ws) return;
+      retry = 0;
+    };
+    ws.onmessage = (message) => {
+      if (socket !== ws) return;
+      let parsed: unknown = message.data;
+      if (typeof parsed === "string") {
+        try { parsed = JSON.parse(parsed); } catch { return; }
+      } else if (parsed instanceof Blob) {
+        void parsed.text().then((text) => {
+          try { accept(JSON.parse(text)); } catch { /* malformed frame */ }
+        });
+        return;
+      } else if (parsed instanceof ArrayBuffer) {
+        try { parsed = JSON.parse(new TextDecoder().decode(parsed)); } catch { return; }
+      }
+      accept(parsed);
+    };
+    ws.onclose = () => {
+      if (socket !== ws) return;
+      socket = null;
+      scheduleReconnect();
+    };
+    ws.onerror = () => {
+      // close is authoritative, matching the main workbench transport.
+    };
+  }
+
+  function on(eventTypeName: string, listener: (event: unknown) => void): () => void {
+    if (disposed) return () => {};
+    const callbacks = listeners.get(eventTypeName) ?? new Set();
+    callbacks.add(listener);
+    listeners.set(eventTypeName, callbacks);
+    openSocket();
+    return () => {
+      callbacks.delete(listener);
+      if (callbacks.size === 0) listeners.delete(eventTypeName);
+      if (listeners.size === 0) {
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = null;
+        socket?.close();
+        socket = null;
+      }
+    };
+  }
+
+  const client: XacpxClient = {
+    config,
+    me: () => read("/api/me"),
+    login: async (value) => {
+      const result = await post("/api/login", { token: value });
+      token = value;
+      configPromise = null;
+      return result;
+    },
+    logout: async () => {
+      const result = await post("/api/logout", {});
+      token = undefined;
+      return result;
+    },
+    instances: async () => await read("/api/instances") as { instances: XacpxInstance[] },
+    rpc,
+    schema,
+    on,
+    ready: () => {
+      if (typeof window !== "undefined") window.__xacpxWebReady?.();
+    },
+    rescueUrl: () => `${baseUrl}/?safe=1`,
+    webShell: {
+      status: () => rpc<XacpxWebShellStatus>("plugin.web_shell.status", {}),
+      activate: (dir) => rpc("plugin.web_shell.activate", { dir }),
+      preview: (dir) => rpc("plugin.web_shell.preview", { dir }),
+      reset: () => rpc("plugin.web_shell.reset", {}),
+      scaffold: (input) => rpc("plugin.web_shell.scaffold", input),
+      relayStatus: async () => await read("/api/account/web-shell") as XacpxWebShellStatus,
+      setRelayMode: (payload) => read("/api/account/web-shell", { method: "PUT", body: JSON.stringify(payload) }),
+      uploadRelayBundle: (payload) => read("/api/account/web-shell/bundle", { method: "PUT", body: JSON.stringify(payload) }),
+      resetRelay: () => read("/api/account/web-shell", { method: "DELETE" }),
+    },
+    dispose: () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = null;
+      socket?.close();
+      socket = null;
+      listeners.clear();
+    },
+  };
+
+  if (options.autoReady) client.ready();
+  return client;
+}
+
+export function describeXacpxError(error: unknown): string {
+  return errorText(error);
+}

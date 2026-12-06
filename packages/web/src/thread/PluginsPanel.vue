@@ -1,18 +1,26 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, reactive, ref, watch } from "vue";
-import { Download, FolderOpen, LoaderCircle, Puzzle, RefreshCw, RotateCw, Sparkles, Trash2 } from "lucide-vue-next";
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { Code2, Download, ExternalLink, FolderOpen, Globe2, LoaderCircle, Puzzle, RefreshCw, RotateCcw, RotateCw, Sparkles, Trash2 } from "lucide-vue-next";
 import type { JsonValue, PluginManifest } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "./store";
 import { useThreadStore } from "./store";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type WebPluginManifest } from "./plugin-ui";
 import { configFromSettings, pluginConfigFields, type PluginConfigField } from "./plugin-config";
+import { createXacpxClient, type XacpxClient, type XacpxInstance, type XacpxWebShellStatus } from "../sdk/xacpx-client";
+import { i18n } from "../i18n";
 
-const props = defineProps<{ store?: ThreadEngine; instanceId?: string }>();
-const emit = defineEmits<{ createWithAgent: [] }>();
+const props = defineProps<{
+  store?: ThreadEngine;
+  instanceId?: string;
+  webShellEnabled?: boolean;
+  hostMode?: "local" | "relay";
+  authToken?: string;
+}>();
+const emit = defineEmits<{ createWithAgent: []; createWebShellWithAgent: [] }>();
 const store: ThreadEngine = props.store ?? useThreadStore();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const plugins = computed(() => store.data.plugins as WebPluginManifest[]);
-const tab = ref<"installed" | "market" | "local">("installed");
+const tab = ref<"installed" | "market" | "local" | "web-shell">("installed");
 const loading = ref(false);
 const catalogLoading = ref(false);
 const error = ref<string | null>(null);
@@ -23,6 +31,15 @@ const jsonDrafts = reactive<Record<string, string>>({});
 const npmSpec = ref("");
 const localPath = ref("");
 const catalog = ref<Array<{ id?: string; name?: string; description?: string; version?: string; spec?: string }>>([]);
+const shellLoading = ref(false);
+const shellError = ref<string | null>(null);
+const shellStatus = ref<XacpxWebShellStatus | null>(null);
+const shellHostMode = ref<"local" | "relay">(props.hostMode ?? "local");
+const shellDir = ref("");
+const shellInstances = ref<XacpxInstance[]>([]);
+const shellInstanceId = ref(props.instanceId ?? "");
+const shellBusy = ref(false);
+let shellClient: XacpxClient | null = null;
 
 function settingKey(plugin: PluginManifest): string { return `plugin.${plugin.id}`; }
 function jsonKey(plugin: PluginManifest, field: PluginConfigField): string { return `${plugin.id}:${field.key}`; }
@@ -183,8 +200,114 @@ function installed(entry: typeof catalog.value[number]): boolean {
   const spec = marketSpec(entry);
   return plugins.value.some((plugin) => plugin.id === entry.id || plugin.id === spec);
 }
+function shellText(key: string): string { return i18n.global.t(`webShell.${key}`); }
+function shellDirectory(): string {
+  const status = shellStatus.value;
+  return status?.activeDir ?? status?.previewDir ?? status?.directory ?? status?.dir ?? status?.path ?? status?.sourcePath ?? "";
+}
+function shellModeLabel(): string {
+  const mode = shellStatus.value?.mode ?? "builtin";
+  if (mode === "custom" || mode === "directory" || mode === "local") return shellText("customDirectory");
+  if (mode === "instance") return shellText("boundInstance");
+  if (mode === "bundle" || mode === "uploaded") return shellText("personalBundle");
+  return shellText("builtin");
+}
+async function loadWebShell(): Promise<void> {
+  shellLoading.value = true;
+  shellError.value = null;
+  shellClient ??= createXacpxClient({ instanceId: props.instanceId, token: props.authToken });
+  try {
+    const config = await shellClient.config();
+    shellHostMode.value = config.hostMode;
+    if (config.hostMode === "relay") {
+      const [status, listed] = await Promise.all([shellClient.webShell.relayStatus(), shellClient.instances()]);
+      shellStatus.value = status;
+      shellInstances.value = listed.instances.filter((instance) => instance.online !== false);
+      shellInstanceId.value = status.instanceId || shellInstanceId.value || shellInstances.value[0]?.id || "";
+    } else {
+      shellInstances.value = [];
+      shellStatus.value = await shellClient.webShell.status();
+    }
+  } catch (cause) {
+    shellError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    shellLoading.value = false;
+  }
+}
+async function activateShell(): Promise<void> {
+  const dir = shellDir.value.trim() || shellDirectory();
+  if (!dir || !shellClient) return;
+  shellBusy.value = true;
+  shellError.value = null;
+  try {
+    await shellClient.webShell.activate(dir);
+    await loadWebShell();
+  } catch (cause) { shellError.value = cause instanceof Error ? cause.message : String(cause); }
+  finally { shellBusy.value = false; }
+}
+async function scaffoldShell(): Promise<void> {
+  if (!shellClient) return;
+  shellBusy.value = true;
+  shellError.value = null;
+  try {
+    const base = shellDir.value.trim().split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+    const name = base.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "custom-web";
+    const result = await shellClient.webShell.scaffold({ name, template: "minimal" }) as { dir?: string };
+    shellDir.value = result.dir ?? shellDir.value;
+    await loadWebShell();
+  } catch (cause) { shellError.value = cause instanceof Error ? cause.message : String(cause); }
+  finally { shellBusy.value = false; }
+}
+async function previewShell(): Promise<void> {
+  shellBusy.value = true;
+  shellError.value = null;
+  try {
+    if (shellHostMode.value === "local" && shellClient) {
+      const dir = shellDir.value.trim() || shellDirectory();
+      if (dir) await shellClient.webShell.preview(dir);
+    }
+    window.open("/__preview/", "_blank", "noopener,noreferrer");
+  } catch (cause) { shellError.value = cause instanceof Error ? cause.message : String(cause); }
+  finally { shellBusy.value = false; }
+}
+async function resetShell(): Promise<void> {
+  if (!shellClient) return;
+  shellBusy.value = true;
+  shellError.value = null;
+  try {
+    if (shellHostMode.value === "relay") await shellClient.webShell.resetRelay();
+    else await shellClient.webShell.reset();
+    await loadWebShell();
+  } catch (cause) { shellError.value = cause instanceof Error ? cause.message : String(cause); }
+  finally { shellBusy.value = false; }
+}
+async function selectShellInstance(): Promise<void> {
+  if (!shellClient || !shellInstanceId.value) return;
+  shellBusy.value = true;
+  shellError.value = null;
+  try {
+    await shellClient.webShell.setRelayMode({ mode: "instance", instanceId: shellInstanceId.value });
+    await loadWebShell();
+  } catch (cause) { shellError.value = cause instanceof Error ? cause.message : String(cause); }
+  finally { shellBusy.value = false; }
+}
+onBeforeUnmount(() => shellClient?.dispose());
 onMounted(() => { void load(); });
-watch(() => props.instanceId, () => { void load(); });
+watch(() => props.instanceId, () => {
+  shellClient?.dispose();
+  shellClient = null;
+  shellStatus.value = null;
+  shellDir.value = "";
+  shellInstances.value = [];
+  shellInstanceId.value = props.instanceId ?? "";
+  shellError.value = null;
+  void load();
+});
+watch(() => props.authToken, () => {
+  shellClient?.dispose();
+  shellClient = null;
+  if (tab.value === "web-shell") void loadWebShell();
+});
 </script>
 
 <template>
@@ -197,10 +320,11 @@ watch(() => props.instanceId, () => { void load(); });
       <button type="button" class="plugins-panel-icon" data-test="plugins-refresh" aria-label="Refresh plugins" :disabled="loading" @click="load"><RefreshCw :size="16" :class="{ spinning: loading }" /></button>
     </header>
 
-    <nav class="plugins-tabs" aria-label="Plugin center sections">
+    <nav class="plugins-tabs" :class="{ 'has-web-shell': webShellEnabled }" aria-label="Plugin center sections">
       <button type="button" data-test="plugins-tab-installed" :class="{ active: tab === 'installed' }" @click="tab = 'installed'">Installed</button>
       <button type="button" data-test="plugins-tab-market" :class="{ active: tab === 'market' }" @click="tab = 'market'">Marketplace</button>
       <button type="button" data-test="plugins-tab-local" :class="{ active: tab === 'local' }" @click="tab = 'local'">Local private</button>
+      <button v-if="webShellEnabled" type="button" data-test="plugins-tab-web-shell" :class="{ active: tab === 'web-shell' }" @click="tab = 'web-shell'; loadWebShell()">Web Shell</button>
     </nav>
 
     <p v-if="error" class="plugins-panel-error" role="alert">{{ error }}</p>
@@ -263,13 +387,55 @@ watch(() => props.instanceId, () => { void load(); });
       </article>
     </div>
 
-    <div v-else class="plugin-local" data-test="plugin-local">
+    <div v-else-if="tab === 'local'" class="plugin-local" data-test="plugin-local">
       <button type="button" class="plugin-agent-button" data-test="plugin-create-with-agent" @click="emit('createWithAgent')"><Sparkles :size="16" /> Create a plugin with Agent</button>
       <p class="plugin-local-copy">The Agent will read <code>plugin_sdk_docs</code>, scaffold with <code>plugin_scaffold</code>, write the code, and hot-install it with <code>plugin_install_local</code>.</p>
       <form class="plugin-install-row" @submit.prevent="installLocal">
         <input v-model="localPath" data-test="local-plugin-path" aria-label="Local plugin directory" placeholder="D:/path/to/my-plugin" />
         <button type="submit" data-test="local-plugin-install" :disabled="busy.local || !localPath.trim()"><FolderOpen :size="14" /> Install local</button>
       </form>
+    </div>
+
+    <div v-else-if="tab === 'web-shell'" class="plugin-web-shell" data-test="web-shell-panel">
+      <header class="web-shell-head">
+        <div><Globe2 :size="17" /><h3>{{ shellText('title') }}</h3></div>
+        <button type="button" class="plugins-panel-icon" data-test="web-shell-refresh" :aria-label="shellText('refresh')" :disabled="shellLoading" @click="loadWebShell"><RefreshCw :size="15" :class="{ spinning: shellLoading }" /></button>
+      </header>
+      <p class="web-shell-copy">{{ shellHostMode === 'relay' ? shellText('relayCopy') : shellText('localCopy') }}</p>
+      <p v-if="shellLoading" class="plugins-panel-empty">{{ shellText('loading') }}</p>
+      <p v-if="shellError" class="plugins-panel-error" role="alert" data-test="web-shell-error">{{ shellError }}</p>
+      <div v-if="shellStatus" class="web-shell-status" data-test="web-shell-status">
+        <span>{{ shellText('currentMode') }}</span>
+        <strong data-test="web-shell-mode">{{ shellModeLabel() }}</strong>
+        <code v-if="shellDirectory()" data-test="web-shell-directory">{{ shellDirectory() }}</code>
+      </div>
+
+      <template v-if="shellHostMode === 'local'">
+        <label class="web-shell-field">
+          <span>{{ shellText('directory') }}</span>
+          <input v-model="shellDir" data-test="web-shell-directory-input" :placeholder="shellDirectory() || shellText('directoryPlaceholder')" />
+        </label>
+        <div class="web-shell-actions">
+          <button type="button" data-test="web-shell-activate" :disabled="shellBusy || !(shellDir.trim() || shellDirectory())" @click="activateShell"><Code2 :size="14" /> {{ shellText('activate') }}</button>
+          <button type="button" data-test="web-shell-scaffold" :disabled="shellBusy" @click="scaffoldShell"><Sparkles :size="14" /> {{ shellText('scaffold') }}</button>
+        </div>
+      </template>
+
+      <template v-else>
+        <label class="web-shell-field">
+          <span>{{ shellText('onlineInstance') }}</span>
+          <select v-model="shellInstanceId" data-test="web-shell-instance" :disabled="shellBusy || !shellInstances.length" @change="selectShellInstance">
+            <option v-for="instance in shellInstances" :key="instance.id" :value="instance.id">{{ instance.name ?? instance.id }}</option>
+          </select>
+        </label>
+        <p v-if="!shellInstances.length" class="plugins-panel-empty">{{ shellText('noInstances') }}</p>
+      </template>
+
+      <div class="web-shell-actions">
+        <button type="button" data-test="web-shell-preview" :disabled="shellBusy" @click="previewShell"><ExternalLink :size="14" /> {{ shellText('preview') }}</button>
+        <button type="button" class="danger" data-test="web-shell-reset" :disabled="shellBusy" @click="resetShell"><RotateCcw :size="14" /> {{ shellText('reset') }}</button>
+      </div>
+      <button type="button" class="plugin-agent-button" data-test="web-shell-create-with-agent" @click="emit('createWebShellWithAgent')"><Sparkles :size="16" /> {{ shellText('agent') }}</button>
     </div>
   </section>
 </template>
@@ -283,6 +449,8 @@ watch(() => props.instanceId, () => { void load(); });
 .plugins-panel-icon:hover { background: var(--bg); color: var(--fg); }
 .plugins-panel-icon.danger:hover { color: var(--danger); }
 .plugins-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.25rem; padding: 0.1875rem; border-radius: 0.5rem; background: var(--bg); }
+.plugins-tabs.has-web-shell { display: flex; overflow-x: auto; scrollbar-width: none; }
+.plugins-tabs.has-web-shell button { flex: 1 0 auto; padding-inline: 0.5rem; white-space: nowrap; }
 .plugins-tabs button { border: 0; border-radius: 0.375rem; background: transparent; color: var(--fg-muted); padding: 0.375rem 0.25rem; font: inherit; font-size: 0.75rem; cursor: pointer; }
 .plugins-tabs button.active { background: var(--surface); color: var(--fg); box-shadow: 0 1px 3px color-mix(in srgb, black 12%, transparent); }
 .plugins-panel-error, .plugin-load-error { margin: 0; padding: 0.5rem 0.625rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); font-size: 0.75rem; }
@@ -317,6 +485,22 @@ watch(() => props.instanceId, () => { void load(); });
 .plugin-market, .plugin-local { display: grid; gap: 0.625rem; }
 .plugin-agent-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); border-radius: 0.625rem; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--fg); padding: 0.625rem; font: inherit; font-size: 0.8125rem; font-weight: 600; cursor: pointer; }
 .plugin-local-copy { line-height: 1.5; }
+.plugin-web-shell { display: grid; gap: 0.75rem; }
+.web-shell-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.web-shell-head > div { display: flex; align-items: center; gap: 0.375rem; }
+.web-shell-head h3 { margin: 0; font-size: 0.9375rem; }
+.web-shell-copy { margin: 0; color: var(--fg-muted); font-size: 0.75rem; line-height: 1.55; }
+.web-shell-status { display: grid; gap: 0.25rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
+.web-shell-status span { color: var(--fg-muted); font-size: 0.6875rem; }
+.web-shell-status strong { font-size: 0.875rem; }
+.web-shell-status code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: 0.6875rem; }
+.web-shell-field { display: grid; gap: 0.25rem; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 600; }
+.web-shell-field input, .web-shell-field select { width: 100%; box-sizing: border-box; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface); color: var(--fg); padding: 0.4375rem 0.5rem; font: inherit; font-size: 0.75rem; }
+.web-shell-actions { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.web-shell-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 0.3125rem; min-height: 2rem; padding: 0.3125rem 0.5rem; border: 1px solid var(--border); border-radius: 0.375rem; background: var(--surface); color: var(--fg); font: inherit; font-size: 0.75rem; cursor: pointer; }
+.web-shell-actions button:hover:not(:disabled) { border-color: var(--fg-muted); }
+.web-shell-actions button.danger { color: var(--danger); }
+.web-shell-actions button:disabled { cursor: default; opacity: 0.55; }
 .plugin-cli-hint { margin-top: auto; padding-top: 0.5rem; border-top: 1px solid var(--border); line-height: 1.6; }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
