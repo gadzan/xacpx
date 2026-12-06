@@ -223,6 +223,24 @@ export type {
   ThreadTurnBeforeEvent,
   XacpxKernel,
 } from "./kernel/context.js";
+// Bot capability pluginization Phase 1: the extension points a block composes
+// against instead of reaching into core's SQLite tables.
+export type {
+  CreateThreadBundleInput,
+  CreateThreadBundleResult,
+  PluginTurnScope,
+  ThreadCreationPort,
+  ThreadMemoryAdvanceInput,
+  ThreadMemoryPort,
+  ThreadMemorySnapshot,
+  ThreadProfileRef,
+  ThreadRouteCandidate,
+  ThreadRouteHandler,
+  ThreadRouteRegistration,
+  ThreadRouteSnapshot,
+  ThreadRouteTarget,
+  ThreadRoutingPort,
+} from "./threads/types.js";
 export type { KernelPluginDefinition } from "./kernel/plugin-host.js";
 export type {
   InstalledPluginInfo,

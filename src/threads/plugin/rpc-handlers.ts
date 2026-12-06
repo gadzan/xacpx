@@ -4,7 +4,7 @@ import type { DbService } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import type { Thread, ThreadService } from "../types";
-import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, workspace, members, recordValue } from "./store";
+import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, members, recordValue } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import type { TurnScheduler } from "./turn-scheduler";
@@ -67,21 +67,41 @@ export class ThreadRpcHandlers {
     };
   }
   private createThread(input: CoreRpcInput<"threads.create">): CoreRpcOutput<"threads.create"> {
-    const workspace = this.ensureWorkspace(input.instanceId, input.workspace);
-    const title = input.title ?? `${input.kind} thread`;
-    const thread = this.deps.threads.createThread({
-      kind: input.kind,
-      ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
-      title,
-      workspaceId: workspace.id,
-      policy: { instanceId: input.instanceId },
-      ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
+    const workspaceId = input.workspace ?? `ws_${input.instanceId}`;
+    const profileId = input.botId ?? input.agent;
+    const bundle = this.deps.threads.createBundle({
+      ownerInstanceId: input.instanceId,
+      thread: {
+        kind: input.kind,
+        ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
+        title: input.title ?? `${input.kind} thread`,
+        ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
+      },
+      workspace: {
+        ensure: {
+          id: workspaceId,
+          name: workspaceId,
+          path: process.cwd(),
+          kind: "registered",
+          executionInstanceId: input.instanceId,
+        },
+      },
+      members: profileId
+        ? [{
+          profile: {
+            ensure: {
+              id: profileId,
+              name: profileId,
+              agent: input.agent ?? "codex",
+              driver: "codex",
+            },
+          },
+          role: "lead",
+        }]
+        : [],
     });
-    if (input.agent || input.botId) {
-      const profile = this.ensureProfile(input.botId ?? input.agent!, input.agent ?? "codex", workspace.id);
-      this.deps.threads.addMember({ threadId: thread.id, profileId: profile.id, role: "lead" });
-    }
-    return { thread: this.threadOutput(this.appendLifecycle(thread, "thread.created")) };
+    this.emitEvent(bundle.thread, bundle.event);
+    return { thread: this.threadOutput(bundle.thread) };
   }
   private async updateThread(input: CoreRpcInput<"threads.update">): Promise<CoreRpcOutput<"threads.update">> {
     let thread = this.requireThread(input.threadId, input.instanceId);
@@ -442,18 +462,6 @@ export class ThreadRpcHandlers {
     if (expected !== undefined && expected !== thread.revision) {
       throw new RpcError("revision-conflict", `expected revision ${expected}, found ${thread.revision}`);
     }
-  }
-  private ensureWorkspace(instanceId: string, id: string | undefined) {
-    const workspaceId = id ?? `ws_${instanceId}`;
-    const found = this.deps.db.transaction((db) => workspace(db, workspaceId), "deferred");
-    if (found) return found;
-    return this.deps.threads.createWorkspace({
-      id: workspaceId,
-      name: workspaceId,
-      path: process.cwd(),
-      kind: "registered",
-      executionInstanceId: instanceId,
-    });
   }
   private ensureProfile(id: string, agent: string, workspaceId: string) {
     const found = this.deps.db.transaction((db) => profile(db, id), "deferred");

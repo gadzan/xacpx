@@ -1,68 +1,58 @@
-import type { ThreadRouteDecision, ThreadRouteEvent } from "../../kernel/context";
 import type { Context } from "../../kernel/context";
-import type { DbService } from "../db";
-import { messageText, memberProfileRows, recordValue } from "./store";
+import { FALLBACK_ROUTE_PRIORITY } from "../routing";
+import type { ThreadRouteCandidate, ThreadRouteDecision, ThreadRouteSnapshot } from "../types";
 import type { ThreadsPlugin } from "./threads-plugin";
-interface Candidate {
-  id: string;
-  name: string;
-  agent: string;
-  role: string;
-}
-function matches(candidate: Candidate, handle: string): boolean {
+
+function matches(candidate: ThreadRouteCandidate, handle: string): boolean {
   const normalized = handle.toLowerCase();
   return candidate.name.toLowerCase() === normalized || candidate.agent.toLowerCase() === normalized;
 }
+
+function leadOrFirst(candidates: readonly ThreadRouteCandidate[]): string[] {
+  const leads = candidates.filter((candidate) => candidate.role === "lead");
+  return (leads.length > 0 ? leads : candidates.slice(0, 1)).map((candidate) => candidate.memberId);
+}
+
 /**
- * Replaceable default routing block. Third-party plugins may either register a
- * higher-priority `thread/route` hook or hot-swap this component.
+ * Replaceable default routing block. It reads the routing snapshot and answers
+ * with a decision — no database access, no host-only shortcuts — so a plugin
+ * provider with a higher priority (or a legacy `thread/route` listener) simply
+ * takes the turn first.
  */
 export class DefaultRouterPlugin {
-  static inject = ["threads", "db"] as const;
+  static inject = ["threads"] as const;
   constructor(private readonly ctx: Context) {
-    ctx.on("thread/route", (event) => this.route(event));
+    const threads = ctx.threads as unknown as ThreadsPlugin;
+    const dispose = threads.routing.register((snapshot) => this.route(snapshot), {
+      priority: FALLBACK_ROUTE_PRIORITY,
+      pluginId: "core:default-router",
+    });
+    ctx.effect(() => () => dispose(), "default-router");
   }
-  private route(event: ThreadRouteEvent): ThreadRouteDecision | undefined {
-    const threads = this.ctx.threads as unknown as ThreadsPlugin;
-    const db = this.ctx.db as unknown as DbService;
-    const thread = threads.core.getThread(event.threadId);
-    const candidates = this.candidates(db, thread.id);
-    if (candidates.length === 0) return undefined;
-    const target = recordValue(thread.switchTarget);
-    const targetAgent = event.target?.agent ?? (typeof target.agent === "string" ? target.agent : undefined);
-    if (thread.kind !== "group") {
-      const selected = targetAgent ? candidates.filter((entry) => entry.agent === targetAgent) : candidates.filter((entry) => entry.role === "lead");
-      return this.decision(selected.slice(0, 1), candidates);
+  private route(snapshot: ThreadRouteSnapshot): ThreadRouteDecision {
+    const candidates = snapshot.candidates;
+    if (candidates.length === 0) return { kind: "pass" };
+    const targetAgent = snapshot.target?.agent;
+    if (snapshot.kind !== "group") {
+      const selected = targetAgent
+        ? candidates.filter((candidate) => candidate.agent === targetAgent)
+        : candidates.filter((candidate) => candidate.role === "lead");
+      return { kind: "select", memberIds: [(selected.length > 0 ? selected : candidates)[0]!.memberId] };
     }
-    const text = db.transaction((session) => messageText(session, event.turnId), "deferred");
-    const mentions = [...text.matchAll(/@([^\s@]+)/g)]
+    const mentions = [...snapshot.text.matchAll(/@([^\s@]+)/g)]
       .map((match) => match[1] ?? "")
       .filter(Boolean);
     if (mentions.length > 0) {
       const selected = candidates.filter((candidate) => mentions.some((handle) => matches(candidate, handle)));
-      if (selected.length > 0) return { memberIds: selected.map((entry) => entry.id) } as unknown as ThreadRouteDecision;
+      if (selected.length > 0) return { kind: "select", memberIds: selected.map((candidate) => candidate.memberId) };
     }
-    if (thread.policy.collaboration === "roundtable") {
-      return { memberIds: candidates.map((entry) => entry.id) } as unknown as ThreadRouteDecision;
+    if (snapshot.policy.collaboration === "roundtable") {
+      return { kind: "select", memberIds: candidates.map((candidate) => candidate.memberId) };
     }
     if (targetAgent) {
-      const selected = candidates.filter((entry) => entry.agent === targetAgent);
-      if (selected.length > 0) return this.decision(selected, candidates);
+      const selected = candidates.filter((candidate) => candidate.agent === targetAgent);
+      if (selected.length > 0) return { kind: "select", memberIds: selected.map((candidate) => candidate.memberId) };
     }
-    return this.decision(candidates.filter((entry) => entry.role === "lead"), candidates);
-  }
-  private candidates(db: DbService, threadId: string): Candidate[] {
-    return db.transaction((session) => memberProfileRows(session, threadId)
-      .filter(({ member }) => member.enabled === 1)
-      .map(({ member, profile }) => ({
-        id: member.id,
-        name: profile.name,
-        agent: profile.agent,
-        role: member.role,
-      })), "deferred");
-  }
-  private decision(selected: Candidate[], all: Candidate[]): ThreadRouteDecision {
-    const chosen = selected.length > 0 ? selected : all.slice(0, 1);
-    return { memberIds: chosen.map((entry) => entry.id) } as unknown as ThreadRouteDecision;
+    return { kind: "select", memberIds: leadOrFirst(candidates) };
   }
 }

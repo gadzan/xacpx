@@ -81,8 +81,8 @@ export class TurnScheduler {
       ), "deferred");
       for (const row of rows) {
         try { await this.options.threads.route(row.id); } catch (error) {
-          this.options.ctx.logger.debug(error);
-          this.options.threads.cancel(row.id);
+          this.options.ctx.logger.warn(error);
+          this.options.threads.cancel(row.id, error instanceof Error ? error.message : String(error));
           this.emitLatest(this.threadForTurn(row.id));
         }
       }

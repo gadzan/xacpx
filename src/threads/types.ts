@@ -1,3 +1,5 @@
+import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
+
 import type { DbService } from "./db";
 
 export type ThreadKind = "session" | "direct" | "group" | "topic";
@@ -271,6 +273,8 @@ export interface RouteInput {
 
 export interface RouteDecision {
   memberIds: string[];
+  /** Members the routing snapshot offered; a decision may not name anyone else. */
+  candidateMemberIds?: readonly string[];
 }
 
 export interface AfterTurnInput {
@@ -286,8 +290,131 @@ export interface ThreadHooks {
   afterTurn?: (input: AfterTurnInput) => void | Promise<void>;
 }
 
+export interface ThreadRouteTarget {
+  agent?: string;
+  model?: string;
+  effort?: string;
+  executionInstanceId?: string;
+}
+
+/** One routable participant as the host resolved it inside the snapshot transaction. */
+export interface ThreadRouteCandidate {
+  memberId: string;
+  profileId: string;
+  name: string;
+  agent: string;
+  role: string;
+}
+
+/** Everything a routing provider may read. Built in a single read-only transaction. */
+export interface ThreadRouteSnapshot {
+  threadId: string;
+  turnId: string;
+  kind: ThreadKind;
+  clearEpoch: number;
+  threadRevision: number;
+  turnRevision: number;
+  text: string;
+  policy: Readonly<ThreadPolicy>;
+  target?: Readonly<ThreadRouteTarget>;
+  requestedMemberIds: readonly string[];
+  candidates: readonly ThreadRouteCandidate[];
+}
+
+/** `pass` keeps looking; the first `select` or `reject` ends the turn's routing. */
+export type ThreadRouteDecision =
+  | { kind: "select"; memberIds: readonly string[] }
+  | { kind: "reject"; reason: string }
+  | { kind: "pass" };
+
+export type ThreadRouteHandler = (
+  snapshot: ThreadRouteSnapshot,
+) => ThreadRouteDecision | void | Promise<ThreadRouteDecision | void>;
+
+export interface ThreadRouteRegistration {
+  priority?: number;
+  pluginId?: string;
+}
+
+export interface ThreadRoutingPort {
+  snapshot(turnId: string): ThreadRouteSnapshot;
+  register(handler: ThreadRouteHandler, options?: ThreadRouteRegistration): () => void;
+}
+
+/** Legacy event payload, still emitted for providers written before the port existed. */
+export interface ThreadRouteEvent {
+  threadId: string;
+  turnId: string;
+  target?: ThreadRouteTarget;
+}
+
+/** Identity of one physical attempt; the memory port and turn hooks both key on it. */
+export interface PluginTurnScope {
+  threadId: string;
+  turnId: string;
+  workItemId: string;
+  attemptId: string;
+  memberId: string;
+  clearEpoch: number;
+  attemptGeneration: number;
+}
+
+export interface ThreadTurnBeforeEvent extends PluginTurnScope {
+  input: { text: string };
+  profile: Readonly<Pick<Profile, "id" | "name" | "agent" | "persona" | "instructions">>;
+  annotations: Record<string, JsonValue>;
+  veto?: string;
+}
+
+export interface ThreadAfterTurnEvent extends PluginTurnScope {
+  status: "completed" | "cancelled" | "failed" | "indeterminate";
+  resultSeq?: number;
+  text?: string;
+}
+
+export interface ThreadMemorySnapshot {
+  cursor: number;
+  throughSeq: number;
+  events: readonly ThreadEvent[];
+}
+
+export interface ThreadMemoryAdvanceInput {
+  scope: PluginTurnScope;
+  expectedCursor: number;
+  throughSeq: number;
+}
+
+/** Monotonic per-member read cursor; only a completed attempt may commit one. */
+export interface ThreadMemoryPort {
+  snapshot(scope: PluginTurnScope, limit: number): ThreadMemorySnapshot;
+  advance(input: ThreadMemoryAdvanceInput): "advanced" | "unchanged" | "stale";
+}
+
+export type ThreadProfileRef =
+  | { profileId: string }
+  /** The bundle owns the workspace, so an ensured profile never picks its own. */
+  | { ensure: Omit<CreateProfileInput, "workspaceId"> };
+
+export interface CreateThreadBundleInput {
+  ownerInstanceId: string;
+  thread: Omit<CreateThreadInput, "workspaceId">;
+  workspace: { id: string } | { ensure: CreateWorkspaceInput };
+  members: readonly { profile: ThreadProfileRef; role: string }[];
+}
+
+export interface CreateThreadBundleResult {
+  thread: Thread;
+  members: readonly Member[];
+  event: ThreadEvent;
+}
+
+export interface ThreadCreationPort {
+  createBundle(input: CreateThreadBundleInput): CreateThreadBundleResult;
+}
+
 export interface ThreadService {
   createThread(input: CreateThreadInput): Thread;
+  createBundle(input: CreateThreadBundleInput): CreateThreadBundleResult;
   createProfile(input: CreateProfileInput): Profile;
   createWorkspace(input: CreateWorkspaceInput): Workspace;
   addMember(input: AddMemberInput): Member;
@@ -297,7 +424,7 @@ export interface ThreadService {
   claim(ownerId: string, leaseMs?: number): Claim | undefined;
   start(claim: Claim): Promise<Attempt>;
   settle(input: SettleInput): Promise<void>;
-  cancel(turnId: string): void;
+  cancel(turnId: string, reason?: string): void;
   fork(input: ForkInput): ForkResult;
   clear(threadId: string): Thread;
   switchSet(threadId: string, target: unknown): Thread;
