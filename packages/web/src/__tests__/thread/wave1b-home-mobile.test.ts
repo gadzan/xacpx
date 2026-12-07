@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
+import PluginSlot from "../../thread/PluginSlot.vue";
 import EmptySessionState from "../../components/EmptySessionState.vue";
 import ToastHost from "../../components/ToastHost.vue";
 import { createThreadEngine, RECENT_THREADS_KEY } from "../../thread/store";
+import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
 import { modalLayers, navigateBack } from "../../lib/mobile-back";
 import {
   fakeClient,
@@ -147,19 +149,34 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(store.data.recentThreads[0]).toMatchObject({ title: "Real title", driver: "codex" });
   });
 
+  it("F3: exposes home.empty and home.cards plugin regions", async () => {
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-plugin-slot="home.empty"]').exists()).toBe(true);
+    expect(wrapper.find('[data-plugin-slot="home.cards"]').exists()).toBe(true);
+  });
+
   it("F41: merges business, interaction and plugin toasts with direct jumps", async () => {
     const fake = fakeClient({});
     const store = createThreadEngine(fake.client);
     store.rememberRecentThread({ instanceId: "i2", threadId: "t2" }, makeThread({ id: "t2", title: "Review" }));
-    const dismissPlugin = vi.fn();
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+    });
+    onTestFinished(() => host.dispose());
     const runPlugin = vi.fn();
+    host.toast("Plugin ready", { action: { label: "Details", run: runPlugin } });
     const wrapper = mount(ToastHost, {
       props: {
         store,
+        host,
         activeScope: { instanceId: "i1", threadId: "t1" },
-        pluginToasts: [{ id: 7, text: "Plugin ready", action: { label: "Open", run: () => {} } }],
-        onDismissPlugin: dismissPlugin,
-        onRunPlugin: runPlugin,
       },
       attachTo: document.body,
     });
@@ -191,17 +208,25 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(document.body.textContent).toContain("Needs approval");
     expect(document.body.textContent).not.toContain("t1 · Run failed");
     expect(document.querySelectorAll('[data-test="global-toast-open"]')).toHaveLength(2);
+    expect(host.toasts.value.find((toast) => toast.text.includes("Run completed"))).toMatchObject({
+      tone: "success",
+      scope: { instanceId: "i2", threadId: "t2" },
+      action: { label: "Open" },
+    });
 
     (document.querySelector('[data-test="global-toast-open"]') as HTMLButtonElement).click();
     await nextTick();
     expect(wrapper.emitted("open-scope")?.[0]?.[0]).toEqual({ instanceId: "i2", threadId: "t2" });
 
     (document.querySelector('[data-test="global-toast-action"]') as HTMLButtonElement).click();
-    expect(runPlugin).toHaveBeenCalledWith(7);
+    expect(runPlugin).toHaveBeenCalledOnce();
+    expect(host.toasts.value.some((toast) => toast.text === "Plugin ready")).toBe(false);
 
+    host.toast("Dismiss me");
+    await nextTick();
     const dismissButtons = document.querySelectorAll<HTMLButtonElement>('[data-test="global-toast-dismiss"]');
     dismissButtons[dismissButtons.length - 1]?.click();
-    expect(dismissPlugin).toHaveBeenCalledWith(7);
+    expect(host.toasts.value.some((toast) => toast.text === "Dismiss me")).toBe(false);
   });
 
   it("F41: opens the thread from URL after startup and strips the query", async () => {
@@ -277,6 +302,42 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(await popped).toBe(true);
     await flushPromises();
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+    expect(backTag()).toBeNull();
+  });
+
+  it("F42: plugin drawers open in MobileSheet and close through the back stack", async () => {
+    window.innerWidth = 800;
+    const router = await routerAt("/");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: { store, autoLoad: false },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    await flushPromises();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    vi.spyOn(host, "render").mockImplementation((channel, _name, el) => {
+      if (channel !== "drawer") return () => {};
+      el.textContent = "Plugin drawer body";
+      return () => { el.replaceChildren(); };
+    });
+    host.drawer.value = { id: 1, title: "Plugin details", pluginId: "web" };
+    await nextTick();
+    await flushPromises();
+
+    const drawer = document.querySelector('[data-test="plugin-drawer"]');
+    expect(drawer).not.toBeNull();
+    expect(drawer?.classList.contains("mobile-sheet-panel")).toBe(true);
+    expect(drawer?.textContent).toContain("Plugin details");
+    expect(drawer?.textContent).toContain("Plugin drawer body");
+    expect(modalLayers.value.some((layer) => layer.id === "plugin-drawer")).toBe(true);
+    expect(backTag()).toMatchObject({ layer: "modal", id: "plugin-drawer", depth: 1 });
+
+    await systemBack();
+    expect(host.drawer.value).toBeNull();
+    expect(document.querySelector('[data-test="plugin-drawer"]')).toBeNull();
     expect(backTag()).toBeNull();
   });
 

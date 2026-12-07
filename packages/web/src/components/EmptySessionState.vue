@@ -5,6 +5,7 @@ import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
 import AgentIcon from "./AgentIcon.vue";
+import PluginSlot from "../thread/PluginSlot.vue";
 
 const props = withDefaults(defineProps<{ store: ThreadEngine; locale?: string }>(), { locale: "en" });
 const emit = defineEmits<{
@@ -79,6 +80,8 @@ onMounted(() => {
           <p>{{ workspaceRows.slice(0, 2).map((workspace) => workspace.name).join(" · ") || (zh ? "尚未配置工作区" : "No workspaces configured") }}</p>
         </article>
       </section>
+
+      <PluginSlot name="home.cards" :context="{ store }" />
 
       <section class="home-recent" aria-labelledby="home-recent-title">
         <header>

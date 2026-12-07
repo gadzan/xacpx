@@ -1,35 +1,30 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 import { AlertCircle, CheckCircle2, Info, X } from "lucide-vue-next";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "../thread/store";
 import { scopeKey } from "../thread/store";
-import type { PluginToast } from "../thread/plugin-ui";
+import type { PluginToast, PluginUIHost } from "../thread/plugin-ui";
+
+type ToastQueue = Pick<PluginUIHost, "toasts" | "toast" | "dismissToast" | "runToastAction">;
+type Tone = NonNullable<PluginToast["tone"]>;
 
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
+  host: ToastQueue;
   locale?: string;
   activeScope?: ThreadScope | null;
-  pluginToasts: PluginToast[];
-  onDismissPlugin: (id: number) => void;
-  onRunPlugin: (id: number) => void;
 }>(), { locale: "en", activeScope: null });
 const emit = defineEmits<{ "open-scope": [scope: ThreadScope] }>();
 
-type Tone = "success" | "error" | "info";
-interface BusinessToast {
-  id: number;
-  text: string;
-  tone: Tone;
-  scope: ThreadScope;
-}
-const items = ref<BusinessToast[]>([]);
-const timers = new Map<number, ReturnType<typeof setTimeout>>();
-const seen = new Set<string>();
-let nextId = 0;
 const zh = computed(() => props.locale.startsWith("zh"));
+const visible = computed(() => props.host.toasts.value.slice(-4));
+const seen = new Set<string>();
 
-const visible = computed(() => [...items.value, ...props.pluginToasts].slice(-4));
+function remember(key: string): void {
+  seen.add(key);
+  if (seen.size > 200) seen.delete(seen.values().next().value!);
+}
 
 function threadTitle(scope: ThreadScope): string {
   return props.store.pane(scope)?.thread?.title
@@ -37,16 +32,16 @@ function threadTitle(scope: ThreadScope): string {
     || props.store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId)?.title
     || props.store.instanceNameFor(scope.instanceId);
 }
-function dismiss(id: number): void {
-  const timer = timers.get(id);
-  if (timer) clearTimeout(timer);
-  timers.delete(id);
-  items.value = items.value.filter((item) => item.id !== id);
-}
 function push(text: string, tone: Tone, scope: ThreadScope): void {
-  const id = ++nextId;
-  items.value = [...items.value, { id, text, tone, scope }].slice(-12);
-  timers.set(id, setTimeout(() => dismiss(id), 6_000));
+  props.host.toast(text, {
+    tone,
+    duration: 6_000,
+    scope,
+    action: {
+      label: zh.value ? "打开" : "Open",
+      run: () => emit("open-scope", scope),
+    },
+  });
 }
 function isActive(scope: ThreadScope): boolean {
   return props.activeScope ? scopeKey(scope) === scopeKey(props.activeScope) : false;
@@ -65,8 +60,7 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   if (!failed && !completed) return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
-  seen.add(key);
-  if (seen.size > 200) seen.delete(seen.values().next().value!);
+  remember(key);
   push(`${threadTitle(scope)} · ${failed ? (zh.value ? "运行失败" : "Run failed") : (zh.value ? "运行完成" : "Run completed")}`, failed ? "error" : "success", scope);
 }
 function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.updated" }>): void {
@@ -76,38 +70,35 @@ function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.update
   if (isActive(scope)) return;
   const key = `interaction:${interaction.instanceId}:${interaction.id}`;
   if (seen.has(key)) return;
-  seen.add(key);
-  if (seen.size > 200) seen.delete(seen.values().next().value!);
+  remember(key);
   push(`${threadTitle(scope)} · ${zh.value ? "有待审批交互" : "Needs approval"}`, "info", scope);
 }
 function onEvent(event: RealtimeEvent): void {
   if (event.type === "thread.event") onThreadEvent(event);
   if (event.type === "interaction.updated") onInteraction(event);
 }
-function open(scope: ThreadScope): void {
-  emit("open-scope", scope);
-}
 
 let off: (() => void) | undefined;
 onMounted(() => { off = props.store.subscribe(onEvent); });
-onBeforeUnmount(() => {
-  off?.();
-  for (const timer of timers.values()) clearTimeout(timer);
-  timers.clear();
-});
+onBeforeUnmount(() => { off?.(); });
 </script>
 
 <template>
   <Teleport to="body">
     <TransitionGroup name="global-toast" tag="div" class="global-toast-host" data-test="global-toast-host" aria-live="polite">
-      <div v-for="toast in visible" :key="`${'scope' in toast ? 'business' : 'plugin'}-${toast.id}`" class="global-toast" :class="`is-${'tone' in toast ? toast.tone : 'info'}`" data-test="global-toast">
-        <CheckCircle2 v-if="'tone' in toast && toast.tone === 'success'" :size="16" />
-        <AlertCircle v-else-if="'tone' in toast && toast.tone === 'error'" :size="16" />
+      <div v-for="toast in visible" :key="toast.id" class="global-toast" :class="`is-${toast.tone ?? 'info'}`" data-test="global-toast">
+        <CheckCircle2 v-if="toast.tone === 'success'" :size="16" />
+        <AlertCircle v-else-if="toast.tone === 'error'" :size="16" />
         <Info v-else :size="16" />
         <span>{{ toast.text }}</span>
-        <button v-if="'scope' in toast" type="button" class="global-toast-action" data-test="global-toast-open" @click="open(toast.scope); dismiss(toast.id)">{{ zh ? "打开" : "Open" }}</button>
-        <button v-else-if="toast.action" type="button" class="global-toast-action" data-test="global-toast-action" @click="onRunPlugin(toast.id)">{{ toast.action.label }}</button>
-        <button type="button" class="global-toast-dismiss" data-test="global-toast-dismiss" :aria-label="zh ? '关闭通知' : 'Dismiss notification'" @click="'scope' in toast ? dismiss(toast.id) : onDismissPlugin(toast.id)"><X :size="14" /></button>
+        <button
+          v-if="toast.action"
+          type="button"
+          class="global-toast-action"
+          :data-test="toast.scope ? 'global-toast-open' : 'global-toast-action'"
+          @click="host.runToastAction(toast.id)"
+        >{{ toast.action.label }}</button>
+        <button type="button" class="global-toast-dismiss" data-test="global-toast-dismiss" :aria-label="zh ? '关闭通知' : 'Dismiss notification'" @click="host.dismissToast(toast.id)"><X :size="14" /></button>
       </div>
     </TransitionGroup>
   </Teleport>

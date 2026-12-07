@@ -81,6 +81,11 @@ onBeforeUnmount(() => { stop?.(); });
 </style>
 
 <style>
+.plugin-slot[data-plugin-slot="home.empty"] > .plugin-slot-extensions > .xacpx-plugin-mount {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
 .xacpx-plugin-error {
   display: grid;
   gap: 0.375rem;

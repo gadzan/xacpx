@@ -26,6 +26,7 @@ import MobileConnStrip from "../components/MobileConnStrip.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
 import ToastHost from "../components/ToastHost.vue";
 import MobileSessionBar from "../components/MobileSessionBar.vue";
+import MobileSheet from "../components/MobileSheet.vue";
 import MobilePanePager from "../components/MobilePanePager.vue";
 import QuickSwitchSheet from "../components/QuickSwitchSheet.vue";
 import MobileSplitSheets from "../components/MobileSplitSheets.vue";
@@ -357,6 +358,8 @@ function syncOverlayLayers(): void {
     { id: "scheduled-tasks", active: tasksOpen.value, mobileOnly: false, close: () => { tasksOpen.value = false; } },
     { id: "manage-instance", active: Boolean(manageInstanceId.value), mobileOnly: false, close: () => { manageInstanceId.value = null; } },
     { id: "thread-dialog", active: dialogOpen.value, mobileOnly: false, close: () => { dialogOpen.value = false; } },
+    // Mobile drawers own their MobileSheet layer; desktop needs the same Escape/back treatment.
+    { id: "plugin-drawer", active: Boolean(pluginHost.drawer.value) && !isMobile.value, mobileOnly: false, close: () => pluginHost.closeDrawer() },
   ].filter((layer) => layer.active);
   const ids = new Set(desired.map((layer) => layer.id));
   for (const [id, remove] of overlayRemovers) {
@@ -369,7 +372,7 @@ function syncOverlayLayers(): void {
     overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
   }
 }
-watch([isMobile, mobileSidebarOpen, pluginsOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
+watch([isMobile, mobileSidebarOpen, pluginsOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen, () => pluginHost.drawer.value?.id], syncOverlayLayers, { flush: "post", immediate: true });
 onBeforeUnmount(() => {
   for (const remove of overlayRemovers.values()) remove();
   overlayRemovers.clear();
@@ -401,9 +404,6 @@ function instanceRemoved(instanceId: string): void {
   void store.loadRemoteInstances(true);
   void inbox.refresh();
 }
-
-function dismissPluginToast(id: number): void { pluginHost.dismissToast(id); }
-function runPluginToast(id: number): void { pluginHost.runToastAction(id); }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -530,6 +530,7 @@ watch(
     () => pluginHost.drawer.value?.id,
     () => pluginHost.rootApp.value,
     () => pluginHost.revision.value,
+    () => isMobile.value,
     () => activeScope.value?.threadId,
     () => activeLocale.value,
     () => dark.value,
@@ -754,7 +755,9 @@ onBeforeUnmount(() => {
           <div v-if="pluginHost.activeView.value" ref="viewHost" class="workbench-plugin-view" data-test="plugin-view-surface" />
 
           <template v-else>
-            <EmptySessionState v-if="!hasPanes && !tool" :store="store" :locale="activeLocale" @select-scope="openScope($event)" @create="createFromHome" />
+            <PluginSlot v-if="!hasPanes && !tool" name="home.empty" :context="workbenchContext">
+              <EmptySessionState :store="store" :locale="activeLocale" @select-scope="openScope($event)" @create="createFromHome" />
+            </PluginSlot>
 
             <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile, 'has-pages': panes.length > 1 }" @touchstart="onTouchStart" @touchend="onTouchEnd">
               <section
@@ -831,21 +834,28 @@ onBeforeUnmount(() => {
       />
     </aside>
 
-    <div v-if="pluginHost.drawer.value" class="workbench-extension-drawer" data-test="plugin-drawer">
+    <MobileSheet
+      v-if="pluginHost.drawer.value && isMobile"
+      :title="pluginHost.drawer.value.title"
+      test-id="plugin-drawer"
+      :locale="activeLocale"
+      @close="pluginHost.closeDrawer()"
+    >
+      <div ref="drawerHost" class="plugin-drawer-body" />
+    </MobileSheet>
+    <div v-else-if="pluginHost.drawer.value" class="workbench-extension-drawer" data-test="plugin-drawer">
       <header>
         <strong>{{ pluginHost.drawer.value.title }}</strong>
         <button type="button" class="workbench-icon" aria-label="Close plugin drawer" @click="pluginHost.closeDrawer()"><X :size="15" /></button>
       </header>
-      <div ref="drawerHost" class="workbench-extension-drawer-body" />
+      <div ref="drawerHost" class="workbench-extension-drawer-body plugin-drawer-body" />
     </div>
 
     <ToastHost
       :store="store"
+      :host="pluginHost"
       :locale="activeLocale"
       :active-scope="visibleScope"
-      :plugin-toasts="pluginHost.toasts.value"
-      :on-dismiss-plugin="dismissPluginToast"
-      :on-run-plugin="runPluginToast"
       @open-scope="openScope($event)"
     />
 
@@ -1353,7 +1363,13 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: auto;
 }
+.plugin-drawer-body {
+  min-height: 0;
+}
 @media (max-width: 1023px) {
+  .plugin-drawer-body {
+    min-height: 100%;
+  }
   .workbench-sidebar {
     position: fixed;
     inset: 0 auto 0 0;
