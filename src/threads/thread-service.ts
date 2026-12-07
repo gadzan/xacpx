@@ -715,6 +715,7 @@ export class SqliteThreadService implements ThreadService {
       delete policy.parked;
       delete policy.handoff;
       delete policy.switch;
+      delete policy.nativeSession;
       const changed = db.run(`UPDATE threads SET clear_epoch = clear_epoch + 1, revision = revision + 1,
         policy_json = ?, switch_target_json = NULL, updated_at = ? WHERE id = ? AND revision = ?`, [
         JSON.stringify(policy),

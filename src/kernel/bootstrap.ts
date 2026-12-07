@@ -8,8 +8,10 @@ import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
 import type { ConfigStore } from "../config/config-store";
 import { createAcpxAgentRegistryLoader } from "../transport/agent-registry";
-import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult } from "../transport/types";
+import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult, AgentCommand } from "../transport/types";
 import { createAgentCapabilityProbe } from "./agent-capability-probe";
+import { cachedAgentCommands, rememberAgentCommands } from "./agent-command-cache";
+import { recordValue } from "../threads/plugin/store";
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
@@ -298,6 +300,34 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.capabilityProbe || config
           ? { probe: options.capabilityProbe ?? createAgentCapabilityProbe({ instanceId: currentInstanceId, config, runtimeRoot: stateDir, loadAgentRegistry }) }
           : {}),
+        commands: (input: { agent: string; cwd: string }) => {
+          const cached = cachedAgentCommands(input.agent, input.cwd);
+          if (cached) return cached.commands;
+          const rows = db.transaction((session) => session.all<{ payload_json: string }>(
+            `SELECT e.payload_json FROM events e
+             JOIN threads t ON t.id = e.thread_id
+             JOIN workspaces w ON w.id = t.workspace_id
+             JOIN members m ON m.thread_id = t.id AND m.role = 'lead' AND m.enabled = 1
+             JOIN profiles p ON p.id = m.profile_id
+             WHERE e.kind = 'trace' AND w.path = ? AND (p.agent = ? OR p.driver = ?)
+               AND e.payload_json LIKE '%prompt.commands%'
+             ORDER BY e.seq DESC LIMIT 50`,
+            [input.cwd, input.agent, input.agent],
+          ), "deferred");
+          for (const row of rows) {
+            let stream: Record<string, unknown>;
+            try {
+              stream = recordValue(recordValue(JSON.parse(row.payload_json)).stream);
+            } catch {
+              continue;
+            }
+            if (stream.type === "prompt.commands" && Array.isArray(stream.commands)) {
+              rememberAgentCommands(input.agent, input.cwd, stream.commands as AgentCommand[]);
+              return cachedAgentCommands(input.agent, input.cwd)?.commands;
+            }
+          }
+          return undefined;
+        },
         status: localStatus,
       };
       const filesOptions = {
@@ -358,6 +388,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         terminal: terminal.options,
         desktop: desktopOptions,
         settings: settingsOptions,
+        attachments: {
+          instanceId: currentInstanceId,
+          rootDir: join(stateDir, "attachments"),
+        },
+        usage: { instanceId: currentInstanceId },
+        nativeSessions: { instanceId: currentInstanceId, config, runtimeRoot: stateDir },
       });
 
       schedulerOptions = options.schedulerPlugin === false

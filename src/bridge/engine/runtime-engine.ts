@@ -866,7 +866,7 @@ export class RuntimeEngine implements RuntimeEngineContract {
                   sink({ type: "prompt.usage", used: event.used, size: event.size, ...(event.cost ? { cost: event.cost as never } : {}), ...(event.breakdown ? { breakdown: event.breakdown as never } : {}) });
                 }
                 if (event.availableCommands !== undefined) {
-                  sink({ type: "prompt.commands", commands: event.availableCommands.map((c) => ({ name: c.name, description: c.description, ...((c as import('../../transport/types').AgentCommand).kind === 'skill' || (c as import('../../transport/types').AgentCommand).kind === 'command' ? { kind: (c as import('../../transport/types').AgentCommand).kind } : {}) })) as never });
+                  sink({ type: "prompt.commands", commands: event.availableCommands.map((c) => ({ name: c.name, ...(c.description ? { description: c.description } : {}), ...(c.hasInput !== undefined ? { hasInput: c.hasInput } : {}), ...(c.kind === 'skill' || c.kind === 'command' ? { kind: c.kind } : {}) })) as never });
                 }
               }
             },

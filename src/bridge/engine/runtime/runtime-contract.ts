@@ -45,7 +45,7 @@ export type XacpxRuntimeEvent =
       size?: number;
       cost?: { amount?: number; currency?: string };
       breakdown?: UsageBreakdownLike;
-      availableCommands?: Array<{ name: string; description?: string }>;
+      availableCommands?: Array<{ name: string; description?: string; hasInput?: boolean; kind?: "command" | "skill" }>;
       /**
        * Populated on tag === "plan" when the acpx Runtime exposes structured
        * entries. Absent on older acpx versions that flatten plan to text —

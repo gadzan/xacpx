@@ -10,7 +10,7 @@ import { hostHeaderAllowed, jsonContentType, originAllowed, tokensMatch } from "
 
 export const SESSION_COOKIE = "xacpx_web_session";
 const LOCAL_ACCOUNT = "local";
-const RPC_BODY_MAX_BYTES = 16 * 1024 * 1024;
+const RPC_BODY_MAX_BYTES = 24 * 1024 * 1024;
 const WEB_ASSET_MAX_BYTES = 16 * 1024 * 1024;
 
 function mimeFor(path: string): string {
