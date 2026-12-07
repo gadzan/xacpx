@@ -10,7 +10,7 @@ import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
-import { loadPinnedThreads, loadReadSequences, savePinnedThreads, saveReadSequences, threadPinKey } from "../lib/sidebar-prefs";
+import { loadPinnedThreads, loadReadSequences, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 
@@ -57,7 +57,6 @@ const error = ref<string | null>(null);
 const listRevision = ref(0);
 const pinned = ref(loadPinnedThreads());
 const readSequences = ref(loadReadSequences());
-const cursors = ref<Record<string, string | null>>({});
 
 const instanceIds = computed(() => {
   const ids = new Set(store.data.remoteInstances.map((instance) => instance.instanceId));
@@ -77,8 +76,9 @@ const allThreads = computed(() => {
   const entries: Array<{ instanceId: string; thread: Thread }> = [];
   for (const instanceId of instanceIds.value) {
     for (const thread of store.threadsFor(instanceId)) {
-      if (seen.has(thread.id)) continue;
-      seen.add(thread.id);
+      const key = threadPinKey(instanceId, thread.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
       entries.push({ instanceId, thread });
     }
   }
@@ -88,19 +88,57 @@ const allThreads = computed(() => {
 const sessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind)));
 const botThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind)));
 const activeKey = computed(() => props.activeScope ? threadPinKey(props.activeScope.instanceId, props.activeScope.threadId) : "");
+const sidebarSignals = computed(() => {
+  let unread = 0;
+  let needsYou = 0;
+  let running = 0;
+  for (const { instanceId, thread } of allThreads.value) {
+    unread += unreadCount(instanceId, thread);
+    if (needsYouCount(instanceId, thread) > 0) needsYou += 1;
+    if (isRunning(instanceId, thread)) running += 1;
+  }
+  return { unread, needsYou, running };
+});
+const sidebarActions = {
+  setMode: chooseNav,
+  openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
+  createThread: (instanceId: string, kind: ThreadKind) => chooseCreate(instanceId, kind),
+  toggleGroup: (instanceId: string, groupKey: string) => toggleGroup(`${instanceId}:${groupKey}`),
+  togglePin: (scope: ThreadScope) => {
+    const thread = store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    if (thread) togglePin(scope.instanceId, thread);
+  },
+  refresh: () => { void refresh(); },
+};
 const sidebarContext = computed(() => ({
   scope: props.activeScope ?? undefined,
   mode: navMode.value,
   sessionCount: sessionThreads.value.length,
   botCount: botThreads.value.length,
+  ...sidebarSignals.value,
+  actions: sidebarActions,
 }));
+const sidebarContextKey = computed(() => [
+  navMode.value,
+  sessionThreads.value.length,
+  botThreads.value.length,
+  sidebarSignals.value.unread,
+  sidebarSignals.value.needsYou,
+  sidebarSignals.value.running,
+  activeKey.value,
+  loading.value,
+  error.value ?? "",
+].join(":"));
 const activeThread = computed(() => {
   if (!props.activeScope) return undefined;
   return store.pane(props.activeScope)?.thread
     ?? store.threadsFor(props.activeScope.instanceId).find((thread) => thread.id === props.activeScope?.threadId);
 });
 const activeKind = computed(() => activeThread.value?.kind);
-const activePaneSequence = computed(() => props.activeScope ? paneSequence(props.activeScope) : 0);
+const activePaneSequence = computed(() => {
+  if (!props.activeScope) return 0;
+  return Math.max(activeThread.value?.nextSeq ?? 0, store.threadSequence(props.activeScope));
+});
 
 function isSessionKind(kind: ThreadKind): boolean {
   return kind !== "direct" && kind !== "group" && kind !== "topic";
@@ -160,6 +198,7 @@ function agentLabel(thread: Thread): string {
 }
 
 function groupSlotContext(instanceId: string, group: SessionGroup) {
+  const key = `${instanceId}:${group.key}`;
   return {
     instanceId,
     mode: "sessions" as const,
@@ -168,7 +207,18 @@ function groupSlotContext(instanceId: string, group: SessionGroup) {
     agent: group.agent,
     activeCount: group.active.length,
     archivedCount: group.archived.length,
+    expanded: isGroupExpanded(key),
+    actions: {
+      setMode: chooseNav,
+      toggleGroup: () => toggleGroup(key),
+      openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
+      createThread: (targetInstanceId: string, kind: ThreadKind) => chooseCreate(targetInstanceId, kind),
+    },
   };
+}
+
+function groupSlotKey(instanceId: string, group: SessionGroup): string {
+  return `${instanceId}:${group.key}:${group.active.length}:${group.archived.length}:${isGroupExpanded(`${instanceId}:${group.key}`)}`;
 }
 
 function pinRank(instanceId: string, thread: Thread): number {
@@ -178,8 +228,9 @@ function pinRank(instanceId: string, thread: Thread): number {
 
 function sortThreads(instanceId: string, threads: Thread[], byName = false): Thread[] {
   return [...threads].sort((left, right) => {
-    const pinDelta = pinRank(instanceId, left) - pinRank(instanceId, right);
-    if (pinDelta !== 0) return pinDelta;
+    const leftRank = pinRank(instanceId, left);
+    const rightRank = pinRank(instanceId, right);
+    if (leftRank !== rightRank) return leftRank - rightRank;
     if (byName) return (left.title ?? left.id).localeCompare(right.title ?? right.id, undefined, { sensitivity: "base" });
     return right.updatedAt.localeCompare(left.updatedAt);
   });
@@ -247,10 +298,7 @@ function groupMembers(instanceId: string, thread: Thread): AvatarMember[] {
 }
 
 function paneSequence(scope: ThreadScope): number {
-  const pane = store.pane(scope);
-  let sequence = pane?.nextSeq ?? 0;
-  for (const event of pane?.events ?? []) sequence = Math.max(sequence, event.seq);
-  return sequence;
+  return store.threadSequence(scope);
 }
 
 function latestSequence(instanceId: string, thread: Thread): number {
@@ -263,41 +311,32 @@ function unreadCount(instanceId: string, thread: Thread): number {
 }
 
 function needsYouCount(instanceId: string, thread: Thread): number {
-  return store.pane({ instanceId, threadId: thread.id })?.interactions
-    .filter((interaction) => interaction.status === "open").length ?? 0;
-}
-
-function runningTurn(instanceId: string, thread: Thread) {
-  const pane = store.pane({ instanceId, threadId: thread.id });
-  const active = [...(pane?.turns ?? [])].reverse().find((turn) => (
-    turn.state === "accepted" || turn.state === "routing" || turn.state === "running" || turn.state === "waiting-human"
-  ));
-  if (active) return active;
-  return (pane?.queue ?? []).find((item) => item.state === "queued" || item.state === "blocked" || item.state === "running");
+  return store.pendingApprovalCount({ instanceId, threadId: thread.id });
 }
 
 function isRunning(instanceId: string, thread: Thread): boolean {
-  return runningTurn(instanceId, thread) !== undefined;
+  return store.activeTurn({ instanceId, threadId: thread.id }) !== undefined;
 }
 
 function activityStartedAt(instanceId: string, thread: Thread): string | undefined {
-  const turn = runningTurn(instanceId, thread);
-  return turn && "createdAt" in turn ? turn.createdAt : thread.updatedAt;
+  return store.activeTurn({ instanceId, threadId: thread.id })?.startedAt;
 }
 
 function markRead(scope: ThreadScope): void {
   const key = threadPinKey(scope.instanceId, scope.threadId);
-  const sequence = paneSequence(scope);
-  if ((readSequences.value[key] ?? -1) >= sequence) return;
-  readSequences.value = { ...readSequences.value, [key]: sequence };
-  saveReadSequences(readSequences.value);
+  const thread = store.pane(scope)?.thread
+    ?? store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+  const sequence = Math.max(thread?.nextSeq ?? 0, paneSequence(scope));
+  const stored = loadReadSequences();
+  if (stored[key] !== undefined && stored[key] >= sequence) return;
+  const next = { ...stored, [key]: sequence };
+  readSequences.value = next;
+  saveReadSequences(next);
 }
 
-function syncThreadPanes(): void {
-  const sequences = { ...readSequences.value };
+function syncReadBaselines(): void {
+  const sequences = { ...loadReadSequences() };
   for (const { instanceId, thread } of allThreads.value) {
-    const pane = store.ensurePane({ instanceId, threadId: thread.id });
-    pane.nextSeq = Math.max(pane.nextSeq ?? 0, thread.nextSeq);
     const key = threadPinKey(instanceId, thread.id);
     if (sequences[key] === undefined) sequences[key] = thread.nextSeq;
   }
@@ -311,10 +350,13 @@ function isPinned(instanceId: string, thread: Thread): boolean {
 
 function togglePin(instanceId: string, thread: Thread): void {
   const key = threadPinKey(instanceId, thread.id);
-  pinned.value = pinned.value.includes(key)
-    ? pinned.value.filter((entry) => entry !== key)
-    : [...pinned.value, key];
-  savePinnedThreads(pinned.value);
+  const stored = loadPinnedThreads();
+  const removing = pinned.value.includes(key);
+  const next = removing
+    ? stored.filter((entry) => entry !== key)
+    : [...new Set([...stored, key])];
+  pinned.value = next;
+  savePinnedThreads(next);
   contextFor.value = null;
 }
 
@@ -399,18 +441,15 @@ function toggleContextPin(): void {
   if (thread) togglePin(instanceId, thread);
 }
 
-function cursorKey(instanceId: string, kind: ThreadKind): string {
-  return `${instanceId}:${kind}`;
-}
-
-async function loadKindPage(instanceId: string, kind: ThreadKind, cursor?: string): Promise<void> {
-  const page = await store.loadThreads({
+async function loadKindPage(instanceId: string, kind: ThreadKind, cursor?: string): Promise<boolean> {
+  const epoch = store.threadListEpoch(instanceId, kind);
+  await store.loadThreads({
     instanceId,
     kind,
     limit: PAGE_SIZE,
     ...(cursor ? { cursor } : {}),
   });
-  cursors.value = { ...cursors.value, [cursorKey(instanceId, kind)]: page.nextCursor ?? null };
+  return !cursor || store.threadListEpoch(instanceId, kind) === epoch;
 }
 
 async function refresh(): Promise<void> {
@@ -422,8 +461,9 @@ async function refresh(): Promise<void> {
     await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
       ...kinds.map((kind) => loadKindPage(instanceId, kind)),
       store.loadInstanceWorkspaces(instanceId),
+      store.loadInstanceInteractions(instanceId),
     ]));
-    syncThreadPanes();
+    syncReadBaselines();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -433,23 +473,24 @@ async function refresh(): Promise<void> {
 }
 
 function sessionHasMore(instanceId: string): boolean {
-  return Boolean(cursors.value[cursorKey(instanceId, "session")]);
+  return Boolean(store.threadListCursor(instanceId, "session"));
 }
 
 function botsHaveMore(instanceId: string): boolean {
   return (["direct", "group", "topic"] as ThreadKind[])
-    .some((kind) => Boolean(cursors.value[cursorKey(instanceId, kind)]));
+    .some((kind) => Boolean(store.threadListCursor(instanceId, kind)));
 }
 
 async function loadMoreSessions(instanceId: string): Promise<void> {
   const key = `sessions:${instanceId}`;
-  const cursor = cursors.value[cursorKey(instanceId, "session")];
+  const cursor = store.threadListCursor(instanceId, "session");
   if (!cursor || loadingMore.value[key]) return;
   loadingMore.value = { ...loadingMore.value, [key]: true };
   error.value = null;
   try {
-    await loadKindPage(instanceId, "session", cursor);
-    syncThreadPanes();
+    const fresh = await loadKindPage(instanceId, "session", cursor);
+    if (!fresh) return;
+    syncReadBaselines();
     listRevision.value += 1;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -465,10 +506,10 @@ async function loadMoreBots(instanceId: string): Promise<void> {
   error.value = null;
   try {
     await Promise.allSettled((["direct", "group", "topic"] as ThreadKind[]).flatMap((kind) => {
-      const cursor = cursors.value[cursorKey(instanceId, kind)];
+      const cursor = store.threadListCursor(instanceId, kind);
       return cursor ? [loadKindPage(instanceId, kind, cursor)] : [];
     }));
-    syncThreadPanes();
+    syncReadBaselines();
     listRevision.value += 1;
   } finally {
     loadingMore.value = { ...loadingMore.value, [key]: false };
@@ -502,17 +543,26 @@ watch(activePaneSequence, () => {
   if (props.activeScope) markRead(props.activeScope);
 }, { flush: "post" });
 
+function onStorage(event: StorageEvent): void {
+  if (event.key === THREAD_PINS_STORAGE_KEY) pinned.value = loadPinnedThreads();
+  else if (event.key === THREAD_READ_SEQUENCES_STORAGE_KEY) readSequences.value = loadReadSequences();
+}
+
 onMounted(() => {
   document.addEventListener("click", closeContext);
+  window.addEventListener("storage", onStorage);
   void ensureInstanceNames(store);
   void refresh();
 });
-onBeforeUnmount(() => document.removeEventListener("click", closeContext));
+onBeforeUnmount(() => {
+  document.removeEventListener("click", closeContext);
+  window.removeEventListener("storage", onStorage);
+});
 </script>
 
 <template>
   <aside class="thread-sidebar" data-test="thread-sidebar">
-    <PluginSlot name="sidebar" :context="sidebarContext">
+    <PluginSlot name="sidebar" :context="sidebarContext" :context-key="sidebarContextKey">
     <header class="thread-sidebar-header">
       <div>
         <p class="thread-sidebar-eyebrow">{{ t('sidebarEyebrow') }}</p>
@@ -541,7 +591,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
         />
       </label>
 
-      <PluginSlot name="sidebar.tabs" :context="sidebarContext">
+      <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey">
       <nav class="thread-sidebar-tabs" :aria-label="t('threads')" data-test="thread-sidebar-tabs">
         <button
           type="button"
@@ -604,6 +654,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
               >
                 <PluginSlot
                   :key="`${instanceId}:${group.key}:${group.active.length}:${group.archived.length}`"
+                  :context-key="groupSlotKey(instanceId, group)"
                   name="sidebar.group.header"
                   :context="groupSlotContext(instanceId, group)"
                 >
@@ -724,17 +775,17 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
                       </ThreadSidebarRow>
                     </ul>
                   </div>
-
-                  <button
-                    v-if="sessionHasMore(instanceId)"
-                    type="button"
-                    class="thread-load-more"
-                    data-test="session-load-more"
-                    :disabled="loadingMore[`sessions:${instanceId}`]"
-                    @click="loadMoreSessions(instanceId)"
-                  >{{ t('loadMore') }}</button>
                 </template>
               </section>
+
+              <button
+                v-if="sessionHasMore(instanceId)"
+                type="button"
+                class="thread-load-more"
+                data-test="session-load-more"
+                :disabled="loadingMore[`sessions:${instanceId}`]"
+                @click="loadMoreSessions(instanceId)"
+              >{{ t('loadMore') }}</button>
             </template>
           </section>
         </template>

@@ -9,14 +9,16 @@ const props = defineProps<{
 const now = ref(Date.now());
 let timer: number | undefined;
 
-const elapsedSeconds = computed(() => {
+function startTime(): number | null {
   const started = Date.parse(props.startedAt ?? "");
-  if (!Number.isFinite(started)) return 0;
-  return Math.max(0, Math.floor((now.value - started) / 1000));
-});
+  if (!Number.isFinite(started) || started > now.value) return null;
+  return started;
+}
 
 const elapsed = computed(() => {
-  const seconds = elapsedSeconds.value;
+  const started = startTime();
+  if (started === null) return null;
+  const seconds = Math.max(0, Math.floor((now.value - started) / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
@@ -27,11 +29,18 @@ function tick(): void {
   now.value = Date.now();
 }
 
-watch(() => props.startedAt, tick);
-onMounted(() => {
+function syncTimer(): void {
   tick();
-  timer = window.setInterval(tick, 1000);
-});
+  const shouldTick = startTime() !== null;
+  if (shouldTick && timer === undefined) timer = window.setInterval(tick, 1000);
+  if (!shouldTick && timer !== undefined) {
+    window.clearInterval(timer);
+    timer = undefined;
+  }
+}
+
+watch(() => props.startedAt, syncTimer);
+onMounted(syncTimer);
 onBeforeUnmount(() => {
   if (timer !== undefined) window.clearInterval(timer);
 });
@@ -45,7 +54,7 @@ onBeforeUnmount(() => {
     :aria-label="label"
   >
     <span class="live-turn-pulse h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
-    <span>{{ elapsed }}</span>
+    <span>{{ elapsed ?? label ?? "" }}</span>
   </span>
 </template>
 

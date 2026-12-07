@@ -43,6 +43,17 @@ const emit = defineEmits<{
 }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const actions = {
+  open: (split = false) => emit("open", split),
+  togglePin: () => emit("pin"),
+  beginRename: () => emit("rename"),
+  updateRename: (value: string) => emit("renameUpdate", value),
+  commitRename: () => emit("renameCommit"),
+  cancelRename: () => emit("renameCancel"),
+  archive: () => emit("archive"),
+  delete: () => emit("delete"),
+  context: (event: MouseEvent) => emit("context", event),
+};
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
 const slotContext = computed(() => ({
   scope: { instanceId: props.instanceId, threadId: props.thread.id },
@@ -55,9 +66,18 @@ const slotContext = computed(() => ({
   needsYou: props.needsYou,
   running: props.running,
   startedAt: props.startedAt,
+  actions,
 }));
 const badgeKey = computed(() => `badges:${props.pinned}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
-const actionsKey = computed(() => `actions:${props.pinned}`);
+const actionsKey = computed(() => [
+  "actions",
+  props.pinned,
+  props.thread.revision,
+  props.thread.status,
+  props.thread.title ?? "",
+  props.renaming,
+  props.deleteConfirm,
+].join(":"));
 </script>
 
 <template>
@@ -93,15 +113,17 @@ const actionsKey = computed(() => `actions:${props.pinned}`);
         @keydown.esc.prevent="emit('renameCancel')"
         @blur="emit('renameCommit')"
       />
-      <PluginSlot :key="badgeKey" name="sidebar.row.badges" :context="slotContext">
+    </button>
+    <div class="thread-row-badges">
+      <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext">
         <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
         <span v-if="unread > 0" class="thread-row-badge thread-row-unread" :title="t('unreadEvents')" :aria-label="`${t('unreadEvents')}: ${unread}`" data-test="unread-badge">{{ unread }}</span>
         <span v-if="needsYou > 0" class="thread-row-badge thread-row-needs-you" :title="`${t('needsYou')}: ${needsYou}`" data-test="needs-you-badge">{{ t('needsYou') }}</span>
         <LiveTurnRow v-if="running" :started-at="startedAt" :label="t('running')" />
       </PluginSlot>
-    </button>
+    </div>
     <div class="thread-row-actions">
-      <PluginSlot :key="actionsKey" name="sidebar.row.actions" :context="slotContext">
+      <PluginSlot :key="actionsKey" :context-key="actionsKey" name="sidebar.row.actions" :context="slotContext">
         <button type="button" :data-test="`thread-pin-${thread.id}`" :aria-label="t(pinned ? 'unpinThread' : 'pinThread')" @click.stop="emit('pin')">
           <PinOff v-if="pinned" :size="13" />
           <Pin v-else :size="13" />
@@ -197,6 +219,12 @@ const actionsKey = computed(() => `actions:${props.pinned}`);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.thread-row-badges {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
 }
 .thread-row-pin { flex: none; color: var(--accent); }
 .thread-row-badge {

@@ -15,6 +15,8 @@ type SlotContext = {
 const props = defineProps<{
   name: string;
   context?: SlotContext;
+  /** Extra reactive signature. It is combined with the default context key. */
+  contextKey?: string;
   message?: boolean;
 }>();
 
@@ -27,7 +29,7 @@ const overridden = computed(() => {
   return host?.hasOverride(props.name, props.message) ?? false;
 });
 const unmountFallbackWhenOverridden = computed(() => props.name === "home.empty");
-const contextKey = computed(() => {
+const autoContextKey = computed(() => {
   const context = props.context;
   return [
     context?.scope?.instanceId,
@@ -41,6 +43,7 @@ const contextKey = computed(() => {
     context?.streaming,
   ].join(":");
 });
+const contextKey = computed(() => [autoContextKey.value, props.contextKey ?? ""].join("|"));
 const renderContext = computed<PluginRenderContext>(() => ({
   ...(props.context ?? {}),
   state: props.context?.state ?? host?.getState() ?? {

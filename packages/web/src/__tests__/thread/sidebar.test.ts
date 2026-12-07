@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
+import type { Interaction } from "@ganglion/xacpx-relay-protocol";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
 import BotAvatar from "../../components/BotAvatar.vue";
 import GroupAvatarStack from "../../components/GroupAvatarStack.vue";
@@ -13,7 +14,6 @@ import {
   makeInteraction,
   makeRuntimeStatus,
   makeThread,
-  makeTurn,
   makeWorkspace,
 } from "./helpers";
 
@@ -39,7 +39,7 @@ function manifest(overrides: Partial<WebPluginManifest> = {}): WebPluginManifest
   };
 }
 
-function setup(options: { paginateSessions?: boolean } = {}) {
+function setup(options: { paginateSessions?: boolean; paginateAcrossGroups?: boolean; interactions?: Interaction[] } = {}) {
   const sessions = [
     makeThread({ id: "session-old", title: "Older session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-02T00:00:00.000Z", nextSeq: 2 }),
     makeThread({ id: "session-new", title: "Newer session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-05T00:00:00.000Z", nextSeq: 1 }),
@@ -100,6 +100,11 @@ function setup(options: { paginateSessions?: boolean } = {}) {
       const query = input as { instanceId?: string; kind?: string; cursor?: string };
       if (query.instanceId === "i2") return { items: [remote] };
       if (query.kind === "session") {
+        if (options.paginateAcrossGroups) {
+          return query.cursor === "cursor-1"
+            ? { items: [sessions[1]] }
+            : { items: [sessions[0], sessions[2]], nextCursor: "cursor-1" };
+        }
         if (options.paginateSessions) {
           return query.cursor === "cursor-1"
             ? { items: [sessions[1]] }
@@ -113,6 +118,7 @@ function setup(options: { paginateSessions?: boolean } = {}) {
       return { items: [] };
     },
     "workspaces.list": () => ({ workspaces }),
+    "interactions.list": () => ({ interactions: options.interactions ?? [] }),
     "threads.update": (input) => ({
       thread: makeThread({
         id: (input as { threadId: string }).threadId,
@@ -133,7 +139,7 @@ function setup(options: { paginateSessions?: boolean } = {}) {
   return { store: createThreadEngine(fake.client), fake };
 }
 
-async function mountSidebar(options: { activeScope?: { instanceId: string; threadId: string } | null; paginateSessions?: boolean } = {}) {
+async function mountSidebar(options: { activeScope?: { instanceId: string; threadId: string } | null; paginateSessions?: boolean; paginateAcrossGroups?: boolean; interactions?: Interaction[] } = {}) {
   const { store, fake } = setup(options);
   const wrapper = mount(ThreadSidebar, {
     props: { store, ...(options.activeScope ? { activeScope: options.activeScope } : {}) },
@@ -186,6 +192,18 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-session-new"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="session-load-more"]').exists()).toBe(false);
+  });
+
+  it("renders one machine-level sessions load-more control across groups", async () => {
+    const { wrapper } = await mountSidebar({ paginateAcrossGroups: true });
+    const machine = wrapper.get('[data-instance-id="i1"]');
+    expect(machine.findAll('[data-test="session-group-toggle"]')).toHaveLength(2);
+    expect(machine.findAll('[data-test="session-load-more"]')).toHaveLength(1);
+
+    await machine.get('[data-test="session-load-more"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-row-session-new"]').exists()).toBe(true);
+    expect(machine.find('[data-test="session-load-more"]').exists()).toBe(false);
   });
 
   it("keeps archived sessions collapsed behind a per-group control and can collapse a group", async () => {
@@ -260,26 +278,100 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     expect(wrapper.find('[data-test="thread-context-menu"]').exists()).toBe(false);
   });
 
-  it("shows unread, Needs You and live elapsed badges from the pane state", async () => {
+  it("shows unread, Needs You and live elapsed badges from realtime state without opening rows", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-04T00:02:05.000Z"));
     const clearSpy = vi.spyOn(window, "clearInterval");
-    const { store, wrapper } = await mountSidebar();
+    const { fake, store, wrapper } = await mountSidebar({
+      interactions: [makeInteraction("session-old", { id: "needs-1" })],
+    });
     const scope = { instanceId: "i1", threadId: "session-old" };
-    const pane = store.pane(scope)!;
-    pane.nextSeq = 8;
-    pane.interactions = [makeInteraction("session-old", { id: "needs-1" })];
-    pane.turns = [makeTurn("session-old", { state: "running", createdAt: "2026-12-04T00:01:00.000Z" })];
+    expect(store.pane(scope)).toBeUndefined();
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "session-old",
+      seq: 8,
+      event: makeEvent("session-old", 8, {
+        kind: "lifecycle",
+        turnId: "turn-live",
+        payload: { attemptId: "attempt-1" },
+        createdAt: "2026-12-04T00:01:00.000Z",
+      }),
+    });
     await nextTick();
 
     const row = wrapper.get('[data-test="thread-row-session-old"]');
     expect(row.get('[data-test="unread-badge"]').text()).toBe("6");
     expect(row.get('[data-test="needs-you-badge"]').text()).toBe("Needs You");
     expect(row.get('[data-test="live-turn-row"]').text()).toBe("1m 05s");
+    expect(store.activeTurn(scope)?.startedAt).toBe("2026-12-04T00:01:00.000Z");
+    expect(store.pane(scope)).toBeUndefined();
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "session-old",
+      seq: 9,
+      event: makeEvent("session-old", 9, {
+        kind: "lifecycle",
+        turnId: "turn-live",
+        payload: { turnTerminal: true, turnStatus: "completed" },
+      }),
+    });
+    await nextTick();
+    expect(row.find('[data-test="live-turn-row"]').exists()).toBe(false);
+    expect(store.activeTurn(scope)).toBeUndefined();
 
     wrapper.unmount();
     wrappers.splice(wrappers.indexOf(wrapper), 1);
     expect(clearSpy).toHaveBeenCalled();
+  });
+
+  it("shows cold-start approvals and never hydrates unopened rows on reconnect", async () => {
+    const { fake, store, wrapper } = await mountSidebar({
+      interactions: [makeInteraction("session-old", { id: "needs-cold" })],
+    });
+    expect(wrapper.get('[data-test="thread-row-session-old"]').find('[data-test="needs-you-badge"]').exists()).toBe(true);
+    expect(store.pane({ instanceId: "i1", threadId: "session-old" })).toBeUndefined();
+    expect(fake.calls.filter((call) => call.name === "threads.get")).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.name === "threads.timeline.get")).toHaveLength(0);
+
+    fake.calls.length = 0;
+    fake.reconnect();
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "threads.get")).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.name === "threads.timeline.get")).toHaveLength(0);
+    expect(fake.calls.filter((call) => call.name === "interactions.list")).toHaveLength(0);
+  });
+
+  it("isolates identical thread ids across machines for pins, counts and active state", async () => {
+    const shared = makeThread({ id: "shared", title: "Shared", kind: "session", workspaceId: "w1" });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Laptop" }), makeRuntimeStatus("i2", { name: "Desktop" })] }),
+      "threads.list": (input) => ({ items: (input as { instanceId: string }).instanceId === "i1" ? [shared] : [{ ...shared, title: "Shared remote" }] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadSidebar, {
+      props: { store, activeScope: { instanceId: "i1", threadId: "shared" } },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("2");
+    const local = wrapper.get('[data-instance-id="i1"] [data-test="thread-row-shared"]');
+    const remote = wrapper.get('[data-instance-id="i2"] [data-test="thread-row-shared"]');
+    expect(local.classes()).toContain("active");
+    expect(remote.classes()).not.toContain("active");
+
+    await local.get('[data-test="thread-pin-shared"]').trigger("click");
+    expect(wrapper.get('[data-instance-id="i1"] [data-test="thread-row-shared"]').find('[data-test="thread-pinned"]').exists()).toBe(true);
+    expect(wrapper.get('[data-instance-id="i2"] [data-test="thread-row-shared"]').find('[data-test="thread-pinned"]').exists()).toBe(false);
   });
 
   it("opens sidebar tabs, group headers, row badges and row actions to plugins", async () => {
@@ -336,9 +428,15 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
       getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
       loadModule: async () => ({
         activate(ui) {
-          ui.override("sidebar", (el) => {
+          ui.override("sidebar", (el, raw) => {
+            const ctx = raw as unknown as { actions: { openThread(scope: { instanceId: string; threadId: string }, split?: boolean): void } };
             el.dataset.test = "plugin-sidebar-override";
             el.textContent = "Plugin sidebar";
+            const button = document.createElement("button");
+            button.dataset.test = "plugin-open-thread";
+            button.textContent = "Open session";
+            button.addEventListener("click", () => ctx.actions.openThread({ instanceId: "i1", threadId: "session-old" }, true));
+            el.append(button);
           });
         },
       }),
@@ -354,6 +452,97 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
 
     expect(wrapper.get('[data-test="thread-sidebar"]').text()).toContain("Plugin sidebar");
     expect(wrapper.get('[data-test="thread-sidebar-search"]').isVisible()).toBe(false);
+    await wrapper.get('[data-test="plugin-open-thread"]').trigger("click");
+    expect(wrapper.emitted("open")?.at(-1)?.[0]).toEqual({
+      scope: { instanceId: "i1", threadId: "session-old" },
+      split: true,
+    });
+    host.dispose();
+  });
+
+  it("gives plugin overrides live context and action callbacks", async () => {
+    const { store } = setup();
+    type SlotActions = {
+      mode?: string;
+      unread?: number;
+      expanded?: boolean;
+      pinned?: boolean;
+      groupKey?: string;
+      actions: {
+        setMode(mode: "sessions" | "bots"): void;
+        toggleGroup(): void;
+        togglePin(): void;
+      };
+    };
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({
+        activate(ui) {
+          ui.override("sidebar.tabs", (el, raw) => {
+            const ctx = raw as unknown as SlotActions;
+            const button = document.createElement("button");
+            button.dataset.test = "plugin-mode";
+            button.textContent = `mode:${ctx.mode}:unread:${ctx.unread}`;
+            button.addEventListener("click", () => ctx.actions.setMode("bots"));
+            el.append(button);
+          });
+          ui.override("sidebar.group.header", (el, raw) => {
+            const ctx = raw as unknown as SlotActions;
+            const button = document.createElement("button");
+            button.dataset.test = "plugin-group-toggle";
+            button.dataset.groupKey = ctx.groupKey ?? "";
+            button.textContent = `group:${ctx.expanded}`;
+            button.addEventListener("click", () => ctx.actions.toggleGroup());
+            el.append(button);
+          });
+          ui.override("sidebar.row.actions", (el, raw) => {
+            const ctx = raw as unknown as SlotActions;
+            const button = document.createElement("button");
+            button.dataset.test = "plugin-row-action";
+            button.textContent = `pin:${ctx.pinned}`;
+            button.addEventListener("click", () => ctx.actions.togglePin());
+            el.append(button);
+          });
+          ui.override("sidebar.row.badges", (el) => {
+            const badge = document.createElement("button");
+            badge.dataset.test = "plugin-badge";
+            badge.textContent = "Badge";
+            el.append(badge);
+          });
+        },
+      }),
+    });
+    await host.sync([manifest()]);
+    const wrapper = mount(ThreadSidebar, {
+      props: { store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:sessions:unread:0");
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="plugin-row-action"]').trigger("click");
+    expect(wrapper.get('[data-test="plugin-row-action"]').text()).toBe("pin:true");
+
+    await wrapper.get('[data-test="plugin-badge"]').trigger("click");
+    expect(wrapper.emitted("open")).toBeUndefined();
+
+    await wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1:codex"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1:codex"]').text()).toBe("group:false");
+
+    await wrapper.get('[data-test="plugin-mode"]').trigger("click");
+    await nextTick();
+    expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:bots:unread:0");
+    expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
+
     host.dispose();
   });
 });

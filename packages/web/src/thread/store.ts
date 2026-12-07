@@ -201,14 +201,32 @@ function writeRecentThreads(namespace: string | null, entries: RecentThread[]): 
   try { localStorage.setItem(key, JSON.stringify(entries)); } catch { /* storage blocked */ }
 }
 
+/** Lightweight sidebar activity, kept without opening a pane. */
+export interface ThreadActiveTurn {
+  turnId: string;
+  startedAt?: string;
+  state: Turn["state"];
+}
+
 export interface ThreadStoreData {
   panes: Record<string, ThreadPaneState>;
   lists: Record<string, ThreadListState>;
+  /** Monotonic refresh generation per (instanceId, kind) list group. */
+  listEpochs: Record<string, number>;
+  /** Machine-level pagination cursor per (instanceId, kind) list group. */
+  listCursors: Record<string, string>;
+  /** Latest realtime seq per composite thread scope, for unread badges. */
+  threadSequences: Record<string, number>;
+  /** Turns started by this browser, a channel, or a scheduled job. */
+  activeTurns: Record<string, ThreadActiveTurn>;
+  /** One interactions snapshot per instance, shared by every sidebar row. */
+  interactionsByInstance: Record<string, Interaction[]>;
   runtimes: Record<string, ThreadRuntimeState>;
   remoteInstances: RuntimeStatus[];
   instanceNames: Record<string, string>;
   remoteAgents: Record<string, ThreadRemoteAgent[]>;
   workspaces: Record<string, Workspace[]>;
+  recentThreads: RecentThread[];
   recentThreads: RecentThread[];
   commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
@@ -319,6 +337,14 @@ function threadListKey(query: ThreadsListInput): string {
   ]);
 }
 
+function threadListGroupKey(instanceId: string | undefined, kind: ThreadKind | undefined): string {
+  return JSON.stringify([instanceId ?? null, kind ?? null]);
+}
+
+function isTerminalTurnStatus(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled" || status === "indeterminate";
+}
+
 export interface ThreadRuntimeOptions {
   agent?: string;
   workspace?: string;
@@ -329,6 +355,11 @@ export function createThreadEngine(client: ThreadClient) {
   const data = shallowReactive<ThreadStoreData>({
     panes: shallowReactive<Record<string, ThreadPaneState>>({}),
     lists: shallowReactive<Record<string, ThreadListState>>({}),
+    listEpochs: shallowReactive<Record<string, number>>({}),
+    listCursors: shallowReactive<Record<string, string>>({}),
+    threadSequences: shallowReactive<Record<string, number>>({}),
+    activeTurns: shallowReactive<Record<string, ThreadActiveTurn>>({}),
+    interactionsByInstance: shallowReactive<Record<string, Interaction[]>>({}),
     runtimes: shallowReactive<Record<string, ThreadRuntimeState>>({}),
     remoteInstances: [],
     instanceNames: shallowReactive<Record<string, string>>({}),
@@ -343,6 +374,10 @@ export function createThreadEngine(client: ThreadClient) {
   });
 
   const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
+  const interactionLoadEpochs = new Map<string, number>();
+  const interactionUpdateSeq = new Map<string, number>();
+  const interactionUpdates = new Map<string, Array<{ seq: number; interaction: Interaction }>>();
+  const turnWorkItems = new Map<string, { started: Set<string>; settled: Set<string> }>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
   let recentNamespace: string | null = LOCAL_RECENT_NAMESPACE;
   // Bumped whenever the account changes so an in-flight RPC started under the
@@ -411,6 +446,130 @@ export function createThreadEngine(client: ThreadClient) {
     return list;
   }
 
+  function clearListGroup(group: string): void {
+    for (const [key, list] of Object.entries(data.lists)) {
+      if (threadListGroupKey(list.query.instanceId, list.query.kind) !== group) continue;
+      delete data.lists[key];
+    }
+    delete data.listCursors[group];
+  }
+
+  function threadListEpoch(instanceId: string | undefined, kind: ThreadKind | undefined): number {
+    return data.listEpochs[threadListGroupKey(instanceId, kind)] ?? 0;
+  }
+
+  function threadListCursor(instanceId: string | undefined, kind: ThreadKind | undefined): string | undefined {
+    return data.listCursors[threadListGroupKey(instanceId, kind)];
+  }
+
+  function threadSequence(scope: ThreadScope): number {
+    return Math.max(data.threadSequences[scopeKey(scope)] ?? 0, pane(scope)?.nextSeq ?? 0);
+  }
+
+  function activeTurn(scope: ThreadScope): ThreadActiveTurn | undefined {
+    return data.activeTurns[scopeKey(scope)];
+  }
+
+  function pendingApprovalCount(scope: ThreadScope): number {
+    return (data.interactionsByInstance[scope.instanceId] ?? [])
+      .filter((interaction) => interaction.threadId === scope.threadId && interaction.status === "open")
+      .length;
+  }
+
+  function setPaneTurnState(instanceId: string, threadId: string, turnId: string, state: Turn["state"]): void {
+    for (const p of Object.values(data.panes)) {
+      if (p.instanceId !== instanceId || p.threadId !== threadId) continue;
+      if (!p.turns.some((turn) => turn.id === turnId)) continue;
+      p.turns = p.turns.map((turn) => turn.id === turnId ? { ...turn, state } : turn);
+    }
+  }
+
+  function applyTurnEvent(instanceId: string, event: ThreadEvent): void {
+    const key = scopeKey({ instanceId, threadId: event.threadId });
+    const payload = event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+      ? event.payload as Record<string, unknown>
+      : {};
+    const action = typeof payload.action === "string" ? payload.action : undefined;
+    if (action === "thread.cleared" || (event.kind === "lifecycle" && typeof payload.clearEpoch === "number")) {
+      delete data.activeTurns[key];
+      turnWorkItems.delete(key);
+      for (const p of Object.values(data.panes)) {
+        if (p.instanceId !== instanceId || p.threadId !== event.threadId) continue;
+        p.turns = [];
+        p.queue = [];
+      }
+      return;
+    }
+    if (event.kind !== "lifecycle") return;
+
+    const started = action === "turn.started" || (action === undefined && typeof payload.attemptId === "string");
+    if (started && event.turnId) {
+      const current = data.activeTurns[key];
+      const sameTurn = current?.turnId === event.turnId;
+      const startedAt = event.createdAt || undefined;
+      data.activeTurns[key] = sameTurn
+        ? { ...current, startedAt: current.startedAt ?? startedAt, state: "running" }
+        : { turnId: event.turnId, ...(startedAt ? { startedAt } : {}), state: "running" };
+      const items = sameTurn ? turnWorkItems.get(key) ?? { started: new Set<string>(), settled: new Set<string>() } : { started: new Set<string>(), settled: new Set<string>() };
+      if (event.workItemId) items.started.add(event.workItemId);
+      turnWorkItems.set(key, items);
+      setPaneTurnState(instanceId, event.threadId, event.turnId, "running");
+      return;
+    }
+
+    const status = typeof payload.turnStatus === "string"
+      ? payload.turnStatus
+      : typeof payload.status === "string" ? payload.status : undefined;
+    const terminalAction = action === "turn.settled" || action === "turn.failed";
+    const terminalStatus = status !== undefined && isTerminalTurnStatus(status);
+    const emptyCancel = action === undefined && event.turnId !== undefined && Object.keys(payload).length === 0;
+    const marker = terminalAction
+      || terminalStatus
+      || (action === undefined && typeof payload.reason === "string")
+      || emptyCancel;
+    if (!marker) return;
+
+    const current = data.activeTurns[key];
+    if (current && event.turnId && current.turnId !== event.turnId) return;
+    const items = turnWorkItems.get(key);
+    if (event.workItemId && items) items.settled.add(event.workItemId);
+    const allStartedSettled = !items
+      || items.started.size <= 1
+      || [...items.started].every((workItemId) => items.settled.has(workItemId));
+    const force = payload.turnTerminal === true
+      || action === "turn.cancelled"
+      || emptyCancel
+      || (action === undefined && typeof payload.reason === "string" && event.workItemId === undefined);
+    if (!force && !allStartedSettled) return;
+
+    delete data.activeTurns[key];
+    turnWorkItems.delete(key);
+    if (event.turnId) setPaneTurnState(instanceId, event.threadId, event.turnId, "terminal");
+  }
+
+  function applyInstanceInteractions(instanceId: string, interactions: Interaction[]): void {
+    data.interactionsByInstance[instanceId] = interactions;
+    for (const p of Object.values(data.panes)) {
+      if (p.instanceId !== instanceId) continue;
+      p.interactions = interactions.filter((interaction) => interaction.threadId === p.threadId);
+    }
+  }
+
+  function applyInteractionUpdate(interaction: Interaction): void {
+    const seq = (interactionUpdateSeq.get(interaction.instanceId) ?? 0) + 1;
+    interactionUpdateSeq.set(interaction.instanceId, seq);
+    const log = interactionUpdates.get(interaction.instanceId) ?? [];
+    log.push({ seq, interaction });
+    if (log.length > 1_000) log.shift();
+    interactionUpdates.set(interaction.instanceId, log);
+    const current = data.interactionsByInstance[interaction.instanceId] ?? [];
+    data.interactionsByInstance[interaction.instanceId] = mergeInteraction(current, interaction);
+    for (const p of Object.values(data.panes)) {
+      if (p.instanceId !== interaction.instanceId || p.threadId !== interaction.threadId) continue;
+      p.interactions = mergeInteraction(p.interactions, interaction);
+    }
+  }
+
   function rememberThread(thread: Thread, instanceId: string): void {
     for (const list of Object.values(data.lists)) {
       if (list.query.instanceId && list.query.instanceId !== instanceId) continue;
@@ -432,6 +591,18 @@ export function createThreadEngine(client: ThreadClient) {
     recentNamespace = next;
     accountEpoch += 1;
     data.recentThreads = next ? readRecentThreads(next) : [];
+    // Sidebar indexes are account-scoped too: no active turn, unread sequence,
+    // interaction snapshot or paginated page may survive an account switch.
+    data.activeTurns = {};
+    data.interactionsByInstance = {};
+    data.threadSequences = {};
+    data.listEpochs = {};
+    data.listCursors = {};
+    data.lists = {};
+    interactionLoadEpochs.clear();
+    interactionUpdateSeq.clear();
+    interactionUpdates.clear();
+    turnWorkItems.clear();
   }
 
   function rememberRecentThread(scope: ThreadScope, thread?: Thread, expectedEpoch?: number): void {
@@ -521,20 +692,19 @@ export function createThreadEngine(client: ThreadClient) {
   function ingest(event: RealtimeEvent): void {
     for (const listener of eventListeners) listener(event);
     if (event.type === "thread.event") {
+      const key = scopeKey({ instanceId: event.instanceId, threadId: event.threadId });
+      data.threadSequences[key] = Math.max(data.threadSequences[key] ?? 0, event.seq);
       for (const p of Object.values(data.panes)) {
         if (p.instanceId !== event.instanceId || p.threadId !== event.threadId) continue;
         p.events = mergeThreadEvent(p.events, event.event);
         p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
         if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, event.seq) };
       }
+      applyTurnEvent(event.instanceId, event.event);
       return;
     }
     if (event.type === "interaction.updated") {
-      const interaction = event.interaction;
-      for (const p of Object.values(data.panes)) {
-        if (p.instanceId !== interaction.instanceId || p.threadId !== interaction.threadId) continue;
-        p.interactions = mergeInteraction(p.interactions, interaction);
-      }
+      applyInteractionUpdate(event.interaction);
       return;
     }
     if (event.type === "runtime.status") {
@@ -617,23 +787,34 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   async function loadThreads(query: ThreadsListInput = {}): Promise<ThreadsListPage> {
+    ensureSubscription();
+    const group = threadListGroupKey(query.instanceId, query.kind);
+    const cursor = query.cursor;
+    if (!cursor) {
+      const epoch = (data.listEpochs[group] ?? 0) + 1;
+      data.listEpochs[group] = epoch;
+      clearListGroup(group);
+    }
+    const epoch = data.listEpochs[group] ?? 0;
     const list = ensureList(query);
-    const epoch = ++list.epoch;
+    const listEpoch = ++list.epoch;
     const account = accountEpoch;
     list.loading = true;
     list.error = null;
     try {
       const page = await client.rpc["threads.list"]({ ...query });
-      if (list.epoch === epoch && account === accountEpoch) {
+      if (data.listEpochs[group] === epoch && list.epoch === listEpoch && account === accountEpoch) {
         list.items = page.items;
         list.nextCursor = page.nextCursor;
+        if (page.nextCursor) data.listCursors[group] = page.nextCursor;
+        else delete data.listCursors[group];
       }
       return page;
     } catch (error) {
-      if (list.epoch === epoch && account === accountEpoch) list.error = errorMessage(error);
+      if (data.listEpochs[group] === epoch && list.epoch === listEpoch && account === accountEpoch) list.error = errorMessage(error);
       throw error;
     } finally {
-      if (list.epoch === epoch) list.loading = false;
+      if (data.listEpochs[group] === epoch && list.epoch === listEpoch) list.loading = false;
     }
   }
 
@@ -702,6 +883,7 @@ export function createThreadEngine(client: ThreadClient) {
     p.hasMore = false;
     p.nextSeq = undefined;
     p.clearEpoch = result.thread.clearEpoch;
+    delete data.activeTurns[scopeKey(scope)];
     return result.thread;
   }
 
@@ -818,6 +1000,13 @@ export function createThreadEngine(client: ThreadClient) {
     });
     p.turns = upsertById(p.turns, result.turn);
     p.events = mergeThreadEvent(p.events, result.event);
+    const key = scopeKey(scope);
+    const current = data.activeTurns[key];
+    data.activeTurns[key] = {
+      turnId: result.turn.id,
+      startedAt: current?.turnId === result.turn.id ? current.startedAt ?? result.turn.createdAt : result.turn.createdAt,
+      state: result.turn.state,
+    };
     return result;
   }
 
@@ -887,6 +1076,7 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const result = await client.rpc["turns.cancel"]({ ...scope, ...draft });
     p.turns = upsertById(p.turns, result.turn);
+    delete data.activeTurns[scopeKey(scope)];
     return result.turn;
   }
 
@@ -960,12 +1150,29 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
+  async function loadInstanceInteractions(instanceId: string): Promise<Interaction[]> {
+    ensureSubscription();
+    const epoch = (interactionLoadEpochs.get(instanceId) ?? 0) + 1;
+    interactionLoadEpochs.set(instanceId, epoch);
+    const updateSeq = interactionUpdateSeq.get(instanceId) ?? 0;
+    const result = await client.rpc["interactions.list"]({ instanceId, limit: 100 });
+    if (interactionLoadEpochs.get(instanceId) === epoch) {
+      let merged = result.interactions.slice();
+      for (const update of interactionUpdates.get(instanceId) ?? []) {
+        if (update.seq > updateSeq) merged = mergeInteraction(merged, update.interaction);
+      }
+      applyInstanceInteractions(instanceId, merged);
+    }
+    return result.interactions;
+  }
+
   async function loadInteractions(scope: ThreadScope): Promise<Interaction[]> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.interactions;
     try {
-      const result = await client.rpc["interactions.list"]({ instanceId: scope.instanceId, limit: 100 });
-      const interactions = result.interactions.filter((entry) => entry.threadId === scope.threadId);
+      const result = await loadInstanceInteractions(scope.instanceId);
+      const interactions = (data.interactionsByInstance[scope.instanceId] ?? result)
+        .filter((entry) => entry.threadId === scope.threadId);
       if (p.epochs.interactions === epoch) p.interactions = interactions;
       return interactions;
     } catch (error) {
@@ -986,11 +1193,7 @@ export function createThreadEngine(client: ThreadClient) {
       answer,
       ...(requestId === undefined ? {} : { requestId }),
     });
-    for (const pane of Object.values(data.panes)) {
-      if (pane.instanceId === instanceId && pane.threadId === result.interaction.threadId) {
-        pane.interactions = mergeInteraction(pane.interactions, result.interaction);
-      }
-    }
+    applyInteractionUpdate(result.interaction);
     return result.interaction;
   }
 
@@ -1000,14 +1203,13 @@ export function createThreadEngine(client: ThreadClient) {
     answer: string | Record<string, JsonValue>,
     requestId?: string,
   ): Promise<Interaction> {
-    const p = ensurePane(scope);
     const result = await client.rpc["interactions.respond"]({
       instanceId: scope.instanceId,
       interactionId,
       answer,
       ...(requestId === undefined ? {} : { requestId }),
     });
-    p.interactions = mergeInteraction(p.interactions, result.interaction);
+    applyInteractionUpdate(result.interaction);
     return result.interaction;
   }
 
@@ -1326,9 +1528,9 @@ export function createThreadEngine(client: ThreadClient) {
     return result.plugin;
   }
 
-  /** Re-fetch every open pane and cached list after the realtime socket returns. */
+  /** Re-fetch every open pane and cached first page after the socket returns. */
   async function resync(): Promise<void> {
-    const lists = Object.values(data.lists);
+    const lists = Object.values(data.lists).filter((list) => !list.query.cursor);
     const panes = Object.values(data.panes);
     await Promise.allSettled([
       ...lists.map((list) => loadThreads(list.query)),
@@ -1356,6 +1558,11 @@ export function createThreadEngine(client: ThreadClient) {
     client.dispose();
     data.panes = {};
     data.lists = {};
+    data.listEpochs = {};
+    data.listCursors = {};
+    data.threadSequences = {};
+    data.activeTurns = {};
+    data.interactionsByInstance = {};
     data.runtimes = {};
     data.remoteInstances = [];
     data.instanceNames = {};
@@ -1370,6 +1577,10 @@ export function createThreadEngine(client: ThreadClient) {
     data.terminals = {};
     data.authRequired = false;
     commandLoads.clear();
+    interactionLoadEpochs.clear();
+    interactionUpdateSeq.clear();
+    interactionUpdates.clear();
+    turnWorkItems.clear();
     eventListeners.clear();
   }
 
@@ -1385,6 +1596,11 @@ export function createThreadEngine(client: ThreadClient) {
     ingest,
     loadThread,
     loadThreads,
+    threadListEpoch,
+    threadListCursor,
+    threadSequence,
+    activeTurn,
+    pendingApprovalCount,
     createThread,
     updateThread,
     archiveThread,
@@ -1406,6 +1622,7 @@ export function createThreadEngine(client: ThreadClient) {
     loadRun,
     loadTrace,
     loadInteractions,
+    loadInstanceInteractions,
     respondInteraction,
     respondInteractionOnInstance,
     loadMembers,

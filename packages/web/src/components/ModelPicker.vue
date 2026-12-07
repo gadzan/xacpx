@@ -32,7 +32,9 @@ const draft = ref(props.modelValue);
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const toggleButton = ref<HTMLElement | null>(null);
 let focusIsReturn = false;
+let spaceToggleWasOpen = false;
 
 watch(() => props.modelValue, (value) => { draft.value = value; });
 
@@ -84,6 +86,23 @@ function guardEscapeFocus(event: KeyboardEvent): void {
   queueMicrotask(() => { focusIsReturn = false; });
 }
 
+function guardSpaceToggle(event: KeyboardEvent): void {
+  if (event.key !== " " || !toggleButton.value?.contains(event.target as Node)) return;
+  spaceToggleWasOpen = dd.open;
+}
+
+function toggleFromButton(): void {
+  const wasOpen = spaceToggleWasOpen;
+  spaceToggleWasOpen = false;
+  // use-dropdown already consumed Space to select a highlighted row; the
+  // toggle must not immediately reopen the list after that selection.
+  if (wasOpen) {
+    if (dd.open) closeWithFocus();
+    return;
+  }
+  open();
+}
+
 function input(event: Event): void {
   draft.value = (event.target as HTMLInputElement).value;
   query.value = draft.value;
@@ -122,9 +141,13 @@ watch(() => dd.open, (open) => {
   window.addEventListener("scroll", place, true);
   window.addEventListener("resize", place);
 });
-onMounted(() => window.addEventListener("keydown", guardEscapeFocus, true));
+onMounted(() => {
+  window.addEventListener("keydown", guardEscapeFocus, true);
+  window.addEventListener("keydown", guardSpaceToggle, true);
+});
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", guardEscapeFocus, true);
+  window.removeEventListener("keydown", guardSpaceToggle, true);
   window.removeEventListener("scroll", place, true);
   window.removeEventListener("resize", place);
 });
@@ -166,12 +189,13 @@ onBeforeUnmount(() => {
       </button>
       <button
         type="button"
+        :ref="(el) => (toggleButton = el as HTMLElement | null)"
         data-test="model-picker-toggle"
         class="absolute right-8 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-sm text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg disabled:opacity-50"
         :aria-label="t('model')"
         :disabled="disabled"
         @mousedown.prevent
-        @keydown.space.prevent="dd.toggle()"
+        @keydown.space.prevent="toggleFromButton"
         @click="dd.toggle()"
       >
         <ChevronDown :size="15" class="transition-transform duration-150 motion-reduce:transition-none" :class="dd.open ? 'rotate-180' : ''" />

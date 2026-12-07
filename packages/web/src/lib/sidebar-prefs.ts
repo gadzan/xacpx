@@ -1,5 +1,7 @@
-const PINS_KEY = "relay.sidebar." + "pins.v1";
-const READ_SEQUENCES_KEY = "xacpx-sidebar-read-sequences";
+export const THREAD_PINS_STORAGE_KEY = "relay.sidebar." + "pins.v1";
+export const THREAD_READ_SEQUENCES_STORAGE_KEY = "xacpx-sidebar-read-sequences";
+const PINS_KEY = THREAD_PINS_STORAGE_KEY;
+const READ_SEQUENCES_KEY = THREAD_READ_SEQUENCES_STORAGE_KEY;
 
 export function threadPinKey(instanceId: string, threadId: string): string {
   return `${instanceId}:${threadId}`;
