@@ -205,9 +205,19 @@ async function refresh(): Promise<void> {
 
 onMounted(() => {
   store.openPane(props.scope);
+  unsubscribeEvents = store.subscribe((event) => {
+    if (event.type !== "thread.event") return;
+    if (event.instanceId !== props.scope.instanceId || event.threadId !== props.scope.threadId) return;
+    if (event.event.kind !== "lifecycle") return;
+    void store.loadQueue(props.scope).catch(() => {});
+  });
   void refresh();
 });
-onBeforeUnmount(() => store.closePane(props.scope));
+onBeforeUnmount(() => {
+  unsubscribeEvents?.();
+  unsubscribeEvents = null;
+  store.closePane(props.scope);
+});
 watch(
   () => [props.scope.instanceId, props.scope.threadId],
   (_next, previous) => {
@@ -216,6 +226,8 @@ watch(
     void refresh();
   },
 );
+
+let unsubscribeEvents: (() => void) | null = null;
 
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;

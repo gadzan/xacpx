@@ -105,6 +105,71 @@ describe("ThreadDialog native session attach", () => {
     expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
+  it("uses the execution machine for native listing and opens the created Thread there", async () => {
+    const { fake, store } = setup({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1"), makeRuntimeStatus("i2")] }),
+      "plugin.native_sessions.list": () => ({ supported: true, cwd: "/repo", sessions: [{ sessionId: "remote-session" }] }),
+      "plugin.native_sessions.attach": () => ({
+        thread: makeThread({ id: "remote-thread" }),
+        created: true,
+        agentSessionId: "remote-session",
+      }),
+    });
+    const wrapper = await mountSession(store);
+    await wrapper.get('[data-test="thread-dialog-execution"]').setValue("i2");
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="thread-dialog-mode-attach"]').trigger("click");
+    await flushPromises();
+
+    expect(fake.calls.find((call) => call.name === "plugin.native_sessions.list")?.input).toMatchObject({
+      instanceId: "i2",
+      agent: "codex",
+      workspace: "w1",
+    });
+    expect(fake.calls.find((call) => call.name === "plugin.native_sessions.list")?.routing).toEqual({ instanceId: "i2" });
+    await wrapper.get('[data-test="thread-native-session-remote-session"]').trigger("click");
+    await wrapper.get("form").trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((call) => call.name === "plugin.native_sessions.attach")?.input).toMatchObject({
+      instanceId: "i2",
+      agentSessionId: "remote-session",
+    });
+    expect(fake.calls.find((call) => call.name === "plugin.native_sessions.attach")?.routing).toEqual({ instanceId: "i2" });
+    expect(wrapper.emitted("created")?.[0]?.[0]).toMatchObject({
+      scope: { instanceId: "i2", threadId: "remote-thread" },
+    });
+  });
+
+  it("drops a late attach response after the dialog closes and guards double submit", async () => {
+    const attach = deferred<{ thread: ReturnType<typeof makeThread>; created: boolean; agentSessionId: string }>();
+    let attachCalls = 0;
+    const { store } = setup({
+      "plugin.native_sessions.list": () => ({ supported: true, cwd: "/repo", sessions: [{ sessionId: "sess-alpha" }] }),
+      "plugin.native_sessions.attach": () => {
+        attachCalls += 1;
+        return attach.promise;
+      },
+    });
+    const wrapper = await mountSession(store);
+    await wrapper.get('[data-test="thread-dialog-mode-attach"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-native-session-sess-alpha"]').trigger("click");
+
+    await wrapper.get("form").trigger("submit");
+    await wrapper.get("form").trigger("submit");
+    expect(attachCalls).toBe(1);
+    expect((wrapper.get('[data-test="thread-dialog-execution"]').element as HTMLSelectElement).disabled).toBe(true);
+    expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).disabled).toBe(true);
+
+    await wrapper.setProps({ open: false });
+    attach.resolve({ thread: makeThread({ id: "late-thread" }), created: true, agentSessionId: "sess-alpha" });
+    await flushPromises();
+
+    expect(wrapper.emitted("created")).toBeUndefined();
+  });
+
   it("explains a disabled native sessions plugin without treating it as an error", async () => {
     const { store } = setup({
       "plugin.native_sessions.list": () => {
@@ -147,6 +212,7 @@ describe("ThreadDialog native session attach", () => {
     await agent.setValue("claude");
     await agent.trigger("blur");
     await flushPromises();
+    expect(wrapper.find('[data-test="thread-native-list"]').exists()).toBe(false);
 
     claude.resolve({
       supported: true,
@@ -165,6 +231,47 @@ describe("ThreadDialog native session attach", () => {
 
     expect(wrapper.get('[data-test="thread-native-list"]').text()).toContain("New Agent session");
     expect(wrapper.text()).not.toContain("Old Agent session");
+  });
+
+  it("lists native sessions without waiting for a cold model probe", async () => {
+    const models = deferred<{ models: Array<{ modelId: string; name: string }> }>();
+    const { fake, store } = setup({
+      "runtime.models.get": () => models.promise,
+      "plugin.native_sessions.list": () => ({
+        supported: true,
+        cwd: "/repo",
+        sessions: [{ sessionId: "available-now" }],
+      }),
+    });
+    const wrapper = await mountSession(store);
+    await wrapper.get('[data-test="thread-dialog-mode-attach"]').trigger("click");
+    await flushPromises();
+
+    expect(fake.calls.some((call) => call.name === "plugin.native_sessions.list")).toBe(true);
+    expect(wrapper.get('[data-test="thread-native-sessions"]').text()).toContain("available-now");
+    models.resolve({ models: [{ modelId: "later", name: "Later" }] });
+    await flushPromises();
+  });
+
+  it("loads the next page of native sessions", async () => {
+    const { fake, store } = setup({
+      "plugin.native_sessions.list": (input) => {
+        const cursor = (input as { cursor?: string }).cursor;
+        return cursor
+          ? { supported: true, cwd: "/repo", sessions: [{ sessionId: "sess-page-2" }] }
+          : { supported: true, cwd: "/repo", sessions: [{ sessionId: "sess-page-1" }], nextCursor: "page-2" };
+      },
+    });
+    const wrapper = await mountSession(store);
+    await wrapper.get('[data-test="thread-dialog-mode-attach"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-native-more"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="thread-native-list"]').text()).toContain("sess-page-2");
+    expect(fake.calls.filter((call) => call.name === "plugin.native_sessions.list")[1]?.input).toMatchObject({
+      cursor: "page-2",
+    });
   });
 
   it("releases the create button before a cold model probe finishes", async () => {

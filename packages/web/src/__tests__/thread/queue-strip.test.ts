@@ -30,11 +30,12 @@ describe("QueueStrip", () => {
       },
     });
 
-    expect(wrapper.get('[data-test="queue-strip"]').text()).toContain("2 queued messages");
+    expect(wrapper.get('[data-test="queue-strip"]').text()).toContain("1 queued message");
     expect(wrapper.get('[data-test="queue-item-queue-1"]').text()).toContain("Run the tests");
     expect(wrapper.get('[data-test="queue-item-queue-1"]').text()).toContain("Queued");
     expect(wrapper.get('[data-test="queue-item-queue-2"]').text()).toContain("Running");
     expect(wrapper.get('[data-test="queue-item-queue-2"]').text()).toContain("Review the diff");
+    expect(wrapper.findAll('[data-test="queue-cancel"]')).toHaveLength(1);
 
     await wrapper.findAll('[data-test="queue-cancel"]')[0]!.trigger("click");
     expect(wrapper.emitted("cancel")).toEqual([["queue-1"]]);

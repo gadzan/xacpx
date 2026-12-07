@@ -57,13 +57,15 @@ function stateLabel(item: WorkItem): string {
   if (item.state === "running") return labels.value.running;
   return labels.value.queued;
 }
+
+const pendingCount = computed(() => props.items.filter((item) => item.state !== "running").length);
 </script>
 
 <template>
   <section v-if="items.length" class="queue-strip" data-test="queue-strip" aria-live="polite">
     <header class="queue-strip-header">
       <Clock3 :size="13" aria-hidden="true" />
-      <span>{{ labels.heading(items.length) }}</span>
+      <span>{{ labels.heading(pendingCount) }}</span>
     </header>
     <TransitionGroup tag="ul" name="queue" class="queue-strip-list">
       <li
@@ -79,6 +81,7 @@ function stateLabel(item: WorkItem): string {
           {{ item.memberId.slice(0, 10) }}
         </span>
         <button
+          v-if="item.state !== 'running'"
           type="button"
           class="queue-cancel"
           data-test="queue-cancel"

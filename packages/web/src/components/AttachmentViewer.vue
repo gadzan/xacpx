@@ -20,7 +20,6 @@ const emit = defineEmits<{ close: [] }>();
 interface LoadedAttachment {
   attachment: ManagedAttachment;
   url?: string;
-  contentBase64?: string;
   loading: boolean;
   error?: string;
 }
@@ -52,6 +51,7 @@ const labels = computed(() => props.locale === "zh"
 const loaded = ref<LoadedAttachment[]>([]);
 const unavailable = ref(false);
 const activeImage = ref<number | null>(null);
+const scopeKey = computed(() => `${props.scope.instanceId}:${props.scope.threadId}`);
 let epoch = 0;
 const objectUrls = new Set<string>();
 
@@ -96,7 +96,6 @@ async function load(): Promise<void> {
         attachment,
         loading: false,
         ...(url ? { url } : {}),
-        contentBase64: result.contentBase64,
       };
     } catch (error) {
       if (current !== epoch) return;
@@ -123,6 +122,13 @@ watch(() => props.open, (open) => {
 }, { immediate: true });
 
 watch(() => props.attachments.map((entry) => entry.id).join("|"), () => {
+  if (props.open) void load();
+});
+
+watch(scopeKey, () => {
+  epoch += 1;
+  releaseLoaded();
+  activeImage.value = null;
   if (props.open) void load();
 });
 

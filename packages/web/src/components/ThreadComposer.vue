@@ -134,14 +134,28 @@ const allCommands = computed<CompletionCommand[]>(() => {
 const completionMembers = computed<CompletionMember[]>(() =>
   props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
 );
-const completionContext = computed<CompletionContext>(() => ({
-  ...(props.scope?.instanceId ? { instanceId: props.scope.instanceId } : {}),
-  ...(props.scope?.threadId ? { threadId: props.scope.threadId } : {}),
-  kind: props.adapter.kind,
-  ...(typeof props.locale === "string" ? { locale: props.locale } : {}),
-  commands: allCommands.value,
-  members: completionMembers.value,
-}));
+const completionContext = computed<CompletionContext>(() => {
+  const thread = props.thread as {
+    switchTarget?: { agent?: string };
+    executionDriver?: string;
+    workspaceId?: string;
+    executionInstanceId?: string;
+  } | undefined;
+  const agent = thread?.switchTarget?.agent ?? thread?.executionDriver;
+  const workspace = thread?.workspaceId;
+  const executionInstanceId = thread?.executionInstanceId ?? props.scope?.instanceId;
+  return {
+    ...(props.scope?.instanceId ? { instanceId: props.scope.instanceId } : {}),
+    ...(props.scope?.threadId ? { threadId: props.scope.threadId } : {}),
+    kind: props.adapter.kind,
+    ...(agent ? { agent } : {}),
+    ...(workspace ? { workspace } : {}),
+    ...(executionInstanceId ? { executionInstanceId } : {}),
+    ...(typeof props.locale === "string" ? { locale: props.locale } : {}),
+    commands: allCommands.value,
+    members: completionMembers.value,
+  };
+});
 
 const completion = ref<{ query: CompletionQuery; items: CompletionItem[] } | null>(null);
 const activeCompletion = ref(0);
@@ -235,6 +249,7 @@ watch(
     (props.thread as { switchTarget?: { agent?: string } } | undefined)?.switchTarget?.agent,
     (props.thread as { workspaceId?: string } | undefined)?.workspaceId,
     (props.thread as { executionDriver?: string } | undefined)?.executionDriver,
+    (props.thread as { executionInstanceId?: string } | undefined)?.executionInstanceId,
   ],
   () => {
     emit("commandsNeeded");
@@ -248,7 +263,7 @@ const history = ref<string[]>([]);
 const historyIndex = ref<number | null>(null);
 const historyDraft = ref("");
 let applyingHistory = false;
-const namespace = computed(() => props.store?.recentNamespace() ?? "local");
+const namespace = computed(() => props.store ? props.store.recentNamespace() : "local");
 
 function resetHistoryTraversal(): void {
   historyIndex.value = null;
@@ -336,7 +351,14 @@ function startResize(event: PointerEvent): void {
   dragStartHeight = height.value;
   (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
   window.addEventListener("pointermove", resizeMove);
-  window.addEventListener("pointerup", finishResize, { once: true });
+  window.addEventListener("pointerup", finishResize);
+  window.addEventListener("pointercancel", finishResize);
+}
+
+function stopResizeListeners(): void {
+  window.removeEventListener("pointermove", resizeMove);
+  window.removeEventListener("pointerup", finishResize);
+  window.removeEventListener("pointercancel", finishResize);
 }
 
 function resizeMove(event: PointerEvent): void {
@@ -348,7 +370,7 @@ function resizeMove(event: PointerEvent): void {
 function finishResize(): void {
   if (!dragging.value) return;
   dragging.value = false;
-  window.removeEventListener("pointermove", resizeMove);
+  stopResizeListeners();
   writeComposerHeight(height.value);
   writeComposerExpanded(expanded.value);
 }
@@ -366,10 +388,21 @@ function onViewportResize(): void {
 
 const attachments = ref<StagedAttachment[]>([]);
 const attachmentError = ref<string | null>(null);
-const attachmentsUnavailable = ref(false);
+const attachmentUnavailableTargets = ref<string[]>([]);
 const dragOver = ref(false);
 const viewerOpen = ref(false);
 const queueError = ref<string | null>(null);
+const scopeKey = computed(() => props.scope ? `${props.scope.instanceId}:${props.scope.threadId}` : "");
+const attachmentIdentity = computed(() => `${namespace.value ?? "signed-out"}\u0000${scopeKey.value}\u0000${props.draftKey ?? ""}`);
+const attachmentTargetKey = computed(() => `${namespace.value ?? "signed-out"}\u0000${props.scope?.instanceId ?? ""}`);
+const attachmentsUnavailable = computed(() => attachmentUnavailableTargets.value.includes(attachmentTargetKey.value));
+let attachmentEpoch = 0;
+
+function markAttachmentsUnavailable(): void {
+  if (!attachmentUnavailableTargets.value.includes(attachmentTargetKey.value)) {
+    attachmentUnavailableTargets.value = [...attachmentUnavailableTargets.value, attachmentTargetKey.value];
+  }
+}
 
 const attachmentsPluginEnabled = computed(() => {
   const state = props.store?.data.pluginStates["plugin-attachments"];
@@ -382,7 +415,9 @@ const attachmentsAvailable = computed(() =>
   && !attachmentsUnavailable.value
   && attachmentsPluginEnabled.value,
 );
-const canAttach = computed(() => attachmentsAvailable.value && Boolean(props.store && props.scope));
+const canAttach = computed(() =>
+  attachmentsAvailable.value && Boolean(props.store && props.scope) && namespace.value !== null,
+);
 const uploading = computed(() => attachments.value.some((entry) => entry.status === "uploading"));
 const readyAttachments = computed(() =>
   attachments.value.flatMap((entry) => entry.status === "ready" && entry.attachment ? [entry.attachment] : []),
@@ -421,8 +456,11 @@ async function upload(file: File, entry: StagedAttachment): Promise<void> {
   const store = props.store;
   const scope = props.scope;
   if (!store || !scope) return;
+  const identity = attachmentIdentity.value;
+  const epoch = attachmentEpoch;
   try {
     const contentBase64 = await fileToBase64(file);
+    if (epoch !== attachmentEpoch || identity !== attachmentIdentity.value) return;
     const result = await store.rpc<ManagedAttachment>("plugin.attachments.upload", {
       instanceId: scope.instanceId,
       threadId: scope.threadId,
@@ -430,13 +468,15 @@ async function upload(file: File, entry: StagedAttachment): Promise<void> {
       mimeType: entry.mimeType,
       contentBase64,
     }, { instanceId: scope.instanceId });
+    if (epoch !== attachmentEpoch || identity !== attachmentIdentity.value) return;
     if (!attachments.value.some((item) => item.localId === entry.localId)) return;
     attachments.value = attachments.value.map((item) => item.localId === entry.localId
       ? { ...item, status: "ready", attachment: result }
       : item);
   } catch (error) {
+    if (epoch !== attachmentEpoch || identity !== attachmentIdentity.value) return;
     if (rpcUnavailable(error)) {
-      attachmentsUnavailable.value = true;
+      markAttachmentsUnavailable();
       attachments.value = attachments.value.filter((item) => item.localId !== entry.localId);
       revokePreview(entry);
       return;
@@ -568,12 +608,18 @@ function onKeydown(event: KeyboardEvent): void {
       event.preventDefault();
       if (isSubmitKey(event)) {
         const query = completion.value?.query;
-        const exactIndex = query
-          ? completion.value?.items.findIndex((item) =>
+        const exact = query
+          ? completion.value?.items.find((item) =>
             (item.kind === "command" || item.kind === "skill")
-            && item.insert.toLowerCase() === `/${query.query}`.toLowerCase()) ?? -1
-          : -1;
-        if (exactIndex >= 0) {
+            && item.insert.toLowerCase() === `/${query.query}`.toLowerCase())
+          : undefined;
+        if (exact && exact.hasInput === true) {
+          // `/skill ` expects an argument. Enter commits the command and adds
+          // the separating space instead of sending an incomplete prompt.
+          chooseCompletion(completion.value!.items.indexOf(exact));
+          return;
+        }
+        if (exact) {
           completion.value = null;
           completionDismissed.value = true;
           submit();
@@ -624,9 +670,8 @@ function onCaretMove(): void {
 const DRAFT_PREFIX = "xacpx.thread.draft:";
 
 function draftStorageKey(): string | undefined {
-  return props.draftKey
-    ? `${DRAFT_PREFIX}${encodeURIComponent(namespace.value)}.${props.draftKey}`
-    : undefined;
+  if (!namespace.value || !props.draftKey) return undefined;
+  return `${DRAFT_PREFIX}${encodeURIComponent(namespace.value)}.${props.draftKey}`;
 }
 
 function readDraft(): string {
@@ -651,6 +696,17 @@ watch(text, (value) => {
 watch(attachmentsAvailable, (available) => {
   if (!available) clearAttachments();
 });
+
+watch(attachmentsPluginEnabled, (enabled) => {
+  if (enabled) attachmentUnavailableTargets.value = [];
+});
+
+watch(attachmentIdentity, () => {
+  attachmentEpoch += 1;
+  attachmentError.value = null;
+  viewerOpen.value = false;
+  clearAttachments();
+}, { flush: "sync" });
 
 /** ASCII handles only: the server owns real membership validation. */
 function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
@@ -717,7 +773,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("resize", onViewportResize);
-  window.removeEventListener("pointermove", resizeMove);
+  stopResizeListeners();
   clearAttachments();
 });
 </script>
@@ -877,6 +933,7 @@ onBeforeUnmount(() => {
     <PluginSlot name="composer.below" :context="composerContext" />
     <AttachmentViewer
       v-if="scope && store"
+      :key="attachmentIdentity"
       :open="viewerOpen"
       :attachments="sentAttachments"
       :scope="scope"

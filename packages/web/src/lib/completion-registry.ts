@@ -22,6 +22,7 @@ export interface CompletionContext {
   kind?: string;
   agent?: string;
   workspace?: string;
+  executionInstanceId?: string;
   locale?: string;
   /** Commands already known for this runtime, including their command/skill kind. */
   commands?: readonly CompletionCommand[];
@@ -91,6 +92,21 @@ interface Entry extends RegisteredCompletion {
 }
 
 const BUILTIN_OWNER = "builtin";
+const PROVIDER_TIMEOUT_MS = 500;
+
+async function withProviderTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out`)), PROVIDER_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 function triggersOf(trigger: CompletionTrigger | readonly CompletionTrigger[]): CompletionTrigger[] {
   const values = typeof trigger === "string" ? [trigger] : [...trigger];
@@ -249,7 +265,10 @@ export class CompletionRegistry {
     const completedQuery: CompletionQuery = { trigger, query, start, end };
     const results = await Promise.all(snapshot.map(async (entry) => {
       try {
-        const items = await entry.registration.provide(completedQuery, context);
+        const items = await withProviderTimeout(
+          Promise.resolve(entry.registration.provide(completedQuery, context)),
+          `completion provider ${entry.ownerId}/${entry.providerId}`,
+        );
         return Array.isArray(items) ? items : [];
       } catch (error) {
         console.warn(`completion provider ${entry.ownerId}/${entry.providerId} failed`, error);

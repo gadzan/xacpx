@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyCompletion,
   CompletionRegistry,
@@ -90,6 +90,31 @@ describe("completion registry", () => {
       expect(warnings).toHaveLength(2);
     } finally {
       console.warn = original;
+    }
+  });
+
+  it("times out a hung plugin provider without blocking built-ins", async () => {
+    vi.useFakeTimers();
+    const warnings: unknown[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+      const registry = new CompletionRegistry();
+      registry.register("plugin-hung", {
+        id: "never",
+        trigger: "/",
+        priority: 100,
+        provide: () => new Promise(() => {}),
+      });
+      const pending = registry.complete("/", "he", {
+        commands: [{ name: "help", description: "List commands" }],
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).map((item) => item.label)).toEqual(["/help"]);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      console.warn = original;
+      vi.useRealTimers();
     }
   });
 

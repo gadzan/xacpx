@@ -78,12 +78,15 @@ const nativeUnavailable = ref(false);
 const nativeUnsupported = ref(false);
 const nativeSupported = ref(true);
 const selectedNative = ref<string | null>(null);
+const nativeNextCursor = ref<string | undefined>();
 let nativeEpoch = 0;
+let attachEpoch = 0;
 let suppressSelectionWatch = false;
 let modelProbeEpoch = 0;
 let refreshEpoch = 0;
 
 const targetInstance = computed(() => instanceId.value || props.instanceId || "");
+const effectiveInstance = computed(() => executionInstanceId.value || targetInstance.value);
 const machineOptions = computed(() => {
   const ids = new Set<string>();
   if (instanceId.value) ids.add(instanceId.value);
@@ -118,8 +121,9 @@ const nativeActionAvailable = computed(() =>
   && nativeSupported.value
   && !nativeUnavailable.value
   && !nativeUnsupported.value
+  && !nativeLoading.value
   && Boolean(selectedNativeSession.value)
-  && Boolean(targetInstance.value && agent.value.trim() && workspaceId.value.trim())
+  && Boolean(effectiveInstance.value && agent.value.trim() && workspaceId.value.trim())
   && !submitting.value,
 );
 const dialogTitle = computed(() => {
@@ -154,6 +158,7 @@ function resetDraft(): void {
   modelProbeEpoch++;
   refreshEpoch++;
   mode.value = "create";
+  attachEpoch++;
   nativeEpoch++;
   nativeSessions.value = [];
   nativeSearch.value = "";
@@ -162,7 +167,9 @@ function resetDraft(): void {
   nativeUnavailable.value = false;
   nativeUnsupported.value = false;
   nativeSupported.value = true;
+  nativeNextCursor.value = undefined;
   selectedNative.value = null;
+  submitting.value = false;
   loadingModels.value = false;
   policy.routing = "lead";
   policy.collaboration = "roundtable";
@@ -211,6 +218,12 @@ async function loadModels(): Promise<void> {
 
 async function refreshTarget(initial: boolean): Promise<void> {
   const epoch = ++refreshEpoch;
+  if (mode.value === "attach") {
+    nativeEpoch++;
+    nativeSessions.value = [];
+    nativeNextCursor.value = undefined;
+    selectedNative.value = null;
+  }
   const target = executionInstanceId.value || targetInstance.value;
   if (!target) return;
   loading.value = true;
@@ -251,8 +264,8 @@ async function refreshTarget(initial: boolean): Promise<void> {
     // Agents and workspaces are enough to create. Model probing is optional and
     // can take seconds on a cold runtime, so it must not hold the primary button.
     loading.value = false;
-    await loadModels();
     if (mode.value === "attach" && epoch === refreshEpoch) void loadNativeSessions();
+    await loadModels();
   } catch (cause) {
     if (epoch === refreshEpoch) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -263,31 +276,48 @@ async function refreshTarget(initial: boolean): Promise<void> {
   }
 }
 
-async function loadNativeSessions(): Promise<void> {
+async function loadNativeSessions(cursor?: string): Promise<void> {
+  const append = Boolean(cursor);
   const epoch = ++nativeEpoch;
   nativeError.value = null;
-  selectedNative.value = null;
-  if (!canAttachNative.value || !targetInstance.value || !agent.value.trim() || !workspaceId.value.trim()) {
+  if (!append) {
     nativeSessions.value = [];
+    nativeNextCursor.value = undefined;
+    selectedNative.value = null;
+    nativeUnavailable.value = false;
+    nativeUnsupported.value = false;
+    nativeSupported.value = true;
+  }
+  const instance = effectiveInstance.value;
+  if (!canAttachNative.value || !instance || !agent.value.trim() || !workspaceId.value.trim()) {
+    nativeSessions.value = [];
+    nativeNextCursor.value = undefined;
     nativeLoading.value = false;
     return;
   }
   nativeLoading.value = true;
   try {
     const result = await store.rpc<NativeSessionList>("plugin.native_sessions.list", {
-      instanceId: targetInstance.value,
+      instanceId: instance,
       agent: agent.value.trim(),
       workspace: workspaceId.value.trim(),
-    }, { instanceId: targetInstance.value });
+      ...(cursor ? { cursor } : {}),
+    }, { instanceId: instance });
     if (epoch !== nativeEpoch) return;
     const normalized = normalizeNativeSessions(result);
-    nativeSessions.value = normalized.sessions;
+    nativeSessions.value = append
+      ? [...nativeSessions.value, ...normalized.sessions.filter((session) =>
+        !nativeSessions.value.some((existing) => existing.sessionId === session.sessionId))]
+      : normalized.sessions;
+    nativeNextCursor.value = normalized.nextCursor && normalized.nextCursor !== cursor
+      ? normalized.nextCursor
+      : undefined;
     nativeSupported.value = normalized.supported;
     nativeUnsupported.value = !normalized.supported;
     nativeUnavailable.value = false;
   } catch (cause) {
     if (epoch !== nativeEpoch) return;
-    nativeSessions.value = [];
+    if (!append) nativeSessions.value = [];
     if (rpcUnavailable(cause)) {
       nativeUnavailable.value = true;
       nativeUnsupported.value = false;
@@ -300,7 +330,18 @@ async function loadNativeSessions(): Promise<void> {
   }
 }
 
+function attachSnapshot(): string {
+  return [
+    props.open ? "open" : "closed",
+    effectiveInstance.value,
+    agent.value.trim(),
+    workspaceId.value.trim(),
+    selectedNative.value ?? "",
+  ].join("\u0000");
+}
+
 watch(mode, (value) => {
+  attachEpoch++;
   if (!props.open) return;
   if (value === "attach") void loadNativeSessions();
   else {
@@ -311,37 +352,45 @@ watch(mode, (value) => {
     nativeUnavailable.value = false;
     nativeUnsupported.value = false;
     nativeSupported.value = true;
+    nativeNextCursor.value = undefined;
     selectedNative.value = null;
     nativeLoading.value = false;
   }
 });
 
 async function attachNativeSession(): Promise<void> {
+  if (submitting.value || !nativeActionAvailable.value) return;
   const session = selectedNativeSession.value;
-  const target = targetInstance.value;
-  if (!session || !target) return;
+  const instance = effectiveInstance.value;
+  if (!session || !instance) return;
+  const snapshot = attachSnapshot();
+  const epoch = ++attachEpoch;
   submitting.value = true;
   error.value = null;
   try {
     const result = await store.rpc<NativeSessionAttachResult>("plugin.native_sessions.attach", {
-      instanceId: target,
+      instanceId: instance,
       agent: agent.value.trim(),
       workspace: workspaceId.value.trim(),
       agentSessionId: session.sessionId,
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
       ...(model.value.trim() ? { model: model.value.trim() } : {}),
       ...(effort.value.trim() ? { effort: effort.value.trim() } : {}),
-    }, { instanceId: target });
+    }, { instanceId: instance });
+    // A late response belongs to the target that was visible when the call
+    // started. Never open it after the dialog moved or closed.
+    if (epoch !== attachEpoch || snapshot !== attachSnapshot()) return;
     const thread = result.thread as Thread;
     if (!thread || typeof thread.id !== "string") throw new Error("The Agent returned no Thread.");
-    store.rememberThread(thread, target);
-    const scope: ThreadScope = { instanceId: target, threadId: thread.id };
+    store.rememberThread(thread, instance);
+    const scope: ThreadScope = { instanceId: instance, threadId: thread.id };
     emit("created", { thread, scope });
     emit("close");
   } catch (cause) {
+    if (epoch !== attachEpoch) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    submitting.value = false;
+    if (epoch === attachEpoch) submitting.value = false;
   }
 }
 
@@ -364,6 +413,10 @@ onMounted(() => { void ensureInstanceNames(store); });
 
 watch(() => props.open, (open) => {
   if (open) void initialize();
+  else {
+    attachEpoch++;
+    nativeEpoch++;
+  }
 }, { immediate: true });
 
 watch(executionInstanceId, (value, previous) => {
@@ -392,7 +445,9 @@ function parseMemberIds(): string[] {
 }
 
 async function submit(): Promise<void> {
+  if (submitting.value) return;
   if (mode.value === "attach") {
+    if (!canCreate.value) return;
     await attachNativeSession();
     return;
   }
@@ -499,14 +554,14 @@ function close(): void {
 
         <label class="thread-field">
           <span>{{ t('instance') }}</span>
-          <select v-model="instanceId" data-test="thread-dialog-instance" :disabled="Boolean(props.instanceId)" @change="executionInstanceId = instanceId">
+          <select v-model="instanceId" data-test="thread-dialog-instance" :disabled="Boolean(props.instanceId) || submitting" @change="executionInstanceId = instanceId">
             <option v-for="id in machineOptions" :key="id" :value="id" :title="id">{{ displayInstanceName(store, id) }}</option>
           </select>
         </label>
 
         <label class="thread-field">
           <span>{{ t('executionMachine') }}</span>
-          <select v-model="executionInstanceId" data-test="thread-dialog-execution">
+          <select v-model="executionInstanceId" data-test="thread-dialog-execution" :disabled="submitting">
             <option v-for="id in machineOptions" :key="id" :value="id" :title="id" :disabled="!onlineMachines.has(id) && id !== targetInstance">
               {{ displayInstanceName(store, id) }}
             </option>
@@ -515,12 +570,12 @@ function close(): void {
 
         <label class="thread-field">
           <span>{{ t('agent') }}</span>
-          <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
+          <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
         </label>
 
         <label class="thread-field">
           <span>{{ t('workspace') }}</span>
-          <select v-model="workspaceId" data-test="thread-dialog-workspace">
+          <select v-model="workspaceId" data-test="thread-dialog-workspace" :disabled="submitting">
             <option value="" disabled>{{ t('selectWorkspace') }}</option>
             <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }} — {{ workspace.cwd }}</option>
           </select>
@@ -536,6 +591,7 @@ function close(): void {
               data-test="thread-native-search"
               :placeholder="t('attachNativeSearch')"
               :aria-label="t('attachNativeSearch')"
+              :disabled="submitting"
             />
           </label>
           <p v-if="nativeUnavailable" class="thread-native-note" data-test="thread-native-unavailable">
@@ -558,6 +614,7 @@ function close(): void {
                 class="thread-native-item"
                 :class="{ 'is-selected': selectedNative === session.sessionId }"
                 :aria-pressed="selectedNative === session.sessionId"
+                :disabled="submitting"
                 :data-test="`thread-native-session-${session.sessionId}`"
                 @click="selectedNative = session.sessionId"
               >
@@ -571,23 +628,31 @@ function close(): void {
               </button>
             </li>
           </ul>
+          <button
+            v-if="nativeNextCursor && !nativeLoading"
+            type="button"
+            class="thread-native-more"
+            data-test="thread-native-more"
+            :disabled="submitting"
+            @click="loadNativeSessions(nativeNextCursor)"
+          >{{ t('loadMore') }}</button>
         </section>
 
         <div class="thread-field-grid">
           <label class="thread-field">
             <span>{{ t('model') }}</span>
-            <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
+            <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" :disabled="submitting" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
           </label>
           <label class="thread-field">
             <span>{{ t('effort') }}</span>
-            <SelectMenu v-if="efforts.length" v-model="effort" :groups="effortGroups" data-test="thread-dialog-effort" :aria-label="t('effort')" />
-            <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" />
+            <SelectMenu v-if="efforts.length" v-model="effort" :groups="effortGroups" :disabled="submitting" data-test="thread-dialog-effort" :aria-label="t('effort')" />
+            <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" :disabled="submitting" />
           </label>
         </div>
 
         <label class="thread-field">
           <span>{{ t('title') }}</span>
-          <input v-model="title" data-test="thread-dialog-title" maxlength="500" placeholder="Optional title" />
+          <input v-model="title" data-test="thread-dialog-title" maxlength="500" placeholder="Optional title" :disabled="submitting" />
         </label>
 
         <template v-if="isDirect">
@@ -800,6 +865,29 @@ function close(): void {
   font: inherit;
   font-size: 0.8125rem;
   outline: none;
+}
+.thread-native-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.thread-native-more {
+  justify-self: start;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0.375rem 0.625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.thread-native-more:hover {
+  background: var(--fill-hover);
+}
+.thread-native-more:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .thread-native-list {
   display: grid;

@@ -9,7 +9,7 @@ import { CompletionRegistry } from "../../lib/completion-registry";
 import { MAX_ATTACHMENT_BYTES, type ManagedAttachment, type ReadManagedAttachment } from "../../lib/attachments";
 import { COMPOSER_EXPANDED_KEY, COMPOSER_HEIGHT_KEY } from "../../lib/composer-prefs";
 import { ThreadRpcError } from "../../thread/transport";
-import { fakeClient, makeEvent, makeThread } from "./helpers";
+import { fakeClient, deferred, makeEvent, makeThread } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -154,6 +154,23 @@ describe("ThreadComposer completions", () => {
     expect(wrapper.emitted("send")?.[0]?.[0]).toMatchObject({ text: "/help" });
   });
 
+  it("commits an exact command that expects input instead of sending it", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        commands: [{ name: "/skill", aliases: [], description: "Skill", hasInput: true }],
+      },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    await textarea.setValue("/skill");
+    await nextTick();
+    await flushPromises();
+    await textarea.trigger("keydown", { key: "Enter" });
+
+    expect(wrapper.emitted("send")).toBeUndefined();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("/skill ");
+  });
+
   it("navigates completions with arrows and closes them with Escape", async () => {
     const wrapper = mount(ThreadComposer, {
       props: {
@@ -232,6 +249,24 @@ describe("ThreadComposer prompt history", () => {
     await nextTick();
     expect((textarea.element as HTMLTextAreaElement).value).toBe("bob draft");
     expect(bob.text()).not.toContain("alice secret");
+  });
+
+  it("does not read or write prompt storage while signed out", async () => {
+    const { store } = setupStore();
+    store.setRecentNamespace(null);
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), scope, store, draftKey: "i1:t1" },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("");
+    await textarea.setValue("signed out draft");
+    await nextTick();
+    await wrapper.get("form").trigger("submit");
+
+    const scopedKeys = Object.keys(localStorage).filter((key) =>
+      key.startsWith("xacpx.thread.draft:") || key.startsWith("xacpx.composer.history.v1."));
+    expect(scopedKeys).toEqual([]);
+    expect(wrapper.find('[data-test="thread-composer-attach"]').exists()).toBe(false);
   });
 
   it("toggles and persists the expanded composer height", async () => {
@@ -375,6 +410,34 @@ describe("ThreadComposer attachments", () => {
     expect(wrapper.get('[data-test="composer-attachments-unavailable"]').text()).toContain("disabled");
   });
 
+  it("keeps an unavailable upload target scoped to that machine", async () => {
+    const { store } = setupStore({
+      "plugin.attachments.upload": () => {
+        throw new ThreadRpcError("METHOD_NOT_FOUND", 404);
+      },
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), scope, store, draftKey: "i1:t1" },
+    });
+    const input = wrapper.get('[data-test="thread-composer-file-input"]');
+    Object.defineProperty(input.element, "files", {
+      configurable: true,
+      value: [makeFile("photo.png", "image/png")],
+    });
+    await input.trigger("change");
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="composer-attachments-unavailable"]').exists()).toBe(true);
+    });
+
+    await wrapper.setProps({
+      scope: { instanceId: "i2", threadId: "t2" },
+      draftKey: "i2:t2",
+    });
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-composer-attach"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="composer-attachments-unavailable"]').exists()).toBe(false);
+  });
+
   it("accepts an image pasted into the composer", async () => {
     const { store } = setupStore({
       "plugin.attachments.upload": () => uploaded({ id: "att-paste", filename: "pasted.png" }),
@@ -389,6 +452,35 @@ describe("ThreadComposer attachments", () => {
       expect(wrapper.get('[data-test="composer-attachments"]').text()).toContain("pasted.png");
       expect(wrapper.get('[data-test="composer-attachments"] [data-test^="attachment-"]').attributes("data-status")).toBe("ready");
     });
+  });
+
+  it("drops an upload that resolves after the composer moved to another thread", async () => {
+    const pending = deferred<ManagedAttachment>();
+    const { fake, store } = setupStore({
+      "plugin.attachments.upload": () => pending.promise,
+    });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), scope, store, draftKey: "i1:t1" },
+    });
+    const input = wrapper.get('[data-test="thread-composer-file-input"]');
+    Object.defineProperty(input.element, "files", {
+      configurable: true,
+      value: [makeFile("old-thread.png", "image/png")],
+    });
+    await input.trigger("change");
+    await vi.waitFor(() => {
+      expect(fake.calls.some((call) => call.name === "plugin.attachments.upload")).toBe(true);
+    });
+
+    await wrapper.setProps({
+      scope: { instanceId: "i1", threadId: "t2" },
+      draftKey: "i1:t2",
+    });
+    await nextTick();
+    pending.resolve(uploaded({ id: "stale-attachment", filename: "old-thread.png" }));
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="composer-attachments"]').exists()).toBe(false);
   });
 
   it("hides the upload entry when the attachments plugin is disabled", () => {
@@ -444,6 +536,36 @@ describe("ThreadComposer attachments", () => {
 });
 
 describe("AttachmentViewer", () => {
+  it("ignores a read response for the previous scope", async () => {
+    const first = deferred<ReadManagedAttachment>();
+    const second = deferred<ReadManagedAttachment>();
+    const { fake, store } = setupStore({
+      "plugin.attachments.read": (input) => (
+        (input as { threadId: string }).threadId === "t1" ? first.promise : second.promise
+      ),
+    });
+    const create = vi.fn(() => "blob:current");
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: create });
+    const wrapper = mount(AttachmentViewer, {
+      props: { open: true, scope, store, attachments: [uploaded()] },
+      attachTo: document.body,
+    });
+    await vi.waitFor(() => {
+      expect(fake.calls.some((call) => call.name === "plugin.attachments.read")).toBe(true);
+    });
+
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t2" } });
+    await flushPromises();
+    first.resolve({ ...uploaded(), contentBase64: btoa("old") });
+    await flushPromises();
+    expect(create).not.toHaveBeenCalled();
+
+    second.resolve({ ...uploaded(), contentBase64: btoa("new") });
+    await flushPromises();
+    expect(create).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it("shows the plugin-disabled note instead of an error", async () => {
     const { store } = setupStore({
       "plugin.attachments.read": () => {
