@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
+import ModelPicker from "../../components/ModelPicker.vue";
+import SelectMenu from "../../components/SelectMenu.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/transport";
 import {
+  deferred,
   fakeClient,
   makeMember,
   makePolicy,
@@ -74,7 +77,8 @@ describe("ThreadDialog", () => {
 
     await wrapper.get('[data-test="thread-dialog-title"]').setValue("Fresh session");
     await wrapper.get('[data-test="thread-dialog-model"]').setValue("m2");
-    await wrapper.get('[data-test="thread-dialog-effort"]').setValue("high");
+    await wrapper.get('[data-test="thread-dialog-effort"]').trigger("click");
+    await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
@@ -96,6 +100,48 @@ describe("ThreadDialog", () => {
       scope: { instanceId: "i1", threadId: "new-thread" },
     });
     expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("discards a slow agent's model probe and clears model and effort when the agent changes", async () => {
+    const slowModels = deferred<{ models: Array<{ modelId: string; name: string }> }>();
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "remote.agents.list": () => ({ agents: [
+        { name: "codex", driver: "codex", workspaces: ["w1"] },
+        { name: "claude", driver: "claude", workspaces: ["w1"] },
+      ] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "runtime.models.get": (input) => {
+        const agent = (input as { agent: string }).agent;
+        return agent === "codex"
+          ? slowModels.promise
+          : { models: [{ modelId: "claude-fast", name: "Claude fast" }] };
+      },
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "claude-fast", name: "Claude fast" }],
+        efforts: { high: {} },
+        commands: {},
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDialog, { props: { open: true, kind: "session", instanceId: "i1", store } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-dialog-model"]').setValue("codex-picked");
+    await wrapper.get('[data-test="thread-dialog-effort"]').setValue("high");
+    const agentInput = wrapper.get('[data-test="thread-dialog-agent"]');
+    await agentInput.trigger("focus");
+    await agentInput.setValue("claude");
+    await agentInput.trigger("blur");
+    await flushPromises();
+
+    expect(wrapper.findComponent(ModelPicker).props("modelValue")).toBe("");
+    expect(wrapper.findComponent(SelectMenu).props("modelValue")).toBe("");
+    expect(wrapper.findComponent(ModelPicker).props("models")).toEqual([{ modelId: "claude-fast", name: "Claude fast" }]);
+
+    slowModels.resolve({ models: [{ modelId: "codex-slow", name: "Codex slow" }] });
+    await flushPromises();
+    expect(wrapper.findComponent(ModelPicker).props("models")).toEqual([{ modelId: "claude-fast", name: "Claude fast" }]);
   });
 
   it("keeps remote agent and workspace selection isolated to the execution machine", async () => {
@@ -126,7 +172,7 @@ describe("ThreadDialog", () => {
 
     await wrapper.get('[data-test="thread-dialog-bot"]').setValue("bot-1");
     await wrapper.get('[data-test="thread-dialog-persona"]').setValue("Reviewer");
-    await wrapper.get('[data-test="thread-dialog-avatar"]').setValue("🧭");
+    await wrapper.get('[data-test="avatar-preset-curious"]').trigger("click");
     await wrapper.get('[data-test="thread-dialog-instructions"]').setValue("Be precise.");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
@@ -138,7 +184,11 @@ describe("ThreadDialog", () => {
     expect(fake.calls.find((call) => call.name === "threads.update")?.input).toEqual({
       instanceId: "i1",
       threadId: "new-thread",
-      settings: { persona: "Reviewer", avatar: "🧭", instructions: "Be precise." },
+      settings: {
+        persona: "Reviewer",
+        avatar: { version: 1, kind: "character", shape: "galet", color: "turquoise", expression: "curieux", motion: "auto" },
+        instructions: "Be precise.",
+      },
     });
   });
 

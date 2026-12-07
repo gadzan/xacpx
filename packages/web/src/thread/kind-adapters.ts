@@ -65,9 +65,9 @@ export const KIND_ADAPTERS: Record<ThreadKind, ThreadKindAdapter> = {
   },
   direct: {
     kind: "direct",
-    fallbackTitle: "Direct",
+    fallbackTitle: "Bot",
     capabilities: { ...base, policies: true, persona: true, topicDrawer: true },
-    composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
+    composer: { placeholder: "Message this Bot…", showAttachments: true, showMentions: false },
     header: { showExecutionMachine: true, showParticipants: false, showPersona: true, showTopicDrawer: true, showStopAll: false },
   },
   group: {
@@ -120,7 +120,7 @@ export class KindRegistry {
 
   constructor() {
     this.register({ kind: "session", adapter: adapterWithoutKind("session"), create: { label: "Session" } }, BUILTIN_OWNER);
-    this.register({ kind: "direct", adapter: adapterWithoutKind("direct"), create: { label: "Direct" } }, BUILTIN_OWNER);
+    this.register({ kind: "direct", adapter: adapterWithoutKind("direct"), create: { label: "Bot" } }, BUILTIN_OWNER);
     this.register({ kind: "group", adapter: adapterWithoutKind("group"), create: { label: "Group" } }, BUILTIN_OWNER);
     this.register({ kind: "topic", adapter: adapterWithoutKind("topic"), create: false }, BUILTIN_OWNER);
   }

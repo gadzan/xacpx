@@ -107,7 +107,7 @@ export function makeWorkspace(id = "w1"): Workspace {
   };
 }
 
-export function makeRuntimeStatus(instanceId: string, overrides: Partial<RuntimeStatus> = {}): RuntimeStatus {
+export function makeRuntimeStatus(instanceId: string, overrides: Partial<RuntimeStatus> & { name?: string } = {}): RuntimeStatus {
   return {
     instanceId,
     online: true,

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
+import BotAvatar from "../../components/BotAvatar.vue";
+import GroupAvatarStack from "../../components/GroupAvatarStack.vue";
 import { createThreadEngine } from "../../thread/store";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
@@ -23,17 +25,31 @@ function setup() {
     kind: "group",
     updatedAt: "2026-12-03T00:00:00.000Z",
   });
+  Object.assign(group, { settings: { members: [
+    { id: "member-ada", name: "Ada", enabled: true },
+    { id: "member-lin", name: "Lin", enabled: false },
+  ] } });
+  const direct = makeThread({
+    id: "direct-thread",
+    title: "Helper Bot",
+    kind: "direct",
+    profileId: "codex",
+    updatedAt: "2026-12-05T00:00:00.000Z",
+  });
+  Object.assign(direct, { settings: { avatar: {
+    version: 1, kind: "character", shape: "nuage", color: "violet", expression: "curieux", motion: "auto",
+  } } });
   const fake = fakeClient({
     "remote.instances.list": () => ({
       instances: [
-        makeRuntimeStatus("i1", { online: true }),
+        makeRuntimeStatus("i1", { online: true, name: "Laptop" }),
         makeRuntimeStatus("i2", { online: false }),
       ],
     }),
     "threads.list": (input) => {
       const instanceId = (input as { instanceId?: string }).instanceId;
       return {
-        items: instanceId === "i1" ? [session, group, archived] : [
+        items: instanceId === "i1" ? [session, group, direct, archived] : [
           makeThread({ id: "remote-thread", title: "Remote task", updatedAt: "2026-12-02T00:00:00.000Z" }),
         ],
       };
@@ -76,6 +92,24 @@ describe("ThreadSidebar", () => {
     expect(wrapper.find('[data-instance-id="i2"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="thread-kind-session-thread"]').text()).toBe("Session");
     expect(wrapper.get('[data-test="thread-kind-group-thread"]').text()).toBe("Group");
+    expect(wrapper.get('[data-test="thread-kind-direct-thread"]').text()).toBe("Bot");
+    expect(wrapper.get('[data-instance-id="i1"] .thread-instance-name').text()).toBe("Laptop");
+    expect(wrapper.get('[data-instance-id="i1"] .thread-instance-name').attributes("title")).toBe("i1");
+    expect(wrapper.find('[data-test="thread-row-direct-thread"] [data-test="bot-avatar"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-row-direct-thread"]').getComponent(BotAvatar).props("avatar")).toMatchObject({
+      shape: "nuage",
+      color: "violet",
+      expression: "curieux",
+    });
+    expect(wrapper.find('[data-test="thread-row-group-thread"] [data-test="group-avatar-stack"]').exists()).toBe(true);
+    const groupAvatars = wrapper.getComponent(GroupAvatarStack);
+    expect(groupAvatars.props("bots")).toMatchObject([
+      { id: "member-ada", name: "Ada" },
+      { id: "member-lin", name: "Lin", enabled: false },
+    ]);
+    expect(groupAvatars.props("totalCount")).toBe(2);
+    expect(groupAvatars.props("disabledCount")).toBe(1);
+    expect(wrapper.find('[data-bot-id="member-ada"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="thread-workspaces-i1"]').text()).toContain("repo");
     expect(wrapper.find('[data-test="thread-row-archived-thread"]').exists()).toBe(false);
   });

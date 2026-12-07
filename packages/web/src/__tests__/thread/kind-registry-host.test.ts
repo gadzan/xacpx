@@ -61,13 +61,13 @@ describe("PluginUIHost Thread kinds", () => {
     const createLabels = computed(() => host.creatableKinds.value.map((entry) => entry.label));
     expect(title.value).toBe("Crew");
     expect(host.kindRegistry.hasCustomProvider("group")).toBe(true);
-    expect(createLabels.value).toEqual(["Session", "Direct", "Group"]);
+    expect(createLabels.value).toEqual(["Session", "Bot", "Group"]);
 
     await host.sync([]);
     await flushPromises();
     expect(title.value).toBe("Group");
     expect(host.kindRegistry.hasCustomProvider("group")).toBe(false);
-    expect(createLabels.value).toEqual(["Session", "Direct", "Group"]);
+    expect(createLabels.value).toEqual(["Session", "Bot", "Group"]);
     host.dispose();
   });
 
@@ -95,7 +95,7 @@ describe("PluginUIHost Thread kinds", () => {
     ]);
 
     await host.sync([]);
-    expect(host.creatableKinds.value.map((entry) => entry.label)).toEqual(["Session", "Direct", "Group"]);
+    expect(host.creatableKinds.value.map((entry) => entry.label)).toEqual(["Session", "Bot", "Group"]);
     host.dispose();
   });
 
@@ -124,7 +124,7 @@ describe("PluginUIHost Thread kinds", () => {
     await host.refresh();
     expect(loadModule).not.toHaveBeenCalled();
     expect(host.adapterFor("group").fallbackTitle).toBe("Group");
-    expect(host.creatableKinds.value.map((entry) => entry.label)).toEqual(["Session", "Direct", "Group"]);
+    expect(host.creatableKinds.value.map((entry) => entry.label)).toEqual(["Session", "Bot", "Group"]);
     host.dispose();
   });
 });

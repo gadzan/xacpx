@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { LoaderCircle, X } from "lucide-vue-next";
 import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine, ThreadScope, ThreadRuntimeModels, ThreadRemoteAgent } from "./store";
+import type { ThreadEngine, ThreadScope, ThreadRuntimeModels } from "./store";
 import { useThreadStore } from "./store";
 import { ThreadRpcError } from "./transport";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import { displayInstanceName, ensureInstanceNames } from "./instance-name";
+import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
+import ModelPicker from "../components/ModelPicker.vue";
+import SelectMenu, { type SelectGroup } from "../components/SelectMenu.vue";
+import BotAvatarEditor from "../components/BotAvatarEditor.vue";
+import { rememberThreadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
+import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 
 type CreateKind = ThreadKind;
 
@@ -35,7 +42,8 @@ const botId = ref("");
 const groupId = ref("");
 const memberIds = ref("");
 const persona = ref("");
-const avatar = ref("");
+const avatar = ref<BotAvatarConfig | undefined>();
+const avatarPreviewState = ref<BotAvatarState>("idle");
 const instructions = ref("");
 const policy = reactive<Policy>({
   routing: "lead",
@@ -47,12 +55,14 @@ const loading = ref(false);
 const loadingModels = ref(false);
 const submitting = ref(false);
 const error = ref<string | null>(null);
-const agentOptions = ref<ThreadRemoteAgent[]>([]);
+const agentOptions = ref<AgentOption[]>([]);
 const workspaceOptions = ref<Array<{ id: string; name: string; cwd: string }>>([]);
 const modelOptions = ref<ThreadRuntimeModels>([]);
 const effortOptions = ref<string[]>([]);
 const createdThread = ref<Thread | null>(null);
 let suppressSelectionWatch = false;
+let modelProbeEpoch = 0;
+let refreshEpoch = 0;
 
 const targetInstance = computed(() => instanceId.value || props.instanceId || "");
 const machineOptions = computed(() => {
@@ -64,10 +74,17 @@ const machineOptions = computed(() => {
 const onlineMachines = computed(() =>
   new Set(store.data.remoteInstances.filter((instance) => instance.online).map((instance) => instance.instanceId)),
 );
-const agents = computed(() => agentOptions.value);
 const workspaces = computed(() => workspaceOptions.value);
 const models = computed<ThreadRuntimeModels>(() => modelOptions.value);
 const efforts = computed(() => effortOptions.value);
+const selectedAgent = computed(() => agentOptions.value.find((option) => option.name === agent.value));
+const modelCandidates = computed(() => selectedAgent.value?.modelCandidates ?? []);
+const effortGroups = computed<SelectGroup[]>(() => [{
+  options: [
+    { value: "", label: t("defaultOption"), testId: "effort-option-default" },
+    ...efforts.value.map((effort) => ({ value: effort, label: effort, testId: "effort-option" })),
+  ],
+}]);
 const isGroup = computed(() => props.kind === "group");
 const isDirect = computed(() => props.kind === "direct");
 const dialogTitle = computed(() => {
@@ -76,6 +93,7 @@ const dialogTitle = computed(() => {
   if (props.kind === "group") return t("kindGroup");
   return t("kindTopic");
 });
+const dialogEyebrow = computed(() => props.kind === "direct" ? t("newBot") : t("dialogEyebrow"));
 const canCreate = computed(() =>
   Boolean(targetInstance.value && agent.value.trim() && workspaceId.value.trim() && !submitting.value),
 );
@@ -90,9 +108,15 @@ function resetDraft(): void {
   groupId.value = "";
   memberIds.value = "";
   persona.value = "";
-  avatar.value = "";
+  avatar.value = undefined;
+  avatarPreviewState.value = "idle";
   instructions.value = "";
   createdThread.value = null;
+  modelOptions.value = [];
+  effortOptions.value = [];
+  modelProbeEpoch++;
+  refreshEpoch++;
+  loadingModels.value = false;
   policy.routing = "lead";
   policy.collaboration = "roundtable";
   policy.memory = "on";
@@ -101,56 +125,45 @@ function resetDraft(): void {
 }
 
 async function loadModels(): Promise<void> {
-  const target = executionInstanceId.value || targetInstance.value;
-  if (!target || !agent.value.trim() || !workspaceId.value.trim()) {
+  const epoch = ++modelProbeEpoch;
+  const instance = targetInstance.value;
+  const target = executionInstanceId.value || instance;
+  const agentName = agent.value.trim();
+  const workspace = workspaceId.value.trim();
+  if (!target || !agentName || !workspace) {
     modelOptions.value = [];
     effortOptions.value = [];
     model.value = "";
     effort.value = "";
+    loadingModels.value = false;
     return;
   }
   loadingModels.value = true;
-  modelOptions.value = [];
-  effortOptions.value = [];
   try {
-    modelOptions.value = await store.loadExecutionModels(
-      targetInstance.value,
-      target,
-      agent.value.trim(),
-      workspaceId.value.trim(),
-    );
-    if (model.value && !modelOptions.value.some((option) => option.modelId === model.value)) {
-      model.value = "";
-    }
+    const loadedModels = await store.loadExecutionModels(instance, target, agentName, workspace);
+    if (epoch !== modelProbeEpoch) return;
+    modelOptions.value = loadedModels;
     try {
-      const capabilities = await store.loadExecutionCapabilities(
-        targetInstance.value,
-        target,
-        agent.value.trim(),
-        workspaceId.value.trim(),
-      );
+      const capabilities = await store.loadExecutionCapabilities(instance, target, agentName, workspace);
+      if (epoch !== modelProbeEpoch) return;
       effortOptions.value = Object.keys(capabilities.efforts ?? {});
-      if (effort.value && !effortOptions.value.includes(effort.value)) effort.value = "";
     } catch {
-      effortOptions.value = [];
-      effort.value = "";
+      // Keep the last known effort list when a refresh probe is unavailable.
     }
   } catch (cause) {
-    modelOptions.value = [];
-    effortOptions.value = [];
-    model.value = "";
-    effort.value = "";
+    if (epoch !== modelProbeEpoch) return;
     // A cold runtime without an active probe is expected before any session runs;
     // model selection is optional and must not block or alarm the creation form.
     if (!(cause instanceof ThreadRpcError && cause.code === "runtime-probe-unavailable")) {
       error.value = cause instanceof Error ? cause.message : String(cause);
     }
   } finally {
-    loadingModels.value = false;
+    if (epoch === modelProbeEpoch) loadingModels.value = false;
   }
 }
 
 async function refreshTarget(initial: boolean): Promise<void> {
+  const epoch = ++refreshEpoch;
   const target = executionInstanceId.value || targetInstance.value;
   if (!target) return;
   loading.value = true;
@@ -168,6 +181,7 @@ async function refreshTarget(initial: boolean): Promise<void> {
       store.loadRemoteAgents(target),
       store.loadInstanceWorkspaces(targetInstance.value, target),
     ]);
+    if (epoch !== refreshEpoch) return;
     const loadedAgents = agentsResult.status === "fulfilled" ? agentsResult.value : [];
     const loadedWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
     agentOptions.value = loadedAgents;
@@ -189,10 +203,12 @@ async function refreshTarget(initial: boolean): Promise<void> {
     }
     await loadModels();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (epoch === refreshEpoch) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    suppressSelectionWatch = false;
-    loading.value = false;
+    if (epoch === refreshEpoch) {
+      suppressSelectionWatch = false;
+      loading.value = false;
+    }
   }
 }
 
@@ -211,6 +227,8 @@ async function initialize(): Promise<void> {
   }
 }
 
+onMounted(() => { void ensureInstanceNames(store); });
+
 watch(() => props.open, (open) => {
   if (open) void initialize();
 }, { immediate: true });
@@ -219,9 +237,18 @@ watch(executionInstanceId, (value, previous) => {
   if (props.open && previous && value !== previous) void refreshTarget(false);
 });
 
-watch([agent, workspaceId], () => {
+watch(workspaceId, () => {
   if (props.open && !suppressSelectionWatch) void loadModels();
-});
+}, { flush: "sync" });
+
+watch(agent, (value, previous) => {
+  if (suppressSelectionWatch || value === previous) return;
+  model.value = "";
+  effort.value = "";
+  modelOptions.value = [];
+  effortOptions.value = [];
+  modelProbeEpoch++;
+}, { flush: "sync" });
 
 function parseMemberIds(): string[] {
   return [...new Set(memberIds.value.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
@@ -256,13 +283,14 @@ async function submit(): Promise<void> {
     }
 
     if (isDirect.value && (persona.value || avatar.value || instructions.value)) {
-      await store.updateThread(scope, {
+      const updated = await store.updateThread(scope, {
         settings: {
           ...(persona.value ? { persona: persona.value } : {}),
-          ...(avatar.value ? { avatar: avatar.value } : {}),
+          ...(avatar.value ? { avatar: { ...avatar.value } } : { avatar: null }),
           ...(instructions.value ? { instructions: instructions.value } : {}),
         },
       });
+      rememberThreadAvatar(updated.id, avatar.value, updated.revision);
     }
 
     if (isGroup.value) {
@@ -296,7 +324,7 @@ function close(): void {
     <section class="thread-dialog" role="dialog" aria-modal="true" :aria-label="t('newThreadAria')">
       <header class="thread-dialog-header">
         <div>
-          <p class="thread-dialog-eyebrow">{{ t('dialogEyebrow') }}</p>
+          <p class="thread-dialog-eyebrow">{{ dialogEyebrow }}</p>
           <h2 class="thread-dialog-title">{{ dialogTitle }}</h2>
         </div>
         <button type="button" class="thread-dialog-close" data-test="thread-dialog-close" aria-label="Close" :disabled="submitting" @click="close">
@@ -310,25 +338,22 @@ function close(): void {
         <label class="thread-field">
           <span>{{ t('instance') }}</span>
           <select v-model="instanceId" data-test="thread-dialog-instance" :disabled="Boolean(props.instanceId)" @change="executionInstanceId = instanceId">
-            <option v-for="id in machineOptions" :key="id" :value="id">{{ id }}</option>
+            <option v-for="id in machineOptions" :key="id" :value="id" :title="id">{{ displayInstanceName(store, id) }}</option>
           </select>
         </label>
 
         <label class="thread-field">
           <span>{{ t('executionMachine') }}</span>
           <select v-model="executionInstanceId" data-test="thread-dialog-execution">
-            <option v-for="id in machineOptions" :key="id" :value="id" :disabled="!onlineMachines.has(id) && id !== targetInstance">
-              {{ id }}
+            <option v-for="id in machineOptions" :key="id" :value="id" :title="id" :disabled="!onlineMachines.has(id) && id !== targetInstance">
+              {{ displayInstanceName(store, id) }}
             </option>
           </select>
         </label>
 
         <label class="thread-field">
           <span>{{ t('agent') }}</span>
-          <input v-model="agent" data-test="thread-dialog-agent" list="thread-agent-options" placeholder="Agent name" />
-          <datalist id="thread-agent-options">
-            <option v-for="option in agents" :key="option.name" :value="option.name">{{ option.driver }}</option>
-          </datalist>
+          <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
         </label>
 
         <label class="thread-field">
@@ -342,18 +367,11 @@ function close(): void {
         <div class="thread-field-grid">
           <label class="thread-field">
             <span>{{ t('model') }}</span>
-            <select v-if="models.length" v-model="model" data-test="thread-dialog-model">
-              <option value="">{{ t('defaultOption') }}</option>
-              <option v-for="option in models" :key="option.modelId" :value="option.modelId">{{ option.name ?? option.modelId }}</option>
-            </select>
-            <input v-else v-model="model" data-test="thread-dialog-model" :placeholder="t('defaultOption')" />
+            <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
           </label>
           <label class="thread-field">
             <span>{{ t('effort') }}</span>
-            <select v-if="efforts.length" v-model="effort" data-test="thread-dialog-effort">
-              <option value="">{{ t('defaultOption') }}</option>
-              <option v-for="option in efforts" :key="option" :value="option">{{ option }}</option>
-            </select>
+            <SelectMenu v-if="efforts.length" v-model="effort" :groups="effortGroups" data-test="thread-dialog-effort" :aria-label="t('effort')" />
             <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" />
           </label>
         </div>
@@ -372,10 +390,10 @@ function close(): void {
             <span>{{ t('persona') }}</span>
             <input v-model="persona" data-test="thread-dialog-persona" placeholder="Short persona" />
           </label>
-          <label class="thread-field">
+          <div class="thread-field" data-test="thread-dialog-avatar">
             <span>{{ t('avatar') }}</span>
-            <input v-model="avatar" data-test="thread-dialog-avatar" placeholder="Emoji, URL, or JSON" />
-          </label>
+            <BotAvatarEditor v-model="avatar" :driver="agent" :name="title || botId" :preview-state="avatarPreviewState" @update:preview-state="avatarPreviewState = $event" />
+          </div>
           <label class="thread-field">
             <span>{{ t('instructions') }}</span>
             <textarea v-model="instructions" data-test="thread-dialog-instructions" rows="3" placeholder="System instructions" />

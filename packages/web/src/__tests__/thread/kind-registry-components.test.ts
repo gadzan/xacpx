@@ -86,7 +86,7 @@ describe("Thread kind component wiring", () => {
 
     await host.sync([]);
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("Direct");
+    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("Bot");
     expect(wrapper.get('[data-test="thread-create-session"]').text()).toBe("Session");
     host.dispose();
   });
@@ -169,7 +169,7 @@ describe("Thread kind component wiring", () => {
     await nextTick();
 
     await wrapper.get('[data-test="workbench-new"]').trigger("click");
-    expect(wrapper.get(".thread-dialog-title").text()).toBe("Direct");
+    expect(wrapper.get(".thread-dialog-title").text()).toBe("Bot");
   });
 
   it("keeps an unknown Thread readable with send and cancel using the generic adapter", async () => {

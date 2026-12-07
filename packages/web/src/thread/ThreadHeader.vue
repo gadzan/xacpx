@@ -7,7 +7,12 @@ import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
 import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
-import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import { displayInstanceName } from "./instance-name";
+import { avatarForThread } from "../lib/bot-avatar-state";
+import BotAvatar from "../components/BotAvatar.vue";
+import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarStack.vue";
+import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -15,7 +20,9 @@ const props = defineProps<{
   thread: Thread | null;
   adapter: KindAdapter;
   driver?: string | null;
+  avatar?: BotAvatarConfig;
   executionLabel?: string;
+  members?: AvatarMember[];
   switchPending?: ThreadSwitchTarget | null;
   switchError?: string | null;
   locale?: ThreadLocale | string;
@@ -39,20 +46,23 @@ const emit = defineEmits<{
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.thread?.kind ?? props.adapter.kind) ?? props.adapter);
 const title = computed(() => props.thread?.title || adapter.value.fallbackTitle);
-const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const archived = computed(() => props.thread?.status === "archived");
 const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
 const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
+const machineName = computed(() => displayInstanceName(props.store, targetMachine.value));
 </script>
 
 <template>
   <header class="thread-header" data-test="thread-header">
     <div class="thread-header-main">
       <div class="thread-header-title">
+        <BotAvatar v-if="adapter.kind === 'direct'" :avatar="avatar ?? (thread ? avatarForThread(thread) : undefined)" :driver="driver" :name="title" :size="36" static class="thread-header-avatar" />
+        <GroupAvatarStack v-else-if="adapter.kind === 'group' || adapter.kind === 'topic'" :bots="members ?? []" :size="36" :name="title" :total-count="members?.length ?? 0" :disabled-count="members?.filter((member) => member.enabled === false).length ?? 0" class="thread-header-avatar" />
         <span class="thread-header-kind" data-test="thread-kind">{{ adapter.kind }}</span>
         <h1 class="thread-header-name" data-test="thread-title">{{ title }}</h1>
         <span v-if="driver" class="thread-header-driver" data-test="thread-driver">{{ driver }}</span>
-        <span v-if="executionLabel" class="thread-header-execution" data-test="thread-execution">{{ executionLabel }}</span>
+        <span v-if="targetMachine !== scope.instanceId" class="thread-header-execution" data-test="thread-execution" :title="targetMachine">{{ machineName }}</span>
       </div>
 
       <div class="thread-header-actions">
@@ -172,9 +182,12 @@ const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.
 }
 .thread-header-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.5rem;
   min-width: 0;
+}
+.thread-header-avatar {
+  --avatar-ring: rgb(var(--c-surface));
 }
 .thread-header-kind {
   color: var(--accent);
