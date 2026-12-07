@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { request as httpRequest } from "node:http";
 
 import { WebSocket } from "ws";
 import { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
@@ -79,22 +78,34 @@ test("POST /api/rpc enforces a streaming limit and only raises it for attachment
     rpcGateway: createRpcGateway({ rpc: kernel.rpc }),
   });
   const host = `127.0.0.1:${server.port}`;
-  const postChunked = (body: string): Promise<{ status: number; text: string }> => new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port: server.port, path: "/api/rpc", method: "POST", headers: { "content-type": "application/json", host } }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString() }));
+  const postChunked = async (body: string): Promise<{ status: number; text: string }> => {
+    const bytes = new TextEncoder().encode(body);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 64 * 1024));
+        controller.enqueue(bytes.slice(64 * 1024));
+        controller.close();
+      },
     });
-    req.on("error", reject);
-    req.write(body.slice(0, 64 * 1024));
-    req.write(body.slice(64 * 1024));
-    req.end();
-  });
+    const response = await server.local.app.request(`http://${host}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    return { status: response.status, text: await response.text() };
+  };
   try {
     const ordinary = await postChunked(JSON.stringify({ name: "plugins.list", input: {}, padding: "x".repeat(3 * 1024 * 1024) }));
     expect(ordinary.status).toBe(413);
 
-    const upload = await postChunked(JSON.stringify({ name: "plugin.attachments.upload", input: { contentBase64: "x".repeat(3 * 1024 * 1024) } }));
+    const uploadBody = JSON.stringify({ name: "plugin.attachments.upload", input: { contentBase64: "x".repeat(3 * 1024 * 1024) } });
+    const uploadResponse = await server.local.app.request(`http://${host}/api/rpc`, {
+      method: "POST",
+      headers: { "content-type": "application/json", host },
+      body: uploadBody,
+    });
+    const upload = { status: uploadResponse.status, text: await uploadResponse.text() };
     expect(upload.status).toBe(200);
     expect(JSON.parse(upload.text)).toMatchObject({ ok: true, data: { size: 3 * 1024 * 1024 } });
   } finally {
