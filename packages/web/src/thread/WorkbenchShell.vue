@@ -281,6 +281,11 @@ function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: num
   if (isMobile.value) mobileSidebarOpen.value = false;
 }
 
+function threadRemoved(scope: ThreadScope): void {
+  const index = panes.value.findIndex((candidate) => candidate.instanceId === scope.instanceId && candidate.threadId === scope.threadId);
+  if (index >= 0) closePane(index);
+}
+
 function closePane(index: number): void {
   const next = panes.value.filter((_, candidate) => candidate !== index);
   panes.value = next;
@@ -701,6 +706,7 @@ onBeforeUnmount(() => {
         :locale="activeLocale"
         @open="openScope($event.scope, $event.split)"
         @create="openCreate($event.kind, $event.instanceId)"
+        @removed="threadRemoved"
       />
     </div>
 
@@ -881,7 +887,7 @@ onBeforeUnmount(() => {
                     @click.stop="closePane(index)"
                   ><X :size="14" /></button>
                 </header>
-                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" @open="openScope($event)" />
+                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" @open="openScope($event)" @removed="threadRemoved" />
               </section>
             </div>
 

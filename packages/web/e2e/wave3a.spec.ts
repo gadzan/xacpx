@@ -1,0 +1,84 @@
+import { test, expect, type MockHub } from "./fixtures";
+import type { Page } from "@playwright/test";
+
+function isMobile(): boolean {
+  return test.info().project.name.includes("mobile");
+}
+
+async function boot(page: Page): Promise<void> {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+}
+
+async function showSidebar(page: Page): Promise<void> {
+  if (!isMobile()) return;
+  const sidebar = page.getByTestId("workbench-sidebar-host");
+  if ((await sidebar.getAttribute("class"))?.includes("is-open")) return;
+  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(sidebar).toHaveClass(/is-open/);
+}
+
+async function revealThread(page: Page, id: string): Promise<void> {
+  await showSidebar(page);
+  const row = page.getByTestId(`thread-row-${id}`);
+  if (!(await row.isVisible().catch(() => false))) {
+    await page.getByTestId("sidebar-tab-bots").click();
+  }
+  await expect(row).toBeVisible();
+}
+
+async function openBot(page: Page, id: string): Promise<void> {
+  await revealThread(page, id);
+  await page.getByTestId(`thread-row-${id}`).locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Helper Bot");
+}
+
+function hasCall(hub: MockHub, name: string): boolean {
+  return hub.calls.some((call) => call.name === name);
+}
+
+test("shows the Group description, visual members, round progress and editable policy", async ({ page }) => {
+  await boot(page);
+  await revealThread(page, "t2");
+  await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
+  await expect(page.getByTestId("thread-group-description")).toHaveText("Review the diff before it ships");
+  await expect(page.getByTestId("round-strip")).toBeVisible();
+  await expect(page.getByTestId("round-progress")).toHaveText("1/2");
+  await expect(page.getByTestId("round-strip")).toContainText("Ada");
+
+  await page.getByTestId("thread-members").click();
+  await expect(page.getByTestId("thread-members-panel")).toBeVisible();
+  await expect(page.getByTestId("group-member-member-ada")).toContainText("codex");
+  await expect(page.getByTestId("group-member-member-lin")).toBeVisible();
+  await page.getByTestId("group-member-close").click();
+
+  await page.getByTestId("thread-policy").click();
+  await expect(page.getByTestId("thread-policy-panel")).toBeVisible();
+  await expect(page.getByTestId("group-policy-description")).toHaveValue("Review the diff before it ships");
+  await expect(page.getByTestId("group-policy-roundtable-toggle")).toBeChecked();
+  await expect(page.getByTestId("group-policy-rounds")).toHaveValue("2");
+});
+
+test("starts from a Bot starter prompt and opens its edit panel", async ({ page, hub }) => {
+  const created = hub.handle("threads.create", {
+    kind: "direct",
+    title: "Helper Bot",
+    agent: "codex",
+    instanceId: "local",
+  }) as { thread: { id: string } };
+  await boot(page);
+  await openBot(page, created.thread.id);
+  await expect(page.getByTestId("bot-empty-state")).toBeVisible();
+  await expect(page.getByTestId("bot-starters")).toContainText("Introduce yourself");
+  await expect(page.getByTestId("bot-starters")).toContainText("Plan a task");
+
+  await page.locator('[data-test^="bot-starter-"]').first().click();
+  await expect.poll(() => hasCall(hub, "turns.send")).toBe(true);
+
+  await page.getByTestId("thread-persona").click();
+  await expect(page.getByTestId("thread-persona-panel")).toBeVisible();
+  await expect(page.getByTestId("bot-edit-name")).toHaveValue("Helper Bot");
+  await expect(page.getByTestId("bot-edit-save")).toBeVisible();
+});

@@ -17,6 +17,7 @@ const emit = defineEmits<{ dismiss: [] }>();
 const { t } = useI18n();
 const card = ref<HTMLElement | null>(null);
 const style = ref<Record<string, string>>({ visibility: "hidden" });
+let pointerListenerTimer: ReturnType<typeof setTimeout> | undefined;
 
 const rows = computed(() => {
   const usage = props.usage;
@@ -66,9 +67,14 @@ onMounted(() => {
   reposition();
   window.addEventListener("keydown", onKey);
   window.addEventListener("resize", reposition);
-  setTimeout(() => document.addEventListener("pointerdown", onDocPointer), 0);
+  pointerListenerTimer = setTimeout(() => {
+    pointerListenerTimer = undefined;
+    document.addEventListener("pointerdown", onDocPointer);
+  }, 0);
 });
 onBeforeUnmount(() => {
+  if (pointerListenerTimer !== undefined) clearTimeout(pointerListenerTimer);
+  pointerListenerTimer = undefined;
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("resize", reposition);
   document.removeEventListener("pointerdown", onDocPointer);

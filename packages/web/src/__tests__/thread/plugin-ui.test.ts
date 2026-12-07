@@ -229,6 +229,7 @@ describe("PluginUIHost", () => {
     const scope = { instanceId: "i1", threadId: "t2" };
     store.ensurePane(scope);
     store.pane(scope)!.thread = makeThread({ id: "t2", title: "Empty" });
+    store.pane(scope)!.timelineLoaded = true;
     const wrapper = mount(ThreadPane, {
       props: { scope, store, autoLoad: false },
       global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },

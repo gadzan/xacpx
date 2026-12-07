@@ -21,10 +21,15 @@ import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
-import { avatarForThread, rememberThreadAvatar, threadAvatarMembers, threadSettings, type BotAvatarState } from "../lib/bot-avatar-state";
-import type { BotAvatarConfig } from "../lib/bot-avatar/types";
-import BotAvatarEditor from "../components/BotAvatarEditor.vue";
+import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../lib/bot-avatar-state";
+import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
+import BotEditPanel from "../components/BotEditPanel.vue";
+import BotRemovalDialog from "../components/BotRemovalDialog.vue";
+import BotEmptyState from "../components/BotEmptyState.vue";
+import GroupMemberPanel from "../components/GroupMemberPanel.vue";
+import GroupPolicyPanel from "../components/GroupPolicyPanel.vue";
+import RoundStrip from "../components/RoundStrip.vue";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -32,7 +37,10 @@ const props = defineProps<{
   autoLoad?: boolean;
   locale?: ThreadLocale | string;
 }>();
-const emit = defineEmits<{ open: [scope: ThreadScope] }>();
+const emit = defineEmits<{
+  open: [scope: ThreadScope];
+  removed: [scope: ThreadScope];
+}>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -43,8 +51,9 @@ const showPolicy = ref(false);
 const showPersona = ref(false);
 const showTopic = ref(false);
 const showWorktree = ref(false);
-const showRoundtable = ref(false);
 const showTrace = ref(false);
+const policyFocus = ref<"policy" | "roundtable">("policy");
+const showRemoval = ref(false);
 const traceLoading = ref(false);
 const traceRunId = ref<string | null>(null);
 const topicTitle = ref("");
@@ -52,12 +61,7 @@ const inheritTopicMembers = ref(true);
 const selectedTopicMemberIds = ref<string[]>([]);
 const topicBusy = ref(false);
 const topicError = ref<string | null>(null);
-const personaDraft = ref("");
-const instructionsDraft = ref("");
-const avatarDraft = ref<BotAvatarConfig | undefined>();
-const avatarPreviewState = ref<BotAvatarState>("idle");
-const personaBusy = ref(false);
-const personaError = ref<string | null>(null);
+
 const composer = ref<InstanceType<typeof ThreadComposer> | null>(null);
 const showUsage = ref(false);
 const usageAnchor = ref<{ top: number; left: number; width: number; height: number } | null>(null);
@@ -114,6 +118,25 @@ const canCreateTopic = computed(() => Boolean(
   && (inheritTopicMembers.value || selectedTopicMembers.value.length > 0),
 ));
 const timelineEvents = computed(() => pane.value?.events ?? []);
+const parentBotDisabled = computed(() => {
+  const parentId = pane.value?.thread?.kind === "topic" ? pane.value.thread.parentThreadId : undefined;
+  if (!parentId) return false;
+  const parent = store.threadsForKinds(props.scope.instanceId, ["direct", "group"])
+    .find((thread) => thread.id === parentId);
+  if (!parent) return false;
+  return botDisabled(parent, store.pane({ instanceId: props.scope.instanceId, threadId: parentId })?.events ?? []);
+});
+const botDisabledState = computed(() => Boolean(pane.value?.thread && (
+  ((kind.value === "direct" || kind.value === "group") && botDisabled(pane.value.thread, pane.value.events))
+  || parentBotDisabled.value
+)));
+const botEmpty = computed(() => Boolean(pane.value?.thread
+  && kind.value === "direct"
+  && pane.value.timelineLoaded
+  && !pane.value.events.some((event) => event.kind === "message")));
+const currentGroupDescription = computed(() => pane.value?.thread && kind.value === "group"
+  ? groupDescription(pane.value.thread, pane.value.events)
+  : "");
 const { usage, source: usageSource } = useThreadUsage(
   store,
   computed(() => props.scope),
@@ -222,6 +245,12 @@ watch(
   () => [props.scope.instanceId, props.scope.threadId],
   (_next, previous) => {
     if (previous) store.closePane({ instanceId: previous[0]!, threadId: previous[1]! });
+    showMembers.value = false;
+    showPolicy.value = false;
+    showPersona.value = false;
+    showTopic.value = false;
+    showWorktree.value = false;
+    showRemoval.value = false;
     store.openPane(props.scope);
     void refresh();
   },
@@ -373,34 +402,22 @@ async function loadOlderTrace(): Promise<void> {
 
 function togglePersona(): void {
   showPersona.value = !showPersona.value;
-  if (!showPersona.value || !pane.value?.thread) return;
-  const settings = threadSettings(pane.value.thread, pane.value.events);
-  personaDraft.value = typeof settings.persona === "string" ? settings.persona : "";
-  instructionsDraft.value = typeof settings.instructions === "string" ? settings.instructions : "";
-  avatarDraft.value = avatarForThread(pane.value.thread, pane.value.events);
-  avatarPreviewState.value = "idle";
-  personaError.value = null;
 }
 
-async function savePersona(): Promise<void> {
-  if (!pane.value?.thread || personaBusy.value) return;
-  personaBusy.value = true;
-  personaError.value = null;
-  try {
-    const updated = await store.updateThread(props.scope, {
-      settings: {
-        persona: personaDraft.value,
-        instructions: instructionsDraft.value,
-        avatar: avatarDraft.value ? { ...avatarDraft.value } : null,
-      },
-    });
-    rememberThreadAvatar(updated.id, avatarDraft.value, updated.revision);
-    await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
-  } catch (error) {
-    personaError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    personaBusy.value = false;
-  }
+function togglePolicy(focus: "policy" | "roundtable"): void {
+  const sameSection = policyFocus.value === focus;
+  policyFocus.value = focus;
+  showPolicy.value = showPolicy.value && sameSection ? false : true;
+}
+
+async function sendStarter(text: string): Promise<void> {
+  await send({ text });
+}
+
+function botRemoved(): void {
+  showRemoval.value = false;
+  showPersona.value = false;
+  emit("removed", props.scope);
 }
 
 async function createTopic(): Promise<void> {
@@ -448,6 +465,8 @@ async function createTopic(): Promise<void> {
       :driver="store.driverFor(scope)"
       :members="avatarMembers"
       :execution-label="executionLabel"
+      :description="currentGroupDescription"
+      :bot-disabled="botDisabledState"
       :switch-pending="pane?.switchPending ?? null"
       :switch-error="pane?.switchError ?? pane?.error ?? null"
       :usage="usage"
@@ -459,11 +478,11 @@ async function createTopic(): Promise<void> {
       @fork="fork"
       @clear="clear"
       @members="showMembers = !showMembers"
-      @policy="showPolicy = !showPolicy"
+      @policy="togglePolicy('policy')"
       @persona="togglePersona"
       @topic="showTopic = !showTopic"
       @worktree="showWorktree = !showWorktree"
-      @roundtable="showRoundtable = !showRoundtable"
+      @roundtable="togglePolicy('roundtable')"
       @trace="openTrace"
       :locale="locale"
     />
@@ -487,6 +506,14 @@ async function createTopic(): Promise<void> {
       :owner-instance-id="scope.instanceId"
       :instance-name="(id) => store.instanceNameFor(id)"
       @cancel="cancelSwitch"
+    />
+    <RoundStrip
+      v-if="kind === 'group' && pane?.thread"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :events="pane.events"
+      :locale="locale"
     />
     <PeerChipGroup
       v-if="kind === 'group' && avatarMembers.length"
@@ -512,28 +539,16 @@ async function createTopic(): Promise<void> {
       {{ pane.timelineError }}
     </p>
 
-    <aside v-if="showPersona" class="thread-pane-panel" data-test="thread-persona-panel">
-      <h2>{{ t('persona') }}</h2>
-      <p class="thread-pane-muted">{{ pane?.thread?.profileId ?? "No profile attached." }}</p>
-      <div class="thread-persona-form">
-        <label class="thread-field">
-          <span>{{ t('persona') }}</span>
-          <input v-model="personaDraft" data-test="thread-persona-draft" />
-        </label>
-        <label class="thread-field">
-          <span>{{ t('instructions') }}</span>
-          <textarea v-model="instructionsDraft" data-test="thread-persona-instructions" rows="4" />
-        </label>
-        <div class="thread-field" data-test="thread-persona-avatar">
-          <span>{{ t('avatar') }}</span>
-          <BotAvatarEditor v-model="avatarDraft" :driver="store.driverFor(scope)" :name="pane?.thread?.title || pane?.thread?.profileId" :preview-state="avatarPreviewState" @update:preview-state="avatarPreviewState = $event" />
-        </div>
-        <p v-if="personaError" class="thread-pane-error" role="alert" data-test="thread-persona-error">{{ personaError }}</p>
-        <button type="button" class="thread-persona-save" data-test="thread-persona-save" :disabled="personaBusy" @click="savePersona">
-          {{ personaBusy ? t('creating') : t('settings') }}
-        </button>
-      </div>
-    </aside>
+    <BotEditPanel
+      v-if="showPersona && pane?.thread && kind === 'direct'"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :events="pane.events"
+      :locale="locale"
+      @close="showPersona = false"
+      @remove="showRemoval = true"
+    />
 
     <aside v-if="showTopic" class="thread-pane-panel" data-test="thread-topic-panel">
       <h2>Topics</h2>
@@ -578,33 +593,50 @@ async function createTopic(): Promise<void> {
       <p class="thread-pane-muted">{{ pane?.thread?.workspaceId ?? "No worktree attached." }}</p>
     </aside>
 
-    <aside v-if="showRoundtable" class="thread-pane-panel" data-test="thread-roundtable-panel">
-      <h2>Roundtable</h2>
-      <p class="thread-pane-muted">Roundtable turns appear as trace events in this timeline.</p>
-    </aside>
+    <GroupMemberPanel
+      v-if="showMembers && pane?.thread && (kind === 'group' || kind === 'topic')"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :events="pane.events"
+      :locale="locale"
+      @close="showMembers = false"
+    />
 
-    <aside v-if="showMembers" class="thread-pane-panel" data-test="thread-members-panel">
-      <h2>Participants</h2>
-      <p v-if="!pane?.members.length" class="thread-pane-muted">No participants loaded.</p>
-      <ul v-else>
-        <li v-for="member in pane.members" :key="member.id">
-          {{ member.profileId }} · {{ member.role }}{{ member.enabled ? "" : " · disabled" }}
-        </li>
-      </ul>
-    </aside>
-
-    <aside v-if="showPolicy" class="thread-pane-panel" data-test="thread-policy-panel">
-      <h2>Policy</h2>
-      <p v-if="!pane?.policy" class="thread-pane-muted">No policy loaded.</p>
+    <GroupPolicyPanel
+      v-if="showPolicy && pane?.thread && kind === 'group'"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :policy="pane.policy ?? null"
+      :events="pane.events"
+      :locale="locale"
+      :focus="policyFocus"
+      @close="showPolicy = false"
+    />
+    <aside v-else-if="showPolicy && pane?.thread" class="thread-pane-panel" data-test="thread-policy-panel">
+      <h2>{{ t('policy') }}</h2>
+      <p v-if="!pane.policy" class="thread-pane-muted">No policy loaded.</p>
       <dl v-else>
-        <dt>Routing</dt><dd>{{ pane.policy.routing }}</dd>
-        <dt>Collaboration</dt><dd>{{ pane.policy.collaboration }}</dd>
-        <dt>Memory</dt><dd>{{ pane.policy.memory }}</dd>
-        <dt>Isolation</dt><dd>{{ pane.policy.isolation }}</dd>
+        <dt>{{ t('routing') }}</dt><dd>{{ pane.policy.routing }}</dd>
+        <dt>{{ t('collaboration') }}</dt><dd>{{ pane.policy.collaboration }}</dd>
+        <dt>{{ t('memory') }}</dt><dd>{{ pane.policy.memory }}</dd>
+        <dt>{{ t('isolation') }}</dt><dd>{{ pane.policy.isolation }}</dd>
       </dl>
+      <button type="button" class="thread-persona-save" @click="showPolicy = false">{{ t('cancel') }}</button>
     </aside>
 
-    <PluginSlot v-if="!pane?.events.length" name="pane.empty" :context="{ scope, thread: pane?.thread ?? undefined }" />
+    <BotEmptyState
+      v-if="botEmpty && pane?.thread"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :events="pane.events"
+      :disabled="botDisabledState"
+      :locale="locale"
+      @starter="sendStarter"
+    />
+    <PluginSlot v-else-if="pane?.timelineLoaded && !pane.events.some((event) => event.kind === 'message')" name="pane.empty" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <div class="thread-pane-transcript">
       <ThreadTimeline
         :events="pane?.events ?? []"
@@ -642,7 +674,7 @@ async function createTopic(): Promise<void> {
       :thread="pane?.thread ?? undefined"
       :draft-key="`${scope.instanceId}:${scope.threadId}`"
       :locale="locale"
-      :disabled="!pane?.thread"
+      :disabled="!pane?.thread || botDisabledState"
       :placeholder="kind === 'direct' ? t('directComposerPlaceholder') : undefined"
       :streaming="!!activeTurn"
       :store="store"
@@ -653,6 +685,16 @@ async function createTopic(): Promise<void> {
       @stop="stopAll"
       @stop-all="stopAll"
       @commands-needed="store.loadCommands(scope.instanceId)"
+    />
+
+    <BotRemovalDialog
+      v-if="showRemoval && pane?.thread"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :locale="locale"
+      @close="showRemoval = false"
+      @removed="botRemoved"
     />
 
     <ThreadTraceDrawer

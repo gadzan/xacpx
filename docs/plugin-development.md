@@ -847,7 +847,7 @@ Set `create: false` instead of `{ label: "New bot" }` to hide the Direct creatio
 
 Advanced workbench components can read the injected host's `kindRegistry`, call `adapterFor(kind)`, or observe `creatableKinds`; standalone components fall back to the default registry.
 
-### The 20 named slots
+### The 24 named slots
 
 | Area | Slot names |
 |---|---|
@@ -856,9 +856,10 @@ Advanced workbench components can read the injected host's `kindRegistry`, call 
 | Thread pane | `pane.header.actions`, `pane.banner`, `pane.empty` |
 | Timeline | `timeline.before`, `timeline.message-actions`, `timeline.after` |
 | Composer | `composer.above`, `composer.toolbar`, `composer.below` |
+| Bot and Group | `bot.empty`, `bot.starters`, `group.members`, `group.round-strip` |
 | Drawers and whole views | `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view` |
 
-`timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread slots receive the active `{ scope, thread }`. The host merges that context with `ui.getState()`.
+`timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread slots receive the active `{ scope, thread }`; `group.members` also receives `members`, and `group.round-strip` receives the current `round` state. The host merges that context with `ui.getState()`.
 
 ### Failure isolation and recovery
 

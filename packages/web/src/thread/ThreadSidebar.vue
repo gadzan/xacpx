@@ -10,9 +10,12 @@ import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
+import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
 import { loadPinnedThreads, loadReadSequences, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
+import BotRemovalDialog from "../components/BotRemovalDialog.vue";
+import GroupRemovalDialog from "../components/GroupRemovalDialog.vue";
 
 type NavMode = "sessions" | "bots";
 type SessionGroup = {
@@ -22,7 +25,8 @@ type SessionGroup = {
   active: Thread[];
   archived: Thread[];
 };
-type BotEntry = { thread: Thread; depth: number };
+type BotEntry = { thread: Thread; depth: number; disabled: boolean };
+type RemovalTarget = { instanceId: string; thread: Thread };
 
 const props = defineProps<{
   store?: ThreadEngine;
@@ -33,6 +37,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [payload: { scope: ThreadScope; split: boolean }];
   create: [payload: { instanceId: string; kind: ThreadKind }];
+  removed: [scope: ThreadScope];
 }>();
 
 const PAGE_SIZE = 50;
@@ -47,6 +52,9 @@ let modePinned = false;
 const expanded = ref<Record<string, boolean>>({});
 const groupExpanded = ref<Record<string, boolean>>({});
 const archiveExpanded = ref<Record<string, boolean>>({});
+const disabledExpanded = ref<Record<string, boolean>>({});
+const removalFor = ref<RemovalTarget | null>(null);
+const restoringKey = ref<string | null>(null);
 const renamingKey = ref<string | null>(null);
 const renameDraft = ref("");
 const deleteKey = ref<string | null>(null);
@@ -275,14 +283,69 @@ function botEntries(instanceId: string): BotEntry[] {
     || !byId.has(thread.parentThreadId));
   const entries: BotEntry[] = [];
   const seen = new Set<string>();
-  const append = (thread: Thread, depth: number): void => {
+  const append = (thread: Thread, depth: number, inheritedDisabled: boolean): void => {
     if (seen.has(thread.id)) return;
     seen.add(thread.id);
-    entries.push({ thread, depth });
-    for (const child of sortThreads(instanceId, children.get(thread.id) ?? [])) append(child, depth + 1);
+    const ownDisabled = thread.kind !== "topic" && botDisabled(thread, threadEvents(instanceId, thread));
+    const disabled = inheritedDisabled || ownDisabled;
+    entries.push({ thread, depth, disabled });
+    for (const child of sortThreads(instanceId, children.get(thread.id) ?? [])) append(child, depth + 1, disabled);
   };
-  for (const root of sortThreads(instanceId, roots, true)) append(root, root.kind === "topic" ? 1 : 0);
+  for (const root of sortThreads(instanceId, roots, true)) append(root, root.kind === "topic" ? 1 : 0, false);
   return entries;
+}
+
+function activeBotChain(instanceId: string): Set<string> {
+  const chain = new Set<string>();
+  const all = store.threadsForKinds(instanceId, SIDEBAR_KINDS);
+  let current = props.activeScope?.instanceId === instanceId
+    ? all.find((thread) => thread.id === props.activeScope?.threadId)
+    : undefined;
+  while (current) {
+    chain.add(current.id);
+    current = current.parentThreadId ? all.find((thread) => thread.id === current?.parentThreadId) : undefined;
+  }
+  return chain;
+}
+
+function enabledBotEntries(instanceId: string): BotEntry[] {
+  const chain = activeBotChain(instanceId);
+  return botEntries(instanceId).filter((entry) => !entry.disabled || chain.has(entry.thread.id));
+}
+
+function disabledBotEntries(instanceId: string): BotEntry[] {
+  const chain = activeBotChain(instanceId);
+  return botEntries(instanceId).filter((entry) => entry.disabled && !chain.has(entry.thread.id));
+}
+
+function disabledRootCount(instanceId: string): number {
+  return disabledBotEntries(instanceId).filter((entry) => entry.thread.kind !== "topic").length;
+}
+
+function isDisabledExpanded(key: string): boolean {
+  return disabledExpanded.value[key] === true;
+}
+
+function toggleDisabledBots(key: string): void {
+  disabledExpanded.value = { ...disabledExpanded.value, [key]: !isDisabledExpanded(key) };
+}
+
+async function restoreBot(instanceId: string, thread: Thread): Promise<void> {
+  const key = threadKey(instanceId, thread);
+  if (restoringKey.value) return;
+  restoringKey.value = key;
+  error.value = null;
+  try {
+    const result = await setBotDisabled(store, { instanceId, threadId: thread.id, disabled: false });
+    if (!result.ok && !result.unavailable) throw new Error(result.message);
+    if (!result.ok) await store.updateThread({ instanceId, threadId: thread.id }, { settings: { botDisabled: false, disabled: false } });
+    await store.loadThread({ instanceId, threadId: thread.id });
+    listRevision.value += 1;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    restoringKey.value = null;
+  }
 }
 
 function threadKey(instanceId: string, thread: Thread): string {
@@ -403,6 +466,11 @@ async function toggleArchive(instanceId: string, thread: Thread): Promise<void> 
 }
 
 async function confirmDelete(instanceId: string, thread: Thread): Promise<void> {
+  if (thread.kind === "direct" || thread.kind === "group") {
+    deleteKey.value = null;
+    removalFor.value = { instanceId, thread };
+    return;
+  }
   const key = threadKey(instanceId, thread);
   if (deleteKey.value !== key) {
     deleteKey.value = key;
@@ -415,6 +483,13 @@ async function confirmDelete(instanceId: string, thread: Thread): Promise<void> 
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   }
+}
+
+function removalFinished(): void {
+  const target = removalFor.value;
+  removalFor.value = null;
+  listRevision.value += 1;
+  if (target) emit("removed", { instanceId: target.instanceId, threadId: target.thread.id });
 }
 
 function chooseCreate(instanceId: string, kind: ThreadKind): void {
@@ -808,9 +883,11 @@ onBeforeUnmount(() => {
 
             <template v-if="isExpanded(instanceId)">
               <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <p v-else-if="!enabledBotEntries(instanceId).length && !disabledRootCount(instanceId)" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <p v-else-if="!enabledBotEntries(instanceId).length" class="thread-instance-empty" data-test="all-bots-disabled">{{ t('allBotsDisabled') }}</p>
               <ul class="thread-list">
                 <ThreadSidebarRow
-                  v-for="entry in botEntries(instanceId)"
+                  v-for="entry in enabledBotEntries(instanceId)"
                   :key="entry.thread.id"
                   :instance-id="instanceId"
                   :thread="entry.thread"
@@ -828,8 +905,10 @@ onBeforeUnmount(() => {
                   :renaming="renamingKey === threadKey(instanceId, entry.thread)"
                   :rename-draft="renameDraft"
                   :delete-confirm="deleteKey === threadKey(instanceId, entry.thread)"
+                  :disabled="entry.disabled"
                   :locale="locale"
                   @open="open(instanceId, entry.thread, $event)"
+                  @restore="restoreBot(instanceId, entry.thread)"
                   @rename="beginRename(instanceId, entry.thread)"
                   @rename-update="renameDraft = $event"
                   @rename-commit="commitRename(instanceId, entry.thread)"
@@ -850,6 +929,43 @@ onBeforeUnmount(() => {
                   </template>
                 </ThreadSidebarRow>
               </ul>
+              <div v-if="disabledRootCount(instanceId)" class="thread-disabled-bots" data-test="disabled-bots">
+                <button
+                  type="button"
+                  class="thread-disabled-toggle"
+                  data-test="disabled-bots-toggle"
+                  :aria-expanded="isDisabledExpanded(`disabled:${instanceId}`)"
+                  @click="toggleDisabledBots(`disabled:${instanceId}`)"
+                >
+                  <ChevronRight :size="13" :class="{ rotated: isDisabledExpanded(`disabled:${instanceId}`) }" />
+                  {{ t('disabledBots') }} ({{ disabledRootCount(instanceId) }})
+                </button>
+                <ul v-if="isDisabledExpanded(`disabled:${instanceId}`)" class="thread-list thread-disabled-list" data-test="disabled-bots-list">
+                  <ThreadSidebarRow
+                    v-for="entry in disabledBotEntries(instanceId)"
+                    :key="entry.thread.id"
+                    :instance-id="instanceId"
+                    :thread="entry.thread"
+                    :store="store"
+                    :active="isActive(instanceId, entry.thread)"
+                    :pinned="isPinned(instanceId, entry.thread)"
+                    :depth="entry.depth"
+                    :kind-label="kindLabel(entry.thread.kind)"
+                    :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
+                    :members="groupMembers(instanceId, entry.thread)"
+                    :unread="0"
+                    :needs-you="0"
+                    :running="false"
+                    :renaming="false"
+                    :rename-draft="''"
+                    :delete-confirm="false"
+                    :disabled="true"
+                    :locale="locale"
+                    @open="open(instanceId, entry.thread, $event)"
+                    @restore="restoreBot(instanceId, entry.thread)"
+                  />
+                </ul>
+              </div>
               <button
                 v-if="botsHaveMore(instanceId)"
                 type="button"
@@ -865,6 +981,23 @@ onBeforeUnmount(() => {
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
     </PluginSlot>
+    <BotRemovalDialog
+      v-if="removalFor && removalFor.thread.kind === 'direct'"
+      :scope="{ instanceId: removalFor.instanceId, threadId: removalFor.thread.id }"
+      :store="store"
+      :thread="removalFor.thread"
+      :locale="locale"
+      @close="removalFor = null"
+      @removed="removalFinished"
+    />
+    <GroupRemovalDialog
+      v-else-if="removalFor && removalFor.thread.kind === 'group'"
+      :scope="{ instanceId: removalFor.instanceId, threadId: removalFor.thread.id }"
+      :store="store"
+      :thread="removalFor.thread"
+      @close="removalFor = null"
+      @removed="removalFinished"
+    />
   </aside>
 </template>
 
@@ -1142,6 +1275,31 @@ onBeforeUnmount(() => {
 }
 .thread-load-more:hover { color: var(--fg); background: var(--bg); }
 .thread-load-more:disabled { cursor: wait; opacity: 0.6; }
+.thread-disabled-bots {
+  margin-top: 0.375rem;
+  border-top: 1px dashed var(--border);
+  padding-top: 0.3125rem;
+}
+.thread-disabled-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0.3125rem 0.375rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  text-align: left;
+  cursor: pointer;
+}
+.thread-disabled-toggle:hover { background: var(--bg); color: var(--fg); }
+.thread-disabled-toggle .rotated { transform: rotate(90deg); }
+.thread-disabled-toggle svg { transition: transform 140ms ease; }
+.thread-disabled-list { opacity: 0.82; }
+@media (prefers-reduced-motion: reduce) { .thread-disabled-toggle svg { transition: none; } }
 .thread-row-context {
   position: absolute;
   z-index: 30;
