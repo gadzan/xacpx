@@ -110,9 +110,10 @@ onMounted(async () => {
   }
 });
 onMounted(() => {
+  // The store owns reconnect resync. Refreshing PluginUIHost here as well would
+  // bump its revision and remount plugin surfaces even when nothing changed.
   if (!safeMode && !authGate.value) void pluginHost.refresh();
   unsubscribePlugins = pluginHost.subscribe(() => {});
-  unsubscribeReconnect = store.onReconnect(() => { void pluginHost.refresh(); });
 });
 watch(authGate, (locked) => {
   if (locked) void pluginHost.sync([]);
@@ -173,7 +174,6 @@ let viewCleanup: (() => void) | undefined;
 let drawerCleanup: (() => void) | undefined;
 let rootCleanup: (() => void) | undefined;
 let unsubscribePlugins: (() => void) | undefined;
-let unsubscribeReconnect: (() => void) | undefined;
 
 watch(activeScope, (scope) => emit("active-scope", scope), { immediate: true });
 
@@ -373,7 +373,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onRootEscapeKey);
   unsubscribePlugins?.();
-  unsubscribeReconnect?.();
   viewCleanup?.();
   drawerCleanup?.();
   rootCleanup?.();

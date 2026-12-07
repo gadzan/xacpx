@@ -8,7 +8,9 @@ import type { VitePWAOptions } from "vite-plugin-pwa";
 // standalone window) and instant repeat loads via app-shell precache, NOT
 // offline data. Live data still needs the WS reconnect.
 export const pwaOptions: Partial<VitePWAOptions> = {
-  registerType: "autoUpdate",
+  // A new shell is prepared in the background, but the open workbench stays on
+  // the bundle it is already using until the user chooses to reload.
+  registerType: "prompt",
   // We register explicitly in main.ts so registration order is predictable.
   injectRegister: false,
   includeAssets: ["favicon.ico", "icon.svg", "mask-icon.svg", "apple-touch-icon-180x180.png"],
@@ -45,16 +47,8 @@ export const pwaOptions: Partial<VitePWAOptions> = {
     // Push handlers live in a classic-script island injected into the generated
     // SW: generateSW owns precaching; importScripts keeps our handlers unbundled.
     importScripts: ["/push-sw.js"],
-    // skipWaiting + clientsClaim are BOTH required for the autoUpdate flow to
-    // actually reload an open tab: vite-plugin-pwa's autoUpdate registerSW only
-    // reloads on the new worker's `activated` event, and a freshly-installed
-    // worker stays in "waiting" (never activating for an open tab) unless it
-    // calls skipWaiting() on install. We set injectRegister:false, which
-    // suppresses the plugin's automatic skipWaiting injection, so we must set it
-    // here ourselves — otherwise the periodic update check (see lib/pwa-update.ts)
-    // would download the new build but never reload to it.
-    skipWaiting: true,
-    clientsClaim: true,
+    // Deliberately do not enable skipWaiting/clientsClaim here. The new worker
+    // must stay waiting so an open tab is never silently taken over or reloaded.
     // Bundled font weights + main chunk can exceed the 2 MiB default.
     maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
   },

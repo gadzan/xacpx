@@ -1,14 +1,60 @@
-// A `registerType: "autoUpdate"` service worker silently activates + reloads the
-// page once the browser DISCOVERS a new worker — but discovery only happens on
-// navigation, on a manual reload, or via the browser's own ~24h check. A tab left
-// open therefore keeps serving the old bundle indefinitely. These checks force the
-// discovery: poll on an interval and whenever the tab becomes visible again, so an
-// open dashboard picks up a deploy within ~1 minute (or instantly on tab focus) and
-// autoUpdate reloads it.
+// A `registerType: "prompt"` service worker prepares an update without
+// taking over the open tab. These checks force discovery on an interval and when
+// the tab becomes visible again; `registerPwa` only records that an update is
+// ready, and the current page keeps running until the user reloads it.
 
 /** Minimal shape we need from a ServiceWorkerRegistration — keeps this testable. */
 export interface UpdatableRegistration {
   update: () => unknown;
+}
+
+export const PWA_UPDATE_READY_EVENT = "xacpx:pwa-update-ready";
+
+export interface PwaUpdateTarget {
+  document: { documentElement: { dataset: Record<string, string | undefined> } };
+  dispatchEvent(event: Event): boolean;
+}
+
+export interface PwaSwRegisterOptions {
+  immediate: boolean;
+  onNeedRefresh: () => void;
+  /** Overrides vite-plugin-pwa's fallback reload if the worker later takes control. */
+  onNeedReload: () => void;
+  onRegisteredSW: (swUrl: string, registration: UpdatableRegistration | undefined) => void;
+}
+
+export interface RegisterPwaOptions {
+  /** Test seam / host window. Defaults to the browser window when present. */
+  target?: PwaUpdateTarget;
+  /** Test seam; defaults to the periodic/visibility update checks. */
+  schedule?: typeof schedulePwaUpdateChecks;
+}
+
+/**
+ * Register the service worker without ever reloading the current document. The
+ * generated prompt-mode registrar falls back to `location.reload()` when a worker
+ * takes control unless `onNeedReload` is supplied, so both update callbacks only
+ * publish a non-interrupting ready signal.
+ */
+export function registerPwa(
+  registerSW: (options: PwaSwRegisterOptions) => unknown,
+  opts: RegisterPwaOptions = {},
+): unknown {
+  const markUpdateReady = () => {
+    const target = opts.target ?? (typeof window !== "undefined" ? window : undefined);
+    if (!target) return;
+    target.document.documentElement.dataset.pwaUpdateReady = "true";
+    target.dispatchEvent(new Event(PWA_UPDATE_READY_EVENT));
+  };
+
+  return registerSW({
+    immediate: true,
+    onNeedRefresh: markUpdateReady,
+    onNeedReload: markUpdateReady,
+    onRegisteredSW(_swUrl, registration) {
+      if (registration) (opts.schedule ?? schedulePwaUpdateChecks)(registration);
+    },
+  });
 }
 
 /** Minimal slice of `document` we use — narrow so a fake is assignable in tests

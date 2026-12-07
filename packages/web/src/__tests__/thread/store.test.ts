@@ -266,7 +266,13 @@ describe("thread store actions", () => {
         return { models: [{ modelId: payload.executionInstanceId === "i2" ? "remote-model" : "owner-model" }] };
       },
       "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
-      "remote.agents.list": () => ({ agents: [{ name: "claude", driver: "claude" }] }),
+      "remote.agents.list": () => ({ agents: [{
+        name: "claude",
+        driver: "claude",
+        configured: true,
+        installed: "builtin",
+        modelCandidates: ["sonnet", "opus"],
+      }] }),
       "workspaces.list": () => ({ workspaces: [makeWorkspace()] }),
     });
     const store = createThreadEngine(fake.client);
@@ -301,7 +307,13 @@ describe("thread store actions", () => {
       executionInstanceId: "i2",
     });
     await store.loadRemoteAgents("i2");
-    expect(store.remoteAgentsFor("i2")).toEqual([{ name: "claude", driver: "claude" }]);
+    expect(store.remoteAgentsFor("i2")).toEqual([{
+      name: "claude",
+      driver: "claude",
+      configured: true,
+      installed: "builtin",
+      modelCandidates: ["sonnet", "opus"],
+    }]);
   });
 
   it("does not call runtime models without a resolved agent/workspace", async () => {
@@ -451,6 +463,36 @@ describe("thread store actions", () => {
       { instanceId: "local", online: true, capabilities: [] },
       makeRuntimeStatus("remote"),
     ]);
+    expect(store.instanceNameFor("local")).toBe("This machine");
+  });
+
+  it("merges Relay instance names with host names and falls back to the instance id", async () => {
+    const uuid = "d47b4c36-14a2-43b4-a611-7eda04a8fdf3";
+    const fake = fakeClient(
+      {
+        "remote.instances.list": () => ({
+          instances: [
+            { instanceId: uuid, online: true, capabilities: [], name: "Gadzan-LEGION" },
+            { instanceId: "remote-2", online: true, capabilities: [] },
+          ],
+        }),
+      },
+      {
+        config: async () => ({ hostMode: "relay" }),
+        instances: async () => ({
+          instances: [
+            { id: uuid, name: "Host copy", online: true },
+            { id: "remote-2", name: "Office-Runner", online: true },
+          ],
+        }),
+      },
+    );
+    const store = createThreadEngine(fake.client);
+
+    await store.loadRemoteInstances();
+    expect(store.instanceNameFor(uuid)).toBe("Gadzan-LEGION");
+    expect(store.instanceNameFor("remote-2")).toBe("Office-Runner");
+    expect(store.instanceNameFor("missing")).toBe("missing");
   });
 
   it("keeps a remote local entry and does not duplicate it", async () => {
@@ -498,7 +540,7 @@ describe("thread store actions", () => {
     expect(store.pane(scopeA)).toBeUndefined();
   });
 
-  it("refreshes open panes after the realtime socket returns and clears auth after a token", async () => {
+  it("refreshes open panes after the realtime socket returns without replacing them", async () => {
     const fake = fakeClient({
       "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Scoped" }) }),
       "threads.timeline.get": () => ({
@@ -508,17 +550,26 @@ describe("thread store actions", () => {
         revision: 1,
       }),
       "interactions.list": () => ({ interactions: [] }),
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "plugins.list": () => ({ plugins: [] }),
     });
     const store = createThreadEngine(fake.client);
     store.ensurePane(scopeA);
+    await store.loadThread(scopeA);
+    await store.loadTimeline(scopeA);
+    const paneBefore = store.pane(scopeA);
     fake.calls.length = 0;
+
     fake.reconnect();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(fake.calls.map((entry) => entry.name)).toEqual(expect.arrayContaining([
       "threads.get",
       "threads.timeline.get",
       "interactions.list",
+      "remote.instances.list",
+      "plugins.list",
     ]));
+    expect(store.pane(scopeA)).toBe(paneBefore);
     expect(store.pane(scopeA)?.events.map((event) => event.id)).toEqual(["event-t1-1"]);
 
     fake.unauthorized();

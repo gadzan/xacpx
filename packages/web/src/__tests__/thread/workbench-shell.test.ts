@@ -200,6 +200,47 @@ describe("WorkbenchShell", () => {
     expect(wrapper.get('[data-test="thread-dialog-instance"]').element as HTMLSelectElement).toHaveProperty("value", "i1");
   });
 
+  it("keeps an open pane and create dialog stable across a realtime reconnect", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+      "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
+      "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Ship" }) }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+      "interactions.list": () => ({ interactions: [] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "plugins.list": () => ({ plugins: [] }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: {
+        store,
+        initialPanes: [{ instanceId: "i1", threadId: "t1" }],
+        autoLoad: false,
+      },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="workbench-new"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-dialog-title"]').setValue("unfinished draft");
+    const paneBefore = wrapper.get('[data-test="workbench-pane-0"]').element;
+    const pluginListsBefore = fake.calls.filter((call) => call.name === "plugins.list").length;
+    const catalogCallsBefore = fake.calls.filter((call) => call.name === "plugin.market.catalog").length;
+
+    fake.reconnect();
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="workbench-pane-0"]').element).toBe(paneBefore);
+    expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="thread-dialog-title"]').element as HTMLInputElement).value).toBe("unfinished draft");
+    expect(fake.calls.filter((call) => call.name === "plugins.list")).toHaveLength(pluginListsBefore + 1);
+    expect(fake.calls.filter((call) => call.name === "plugin.market.catalog")).toHaveLength(catalogCallsBefore);
+  });
+
   it("emits active-scope for host integrations", async () => {
     const { wrapper } = await mountShell();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
