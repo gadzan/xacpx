@@ -26,6 +26,28 @@ export interface PluginRenderContext {
   [key: string]: unknown;
 }
 
+export interface TimelineCardContext extends PluginRenderContext {
+  /** Normalized trace part (or the event payload for non-trace events). */
+  part?: unknown;
+  /** `prompt.tool_event`, `prompt.plan`, a custom plugin event type, etc. */
+  streamType?: string;
+  /** Lifecycle/switch action when the protocol normalizes the event kind. */
+  action?: string;
+}
+
+export interface TimelineCardRegistration {
+  id: string;
+  match: (event: ThreadEvent, ctx: TimelineCardContext) => boolean;
+  priority?: number;
+  render: PluginRender;
+}
+
+export interface TimelineCardMatch {
+  pluginId: string;
+  id: string;
+  render: PluginRender;
+}
+
 export type PluginRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void);
 export type RootAppRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void) | Promise<void | (() => void)>;
 
@@ -54,6 +76,13 @@ export interface WorkbenchUI {
   effect(cleanup: () => void): void;
   replaceApp(render: RootAppRender): void;
   registerThreadKind(registration: ThreadKindRegistration): () => void;
+  registerTimelineCard(card: TimelineCardRegistration): () => void;
+}
+
+interface TimelineCardRecord extends TimelineCardRegistration {
+  pluginId: string;
+  order: number;
+  runs: Map<HTMLElement, Array<() => void>>;
 }
 
 interface Registration {
@@ -69,6 +98,7 @@ interface ActivePlugin {
   scope: EffectScope;
   cleanups: Array<() => void>;
   registrations: Registration[];
+  timelineCards: TimelineCardRecord[];
   rootApp: RootAppTakeover | null;
   disposed: boolean;
 }
@@ -152,6 +182,8 @@ export class PluginUIHost {
   private readonly onRepair?: PluginUIHostOptions["onRepair"];
   private readonly active = new Map<string, ActivePlugin>();
   private readonly channels = new Map<string, Registration[]>();
+  private readonly timelineCards: TimelineCardRecord[] = [];
+  private nextTimelineCardOrder = 0;
   private readonly listeners = new Map<string, Set<(payload?: unknown) => void>>();
   private readonly toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private nextToast = 0;
@@ -247,6 +279,7 @@ export class PluginUIHost {
       scope: effectScope(),
       cleanups: [],
       registrations: [],
+      timelineCards: [],
       rootApp: null,
       disposed: false,
     };
@@ -305,6 +338,7 @@ export class PluginUIHost {
       }
       registration.runs.clear();
     }
+    for (const card of record.timelineCards) this.removeTimelineCard(card);
     for (const cleanup of record.cleanups.reverse()) {
       try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
     }
@@ -387,6 +421,80 @@ export class PluginUIHost {
         this.revision.value += 1;
         return unregister;
       },
+      registerTimelineCard: (card) => {
+        if (this.safeMode || record.disposed) return () => {};
+        const entry: TimelineCardRecord = {
+          ...card,
+          pluginId: record.manifest.id,
+          order: ++this.nextTimelineCardOrder,
+          runs: new Map(),
+        };
+        this.timelineCards.push(entry);
+        record.timelineCards.push(entry);
+        this.revision.value += 1;
+        return () => this.removeTimelineCard(entry);
+      },
+    };
+  }
+
+  private removeTimelineCard(card: TimelineCardRecord): void {
+    const index = this.timelineCards.indexOf(card);
+    if (index < 0) return;
+    this.timelineCards.splice(index, 1);
+    for (const cleanups of card.runs.values()) {
+      for (const cleanup of cleanups.reverse()) {
+        try { cleanup(); } catch (error) { console.error("plugin timeline cleanup failed", error); }
+      }
+    }
+    card.runs.clear();
+    this.revision.value += 1;
+  }
+
+  matchTimelineCard(event: ThreadEvent, ctx: TimelineCardContext): TimelineCardMatch | null {
+    const candidates = this.timelineCards
+      .slice()
+      .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0) || left.order - right.order);
+    for (const card of candidates) {
+      try {
+        if (card.match(event, ctx)) return card;
+      } catch (error) {
+        console.error("plugin timeline match failed", error);
+      }
+    }
+    return null;
+  }
+
+  renderTimelineCard(card: TimelineCardMatch, el: HTMLElement, ctx: TimelineCardContext): () => void {
+    const record = this.timelineCards.find((entry) => entry === card);
+    if (!record) return () => {};
+    el.replaceChildren();
+    const mount = document.createElement("div");
+    mount.className = "xacpx-plugin-mount xacpx-timeline-card-mount";
+    mount.dataset.plugin = record.pluginId;
+    mount.dataset.timelineCard = record.id;
+    el.append(mount);
+    const run: Array<() => void> = [];
+    record.runs.set(mount, run);
+    try {
+      const cleanup = record.render(mount, ctx);
+      if (typeof cleanup === "function") {
+        let done = false;
+        run.push(() => { if (done) return; done = true; cleanup(); });
+      }
+    } catch (error) {
+      for (const cleanup of run.reverse()) {
+        try { cleanup(); } catch (cleanupError) { console.error("plugin timeline cleanup failed", cleanupError); }
+      }
+      record.runs.delete(mount);
+      mount.remove();
+      throw error;
+    }
+    return () => {
+      for (const cleanup of run.reverse()) {
+        try { cleanup(); } catch (error) { console.error("plugin timeline cleanup failed", error); }
+      }
+      record.runs.delete(mount);
+      mount.remove();
     };
   }
 

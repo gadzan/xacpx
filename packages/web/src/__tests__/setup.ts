@@ -1,8 +1,10 @@
 // jsdom does not implement IndexedDB; the session tail cache depends on it.
 // `fake-indexeddb/auto` installs indexedDB/IDBKeyRange/etc. as globals.
 import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
 import { config, enableAutoUnmount } from "@vue/test-utils";
+import { resetTailCacheForTests } from "../lib/session-tail-cache";
 import { i18n } from "../i18n";
 
 // Install i18n globally for all component mounts. Default locale is "en", so
@@ -21,6 +23,10 @@ enableAutoUnmount(afterEach);
 // fake timers, which never deliver the queued traversal.
 beforeEach(async () => {
   if (vi.isFakeTimers()) return;
+  // The tail cache is a module singleton over IndexedDB. Give every test a
+  // fresh database so one test's cached tail never seeds the next one.
+  await resetTailCacheForTests();
+  (globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory();
   await new Promise((resolve) => setTimeout(resolve, 0));
   window.history.replaceState({}, "");
 });

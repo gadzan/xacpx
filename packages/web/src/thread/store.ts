@@ -26,6 +26,7 @@ import {
 } from "./client";
 import type { ConnectionLifecycleState, RpcRouting } from "./transport";
 import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
+import { dropTailCache, readTailCache, writeTailCache } from "../lib/session-tail-cache";
 
 export interface ThreadScope {
   instanceId: string;
@@ -100,6 +101,10 @@ export interface ThreadPaneState {
   timelineLoading: boolean;
   loadingOlder: boolean;
   events: ThreadEvent[];
+  // True while `events` is only the cache-painted tail from the previous
+  // account generation, so an account switch can drop it instead of showing
+  // another account's conversation.
+  tailSeeded: boolean;
   hasMore: boolean;
   nextSeq?: number;
   clearEpoch: number;
@@ -266,6 +271,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     timelineLoading: false,
     loadingOlder: false,
     events: [],
+    tailSeeded: false,
     hasMore: false,
     nextSeq: undefined,
     clearEpoch: 0,
@@ -715,6 +721,13 @@ export function createThreadEngine(client: ThreadClient) {
     if (next === recentNamespace) return;
     recentNamespace = next;
     accountEpoch += 1;
+    for (const p of Object.values(data.panes)) {
+      if (!p.tailSeeded) continue;
+      p.events = [];
+      p.tailSeeded = false;
+      p.hasMore = false;
+      p.nextSeq = undefined;
+    }
     data.recentThreads = next ? readRecentThreads(next) : [];
     // Sidebar indexes are account-scoped too: no active turn, unread sequence,
     // interaction snapshot or paginated page may survive an account switch.
@@ -842,6 +855,21 @@ export function createThreadEngine(client: ThreadClient) {
         p.events = mergeThreadEvent(p.events, event.event);
         p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
         if (p.thread) p.thread = { ...p.thread, nextSeq: Math.max(p.thread.nextSeq, event.seq) };
+        if (event.event.kind === "lifecycle" && (event.event.payload as { action?: unknown } | null)?.action === "thread.cleared") {
+          // The epoch changed server-side: the old timeline and its cached tail
+          // belong to the previous epoch. Cancel any page still in flight so it
+          // cannot paint those events back.
+          const clearEpoch = (event.event.payload as { clearEpoch?: unknown } | null)?.clearEpoch;
+          p.epochs.timeline += 1;
+          p.timelineLoading = false;
+          p.loadingOlder = false;
+          p.events = [];
+          p.hasMore = false;
+          p.tailSeeded = false;
+          p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
+          if (typeof clearEpoch === "number") p.clearEpoch = clearEpoch;
+          void dropTailCache(recentNamespace, p.instanceId, p.threadId);
+        }
       }
       applyTurnEvent(event.instanceId, event.event);
       return;
@@ -992,11 +1020,15 @@ export function createThreadEngine(client: ThreadClient) {
     expectedRevision?: number,
   ): Promise<void> {
     const p = ensurePane(scope);
+    const namespace = recentNamespace;
+    const account = accountEpoch;
     await client.rpc["threads.delete"]({
       ...scope,
       mode,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     });
+    void dropTailCache(namespace, scope.instanceId, scope.threadId);
+    if (account !== accountEpoch) return;
     delete data.panes[p.key];
     delete data.openScopes[p.key];
     forgetThread(scope);
@@ -1014,14 +1046,19 @@ export function createThreadEngine(client: ThreadClient) {
 
   async function clearThread(scope: ThreadScope): Promise<Thread> {
     const p = ensurePane(scope);
+    const namespace = recentNamespace;
+    const account = accountEpoch;
     // The Wave 3A contract intentionally has no separate clear RPC; the
     // open-ended update settings seam carries the clear intent until Wave 2B
     // gives it a dedicated operation.
     const result = await client.rpc["threads.update"]({ ...scope, settings: { clear: true } });
+    void dropTailCache(namespace, scope.instanceId, scope.threadId);
+    if (account !== accountEpoch) return result.thread;
     applyThread(p, result.thread);
     p.events = [];
     p.commandReplies = [];
     p.hasMore = false;
+    p.tailSeeded = false;
     p.nextSeq = undefined;
     p.clearEpoch = result.thread.clearEpoch;
     const key = scopeKey(scope);
@@ -1033,26 +1070,48 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadTimeline(scope: ThreadScope, options: { limit?: number } = {}): Promise<ThreadTimelinePage> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.timeline;
+    const namespace = recentNamespace;
+    const account = accountEpoch;
+    const baselineIds = new Set(p.events.map((event) => event.id));
     p.timelineLoading = true;
     p.timelineError = null;
+    // Paint the cached tail immediately; the authoritative page below decides
+    // whether it survives (same clearEpoch) or is discarded.
+    const seeded: Promise<{ events: ThreadEvent[]; clearEpoch: number } | null> = p.events.length === 0 && namespace
+      ? readTailCache(namespace, scope.instanceId, scope.threadId, p.thread?.clearEpoch).then((cached) => {
+          if (!cached || account !== accountEpoch || p.epochs.timeline !== epoch || p.events.length > 0) return null;
+          p.events = cached.events;
+          p.tailSeeded = true;
+          return { events: cached.events, clearEpoch: cached.clearEpoch };
+        })
+      : Promise.resolve(null);
     try {
       const page = await client.rpc["threads.timeline.get"]({
         ...scope,
         limit: options.limit ?? 100,
       });
-      if (p.epochs.timeline === epoch) {
+      const cache = await seeded;
+      if (account === accountEpoch && p.epochs.timeline === epoch) {
         // A live event can land while this page is in flight; keep it instead
         // of letting the older page erase the newer frame.
-        p.events = mergeThreadEvents([...page.events, ...p.events]);
+        const seededIds = new Set(cache?.events.map((event) => event.id) ?? []);
+        const live = p.events.filter((event) => !baselineIds.has(event.id) && !seededIds.has(event.id));
+        // The authoritative page replaces the previous timeline: a cached or
+        // earlier event the server no longer returns was deleted or cleared and
+        // must not survive. Events that arrived while the page was in flight are
+        // kept. This makes reconciliation atomic instead of a growing union.
+        p.events = mergeThreadEvents([...page.events, ...live]);
         p.hasMore = page.hasMore;
         p.nextSeq = Math.max(page.nextSeq ?? 0, ...p.events.map((event) => event.seq));
         p.clearEpoch = page.clearEpoch;
         p.revision = page.revision;
         rebuildActiveTurn(p);
+        p.tailSeeded = false;
+        void writeTailCache(namespace, scope.instanceId, scope.threadId, p.events, page.clearEpoch);
       }
       return page;
     } catch (error) {
-      if (p.epochs.timeline === epoch) p.timelineError = errorMessage(error);
+      if (p.epochs.timeline === epoch && account === accountEpoch) p.timelineError = errorMessage(error);
       throw error;
     } finally {
       if (p.epochs.timeline === epoch) p.timelineLoading = false;
@@ -1064,6 +1123,7 @@ export function createThreadEngine(client: ThreadClient) {
     const first = p.events[0];
     if (!first || !p.hasMore || p.loadingOlder) return null;
     const epoch = ++p.epochs.timeline;
+    const account = accountEpoch;
     p.loadingOlder = true;
     p.timelineError = null;
     try {
@@ -1072,16 +1132,17 @@ export function createThreadEngine(client: ThreadClient) {
         beforeSeq: first.seq,
         limit,
       });
-      if (p.epochs.timeline === epoch) {
+      if (p.epochs.timeline === epoch && account === accountEpoch) {
         p.events = mergeThreadEvents([...page.events, ...p.events]);
         p.hasMore = page.hasMore;
         p.nextSeq = page.nextSeq ?? p.nextSeq;
         p.clearEpoch = page.clearEpoch;
         p.revision = page.revision;
+        void writeTailCache(recentNamespace, scope.instanceId, scope.threadId, p.events, page.clearEpoch);
       }
       return page;
     } catch (error) {
-      if (p.epochs.timeline === epoch) p.timelineError = errorMessage(error);
+      if (p.epochs.timeline === epoch && account === accountEpoch) p.timelineError = errorMessage(error);
       throw error;
     } finally {
       if (p.epochs.timeline === epoch) p.loadingOlder = false;
@@ -1841,6 +1902,7 @@ export function createThreadEngine(client: ThreadClient) {
     rememberRecentThread,
     setRecentNamespace,
     accountEpoch: () => accountEpoch,
+    accountNamespace: () => recentNamespace,
     resync,
     setAuthToken,
     dispose,

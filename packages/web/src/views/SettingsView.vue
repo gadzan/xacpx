@@ -25,6 +25,7 @@ import UiSwitch from "../components/UiSwitch.vue";
 import AddInstanceDialog from "../components/AddInstanceDialog.vue";
 import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
 import { useThreadStore } from "../thread/store";
+import { clearTailCache, configureTailCache, readTailCacheConfig } from "../lib/session-tail-cache";
 
 const auth = useAuthStore();
 const runtime = useRuntimeStore();
@@ -39,6 +40,19 @@ const { t } = useI18n();
 const localeLabels: Record<string, string> = { en: "English", "zh-CN": "中文" };
 const zh = computed(() => locale.locale.startsWith("zh"));
 const relay = ref<{ current: string; latest: string | null; updateAvailable: boolean } | null>(null);
+const tailConfig = ref(readTailCacheConfig());
+const tailMaxEvents = ref(tailConfig.value.maxEvents);
+const tailCleared = ref(false);
+
+function saveTailConfig(): void {
+  tailConfig.value = configureTailCache({ maxEvents: Number(tailMaxEvents.value) });
+  tailMaxEvents.value = tailConfig.value.maxEvents;
+}
+async function clearLocalCache(): Promise<void> {
+  await clearTailCache();
+  tailCleared.value = true;
+  setTimeout(() => { tailCleared.value = false; }, 1600);
+}
 
 onMounted(async () => {
   await runtime.ensure().catch(() => undefined);
@@ -306,6 +320,30 @@ onBeforeUnmount(() => {
               <Info :size="14" />
             </button>
           </Tooltip>
+        </div>
+      </section>
+
+      <section data-test="tail-cache-setting" class="flex min-h-11 flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-2">
+        <div class="min-w-0">
+          <h2 class="text-sm font-medium text-fg">{{ zh ? "本地时间线缓存" : "Local timeline cache" }}</h2>
+          <p class="text-xs text-fg-muted">{{ zh ? "按账号隔离地保留最近会话事件，重开或换页时立即显示。" : "Keeps recent session events per account so a reopen paints instantly." }}</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <label class="flex items-center gap-1.5 text-xs text-fg-muted">
+            <span>{{ zh ? "最多事件" : "Max events" }}</span>
+            <input
+              v-model.number="tailMaxEvents"
+              data-test="tail-cache-max"
+              type="number"
+              min="10"
+              max="2000"
+              class="h-8 w-20 rounded-btn border border-hairline bg-bg px-2 text-sm text-fg"
+              @change="saveTailConfig"
+            />
+          </label>
+          <UiButton data-test="tail-cache-clear" variant="secondary" size="sm" @click="clearLocalCache">
+            {{ tailCleared ? (zh ? "已清理" : "Cleared") : (zh ? "清理" : "Clear") }}
+          </UiButton>
         </div>
       </section>
 

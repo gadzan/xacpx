@@ -183,6 +183,23 @@ function submit(): void {
   }
   emit("send", { text: value, mentions: mentionsFromText(value) });
 }
+
+/** Append `@handle ` at the end and keep the caret there. Used by the group
+ *  member chips; the text parser turns it into a mention on submit. */
+function insertMention(handle: string): void {
+  const clean = handle.replace(/[^a-zA-Z0-9_.-]/g, "");
+  if (!clean) return;
+  text.value = text.value.length === 0 || text.value.endsWith(" ") || text.value.endsWith("\n")
+    ? `${text.value}@${clean} `
+    : `${text.value} @${clean} `;
+  void nextTick(() => {
+    textarea.value?.focus();
+    const end = text.value.length;
+    textarea.value?.setSelectionRange(end, end);
+  });
+}
+
+defineExpose({ insertMention });
 </script>
 
 <template>

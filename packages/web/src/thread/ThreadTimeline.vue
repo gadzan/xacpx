@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import { computed, inject } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
 import BotAvatar from "../components/BotAvatar.vue";
+import TurnParts from "../components/TurnParts.vue";
+import AgentSwitchDivider from "../components/AgentSwitchDivider.vue";
+import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
+import PluginTimelineCard from "../components/PluginTimelineCard.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
+import { timelinePart, turnPartsFromEvents, type TurnPartView } from "../lib/turn-parts";
+import { readTranscriptScroll, writeTranscriptScroll, transcriptScrollKey } from "../lib/transcript-scroll";
 import { adapterFor } from "./kind-adapters";
-import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type TimelineCardMatch } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadCommandNotice } from "./types";
-import type { ThreadScope } from "./store";
+import type { ThreadScope, ThreadSwitchTarget } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
 const props = defineProps<{
@@ -25,6 +31,8 @@ const props = defineProps<{
   loadingOlder?: boolean;
   hasMore?: boolean;
   locale?: ThreadLocale | string;
+  /** Friendly machine name for cross-machine switch boundaries. */
+  instanceName?: (instanceId: string) => string;
 }>();
 
 const emit = defineEmits<{ loadOlder: [] }>();
@@ -32,139 +40,367 @@ const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const threadAvatar = computed(() => props.thread ? avatarForThread(props.thread, props.events) : undefined);
+const scrollEl = ref<HTMLElement | null>(null);
+const atBottom = ref(true);
+const unread = ref(0);
+const failedPluginCards = ref(new Set<string>());
+let previousEvents: ThreadEvent[] = [...props.events];
+let olderAnchor: { height: number; top: number } | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let restoreToken = 0;
+
+interface TimelineRow {
+  key: string;
+  kind: string;
+  event: ThreadEvent;
+  events?: ThreadEvent[];
+  parts?: TurnPartView[];
+  card?: TimelineCardMatch;
+  context: TimelineCardContext;
+}
 
 function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
   const memberId = event.memberId ?? payload(event).memberId;
   return typeof memberId === "string" ? props.members?.find((member) => member.id === memberId) : undefined;
 }
-
-function avatarForEvent(event: ThreadEvent) {
-  return memberForEvent(event)?.avatar ?? threadAvatar.value;
-}
-
-function driverForEvent(event: ThreadEvent): string | null | undefined {
-  return memberForEvent(event)?.driver ?? props.driver;
-}
-
-function nameForEvent(event: ThreadEvent): string | undefined {
-  return memberForEvent(event)?.name ?? messageSpeaker(event);
-}
-
+function avatarForEvent(event: ThreadEvent) { return memberForEvent(event)?.avatar ?? threadAvatar.value; }
+function driverForEvent(event: ThreadEvent): string | null | undefined { return memberForEvent(event)?.driver ?? props.driver; }
+function nameForEvent(event: ThreadEvent): string | undefined { return memberForEvent(event)?.name ?? messageSpeaker(event); }
 function payload(event: ThreadEvent): Record<string, unknown> {
   return typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload)
     ? event.payload as Record<string, unknown>
     : {};
 }
-
-function messageText(event: ThreadEvent): string {
-  const value = payload(event).text;
-  return typeof value === "string" ? value : "";
-}
-
+function messageText(event: ThreadEvent): string { return typeof payload(event).text === "string" ? payload(event).text as string : ""; }
 function messageSpeaker(event: ThreadEvent): string | undefined {
   const value = payload(event).speaker ?? payload(event).author;
   return typeof value === "string" && value ? value : undefined;
 }
-
-function messageOwn(event: ThreadEvent): boolean {
-  return payload(event).role === "user" || payload(event).own === true;
-}
-
+function messageOwn(event: ThreadEvent): boolean { return payload(event).role === "user" || payload(event).own === true; }
 function eventSummary(event: ThreadEvent): string {
   const value = payload(event);
-  const label = value.title ?? value.summary ?? value.label;
+  const label = value.title ?? value.summary ?? value.label ?? value.action;
   return typeof label === "string" && label ? label : event.kind;
 }
-
 function eventSource(event: ThreadEvent): string {
   const value = payload(event);
   const source = value.agent ?? value.source ?? value.from;
   return typeof source === "string" ? source : "thread";
 }
-
 function detail(event: ThreadEvent): string {
-  try {
-    return JSON.stringify(event.payload, null, 2);
-  } catch {
-    return String(event.payload);
-  }
+  try { return JSON.stringify(event.payload, null, 2); } catch { return String(event.payload); }
+}
+function streaming(event: ThreadEvent, index: number): boolean {
+  return index === props.events.length - 1 && event.kind === "message" && payload(event).streaming === true;
+}
+function switchTargetValue(value: unknown): ThreadSwitchTarget | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.agent !== "string" || !record.agent) return null;
+  return {
+    agent: record.agent,
+    ...(typeof record.model === "string" && record.model ? { model: record.model } : {}),
+    ...(typeof record.effort === "string" && record.effort ? { effort: record.effort } : {}),
+    ...(typeof record.executionInstanceId === "string" && record.executionInstanceId
+      ? { executionInstanceId: record.executionInstanceId }
+      : {}),
+  };
+}
+function switchTarget(event: ThreadEvent): ThreadSwitchTarget | null {
+  return switchTargetValue(payload(event).target ?? payload(event).toTarget);
+}
+function switchFrom(event: ThreadEvent): ThreadSwitchTarget | null {
+  return switchTargetValue(payload(event).fromTarget ?? payload(event).previousTarget);
+}
+function instanceName(instanceId: string): string { return props.instanceName?.(instanceId) ?? instanceId; }
+
+const STRUCTURED_TRACE_TYPES = new Set([
+  "prompt.segment",
+  "prompt.thought",
+  "prompt.tool_event",
+  "prompt.plan",
+  "prompt.usage",
+  "agent_message",
+  "agent.message",
+]);
+
+function contextFor(event: ThreadEvent): TimelineCardContext {
+  const { part, streamType, action } = timelinePart(event);
+  return {
+    state: pluginHost?.getState() ?? { safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" },
+    scope: props.scope,
+    thread: props.thread,
+    event,
+    part,
+    streamType,
+    ...(action ? { action } : {}),
+  };
 }
 
-function streaming(event: ThreadEvent, index: number): boolean {
-  return index === props.events.length - 1
-    && event.kind === "message"
-    && payload(event).streaming === true;
+function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
+  const rows: TimelineRow[] = [];
+  let group: ThreadEvent[] = [];
+  let groupKey = "";
+  const flush = (): void => {
+    if (group.length === 0) return;
+    const last = group[group.length - 1]!;
+    const streamType = timelinePart(last).streamType;
+    const streamActive = last.id === props.events.at(-1)?.id
+      && (streamType === "prompt.segment" || streamType === "prompt.thought");
+    rows.push({
+      key: `trace:${groupKey}:${group[0]!.id}`,
+      kind: "trace",
+      event: last,
+      events: group,
+      parts: turnPartsFromEvents(group, streamActive),
+      context: contextFor(last),
+    });
+    group = [];
+    groupKey = "";
+  };
+  for (const event of events) {
+    const context = contextFor(event);
+    const card = failedPluginCards.value.has(event.id) ? null : pluginHost?.matchTimelineCard(event, context) ?? null;
+    if (card) {
+      flush();
+      rows.push({ key: `plugin:${event.id}:${card.id}`, kind: event.kind, event, card, context });
+      continue;
+    }
+    if (event.kind === "trace" && STRUCTURED_TRACE_TYPES.has(context.streamType ?? "")) {
+      const key = `${event.turnId ?? "turn"}:${event.memberId ?? ""}:${event.workItemId ?? ""}`;
+      if (group.length > 0 && key !== groupKey) flush();
+      if (group.length === 0) groupKey = key;
+      group.push(event);
+      continue;
+    }
+    flush();
+    rows.push({ key: `event:${event.id}`, kind: event.kind, event, context });
+  }
+  flush();
+  return rows;
 }
+
+const rows = computed(() => {
+  void pluginHost?.revision.value;
+  return rowsFor(props.events);
+});
+
+function failPlugin(eventId: string): void {
+  const next = new Set(failedPluginCards.value);
+  next.add(eventId);
+  failedPluginCards.value = next;
+}
+watch(() => pluginHost?.revision.value, () => { failedPluginCards.value = new Set(); });
+
+function distanceFromBottom(element: HTMLElement): number {
+  return element.scrollHeight - element.clientHeight - element.scrollTop;
+}
+function scrollToBottom(): void {
+  const element = scrollEl.value;
+  if (!element) return;
+  element.scrollTop = element.scrollHeight;
+  atBottom.value = true;
+  unread.value = 0;
+}
+function savePosition(): void {
+  if (!props.scope || !scrollEl.value) return;
+  const element = scrollEl.value;
+  writeTranscriptScroll(props.scope.instanceId, props.scope.threadId, {
+    top: element.scrollTop,
+    atBottom: distanceFromBottom(element) <= 48,
+  });
+}
+function scheduleSave(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(savePosition, 120);
+}
+function onScroll(): void {
+  const element = scrollEl.value;
+  if (!element) return;
+  const bottom = distanceFromBottom(element) <= 48;
+  atBottom.value = bottom;
+  if (bottom) unread.value = 0;
+  scheduleSave();
+}
+function onLoadOlder(): void {
+  const element = scrollEl.value;
+  olderAnchor = element ? { height: element.scrollHeight, top: element.scrollTop } : null;
+  emit("loadOlder");
+}
+function jumpLatest(): void {
+  scrollToBottom();
+  scheduleSave();
+}
+function restorePosition(): void {
+  const token = ++restoreToken;
+  void nextTick(() => {
+    if (token !== restoreToken || !scrollEl.value) return;
+    const saved = props.scope ? readTranscriptScroll(props.scope.instanceId, props.scope.threadId) : null;
+    if (!saved || saved.atBottom) {
+      scrollToBottom();
+      return;
+    }
+    scrollEl.value.scrollTop = Math.min(saved.top, Math.max(0, scrollEl.value.scrollHeight - scrollEl.value.clientHeight));
+    atBottom.value = distanceFromBottom(scrollEl.value) <= 48;
+    unread.value = 0;
+  });
+}
+
+watch(
+  () => props.events,
+  (events) => {
+    const previous = previousEvents;
+    previousEvents = events;
+    const previousIds = new Set(previous.map((event) => event.id));
+    const prepended = previous.length > 0 && events.length > previous.length && events[0]?.id !== previous[0]?.id;
+    void nextTick(() => {
+      const element = scrollEl.value;
+      if (!element) return;
+      if (prepended) {
+        const delta = element.scrollHeight - (olderAnchor?.height ?? element.scrollHeight);
+        element.scrollTop = (olderAnchor?.top ?? element.scrollTop) + Math.max(0, delta);
+        olderAnchor = null;
+        scheduleSave();
+        return;
+      }
+      const appended = events.filter((event) => !previousIds.has(event.id));
+      if (appended.length === 0) return;
+      if (atBottom.value) scrollToBottom();
+      else {
+        // The label counts messages, not trace frames: a long tool/reasoning
+        // stream must not claim it added dozens of unread messages.
+        const appendedMessages = appended.filter((event) => event.kind === "message").length;
+        unread.value = Math.min(99, unread.value + appendedMessages);
+      }
+      scheduleSave();
+    });
+  },
+  { flush: "post" },
+);
+watch(
+  () => [props.scope?.instanceId, props.scope?.threadId],
+  (_next, previous) => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    const [oldInstanceId, oldThreadId] = previous ?? [];
+    if (oldInstanceId && oldThreadId && scrollEl.value) {
+      writeTranscriptScroll(oldInstanceId, oldThreadId, {
+        top: scrollEl.value.scrollTop,
+        atBottom: distanceFromBottom(scrollEl.value) <= 48,
+      });
+    }
+    previousEvents = [...props.events];
+    olderAnchor = null;
+    unread.value = 0;
+    atBottom.value = true;
+    restorePosition();
+  },
+);
+onMounted(restorePosition);
+onBeforeUnmount(() => {
+  if (saveTimer) clearTimeout(saveTimer);
+  savePosition();
+});
 </script>
 
 <template>
-  <section class="thread-timeline" data-test="thread-timeline" aria-live="polite">
-    <PluginSlot name="timeline.before" :context="{ scope, thread, threadId: events[0]?.threadId }" />
-    <button
-      v-if="hasMore || loadingOlder"
-      type="button"
-      class="thread-timeline-older"
-      data-test="thread-timeline-older"
-      :disabled="loadingOlder"
-      @click="emit('loadOlder')"
-    >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
+  <div class="thread-timeline-shell">
+    <section ref="scrollEl" class="thread-timeline" data-test="thread-timeline" aria-live="polite" @scroll="onScroll">
+      <PluginSlot name="timeline.before" :context="{ scope, thread, threadId: events[0]?.threadId }" />
+      <button
+        v-if="hasMore || loadingOlder"
+        type="button"
+        class="thread-timeline-older"
+        data-test="thread-timeline-older"
+        :disabled="loadingOlder"
+        @click="onLoadOlder"
+      >{{ loadingOlder ? t('loading') : t('loadEarlier') }}</button>
 
-    <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
-      {{ t('loading') }}
-    </div>
-    <div v-else-if="events.length === 0 && !notices?.length" class="thread-timeline-empty" data-test="thread-timeline-empty">
-      {{ t('noMessages') }}
-    </div>
+      <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
+        {{ t('loading') }}
+      </div>
+      <div v-else-if="events.length === 0 && !notices?.length" class="thread-timeline-empty" data-test="thread-timeline-empty">
+        {{ t('noMessages') }}
+      </div>
 
-    <ol v-else class="thread-timeline-list">
-      <li v-for="(event, index) in events" :key="event.id" :data-event-id="event.id" :data-event-seq="event.seq">
-        <PluginSlot :name="event.kind" message :context="{ scope, thread, event }">
-          <template v-if="event.kind === 'message'">
-            <TranscriptRow
-              :row-id="event.id"
-              :driver="driver ?? undefined"
-              :speaker="messageOwn(event) ? undefined : messageSpeaker(event)"
-              :own="messageOwn(event)"
-              :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
-            >
-              <template #avatar>
-                <BotAvatar :avatar="avatarForEvent(event)" :driver="driverForEvent(event)" :name="nameForEvent(event)" :size="28" static />
-              </template>
-              <StreamMarkdown :text="messageText(event)" :streaming="streaming(event, index)" />
-            </TranscriptRow>
-          </template>
-          <details v-else class="thread-event" data-test="thread-event">
-            <summary class="thread-event-summary">
-              <span class="thread-event-kind">{{ event.kind }}</span>
-              <span class="thread-event-title">{{ eventSummary(event) }}</span>
-              <span class="thread-event-source">{{ eventSource(event) }}</span>
-              <span class="thread-event-seq">#{{ event.seq }}</span>
-            </summary>
-            <pre class="thread-event-payload">{{ detail(event) }}</pre>
-          </details>
-        </PluginSlot>
-        <PluginSlot name="timeline.message-actions" :context="{ scope, thread, event }" />
-      </li>
-    </ol>
+      <ol v-else class="thread-timeline-list">
+        <li v-for="row in rows" :key="row.key" :data-event-id="row.event.id" :data-event-seq="row.event.seq">
+          <PluginTimelineCard
+            v-if="row.card"
+            :host="pluginHost!"
+            :card="row.card"
+            :context="row.context"
+            @fallback="failPlugin(row.event.id)"
+          />
+          <PluginSlot v-else :name="row.kind" message :context="row.context">
+            <TurnParts v-if="row.parts" :parts="row.parts" />
+            <template v-else-if="row.event.kind === 'message'">
+              <TranscriptRow
+                :row-id="row.event.id"
+                :driver="driver ?? undefined"
+                :speaker="messageOwn(row.event) ? undefined : messageSpeaker(row.event)"
+                :own="messageOwn(row.event)"
+                :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
+              >
+                <template #avatar>
+                  <BotAvatar :avatar="avatarForEvent(row.event)" :driver="driverForEvent(row.event)" :name="nameForEvent(row.event)" :size="28" static />
+                </template>
+                <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+              </TranscriptRow>
+            </template>
+            <AgentSwitchDivider
+              v-else-if="row.event.kind === 'switch' && switchTarget(row.event)"
+              :to="switchTarget(row.event)!"
+              :from="switchFrom(row.event)"
+              :owner-instance-id="scope?.instanceId"
+              :instance-name="instanceName"
+              compact
+            />
+            <details v-else class="thread-event" data-test="thread-event">
+              <summary class="thread-event-summary">
+                <span class="thread-event-kind">{{ row.event.kind }}</span>
+                <span class="thread-event-title">{{ eventSummary(row.event) }}</span>
+                <span class="thread-event-source">{{ eventSource(row.event) }}</span>
+                <span class="thread-event-seq">#{{ row.event.seq }}</span>
+              </summary>
+              <pre class="thread-event-payload">{{ detail(row.event) }}</pre>
+            </details>
+          </PluginSlot>
+          <PluginSlot
+            v-for="event in row.events ?? [row.event]"
+            :key="`actions:${event.id}`"
+            name="timeline.message-actions"
+            :context="row.events ? contextFor(event) : row.context"
+          />
+        </li>
+      </ol>
 
-    <ul v-if="notices?.length" class="thread-command-notices" data-test="thread-command-replies">
-      <li v-for="notice in notices" :key="notice.id" class="thread-command-notice" data-test="thread-command-reply">
-        <span class="thread-command-notice-label">{{ t('commandResult') }}</span>
-        <StreamMarkdown :text="notice.text" />
-      </li>
-    </ul>
-    <PluginSlot name="timeline.after" :context="{ scope, thread, threadId: events[0]?.threadId }" />
-  </section>
+      <ul v-if="notices?.length" class="thread-command-notices" data-test="thread-command-replies">
+        <li v-for="notice in notices" :key="notice.id" class="thread-command-notice" data-test="thread-command-reply">
+          <span class="thread-command-notice-label">{{ t('commandResult') }}</span>
+          <StreamMarkdown :text="notice.text" />
+        </li>
+      </ul>
+      <PluginSlot name="timeline.after" :context="{ scope, thread, threadId: events[0]?.threadId }" />
+      <PluginSlot name="timeline.footer" :context="{ scope, thread, threadId: events[0]?.threadId }" />
+    </section>
+    <TranscriptJumpLatest :visible="!atBottom || unread > 0" :unread="unread" @jump="jumpLatest" />
+  </div>
 </template>
 
 <style scoped>
+.thread-timeline-shell { position: relative; display: flex; flex: 1 1 auto; min-height: 0; height: 100%; flex-direction: column; }
 .thread-timeline {
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 0.75rem;
   display: grid;
   align-content: start;
   gap: 0.75rem;
+  overscroll-behavior: contain;
 }
 .thread-timeline-list {
   list-style: none;

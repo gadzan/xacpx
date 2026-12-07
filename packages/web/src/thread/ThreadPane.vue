@@ -10,7 +10,13 @@ import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "./ThreadComposer.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
+import SessionModelBanner from "../components/SessionModelBanner.vue";
+import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
+import PeerChipGroup from "../components/PeerChipGroup.vue";
+import UsagePopover from "../components/UsagePopover.vue";
+import { useThreadUsage } from "../components/usage-state";
 import PluginSlot from "./PluginSlot.vue";
+import { timelinePart } from "../lib/turn-parts";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
@@ -51,6 +57,10 @@ const avatarDraft = ref<BotAvatarConfig | undefined>();
 const avatarPreviewState = ref<BotAvatarState>("idle");
 const personaBusy = ref(false);
 const personaError = ref<string | null>(null);
+const composer = ref<InstanceType<typeof ThreadComposer> | null>(null);
+const showUsage = ref(false);
+const usageAnchor = ref<{ top: number; left: number; width: number; height: number } | null>(null);
+const usageTrigger = ref<HTMLElement | null>(null);
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 
@@ -90,6 +100,68 @@ const canCreateTopic = computed(() => Boolean(
   && pane.value?.thread
   && (inheritTopicMembers.value || selectedTopicMembers.value.length > 0),
 ));
+const timelineEvents = computed(() => pane.value?.events ?? []);
+const { usage, source: usageSource } = useThreadUsage(
+  store,
+  computed(() => props.scope),
+  timelineEvents,
+  computed(() => activeTurn.value?.id),
+);
+const switchTarget = computed(() => pane.value?.thread?.switchTarget ?? null);
+const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
+  if (pane.value?.switchPending) return pane.value.switchPending;
+  const target = switchTarget.value;
+  if (!target) return null;
+  const events = timelineEvents.value;
+  const switchEvent = [...events].reverse().find((event) => {
+    if (event.kind !== "switch") return false;
+    const record = event.payload as { target?: { agent?: string; model?: string } } | null;
+    return record?.target?.agent === target.agent && (record.target.model ?? undefined) === (target.model ?? undefined);
+  });
+  if (!switchEvent) return null;
+  // The target is persisted for later turns, but it only becomes *pending*
+  // when the user set it explicitly (a switch event) and no turn has started
+  // under it yet. Initial/current targets are not pending.
+  const applied = events.some((event) => {
+    if (event.seq <= switchEvent.seq) return false;
+    if (event.kind === "message") return true;
+    return event.kind === "lifecycle" && timelinePart(event).action === "turn.started";
+  });
+  return applied ? null : target;
+});
+const runningMemberIds = computed(() =>
+  (pane.value?.queue ?? [])
+    .filter((item) => item.state === "running" && item.memberId)
+    .map((item) => item.memberId!),
+);
+const leadMemberId = computed(() => pane.value?.members.find((member) => member.role === "lead")?.id);
+const memberOnlineIds = computed<string[] | undefined>(() => {
+  const thread = pane.value?.thread;
+  if (!thread) return undefined;
+  const status = store.data.runtimes[thread.executionInstanceId ?? props.scope.instanceId]?.health;
+  if (!status) return undefined;
+  return status.online ? avatarMembers.value.map((member) => member.id) : [];
+});
+
+function toggleUsage(event?: MouseEvent): void {
+  if (!showUsage.value && event?.currentTarget instanceof HTMLElement) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    usageAnchor.value = { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
+    usageTrigger.value = event.currentTarget;
+  }
+  showUsage.value = !showUsage.value;
+}
+watch(usage, (value) => {
+  if (!value && showUsage.value) showUsage.value = false;
+});
+function mentionMember(member: AvatarMember): void {
+  const name = member.name?.trim();
+  const handle = name && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name) ? name : member.id;
+  composer.value?.insertMention(handle);
+}
+function inspectMember(): void {
+  showMembers.value = true;
+}
 function ensureTopicMembersLoaded(): void {
   if (!pane.value?.thread || (pane.value.members.length ?? 0) > 0) return;
   void store.loadMembers(props.scope).catch(() => {});
@@ -349,6 +421,9 @@ async function createTopic(): Promise<void> {
       :execution-label="executionLabel"
       :switch-pending="pane?.switchPending ?? null"
       :switch-error="pane?.switchError ?? pane?.error ?? null"
+      :usage="usage"
+      :usage-source="usageSource"
+      @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
       @archive="archive"
@@ -365,6 +440,42 @@ async function createTopic(): Promise<void> {
     />
 
     <PluginSlot name="pane.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
+    <PluginSlot name="thread.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
+    <SessionModelBanner
+      v-if="pane?.thread"
+      :thread-title="pane.thread.title"
+      :agent="switchTarget?.agent ?? pane.thread.switchTarget?.agent"
+      :driver="store.driverFor(scope)"
+      :model="switchTarget?.model"
+      :effort="switchTarget?.effort"
+      :instance-name="executionLabel"
+    />
+    <PendingSwitchStrip
+      v-if="pendingSwitchTarget"
+      :target="pendingSwitchTarget"
+      :revision="pane?.thread?.revision ?? 0"
+      :busy="Boolean(pane?.switchPending)"
+      :owner-instance-id="scope.instanceId"
+      :instance-name="(id) => store.instanceNameFor(id)"
+      @cancel="cancelSwitch"
+    />
+    <PeerChipGroup
+      v-if="kind === 'group' && avatarMembers.length"
+      :members="avatarMembers"
+      :running-ids="runningMemberIds"
+      :online-ids="memberOnlineIds"
+      :lead-id="leadMemberId"
+      @mention="mentionMember"
+      @inspect="inspectMember"
+    />
+    <UsagePopover
+      v-if="showUsage && usage"
+      :usage="usage"
+      :source="usageSource"
+      :anchor="usageAnchor"
+      :trigger="usageTrigger"
+      @dismiss="showUsage = false"
+    />
     <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
       {{ composerError }}
     </p>
@@ -465,20 +576,23 @@ async function createTopic(): Promise<void> {
     </aside>
 
     <PluginSlot v-if="!pane?.events.length" name="pane.empty" :context="{ scope, thread: pane?.thread ?? undefined }" />
-    <ThreadTimeline
-      :events="pane?.events ?? []"
-      :notices="pane?.commandReplies ?? []"
-      :scope="scope"
-      :thread="pane?.thread ?? undefined"
-      :kind="kind"
-      :members="avatarMembers"
-      :driver="store.driverFor(scope)"
-      :loading="pane?.timelineLoading ?? false"
-      :loading-older="pane?.loadingOlder ?? false"
-      :has-more="pane?.hasMore ?? false"
-      :locale="locale"
-      @load-older="store.loadOlder(scope)"
-    />
+    <div class="thread-pane-transcript">
+      <ThreadTimeline
+        :events="pane?.events ?? []"
+        :notices="pane?.commandReplies ?? []"
+        :scope="scope"
+        :thread="pane?.thread ?? undefined"
+        :kind="kind"
+        :members="avatarMembers"
+        :driver="store.driverFor(scope)"
+        :loading="pane?.timelineLoading ?? false"
+        :loading-older="pane?.loadingOlder ?? false"
+        :has-more="pane?.hasMore ?? false"
+        :instance-name="(id) => store.instanceNameFor(id)"
+        :locale="locale"
+        @load-older="store.loadOlder(scope)"
+      />
+    </div>
 
     <ThreadInteractionForm
       v-if="openInteraction"
@@ -492,6 +606,7 @@ async function createTopic(): Promise<void> {
     />
 
     <ThreadComposer
+      ref="composer"
       :adapter="adapter"
       :commands="commands"
       :scope="scope"
@@ -523,11 +638,20 @@ async function createTopic(): Promise<void> {
 
 <style scoped>
 .thread-pane {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   height: 100%;
   background: var(--bg);
+}
+.thread-pane > * {
+  flex: none;
+}
+.thread-pane-transcript {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
 .thread-pane-error {
   margin: 0;

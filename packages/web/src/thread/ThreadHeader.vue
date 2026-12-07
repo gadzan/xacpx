@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
-import { Activity, Archive, GitFork, RotateCcw, Users } from "lucide-vue-next";
+import { useI18n } from "vue-i18n";
+import { Activity, Archive, GitFork, Gauge, RotateCcw, Users } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import PluginSlot from "./PluginSlot.vue";
@@ -13,6 +14,8 @@ import { avatarForThread } from "../lib/bot-avatar-state";
 import BotAvatar from "../components/BotAvatar.vue";
 import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarStack.vue";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
+import type { UsageSnapshot } from "../lib/turn-parts";
+import type { UsageSource } from "../components/usage-state";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -25,6 +28,8 @@ const props = defineProps<{
   members?: AvatarMember[];
   switchPending?: ThreadSwitchTarget | null;
   switchError?: string | null;
+  usage?: UsageSnapshot | null;
+  usageSource?: UsageSource;
   locale?: ThreadLocale | string;
 }>();
 
@@ -41,6 +46,7 @@ const emit = defineEmits<{
   worktree: [];
   roundtable: [];
   trace: [];
+  usage: [];
 }>();
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -51,6 +57,11 @@ const archived = computed(() => props.thread?.status === "archived");
 const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
 const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
 const machineName = computed(() => displayInstanceName(props.store, targetMachine.value));
+const { t: i18nT } = useI18n();
+const usagePercent = computed(() => props.usage ? `${Math.round(props.usage.percent)}%` : "");
+const usageLabel = computed(() => props.usage
+  ? i18nT("chat.contextUsage", { used: props.usage.contextTokens.toLocaleString(), size: props.usage.contextWindow.toLocaleString() })
+  : i18nT("chat.usage.contextWindow"));
 </script>
 
 <template>
@@ -85,6 +96,19 @@ const machineName = computed(() => displayInstanceName(props.store, targetMachin
           data-test="thread-switch-cancel"
           @click="emit('cancelSwitch', thread?.revision ?? 0)"
         >{{ t('cancelSwitch') }}</button>
+        <button
+          v-if="usage"
+          type="button"
+          class="thread-header-button thread-header-usage"
+          data-test="thread-usage"
+          :aria-label="usageLabel"
+          :title="usageLabel"
+          :data-source="usageSource ?? 'none'"
+          @click="emit('usage')"
+        >
+          <Gauge :size="15" />
+          <span v-if="usagePercent" data-test="thread-usage-percent">{{ usagePercent }}</span>
+        </button>
         <button
           v-if="adapter.capabilities.persona"
           type="button"
@@ -241,6 +265,13 @@ const machineName = computed(() => displayInstanceName(props.store, targetMachin
   margin: 0.5rem 0 0;
   color: var(--danger);
   font-size: 0.75rem;
+}
+.thread-header-usage {
+  gap: 0.25rem;
+  font-variant-numeric: tabular-nums;
+}
+.thread-header-usage[data-source="trace"] {
+  color: var(--fg-muted);
 }
 @media (max-width: 640px) {
   .thread-header-main {
