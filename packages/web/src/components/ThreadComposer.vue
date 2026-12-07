@@ -1,0 +1,1067 @@
+<script setup lang="ts">
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  ChevronDown,
+  ChevronUp,
+  GripHorizontal,
+  Images,
+  LoaderCircle,
+  Paperclip,
+} from "lucide-vue-next";
+import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
+import type { ThreadKindAdapter } from "../thread/kind-adapters";
+import type { ThreadCommandSummary, ThreadComposerPayload, ThreadMentionDraft } from "../thread/types";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
+import PluginSlot from "../thread/PluginSlot.vue";
+import CompletionMenu from "./CompletionMenu.vue";
+import QueueStrip from "./QueueStrip.vue";
+import ComposerAttachments from "./ComposerAttachments.vue";
+import AttachmentViewer from "./AttachmentViewer.vue";
+import type { ThreadEngine, ThreadScope } from "../thread/store";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import {
+  applyCompletion,
+  completionQueryAt,
+  defaultCompletionRegistry,
+  type CompletionCommand,
+  type CompletionContext,
+  type CompletionItem,
+  type CompletionMember,
+  type CompletionQuery,
+  type CompletionRegistry,
+} from "../lib/completion-registry";
+import {
+  attachmentsFromEvents,
+  fileToBase64,
+  rpcUnavailable,
+  validateAttachmentFile,
+  type ManagedAttachment,
+  type StagedAttachment,
+} from "../lib/attachments";
+import {
+  COMPOSER_DEFAULT_HEIGHT,
+  COMPOSER_EXPANDED_HEIGHT,
+  clampComposerHeight,
+  readComposerExpanded,
+  readComposerHeight,
+  writeComposerExpanded,
+  writeComposerHeight,
+} from "../lib/composer-prefs";
+import {
+  appendComposerHistory,
+  readComposerHistory,
+  writeComposerHistory,
+} from "../lib/composer-history";
+
+const props = defineProps<{
+  adapter: ThreadKindAdapter;
+  disabled?: boolean;
+  streaming?: boolean;
+  placeholder?: string;
+  /** Stable `instanceId:threadId`; when absent the draft lives in memory only. */
+  draftKey?: string;
+  /** Commands advertised by `plugin.commands.list`; empty when unavailable. */
+  commands?: ThreadCommandSummary[];
+  scope?: ThreadScope;
+  thread?: unknown;
+  locale?: ThreadLocale | string;
+  store?: ThreadEngine;
+  members?: readonly CompletionMember[];
+  queue?: readonly WorkItem[];
+  events?: readonly ThreadEvent[];
+  /** Test/embed override; the workbench host registry is used by default. */
+  completionRegistry?: CompletionRegistry;
+}>();
+
+const emit = defineEmits<{
+  send: [payload: ThreadComposerPayload];
+  stop: [];
+  stopAll: [];
+  commandsNeeded: [];
+}>();
+
+const text = ref("");
+const textarea = ref<HTMLTextAreaElement | null>(null);
+const fileInput = ref<HTMLInputElement | null>(null);
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const placeholder = computed(() => props.placeholder ?? props.adapter.composer.placeholder);
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const completionRegistry = props.completionRegistry
+  ?? pluginHost?.completionRegistry
+  ?? defaultCompletionRegistry;
+
+const allCommands = computed<CompletionCommand[]>(() => {
+  const merged = new Map<string, CompletionCommand>();
+  const add = (command: ThreadCommandSummary) => {
+    const name = command.name.replace(/^\/+/, "");
+    if (!name) return;
+    const existing = merged.get(name.toLowerCase());
+    if (existing) {
+      if (!existing.description && command.description) existing.description = command.description;
+      if (existing.hasInput === undefined && command.hasInput !== undefined) existing.hasInput = command.hasInput;
+      if (!existing.kind && command.kind) existing.kind = command.kind;
+      return;
+    }
+    merged.set(name.toLowerCase(), {
+      name,
+      aliases: command.aliases ?? [],
+      description: command.description,
+      ...(command.hasInput === undefined ? {} : { hasInput: command.hasInput }),
+      kind: command.kind === "skill" ? "skill" : "command",
+    });
+  };
+  for (const command of props.commands ?? []) add(command);
+  const capabilities = props.scope && props.store ? props.store.capabilitiesFor(props.scope) : undefined;
+  const rawCommands = capabilities?.commands as Record<string, unknown> | undefined;
+  const runtimeCommands = Array.isArray(rawCommands?.items)
+    ? rawCommands.items
+    : Array.isArray(rawCommands?.commands) ? rawCommands.commands : [];
+  for (const raw of runtimeCommands) {
+    if (!raw || typeof raw !== "object") continue;
+    const record = raw as Record<string, unknown>;
+    if (typeof record.name !== "string") continue;
+    add({
+      name: record.name,
+      aliases: [],
+      description: typeof record.description === "string" ? record.description : "",
+      ...(typeof record.hasInput === "boolean" ? { hasInput: record.hasInput } : {}),
+      ...(record.kind === "skill" ? { kind: "skill" as const } : record.kind === "command" ? { kind: "command" as const } : {}),
+    });
+  }
+  return [...merged.values()];
+});
+
+const completionMembers = computed<CompletionMember[]>(() =>
+  props.adapter.composer.showMentions ? [...(props.members ?? [])] : [],
+);
+const completionContext = computed<CompletionContext>(() => ({
+  ...(props.scope?.instanceId ? { instanceId: props.scope.instanceId } : {}),
+  ...(props.scope?.threadId ? { threadId: props.scope.threadId } : {}),
+  kind: props.adapter.kind,
+  ...(typeof props.locale === "string" ? { locale: props.locale } : {}),
+  commands: allCommands.value,
+  members: completionMembers.value,
+}));
+
+const completion = ref<{ query: CompletionQuery; items: CompletionItem[] } | null>(null);
+const activeCompletion = ref(0);
+const completionDismissed = ref(false);
+let completionEpoch = 0;
+
+const completionOpen = computed(() =>
+  !props.disabled
+  && !completionDismissed.value
+  && Boolean(completion.value?.items.length),
+);
+
+function completionKey(query: CompletionQuery): string {
+  return `${query.trigger}\u0000${query.start}\u0000${query.query}`;
+}
+
+async function syncCompletion(): Promise<void> {
+  if (props.disabled) {
+    completion.value = null;
+    return;
+  }
+  const element = textarea.value;
+  const rawCaret = element?.selectionStart ?? text.value.length;
+  // Programmatic v-model updates (draft restore, tests, voice input) may leave
+  // selectionStart at 0 even though the new text was appended at the end.
+  const caret = element && document.activeElement !== element && rawCaret === 0 && text.value.length > 0
+    ? text.value.length
+    : rawCaret;
+  const query = completionQueryAt(text.value, caret, completionRegistry.triggers());
+  if (!query) {
+    completion.value = null;
+    completionDismissed.value = false;
+    return;
+  }
+  const key = completionKey(query);
+  if (!completion.value || completionKey(completion.value.query) !== key) {
+    completionDismissed.value = false;
+    activeCompletion.value = 0;
+  }
+  if (completionDismissed.value) return;
+  const epoch = ++completionEpoch;
+  try {
+    const items = await completionRegistry.complete(
+      query.trigger,
+      query.query,
+      completionContext.value,
+      query.start,
+      query.end,
+    );
+    if (epoch !== completionEpoch) return;
+    if (!items.length) {
+      completion.value = null;
+      return;
+    }
+    const stillSame = completion.value && completionKey(completion.value.query) === key;
+    completion.value = { query, items };
+    if (!stillSame) activeCompletion.value = 0;
+    if (activeCompletion.value >= items.length) activeCompletion.value = items.length - 1;
+  } catch {
+    if (epoch === completionEpoch) completion.value = null;
+  }
+}
+
+function scheduleCompletion(): void {
+  void nextTick(() => { void syncCompletion(); });
+}
+
+function chooseCompletion(index: number): void {
+  const open = completion.value;
+  const item = open?.items[index];
+  if (!open || !item) return;
+  const next = applyCompletion(text.value, open.query, item);
+  text.value = next.text;
+  completion.value = null;
+  completionDismissed.value = true;
+  void nextTick(() => {
+    textarea.value?.focus();
+    textarea.value?.setSelectionRange(next.caret, next.caret);
+  });
+}
+
+watch(() => completionRegistry.revision.value, () => { if (completion.value) scheduleCompletion(); });
+watch([allCommands, completionMembers], () => { if (completion.value) scheduleCompletion(); });
+
+// Commands can arrive after the first `/`; ask once, then use the Agent's
+// advertised skills as soon as the runtime probes succeed.
+watch(
+  () => [
+    props.scope?.instanceId,
+    props.scope?.threadId,
+    (props.thread as { switchTarget?: { agent?: string } } | undefined)?.switchTarget?.agent,
+    (props.thread as { workspaceId?: string } | undefined)?.workspaceId,
+    (props.thread as { executionDriver?: string } | undefined)?.executionDriver,
+  ],
+  () => {
+    emit("commandsNeeded");
+    if (!props.store || !props.scope) return;
+    void props.store.loadCapabilities(props.scope).catch(() => {});
+  },
+  { immediate: true },
+);
+
+const history = ref<string[]>([]);
+const historyIndex = ref<number | null>(null);
+const historyDraft = ref("");
+let applyingHistory = false;
+const namespace = computed(() => props.store?.recentNamespace() ?? "local");
+
+function resetHistoryTraversal(): void {
+  historyIndex.value = null;
+  historyDraft.value = "";
+}
+
+function reloadHistory(): void {
+  history.value = readComposerHistory(namespace.value, props.draftKey);
+  resetHistoryTraversal();
+}
+
+watch([namespace, () => props.draftKey], () => {
+  reloadHistory();
+  applyingHistory = true;
+  text.value = readDraft();
+  void nextTick(() => { applyingHistory = false; });
+}, { immediate: true });
+
+function setHistoryValue(value: string): void {
+  applyingHistory = true;
+  completion.value = null;
+  completionDismissed.value = true;
+  text.value = value;
+  void nextTick(() => {
+    const end = text.value.length;
+    textarea.value?.setSelectionRange(end, end);
+    applyingHistory = false;
+  });
+}
+
+function historyUp(): void {
+  if (!history.value.length) return;
+  if (historyIndex.value === null) {
+    historyDraft.value = text.value;
+    historyIndex.value = 0;
+  } else if (historyIndex.value < history.value.length - 1) {
+    historyIndex.value += 1;
+  } else {
+    return;
+  }
+  setHistoryValue(history.value[historyIndex.value] ?? "");
+}
+
+function historyDown(): void {
+  if (historyIndex.value === null) return;
+  if (historyIndex.value > 0) {
+    historyIndex.value -= 1;
+    setHistoryValue(history.value[historyIndex.value] ?? "");
+    return;
+  }
+  historyIndex.value = null;
+  setHistoryValue(historyDraft.value);
+  historyDraft.value = "";
+}
+
+const expanded = ref(readComposerExpanded());
+const height = ref(clampComposerHeight(readComposerHeight() ?? COMPOSER_DEFAULT_HEIGHT));
+const dragging = ref(false);
+let dragStartY = 0;
+let dragStartHeight = 0;
+
+function setHeight(next: number, persist = false): void {
+  height.value = clampComposerHeight(next, typeof window === "undefined" ? undefined : window.innerHeight);
+  if (persist) writeComposerHeight(height.value);
+}
+
+function toggleExpanded(): void {
+  expanded.value = !expanded.value;
+  setHeight(expanded.value ? Math.max(height.value, COMPOSER_EXPANDED_HEIGHT) : COMPOSER_DEFAULT_HEIGHT, true);
+  writeComposerExpanded(expanded.value);
+}
+
+function adjustHeight(delta: number): void {
+  setHeight(height.value + delta, true);
+  if (delta > 0) {
+    expanded.value = true;
+    writeComposerExpanded(true);
+  }
+}
+
+function startResize(event: PointerEvent): void {
+  if (props.disabled) return;
+  dragging.value = true;
+  dragStartY = event.clientY;
+  dragStartHeight = height.value;
+  (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+  window.addEventListener("pointermove", resizeMove);
+  window.addEventListener("pointerup", finishResize, { once: true });
+}
+
+function resizeMove(event: PointerEvent): void {
+  if (!dragging.value) return;
+  setHeight(dragStartHeight - (event.clientY - dragStartY));
+  expanded.value = height.value > COMPOSER_DEFAULT_HEIGHT + 24;
+}
+
+function finishResize(): void {
+  if (!dragging.value) return;
+  dragging.value = false;
+  window.removeEventListener("pointermove", resizeMove);
+  writeComposerHeight(height.value);
+  writeComposerExpanded(expanded.value);
+}
+
+function onResizeKey(event: KeyboardEvent): void {
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    event.preventDefault();
+    adjustHeight(event.key === "ArrowUp" ? 16 : -16);
+  }
+}
+
+function onViewportResize(): void {
+  setHeight(height.value, false);
+}
+
+const attachments = ref<StagedAttachment[]>([]);
+const attachmentError = ref<string | null>(null);
+const attachmentsUnavailable = ref(false);
+const dragOver = ref(false);
+const viewerOpen = ref(false);
+const queueError = ref<string | null>(null);
+
+const attachmentsPluginEnabled = computed(() => {
+  const state = props.store?.data.pluginStates["plugin-attachments"];
+  if (state) return state.enabled;
+  const plugin = props.store?.data.plugins.find((entry) => entry.id === "plugin-attachments");
+  return plugin ? plugin.enabled !== false : true;
+});
+const attachmentsAvailable = computed(() =>
+  props.adapter.composer.showAttachments
+  && !attachmentsUnavailable.value
+  && attachmentsPluginEnabled.value,
+);
+const canAttach = computed(() => attachmentsAvailable.value && Boolean(props.store && props.scope));
+const uploading = computed(() => attachments.value.some((entry) => entry.status === "uploading"));
+const readyAttachments = computed(() =>
+  attachments.value.flatMap((entry) => entry.status === "ready" && entry.attachment ? [entry.attachment] : []),
+);
+const sentAttachments = computed(() =>
+  attachmentsFromEvents(props.events ?? []).filter((entry) => entry.kind === "image" || entry.kind === "audio"),
+);
+const canSend = computed(() =>
+  !props.disabled
+  && !uploading.value
+  && (text.value.trim().length > 0 || readyAttachments.value.length > 0),
+);
+
+function rejectionMessage(reason: string): string {
+  if (reason === "too-large") return t("attachmentTooLarge");
+  if (reason === "unsupported") return t("attachmentUnsupported");
+  return t("attachmentEmpty");
+}
+
+function revokePreview(entry: StagedAttachment): void {
+  if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+}
+
+function removeAttachment(localId: string): void {
+  const entry = attachments.value.find((item) => item.localId === localId);
+  if (entry) revokePreview(entry);
+  attachments.value = attachments.value.filter((item) => item.localId !== localId);
+}
+
+function clearAttachments(): void {
+  for (const entry of attachments.value) revokePreview(entry);
+  attachments.value = [];
+}
+
+async function upload(file: File, entry: StagedAttachment): Promise<void> {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope) return;
+  try {
+    const contentBase64 = await fileToBase64(file);
+    const result = await store.rpc<ManagedAttachment>("plugin.attachments.upload", {
+      instanceId: scope.instanceId,
+      threadId: scope.threadId,
+      filename: entry.filename,
+      mimeType: entry.mimeType,
+      contentBase64,
+    }, { instanceId: scope.instanceId });
+    if (!attachments.value.some((item) => item.localId === entry.localId)) return;
+    attachments.value = attachments.value.map((item) => item.localId === entry.localId
+      ? { ...item, status: "ready", attachment: result }
+      : item);
+  } catch (error) {
+    if (rpcUnavailable(error)) {
+      attachmentsUnavailable.value = true;
+      attachments.value = attachments.value.filter((item) => item.localId !== entry.localId);
+      revokePreview(entry);
+      return;
+    }
+    if (!attachments.value.some((item) => item.localId === entry.localId)) return;
+    attachments.value = attachments.value.map((item) => item.localId === entry.localId
+      ? { ...item, status: "error", error: error instanceof Error ? error.message : String(error) }
+      : item);
+  }
+}
+
+function addFiles(files: readonly File[]): void {
+  if (!files.length || !canAttach.value) return;
+  attachmentError.value = null;
+  for (const file of files) {
+    const validation = validateAttachmentFile(file);
+    if (!validation.ok) {
+      attachmentError.value = rejectionMessage(validation.reason ?? "empty");
+      continue;
+    }
+    const entry: StagedAttachment = {
+      localId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      filename: file.name || (validation.kind === "image" ? "image" : "audio"),
+      mimeType: validation.mimeType,
+      size: file.size,
+      kind: validation.kind!,
+      status: "uploading",
+      ...(validation.kind === "image" ? { previewUrl: URL.createObjectURL(file) } : {}),
+    };
+    attachments.value = [...attachments.value, entry];
+    void upload(file, entry);
+  }
+}
+
+function chooseFiles(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  addFiles([...(input.files ?? [])]);
+  input.value = "";
+}
+
+function onPaste(event: ClipboardEvent): void {
+  if (!canAttach.value) return;
+  const files = [...(event.clipboardData?.files ?? [])];
+  if (!files.length) return;
+  event.preventDefault();
+  addFiles(files);
+}
+
+function onDrop(event: DragEvent): void {
+  dragOver.value = false;
+  if (!canAttach.value) return;
+  event.preventDefault();
+  addFiles([...(event.dataTransfer?.files ?? [])]);
+}
+
+function onDragOver(event: DragEvent): void {
+  if (!canAttach.value) return;
+  event.preventDefault();
+  dragOver.value = true;
+}
+
+function submit(): void {
+  if (!canSend.value) return;
+  const value = text.value;
+  const sending = readyAttachments.value;
+  text.value = "";
+  clearAttachments();
+  attachmentError.value = null;
+  const key = draftStorageKey();
+  if (key) {
+    try { localStorage.removeItem(key); } catch { /* storage may be blocked */ }
+  }
+  history.value = appendComposerHistory(history.value, value);
+  writeComposerHistory(namespace.value, props.draftKey, history.value);
+  resetHistoryTraversal();
+  emit("send", {
+    text: value,
+    ...(mentionsFromText(value) ? { mentions: mentionsFromText(value) } : {}),
+    ...(sending.length ? { attachments: sending } : {}),
+  });
+}
+
+/** Append `@handle ` at the end and keep the caret there. Used by the group
+ *  member chips; the text parser turns it into a mention on submit. */
+function insertMention(handle: string): void {
+  const clean = handle.replace(/[^a-zA-Z0-9_.-]/g, "");
+  if (!clean) return;
+  text.value = text.value.length === 0 || text.value.endsWith(" ") || text.value.endsWith("\n")
+    ? `${text.value}@${clean} `
+    : `${text.value} @${clean} `;
+  void nextTick(() => {
+    textarea.value?.focus();
+    const end = text.value.length;
+    textarea.value?.setSelectionRange(end, end);
+  });
+}
+
+defineExpose({ insertMention });
+
+function isSubmitKey(event: KeyboardEvent): boolean {
+  return event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+}
+
+function caretOnFirstLine(): boolean {
+  const element = textarea.value;
+  if (!element) return false;
+  return !text.value.slice(0, element.selectionStart).includes("\n");
+}
+
+function caretOnLastLine(): boolean {
+  const element = textarea.value;
+  if (!element) return false;
+  return !text.value.slice(element.selectionStart).includes("\n");
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return;
+  if (completionOpen.value) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const count = completion.value?.items.length ?? 0;
+      if (count) {
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        activeCompletion.value = (activeCompletion.value + delta + count) % count;
+      }
+      return;
+    }
+    if (event.key === "Tab" || isSubmitKey(event)) {
+      event.preventDefault();
+      if (isSubmitKey(event)) {
+        const query = completion.value?.query;
+        const exactIndex = query
+          ? completion.value?.items.findIndex((item) =>
+            (item.kind === "command" || item.kind === "skill")
+            && item.insert.toLowerCase() === `/${query.query}`.toLowerCase()) ?? -1
+          : -1;
+        if (exactIndex >= 0) {
+          completion.value = null;
+          completionDismissed.value = true;
+          submit();
+          return;
+        }
+      }
+      chooseCompletion(activeCompletion.value);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      completionDismissed.value = true;
+      return;
+    }
+  }
+  if (event.key === "Escape" && completion.value) {
+    event.preventDefault();
+    completionDismissed.value = true;
+    completion.value = null;
+    return;
+  }
+  if (event.key === "ArrowUp" && !event.shiftKey && caretOnFirstLine()) {
+    if (historyIndex.value !== null || history.value.length) {
+      event.preventDefault();
+      historyUp();
+      return;
+    }
+  }
+  if (event.key === "ArrowDown" && !event.shiftKey && caretOnLastLine() && historyIndex.value !== null) {
+    event.preventDefault();
+    historyDown();
+    return;
+  }
+  if (isSubmitKey(event)) {
+    event.preventDefault();
+    submit();
+  }
+}
+
+function onTextInput(): void {
+  scheduleCompletion();
+}
+
+function onCaretMove(): void {
+  scheduleCompletion();
+}
+
+const DRAFT_PREFIX = "xacpx.thread.draft:";
+
+function draftStorageKey(): string | undefined {
+  return props.draftKey
+    ? `${DRAFT_PREFIX}${encodeURIComponent(namespace.value)}.${props.draftKey}`
+    : undefined;
+}
+
+function readDraft(): string {
+  const key = draftStorageKey();
+  if (!key) return "";
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+
+watch(text, (value) => {
+  if (!applyingHistory) resetHistoryTraversal();
+  scheduleCompletion();
+  const key = draftStorageKey();
+  if (!key) return;
+  try {
+    if (value.length > 0) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // Private-mode/quota failures must never block typing or sending.
+  }
+});
+
+watch(attachmentsAvailable, (available) => {
+  if (!available) clearAttachments();
+});
+
+/** ASCII handles only: the server owns real membership validation. */
+function mentionsFromText(value: string): ThreadMentionDraft[] | undefined {
+  if (!props.adapter.composer.showMentions) return undefined;
+  const mentions: ThreadMentionDraft[] = [];
+  for (const match of value.matchAll(/@([a-zA-Z0-9][a-zA-Z0-9_.-]*)/g)) {
+    const start = match.index;
+    if (start === undefined) continue;
+    mentions.push({ range: [start, start + match[0].length], handle: match[1]! });
+  }
+  return mentions.length ? mentions : undefined;
+}
+
+function cancelQueued(queueItemId: string): void {
+  const store = props.store;
+  const scope = props.scope;
+  if (!store || !scope) return;
+  queueError.value = null;
+  void store.cancelQueue(scope, queueItemId).catch((error) => {
+    queueError.value = error instanceof Error ? error.message : t("queueCancelFailed");
+  });
+}
+
+function insertAtCaret(value: string): void {
+  const element = textarea.value;
+  const start = element?.selectionStart ?? text.value.length;
+  const end = element?.selectionEnd ?? start;
+  text.value = text.value.slice(0, start) + value + text.value.slice(end);
+  void nextTick(() => {
+    const caret = start + value.length;
+    textarea.value?.focus();
+    textarea.value?.setSelectionRange(caret, caret);
+  });
+}
+
+const composerActions = {
+  setText: (value: string) => {
+    text.value = value;
+    void nextTick(() => textarea.value?.focus());
+  },
+  insertText: insertAtCaret,
+  focus: () => textarea.value?.focus(),
+  send: submit,
+  toggleExpanded,
+  openAttachments: () => {
+    if (sentAttachments.value.length) viewerOpen.value = true;
+  },
+  cancelQueued,
+};
+
+const composerContext = computed(() => ({
+  scope: props.scope,
+  thread: props.thread,
+  draftKey: props.draftKey,
+  disabled: props.disabled ?? false,
+  streaming: props.streaming ?? false,
+  actions: composerActions,
+}));
+
+onMounted(() => {
+  window.addEventListener("resize", onViewportResize);
+  scheduleCompletion();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", onViewportResize);
+  window.removeEventListener("pointermove", resizeMove);
+  clearAttachments();
+});
+</script>
+
+<template>
+  <form
+    class="thread-composer"
+    data-test="thread-composer"
+    :class="{ 'is-dragging': dragOver }"
+    @submit.prevent="submit"
+    @dragover="onDragOver"
+    @dragleave="dragOver = false"
+    @drop="onDrop"
+  >
+    <PluginSlot name="composer.above" :context="composerContext" />
+    <QueueStrip
+      v-if="queue?.length"
+      :items="queue"
+      :events="events ?? []"
+      :locale="locale === 'zh' ? 'zh' : 'en'"
+      @cancel="cancelQueued"
+    />
+    <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">
+      {{ queueError }}
+    </p>
+
+    <ComposerAttachments
+      :attachments="attachments"
+      :disabled="disabled"
+      :labels="{ remove: t('removeAttachment'), uploading: t('attachmentUploading') }"
+      @remove="removeAttachment"
+    />
+    <p v-if="attachmentError" class="thread-composer-error" role="alert" data-test="composer-attachment-error">
+      {{ attachmentError }}
+    </p>
+    <p v-else-if="attachmentsUnavailable" class="thread-composer-note" data-test="composer-attachments-unavailable">
+      {{ t('attachmentsUnavailable') }}
+    </p>
+
+    <div class="thread-composer-input-frame">
+      <CompletionMenu
+        :open="completionOpen"
+        :items="completion?.items ?? []"
+        :active-index="activeCompletion"
+        :title="t('commands')"
+        option-id-prefix="thread-composer-completion"
+        test-id="thread-completion-menu"
+        @select="chooseCompletion"
+        @hover="activeCompletion = $event"
+      />
+      <div
+        class="thread-composer-resize"
+        role="separator"
+        aria-orientation="horizontal"
+        :aria-label="t('resizeComposer')"
+        :aria-valuenow="Math.round(height)"
+        :aria-valuemin="86"
+        :aria-valuemax="520"
+        tabindex="0"
+        data-test="composer-resize"
+        @pointerdown.prevent="startResize"
+        @keydown="onResizeKey"
+      >
+        <GripHorizontal :size="14" aria-hidden="true" />
+      </div>
+      <textarea
+        ref="textarea"
+        v-model="text"
+        class="thread-composer-text"
+        data-test="thread-composer-text"
+        :placeholder="placeholder"
+        :disabled="disabled"
+        :style="{ height: `${height}px` }"
+        :aria-expanded="completionOpen"
+        :aria-controls="completionOpen ? 'thread-completion-menu' : undefined"
+        aria-haspopup="listbox"
+        :aria-activedescendant="completionOpen ? `thread-composer-completion-${activeCompletion}` : undefined"
+        role="combobox"
+        aria-autocomplete="list"
+        @input="onTextInput"
+        @click="onCaretMove"
+        @keyup="onCaretMove"
+        @keydown="onKeydown"
+        @paste="onPaste"
+      />
+      <div class="thread-composer-actions">
+        <button
+          v-if="canAttach"
+          type="button"
+          class="thread-composer-icon-button"
+          data-test="thread-composer-attach"
+          :aria-label="t('attachFiles')"
+          :title="t('attachFiles')"
+          :disabled="disabled || uploading"
+          @click="fileInput?.click()"
+        >
+          <Paperclip :size="16" />
+        </button>
+        <input
+          ref="fileInput"
+          type="file"
+          accept="image/*,audio/*"
+          multiple
+          class="thread-composer-file-input"
+          data-test="thread-composer-file-input"
+          @change="chooseFiles"
+        />
+        <button
+          v-if="sentAttachments.length"
+          type="button"
+          class="thread-composer-icon-button"
+          data-test="thread-composer-attachments"
+          :aria-label="t('attachmentsInThread')"
+          :title="t('attachmentsInThread')"
+          @click="viewerOpen = true"
+        >
+          <Images :size="16" />
+          <span class="thread-composer-count">{{ sentAttachments.length }}</span>
+        </button>
+        <button
+          type="button"
+          class="thread-composer-icon-button"
+          data-test="thread-composer-expand"
+          :aria-label="expanded ? t('collapseComposer') : t('expandComposer')"
+          :title="expanded ? t('collapseComposer') : t('expandComposer')"
+          @click="toggleExpanded"
+        >
+          <ChevronDown v-if="expanded" :size="16" />
+          <ChevronUp v-else :size="16" />
+        </button>
+        <PluginSlot name="composer.toolbar" :context="composerContext" />
+        <span class="thread-composer-spacer" />
+        <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
+        <PluginSlot name="composer.actions" :context="composerContext" />
+        <button
+          v-if="streaming"
+          type="button"
+          class="thread-composer-secondary"
+          data-test="thread-composer-stop"
+          @click="emit('stop')"
+        >{{ t('stop') }}</button>
+        <button
+          v-if="streaming && adapter.capabilities.stopAll"
+          type="button"
+          class="thread-composer-secondary"
+          data-test="thread-composer-stop-all"
+          @click="emit('stopAll')"
+        >{{ t('stopAll') }}</button>
+        <button
+          type="submit"
+          class="thread-composer-send"
+          data-test="thread-composer-send"
+          :disabled="!canSend"
+        >{{ t('send') }}</button>
+      </div>
+    </div>
+    <PluginSlot name="composer.below" :context="composerContext" />
+    <AttachmentViewer
+      v-if="scope && store"
+      :open="viewerOpen"
+      :attachments="sentAttachments"
+      :scope="scope"
+      :store="store"
+      :locale="locale === 'zh' ? 'zh' : 'en'"
+      @close="viewerOpen = false"
+    />
+  </form>
+</template>
+
+<style scoped>
+.thread-composer {
+  position: relative;
+  display: grid;
+  gap: 0.5rem;
+  border-top: 1px solid var(--border);
+  padding: 0.75rem;
+  background: var(--surface);
+}
+.thread-composer.is-dragging .thread-composer-input-frame {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.thread-composer-error,
+.thread-composer-note {
+  margin: 0;
+  font-size: 0.75rem;
+}
+.thread-composer-error {
+  color: var(--danger);
+}
+.thread-composer-note {
+  color: var(--fg-muted);
+}
+.thread-composer-input-frame {
+  position: relative;
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.thread-composer-input-frame:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.thread-composer-resize {
+  display: grid;
+  place-items: center;
+  height: 0.625rem;
+  border-radius: 0.75rem 0.75rem 0 0;
+  color: transparent;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.thread-composer-input-frame:hover .thread-composer-resize,
+.thread-composer-resize:focus-visible {
+  color: var(--fg-muted);
+}
+.thread-composer-resize:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.thread-composer-text {
+  width: 100%;
+  min-height: 4.75rem;
+  max-height: 60vh;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.75rem;
+  font: inherit;
+  line-height: 1.45;
+}
+.thread-composer-text:focus {
+  outline: none;
+}
+.thread-composer-text:disabled {
+  opacity: 0.6;
+}
+.thread-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem;
+  border-top: 1px solid var(--border);
+}
+.thread-composer-spacer {
+  flex: 1 1 auto;
+}
+.thread-composer-icon-button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-composer-icon-button:hover {
+  background: var(--fill-hover);
+  color: var(--fg);
+}
+.thread-composer-icon-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.thread-composer-count {
+  position: absolute;
+  top: 0.0625rem;
+  right: 0.0625rem;
+  min-width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 0 0.1875rem;
+  font-size: 0.5625rem;
+  font-weight: 800;
+  line-height: 0.875rem;
+  text-align: center;
+}
+.thread-composer-file-input {
+  display: none;
+}
+.thread-composer-secondary,
+.thread-composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  border-radius: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.thread-composer-secondary {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-muted);
+}
+.thread-composer-secondary:hover {
+  color: var(--fg);
+}
+.thread-composer-send {
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.thread-composer-send:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.thread-composer-spinner {
+  color: var(--fg-muted);
+  animation: composer-spin 900ms linear infinite;
+}
+@media (max-width: 600px) {
+  .thread-composer {
+    padding: 0.5rem;
+  }
+  .thread-composer-actions {
+    gap: 0.25rem;
+  }
+  .thread-composer-icon-button {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+  .thread-composer-secondary,
+  .thread-composer-send {
+    min-height: 2.25rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-composer-input-frame,
+  .thread-composer-spinner { transition: none; animation: none; }
+}
+@keyframes composer-spin {
+  to { transform: rotate(360deg); }
+}
+</style>

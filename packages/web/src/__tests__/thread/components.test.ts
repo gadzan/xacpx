@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
 import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
-import ThreadComposer from "../../thread/ThreadComposer.vue";
+import ThreadComposer from "../../components/ThreadComposer.vue";
 import ThreadHeader from "../../thread/ThreadHeader.vue";
 import ThreadInteractionForm from "../../thread/ThreadInteractionForm.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
@@ -100,11 +100,12 @@ describe("ThreadComposer", () => {
     });
     await wrapper.get('[data-test="thread-composer-text"]').setValue("/he");
     await nextTick();
+    await flushPromises();
     expect(wrapper.emitted("commandsNeeded")).toHaveLength(1);
     const items = wrapper.findAll('[data-test="thread-command-item"]');
     expect(items).toHaveLength(1);
     expect(items[0]?.text()).toContain("/help");
-    await items[0]!.trigger("mousedown");
+    await items[0]!.trigger("click");
     expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).value).toBe("/help ");
   });
 

@@ -2,6 +2,7 @@ import { computed, effectScope, ref, type EffectScope } from "vue";
 import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
+import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
 
 export interface WebPluginManifest extends PluginManifest {
   webAssetUrl?: string;
@@ -77,6 +78,7 @@ export interface WorkbenchUI {
   replaceApp(render: RootAppRender): void;
   registerThreadKind(registration: ThreadKindRegistration): () => void;
   registerTimelineCard(card: TimelineCardRegistration): () => void;
+  registerCompletionProvider(registration: CompletionProviderRegistration): () => void;
 }
 
 interface TimelineCardRecord extends TimelineCardRegistration {
@@ -172,6 +174,7 @@ export class PluginUIHost {
   readonly failures = ref<Array<{ pluginId: string; message: string }>>([]);
   readonly rootApp = ref<RootAppTakeover | null>(null);
   readonly kindRegistry = new KindRegistry();
+  readonly completionRegistry = new CompletionRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
   readonly safeMode: boolean;
 
@@ -328,6 +331,7 @@ export class PluginUIHost {
   private disposeRecord(record: ActivePlugin): void {
     if (record.disposed) return;
     record.disposed = true;
+    this.completionRegistry.unregisterOwner(record.manifest.id);
     for (const registration of record.registrations) {
       const list = this.channels.get(registration.key);
       if (list) this.channels.set(registration.key, list.filter((entry) => entry !== registration));
@@ -433,6 +437,13 @@ export class PluginUIHost {
         record.timelineCards.push(entry);
         this.revision.value += 1;
         return () => this.removeTimelineCard(entry);
+      },
+      registerCompletionProvider: (registration) => {
+        if (this.safeMode || record.disposed) return () => {};
+        const unregister = this.completionRegistry.register(record.manifest.id, registration);
+        record.cleanups.push(unregister);
+        this.revision.value += 1;
+        return unregister;
       },
     };
   }

@@ -11,7 +11,7 @@ export { default as PluginSlot } from "./PluginSlot.vue";
 export { default as ThreadHeader } from "./ThreadHeader.vue";
 export { default as ThreadSwitchControl } from "./ThreadSwitchControl.vue";
 export { default as ThreadTimeline } from "./ThreadTimeline.vue";
-export { default as ThreadComposer } from "./ThreadComposer.vue";
+export { default as ThreadComposer } from "../components/ThreadComposer.vue";
 export { default as ThreadInteractionForm } from "./ThreadInteractionForm.vue";
 export { default as ThreadSidebar } from "./ThreadSidebar.vue";
 export { default as ThreadDialog } from "./ThreadDialog.vue";

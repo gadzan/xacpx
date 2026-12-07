@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { shallowReactive } from "vue";
+import { ref, shallowReactive } from "vue";
 import type {
   CoreRpcInput,
   CoreRpcOutput,
@@ -412,6 +412,7 @@ export function createThreadEngine(client: ThreadClient) {
   const settledTurnIds = new Set<string>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
   let recentNamespace: string | null = LOCAL_RECENT_NAMESPACE;
+  const recentNamespaceSignal = ref<string | null>(recentNamespace);
   // Bumped whenever the account changes so an in-flight RPC started under the
   // previous account cannot apply its result (or remember its thread) here.
   let accountEpoch = 0;
@@ -720,6 +721,7 @@ export function createThreadEngine(client: ThreadClient) {
     const next = namespace || null;
     if (next === recentNamespace) return;
     recentNamespace = next;
+    recentNamespaceSignal.value = next;
     accountEpoch += 1;
     for (const p of Object.values(data.panes)) {
       if (!p.tailSeeded) continue;
@@ -1810,6 +1812,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.workspaces = {};
     data.recentThreads = [];
     recentNamespace = null;
+    recentNamespaceSignal.value = null;
     accountEpoch += 1;
     data.commands = {};
     data.plugins = [];
@@ -1901,6 +1904,7 @@ export function createThreadEngine(client: ThreadClient) {
     rememberThread,
     rememberRecentThread,
     setRecentNamespace,
+    recentNamespace: () => recentNamespaceSignal.value,
     accountEpoch: () => accountEpoch,
     accountNamespace: () => recentNamespace,
     resync,
