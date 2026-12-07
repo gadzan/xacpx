@@ -88,6 +88,12 @@ const allThreads = computed(() => {
 const sessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind)));
 const botThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind)));
 const activeKey = computed(() => props.activeScope ? threadPinKey(props.activeScope.instanceId, props.activeScope.threadId) : "");
+const sidebarContext = computed(() => ({
+  scope: props.activeScope ?? undefined,
+  mode: navMode.value,
+  sessionCount: sessionThreads.value.length,
+  botCount: botThreads.value.length,
+}));
 const activeThread = computed(() => {
   if (!props.activeScope) return undefined;
   return store.pane(props.activeScope)?.thread
@@ -151,6 +157,18 @@ function workspaceLabel(instanceId: string, thread: Thread): string {
 
 function agentLabel(thread: Thread): string {
   return thread.switchTarget?.agent ?? thread.executionDriver ?? thread.profileId ?? t("unknownAgent");
+}
+
+function groupSlotContext(instanceId: string, group: SessionGroup) {
+  return {
+    instanceId,
+    mode: "sessions" as const,
+    groupKey: group.key,
+    workspace: group.workspace,
+    agent: group.agent,
+    activeCount: group.active.length,
+    archivedCount: group.archived.length,
+  };
 }
 
 function pinRank(instanceId: string, thread: Thread): number {
@@ -494,6 +512,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
 
 <template>
   <aside class="thread-sidebar" data-test="thread-sidebar">
+    <PluginSlot name="sidebar" :context="sidebarContext">
     <header class="thread-sidebar-header">
       <div>
         <p class="thread-sidebar-eyebrow">{{ t('sidebarEyebrow') }}</p>
@@ -522,6 +541,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
         />
       </label>
 
+      <PluginSlot name="sidebar.tabs" :context="sidebarContext">
       <nav class="thread-sidebar-tabs" :aria-label="t('threads')" data-test="thread-sidebar-tabs">
         <button
           type="button"
@@ -544,6 +564,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
           <span class="thread-sidebar-tab-count" data-test="bots-tab-count">{{ botThreads.length }}</span>
         </button>
       </nav>
+      </PluginSlot>
 
       <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
       <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
@@ -581,6 +602,11 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
                 class="thread-session-group"
                 :data-group-key="group.key"
               >
+                <PluginSlot
+                  :key="`${instanceId}:${group.key}:${group.active.length}:${group.archived.length}`"
+                  name="sidebar.group.header"
+                  :context="groupSlotContext(instanceId, group)"
+                >
                 <button
                   type="button"
                   class="thread-session-group-toggle"
@@ -597,6 +623,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
                   </span>
                   <span class="thread-instance-count">{{ group.active.length + group.archived.length }}</span>
                 </button>
+                </PluginSlot>
 
                 <template v-if="isGroupExpanded(`${instanceId}:${group.key}`)">
                   <ul class="thread-list">
@@ -785,6 +812,7 @@ onBeforeUnmount(() => document.removeEventListener("click", closeContext));
       </div>
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
+    </PluginSlot>
   </aside>
 </template>
 

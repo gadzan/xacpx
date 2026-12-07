@@ -4,6 +4,7 @@ import { nextTick } from "vue";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
 import BotAvatar from "../../components/BotAvatar.vue";
 import GroupAvatarStack from "../../components/GroupAvatarStack.vue";
+import { PLUGIN_UI_HOST_KEY, PluginUIHost, type WebPluginManifest } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { loadPinnedThreads } from "../../lib/sidebar-prefs";
 import {
@@ -23,6 +24,20 @@ afterEach(() => {
   localStorage.clear();
 });
 beforeEach(() => localStorage.clear());
+
+function manifest(overrides: Partial<WebPluginManifest> = {}): WebPluginManifest {
+  return {
+    id: "sidebar-plugin",
+    name: "Sidebar plugin",
+    version: "1.0.0",
+    enabled: true,
+    revision: 1,
+    webRevision: 1,
+    webAssetUrl: "/api/plugins/sidebar-plugin/web/asset.js",
+    rpcs: [],
+    ...overrides,
+  };
+}
 
 function setup(options: { paginateSessions?: boolean } = {}) {
   const sessions = [
@@ -217,8 +232,7 @@ describe("ThreadSidebar navigation", () => {
   });
 });
 
-describe("ThreadSidebar pins and badges", () => {
-  it("pins a session first, persists it to localStorage, and restores it on remount", async () => {
+describe("ThreadSidebar pins and badges", () => {  it("pins a session first, persists it to localStorage, and restores it on remount", async () => {
     const first = await mountSidebar();
     const rowOrder = () => first.wrapper.findAll('[data-test="thread-row-session-old"], [data-test="thread-row-session-new"]')
       .map((row) => row.attributes("data-test"));
@@ -266,5 +280,80 @@ describe("ThreadSidebar pins and badges", () => {
     wrapper.unmount();
     wrappers.splice(wrappers.indexOf(wrapper), 1);
     expect(clearSpy).toHaveBeenCalled();
+  });
+
+  it("opens sidebar tabs, group headers, row badges and row actions to plugins", async () => {
+    const { store } = setup();
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({
+        activate(ui) {
+          ui.slot("sidebar.tabs", (el) => {
+            el.dataset.test = "plugin-sidebar-tab";
+            el.textContent = "Board";
+          });
+          ui.slot("sidebar.row.badges", (el, ctx) => {
+            el.dataset.test = "plugin-sidebar-badge";
+            el.textContent = `plugin ${(ctx.thread as { id: string }).id}`;
+          });
+          ui.slot("sidebar.row.actions", (el) => {
+            el.dataset.test = "plugin-sidebar-action";
+            el.textContent = "Plugin action";
+          });
+          ui.override("sidebar.group.header", (el) => {
+            el.dataset.test = "plugin-group-header";
+            el.textContent = "Plugin group header";
+          });
+        },
+      }),
+    });
+    await host.sync([manifest()]);
+    const wrapper = mount(ThreadSidebar, {
+      props: { store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="plugin-sidebar-tab"]').text()).toBe("Board");
+    expect(wrapper.find('[data-test="plugin-group-header"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="session-group-toggle"]').isVisible()).toBe(false);
+    const row = wrapper.get('[data-test="thread-row-session-old"]');
+    expect(row.get('[data-test="plugin-sidebar-badge"]').text()).toBe("plugin session-old");
+    expect(row.find('[data-test="plugin-sidebar-action"]').exists()).toBe(true);
+
+    host.dispose();
+  });
+
+  it("lets a plugin override the whole sidebar while keeping the shell", async () => {
+    const { store } = setup();
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({
+        activate(ui) {
+          ui.override("sidebar", (el) => {
+            el.dataset.test = "plugin-sidebar-override";
+            el.textContent = "Plugin sidebar";
+          });
+        },
+      }),
+    });
+    await host.sync([manifest()]);
+    const wrapper = mount(ThreadSidebar, {
+      props: { store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="thread-sidebar"]').text()).toContain("Plugin sidebar");
+    expect(wrapper.get('[data-test="thread-sidebar-search"]').isVisible()).toBe(false);
+    host.dispose();
   });
 });

@@ -44,6 +44,20 @@ const emit = defineEmits<{
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
+const slotContext = computed(() => ({
+  scope: { instanceId: props.instanceId, threadId: props.thread.id },
+  instanceId: props.instanceId,
+  thread: props.thread,
+  kind: props.thread.kind,
+  depth: props.depth ?? 0,
+  pinned: props.pinned,
+  unread: props.unread,
+  needsYou: props.needsYou,
+  running: props.running,
+  startedAt: props.startedAt,
+}));
+const badgeKey = computed(() => `badges:${props.pinned}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
+const actionsKey = computed(() => `actions:${props.pinned}`);
 </script>
 
 <template>
@@ -79,31 +93,35 @@ const disabledMembers = computed(() => (props.members ?? []).filter((member) => 
         @keydown.esc.prevent="emit('renameCancel')"
         @blur="emit('renameCommit')"
       />
-      <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
-      <span v-if="unread > 0" class="thread-row-badge thread-row-unread" :title="t('unreadEvents')" :aria-label="`${t('unreadEvents')}: ${unread}`" data-test="unread-badge">{{ unread }}</span>
-      <span v-if="needsYou > 0" class="thread-row-badge thread-row-needs-you" :title="`${t('needsYou')}: ${needsYou}`" data-test="needs-you-badge">{{ t('needsYou') }}</span>
-      <LiveTurnRow v-if="running" :started-at="startedAt" :label="t('running')" />
+      <PluginSlot :key="badgeKey" name="sidebar.row.badges" :context="slotContext">
+        <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
+        <span v-if="unread > 0" class="thread-row-badge thread-row-unread" :title="t('unreadEvents')" :aria-label="`${t('unreadEvents')}: ${unread}`" data-test="unread-badge">{{ unread }}</span>
+        <span v-if="needsYou > 0" class="thread-row-badge thread-row-needs-you" :title="`${t('needsYou')}: ${needsYou}`" data-test="needs-you-badge">{{ t('needsYou') }}</span>
+        <LiveTurnRow v-if="running" :started-at="startedAt" :label="t('running')" />
+      </PluginSlot>
     </button>
     <div class="thread-row-actions">
-      <button type="button" :data-test="`thread-pin-${thread.id}`" :aria-label="t(pinned ? 'unpinThread' : 'pinThread')" @click.stop="emit('pin')">
-        <PinOff v-if="pinned" :size="13" />
-        <Pin v-else :size="13" />
-      </button>
-      <button type="button" data-test="thread-rename" :aria-label="t('renameThread')" @click.stop="emit('rename')">{{ t('rename') }}</button>
-      <button type="button" data-test="thread-split" :aria-label="t('openInSplit')" @click.stop="emit('open', true)">
-        <SplitSquareHorizontal :size="14" />
-      </button>
-      <button type="button" data-test="thread-archive" :aria-label="t(thread.status === 'archived' ? 'unarchiveThread' : 'archiveThread')" @click.stop="emit('archive')">
-        <Archive :size="14" />
-      </button>
-      <button
-        type="button"
-        class="danger"
-        data-test="thread-delete"
-        :aria-label="t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread')"
-        @click.stop="emit('delete')"
-      ><Trash2 :size="14" /></button>
-      <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
+      <PluginSlot :key="actionsKey" name="sidebar.row.actions" :context="slotContext">
+        <button type="button" :data-test="`thread-pin-${thread.id}`" :aria-label="t(pinned ? 'unpinThread' : 'pinThread')" @click.stop="emit('pin')">
+          <PinOff v-if="pinned" :size="13" />
+          <Pin v-else :size="13" />
+        </button>
+        <button type="button" data-test="thread-rename" :aria-label="t('renameThread')" @click.stop="emit('rename')">{{ t('rename') }}</button>
+        <button type="button" data-test="thread-split" :aria-label="t('openInSplit')" @click.stop="emit('open', true)">
+          <SplitSquareHorizontal :size="14" />
+        </button>
+        <button type="button" data-test="thread-archive" :aria-label="t(thread.status === 'archived' ? 'unarchiveThread' : 'archiveThread')" @click.stop="emit('archive')">
+          <Archive :size="14" />
+        </button>
+        <button
+          type="button"
+          class="danger"
+          data-test="thread-delete"
+          :aria-label="t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread')"
+          @click.stop="emit('delete')"
+        ><Trash2 :size="14" /></button>
+        <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
+      </PluginSlot>
     </div>
     <slot name="context" />
   </li>
