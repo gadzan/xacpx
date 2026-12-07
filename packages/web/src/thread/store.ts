@@ -99,6 +99,7 @@ export interface ThreadPaneState {
   thread: Thread | null;
   loadingThread: boolean;
   timelineLoading: boolean;
+  timelineLoaded: boolean;
   loadingOlder: boolean;
   events: ThreadEvent[];
   // True while `events` is only the cache-painted tail from the previous
@@ -269,6 +270,7 @@ function createPane(scope: ThreadScope): ThreadPaneState {
     thread: null,
     loadingThread: false,
     timelineLoading: false,
+    timelineLoaded: false,
     loadingOlder: false,
     events: [],
     tailSeeded: false,
@@ -731,6 +733,7 @@ export function createThreadEngine(client: ThreadClient) {
       p.thread = null;
       p.loadingThread = false;
       p.timelineLoading = false;
+      p.timelineLoaded = false;
       p.loadingOlder = false;
       p.events = [];
       p.tailSeeded = false;
@@ -898,6 +901,7 @@ export function createThreadEngine(client: ThreadClient) {
           p.timelineLoading = false;
           p.loadingOlder = false;
           p.events = [];
+          p.timelineLoaded = true;
           p.hasMore = false;
           p.tailSeeded = false;
           p.nextSeq = Math.max(p.nextSeq ?? 0, event.seq);
@@ -1090,6 +1094,7 @@ export function createThreadEngine(client: ThreadClient) {
     if (account !== accountEpoch) return result.thread;
     applyThread(p, result.thread);
     p.events = [];
+    p.timelineLoaded = true;
     p.commandReplies = [];
     p.hasMore = false;
     p.tailSeeded = false;
@@ -1135,6 +1140,7 @@ export function createThreadEngine(client: ThreadClient) {
         // must not survive. Events that arrived while the page was in flight are
         // kept. This makes reconciliation atomic instead of a growing union.
         p.events = mergeThreadEvents([...page.events, ...live]);
+        p.timelineLoaded = true;
         p.hasMore = page.hasMore;
         p.nextSeq = Math.max(page.nextSeq ?? 0, ...p.events.map((event) => event.seq));
         p.clearEpoch = page.clearEpoch;

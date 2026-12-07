@@ -39,7 +39,7 @@ function manifest(overrides: Partial<WebPluginManifest> = {}): WebPluginManifest
   };
 }
 
-function setup(options: { paginateSessions?: boolean; paginateAcrossGroups?: boolean; interactions?: Interaction[] } = {}) {
+function setup(options: { paginateSessions?: boolean; paginateAcrossGroups?: boolean; interactions?: Interaction[]; directDisabled?: boolean } = {}) {
   const sessions = [
     makeThread({ id: "session-old", title: "Older session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-02T00:00:00.000Z", nextSeq: 2 }),
     makeThread({ id: "session-new", title: "Newer session", kind: "session", workspaceId: "w1", executionDriver: "codex", updatedAt: "2026-12-05T00:00:00.000Z", nextSeq: 1 }),
@@ -81,9 +81,12 @@ function setup(options: { paginateSessions?: boolean; paginateAcrossGroups?: boo
     workspaceId: "w1",
     updatedAt: "2026-12-05T00:00:00.000Z",
   });
-  Object.assign(direct, { settings: { avatar: {
-    version: 1, kind: "character", shape: "nuage", color: "violet", expression: "curieux", motion: "auto",
-  } } });
+  Object.assign(direct, { settings: {
+    ...(options.directDisabled ? { disabled: true } : {}),
+    avatar: {
+      version: 1, kind: "character", shape: "nuage", color: "violet", expression: "curieux", motion: "auto",
+    },
+  } });
   const remote = makeThread({ id: "remote-thread", title: "Remote task", updatedAt: "2026-12-02T00:00:00.000Z" });
   const workspaces = [
     { ...makeWorkspace("w1"), name: "repo" },
@@ -135,11 +138,20 @@ function setup(options: { paginateSessions?: boolean; paginateAcrossGroups?: boo
       }),
     }),
     "threads.delete": () => ({ ok: true as const }),
+    "threads.get": (input) => ({ thread: direct.id === (input as { threadId?: string }).threadId ? direct : group }),
+    "plugin.bots.setDisabled": (input) => {
+      const disabled = Boolean((input as { disabled?: boolean }).disabled);
+      direct.settings = {
+        ...(typeof direct.settings === "object" && direct.settings !== null && !Array.isArray(direct.settings) ? direct.settings : {}),
+        disabled,
+      };
+      return { bot: { threadId: direct.id, disabled } };
+    },
   });
   return { store: createThreadEngine(fake.client), fake };
 }
 
-async function mountSidebar(options: { activeScope?: { instanceId: string; threadId: string } | null; paginateSessions?: boolean; paginateAcrossGroups?: boolean; interactions?: Interaction[] } = {}) {
+async function mountSidebar(options: { activeScope?: { instanceId: string; threadId: string } | null; paginateSessions?: boolean; paginateAcrossGroups?: boolean; interactions?: Interaction[]; directDisabled?: boolean } = {}) {
   const { store, fake } = setup(options);
   const wrapper = mount(ThreadSidebar, {
     props: { store, ...(options.activeScope ? { activeScope: options.activeScope } : {}) },
@@ -220,6 +232,27 @@ describe("ThreadSidebar navigation", () => {
     await wrapper.get('[data-test="session-group-toggle"][data-group-key="w1:codex"]').trigger("click");
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-row-session-archived"]').exists()).toBe(false);
+  });
+
+  it("keeps a disabled Bot collapsed at the bottom and restores it from that list", async () => {
+    const { wrapper, fake } = await mountSidebar({ directDisabled: true });
+    await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+
+    expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="disabled-bots"]').text()).toContain("Disabled Bots (1)");
+
+    await wrapper.get('[data-test="disabled-bots-toggle"]').trigger("click");
+    expect(wrapper.find('[data-test="disabled-bots-list"] [data-test="thread-row-direct-thread"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-restore-direct-thread"]').trigger("click");
+    await flushPromises();
+
+    expect(fake.calls.find((call) => call.name === "plugin.bots.setDisabled")?.input).toEqual({
+      instanceId: "i1",
+      threadId: "direct-thread",
+      disabled: false,
+    });
+    expect(wrapper.find('[data-test="disabled-bots"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
   });
 
   it("renders Bots, Groups and nested Topics with real avatars and quick create actions", async () => {

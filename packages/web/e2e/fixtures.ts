@@ -12,6 +12,7 @@ type Thread = {
   executionInstanceId?: string;
   executionDriver?: string;
   switchTarget?: { agent: string; model?: string; effort?: string; executionInstanceId?: string };
+  settings?: Record<string, unknown>;
   clearEpoch: number;
   nextSeq: number;
   revision: number;
@@ -100,7 +101,11 @@ export const test = base.extend<{ hub: MockHub }>({
   hub: async ({}, use) => {
     const threads: Thread[] = [
       makeThread("t1", "Ship the release"),
-      makeThread("t2", "Review the diff", { kind: "group", executionDriver: "claude" }),
+      makeThread("t2", "Review the diff", {
+        kind: "group",
+        executionDriver: "claude",
+        settings: { description: "Review the diff before it ships" },
+      }),
     ];
     const events = new Map<string, Event[]>([
       ["t1", [makeEvent(threads[0]!, "message", { text: "Release is staged.", role: "assistant" })]],
@@ -178,12 +183,17 @@ export const test = base.extend<{ hub: MockHub }>({
             },
           );
           threads.unshift(thread);
-          events.set(thread.id, []);
+          events.set(thread.id, kind === "direct"
+            ? [makeEvent(thread, "lifecycle", { action: "thread.created" })]
+            : []);
           return { thread };
         }
         case "threads.update": {
           const thread = find(input.threadId);
           if (typeof input.title === "string") thread.title = input.title;
+          if (typeof input.settings === "object" && input.settings !== null && !Array.isArray(input.settings)) {
+            thread.settings = { ...(thread.settings ?? {}), ...input.settings as Record<string, unknown> };
+          }
           thread.revision += 1;
           thread.updatedAt = NOW;
           return { thread };
@@ -358,8 +368,29 @@ export const test = base.extend<{ hub: MockHub }>({
           return { ok: true };
         case "policies.get":
           return { policy: { routing: "lead", collaboration: "roundtable", memory: "on", isolation: "shared" } };
+        case "policies.update":
+          return { policy: { routing: "lead", collaboration: "roundtable", memory: "on", isolation: "shared", ...input } };
         case "participants.list":
-          return { members: [] };
+          return input.threadId === "t2"
+            ? { members: [
+              { id: "member-ada", threadId: "t2", profileId: "codex", role: "lead", enabled: true, revision: 1 },
+              { id: "member-lin", threadId: "t2", profileId: "claude", role: "member", enabled: true, revision: 1 },
+            ] }
+            : { members: [] };
+        case "plugin.groups.update":
+          return { description: input.description, collaboration: "roundtable", rounds: 2, revision: 1 };
+        case "plugin.groups.roundState":
+          return {
+            roundtable: true,
+            rounds: 2,
+            currentRound: 1,
+            state: "running",
+            turnId: "turn-round",
+            members: [
+              { participantId: "member-ada", name: "Ada", state: "running" },
+              { participantId: "member-lin", name: "Lin", state: "pending" },
+            ],
+          };
         default:
           return {};
       }

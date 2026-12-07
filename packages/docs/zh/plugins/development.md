@@ -672,13 +672,14 @@ export function activate(ui) {
 | `replaceApp` | 接管整个工作台。renderer 可以是异步函数并返回清理函数；最后激活的插件优先。 |
 | `registerThreadKind` | 注册或覆盖 Thread kind adapter 与创建入口；返回幂等的取消注册函数。 |
 
-20 个 Slot：
+24 个 Slot：
 
 - 顶栏：`topbar.left`、`topbar.center`、`topbar.right`
 - 侧边栏：`sidebar.top`、`sidebar.sections`、`sidebar.bottom`、`sidebar.thread-actions`
 - 面板：`pane.header.actions`、`pane.banner`、`pane.empty`
 - 时间线：`timeline.before`、`timeline.message-actions`、`timeline.after`
 - 输入区：`composer.above`、`composer.toolbar`、`composer.below`
+- Bot 与群组：`bot.empty`、`bot.starters`、`group.members`、`group.round-strip`
 - 整块界面：`drawer.right`、`panel.bottom`、`modal.overlay`、`workbench.view`
 
 每次激活与渲染都相互隔离。渲染失败只在该区域显示错误卡，提供 **Disable plugin** 与 **Ask Agent to fix**；修复操作会打开 Direct Thread 并带入错误堆栈。如果激活阶段就崩溃，用 `?safe=1` 或 `/__rescue` 跳过所有插件脚本与样式，然后从插件中心或 CLI 急救：

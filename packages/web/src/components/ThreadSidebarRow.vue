@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { Archive, Pin, PinOff, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
+import { Archive, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
@@ -27,6 +27,7 @@ const props = defineProps<{
   renaming: boolean;
   renameDraft: string;
   deleteConfirm: boolean;
+  disabled?: boolean;
   locale?: ThreadLocale | string;
 }>();
 
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   archive: [];
   delete: [];
   pin: [];
+  restore: [];
   context: [event: MouseEvent];
 }>();
 
@@ -52,6 +54,7 @@ const actions = {
   cancelRename: () => emit("renameCancel"),
   archive: () => emit("archive"),
   delete: () => emit("delete"),
+  restore: () => emit("restore"),
   context: (event: MouseEvent) => emit("context", event),
 };
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
@@ -66,6 +69,7 @@ const slotContext = computed(() => ({
   needsYou: props.needsYou,
   running: props.running,
   startedAt: props.startedAt,
+  disabled: props.disabled ?? false,
   actions,
 }));
 const badgeKey = computed(() => `badges:${props.pinned}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
@@ -81,13 +85,14 @@ const actionsKey = computed(() => [
   props.thread.title ?? "",
   props.renaming,
   props.deleteConfirm,
+  props.disabled ?? false,
 ].join(":"));
 </script>
 
 <template>
   <li
     class="thread-row"
-    :class="{ active, archived: thread.status === 'archived', pinned, 'thread-row-nested': depth }"
+    :class="{ active, archived: thread.status === 'archived', pinned, disabled, 'thread-row-nested': depth }"
     :data-test="`thread-row-${thread.id}`"
     :data-depth="depth ?? 0"
     @contextmenu.prevent="emit('context', $event)"
@@ -106,6 +111,7 @@ const actionsKey = computed(() => [
       <span v-if="!renaming" class="thread-row-title" :title="thread.title || thread.id">
         {{ thread.title || thread.id }}
       </span>
+      <span v-if="disabled" class="thread-row-disabled" data-test="thread-disabled-label">{{ t('disabled') }}</span>
       <input
         v-else
         :value="renameDraft"
@@ -128,6 +134,8 @@ const actionsKey = computed(() => [
     </div>
     <div class="thread-row-actions">
       <PluginSlot :key="actionsKey" :context-key="actionsKey" name="sidebar.row.actions" :context="slotContext">
+        <button v-if="disabled && thread.kind !== 'topic'" type="button" :data-test="`thread-restore-${thread.id}`" :aria-label="t('enable')" @click.stop="emit('restore')"><Power :size="13" /></button>
+        <template v-else>
         <button type="button" :data-test="`thread-pin-${thread.id}`" :aria-label="t(pinned ? 'unpinThread' : 'pinThread')" @click.stop="emit('pin')">
           <PinOff v-if="pinned" :size="13" />
           <Pin v-else :size="13" />
@@ -146,6 +154,7 @@ const actionsKey = computed(() => [
           :aria-label="t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread')"
           @click.stop="emit('delete')"
         ><Trash2 :size="14" /></button>
+        </template>
         <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
       </PluginSlot>
     </div>
@@ -165,6 +174,8 @@ const actionsKey = computed(() => [
 .thread-row:hover { background: var(--bg); }
 .thread-row.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .thread-row.archived .thread-row-title { color: var(--fg-muted); }
+.thread-row.disabled .thread-row-title { color: var(--fg-muted); }
+.thread-row-disabled { border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg-muted); padding: 0.0625rem 0.3125rem; font-size: 0.5625rem; font-weight: 600; }
 .thread-row-nested .thread-row-main { padding-left: 1.375rem; }
 .thread-row-nested .thread-row-main::before {
   content: "";

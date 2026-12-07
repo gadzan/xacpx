@@ -25,6 +25,8 @@ const props = defineProps<{
   driver?: string | null;
   avatar?: BotAvatarConfig;
   executionLabel?: string;
+  description?: string;
+  botDisabled?: boolean;
   members?: AvatarMember[];
   switchPending?: ThreadSwitchTarget | null;
   switchError?: string | null;
@@ -72,6 +74,7 @@ const usageLabel = computed(() => props.usage
         <GroupAvatarStack v-else-if="adapter.kind === 'group' || adapter.kind === 'topic'" :bots="members ?? []" :size="36" :name="title" :total-count="members?.length ?? 0" :disabled-count="members?.filter((member) => member.enabled === false).length ?? 0" class="thread-header-avatar" />
         <span class="thread-header-kind" data-test="thread-kind">{{ adapter.kind }}</span>
         <h1 class="thread-header-name" data-test="thread-title">{{ title }}</h1>
+        <span v-if="botDisabled" class="thread-header-status" data-test="thread-bot-disabled">{{ i18nT('bot.status.disabled') }}</span>
         <span v-if="driver" class="thread-header-driver" data-test="thread-driver">{{ driver }}</span>
         <span v-if="targetMachine !== scope.instanceId" class="thread-header-execution" data-test="thread-execution" :title="targetMachine">{{ machineName }}</span>
       </div>
@@ -185,6 +188,7 @@ const usageLabel = computed(() => props.usage
       </div>
     </div>
 
+    <p v-if="description" class="thread-header-description" :title="description" data-test="thread-group-description">{{ description }}</p>
     <p v-if="switchError" class="thread-header-error" role="alert" data-test="thread-switch-error">
       {{ switchError }}
     </p>
@@ -235,6 +239,23 @@ const usageLabel = computed(() => props.usage
 .thread-header-driver {
   color: var(--fg-muted);
   font-size: 0.75rem;
+}
+.thread-header-status {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg-muted);
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+}
+.thread-header-description {
+  margin: 0.375rem 0 0 2.75rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .thread-header-actions {
   display: flex;
