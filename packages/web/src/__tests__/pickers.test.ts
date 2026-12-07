@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import AgentPicker from "../components/AgentPicker.vue";
+import ModelPicker from "../components/ModelPicker.vue";
+import SelectMenu from "../components/SelectMenu.vue";
+
+describe("AgentPicker", () => {
+  it("groups configured and discovered agents with installed state and keeps custom input", async () => {
+    const wrapper = mount(AgentPicker, {
+      props: {
+        modelValue: "codex",
+        agents: [
+          { name: "codex", driver: "codex", configured: true, installed: "builtin" },
+          { name: "claude", driver: "claude", configured: true, installed: "yes" },
+          { name: "omp", driver: "omp", configured: false, installed: "unknown" },
+        ],
+        locale: "en",
+      },
+    });
+    await wrapper.get('[data-test="agent-picker"]').trigger("focus");
+    await flushPromises();
+    expect(wrapper.text()).toContain("Configured Agents");
+    expect(wrapper.text()).toContain("Available Agents");
+    expect(wrapper.get('[data-test="agent-option-codex"]').text()).toContain("Installed");
+    await wrapper.get('[data-test="agent-option-omp"]').trigger("mousedown");
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["omp"]);
+    expect(wrapper.emitted("select")?.at(-1)).toEqual(["omp"]);
+
+    await wrapper.get('[data-test="agent-picker"]').setValue("custom-agent");
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["custom-agent"]);
+  });
+});
+
+describe("ModelPicker", () => {
+  it("combines detected models and agent candidates without discarding a custom model", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: {
+        modelValue: "custom-model",
+        models: [{ modelId: "gpt-5", name: "GPT-5" }],
+        candidates: ["gpt-5", "o3"],
+        locale: "en",
+      },
+    });
+    await wrapper.get('[data-test="model-picker"]').trigger("focus");
+    await flushPromises();
+    expect(wrapper.find('[data-test="model-option"][data-model-id="gpt-5"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="model-suggestion"][data-model-id="o3"]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="model-picker"]').element as HTMLInputElement).value).toBe("custom-model");
+    await wrapper.get('[data-test="model-picker-refresh"]').trigger("click");
+    expect(wrapper.emitted("refresh")).toHaveLength(1);
+  });
+});
+
+describe("SelectMenu", () => {
+  it("selects grouped values and exposes a search field for long lists", async () => {
+    const wrapper = mount(SelectMenu, {
+      props: {
+        modelValue: "",
+        groups: [{ label: "Efforts", options: [
+          { value: "", label: "Default", testId: "effort-default" },
+          ...Array.from({ length: 8 }, (_, index) => ({ value: `e${index}`, label: `Effort ${index}`, testId: "effort-option" })),
+        ] }],
+        ariaLabel: "Effort",
+      },
+    });
+    await wrapper.get("button").trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="select-menu-search"]').exists()).toBe(true);
+    await wrapper.get('[data-test="effort-option"][data-value="e3"]').trigger("mousedown");
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["e3"]);
+  });
+});

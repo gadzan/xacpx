@@ -23,17 +23,24 @@ function setup() {
     kind: "group",
     updatedAt: "2026-12-03T00:00:00.000Z",
   });
+  const direct = makeThread({
+    id: "direct-thread",
+    title: "Helper Bot",
+    kind: "direct",
+    profileId: "codex",
+    updatedAt: "2026-12-05T00:00:00.000Z",
+  });
   const fake = fakeClient({
     "remote.instances.list": () => ({
       instances: [
-        makeRuntimeStatus("i1", { online: true }),
+        makeRuntimeStatus("i1", { online: true, name: "Laptop" }),
         makeRuntimeStatus("i2", { online: false }),
       ],
     }),
     "threads.list": (input) => {
       const instanceId = (input as { instanceId?: string }).instanceId;
       return {
-        items: instanceId === "i1" ? [session, group, archived] : [
+        items: instanceId === "i1" ? [session, group, direct, archived] : [
           makeThread({ id: "remote-thread", title: "Remote task", updatedAt: "2026-12-02T00:00:00.000Z" }),
         ],
       };
@@ -76,6 +83,11 @@ describe("ThreadSidebar", () => {
     expect(wrapper.find('[data-instance-id="i2"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="thread-kind-session-thread"]').text()).toBe("Session");
     expect(wrapper.get('[data-test="thread-kind-group-thread"]').text()).toBe("Group");
+    expect(wrapper.get('[data-test="thread-kind-direct-thread"]').text()).toBe("Bot");
+    expect(wrapper.get('[data-instance-id="i1"] .thread-instance-name').text()).toBe("Laptop");
+    expect(wrapper.get('[data-instance-id="i1"] .thread-instance-name').attributes("title")).toBe("i1");
+    expect(wrapper.find('[data-test="thread-row-direct-thread"] [data-test="bot-avatar"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-group-thread"] [data-test="group-avatar-stack"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="thread-workspaces-i1"]').text()).toContain("repo");
     expect(wrapper.find('[data-test="thread-row-archived-thread"]').exists()).toBe(false);
   });

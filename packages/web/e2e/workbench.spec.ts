@@ -106,8 +106,10 @@ test("switches machine, agent and model without disturbing the split pane", asyn
   await expect(page.getByTestId("thread-switch-panel")).toBeVisible();
   await page.getByTestId("thread-switch-machine").selectOption("remote-1");
   await expect(page.getByTestId("thread-switch-agent")).toHaveValue("claude");
-  await page.getByTestId("thread-switch-model").selectOption("fast");
-  await page.getByTestId("thread-switch-effort").selectOption("high");
+  await page.getByTestId("thread-switch-model").fill("fast");
+  await page.locator('[data-test="model-option"][data-model-id="fast"]').click();
+  await page.getByTestId("thread-switch-effort").click();
+  await page.locator('[data-test="effort-option"][data-value="high"]').click();
   await page.getByTestId("thread-switch-apply").click();
 
   await expect.poll(() => hasCall(hub, "threads.switch.set")).toBe(true);

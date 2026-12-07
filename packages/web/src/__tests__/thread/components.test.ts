@@ -135,7 +135,7 @@ describe("ThreadComposer", () => {
 describe("ThreadTimeline", () => {
   it("reuses TranscriptRow/StreamMarkdown for messages and folds trace events", async () => {
     const events = [
-      makeEvent("t1", 1, { payload: { text: "hello", role: "user" } }),
+      makeEvent("t1", 1, { payload: { text: "hello", role: "assistant", speaker: "codex" } }),
       makeEvent("t1", 2, { kind: "trace", payload: { agent: "codex", summary: "ran tests" } }),
     ];
     const wrapper = mount(ThreadTimeline, {
@@ -143,6 +143,7 @@ describe("ThreadTimeline", () => {
     });
     expect(wrapper.findAllComponents(TranscriptRow)).toHaveLength(1);
     expect(wrapper.findComponent(StreamMarkdown).props("text")).toBe("hello");
+    expect(wrapper.find('[data-test="thread-timeline"] [data-test="bot-avatar"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-event"]').text()).toContain("ran tests");
     await wrapper.get('[data-test="thread-timeline-older"]').trigger("click");
     expect(wrapper.emitted("loadOlder")).toHaveLength(1);
@@ -188,6 +189,7 @@ describe("ThreadHeader", () => {
     expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-roundtable"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="group-avatar-stack"]').exists()).toBe(true);
   });
 
   it("shows direct persona and topic drawers only for direct panes", () => {
@@ -202,6 +204,7 @@ describe("ThreadHeader", () => {
     expect(wrapper.find('[data-test="thread-persona"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-topic"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="bot-avatar"]').exists()).toBe(true);
   });
 });
 
@@ -238,7 +241,8 @@ describe("ThreadSwitchControl", () => {
     await wrapper.get('[data-test="thread-switch-agent"]').setValue("claude");
     await flushPromises();
     await wrapper.get('[data-test="thread-switch-model"]').setValue("fast");
-    await wrapper.get('[data-test="thread-switch-effort"]').setValue("high");
+    await wrapper.get('[data-test="thread-switch-effort"]').trigger("click");
+    await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
     await wrapper.get('[data-test="thread-switch-apply"]').trigger("click");
 
     expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({

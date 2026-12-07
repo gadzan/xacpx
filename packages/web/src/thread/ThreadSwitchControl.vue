@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine, ThreadRemoteAgent, ThreadScope, ThreadSwitchTarget } from "./store";
-import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
+import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import { displayInstanceName, ensureInstanceNames } from "./instance-name";
+import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
+import ModelPicker from "../components/ModelPicker.vue";
+import SelectMenu, { type SelectGroup } from "../components/SelectMenu.vue";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -18,7 +22,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ apply: [target: ThreadSwitchTarget] }>();
 
-const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const open = ref(false);
 const loading = ref(false);
 const error = ref("");
@@ -26,9 +30,16 @@ const machine = ref(props.executionInstanceId);
 const selectedAgent = ref(props.agent);
 const selectedModel = ref(props.model ?? "");
 const selectedEffort = ref(props.effort ?? "");
-const agents = ref<ThreadRemoteAgent[]>([]);
+const agents = ref<AgentOption[]>([]);
 const models = ref<Array<{ modelId: string; name?: string }>>([]);
 const efforts = ref<string[]>([]);
+const modelCandidates = computed(() => agents.value.find((agent) => agent.name === selectedAgent.value)?.modelCandidates ?? []);
+const effortGroups = computed<SelectGroup[]>(() => [{
+  options: [
+    { value: "", label: t("defaultOption"), testId: "effort-option-default" },
+    ...efforts.value.map((effort) => ({ value: effort, label: effort, testId: "effort-option" })),
+  ],
+}]);
 let revision = 0;
 
 const machines = computed(() => {
@@ -70,16 +81,8 @@ async function refreshRuntime(): Promise<void> {
     if (current !== revision) return;
     models.value = capabilities.models;
     efforts.value = Object.keys(capabilities.efforts).sort();
-    if (selectedModel.value && !models.value.some((model) => model.modelId === selectedModel.value)) {
-      selectedModel.value = "";
-    }
-    if (selectedEffort.value && !efforts.value.includes(selectedEffort.value)) {
-      selectedEffort.value = "";
-    }
   } catch (cause) {
     if (current !== revision) return;
-    models.value = [];
-    efforts.value = [];
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (current === revision) loading.value = false;
@@ -101,7 +104,6 @@ async function loadAgents(): Promise<void> {
     }
   } catch (cause) {
     if (current !== revision) return;
-    agents.value = [];
     selectedModel.value = "";
     selectedEffort.value = "";
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -110,6 +112,8 @@ async function loadAgents(): Promise<void> {
   }
   await refreshRuntime();
 }
+
+onMounted(() => { void ensureInstanceNames(props.store); });
 
 async function openPanel(): Promise<void> {
   if (open.value) {
@@ -176,39 +180,24 @@ function apply(): void {
           :disabled="loading"
           @change="chooseMachine(($event.target as HTMLSelectElement).value)"
         >
-          <option v-for="id in machines" :key="id" :value="id">{{ id }}</option>
+          <option v-for="id in machines" :key="id" :value="id" :title="id">{{ displayInstanceName(props.store, id) }}</option>
         </select>
       </label>
 
       <label class="thread-switch-field">
         <span>{{ t('agent') }}</span>
-        <select
-          data-test="thread-switch-agent"
-          :value="selectedAgent"
-          :disabled="loading || agents.length === 0"
-          @change="chooseAgent(($event.target as HTMLSelectElement).value)"
-        >
-          <option v-if="!selectedAgent" value="">{{ t('agent') }}</option>
-          <option v-for="entry in agents" :key="entry.name" :value="entry.name">{{ entry.name }}</option>
-        </select>
+        <AgentPicker :model-value="selectedAgent" :agents="agents" :loading="loading" data-test="thread-switch-agent" :locale="locale" @update:model-value="selectedAgent = $event" @select="chooseAgent" @commit="chooseAgent" />
       </label>
 
       <label class="thread-switch-field">
         <span>{{ t('model') }}</span>
-        <select v-model="selectedModel" data-test="thread-switch-model" :disabled="loading || models.length === 0">
-          <option value="">{{ t('defaultOption') }}</option>
-          <option v-for="model in models" :key="model.modelId" :value="model.modelId">
-            {{ model.name ?? model.modelId }}
-          </option>
-        </select>
+        <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime" />
       </label>
 
       <label class="thread-switch-field">
         <span>{{ t('effort') }}</span>
-        <select v-model="selectedEffort" data-test="thread-switch-effort" :disabled="loading || efforts.length === 0">
-          <option value="">{{ t('defaultOption') }}</option>
-          <option v-for="option in efforts" :key="option" :value="option">{{ option }}</option>
-        </select>
+        <SelectMenu v-if="efforts.length" v-model="selectedEffort" :groups="effortGroups" data-test="thread-switch-effort" :aria-label="t('effort')" />
+        <input v-else v-model="selectedEffort" data-test="thread-switch-effort" :placeholder="t('defaultOption')" />
       </label>
 
       <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>

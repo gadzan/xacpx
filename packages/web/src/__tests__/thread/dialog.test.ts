@@ -74,7 +74,8 @@ describe("ThreadDialog", () => {
 
     await wrapper.get('[data-test="thread-dialog-title"]').setValue("Fresh session");
     await wrapper.get('[data-test="thread-dialog-model"]').setValue("m2");
-    await wrapper.get('[data-test="thread-dialog-effort"]').setValue("high");
+    await wrapper.get('[data-test="thread-dialog-effort"]').trigger("click");
+    await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
@@ -126,7 +127,7 @@ describe("ThreadDialog", () => {
 
     await wrapper.get('[data-test="thread-dialog-bot"]').setValue("bot-1");
     await wrapper.get('[data-test="thread-dialog-persona"]').setValue("Reviewer");
-    await wrapper.get('[data-test="thread-dialog-avatar"]').setValue("🧭");
+    await wrapper.get('[data-test="avatar-preset-curious"]').trigger("click");
     await wrapper.get('[data-test="thread-dialog-instructions"]').setValue("Be precise.");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
@@ -138,7 +139,11 @@ describe("ThreadDialog", () => {
     expect(fake.calls.find((call) => call.name === "threads.update")?.input).toEqual({
       instanceId: "i1",
       threadId: "new-thread",
-      settings: { persona: "Reviewer", avatar: "🧭", instructions: "Be precise." },
+      settings: {
+        persona: "Reviewer",
+        avatar: { version: 1, kind: "character", shape: "galet", color: "turquoise", expression: "curieux", motion: "auto" },
+        instructions: "Be precise.",
+      },
     });
   });
 

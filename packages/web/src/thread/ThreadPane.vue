@@ -12,7 +12,12 @@ import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
-import type { ThreadLocale } from "./text";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import { displayInstanceName } from "./instance-name";
+import { avatarForThread, rememberThreadAvatar, threadSettings, type BotAvatarState } from "../lib/bot-avatar-state";
+import type { BotAvatarConfig } from "../lib/bot-avatar/types";
+import BotAvatarEditor from "../components/BotAvatarEditor.vue";
+import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -40,6 +45,14 @@ const inheritTopicMembers = ref(true);
 const selectedTopicMemberIds = ref<string[]>([]);
 const topicBusy = ref(false);
 const topicError = ref<string | null>(null);
+const personaDraft = ref("");
+const instructionsDraft = ref("");
+const avatarDraft = ref<BotAvatarConfig | undefined>();
+const avatarPreviewState = ref<BotAvatarState>("idle");
+const personaBusy = ref(false);
+const personaError = ref<string | null>(null);
+
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 
 const pane = computed(() => store.pane(props.scope));
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
@@ -53,7 +66,7 @@ const activeTurn = computed(() =>
 );
 const executionLabel = computed(() => {
   const execution = store.executionInstanceIdFor(props.scope);
-  return execution === props.scope.instanceId ? undefined : execution;
+  return execution === props.scope.instanceId ? undefined : displayInstanceName(store, execution);
 });
 const topicPluginEnabled = computed(() => {
   const state = store.data.pluginStates["plugin-topic"];
@@ -67,6 +80,12 @@ const topicMemberOptions = computed(() =>
 const selectedTopicMembers = computed(() =>
   topicMemberOptions.value.filter((member) => selectedTopicMemberIds.value.includes(member.id)),
 );
+const avatarMembers = computed<AvatarMember[]>(() => (pane.value?.members ?? []).map((member) => ({
+  id: member.id,
+  name: member.profileId,
+  driver: member.profileId,
+  enabled: member.enabled,
+})));
 const canCreateTopic = computed(() => Boolean(
   topicTitle.value.trim()
   && !topicBusy.value
@@ -91,6 +110,10 @@ async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
   if (props.autoLoad === false) return;
   await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
+  if (pane.value?.thread) {
+    const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
+    if (resolvedAvatar) rememberThreadAvatar(pane.value.thread.id, resolvedAvatar);
+  }
   const extras: Promise<unknown>[] = [store.loadInteractions(props.scope)];
   if (adapter.value.capabilities.participants) extras.push(store.loadMembers(props.scope));
   if (adapter.value.capabilities.policies) extras.push(store.loadPolicy(props.scope));
@@ -241,6 +264,38 @@ async function loadOlderTrace(): Promise<void> {
   }
 }
 
+function togglePersona(): void {
+  showPersona.value = !showPersona.value;
+  if (!showPersona.value || !pane.value?.thread) return;
+  const settings = threadSettings(pane.value.thread, pane.value.events);
+  personaDraft.value = typeof settings.persona === "string" ? settings.persona : "";
+  instructionsDraft.value = typeof settings.instructions === "string" ? settings.instructions : "";
+  avatarDraft.value = avatarForThread(pane.value.thread, pane.value.events);
+  avatarPreviewState.value = "idle";
+  personaError.value = null;
+}
+
+async function savePersona(): Promise<void> {
+  if (!pane.value?.thread || personaBusy.value) return;
+  personaBusy.value = true;
+  personaError.value = null;
+  try {
+    await store.updateThread(props.scope, {
+      settings: {
+        persona: personaDraft.value,
+        instructions: instructionsDraft.value,
+        avatar: avatarDraft.value ? { ...avatarDraft.value } : null,
+      },
+    });
+    rememberThreadAvatar(pane.value.thread.id, avatarDraft.value);
+    await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
+  } catch (error) {
+    personaError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    personaBusy.value = false;
+  }
+}
+
 async function createTopic(): Promise<void> {
   const title = topicTitle.value.trim();
   if (!canCreateTopic.value || !title) return;
@@ -282,7 +337,9 @@ async function createTopic(): Promise<void> {
       :store="store"
       :thread="pane?.thread ?? null"
       :adapter="adapter"
+      :avatar="pane?.thread ? avatarForThread(pane.thread, pane.events) : undefined"
       :driver="store.driverFor(scope)"
+      :members="avatarMembers"
       :execution-label="executionLabel"
       :switch-pending="pane?.switchPending ?? null"
       :switch-error="pane?.switchError ?? pane?.error ?? null"
@@ -293,7 +350,7 @@ async function createTopic(): Promise<void> {
       @clear="clear"
       @members="showMembers = !showMembers"
       @policy="showPolicy = !showPolicy"
-      @persona="showPersona = !showPersona"
+      @persona="togglePersona"
       @topic="showTopic = !showTopic"
       @worktree="showWorktree = !showWorktree"
       @roundtable="showRoundtable = !showRoundtable"
@@ -310,8 +367,26 @@ async function createTopic(): Promise<void> {
     </p>
 
     <aside v-if="showPersona" class="thread-pane-panel" data-test="thread-persona-panel">
-      <h2>Persona</h2>
+      <h2>{{ t('persona') }}</h2>
       <p class="thread-pane-muted">{{ pane?.thread?.profileId ?? "No profile attached." }}</p>
+      <div class="thread-persona-form">
+        <label class="thread-field">
+          <span>{{ t('persona') }}</span>
+          <input v-model="personaDraft" data-test="thread-persona-draft" />
+        </label>
+        <label class="thread-field">
+          <span>{{ t('instructions') }}</span>
+          <textarea v-model="instructionsDraft" data-test="thread-persona-instructions" rows="4" />
+        </label>
+        <div class="thread-field" data-test="thread-persona-avatar">
+          <span>{{ t('avatar') }}</span>
+          <BotAvatarEditor v-model="avatarDraft" :driver="store.driverFor(scope)" :name="pane?.thread?.title || pane?.thread?.profileId" :preview-state="avatarPreviewState" @update:preview-state="avatarPreviewState = $event" />
+        </div>
+        <p v-if="personaError" class="thread-pane-error" role="alert" data-test="thread-persona-error">{{ personaError }}</p>
+        <button type="button" class="thread-persona-save" data-test="thread-persona-save" :disabled="personaBusy" @click="savePersona">
+          {{ personaBusy ? t('creating') : t('settings') }}
+        </button>
+      </div>
     </aside>
 
     <aside v-if="showTopic" class="thread-pane-panel" data-test="thread-topic-panel">
@@ -390,6 +465,7 @@ async function createTopic(): Promise<void> {
       :scope="scope"
       :thread="pane?.thread ?? undefined"
       :kind="kind"
+      :members="avatarMembers"
       :driver="store.driverFor(scope)"
       :loading="pane?.timelineLoading ?? false"
       :loading-older="pane?.loadingOlder ?? false"
@@ -417,6 +493,7 @@ async function createTopic(): Promise<void> {
       :draft-key="`${scope.instanceId}:${scope.threadId}`"
       :locale="locale"
       :disabled="!pane?.thread"
+      :placeholder="kind === 'direct' ? t('directComposerPlaceholder') : undefined"
       :streaming="!!activeTurn"
       @send="send"
       @stop="stopAll"
@@ -452,6 +529,42 @@ async function createTopic(): Promise<void> {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   font-size: 0.8125rem;
+}
+.thread-persona-form {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.thread-persona-form .thread-field {
+  display: grid;
+  gap: 0.375rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-persona-form input,
+.thread-persona-form textarea {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.5rem 0.625rem;
+  font: inherit;
+}
+.thread-persona-save {
+  justify-self: start;
+  min-height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.thread-persona-save:hover {
+  border-color: var(--accent);
 }
 .thread-pane-panel {
   border-bottom: 1px solid var(--border);

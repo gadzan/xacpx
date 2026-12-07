@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
-import type { ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
+import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
+import BotAvatar from "../components/BotAvatar.vue";
+import type { AvatarMember } from "../components/GroupAvatarStack.vue";
+import { avatarForThread } from "../lib/bot-avatar-state";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
@@ -14,8 +17,9 @@ const props = defineProps<{
   events: ThreadEvent[];
   notices?: ThreadCommandNotice[];
   scope?: ThreadScope;
-  thread?: unknown;
+  thread?: Thread;
   kind: ThreadKind;
+  members?: AvatarMember[];
   driver?: string | null;
   loading?: boolean;
   loadingOlder?: boolean;
@@ -27,6 +31,24 @@ const emit = defineEmits<{ loadOlder: [] }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
+const threadAvatar = computed(() => props.thread ? avatarForThread(props.thread, props.events) : undefined);
+
+function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
+  const memberId = event.memberId ?? payload(event).memberId;
+  return typeof memberId === "string" ? props.members?.find((member) => member.id === memberId) : undefined;
+}
+
+function avatarForEvent(event: ThreadEvent) {
+  return memberForEvent(event)?.avatar ?? threadAvatar.value;
+}
+
+function driverForEvent(event: ThreadEvent): string | null | undefined {
+  return memberForEvent(event)?.driver ?? props.driver;
+}
+
+function nameForEvent(event: ThreadEvent): string | undefined {
+  return memberForEvent(event)?.name ?? messageSpeaker(event);
+}
 
 function payload(event: ThreadEvent): Record<string, unknown> {
   return typeof event.payload === "object" && event.payload !== null && !Array.isArray(event.payload)
@@ -105,6 +127,9 @@ function streaming(event: ThreadEvent, index: number): boolean {
               :own="messageOwn(event)"
               :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
             >
+              <template #avatar>
+                <BotAvatar :avatar="avatarForEvent(event)" :driver="driverForEvent(event)" :name="nameForEvent(event)" :size="28" static />
+              </template>
               <StreamMarkdown :text="messageText(event)" :streaming="streaming(event, index)" />
             </TranscriptRow>
           </template>

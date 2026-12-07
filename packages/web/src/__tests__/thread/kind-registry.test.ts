@@ -79,7 +79,7 @@ describe("KindRegistry", () => {
     const registry = new KindRegistry();
     expect(registry.creatableKinds()).toEqual([
       { kind: "session", label: "Session", pluginId: "builtin" },
-      { kind: "direct", label: "Direct", pluginId: "builtin" },
+      { kind: "direct", label: "Bot", pluginId: "builtin" },
       { kind: "group", label: "Group", pluginId: "builtin" },
     ]);
 
@@ -100,7 +100,7 @@ describe("KindRegistry", () => {
 
     unregisterDirect();
     unregisterGroup();
-    expect(registry.creatableKinds().map((entry) => entry.label)).toEqual(["Session", "Direct", "Group"]);
+    expect(registry.creatableKinds().map((entry) => entry.label)).toEqual(["Session", "Bot", "Group"]);
   });
 
   it("keeps the top-level adapter query backward compatible and fallback-safe", () => {

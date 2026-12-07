@@ -8,6 +8,10 @@ import { adapterFor, creatableKinds as defaultCreatableKinds } from "./kind-adap
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
+import { displayInstanceName, ensureInstanceNames } from "./instance-name";
+import { avatarForThread } from "../lib/bot-avatar-state";
+import BotAvatar from "../components/BotAvatar.vue";
+import GroupAvatarStack from "../components/GroupAvatarStack.vue";
 
 const props = defineProps<{
   store?: ThreadEngine;
@@ -152,7 +156,10 @@ async function refresh(): Promise<void> {
   }
 }
 
-onMounted(() => { void refresh(); });
+onMounted(() => {
+  void ensureInstanceNames(store);
+  void refresh();
+});
 
 function kindLabel(kind: ThreadKind): string {
   if (kind === "session") return t("kindSession");
@@ -214,7 +221,7 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
         <div class="thread-instance-header">
           <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
             <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
-            <span class="thread-instance-name">{{ instanceId }}</span>
+            <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
           </button>
           <button
             type="button"
@@ -249,6 +256,12 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
               :data-test="`thread-row-${thread.id}`"
             >
               <button type="button" class="thread-row-main" @click="open(instanceId, thread, false)">
+                <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
+                  <BotAvatar :avatar="avatarForThread(thread)" :driver="store.driverFor({ instanceId, threadId: thread.id })" :name="thread.title || thread.profileId" :size="32" static />
+                </span>
+                <span v-else-if="thread.kind === 'group' || thread.kind === 'topic'" class="thread-row-avatar">
+                  <GroupAvatarStack :bots="[]" :size="32" :name="thread.title || kindLabel(thread.kind)" :total-count="0" :disabled-count="0" decorative />
+                </span>
                 <span class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel(thread.kind) }}</span>
                 <span v-if="renamingKey !== threadKey(instanceId, thread)" class="thread-row-title">
                   {{ thread.title || thread.id }}
@@ -497,6 +510,20 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
 }
 .thread-row.archived .thread-row-title {
   color: var(--fg-muted);
+}
+.thread-row-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  --avatar-ring: rgb(var(--c-surface));
+}
+.thread-row:hover .thread-row-avatar {
+  --avatar-ring: rgb(var(--c-bg));
+}
+.thread-row.active .thread-row-avatar {
+  --avatar-ring: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 .thread-row-main {
   display: flex;
