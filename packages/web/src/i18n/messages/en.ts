@@ -300,6 +300,8 @@ export default {
     mermaidSource: "Show diagram source",
     mermaidDownload: "Download as PNG",
     jumpLatest: "Latest",
+    jumpLatestUnread: "{count} new message | {count} new messages",
+    backToLatest: "Back to latest",
     queuedHeader: "Queued",
     queueCancelAria: "Remove from queue",
     contextUsage: "Context: {used} / {size} tokens",
@@ -314,6 +316,7 @@ export default {
       total: "Total",
       cost: "Cost",
       cumulative: "Cumulative",
+      fromTrace: "The usage plugin is off, so this comes from the run's latest usage event.",
     },
     attach: { add: "Attach file", remove: "Remove", tooMany: "Up to 5 files per message", tooLarge: "{name} is too large (max 10MB)" },
     lightboxLabel: "Image viewer",
@@ -769,6 +772,12 @@ export default {
     noRecordedActivity: "No recorded activity",
     viewFullTrace: "View full trace",
     loadingDetails: "Loading details…",
+    input: "Input",
+    output: "Output",
+    diff: "Changes",
+    copyInput: "Copy input",
+    copyOutput: "Copy output",
+    copyDiff: "Copy changes",
     terminalOutputNotReported: "This command ran in the agent's terminal; its output is not reported to the dashboard.",
     kinds: {
       read: "Read",
@@ -1230,6 +1239,7 @@ export default {
     header: {
       members: "{count} member | {count} members",
     },
+    memberActions: "Mention {name} · right-click or long-press for details",
     avatar: {
       disabled: " ({count} disabled)",
     },

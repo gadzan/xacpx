@@ -295,6 +295,8 @@ export default {
     mermaidSource: "查看图表源码",
     mermaidDownload: "下载为 PNG",
     jumpLatest: "最新",
+    jumpLatestUnread: "{count} 条新消息",
+    backToLatest: "回到底部",
     queuedHeader: "排队中",
     queueCancelAria: "从队列移除",
     contextUsage: "上下文：{used} / {size} tokens",
@@ -309,6 +311,7 @@ export default {
       total: "合计",
       cost: "费用",
       cumulative: "累计",
+      fromTrace: "用量插件未启用，以上数据来自本轮最新的用量事件。",
     },
     attach: { add: "添加附件", remove: "移除", tooMany: "每条消息最多 5 个文件", tooLarge: "{name} 太大（最大 10MB）" },
     lightboxLabel: "图片查看器",
@@ -764,6 +767,12 @@ export default {
     noRecordedActivity: "暂无执行记录",
     viewFullTrace: "查看完整过程",
     loadingDetails: "正在加载详情…",
+    input: "入参",
+    output: "输出",
+    diff: "改动",
+    copyInput: "复制入参",
+    copyOutput: "复制输出",
+    copyDiff: "复制改动",
     terminalOutputNotReported: "该命令在 agent 侧终端中执行，输出未回传到面板。",
     kinds: {
       read: "查阅",
@@ -1225,6 +1234,7 @@ export default {
     header: {
       members: "{count} 名成员",
     },
+    memberActions: "@ 提及 {name} · 右键或长按查看详情",
     avatar: {
       disabled: "（{count} 名已禁用）",
     },
