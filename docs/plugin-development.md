@@ -847,7 +847,7 @@ Set `create: false` instead of `{ label: "New bot" }` to hide the Direct creatio
 
 Advanced workbench components can read the injected host's `kindRegistry`, call `adapterFor(kind)`, or observe `creatableKinds`; standalone components fall back to the default registry.
 
-### The 24 named slots
+### The 28 named slots
 
 | Area | Slot names |
 |---|---|
@@ -857,9 +857,11 @@ Advanced workbench components can read the injected host's `kindRegistry`, call 
 | Timeline | `timeline.before`, `timeline.message-actions`, `timeline.after` |
 | Composer | `composer.above`, `composer.toolbar`, `composer.below` |
 | Bot and Group | `bot.empty`, `bot.starters`, `group.members`, `group.round-strip` |
+| Terminal and Desktop | `terminal.toolbar`, `desktop.toolbar` |
+| Instance admin | `admin.agents`, `admin.features` |
 | Drawers and whole views | `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view` |
 
-`timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread slots receive the active `{ scope, thread }`; `group.members` also receives `members`, and `group.round-strip` receives the current `round` state. The host merges that context with `ui.getState()`.
+`timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread slots receive the active `{ scope, thread }`; `group.members` also receives `members`, and `group.round-strip` receives the current `round` state. `terminal.toolbar` receives `{ scope, status, role, canWrite, viewerCount, sessionId }`, `desktop.toolbar` receives `{ scope, status, fit, smooth, security }`, and the two instance-admin slots receive the instance being managed instead of a Thread. The host merges that context with `ui.getState()`.
 
 ### Failure isolation and recovery
 

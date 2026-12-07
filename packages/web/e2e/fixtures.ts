@@ -49,6 +49,19 @@ type MockPlugin = {
   rpcs: unknown[];
 };
 
+export interface MockTerminalSession {
+  id: string;
+  sessionId: string;
+  terminalId: string;
+  cwd: string;
+  alive: boolean;
+  viewerCount: number;
+  controllerId?: string;
+  bufferBytes: number;
+  buffer?: string;
+  createdAt?: string;
+}
+
 export interface MockHub {
   calls: Array<{ name: string; input: Record<string, unknown> }>;
   assetRequests: string[];
@@ -58,6 +71,8 @@ export interface MockHub {
   emitThread(threadId: string, kind: string, payload: unknown): void;
   emitInteraction(threadId: string, kind?: Interaction["kind"]): void;
   setInteraction(threadId: string, kind: Interaction["kind"], prompt: string): void;
+  /** Publish the persisted PTY sessions the terminal viewer plugin can attach to. */
+  setTerminalSessions(sessions: MockTerminalSession[]): void;
 }
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -113,6 +128,25 @@ export const test = base.extend<{ hub: MockHub }>({
     ]);
     const interactions: Interaction[] = [];
     const calls: MockHub["calls"] = [];
+    // Wave 4B terminal viewer state. Empty by default, so every existing
+    // terminal test keeps exercising the core `terminal.*` fallback.
+    let terminalSessions: MockTerminalSession[] = [];
+    const viewers = new Set<string>();
+    let controllerId: string | undefined;
+    let adminAgents: Array<{ name: string; driver: string; model?: string }> = [
+      { name: "codex", driver: "codex" },
+    ];
+    let adminFeatures = {
+      permissionMode: "approve-all",
+      remote: { enabled: false, allowedAgents: [] as string[] },
+      desktop: { enabled: false, available: false },
+      terminal: { enabled: true, idleTimeoutSeconds: 900 },
+      files: { writeEnabled: true },
+    };
+    const adminDiagnostics = {
+      autoCollab: { available: false, configured: false, config: "unavailable", probe: "unavailable", status: "unavailable", detail: "Automatic collaboration probe is not configured on this host." },
+      jev: { available: false, configured: false, config: "unavailable", probe: "unavailable", status: "unavailable", detail: "JEV probe is not configured on this host." },
+    };
     sockets.length = 0;
     const plugins: MockPlugin[] = [{
       id: "echo",
@@ -430,6 +464,114 @@ export const test = base.extend<{ hub: MockHub }>({
         case "terminal.resize":
         case "terminal.close":
           return { ok: true };
+        case "plugin.terminal.sessions":
+          return { sessions: terminalSessions.filter((session) => session.alive) };
+        case "plugin.terminal.attach": {
+          const sessionId = String(input.sessionId ?? input.terminalId ?? "");
+          // A PTY opened through core terminal.* is tracked by the plugin too;
+          // missing seed state is a live session, not an error.
+          const session = terminalSessions.find((entry) => entry.terminalId === sessionId) ?? {
+            id: sessionId,
+            sessionId,
+            terminalId: sessionId,
+            cwd: "/repo",
+            alive: true,
+            viewerCount: 0,
+            bufferBytes: 0,
+          };
+          const viewerId = String(input.viewerId ?? "");
+          viewers.add(viewerId);
+          if (input.takeover === true || !controllerId || !viewers.has(controllerId)) controllerId = viewerId;
+          return {
+            sessionId,
+            terminalId: sessionId,
+            buffer: session.buffer ?? "",
+            replay: session.buffer ?? "",
+            lastSeq: 1,
+            truncated: false,
+            viewerId,
+            viewers: [...viewers].sort(),
+            viewerCount: viewers.size,
+            ...(controllerId ? { controllerId } : {}),
+            canWrite: controllerId === viewerId,
+          };
+        }
+        case "plugin.terminal.takeover": {
+          const sessionId = String(input.sessionId ?? input.terminalId ?? "");
+          const viewerId = String(input.viewerId ?? "");
+          const previousControllerId = controllerId;
+          viewers.add(viewerId);
+          controllerId = viewerId;
+          return {
+            sessionId,
+            controllerId,
+            ...(previousControllerId ? { previousControllerId } : {}),
+            viewers: [...viewers].sort(),
+            viewerCount: viewers.size,
+            canWrite: true,
+          };
+        }
+        case "plugin.terminal.detach": {
+          const viewerId = String(input.viewerId ?? "");
+          const detached = viewers.delete(viewerId);
+          if (controllerId === viewerId) controllerId = viewers.values().next().value;
+          return { sessionId: input.sessionId, viewerId, detached, viewers: [...viewers].sort(), viewerCount: viewers.size };
+        }
+        case "plugin.terminal.write":
+        case "plugin.terminal.resize":
+          return { ok: true, sessionId: input.sessionId, viewerId: input.viewerId };
+        case "plugin.admin.browseDir": {
+          const requested = typeof input.path === "string" && input.path ? input.path : "/repo";
+          const entries = requested === "/repo"
+            ? [
+              { name: "app", path: "/repo/app", isDir: true, readable: true },
+              { name: "notes.md", path: "/repo/notes.md", isDir: false, readable: true },
+            ]
+            : [];
+          return {
+            currentPath: requested,
+            ...(requested === "/repo" ? { parentPath: "/" } : {}),
+            home: "/home/e2e",
+            roots: ["/"],
+            entries,
+            truncated: false,
+          };
+        }
+        case "plugin.admin.agents.list":
+          return {
+            agents: adminAgents,
+            templates: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }],
+            catalog: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }],
+          };
+        case "plugin.admin.agents.upsert": {
+          const name = String(input.name ?? "");
+          const driver = String(input.driver ?? input.template ?? name);
+          const agent = { name, driver, ...(typeof input.model === "string" && input.model ? { model: input.model } : {}) };
+          adminAgents = [...adminAgents.filter((entry) => entry.name !== name), agent];
+          return { agent };
+        }
+        case "plugin.admin.agents.remove": {
+          const name = String(input.name ?? "");
+          adminAgents = adminAgents.filter((entry) => entry.name !== name);
+          return { name, removed: true, ok: true };
+        }
+        case "plugin.admin.features.get":
+          return { features: adminFeatures, diagnostics: adminDiagnostics };
+        case "plugin.admin.features.update": {
+          const patch = (input.features ?? {}) as Record<string, unknown>;
+          if (typeof patch.permissionMode === "string") adminFeatures = { ...adminFeatures, permissionMode: patch.permissionMode };
+          const remote = patch.remote as { enabled?: boolean; allowedAgents?: string[] } | undefined;
+          if (remote) {
+            adminFeatures = {
+              ...adminFeatures,
+              remote: {
+                enabled: remote.enabled ?? adminFeatures.remote.enabled,
+                allowedAgents: remote.allowedAgents ?? adminFeatures.remote.allowedAgents,
+              },
+            };
+          }
+          return { features: adminFeatures, diagnostics: adminDiagnostics, restartRequired: true, updated: true };
+        }
         case "desktop.open":
           return {
             streamId: "stream-1",
@@ -473,6 +615,12 @@ export const test = base.extend<{ hub: MockHub }>({
       calls,
       assetRequests: [],
       handle: respond,
+      setTerminalSessions(sessions) {
+        terminalSessions = sessions;
+        viewers.clear();
+        controllerId = sessions.find((session) => session.controllerId)?.controllerId;
+        if (controllerId) viewers.add(controllerId);
+      },
       enablePlugin(id) {
         const plugin = plugins.find((entry) => entry.id === id);
         if (!plugin) throw new Error(`unknown plugin ${id}`);

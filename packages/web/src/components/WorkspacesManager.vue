@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { Check, FolderOpen, Pencil, Plus, Trash2 } from "lucide-vue-next";
+import { Check, FolderOpen, FolderSearch, Pencil, Plus, Trash2 } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
+import DirectoryPicker from "./DirectoryPicker.vue";
 
 const props = withDefaults(defineProps<{ store: ThreadEngine; instanceId: string; locale?: string }>(), { locale: "en" });
 const zh = computed(() => props.locale.startsWith("zh"));
@@ -13,6 +14,7 @@ const cwd = ref("");
 const editingId = ref("");
 const editName = ref("");
 const confirmRemoveId = ref("");
+const pickerOpen = ref(false);
 const busy = ref(false);
 const loading = ref(true);
 const error = ref("");
@@ -40,6 +42,7 @@ async function create(): Promise<void> {
     name.value = "";
     cwd.value = "";
     formOpen.value = false;
+    pickerOpen.value = false;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -110,12 +113,27 @@ onMounted(() => void load());
     </ul>
     <form v-if="formOpen" class="wm-form" data-test="workspace-create-form" @submit.prevent="create">
       <input v-model="name" required :placeholder="zh ? '名称' : 'Name'" data-test="workspace-create-name" />
-      <input v-model="cwd" required :placeholder="zh ? '绝对路径' : 'Absolute path'" data-test="workspace-create-cwd" />
+      <div class="wm-path-row">
+        <input v-model="cwd" required :placeholder="zh ? '绝对路径' : 'Absolute path'" data-test="workspace-create-cwd" />
+        <button type="button" :title="zh ? '浏览目录' : 'Browse directories'" :aria-label="zh ? '浏览目录' : 'Browse directories'" data-test="workspace-browse-cwd" @click="pickerOpen = true">
+          <FolderSearch :size="14" />
+        </button>
+      </div>
       <div>
         <button type="submit" class="primary" :disabled="busy || !name.trim() || !cwd.trim()" data-test="workspace-create">{{ zh ? "创建" : "Create" }}</button>
         <button type="button" data-test="workspace-create-cancel" @click="formOpen = false">{{ zh ? "取消" : "Cancel" }}</button>
       </div>
     </form>
+
+    <DirectoryPicker
+      v-if="pickerOpen"
+      :store="store"
+      :instance-id="instanceId"
+      :initial-path="cwd"
+      :locale="locale"
+      @confirm="cwd = $event; pickerOpen = false"
+      @close="pickerOpen = false"
+    />
   </section>
 </template>
 
@@ -137,6 +155,9 @@ onMounted(() => void load());
 .wm-row button.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .wm-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
 .wm-form input { border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); color: var(--fg); padding: 0.5rem; font: inherit; font-size: 0.8125rem; }
+.wm-path-row { display: flex; gap: 0.375rem; }
+.wm-path-row input { min-width: 0; flex: 1; }
+.wm-path-row button { flex: 0 0 auto; min-height: 2rem; padding: 0 0.5rem; }
 .wm-form > div { display: flex; gap: 0.5rem; }
 .wm-form button { min-height: 2rem; padding: 0 0.625rem; }
 .wm-form .primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }

@@ -847,7 +847,7 @@ export function activate(ui) {
 
 高级工作台组件可读取注入 host 的 `kindRegistry`、调用 `adapterFor(kind)` 或观察 `creatableKinds`；独立组件回退到默认注册表。
 
-### 24 个具名 Slot
+### 28 个具名 Slot
 
 | 区域 | Slot 名称 |
 |---|---|
@@ -857,9 +857,11 @@ export function activate(ui) {
 | 时间线 | `timeline.before`、`timeline.message-actions`、`timeline.after` |
 | 输入区 | `composer.above`、`composer.toolbar`、`composer.below` |
 | Bot 与群组 | `bot.empty`、`bot.starters`、`group.members`、`group.round-strip` |
+| 终端与桌面 | `terminal.toolbar`、`desktop.toolbar` |
+| 实例管理 | `admin.agents`、`admin.features` |
 | 抽屉与整页视图 | `drawer.right`、`panel.bottom`、`modal.overlay`、`workbench.view` |
 
-`timeline.message-actions` 为每个事件渲染，接收 `{ event }`；`sidebar.thread-actions` 接收 `{ scope, thread }`。其他 Thread Slot 接收当前 `{ scope, thread }`；`group.members` 还会收到 `members`，`group.round-strip` 会收到当前 `round` 状态。宿主会把这些 context 与 `ui.getState()` 合并。
+`timeline.message-actions` 为每个事件渲染，接收 `{ event }`；`sidebar.thread-actions` 接收 `{ scope, thread }`。其他 Thread Slot 接收当前 `{ scope, thread }`；`group.members` 还会收到 `members`，`group.round-strip` 会收到当前 `round` 状态。`terminal.toolbar` 接收 `{ scope, status, role, canWrite, viewerCount, sessionId }`，`desktop.toolbar` 接收 `{ scope, status, fit, smooth, security }`，两个实例管理 Slot 接收被管理的实例而不是 Thread。宿主会把这些 context 与 `ui.getState()` 合并。
 
 ### 故障隔离与急救
 
