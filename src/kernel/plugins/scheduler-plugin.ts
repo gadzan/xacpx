@@ -6,14 +6,29 @@ import type { CommandsPlugin, CommandExecutionContext } from "../commands-plugin
 import type { Context } from "../context";
 import type { DbService } from "../../threads/db";
 import type { KernelPlugin } from "./shared";
+import type { KernelPluginDefinition } from "../plugin-host";
 
 export type ScheduleTrigger =
   | { type: "cron"; expression: string }
   | { type: "interval"; ms: number }
   | { type: "once"; at: string };
 
+export interface SchedulerJob {
+  id: string;
+  name: string;
+  threadId: string;
+  text: string;
+  trigger: ScheduleTrigger;
+  nextRunAt: number;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SchedulerPluginOptions {
   instanceId?: string;
+  /** Resolve the current identity for each dispatch after relay pairing. */
+  getInstanceId?: () => string;
   tickMs?: number;
   commands?: boolean;
   now?: () => number;
@@ -159,7 +174,7 @@ function nextRun(trigger: ScheduleTrigger, now: number): number {
   return nextCron(trigger.expression, now);
 }
 
-function toJob(row: JobRow) {
+function toJob(row: JobRow): SchedulerJob {
   return {
     id: row.id,
     name: row.name,
@@ -176,7 +191,7 @@ function toJob(row: JobRow) {
 /** Durable cron/interval/one-shot jobs that enqueue ordinary thread turns. */
 export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, options = {}) => {
   const db = ctx.db as unknown as DbService;
-  const instanceId = options.instanceId ?? "local";
+  const instanceId = (): string => options.getInstanceId?.() ?? options.instanceId ?? "local";
   const now = options.now ?? Date.now;
   db.transaction((session) => session.exec(`CREATE TABLE IF NOT EXISTS scheduled_jobs (
     id TEXT PRIMARY KEY,
@@ -205,7 +220,7 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     if (input.trigger.type === "interval" && (!Number.isInteger(input.trigger.ms) || input.trigger.ms < 10 || input.trigger.ms > 86_400_000)) {
       throw new RpcError("invalid-schedule", "interval must be an integer between 10 and 86400000 ms");
     }
-    await ctx.rpc.dispatch("threads.get", { instanceId, threadId: input.threadId });
+    await ctx.rpc.dispatch("threads.get", { instanceId: instanceId(), threadId: input.threadId });
     const timestamp = new Date(now()).toISOString();
     const id = randomUUID();
     const next = nextRun(input.trigger, now());
@@ -246,14 +261,26 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
         [now()],
       ), "deferred");
       for (const row of due) {
+        if (disposed) return;
         const trigger = JSON.parse(row.trigger_json) as ScheduleTrigger;
+        const execution = {
+          instanceId: instanceId(),
+          job: toJob(row),
+          requestId: `schedule:${row.id}:${row.next_run_at}`,
+        };
         try {
-          await ctx.rpc.dispatch("turns.send", {
-            instanceId,
-            threadId: row.thread_id,
-            text: row.text,
-            requestId: `schedule:${row.id}:${row.next_run_at}`,
-          });
+          await ctx.kernelExtensions.validateSchedulerJob(execution);
+          if (disposed) return;
+          const handled = await ctx.kernelExtensions.executeSchedulerJob(execution);
+          if (disposed) return;
+          if (!handled) {
+            await ctx.rpc.dispatch("turns.send", {
+              instanceId: execution.instanceId,
+              threadId: row.thread_id,
+              text: row.text,
+              requestId: execution.requestId,
+            });
+          }
         } catch (error) {
           ctx.logger.warn(error);
         }
@@ -276,7 +303,7 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
   ctx.effect(() => () => {
     disposed = true;
     clearInterval(timer);
-  }, "scheduler-plugin");
+  }, "plugin-scheduler");
 
   const commands = ctx.get("commands", false) as CommandsPlugin | undefined;
   if (options.commands !== false && commands) {
@@ -324,4 +351,21 @@ async function scheduleCommand(
   return `Scheduled ${job.id} (${trigger.type}).`;
 }
 
-schedulerPlugin.inject = ["db", "rpc", "threads"];
+schedulerPlugin.inject = ["db", "rpc", "threads", "kernelExtensions"];
+
+export const SCHEDULER_PLUGIN_ID = "plugin-scheduler";
+
+/** Official Plugin Host definition; disabling its fiber owns every scheduler resource. */
+export function officialSchedulerPluginDefinition(options: SchedulerPluginOptions = {}): KernelPluginDefinition {
+  const component = Object.assign(
+    (ctx: Context) => schedulerPlugin(ctx, options),
+    { inject: schedulerPlugin.inject },
+  );
+  return {
+    id: SCHEDULER_PLUGIN_ID,
+    name: "Scheduler",
+    version: "1.0.0",
+    component,
+    rpcPrefixes: ["plugin.scheduler."],
+  };
+}
