@@ -168,6 +168,9 @@ describe("Wave 4 files explorer", () => {
         await expect(instance.rpc.dispatch("plugin.files.delete", {
           instanceId: INSTANCE, workspaceId: "home", path: "escape-dir/secret.txt",
         })).rejects.toMatchObject({ code: "path-outside-workspace" });
+        await expect(instance.rpc.dispatch("plugin.files.create", {
+          instanceId: INSTANCE, workspaceId: "home", path: "escape-dir/new.txt", content: "escape",
+        })).rejects.toMatchObject({ code: "path-outside-workspace" });
         expect(readFileSync(join(outsideDir, "secret.txt"), "utf8")).toBe("secret\n");
       }
 
@@ -190,6 +193,37 @@ describe("Wave 4 files explorer", () => {
         }) as { entries: Array<{ relativePath: string }> };
         expect(tree.entries.map((entry) => entry.relativePath)).not.toContain("escape.txt");
       }
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("creates files exclusively without truncating an existing path", async () => {
+    const { workspace, instance } = await boot();
+    try {
+      const created = await instance.rpc.dispatch("plugin.files.create", {
+        instanceId: INSTANCE, workspaceId: "home", path: "src/new.txt", content: "new content\n",
+      }) as { path: string; created: true };
+      expect(created).toEqual({ path: "src/new.txt", created: true });
+      expect(readFileSync(join(workspace, "src", "new.txt"), "utf8")).toBe("new content\n");
+
+      const empty = await instance.rpc.dispatch("plugin.files.create", {
+        instanceId: INSTANCE, workspaceId: "home", path: "empty.txt",
+      }) as { path: string; created: true };
+      expect(empty).toEqual({ path: "empty.txt", created: true });
+      expect(readFileSync(join(workspace, "empty.txt"), "utf8")).toBe("");
+
+      await expect(instance.rpc.dispatch("plugin.files.create", {
+        instanceId: INSTANCE, workspaceId: "home", path: "a.txt", content: "must not overwrite",
+      })).rejects.toMatchObject({ code: "already-exists" });
+      expect(readFileSync(join(workspace, "a.txt"), "utf8")).toBe("hello world\n");
+
+      await expect(instance.rpc.dispatch("plugin.files.create", {
+        instanceId: INSTANCE, workspaceId: "home", path: "src",
+      })).rejects.toMatchObject({ code: "already-exists" });
+      await expect(instance.rpc.dispatch("plugin.files.create", {
+        instanceId: INSTANCE, workspaceId: "home", path: "../outside.txt",
+      })).rejects.toMatchObject({ code: "path-outside-workspace" });
     } finally {
       await instance.stop();
     }

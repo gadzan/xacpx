@@ -260,6 +260,128 @@ test("third-party scheduler guards and handlers are fail-closed, isolated and fi
   await waitFor(() => storedJob(boot, afterUnload.id)?.enabled === 0, "post-unload one-shot being retired");
 });
 
+test("slow guards cannot dispatch jobs deleted or disabled while awaiting", async () => {
+  const handlerCalls: string[] = [];
+  const controls = new Map<string, { entered: Promise<string>; release: () => void }>();
+  const extension = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerJobGuard({
+      id: "acme:slow-scheduler-guard",
+      validate(input) {
+        if (!input.job.text.startsWith("slow-")) return;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let entered!: (id: string) => void;
+        const enteredPromise = new Promise<string>((resolve) => { entered = resolve; });
+        controls.set(input.job.text, { entered: enteredPromise, release });
+        entered(input.job.id);
+        return gate;
+      },
+    });
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:slow-scheduler-handler",
+      execute(input) {
+        handlerCalls.push(input.job.text);
+        return false;
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(tempRoot(), {
+    schedulerPlugin: { tickMs: 5 },
+    plugins: [{ id: "acme-slow-scheduler-extension", component: extension }],
+  });
+  await boot.plugins.set("acme-slow-scheduler-extension", true);
+  const threadId = await createThread(boot);
+
+  const deleted = await createJob(boot, {
+    threadId,
+    text: "slow-delete",
+    trigger: { type: "once", at: new Date(Date.now() + 30).toISOString() },
+  });
+  const deleteControl = await waitFor(() => controls.get("slow-delete"), "delete guard entry");
+  expect(await deleteControl.entered).toBe(deleted.id);
+  await boot.rpc.dispatch("plugin.scheduler.delete", { id: deleted.id });
+  deleteControl.release();
+
+  const disabled = await createJob(boot, {
+    threadId,
+    text: "slow-disable",
+    trigger: { type: "once", at: new Date(Date.now() + 30).toISOString() },
+  });
+  const disableControl = await waitFor(() => controls.get("slow-disable"), "disable guard entry");
+  expect(await disableControl.entered).toBe(disabled.id);
+  await boot.rpc.dispatch("plugin.scheduler.toggle", { id: disabled.id, enabled: false });
+  disableControl.release();
+
+  await createJob(boot, {
+    threadId,
+    text: "after-slow-guards",
+    trigger: { type: "once", at: new Date(Date.now() + 30).toISOString() },
+  });
+  await waitFor(() => prompts.some((prompt) => prompt.text.includes("after-slow-guards")), "scheduler continuing after stale jobs");
+  expect(handlerCalls).not.toContain("slow-delete");
+  expect(handlerCalls).not.toContain("slow-disable");
+  expect(prompts.some((prompt) => prompt.text.includes("slow-delete"))).toBe(false);
+  expect(prompts.some((prompt) => prompt.text.includes("slow-disable"))).toBe(false);
+});
+
+test("a stale job stops before lower-priority scheduler handlers", async () => {
+  let releaseHigh!: () => void;
+  let enteredHigh!: () => void;
+  const highGate = new Promise<void>((resolve) => { releaseHigh = resolve; });
+  const highEntered = new Promise<void>((resolve) => { enteredHigh = resolve; });
+  const highCalls: string[] = [];
+  const lowCalls: string[] = [];
+  const extension = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:slow-high-handler",
+      priority: 100,
+      async execute(input) {
+        highCalls.push(input.job.text);
+        if (input.job.text === "slow-handler") {
+          enteredHigh();
+          await highGate;
+        }
+        return false;
+      },
+    });
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:slow-low-handler",
+      priority: 10,
+      execute(input) {
+        lowCalls.push(input.job.text);
+        return false;
+      },
+    });
+  }, { inject: ["kernelExtensions"] as const });
+
+  const { boot, prompts } = await start(tempRoot(), {
+    schedulerPlugin: { tickMs: 5 },
+    plugins: [{ id: "acme-slow-handler-extension", component: extension }],
+  });
+  await boot.plugins.set("acme-slow-handler-extension", true);
+  const threadId = await createThread(boot);
+  const stale = await createJob(boot, {
+    threadId,
+    text: "slow-handler",
+    trigger: { type: "once", at: new Date(Date.now() + 30).toISOString() },
+  });
+
+  await highEntered;
+  await boot.rpc.dispatch("plugin.scheduler.toggle", { id: stale.id, enabled: false });
+  releaseHigh();
+
+  await createJob(boot, {
+    threadId,
+    text: "after-slow-handler",
+    trigger: { type: "once", at: new Date(Date.now() + 30).toISOString() },
+  });
+  await waitFor(() => prompts.some((prompt) => prompt.text.includes("after-slow-handler")), "scheduler continuing after an aborted handler chain");
+  expect(highCalls).toContain("slow-handler");
+  expect(lowCalls).not.toContain("slow-handler");
+  expect(prompts.some((prompt) => prompt.text === "slow-handler")).toBe(false);
+});
+
 test("the official scheduler component can be replaced and disposed through the plugin host", async () => {
   const { boot } = await start(tempRoot());
   let mounted = 0;

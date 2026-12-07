@@ -86,6 +86,15 @@ describe("Wave 4 instance administration", () => {
       expect((await configStore.load()).agents.custom).toMatchObject({ driver: "custom", command: "python", env: { WAVE4_FLAG: "on" } });
 
       await instance.rpc.dispatch("plugin.admin.agents.upsert", {
+        instanceId: INSTANCE, name: "custom", env: {},
+      });
+      expect((await configStore.load()).agents.custom?.env).toBeUndefined();
+      const cleared = await instance.rpc.dispatch("plugin.admin.agents.list", {
+        instanceId: INSTANCE,
+      }) as { agents: Array<{ name: string; env?: Record<string, string> }> };
+      expect(cleared.agents.find((agent) => agent.name === "custom")?.env).toBeUndefined();
+
+      await instance.rpc.dispatch("plugin.admin.agents.upsert", {
         instanceId: INSTANCE, name: "codexish", template: "codex",
       });
       await instance.rpc.dispatch("plugin.admin.agents.upsert", {

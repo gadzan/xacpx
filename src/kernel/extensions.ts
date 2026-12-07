@@ -398,15 +398,19 @@ export class KernelExtensionRegistry extends Service {
     for (const guard of this.schedulerJobGuardList()) await guard.validate(input);
   }
 
-  async executeSchedulerJob(input: SchedulerExecutionInput): Promise<boolean> {
+  async executeSchedulerJob(
+    input: SchedulerExecutionInput,
+    shouldContinue?: () => boolean,
+  ): Promise<{ handled: boolean; aborted: boolean }> {
     for (const handler of this.schedulerExecutionHandlerList()) {
+      if (shouldContinue && !shouldContinue()) return { handled: false, aborted: true };
       try {
-        if (await handler.execute(input) === true) return true;
+        if (await handler.execute(input) === true) return { handled: true, aborted: false };
       } catch (error) {
         this.ctx.logger.warn(`[kernelExtensions] scheduler handler "${handler.id}" failed; falling back`, error);
       }
     }
-    return false;
+    return { handled: false, aborted: false };
   }
 
   attachmentValidatorList(): readonly AttachmentValidatorExtension[] {
