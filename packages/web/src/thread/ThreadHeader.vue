@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, GitFork, Gauge, RotateCcw, Users } from "lucide-vue-next";
+import { Activity, Archive, GitFork, Gauge, RotateCcw, Trash2, Users } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import PluginSlot from "./PluginSlot.vue";
+import TopicSwitcher from "../components/TopicSwitcher.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
 import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
@@ -41,6 +42,8 @@ const emit = defineEmits<{
   archive: [archived: boolean];
   fork: [];
   clear: [];
+  delete: [];
+  open: [scope: ThreadScope];
   members: [];
   policy: [];
   persona: [];
@@ -59,6 +62,8 @@ const archived = computed(() => props.thread?.status === "archived");
 const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
 const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
 const machineName = computed(() => displayInstanceName(props.store, targetMachine.value));
+const showTopics = computed(() => adapter.value.kind === "direct" || adapter.value.kind === "group" || adapter.value.kind === "topic");
+const canDelete = computed(() => adapter.value.kind === "topic" || adapter.value.kind === "session");
 const { t: i18nT } = useI18n();
 const usagePercent = computed(() => props.usage ? `${Math.round(props.usage.percent)}%` : "");
 const usageLabel = computed(() => props.usage
@@ -120,13 +125,6 @@ const usageLabel = computed(() => props.usage
           @click="emit('persona')"
         >{{ t('persona') }}</button>
         <button
-          v-if="adapter.capabilities.topicDrawer"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-topic"
-          @click="emit('topic')"
-        >{{ t('topics') }}</button>
-        <button
           v-if="adapter.capabilities.worktree"
           type="button"
           class="thread-header-button"
@@ -178,6 +176,14 @@ const usageLabel = computed(() => props.usage
           @click="emit('clear')"
         ><RotateCcw :size="16" /></button>
         <button
+          v-if="canDelete"
+          type="button"
+          class="thread-header-button is-danger"
+          data-test="thread-delete"
+          :aria-label="t('deleteThread')"
+          @click="emit('delete')"
+        ><Trash2 :size="16" /></button>
+        <button
           type="button"
           class="thread-header-button"
           data-test="thread-archive"
@@ -189,6 +195,12 @@ const usageLabel = computed(() => props.usage
     </div>
 
     <p v-if="description" class="thread-header-description" :title="description" data-test="thread-group-description">{{ description }}</p>
+    <div v-if="showTopics" class="thread-header-topics">
+      <PluginSlot name="thread.topics" :context="{ scope, thread: thread ?? undefined, store, locale }">
+        <TopicSwitcher :store="store" :scope="scope" :thread="thread" :locale="locale" @open="emit('open', $event)" />
+      </PluginSlot>
+    </div>
+
     <p v-if="switchError" class="thread-header-error" role="alert" data-test="thread-switch-error">
       {{ switchError }}
     </p>
@@ -281,6 +293,14 @@ const usageLabel = computed(() => props.usage
 .thread-header-button:hover {
   color: var(--fg);
   border-color: var(--accent);
+}
+.thread-header-button.is-danger:hover { color: var(--danger); border-color: var(--danger); }
+.thread-header-topics {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+  min-width: 0;
 }
 .thread-header-error {
   margin: 0.5rem 0 0;

@@ -298,6 +298,11 @@ function closePane(index: number): void {
   }
 }
 
+function closeScope(scope: ThreadScope): void {
+  const index = panes.value.findIndex((candidate) => sameScope(candidate, scope));
+  if (index >= 0) closePane(index);
+}
+
 function onDragStart(index: number): void {
   dragFrom.value = index;
 }
@@ -887,7 +892,7 @@ onBeforeUnmount(() => {
                     @click.stop="closePane(index)"
                   ><X :size="14" /></button>
                 </header>
-                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" @open="openScope($event)" @removed="threadRemoved" />
+                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" @open="openScope($event)" @removed="threadRemoved" @split="openScope($event, true)" @deleted="closeScope" />
               </section>
             </div>
 

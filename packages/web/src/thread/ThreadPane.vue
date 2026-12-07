@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
-import type { JsonValue, Thread } from "@ganglion/xacpx-relay-protocol";
+import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
@@ -9,7 +9,11 @@ import ThreadHeader from "./ThreadHeader.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "../components/ThreadComposer.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
-import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
+import ForkTopicDialog, { type ForkBoundary } from "../components/ForkTopicDialog.vue";
+import ThreadImpactDialog from "../components/ThreadImpactDialog.vue";
+import ConversationWorktreePanel from "../components/ConversationWorktreePanel.vue";
+import TraceOverlayDrawer from "../components/TraceOverlayDrawer.vue";
+import SubagentTraceDialog from "../components/SubagentTraceDialog.vue";
 import SessionModelBanner from "../components/SessionModelBanner.vue";
 import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
 import PeerChipGroup from "../components/PeerChipGroup.vue";
@@ -17,6 +21,7 @@ import UsagePopover from "../components/UsagePopover.vue";
 import { useThreadUsage } from "../components/usage-state";
 import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
+import { forkOriginFor } from "../lib/topic-nav";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
@@ -40,6 +45,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   open: [scope: ThreadScope];
   removed: [scope: ThreadScope];
+  split: [scope: ThreadScope];
+  deleted: [scope: ThreadScope];
 }>();
 
 const store: ThreadEngine = props.store ?? useThreadStore();
@@ -49,18 +56,17 @@ const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(n
 const showMembers = ref(false);
 const showPolicy = ref(false);
 const showPersona = ref(false);
-const showTopic = ref(false);
 const showWorktree = ref(false);
 const showTrace = ref(false);
 const policyFocus = ref<"policy" | "roundtable">("policy");
 const showRemoval = ref(false);
-const traceLoading = ref(false);
-const traceRunId = ref<string | null>(null);
-const topicTitle = ref("");
-const inheritTopicMembers = ref(true);
-const selectedTopicMemberIds = ref<string[]>([]);
-const topicBusy = ref(false);
-const topicError = ref<string | null>(null);
+const traceTurnId = ref<string | null>(null);
+const showFork = ref(false);
+const forkBoundary = ref<ForkBoundary | null>(null);
+const showImpact = ref(false);
+const impactAction = ref<"clear" | "delete">("clear");
+const showSubagents = ref(false);
+const subagentTurnId = ref<string | null>(null);
 
 const composer = ref<InstanceType<typeof ThreadComposer> | null>(null);
 const showUsage = ref(false);
@@ -83,18 +89,7 @@ const executionLabel = computed(() => {
   const execution = store.executionInstanceIdFor(props.scope);
   return execution === props.scope.instanceId ? undefined : displayInstanceName(store, execution);
 });
-const topicPluginEnabled = computed(() => {
-  const state = store.data.pluginStates["plugin-topic"];
-  if (state) return state.enabled;
-  const plugin = store.data.plugins.find((entry) => entry.id === "plugin-topic");
-  return plugin?.enabled ?? true;
-});
-const topicMemberOptions = computed(() =>
-  (pane.value?.members ?? []).filter((member) => member.enabled),
-);
-const selectedTopicMembers = computed(() =>
-  topicMemberOptions.value.filter((member) => selectedTopicMemberIds.value.includes(member.id)),
-);
+const forkOrigin = computed(() => forkOriginFor(props.scope, store.recentNamespace() ?? ""));
 const avatarMembers = computed<AvatarMember[]>(() => {
   const current = pane.value;
   return current?.thread ? threadAvatarMembers(current.thread, current.members, current.events) : [];
@@ -111,12 +106,6 @@ const composerMembers = computed(() => (pane.value?.members ?? []).map((member) 
     enabled: member.enabled,
   };
 }));
-const canCreateTopic = computed(() => Boolean(
-  topicTitle.value.trim()
-  && !topicBusy.value
-  && pane.value?.thread
-  && (inheritTopicMembers.value || selectedTopicMembers.value.length > 0),
-));
 const timelineEvents = computed(() => pane.value?.events ?? []);
 const parentBotDisabled = computed(() => {
   const parentId = pane.value?.thread?.kind === "topic" ? pane.value.thread.parentThreadId : undefined;
@@ -198,19 +187,6 @@ function mentionMember(member: AvatarMember): void {
 function inspectMember(): void {
   showMembers.value = true;
 }
-function ensureTopicMembersLoaded(): void {
-  if (!pane.value?.thread || (pane.value.members.length ?? 0) > 0) return;
-  void store.loadMembers(props.scope).catch(() => {});
-}
-watch(showTopic, (open) => {
-  if (open) ensureTopicMembersLoaded();
-});
-watch(inheritTopicMembers, (inherit) => {
-  if (!inherit) {
-    selectedTopicMemberIds.value = [];
-    ensureTopicMembersLoaded();
-  }
-});
 
 async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
@@ -248,10 +224,14 @@ watch(
     showMembers.value = false;
     showPolicy.value = false;
     showPersona.value = false;
-    showTopic.value = false;
     showWorktree.value = false;
     showRemoval.value = false;
     store.openPane(props.scope);
+    showTrace.value = false;
+    showFork.value = false;
+    showImpact.value = false;
+    showSubagents.value = false;
+    showWorktree.value = false;
     void refresh();
   },
 );
@@ -328,22 +308,6 @@ async function archive(archived: boolean): Promise<void> {
   }
 }
 
-async function fork(): Promise<void> {
-  try {
-    await store.forkThread(props.scope);
-  } catch {
-    // Pane keeps the error.
-  }
-}
-
-async function clear(): Promise<void> {
-  try {
-    await store.clearThread(props.scope);
-  } catch {
-    // Pane keeps the error.
-  }
-}
-
 async function respond(answer: string | Record<string, JsonValue>): Promise<void> {
   const interaction = openInteraction.value;
   if (!interaction) return;
@@ -368,36 +332,44 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
   }
 }
 
-async function openTrace(): Promise<void> {
+function openTrace(turnId?: string): void {
+  traceTurnId.value = turnId ?? activeTurn.value?.id ?? null;
   showTrace.value = true;
-  traceLoading.value = true;
-  try {
-    let run = pane.value?.runs[0] ?? activeTurn.value;
-    if (!run) {
-      const runs = await store.loadRuns(props.scope, { limit: 20 });
-      run = runs[0];
-    }
-    if (!run) return;
-    traceRunId.value = run.id;
-    await store.loadTrace(props.scope, run.id, { limit: 200 });
-  } catch (error) {
-    composerError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    traceLoading.value = false;
-  }
 }
 
-async function loadOlderTrace(): Promise<void> {
-  const trace = pane.value?.trace;
-  if (!traceRunId.value || trace?.nextSeq === undefined) return;
-  traceLoading.value = true;
-  try {
-    await store.loadTrace(props.scope, traceRunId.value, { cursor: trace.nextSeq, limit: 200 });
-  } catch (error) {
-    composerError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    traceLoading.value = false;
-  }
+function openFork(boundary?: ForkBoundary | null): void {
+  forkBoundary.value = boundary ?? null;
+  showFork.value = true;
+}
+
+function openImpact(action: "clear" | "delete"): void {
+  impactAction.value = action;
+  showImpact.value = true;
+}
+
+function openSubagents(turnId: string): void {
+  subagentTurnId.value = turnId;
+  showSubagents.value = true;
+}
+
+function forkCreated(scope: ThreadScope): void {
+  showFork.value = false;
+  emit("open", scope);
+}
+
+function splitTo(scope: ThreadScope): void {
+  showSubagents.value = false;
+  emit("split", scope);
+}
+
+function impactCleared(): void {
+  showImpact.value = false;
+  void refresh();
+}
+
+function impactDeleted(scope: ThreadScope): void {
+  showImpact.value = false;
+  emit("deleted", scope);
 }
 
 function togglePersona(): void {
@@ -420,38 +392,6 @@ function botRemoved(): void {
   emit("removed", props.scope);
 }
 
-async function createTopic(): Promise<void> {
-  const title = topicTitle.value.trim();
-  if (!canCreateTopic.value || !title) return;
-  topicBusy.value = true;
-  topicError.value = null;
-  try {
-    const input: Record<string, unknown> = {
-      parentThreadId: props.scope.threadId,
-      title,
-    };
-    if (!inheritTopicMembers.value) {
-      input.members = selectedTopicMembers.value.map((member) => ({
-        profileId: member.profileId,
-        role: member.role,
-      }));
-    }
-    const result = await store.rpc<{ thread: Thread }>(
-      "plugin.topic.create",
-      input,
-      { instanceId: props.scope.instanceId },
-    );
-    store.rememberThread(result.thread, props.scope.instanceId);
-    const topicScope = { instanceId: props.scope.instanceId, threadId: result.thread.id };
-    await store.loadThread(topicScope);
-    topicTitle.value = "";
-    emit("open", topicScope);
-  } catch (error) {
-    topicError.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    topicBusy.value = false;
-  }
-}
 </script>
 
 <template>
@@ -475,15 +415,16 @@ async function createTopic(): Promise<void> {
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
       @archive="archive"
-      @fork="fork"
-      @clear="clear"
+      @fork="openFork()"
+      @clear="openImpact('clear')"
+      @delete="openImpact('delete')"
+      @open="emit('open', $event)"
       @members="showMembers = !showMembers"
       @policy="togglePolicy('policy')"
       @persona="togglePersona"
-      @topic="showTopic = !showTopic"
       @worktree="showWorktree = !showWorktree"
       @roundtable="togglePolicy('roundtable')"
-      @trace="openTrace"
+      @trace="openTrace()"
       :locale="locale"
     />
 
@@ -498,6 +439,10 @@ async function createTopic(): Promise<void> {
       :effort="switchTarget?.effort"
       :instance-name="executionLabel"
     />
+    <aside v-if="forkOrigin" class="thread-pane-handoff" data-test="thread-fork-origin">
+      <p>{{ t('forkSource') }} <strong>{{ forkOrigin.title }}</strong></p>
+      <button type="button" data-test="thread-fork-return" @click="emit('open', forkOrigin.scope)">{{ t('forkReturnSource') }}</button>
+    </aside>
     <PendingSwitchStrip
       v-if="pendingSwitchTarget"
       :target="pendingSwitchTarget"
@@ -550,47 +495,10 @@ async function createTopic(): Promise<void> {
       @remove="showRemoval = true"
     />
 
-    <aside v-if="showTopic" class="thread-pane-panel" data-test="thread-topic-panel">
-      <h2>Topics</h2>
-      <p class="thread-pane-muted">
-        {{ pane?.thread?.parentThreadId ? `Parent: ${pane.thread.parentThreadId}` : "Root thread" }}
-      </p>
-      <template v-if="topicPluginEnabled">
-        <form class="thread-topic-form" data-test="thread-topic-form" @submit.prevent="createTopic">
-          <label>
-            <span>New topic</span>
-            <input v-model="topicTitle" data-test="thread-topic-title" maxlength="500" placeholder="Topic title" />
-          </label>
-          <label class="thread-topic-inherit">
-            <input v-model="inheritTopicMembers" type="checkbox" data-test="thread-topic-inherit" />
-            <span>Inherit parent Thread members</span>
-          </label>
-          <div v-if="!inheritTopicMembers" class="thread-topic-members" data-test="thread-topic-members">
-            <p class="thread-pane-muted">
-              {{ topicMemberOptions.length ? "Choose the members for this topic." : "The parent Thread has no enabled members." }}
-            </p>
-            <label v-for="member in topicMemberOptions" :key="member.id" class="thread-topic-member">
-              <input
-                v-model="selectedTopicMemberIds"
-                type="checkbox"
-                :value="member.id"
-                :data-test="`thread-topic-member-${member.id}`"
-              />
-              <span>{{ member.profileId }}</span>
-            </label>
-          </div>
-          <button type="submit" data-test="thread-topic-create" :disabled="!canCreateTopic">
-            {{ topicBusy ? "Creating…" : "New topic" }}
-          </button>
-        </form>
-        <p v-if="topicError" class="thread-pane-error" role="alert" data-test="thread-topic-error">{{ topicError }}</p>
-      </template>
-      <p v-else class="thread-pane-muted" data-test="thread-topic-disabled">The Topic plugin is disabled.</p>
-    </aside>
-
     <aside v-if="showWorktree" class="thread-pane-panel" data-test="thread-worktree-panel">
-      <h2>Worktree</h2>
-      <p class="thread-pane-muted">{{ pane?.thread?.workspaceId ?? "No worktree attached." }}</p>
+      <PluginSlot name="thread.worktree" :context="{ scope, thread: pane?.thread ?? undefined, store }">
+        <ConversationWorktreePanel :store="store" :scope="scope" :thread="pane?.thread ?? null" :locale="locale" />
+      </PluginSlot>
     </aside>
 
     <GroupMemberPanel
@@ -652,6 +560,7 @@ async function createTopic(): Promise<void> {
         :instance-name="(id) => store.instanceNameFor(id)"
         :locale="locale"
         @load-older="store.loadOlder(scope)"
+        @fork="openFork($event)"
       />
     </div>
 
@@ -697,16 +606,51 @@ async function createTopic(): Promise<void> {
       @removed="botRemoved"
     />
 
-    <ThreadTraceDrawer
+    <TraceOverlayDrawer
       :open="showTrace"
-      :trace="pane?.trace ?? null"
-      :kind="kind"
-      :driver="store.driverFor(scope)"
-      :loading="traceLoading"
-      :error="pane?.error ?? null"
+      :store="store"
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :turn-id="traceTurnId"
       :locale="locale"
       @close="showTrace = false"
-      @load-older="loadOlderTrace"
+      @subagents="openSubagents"
+      @fork="openFork({ runId: $event })"
+    />
+
+    <ForkTopicDialog
+      :open="showFork"
+      :store="store"
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :events="pane?.events ?? []"
+      :boundary="forkBoundary"
+      :locale="locale"
+      @close="showFork = false"
+      @created="forkCreated"
+    />
+
+    <ThreadImpactDialog
+      :open="showImpact"
+      :store="store"
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :action="impactAction"
+      :locale="locale"
+      @close="showImpact = false"
+      @cleared="impactCleared"
+      @deleted="impactDeleted($event.scope)"
+    />
+
+    <SubagentTraceDialog
+      :open="showSubagents"
+      :store="store"
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :turn-id="subagentTurnId"
+      :locale="locale"
+      @close="showSubagents = false"
+      @open-scope="splitTo($event)"
     />
   </article>
 </template>
@@ -802,69 +746,28 @@ async function createTopic(): Promise<void> {
   margin: 0;
   color: var(--fg-muted);
 }
-.thread-topic-form {
-  display: grid;
-  gap: 0.5rem;
-  margin-top: 0.625rem;
-}
-.thread-topic-form label {
-  display: grid;
-  gap: 0.25rem;
-  color: var(--fg-muted);
-}
-.thread-topic-form input[type="text"], .thread-topic-form input:not([type]) {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: var(--surface);
-  color: var(--fg);
-  padding: 0.375rem 0.5rem;
-  font: inherit;
-}
-.thread-topic-form .thread-topic-inherit {
+.thread-pane-handoff {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.375rem;
-}
-.thread-topic-form .thread-topic-inherit input {
-  margin: 0;
-}
-.thread-topic-members {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-}
-.thread-topic-members .thread-pane-muted {
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-soft);
+  padding: 0.5rem 1rem;
   font-size: 0.75rem;
 }
-.thread-topic-form .thread-topic-member {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  color: var(--fg);
-  font-size: 0.8125rem;
-}
-.thread-topic-form .thread-topic-member input {
-  margin: 0;
-}
-.thread-topic-form button {
-  justify-self: start;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
+.thread-pane-handoff p { margin: 0; }
+.thread-pane-handoff strong { color: var(--fg); }
+.thread-pane-handoff button {
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 0.5rem;
   background: var(--surface);
-  color: var(--fg);
-  padding: 0.375rem 0.625rem;
+  color: var(--accent);
+  padding: 0.25rem 0.5rem;
   font: inherit;
+  font-size: 0.6875rem;
+  font-weight: 600;
   cursor: pointer;
-}
-.thread-topic-form button:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-.thread-topic-form + .thread-pane-error {
-  margin-top: 0.5rem;
 }
 </style>
