@@ -26,7 +26,7 @@ export class RpcError extends Error {
   }
 }
 
-const pluginName = /^plugin\.[a-z][a-z0-9_-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
+const pluginName = /^plugin\.[a-z][a-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/;
 const coreNames = new Set<string>(CORE_RPC_NAMES);
 const assertName = (name: string): void => {
   if (!coreNames.has(name) && !pluginName.test(name)) {

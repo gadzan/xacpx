@@ -86,6 +86,10 @@ export interface SearchOptions {
   exclude?: string;
   /** Base directory (relative) to scope the search; defaults to the whole workspace. */
   path?: string;
+  /** Optional output and scanning budgets for the plugin-facing search RPC. */
+  maxResults?: number;
+  maxFileBytes?: number;
+  maxScan?: number;
 }
 export interface WorkspaceDiff {
   workspace: string;
@@ -422,7 +426,7 @@ export class WorkspaceFs {
       try { dirents = await readdir(dir, { withFileTypes: true }); } catch { continue; }
       for (const d of dirents) {
         if (Date.now() > deadline) { truncated = true; break; }
-        if (++scanned > SEARCH_MAX_SCAN) { truncated = true; break; }
+        if (++scanned > (opts.maxScan ?? SEARCH_MAX_SCAN)) { truncated = true; break; }
         if (d.isSymbolicLink()) continue; // never follow symlinks — keeps us contained
         if (d.isDirectory()) {
           if (!SEARCH_SKIP_DIRS.has(d.name)) queue.push(resolve(dir, d.name));
@@ -432,7 +436,7 @@ export class WorkspaceFs {
           if (exc && exc.test(rel)) continue;
           if (matcher(rel)) {
             matches.push(rel);
-            if (matches.length >= SEARCH_MAX_RESULTS) { truncated = true; break; }
+            if (matches.length >= (opts.maxResults ?? SEARCH_MAX_RESULTS)) { truncated = true; break; }
           }
         }
       }
@@ -482,8 +486,11 @@ export class WorkspaceFs {
         const p = m[1]!.split(sep).join("/");
         if (inc && !inc.test(p)) continue;
         if (exc && exc.test(p)) continue;
+        if (opts.maxFileBytes !== undefined) {
+          try { if ((await stat(resolve(root, p))).size > opts.maxFileBytes) continue; } catch { continue; }
+        }
         hits.push({ path: p, line: Number(m[2]), text: m[4]!.slice(0, 400) });
-        if (hits.length >= SEARCH_CONTENT_MAX_HITS) { truncated = true; break; }
+        if (hits.length >= (opts.maxResults ?? SEARCH_CONTENT_MAX_HITS)) { truncated = true; break; }
       }
       return { workspace, query, matches: [], hits, truncated };
     }
@@ -519,8 +526,11 @@ export class WorkspaceFs {
         const p = scopeRel ? `${scopeRel}/${relToBase}` : relToBase;
         if (inc && !inc.test(p)) continue;
         if (exc && exc.test(p)) continue;
+        if (opts.maxFileBytes !== undefined) {
+          try { if ((await stat(resolve(root, p))).size > opts.maxFileBytes) continue; } catch { continue; }
+        }
         hits.push({ path: p, line: Number(m[2]), text: m[4]!.slice(0, 400) });
-        if (hits.length >= SEARCH_CONTENT_MAX_HITS) { truncated = true; break; }
+        if (hits.length >= (opts.maxResults ?? SEARCH_CONTENT_MAX_HITS)) { truncated = true; break; }
       }
       return { workspace, query, matches: [], hits, truncated };
     } catch (e) {
@@ -546,7 +556,7 @@ export class WorkspaceFs {
       try { dirents = await readdir(dir, { withFileTypes: true }); } catch { continue; }
       for (const d of dirents) {
         if (Date.now() > deadline) { truncated = true; break; }
-        if (++scanned > SEARCH_MAX_SCAN) { truncated = true; break; }
+        if (++scanned > (opts.maxScan ?? SEARCH_MAX_SCAN)) { truncated = true; break; }
         if (d.isSymbolicLink()) continue;
         const full = resolve(dir, d.name);
         if (d.isDirectory()) { if (!SEARCH_SKIP_DIRS.has(d.name)) queue.push(full); continue; }
@@ -555,7 +565,7 @@ export class WorkspaceFs {
         if (inc && !inc.test(rel)) continue;
         if (exc && exc.test(rel)) continue;
         let info; try { info = await stat(full); } catch { continue; }
-        if (info.size > SEARCH_CONTENT_MAX_FILE) continue;
+        if (info.size > (opts.maxFileBytes ?? SEARCH_CONTENT_MAX_FILE)) continue;
         let text; try { text = await readFile(full, "utf8"); } catch { continue; }
         if (text.includes("\0")) continue; // NUL byte ⇒ binary, skip
         const lines = text.split("\n");
@@ -564,7 +574,7 @@ export class WorkspaceFs {
           const line = lines[i]!;
           if (matcher(line.length > LINE_MATCH_CAP ? line.slice(0, LINE_MATCH_CAP) : line)) {
             hits.push({ path: rel, line: i + 1, text: line.slice(0, 400) });
-            if (hits.length >= SEARCH_CONTENT_MAX_HITS) { truncated = true; break; }
+            if (hits.length >= (opts.maxResults ?? SEARCH_CONTENT_MAX_HITS)) { truncated = true; break; }
           }
         }
         if (truncated) break;

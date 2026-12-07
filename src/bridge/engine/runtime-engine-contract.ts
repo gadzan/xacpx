@@ -87,6 +87,8 @@ export interface EngineSessionInput {
   acpxAgent?: string;
   rawCommand?: string;
   agentArgv?: string[];
+  /** Per-agent environment overlay configured on the agent entry. */
+  agentEnv?: Record<string, string>;
   cwd: string;
   name: string;
   sessionKey?: string;

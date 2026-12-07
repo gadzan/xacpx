@@ -36,6 +36,9 @@ export interface TerminalConfig {
 export interface FilesConfig {
   writeEnabled: boolean;
 }
+export interface DesktopConfig {
+  enabled: boolean;
+}
 export type LoggingLevel = "error" | "info" | "debug";
 export interface PerfLogConfig {
   enabled: boolean;
@@ -54,6 +57,8 @@ export interface AgentConfig {
   driver: string;
   command?: string;
   argv?: string[];
+  /** Extra environment variables for this agent process only. */
+  env?: Record<string, string>;
   model?: string;
   modelCandidates?: string[];
   settingsPolicy?: ClaudeSettingsPolicy;
@@ -119,6 +124,7 @@ export interface AppConfig {
   conversations?: ConversationsConfig;
   language?: Locale;
   terminal?: TerminalConfig;
+  desktop?: DesktopConfig;
   files?: FilesConfig;
   remoteExecution?: RemoteExecutionConfig;
 }

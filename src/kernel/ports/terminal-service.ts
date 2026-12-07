@@ -32,7 +32,16 @@ export type PtySpawn = (
   opts: { name: string; cols: number; rows: number; cwd: string; env: Record<string, string> },
 ) => PtyHandle;
 
-export interface TerminalCreateInput { cwd: string; cols: number; rows: number }
+export interface TerminalCreateInput { cwd: string; cols: number; rows: number; threadId?: string }
+
+export interface TerminalSessionInfo {
+  terminalId: string;
+  cwd: string;
+  alive: boolean;
+  bufferBytes: number;
+  threadId?: string;
+  createdAt: string;
+}
 
 export type TerminalAttachResult =
   | { ok: false }
@@ -45,6 +54,8 @@ export interface TerminalService {
   resize(terminalId: string, cols: number, rows: number): void;
   close(terminalId: string): void;
   disposeAll(): void;
+  /** Optional so existing injectable test services keep compiling. */
+  listSessions?(): TerminalSessionInfo[];
 }
 
 export type TerminalEvent =
@@ -141,7 +152,7 @@ function realPtySpawn(file: string, args: string[], opts: { name: string; cols: 
 }
 
 // idleTimer is typed as unknown so the type is compatible with both Node.js Timeout and Bun Timer.
-interface Session { handle: PtyHandle; seq: number; idleTimer: unknown; buffer: string; bufBytes: number; pending: string; pendingBytes: number; flushTimer: unknown }
+interface Session { handle: PtyHandle; seq: number; idleTimer: unknown; buffer: string; bufBytes: number; pending: string; pendingBytes: number; flushTimer: unknown; cwd: string; threadId?: string; createdAt: string }
 
 const MAX_BUFFER_BYTES = 256 * 1024;
 
@@ -211,11 +222,11 @@ export function createTerminalService(deps: TerminalServiceDeps): TerminalServic
   };
 
   return {
-    create({ cwd, cols, rows }) {
+    create({ cwd, cols, rows, threadId }) {
       const shell = resolveShell({ platform, env: process.env, shellOverride: deps.shell?.() });
       const terminalId = randomUUID();
       const handle = spawn(shell, [], { name: "xterm-256color", cols, rows, cwd, env: scrubEnv() });
-      const session: Session = { handle, seq: 0, idleTimer: null, buffer: "", bufBytes: 0, pending: "", pendingBytes: 0, flushTimer: null };
+      const session: Session = { handle, seq: 0, idleTimer: null, buffer: "", bufBytes: 0, pending: "", pendingBytes: 0, flushTimer: null, cwd, ...(threadId ? { threadId } : {}), createdAt: new Date().toISOString() };
       sessions.set(terminalId, session);
       handle.onData((data) => {
         // NOTE: resetIdle is intentionally NOT called here (output ≠ user interaction).
@@ -282,6 +293,16 @@ export function createTerminalService(deps: TerminalServiceDeps): TerminalServic
         try { s.handle.kill(); } catch { /* ignore */ }
       }
       sessions.clear();
+    },
+    listSessions() {
+      return [...sessions.entries()].map(([terminalId, session]) => ({
+        terminalId,
+        cwd: session.cwd,
+        alive: true,
+        bufferBytes: session.bufBytes,
+        ...(session.threadId ? { threadId: session.threadId } : {}),
+        createdAt: session.createdAt,
+      }));
     },
   };
 }
