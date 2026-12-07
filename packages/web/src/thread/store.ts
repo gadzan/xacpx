@@ -49,7 +49,18 @@ export type ThreadRuntimeCapabilities = CoreRpcOutput<"runtime.capabilities.get"
 export type ThreadRuntimeHealth = CoreRpcOutput<"runtime.health.get">["status"];
 export type ThreadRunDetail = CoreRpcOutput<"turns.runs.get">;
 export type ThreadTracePage = CoreRpcOutput<"turns.trace.get">;
-export type ThreadRemoteAgent = CoreRpcOutput<"remote.agents.list">["agents"][number];
+export type ThreadRemoteAgent = CoreRpcOutput<"remote.agents.list">["agents"][number] & {
+  configured?: boolean;
+  installed?: "builtin" | "yes" | "unknown";
+  modelCandidates?: string[];
+};
+
+type NamedRuntimeStatus = RuntimeStatus & { name?: string };
+
+function runtimeInstanceName(instance: RuntimeStatus | undefined): string | undefined {
+  const name = (instance as NamedRuntimeStatus | undefined)?.name;
+  return typeof name === "string" && name.trim().length > 0 ? name.trim() : undefined;
+}
 export type ThreadSwitchTarget = CoreRpcInput<"threads.switch.set">["target"];
 export type ThreadPolicyPatch = DistributiveOmit<CoreRpcInput<"policies.update">, "instanceId" | "threadId">;
 
@@ -152,6 +163,7 @@ export interface ThreadStoreData {
   lists: Record<string, ThreadListState>;
   runtimes: Record<string, ThreadRuntimeState>;
   remoteInstances: RuntimeStatus[];
+  instanceNames: Record<string, string>;
   remoteAgents: Record<string, ThreadRemoteAgent[]>;
   workspaces: Record<string, Workspace[]>;
   commands: Record<string, ThreadCommandSummary[]>;
@@ -275,6 +287,7 @@ export function createThreadEngine(client: ThreadClient) {
     lists: shallowReactive<Record<string, ThreadListState>>({}),
     runtimes: shallowReactive<Record<string, ThreadRuntimeState>>({}),
     remoteInstances: [],
+    instanceNames: shallowReactive<Record<string, string>>({}),
     remoteAgents: shallowReactive<Record<string, ThreadRemoteAgent[]>>({}),
     workspaces: shallowReactive<Record<string, Workspace[]>>({}),
     commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
@@ -402,6 +415,10 @@ export function createThreadEngine(client: ThreadClient) {
     return data.remoteAgents[executionInstanceId] ?? [];
   }
 
+  function instanceNameFor(instanceId: string): string {
+    return data.instanceNames[instanceId] ?? instanceId;
+  }
+
   /** Every Thread already cached for an instance, deduped across list queries. */
   function threadsFor(instanceId: string): Thread[] {
     const seen = new Set<string>();
@@ -442,6 +459,8 @@ export function createThreadEngine(client: ThreadClient) {
     }
     if (event.type === "runtime.status") {
       const status = event.status;
+      const name = runtimeInstanceName(status);
+      if (name) data.instanceNames[status.instanceId] = name;
       const list = data.remoteInstances.filter((entry) => entry.instanceId !== status.instanceId);
       data.remoteInstances = [...list, status];
       const runtime = ensureRuntime(status.instanceId);
@@ -1007,24 +1026,30 @@ export function createThreadEngine(client: ThreadClient) {
 
   async function loadRemoteInstances(includeOffline = false): Promise<RuntimeStatus[]> {
     const config = await client.config?.().catch(() => undefined);
-    let instances: RuntimeStatus[];
+    let instances: NamedRuntimeStatus[];
     try {
       const result = await client.rpc["remote.instances.list"]({ includeOffline });
-      instances = result.instances;
+      instances = result.instances as NamedRuntimeStatus[];
     } catch (error) {
       if (config?.hostMode !== "local") throw error;
       instances = [];
     }
 
-    // The local daemon is not a remote connector. Seed it from host metadata so
-    // the sidebar and creation dialog work before any realtime frame arrives.
+    // Relay discovery can omit names, and the local daemon is not a remote
+    // connector. `/api/instances` supplies friendly host names and seeds the
+    // local instance before the first realtime frame arrives.
+    const needsHostInstances = config?.hostMode === "local"
+      || instances.some((instance) => !runtimeInstanceName(instance));
+    const hostInstances = needsHostInstances
+      ? await client.instances?.().catch(() => undefined)
+      : undefined;
+
     if (config?.hostMode === "local") {
       const configuredId = config.defaultInstanceId?.trim();
       let local = configuredId
         ? instances.find((instance) => instance.instanceId === configuredId)
         : undefined;
       if (!local) {
-        const hostInstances = await client.instances?.().catch(() => undefined);
         const fallback = hostInstances?.instances.find((instance) => instance.id === configuredId)
           ?? hostInstances?.instances[0];
         const instanceId = configuredId || fallback?.id;
@@ -1039,7 +1064,21 @@ export function createThreadEngine(client: ThreadClient) {
       if (local) instances = [local, ...instances.filter((instance) => instance.instanceId !== local!.instanceId)];
     }
 
+    const instanceNames = { ...data.instanceNames };
+    const remoteNames = new Set<string>();
+    for (const instance of instances) {
+      const name = runtimeInstanceName(instance);
+      if (!name) continue;
+      instanceNames[instance.instanceId] = name;
+      remoteNames.add(instance.instanceId);
+    }
+    for (const instance of hostInstances?.instances ?? []) {
+      const name = instance.name?.trim();
+      if (name && !remoteNames.has(instance.id)) instanceNames[instance.id] = name;
+    }
+
     data.remoteInstances = instances;
+    data.instanceNames = instanceNames;
     return instances;
   }
 
@@ -1173,6 +1212,7 @@ export function createThreadEngine(client: ThreadClient) {
       ...panes.map((p) => loadThread(p)),
       ...panes.map((p) => loadTimeline(p)),
       ...panes.map((p) => loadInteractions(p)),
+      loadRemoteInstances(true),
       listPlugins(),
     ]);
   }
@@ -1195,6 +1235,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.lists = {};
     data.runtimes = {};
     data.remoteInstances = [];
+    data.instanceNames = {};
     data.remoteAgents = {};
     data.workspaces = {};
     data.commands = {};
@@ -1265,6 +1306,7 @@ export function createThreadEngine(client: ThreadClient) {
     workspacesFor,
     workspacesForInstance,
     remoteAgentsFor,
+    instanceNameFor,
     threadsFor,
     rememberThread,
     resync,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
-import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -20,6 +20,7 @@ import ThreadDesktop from "./ThreadDesktop.vue";
 import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
+import { applyPwaUpdate, pwaUpdateReady } from "../lib/pwa-update";
 
 type CreateKind = ThreadKind;
 type ToolKind = "terminal" | "desktop";
@@ -56,6 +57,9 @@ function syncGlobalLocale(next: ThreadLocale): void {
 syncGlobalLocale(activeLocale.value);
 const dark = ref(typeof document === "undefined" ? true : document.documentElement.classList.contains("dark"));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, activeLocale.value);
+const pwaUpdateLabel = computed(() => activeLocale.value === "zh"
+  ? "有新版本，点击刷新"
+  : "New version available — refresh");
 
 const authGate = computed(() => Boolean(
   props.authenticate
@@ -110,6 +114,8 @@ onMounted(async () => {
   }
 });
 onMounted(() => {
+  // The store owns pane/list resync; PluginUIHost only remounts surfaces when its
+  // loaded Web-plugin signatures actually change.
   if (!safeMode && !authGate.value) void pluginHost.refresh();
   unsubscribePlugins = pluginHost.subscribe(() => {});
   unsubscribeReconnect = store.onReconnect(() => { void pluginHost.refresh(); });
@@ -528,6 +534,18 @@ onBeforeUnmount(() => {
             href="/settings"
             :aria-label="t('settings')"
           ><Settings :size="16" /></a>
+          <button
+            v-if="pwaUpdateReady"
+            type="button"
+            class="workbench-icon workbench-pwa-update"
+            data-test="workbench-pwa-update"
+            :title="pwaUpdateLabel"
+            :aria-label="pwaUpdateLabel"
+            @click="applyPwaUpdate"
+          >
+            <RefreshCw :size="15" />
+            <span class="workbench-pwa-update-label">{{ pwaUpdateLabel }}</span>
+          </button>
           <button v-if="defaultCreateKind" type="button" class="workbench-new" data-test="workbench-new" @click="openCreate(defaultCreateKind)">
             <Plus :size="15" /> {{ t('newThread') }}
           </button>
@@ -874,6 +892,26 @@ onBeforeUnmount(() => {
 }
 .workbench-icon.danger:hover {
   color: var(--danger);
+}
+.workbench-pwa-update {
+  display: inline-flex;
+  width: auto;
+  gap: 0.375rem;
+  padding: 0 0.5rem;
+  color: var(--success);
+  font-size: 0.75rem;
+}
+.workbench-pwa-update:hover {
+  color: var(--fg);
+}
+@media (max-width: 720px) {
+  .workbench-pwa-update {
+    width: 1.75rem;
+    padding: 0;
+  }
+  .workbench-pwa-update-label {
+    display: none;
+  }
 }
 .workbench-new {
   display: inline-flex;
