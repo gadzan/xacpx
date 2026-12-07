@@ -54,6 +54,8 @@ export interface AgentConfig {
   driver: string;
   command?: string;
   argv?: string[];
+  /** Extra environment variables for this agent process only. */
+  env?: Record<string, string>;
   model?: string;
   modelCandidates?: string[];
   settingsPolicy?: ClaudeSettingsPolicy;

@@ -68,7 +68,9 @@ export class ConfigStore {
         driver: agent.driver,
         ...(agent.command ? { command: agent.command } : {}),
         ...(agent.argv ? { argv: [...agent.argv] } : {}),
+        ...(agent.env && Object.keys(agent.env).length > 0 ? { env: { ...agent.env } } : {}),
         ...(agent.model ? { model: agent.model } : {}),
+        ...(agent.modelCandidates && agent.modelCandidates.length > 0 ? { modelCandidates: [...agent.modelCandidates] } : {}),
         ...(agent.settingsPolicy ? { settingsPolicy: agent.settingsPolicy } : {}),
       };
     });

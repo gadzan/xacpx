@@ -1255,18 +1255,19 @@ export class RuntimeEngine implements RuntimeEngineContract {
     // an inherited ANTHROPIC_MODEL) rides above persisted session env. An
     // injected seam returns a bare env without provenance and falls back to
     // value-diff narrowing (tests only).
-    if (this.options.resolveSpawnEnvironment) {
-      return narrowToAgentProcessEnvOverlay(this.options.resolveSpawnEnvironment({
-        driver: input.driver ?? input.agent,
-        settingsPolicy: input.settingsPolicy,
-        model: input.model,
-      }));
-    }
-    return resolveClaudeAgentProcessEnv({
-      driver: input.driver ?? input.agent,
-      settingsPolicy: input.settingsPolicy,
-      model: input.model,
-    });
+    const resolved = this.options.resolveSpawnEnvironment
+      ? narrowToAgentProcessEnvOverlay(this.options.resolveSpawnEnvironment({
+          driver: input.driver ?? input.agent,
+          settingsPolicy: input.settingsPolicy,
+          model: input.model,
+        }))
+      : resolveClaudeAgentProcessEnv({
+          driver: input.driver ?? input.agent,
+          settingsPolicy: input.settingsPolicy,
+          model: input.model,
+        });
+    if (!input.agentEnv || Object.keys(input.agentEnv).length === 0) return resolved;
+    return { ...(resolved ?? {}), ...input.agentEnv };
   }
 
   /**

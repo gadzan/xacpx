@@ -245,6 +245,16 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
         throw new Error(`agent "${name}" command and argv are mutually exclusive`);
       }
     }
+    if ("env" in agent) {
+      if (!isRecord(agent.env) || Array.isArray(agent.env)) {
+        throw new Error(`agent "${name}" env must be an object of string values`);
+      }
+      for (const [key, value] of Object.entries(agent.env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== "string" || value.includes("\0")) {
+          throw new Error(`agent "${name}" env must contain valid environment variable names and string values`);
+        }
+      }
+    }
   }
   for (const [name, workspace] of Object.entries(raw.workspaces)) {
     if (!isRecord(workspace) || typeof workspace.cwd !== "string" || workspace.cwd.length === 0) {
@@ -267,10 +277,14 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
     const modelCandidates = Array.isArray(agent.modelCandidates)
       ? [...new Set(agent.modelCandidates.map((value) => value.trim()).filter((value) => value.length > 0))]
       : undefined;
+    const env = isRecord(agent.env) && !Array.isArray(agent.env)
+      ? Object.fromEntries(Object.entries(agent.env).filter(([, value]) => typeof value === "string")) as Record<string, string>
+      : undefined;
     agents[name] = {
       driver,
       ...(command ? { command } : {}),
       ...(argv ? { argv } : {}),
+      ...(env && Object.keys(env).length > 0 ? { env } : {}),
       ...(model ? { model } : {}),
       ...(modelCandidates && modelCandidates.length > 0 ? { modelCandidates } : {}),
       ...(isClaudeSettingsPolicy(agent.settingsPolicy) ? { settingsPolicy: agent.settingsPolicy } : {}),

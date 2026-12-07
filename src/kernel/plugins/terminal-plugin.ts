@@ -24,7 +24,7 @@ export const terminalPlugin: KernelPlugin<TerminalPluginOptions> = (ctx, options
       : options.cwd ?? process.cwd();
     const cols = input.cols ?? options.cols ?? 80;
     const rows = input.rows ?? options.rows ?? 24;
-    const { terminalId } = options.terminal.create({ cwd, cols, rows });
+    const { terminalId } = options.terminal.create({ cwd, cols, rows, ...(input.threadId ? { threadId: input.threadId } : {}) });
     active.add(terminalId);
     return { terminalId, generation: "1", cols, rows };
   });

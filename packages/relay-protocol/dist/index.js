@@ -1208,7 +1208,7 @@ class RpcError extends Error {
     this.name = "RpcError";
   }
 }
-var pluginName = /^plugin\.[a-z][a-z0-9_-]*\.[A-Za-z][A-Za-z0-9_-]*$/;
+var pluginName = /^plugin\.[a-z][a-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+$/;
 var coreNames = new Set(CORE_RPC_NAMES);
 var assertName = (name) => {
   if (!coreNames.has(name) && !pluginName.test(name)) {

@@ -391,6 +391,7 @@ export class TurnScheduler {
           ...(launch?.acpxAgent ? { acpxAgent: launch.acpxAgent } : {}),
           ...(launch?.rawCommand ? { rawCommand: launch.rawCommand } : {}),
           ...(launch?.agentArgv ? { agentArgv: [...launch.agentArgv] } : {}),
+          ...(template?.env && Object.keys(template.env).length > 0 ? { agentEnv: { ...template.env } } : {}),
           ...(template?.settingsPolicy ? { settingsPolicy: template.settingsPolicy } : {}),
           cwd,
           name: sessionId, logicalSessionId: sessionId,

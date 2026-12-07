@@ -151,6 +151,51 @@ export interface ThreadDispatchGuardExtension {
   validateMember?(input: ThreadMemberDispatchInput): void | Promise<void>;
 }
 
+export interface FileSearchInput {
+  instanceId: string;
+  workspace: string;
+  query: string;
+  mode: "filename" | "content";
+  path?: string;
+  regex?: boolean;
+  caseSensitive?: boolean;
+  maxResults: number;
+  maxFileBytes?: number;
+  maxScan?: number;
+}
+
+export interface FileSearchHit {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface FileSearchProjection {
+  matches?: string[];
+  hits?: FileSearchHit[];
+  truncated?: boolean;
+}
+
+export interface FileSearchProviderExtension {
+  id: string;
+  priority?: number;
+  search(input: FileSearchInput): FileSearchProjection | undefined | Promise<FileSearchProjection | undefined>;
+}
+
+export interface GitGuardInput {
+  instanceId: string;
+  workspace: string;
+  operation: "status" | "diff" | "stage" | "unstage" | "discard" | "untrack" | "branches" | "create-branch" | "checkout";
+  paths?: readonly string[];
+  branch?: string;
+}
+
+export interface GitGuardExtension {
+  id: string;
+  priority?: number;
+  validate(input: GitGuardInput): void | Promise<void>;
+}
+
 interface ExtensionEntry<T> {
   extension: T;
   priority: number;
@@ -171,6 +216,8 @@ export class KernelExtensionRegistry extends Service {
   private readonly worktreePolicies: Array<ExtensionEntry<WorktreePolicyExtension>> = [];
   private readonly traceProjectors: Array<ExtensionEntry<TraceProjectionExtension>> = [];
   private readonly dispatchGuards: Array<ExtensionEntry<ThreadDispatchGuardExtension>> = [];
+  private readonly fileSearchProviders: Array<ExtensionEntry<FileSearchProviderExtension>> = [];
+  private readonly gitGuards: Array<ExtensionEntry<GitGuardExtension>> = [];
 
   constructor(ctx: Context) {
     super(ctx, "kernelExtensions");
@@ -206,6 +253,14 @@ export class KernelExtensionRegistry extends Service {
 
   registerThreadDispatchGuard(extension: ThreadDispatchGuardExtension): () => void {
     return this.add(this.dispatchGuards, extension);
+  }
+
+  registerFileSearchProvider(extension: FileSearchProviderExtension): () => void {
+    return this.add(this.fileSearchProviders, extension);
+  }
+
+  registerGitGuard(extension: GitGuardExtension): () => void {
+    return this.add(this.gitGuards, extension);
   }
 
   async validateAttachment(input: AttachmentExtensionInput): Promise<void> {
@@ -292,6 +347,22 @@ export class KernelExtensionRegistry extends Service {
     for (const guard of this.dispatchGuardList()) await guard.validateMember?.(input);
   }
 
+  async searchFiles(input: FileSearchInput): Promise<FileSearchProjection | undefined> {
+    for (const provider of this.fileSearchProviderList()) {
+      try {
+        const result = await provider.search(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] file search provider "${provider.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
+  async validateGit(input: GitGuardInput): Promise<void> {
+    for (const guard of this.gitGuardList()) await guard.validate(input);
+  }
+
   attachmentValidatorList(): readonly AttachmentValidatorExtension[] {
     return this.ordered(this.attachmentValidators);
   }
@@ -322,6 +393,14 @@ export class KernelExtensionRegistry extends Service {
 
   dispatchGuardList(): readonly ThreadDispatchGuardExtension[] {
     return this.ordered(this.dispatchGuards);
+  }
+
+  fileSearchProviderList(): readonly FileSearchProviderExtension[] {
+    return this.ordered(this.fileSearchProviders);
+  }
+
+  gitGuardList(): readonly GitGuardExtension[] {
+    return this.ordered(this.gitGuards);
   }
 
   private add<T extends { id: string; priority?: number }>(entries: Array<ExtensionEntry<T>>, extension: T): () => void {

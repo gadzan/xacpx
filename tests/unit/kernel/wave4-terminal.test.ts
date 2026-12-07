@@ -1,0 +1,132 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
+
+import type { TerminalAttachResult, TerminalCreateInput, TerminalService, TerminalSessionInfo } from "../../../src/kernel/ports/terminal-service.js";
+import { cleanupRoot, bootWave4, INSTANCE, tempRoot } from "./wave4-helpers.js";
+
+const roots: string[] = [];
+
+afterEach(async () => {
+  while (roots.length > 0) await cleanupRoot(roots.pop()!);
+});
+
+class FakeTerminal implements TerminalService {
+  readonly sessions = new Map<string, TerminalSessionInfo>();
+  readonly buffers = new Map<string, string>();
+  private next = 1;
+
+  create(input: TerminalCreateInput): { terminalId: string } {
+    const terminalId = `t${this.next++}`;
+    this.sessions.set(terminalId, {
+      terminalId,
+      cwd: input.cwd,
+      alive: true,
+      bufferBytes: Buffer.byteLength(this.buffers.get(terminalId) ?? "", "utf8"),
+      ...(input.threadId ? { threadId: input.threadId } : {}),
+      createdAt: new Date().toISOString(),
+    });
+    return { terminalId };
+  }
+
+  attach(terminalId: string): TerminalAttachResult {
+    if (!this.sessions.has(terminalId)) return { ok: false };
+    return { ok: true, buffer: this.buffers.get(terminalId) ?? "", lastSeq: 7 };
+  }
+
+  write(): void {}
+  resize(): void {}
+  close(terminalId: string): void { this.sessions.delete(terminalId); }
+  disposeAll(): void { this.sessions.clear(); }
+  listSessions(): TerminalSessionInfo[] { return [...this.sessions.values()]; }
+}
+
+async function bootTerminal() {
+  const root = tempRoot("xacpx-wave4-terminal-");
+  roots.push(root);
+  mkdirSync(join(root, "ws"), { recursive: true });
+  const terminal = new FakeTerminal();
+  const instance = await bootWave4(root, { terminal: { service: terminal } });
+  const opened = await instance.rpc.dispatch("terminal.open", {
+    instanceId: INSTANCE, threadId: "thread-1", cols: 80, rows: 24,
+  }) as { terminalId: string };
+  terminal.buffers.set(opened.terminalId, "x".repeat(2000));
+  return { root, terminal, instance, sessionId: opened.terminalId };
+}
+
+describe("Wave 4 terminal sessions", () => {
+  test("lists thread-bound sessions and replays a bounded tail to multiple viewers", async () => {
+    const { terminal, instance, sessionId } = await bootTerminal();
+    try {
+      const list = await instance.rpc.dispatch("plugin.terminal.sessions", {
+        instanceId: INSTANCE, threadId: "thread-1",
+      }) as { sessions: Array<{ id: string; threadId?: string; viewerCount: number; bufferBytes: number }> };
+      expect(list.sessions).toHaveLength(1);
+      expect(list.sessions[0]).toMatchObject({ id: sessionId, threadId: "thread-1", viewerCount: 0 });
+
+      const first = await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-1", maxBytes: 1024,
+      }) as { canWrite: boolean; controllerId?: string; viewerCount: number; truncated: boolean; buffer: string; lastSeq: number };
+      expect(first).toMatchObject({ canWrite: true, controllerId: "viewer-1", viewerCount: 1, truncated: true, lastSeq: 7 });
+      expect(Buffer.byteLength(first.buffer, "utf8")).toBe(1024);
+
+      const observer = await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2",
+      }) as { canWrite: boolean; controllerId?: string; viewerCount: number; truncated: boolean };
+      expect(observer).toMatchObject({ canWrite: false, controllerId: "viewer-1", viewerCount: 2, truncated: false });
+
+      const stolen = await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-3", takeover: true, maxBytes: 512,
+      }) as { canWrite: boolean; controllerId?: string; viewerCount: number; viewers: string[] };
+      expect(stolen).toMatchObject({ canWrite: true, controllerId: "viewer-3", viewerCount: 3 });
+      expect(stolen.viewers).toEqual(["viewer-1", "viewer-2", "viewer-3"]);
+
+      const replay = await instance.rpc.dispatch("plugin.terminal.replay", {
+        instanceId: INSTANCE, sessionId, maxBytes: 2048,
+      }) as { buffer: string; truncated: boolean; bufferBytes: number };
+      expect(replay.buffer).toHaveLength(2000);
+      expect(replay.truncated).toBe(false);
+
+      const takeover = await instance.rpc.dispatch("plugin.terminal.takeover", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2",
+      }) as { controllerId: string; previousControllerId?: string; viewerCount: number };
+      expect(takeover).toMatchObject({ controllerId: "viewer-2", previousControllerId: "viewer-3", viewerCount: 3 });
+
+      const after = await instance.rpc.dispatch("plugin.terminal.sessions", {
+        instanceId: INSTANCE,
+      }) as { sessions: Array<{ viewerCount: number; controllerId?: string }> };
+      expect(after.sessions[0]).toMatchObject({ viewerCount: 3, controllerId: "viewer-2" });
+      expect(terminal.sessions.size).toBe(1);
+
+      await expect(instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId: "missing", viewerId: "viewer-4",
+      })).rejects.toMatchObject({ code: "unknown-session" });
+      await expect(instance.rpc.dispatch("plugin.terminal.replay", {
+        instanceId: "other", sessionId,
+      })).rejects.toMatchObject({ code: "instance-mismatch" });
+      await expect(instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, viewerId: "viewer-4",
+      })).rejects.toMatchObject({ code: "invalid-session" });
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("disabling the block removes its RPCs without touching live PTYs", async () => {
+    const { terminal, instance, sessionId } = await bootTerminal();
+    try {
+      await instance.plugins.set("plugin-terminal-session", false);
+      await expect(instance.rpc.dispatch("plugin.terminal.sessions", {
+        instanceId: INSTANCE,
+      })).rejects.toMatchObject({ code: "unknown-rpc" });
+      expect(terminal.sessions.has(sessionId)).toBe(true);
+      await instance.plugins.set("plugin-terminal-session", true);
+      const list = await instance.rpc.dispatch("plugin.terminal.sessions", {
+        instanceId: INSTANCE,
+      }) as { sessions: unknown[] };
+      expect(list.sessions).toHaveLength(1);
+    } finally {
+      await instance.stop();
+    }
+  });
+});

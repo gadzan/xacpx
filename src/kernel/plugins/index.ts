@@ -40,6 +40,15 @@ export {
   WORKTREE_PLUGIN_ID,
   officialWave3PluginDefinitions,
 } from "./wave3/index.js";
+export {
+  FILES_EXPLORER_PLUGIN_ID,
+  GIT_PLUGIN_ID,
+  INSTANCE_ADMIN_PLUGIN_ID,
+  OFFICIAL_WAVE4_PLUGIN_IDS,
+  TERMINAL_SESSION_PLUGIN_ID,
+  officialWave4PluginDefinitions,
+} from "./wave4/index.js";
+export type { OfficialWave4PluginsOptions } from "./wave4/index.js";
 export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";
