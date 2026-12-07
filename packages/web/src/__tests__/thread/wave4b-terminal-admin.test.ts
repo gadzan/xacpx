@@ -280,6 +280,91 @@ describe("Wave 4B terminal viewer", () => {
     expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).not.toBe("open");
   });
 
+  it("closes a slow core PTY against the instance that opened it after a scope switch", async () => {
+    const first = deferred<{ terminalId: string; generation: string; cols: number; rows: number }>();
+    const second = deferred<{ terminalId: string; generation: string; cols: number; rows: number }>();
+    let opens = 0;
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": () => (++opens === 1 ? first.promise : second.promise),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(opens).toBe(1);
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t1" } });
+    await flushPromises();
+    expect(opens).toBe(2);
+
+    first.resolve({ terminalId: "term-i1", generation: "g1", cols: 80, rows: 24 });
+    await flushPromises();
+    expect(fake.calls.find((entry) => entry.name === "terminal.close")?.input).toMatchObject({
+      instanceId: "i1",
+      terminalId: "term-i1",
+    });
+
+    second.resolve({ terminalId: "term-i2", generation: "g2", cols: 80, rows: 24 });
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("open");
+    const closes = fake.calls.filter((entry) => entry.name === "terminal.close");
+    expect(closes).toHaveLength(1);
+    expect(closes[0]?.input).toMatchObject({ instanceId: "i1" });
+  });
+
+  it("does not detach or close a persistent PTY a newer open already took over", async () => {
+    const slowAttach = deferred<Record<string, unknown>>();
+    let attaches = 0;
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
+      "plugin.terminal.attach": () => {
+        attaches++;
+        if (attaches === 1) return slowAttach.promise;
+        return {
+          sessionId: "term-1",
+          terminalId: "term-1",
+          buffer: "",
+          replay: "",
+          lastSeq: 0,
+          viewerId: "me",
+          viewers: ["me"],
+          viewerCount: 1,
+          canWrite: true,
+        };
+      },
+      "plugin.terminal.detach": () => ({ detached: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(attaches).toBe(1);
+
+    // A fast re-open takes over the same persistent session before the first
+    // attach resolves.
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t2" } });
+    await flushPromises();
+    expect(attaches).toBe(2);
+
+    slowAttach.resolve({
+      sessionId: "term-1",
+      terminalId: "term-1",
+      buffer: "stale",
+      replay: "stale",
+      lastSeq: 0,
+      viewerId: "me",
+      viewers: ["me"],
+      viewerCount: 1,
+      canWrite: true,
+    });
+    await flushPromises();
+
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+    expect(wrapper.get('[data-test="terminal-role"]').text()).toBe("Controller");
+  });
+
   it("detaches the viewer when a terminal.view override takes over and reconnects when it is removed", async () => {
     const fake = fakeWith({
       "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),

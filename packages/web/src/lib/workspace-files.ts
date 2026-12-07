@@ -335,9 +335,9 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
   }
 
   /**
-   * Create an empty file without ever overwriting an existing one. The Files
-   * plugin owns an exclusive create; the Core write RPC has no create-only
-   * mode, so the fallback below proves the path is absent before writing.
+   * Create an empty file with the Files plugin's exclusive create. An older
+   * plugin has no create RPC and Core writes have no create-only mode, so we
+   * fail closed instead of risking an overwrite.
    */
   async function createFile(dir: string, name: string): Promise<string | undefined> {
     const path = dir ? `${dir}/${name}` : name;
@@ -351,19 +351,10 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
         });
       } catch (error) {
         if (!missingCreateRpc(error)) throw error;
-        if (!state.root) throw error;
-        const absolute = absoluteWorkspacePath(state.root, path);
-        try {
-          await options.rpc("files.read", { instanceId: token.target.instanceId, path: absolute });
-        } catch (readError) {
-          if (rpcCode(readError) !== "not-found") throw readError;
-          return options.rpc<{ path: string }>("files.write", {
-            instanceId: token.target.instanceId,
-            path: absolute,
-            content: "",
-          });
-        }
-        throw Object.assign(new Error("file already exists"), { code: "already-exists" });
+        throw Object.assign(
+          new Error("file creation needs a newer Files plugin with plugin.files.create"),
+          { code: "plugin-unavailable" },
+        );
       }
     });
     if (result) await loadTree(dir, { quiet: true, force: true });
