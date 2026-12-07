@@ -407,6 +407,6 @@ describe("WorkbenchShell", () => {
 
     const reset = calls.find((call) => call.url === "/api/rpc");
     expect(JSON.parse(String(reset?.init?.body))).toEqual({ name: "plugin.web_shell.reset", input: {} });
-    expect(wrapper.get('[data-test="plugin-toasts"]').text()).toContain("built-in Web Shell is active");
+    expect(document.body.textContent).toContain("built-in Web Shell is active");
   });
 });

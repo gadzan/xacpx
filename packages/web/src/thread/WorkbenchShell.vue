@@ -23,12 +23,19 @@ import { createXacpxClient } from "../sdk/xacpx-client";
 import { applyPwaUpdate, pwaUpdateReady } from "../lib/pwa-update";
 import ConnectionBadge from "../components/ConnectionBadge.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
+import EmptySessionState from "../components/EmptySessionState.vue";
+import ToastHost from "../components/ToastHost.vue";
+import MobileSessionBar from "../components/MobileSessionBar.vue";
+import MobilePanePager from "../components/MobilePanePager.vue";
+import QuickSwitchSheet from "../components/QuickSwitchSheet.vue";
+import MobileSplitSheets from "../components/MobileSplitSheets.vue";
 import CommandPalette from "../components/CommandPalette.vue";
 import NeedsYouInbox from "../components/NeedsYouInbox.vue";
 import ScheduledTasksPanel from "../components/ScheduledTasksPanel.vue";
 import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
 import { useConnectionState } from "../components/connection-state";
 import { useNeedsYou } from "../components/needs-you";
+import { adoptHomeEntry, backInFlight, modalLayers, navigateBack, pushModal, useMobileBack } from "../lib/mobile-back";
 
 type CreateKind = ThreadKind;
 type ToolKind = "terminal" | "desktop";
@@ -130,10 +137,14 @@ onMounted(() => {
   if (!safeMode && !authGate.value) void pluginHost.refresh();
   unsubscribePlugins = pluginHost.subscribe(() => {});
   unsubscribeReconnect = store.onReconnect(() => { void pluginHost.refresh(); });
+  openDeepLink();
 });
 watch(authGate, (locked) => {
   if (locked) void pluginHost.sync([]);
-  else if (!safeMode) void pluginHost.refresh();
+  else {
+    openDeepLink();
+    if (!safeMode) void pluginHost.refresh();
+  }
 });
 const isMobile = useIsMobile();
 const focused = ref(0);
@@ -153,6 +164,10 @@ const inboxOpen = ref(false);
 const tasksOpen = ref(false);
 const manageInstanceId = ref<string | null>(null);
 const manageInitialTab = ref<"general" | "workspaces">("general");
+const quickSwitchOpen = ref(false);
+const panePagesOpen = ref(false);
+let touchStartX = 0;
+let touchStartY = 0;
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
 const activeTitle = computed(() => {
@@ -160,6 +175,14 @@ const activeTitle = computed(() => {
   return scope ? store.pane(scope)?.thread?.title ?? scope.threadId : "Workbench";
 });
 const hasPanes = computed(() => panes.value.length > 0);
+const mobileChrome = computed(() => isMobile.value && hasPanes.value && !tool.value && !pluginHost.activeView.value);
+const visibleScope = computed(() => tool.value || pluginHost.activeView.value ? null : activeScope.value);
+const activeSubtitle = computed(() => {
+  const scope = activeScope.value;
+  if (!scope) return "";
+  const thread = store.pane(scope)?.thread;
+  return [store.instanceNameFor(scope.instanceId), thread?.executionDriver ?? thread?.kind].filter(Boolean).join(" · ");
+});
 const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
 const safeMode = props.safeMode || (typeof window !== "undefined" && (
   new URLSearchParams(window.location.search).get("safe") === "1"
@@ -189,6 +212,25 @@ const pluginHost: PluginUIHost = new PluginUIHost({
   onRepair: repairPlugin,
 });
 provide(PLUGIN_UI_HOST_KEY, pluginHost);
+useMobileBack({
+  pane: () => activeScope.value ? {
+    kind: "pane",
+    id: `pane:${scopeKey(activeScope.value)}`,
+    close: () => closePane(focused.value),
+  } : null,
+  full: () => [
+    ...(tool.value ? [{
+      kind: "full" as const,
+      id: `tool:${tool.value}`,
+      close: () => { tool.value = null; },
+    }] : []),
+    ...(pluginHost.activeView.value ? [{
+      kind: "full" as const,
+      id: `view:${pluginHost.activeView.value}`,
+      close: () => pluginHost.setActiveView(null),
+    }] : []),
+  ],
+});
 const viewHost = ref<HTMLElement | null>(null);
 const drawerHost = ref<HTMLElement | null>(null);
 const rootAppHost = ref<HTMLElement | null>(null);
@@ -226,6 +268,7 @@ function openScope(scope: ThreadScope, split = false): void {
     next[focused.value] = scope;
     panes.value = next;
   }
+  store.rememberRecentThread(scope);
   if (isMobile.value) mobileSidebarOpen.value = false;
 }
 
@@ -268,6 +311,70 @@ function created(payload: { scope: ThreadScope }): void {
   dialogOpen.value = false;
 }
 
+function createFromHome(kind: ThreadKind, instanceId: string): void {
+  openCreate(kind, instanceId);
+}
+
+let deepLinkStarted = false;
+function openDeepLink(): void {
+  if (deepLinkStarted || authGate.value || typeof window === "undefined") return;
+  const params = new URLSearchParams(window.location.search);
+  const instanceId = params.get("instance") ?? params.get("instanceId");
+  const threadId = params.get("thread") ?? params.get("sessionAlias");
+  if (!instanceId || !threadId) return;
+  deepLinkStarted = true;
+  void (async () => {
+    await adoptHomeEntry(true);
+    openScope({ instanceId, threadId }, true);
+  })();
+}
+
+function onTouchStart(event: TouchEvent): void {
+  if (!isMobile.value || panes.value.length < 2) return;
+  const touch = event.touches[0];
+  if (!touch) return;
+  touchStartX = touch.clientX;
+  touchStartY = touch.clientY;
+}
+
+function onTouchEnd(event: TouchEvent): void {
+  if (!isMobile.value || panes.value.length < 2) return;
+  const touch = event.changedTouches[0];
+  if (!touch) return;
+  const dx = touch.clientX - touchStartX;
+  const dy = touch.clientY - touchStartY;
+  if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+  focus(focused.value + (dx < 0 ? 1 : -1));
+}
+
+const overlayRemovers = new Map<string, () => void>();
+function syncOverlayLayers(): void {
+  const desired = [
+    { id: "mobile-sidebar", active: mobileSidebarOpen.value, mobileOnly: true, close: () => { mobileSidebarOpen.value = false; } },
+    { id: "plugins-panel", active: pluginsOpen.value, mobileOnly: false, close: () => { pluginsOpen.value = false; } },
+    { id: "command-palette", active: paletteOpen.value, mobileOnly: false, close: () => { paletteOpen.value = false; } },
+    { id: "needs-you", active: inboxOpen.value, mobileOnly: false, close: () => { inboxOpen.value = false; } },
+    { id: "scheduled-tasks", active: tasksOpen.value, mobileOnly: false, close: () => { tasksOpen.value = false; } },
+    { id: "manage-instance", active: Boolean(manageInstanceId.value), mobileOnly: false, close: () => { manageInstanceId.value = null; } },
+    { id: "thread-dialog", active: dialogOpen.value, mobileOnly: false, close: () => { dialogOpen.value = false; } },
+  ].filter((layer) => layer.active);
+  const ids = new Set(desired.map((layer) => layer.id));
+  for (const [id, remove] of overlayRemovers) {
+    if (ids.has(id)) continue;
+    remove();
+    overlayRemovers.delete(id);
+  }
+  for (const layer of desired) {
+    if (overlayRemovers.has(layer.id)) continue;
+    overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
+  }
+}
+watch([isMobile, mobileSidebarOpen, pluginsOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
+onBeforeUnmount(() => {
+  for (const remove of overlayRemovers.values()) remove();
+  overlayRemovers.clear();
+});
+
 function openTool(next: ToolKind): void {
   tool.value = tool.value === next ? null : next;
 }
@@ -295,10 +402,18 @@ function instanceRemoved(instanceId: string): void {
   void inbox.refresh();
 }
 
+function dismissPluginToast(id: number): void { pluginHost.dismissToast(id); }
+function runPluginToast(id: number): void { pluginHost.runToastAction(id); }
+
 function onGlobalKeydown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     paletteOpen.value = !paletteOpen.value;
+    return;
+  }
+  if (event.key === "Escape" && !event.defaultPrevented && modalLayers.value.length) {
+    event.preventDefault();
+    navigateBack();
   }
 }
 onMounted(() => window.addEventListener("keydown", onGlobalKeydown));
@@ -612,18 +727,36 @@ onBeforeUnmount(() => {
         </div>
       </header>
 
+      <MobileSessionBar
+        v-if="mobileChrome"
+        :title="activeTitle"
+        :subtitle="activeSubtitle"
+        :locale="activeLocale"
+        :page-index="focused"
+        :page-count="panes.length"
+        :back-disabled="backInFlight"
+        @back="navigateBack"
+        @quick-switch="quickSwitchOpen = true"
+        @more="mobileSidebarOpen = true"
+      />
+      <MobilePanePager
+        v-if="mobileChrome && panes.length > 1"
+        :page-index="focused"
+        :page-count="panes.length"
+        :locale="activeLocale"
+        @previous="focus(focused - 1)"
+        @next="focus(focused + 1)"
+        @pages="panePagesOpen = true"
+      />
+
       <PluginSlot name="workbench.view" :context="workbenchContext">
         <div class="workbench-body">
           <div v-if="pluginHost.activeView.value" ref="viewHost" class="workbench-plugin-view" data-test="plugin-view-surface" />
 
           <template v-else>
-            <div v-if="!hasPanes && !tool" class="workbench-empty" data-test="workbench-empty">
-              <h2>{{ t('emptyTitle') }}</h2>
-              <p>{{ t('emptyBody') }}</p>
-              <button v-if="defaultCreateKind" type="button" class="workbench-new" @click="openCreate(defaultCreateKind)"><Plus :size="15" /> {{ t('newThread') }}</button>
-            </div>
+            <EmptySessionState v-if="!hasPanes && !tool" :store="store" :locale="activeLocale" @select-scope="openScope($event)" @create="createFromHome" />
 
-            <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile }">
+            <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile, 'has-pages': panes.length > 1 }" @touchstart="onTouchStart" @touchend="onTouchEnd">
               <section
                 v-for="(scope, index) in panes"
                 :key="scopeKey(scope)"
@@ -706,13 +839,15 @@ onBeforeUnmount(() => {
       <div ref="drawerHost" class="workbench-extension-drawer-body" />
     </div>
 
-    <div class="workbench-toasts" aria-live="polite" data-test="plugin-toasts">
-      <div v-for="toast in pluginHost.toasts.value" :key="toast.id" class="workbench-toast">
-        <span>{{ toast.text }}</span>
-        <button v-if="toast.action" type="button" @click="pluginHost.runToastAction(toast.id)">{{ toast.action.label }}</button>
-        <button type="button" aria-label="Dismiss notification" @click="pluginHost.dismissToast(toast.id)">×</button>
-      </div>
-    </div>
+    <ToastHost
+      :store="store"
+      :locale="activeLocale"
+      :active-scope="visibleScope"
+      :plugin-toasts="pluginHost.toasts.value"
+      :on-dismiss-plugin="dismissPluginToast"
+      :on-run-plugin="runPluginToast"
+      @open-scope="openScope($event)"
+    />
 
     <PluginSlot name="modal.overlay" :context="workbenchContext" />
 
@@ -738,6 +873,18 @@ onBeforeUnmount(() => {
     />
     <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" />
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
+    <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
+    <MobileSplitSheets
+      :open="panePagesOpen"
+      :store="store"
+      :panes="panes"
+      :focused="focused"
+      :locale="activeLocale"
+      @close="panePagesOpen = false"
+      @focus="focus($event); panePagesOpen = false"
+      @close-pane="closePane($event)"
+      @open-scope="openScope($event, true); panePagesOpen = false"
+    />
   </div>
 </template>
 
@@ -1045,25 +1192,6 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex-direction: column;
 }
-.workbench-empty {
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 0.5rem;
-  flex: 1;
-  padding: 2rem;
-  text-align: center;
-  color: var(--fg-muted);
-}
-.workbench-empty h2 {
-  margin: 0;
-  color: var(--fg);
-  font-size: 1.125rem;
-}
-.workbench-empty p {
-  margin: 0 0 0.5rem;
-  font-size: 0.8125rem;
-}
 .workbench-panes {
   display: flex;
   flex: 1;
@@ -1187,8 +1315,7 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.workbench-plugin-failures button,
-.workbench-toast button {
+.workbench-plugin-failures button {
   border: 1px solid var(--border);
   border-radius: 0.375rem;
   background: var(--bg);
@@ -1226,28 +1353,6 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: auto;
 }
-.workbench-toasts {
-  position: fixed;
-  right: 0.75rem;
-  bottom: 0.75rem;
-  z-index: 60;
-  display: grid;
-  gap: 0.375rem;
-  max-width: min(24rem, 92vw);
-}
-.workbench-toast {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.625rem;
-  border: 1px solid var(--border);
-  border-radius: 0.625rem;
-  background: var(--surface);
-  color: var(--fg);
-  box-shadow: 0 0.5rem 1.5rem color-mix(in srgb, black 18%, transparent);
-  font-size: 0.75rem;
-}
-.workbench-toast span { flex: 1; }
 @media (max-width: 1023px) {
   .workbench-sidebar {
     position: fixed;
@@ -1266,6 +1371,12 @@ onBeforeUnmount(() => {
   }
   .workbench-panes.is-mobile .workbench-pane.focused {
     display: flex;
+  }
+  .workbench-panes.is-mobile {
+    touch-action: pan-y;
+  }
+  .workbench-panes.is-mobile.has-pages {
+    padding-bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px));
   }
   .workbench-title {
     max-width: 10rem;

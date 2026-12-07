@@ -1,5 +1,5 @@
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { useRouter, type Router } from "vue-router";
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, inject } from "vue";
+import { routerKey, type Router } from "vue-router";
 
 /**
  * Mobile back navigation. The browser history stack IS the layer stack: the top bar's
@@ -110,7 +110,8 @@ function historyDepth(): number {
  *  reads back the entry, so a browser that ignored the write fails the check. */
 async function writeEntry(replace: boolean, tag: BackTag | null): Promise<boolean> {
   if (!router) return false;
-  await router[replace ? "replace" : "push"]({ path: "/", force: true, state: { xacpx: tag ? { ...tag } : null } });
+  const path = router.currentRoute.value.path;
+  await router[replace ? "replace" : "push"]({ path, force: true, state: { xacpx: tag ? { ...tag } : null } });
   const after = readTag();
   if (tag) return !!after && after.layer === tag.layer && after.depth === tag.depth;
   return after === null;
@@ -283,7 +284,7 @@ function onBreakpoint(): void {
  *  makes ← and the Android back key return home instead of leaving the site. */
 export async function adoptHomeEntry(stripQuery: boolean): Promise<void> {
   if (readTag() || !router || !stripQuery) return;
-  await router.replace({ path: "/", force: true, state: { xacpx: null } });
+  await router.replace({ path: router.currentRoute.value.path, force: true, state: { xacpx: null } });
 }
 
 /** Register a modal layer. Returns the remover; pair it with the overlay's lifetime. */
@@ -305,14 +306,16 @@ export function pushModal(layer: Omit<BackLayer, "kind">): () => void {
  */
 export function navigateBack(): void {
   if (backInFlight.value) return;
-  if (entryStack.length > 0) {
+  const live = liveLayers();
+  const top = live[live.length - 1];
+  const stackTop = entryStack[entryStack.length - 1];
+  const aligned = !!stackTop && !!top && stackTop.kind === top.kind && stackTop.id === top.id;
+  if (entryStack.length > live.length || (entryStack.length === live.length && aligned)) {
     back();
     return;
   }
-  const live = liveLayers();
-  const top = live[live.length - 1];
   top?.close();
-  if (top?.kind === "pane") void router?.replace({ path: "/", force: true, state: { xacpx: null } });
+  if (top?.kind === "pane") void router?.replace({ path: router.currentRoute.value.path, force: true, state: { xacpx: null } });
 }
 
 /** Collapse our entries and go home without leaving a dead entry behind. Used when
@@ -323,13 +326,13 @@ export function goHomeReclaiming(): void {
 }
 
 export function useMobileBack(next: BackSources): void {
-  router = useRouter();
+  router = inject(routerKey, undefined);
   sources = next;
   let stops: Array<() => void> = [];
   onMounted(() => {
     window.addEventListener("popstate", onPopState);
     desktopMql = typeof window.matchMedia === "function" ? window.matchMedia(DESKTOP_QUERY) : null;
-    desktop = desktopMql?.matches ?? false;
+    desktop = desktopMql ? desktopMql.matches : typeof window !== "undefined" && window.innerWidth >= 1024;
     desktopMql?.addEventListener("change", onBreakpoint);
     stops = [
       watch(next.pane, scheduleSync, { flush: "post" }),

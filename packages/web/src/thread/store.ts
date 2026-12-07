@@ -158,6 +158,39 @@ export interface ThreadRuntimeState {
   healthEpoch: number;
 }
 
+export interface RecentThread {
+  instanceId: string;
+  threadId: string;
+  title: string;
+  kind: ThreadKind;
+  driver?: string;
+  openedAt: number;
+}
+
+export const RECENT_THREADS_KEY = "xacpx.recent-threads.v1";
+
+function readRecentThreads(): RecentThread[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_THREADS_KEY) ?? "[]") as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is RecentThread => Boolean(
+      entry && typeof entry === "object"
+      && typeof (entry as RecentThread).instanceId === "string"
+      && typeof (entry as RecentThread).threadId === "string"
+      && typeof (entry as RecentThread).title === "string"
+      && typeof (entry as RecentThread).openedAt === "number",
+    )).slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentThreads(entries: RecentThread[]): void {
+  if (typeof localStorage === "undefined") return;
+  try { localStorage.setItem(RECENT_THREADS_KEY, JSON.stringify(entries)); } catch { /* storage blocked */ }
+}
+
 export interface ThreadStoreData {
   panes: Record<string, ThreadPaneState>;
   lists: Record<string, ThreadListState>;
@@ -166,6 +199,7 @@ export interface ThreadStoreData {
   instanceNames: Record<string, string>;
   remoteAgents: Record<string, ThreadRemoteAgent[]>;
   workspaces: Record<string, Workspace[]>;
+  recentThreads: RecentThread[];
   commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
@@ -290,6 +324,7 @@ export function createThreadEngine(client: ThreadClient) {
     instanceNames: shallowReactive<Record<string, string>>({}),
     remoteAgents: shallowReactive<Record<string, ThreadRemoteAgent[]>>({}),
     workspaces: shallowReactive<Record<string, Workspace[]>>({}),
+    recentThreads: readRecentThreads(),
     commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
     plugins: [],
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
@@ -377,6 +412,23 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
+  function rememberRecentThread(scope: ThreadScope, thread?: Thread): void {
+    const known = thread ?? pane(scope)?.thread ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    const previous = data.recentThreads.find((entry) => entry.instanceId === scope.instanceId && entry.threadId === scope.threadId);
+    const next: RecentThread = {
+      instanceId: scope.instanceId,
+      threadId: scope.threadId,
+      title: known?.title || previous?.title || scope.threadId,
+      kind: known?.kind ?? previous?.kind ?? "session",
+      ...(known?.executionDriver ?? previous?.driver ? { driver: known?.executionDriver ?? previous?.driver } : {}),
+      openedAt: Date.now(),
+    };
+    data.recentThreads = [next, ...data.recentThreads.filter((entry) => !(
+      entry.instanceId === scope.instanceId && entry.threadId === scope.threadId
+    ))].slice(0, 12);
+    writeRecentThreads(data.recentThreads);
+  }
+
   function forgetThread(scope: ThreadScope): void {
     for (const list of Object.values(data.lists)) {
       if (list.query.instanceId && list.query.instanceId !== scope.instanceId) continue;
@@ -389,6 +441,10 @@ export function createThreadEngine(client: ThreadClient) {
     p.revision = thread.revision;
     p.clearEpoch = thread.clearEpoch;
     rememberThread(thread, p.instanceId);
+    const recent = data.recentThreads.find((entry) => entry.instanceId === p.instanceId && entry.threadId === p.threadId);
+    if (recent && (recent.title !== thread.title || recent.kind !== thread.kind || recent.driver !== thread.executionDriver)) {
+      rememberRecentThread({ instanceId: p.instanceId, threadId: p.threadId }, thread);
+    }
   }
 
   function executionInstanceIdFor(scope: ThreadScope): string {
@@ -596,6 +652,10 @@ export function createThreadEngine(client: ThreadClient) {
     });
     delete data.panes[p.key];
     forgetThread(scope);
+    data.recentThreads = data.recentThreads.filter((entry) => !(
+      entry.instanceId === scope.instanceId && entry.threadId === scope.threadId
+    ));
+    writeRecentThreads(data.recentThreads);
   }
 
   async function forkThread(scope: ThreadScope, draft: ThreadForkDraft = {}): Promise<Thread> {
@@ -1275,6 +1335,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.instanceNames = {};
     data.remoteAgents = {};
     data.workspaces = {};
+    data.recentThreads = [];
     data.commands = {};
     data.plugins = [];
     data.pluginStates = {};
@@ -1349,6 +1410,7 @@ export function createThreadEngine(client: ThreadClient) {
     instanceNameFor,
     threadsFor,
     rememberThread,
+    rememberRecentThread,
     resync,
     setAuthToken,
     dispose,
