@@ -18,10 +18,13 @@ interface ScheduledJob {
   enabled: boolean;
 }
 
+type OwnedScheduledJob = ScheduledJob & { ownerInstanceId: string };
+
 const props = defineProps<{ store: ThreadEngine; locale?: string; instanceId?: string }>();
 const emit = defineEmits<{ close: [] }>();
 const zh = computed(() => props.locale?.startsWith("zh") ?? false);
-const jobs = ref<ScheduledJob[]>([]);
+const jobs = ref<OwnedScheduledJob[]>([]);
+let loadEpoch = 0;
 const selectedInstanceId = ref(props.instanceId ?? "");
 const loading = ref(false);
 const busy = ref(false);
@@ -47,15 +50,22 @@ function triggerLabel(trigger: Trigger): string {
 
 async function load(): Promise<void> {
   const instanceId = selectedInstanceId.value;
-  if (!instanceId) return;
+  const epoch = ++loadEpoch;
+  if (!instanceId) {
+    jobs.value = [];
+    loading.value = false;
+    return;
+  }
   loading.value = true;
   error.value = "";
   disabled.value = false;
   try {
     await props.store.loadThreads({ instanceId, limit: 200 });
     const result = await props.store.rpc<{ jobs: ScheduledJob[] }>("plugin.scheduler.list", {}, { instanceId });
-    jobs.value = result.jobs;
+    if (epoch !== loadEpoch) return;
+    jobs.value = result.jobs.map((job) => ({ ...job, ownerInstanceId: instanceId }));
   } catch (cause) {
+    if (epoch !== loadEpoch) return;
     const code = (cause as { code?: string }).code;
     if (code === "unknown-rpc" || code === "invalid-rpc-name") {
       disabled.value = true;
@@ -64,7 +74,7 @@ async function load(): Promise<void> {
       error.value = cause instanceof Error ? cause.message : String(cause);
     }
   } finally {
-    loading.value = false;
+    if (epoch === loadEpoch) loading.value = false;
   }
 }
 
@@ -101,13 +111,13 @@ async function create(): Promise<void> {
   }
 }
 
-async function remove(id: string): Promise<void> {
-  if (busy.value || !selectedInstanceId.value) return;
+async function remove(job: OwnedScheduledJob): Promise<void> {
+  if (busy.value) return;
   busy.value = true;
   error.value = "";
   try {
-    await props.store.rpc("plugin.scheduler.delete", { id }, { instanceId: selectedInstanceId.value });
-    await load();
+    await props.store.rpc("plugin.scheduler.delete", { id: job.id }, { instanceId: job.ownerInstanceId });
+    if (job.ownerInstanceId === selectedInstanceId.value) await load();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -117,6 +127,8 @@ async function remove(id: string): Promise<void> {
 
 watch(selectedInstanceId, () => {
   threadId.value = "";
+  jobs.value = [];
+  composerOpen.value = false;
   void load();
 });
 onMounted(async () => {
@@ -157,7 +169,7 @@ onMounted(async () => {
               <p>{{ job.text }}</p>
               <small>{{ triggerLabel(job.trigger) }} · {{ new Date(job.nextRunAt).toLocaleString() }}</small>
             </div>
-            <button type="button" :disabled="busy" :aria-label="zh ? '取消任务' : 'Delete task'" data-test="scheduled-delete" @click="remove(job.id)"><Trash2 :size="14" /></button>
+            <button type="button" :disabled="busy" :aria-label="zh ? '取消任务' : 'Delete task'" data-test="scheduled-delete" @click="remove(job)"><Trash2 :size="14" /></button>
           </li>
         </ul>
         <form v-if="composerOpen" class="task-composer" data-test="scheduled-composer" @submit.prevent="create">

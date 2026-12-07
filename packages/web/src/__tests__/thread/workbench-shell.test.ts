@@ -28,7 +28,7 @@ import PluginSlot from "../../thread/PluginSlot.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, deferred } from "./helpers";
 import { applyPwaUpdate, pwaUpdateReady } from "../../lib/pwa-update";
 
 function setup() {
@@ -282,6 +282,41 @@ describe("WorkbenchShell", () => {
     await wrapper.get('[data-test="workbench-manage-instance"]').trigger("click");
     expect(wrapper.find('[data-test="manage-instance-dialog"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="workspaces-manager"]').exists()).toBe(true);
+  });
+
+  it("focuses the command palette before slow instances finish loading", async () => {
+    const slowInstance = deferred<void>();
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "threads.list": async () => {
+        await slowInstance.promise;
+        return { items: [makeThread({ id: "t1", title: "Ship" })] };
+      },
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: {
+        store,
+        initialPanes: [{ instanceId: "i1", threadId: "t1" }],
+        autoLoad: false,
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+    await nextTick();
+    await nextTick();
+    const input = wrapper.get('[data-test="command-palette-input"]').element as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+
+    await wrapper.get('[data-test="command-palette-input"]').trigger("keydown", { key: "Escape" });
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(false);
+
+    wrapper.unmount();
+    slowInstance.resolve();
   });
 
   it("emits active-scope for host integrations", async () => {

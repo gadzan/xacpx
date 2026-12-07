@@ -6,6 +6,7 @@ const props = withDefaults(defineProps<{ status: ConnectionStatus; locale?: stri
 const label = computed(() => {
   const zh = props.locale.startsWith("zh");
   if (props.status === "online") return zh ? "在线" : "Online";
+  if (props.status === "connecting") return zh ? "连接中" : "Connecting";
   if (props.status === "reconnecting") return zh ? "重连中" : "Reconnecting";
   return zh ? "离线" : "Offline";
 });
@@ -39,6 +40,7 @@ const label = computed(() => {
   white-space: nowrap;
 }
 .connection-badge.is-online { color: var(--success); }
+.connection-badge.is-connecting { color: var(--accent); }
 .connection-badge.is-reconnecting { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 .connection-badge.is-offline { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
 .connection-dot { width: 0.375rem; height: 0.375rem; border-radius: 999px; background: currentColor; }

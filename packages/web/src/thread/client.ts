@@ -8,6 +8,7 @@ import {
 import {
   createWorkbenchTransport,
   toRealtimeEvent,
+  type ConnectionLifecycleListener,
   type ThreadTransport,
   type ThreadHostConfig,
   type ThreadHostInstance,
@@ -16,7 +17,7 @@ import {
 } from "./transport";
 
 export { ThreadRpcError, toRealtimeEvent } from "./transport";
-export type { ThreadTransport, WorkbenchTransportOptions } from "./transport";
+export type { ConnectionLifecycleState, ConnectionLifecycleListener, ThreadTransport, WorkbenchTransportOptions } from "./transport";
 
 export type ThreadRpcClient = RpcClient<CoreRpcMap>;
 
@@ -27,6 +28,7 @@ export interface ThreadClient {
   instances?(): Promise<{ instances: ThreadHostInstance[] }>;
   subscribe(listener: (event: RealtimeEvent) => void): () => void;
   onReconnect(listener: () => void): () => void;
+  onConnectionState(listener: ConnectionLifecycleListener): () => void;
   onUnauthorized(listener: () => void): () => void;
   setAuthToken(token: string | undefined): void;
   dispose(): void;
@@ -42,6 +44,7 @@ export function createThreadClient(transport: ThreadTransport): ThreadClient {
     instances: transport.instances?.bind(transport),
     subscribe: (listener) => transport.subscribe(listener),
     onReconnect: (listener) => transport.onReconnect?.(listener) ?? (() => {}),
+    onConnectionState: (listener) => transport.onConnectionState?.(listener) ?? (() => {}),
     onUnauthorized: (listener) => transport.onUnauthorized?.(listener) ?? (() => {}),
     setAuthToken: (token) => transport.setAuthToken?.(token),
     dispose: () => transport.dispose?.(),

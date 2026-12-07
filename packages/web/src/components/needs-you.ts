@@ -12,31 +12,52 @@ export function useNeedsYou(store: ThreadEngine) {
   const entries = ref<NeedsYouEntry[]>([]);
   const loading = ref(false);
   const error = ref("");
+  let refreshEpoch = 0;
+  let refreshAgain = false;
+  let inFlight = false;
+  const waiters = new Set<() => void>();
 
   async function refresh(): Promise<void> {
-    if (loading.value) return;
+    refreshEpoch += 1;
+    if (inFlight) {
+      refreshAgain = true;
+      await new Promise<void>((resolve) => waiters.add(resolve));
+      return;
+    }
+    inFlight = true;
     loading.value = true;
-    error.value = "";
     try {
-      await store.loadRemoteInstances(true);
-      const groups = await Promise.allSettled(store.data.remoteInstances.map(async (instance) => {
-        const result = await store.client.rpc["interactions.list"]({ instanceId: instance.instanceId, limit: 200 });
-        return result.interactions
-          .filter((interaction) => interaction.status === "open")
-          .map((interaction) => ({
-            instanceId: instance.instanceId,
-            instanceName: store.instanceNameFor(instance.instanceId),
-            interaction,
+      let batchEpoch = 0;
+      do {
+        refreshAgain = false;
+        batchEpoch = refreshEpoch;
+        error.value = "";
+        try {
+          await store.loadRemoteInstances(true);
+          const groups = await Promise.allSettled(store.data.remoteInstances.map(async (instance) => {
+            const result = await store.client.rpc["interactions.list"]({ instanceId: instance.instanceId, limit: 200 });
+            return result.interactions
+              .filter((interaction) => interaction.status === "open")
+              .map((interaction) => ({
+                instanceId: instance.instanceId,
+                instanceName: store.instanceNameFor(instance.instanceId),
+                interaction,
+              }));
           }));
-      }));
-      entries.value = groups
-        .filter((group): group is PromiseFulfilledResult<NeedsYouEntry[]> => group.status === "fulfilled")
-        .flatMap((group) => group.value)
-        .sort((left, right) => left.interaction.createdAt.localeCompare(right.interaction.createdAt));
-    } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause);
+          if (batchEpoch !== refreshEpoch) continue;
+          entries.value = groups
+            .filter((group): group is PromiseFulfilledResult<NeedsYouEntry[]> => group.status === "fulfilled")
+            .flatMap((group) => group.value)
+            .sort((left, right) => left.interaction.createdAt.localeCompare(right.interaction.createdAt));
+        } catch (cause) {
+          if (batchEpoch === refreshEpoch) error.value = cause instanceof Error ? cause.message : String(cause);
+        }
+      } while (refreshAgain || batchEpoch !== refreshEpoch);
     } finally {
+      inFlight = false;
       loading.value = false;
+      for (const resolve of waiters) resolve();
+      waiters.clear();
     }
   }
 

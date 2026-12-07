@@ -43,8 +43,14 @@ async function makeApp(
   const admin = accounts.createAccount("admin");
   const { token: loginToken } = accounts.createLoginToken(admin.id, "test");
   const calls: Array<{ instanceId: string; type: string; payload: unknown }> = [];
+  const online = new Set<string>();
+  const disconnected: string[] = [];
   const gateway = {
-    isOnline: () => true,
+    isOnline: (instanceId: string) => online.has(instanceId),
+    disconnect: (instanceId: string) => {
+      disconnected.push(instanceId);
+      online.delete(instanceId);
+    },
     sendRequest: async (instanceId: string, type: string, payload: unknown) => {
       calls.push({ instanceId, type, payload });
       if (type === "plugin.web.asset" && assetResponse) return assetResponse(payload);
@@ -70,9 +76,11 @@ async function makeApp(
       body: JSON.stringify({ name }),
     });
     const { token } = (await response.json()) as { token: string };
-    return instances.redeemPairingToken(token)!.instanceId;
+    const instanceId = instances.redeemPairingToken(token)!.instanceId;
+    online.add(instanceId);
+    return instanceId;
   };
-  return { app, accounts, instances, admin, calls, login, pair };
+  return { app, accounts, instances, admin, calls, online, disconnected, login, pair };
 }
 
 test("POST /api/instances/:id/rpc forwards { name, input } through the connector gateway", async () => {
@@ -166,6 +174,28 @@ test("POST /api/rpc names the instance and refuses an instance owned by another 
       body: JSON.stringify({ instanceId: otherInstanceId, name: "plugin.acme.echo", input: { text: "no" } }),
     });
     expect(denied.status).toBe(404);
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test("DELETE /api/instances/:id disconnects the live gateway connection immediately", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, login, pair, online, disconnected } = await makeApp(rpc);
+  try {
+    const cookie = await login();
+    const instanceId = await pair(cookie, "live-pc");
+    expect(online.has(instanceId)).toBe(true);
+
+    const response = await app.request(`/api/instances/${instanceId}`, {
+      method: "DELETE",
+      headers: { cookie },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(online.has(instanceId)).toBe(false);
+    expect(disconnected).toEqual([instanceId]);
   } finally {
     await kernel.stop();
   }

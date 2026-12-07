@@ -7,6 +7,7 @@ const props = withDefaults(defineProps<{ status: ConnectionStatus; locale?: stri
 const label = computed(() => {
   const zh = props.locale.startsWith("zh");
   if (props.status === "offline") return zh ? "当前处于离线状态，恢复网络后会自动重连" : "You are offline — reconnect resumes automatically";
+  if (props.status === "connecting") return zh ? "正在连接…" : "Connecting…";
   return zh ? "连接中断，正在重新连接…" : "Connection lost — reconnecting…";
 });
 </script>
@@ -38,5 +39,10 @@ const label = computed(() => {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
   border-bottom-color: color-mix(in srgb, var(--danger) 22%, var(--border));
+}
+.mobile-connection-strip.is-connecting {
+  color: var(--fg-muted);
+  background: color-mix(in srgb, var(--fg-muted) 8%, var(--surface));
+  border-bottom-color: var(--border);
 }
 </style>

@@ -24,7 +24,7 @@ import {
   ThreadRpcError,
   type ThreadClient,
 } from "./client";
-import type { RpcRouting } from "./transport";
+import type { ConnectionLifecycleState, RpcRouting } from "./transport";
 import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
 
 export interface ThreadScope {
@@ -507,6 +507,11 @@ export function createThreadEngine(client: ThreadClient) {
   function onReconnect(listener: () => void): () => void {
     ensureSubscription();
     return client.onReconnect(listener);
+  }
+
+  function onConnectionState(listener: (state: ConnectionLifecycleState) => void): () => void {
+    ensureSubscription();
+    return client.onConnectionState(listener);
   }
 
   function rpc<T = unknown>(name: string, input: unknown = {}, routing?: RpcRouting): Promise<T> {
@@ -1284,6 +1289,7 @@ export function createThreadEngine(client: ThreadClient) {
     client,
     subscribe,
     onReconnect,
+    onConnectionState,
     rpc,
     pane,
     ensurePane,

@@ -16,6 +16,7 @@ import WorkspacesManager from "../../components/WorkspacesManager.vue";
 import { useConnectionState } from "../../components/connection-state";
 import { useNeedsYou } from "../../components/needs-you";
 import {
+  deferred,
   fakeClient,
   makeInteraction,
   makeRuntimeStatus,
@@ -52,16 +53,22 @@ describe("Wave 1 tools", () => {
     await flushPromises();
     expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Online");
 
+    fake.connection("reconnecting");
+    await nextTick();
+    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Reconnecting");
+    expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(true);
+
+    fake.connection("open");
+    await nextTick();
+    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Online");
+    expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(false);
+
     window.dispatchEvent(new Event("offline"));
     await nextTick();
     expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Offline");
-    expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="mobile-connection-strip"]').text()).toContain("offline");
 
     window.dispatchEvent(new Event("online"));
-    await nextTick();
-    expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Reconnecting");
-
-    fake.reconnect();
     await nextTick();
     expect(wrapper.get('[data-test="connection-badge"]').text()).toContain("Online");
     expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(false);
@@ -196,6 +203,145 @@ describe("Wave 1 tools", () => {
     const wrapper = mount(ScheduledTasksPanel, { props: { store: createThreadEngine(fake.client) } });
     await flushPromises();
     expect(wrapper.get('[data-test="scheduler-disabled"]').text()).toContain("disabled");
+  });
+
+  it("F38: coalesces a refresh requested while loading and applies the newest batch", async () => {
+    const p1 = makeInteraction("t1", { id: "p1", instanceId: "i1", kind: "permission", status: "open", prompt: "Allow command" });
+    const q2 = makeInteraction("t2", { id: "q2", instanceId: "i1", kind: "question", status: "open", prompt: "Next branch?" });
+    let interactions: Interaction[] = [p1];
+    let listCalls = 0;
+    const gate = deferred<void>();
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [{ instanceId: "i1", online: true, capabilities: [], name: "Gadzan-LEGION" }] }),
+      "interactions.list": async () => {
+        listCalls += 1;
+        const snapshot = interactions;
+        if (listCalls === 2) await gate.promise;
+        return { interactions: snapshot.filter((entry) => entry.status === "open") };
+      },
+      "interactions.respond": (input) => {
+        const payload = input as { interactionId: string; answer: unknown };
+        const target = interactions.find((entry) => entry.id === payload.interactionId)!;
+        const answered = { ...target, status: "answered" as const, answer: payload.answer as Interaction["answer"] };
+        interactions = interactions.map((entry) => entry.id === target.id ? answered : entry);
+        return { interaction: answered };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    let inbox!: ReturnType<typeof useNeedsYou>;
+    const Harness = defineComponent({
+      components: { NeedsYouInbox },
+      setup() {
+        inbox = useNeedsYou(store);
+        return inbox;
+      },
+      template: '<span data-test="needs-you-count">{{ entries.length }}</span><NeedsYouInbox :entries="entries" :loading="loading" :error="error" :respond="respond" />',
+    });
+    const wrapper = mount(Harness);
+    await flushPromises();
+    expect(inbox.entries.value.map((entry) => entry.interaction.id)).toEqual(["p1"]);
+
+    const pendingRefresh = inbox.refresh();
+    await flushPromises();
+    expect(listCalls).toBe(2);
+
+    interactions = [
+      { ...p1, status: "answered", answer: "allow_once" },
+      q2,
+    ];
+    const pendingRespond = inbox.respond(inbox.entries.value[0]!, "allow_once");
+    gate.resolve();
+    await flushPromises();
+    await pendingRefresh;
+    await pendingRespond;
+
+    expect(inbox.entries.value.map((entry) => entry.interaction.id)).toEqual(["q2"]);
+    expect(wrapper.get('[data-test="needs-you-count"]').text()).toBe("1");
+    expect(inbox.loading.value).toBe(false);
+  });
+
+  it("F39: coalesces scheduler list loads per machine and deletes with the job owner", async () => {
+    const slowGate = deferred<void>();
+    const job = (id: string, name: string) => ({
+      id,
+      name,
+      threadId: "t1",
+      text: name,
+      trigger: { type: "cron" as const, expression: "0 9 * * *" },
+      nextRunAt: Date.now() + 60_000,
+      enabled: true,
+    });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({
+        instances: [
+          { instanceId: "slow", online: true, capabilities: [], name: "Slow" },
+          { instanceId: "fast", online: true, capabilities: [], name: "Fast" },
+        ],
+      }),
+      "threads.list": () => ({ items: [] }),
+      "plugin.scheduler.list": async (_input, routing) => {
+        if (routing?.instanceId === "slow") {
+          await slowGate.promise;
+          return { jobs: [job("job-slow", "Slow machine task")] };
+        }
+        return { jobs: [job("job-fast", "Fast machine task")] };
+      },
+      "plugin.scheduler.delete": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ScheduledTasksPanel, { props: { store, instanceId: "slow" } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="scheduled-instance"]').setValue("fast");
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.get('[data-test="scheduled-task"]').text()).toContain("Fast machine task");
+
+    slowGate.resolve();
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.get('[data-test="scheduled-task"]').text()).toContain("Fast machine task");
+    expect(wrapper.text()).not.toContain("Slow machine task");
+  });
+
+  it("F39: a stale task row still deletes against its owner machine", async () => {
+    const job = (id: string, name: string) => ({
+      id,
+      name,
+      threadId: "t1",
+      text: name,
+      trigger: { type: "once" as const, at: "2026-12-08T10:00:00.000Z" },
+      nextRunAt: Date.now() + 60_000,
+      enabled: true,
+    });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({
+        instances: [
+          { instanceId: "a", online: true, capabilities: [], name: "A" },
+          { instanceId: "b", online: true, capabilities: [], name: "B" },
+        ],
+      }),
+      "threads.list": () => ({ items: [] }),
+      "plugin.scheduler.list": (_input, routing) => ({
+        jobs: routing?.instanceId === "a" ? [job("job-a", "A task")] : [job("job-b", "B task")],
+      }),
+      "plugin.scheduler.delete": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ScheduledTasksPanel, { props: { store, instanceId: "a" } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="scheduled-task"]').text()).toContain("A task");
+
+    const select = wrapper.get('[data-test="scheduled-instance"]').element as HTMLSelectElement;
+    select.value = "b";
+    select.dispatchEvent(new Event("change"));
+    const staleDelete = wrapper.get('[data-test="scheduled-delete"]');
+    await staleDelete.trigger("click");
+    await flushPromises();
+
+    expect(fake.calls.find((call) => call.name === "plugin.scheduler.delete")?.routing).toEqual({ instanceId: "a" });
+    expect(fake.calls.find((call) => call.name === "plugin.scheduler.delete")?.input).toEqual({ id: "job-a" });
+    expect(wrapper.get('[data-test="scheduled-task"]').text()).toContain("B task");
   });
 
   it("F5: creates, filters, renames, and removes workspaces", async () => {

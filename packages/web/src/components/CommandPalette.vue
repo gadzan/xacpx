@@ -62,19 +62,23 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Focus must never wait for any instance: a slow or hung thread list would
+  // otherwise leave the user's keystrokes in the composer behind the panel.
+  void nextTick(() => input.value?.focus());
   loading.value = true;
-  try {
-    await props.store.loadRemoteInstances(true);
+  void (async () => {
+    try {
+      await props.store.loadRemoteInstances(true);
+    } catch {
+      // Keep whatever instances are already cached; the search still works.
+    }
     await Promise.allSettled(props.store.data.remoteInstances.map((instance) =>
       props.store.loadThreads({ instanceId: instance.instanceId, limit: 200 }),
     ));
-  } finally {
     loading.value = false;
-    await nextTick();
-    input.value?.focus();
-  }
+  })();
 });
 onBeforeUnmount(() => previouslyFocused?.focus());
 </script>
