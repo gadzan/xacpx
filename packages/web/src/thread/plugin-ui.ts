@@ -216,13 +216,18 @@ export class PluginUIHost {
   async sync(plugins: WebPluginManifest[]): Promise<void> {
     if (this.safeMode) return;
     const enabled = new Map(plugins.filter((plugin) => plugin.enabled).map((plugin) => [plugin.id, plugin]));
+    const webEnabled = new Map([...enabled].filter(([, manifest]) => Boolean(manifest.webAssetUrl)));
+    const unchanged = webEnabled.size === this.active.size
+      && [...webEnabled].every(([id, manifest]) => this.active.get(id)?.signature === this.signature(manifest));
+    if (unchanged) return;
+
     for (const [id, record] of this.active) {
       const next = enabled.get(id);
       const signature = next ? this.signature(next) : "";
       if (!next || signature !== record.signature) this.deactivate(id);
     }
-    for (const [id, manifest] of enabled) {
-      if (!manifest.webAssetUrl || this.active.has(id)) continue;
+    for (const [id, manifest] of webEnabled) {
+      if (this.active.has(id)) continue;
       await this.activate(manifest, this.ready);
     }
     this.revision.value += 1;

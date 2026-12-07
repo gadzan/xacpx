@@ -83,6 +83,54 @@ describe("PluginUIHost", () => {
     host.dispose();
   });
 
+  it("does not remount or bump revision when loaded Web-plugin signatures are unchanged", async () => {
+    const loadModule = vi.fn(async () => ({
+      activate(ui: WorkbenchUI) { ui.style(":root { --stable: 1; }"); },
+    }));
+    const { host } = setup(loadModule);
+    await host.refresh();
+    const revision = host.revision.value;
+    const style = document.querySelector('style[data-xacpx-plugin="web"]');
+
+    await host.refresh();
+
+    expect(loadModule).toHaveBeenCalledTimes(1);
+    expect(host.revision.value).toBe(revision);
+    expect(document.querySelector('style[data-xacpx-plugin="web"]')).toBe(style);
+    host.dispose();
+  });
+
+  it("removes a Web plugin that was disabled while realtime was disconnected", async () => {
+    let enabled = true;
+    const fake = fakeClient({
+      "plugins.list": () => ({ plugins: [manifest({ enabled })] }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => state,
+      loadModule: async () => ({
+        activate(ui: WorkbenchUI) {
+          ui.style(":root { --removed: 1; }");
+          ui.replaceApp((el) => { el.textContent = "custom root"; });
+        },
+      }),
+    });
+    await host.refresh();
+    const revision = host.revision.value;
+    expect(host.hasRootApp).toBe(true);
+    expect(document.querySelector('style[data-xacpx-plugin="web"]')).not.toBeNull();
+
+    enabled = false;
+    await host.refresh();
+
+    expect(host.hasRootApp).toBe(false);
+    expect(document.querySelector('style[data-xacpx-plugin="web"]')).toBeNull();
+    expect(host.revision.value).toBeGreaterThan(revision);
+    host.dispose();
+  });
+
   it("isolates a broken slot renderer and offers plugin recovery actions", async () => {
     const disable = vi.fn();
     const repair = vi.fn();
