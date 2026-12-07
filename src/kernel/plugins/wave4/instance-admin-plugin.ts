@@ -335,7 +335,9 @@ export const instanceAdminPlugin: KernelPlugin<InstanceAdminPluginOptions> = (ct
     if (!builtInDriver && !existing && !command && (!argv || argv.length === 0)) {
       throw new RpcError("invalid-agent", "a custom agent needs a non-empty command or argv");
     }
-    const env = input.env ? validateEnv(input.env) : existing?.env ? { ...existing.env } : undefined;
+    const env = input.env !== undefined
+      ? validateEnv(input.env)
+      : existing?.env ? { ...existing.env } : undefined;
     const model = input.model !== undefined ? input.model.trim() || undefined : existing?.model;
     const agent: AgentConfig = {
       driver,

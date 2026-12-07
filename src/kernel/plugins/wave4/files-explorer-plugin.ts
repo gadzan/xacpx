@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, rename as fsRename, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, rename as fsRename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
@@ -150,6 +150,18 @@ const mkdirRpc = defineRpc(
     path: s.string().min(1).max(4096),
   }),
   s.object({ path: s.string().max(4096), created: s.boolean(), ok: s.boolean() }),
+);
+
+const createRpc = defineRpc(
+  "plugin.files.create",
+  "files",
+  s.object({
+    instanceId: s.string().min(1).max(200),
+    workspaceId: s.string().min(1).max(200),
+    path: s.string().min(1).max(4096),
+    content: s.string().max(1_000_000).optional(),
+  }),
+  s.object({ path: s.string().max(4096), created: s.literal(true) }),
 );
 
 const renameRpc = defineRpc(
@@ -406,6 +418,23 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
     try {
       await mkdir(target.abs);
       return { path: target.rel, created: true, ok: true };
+    } catch (error) {
+      throw fileError(error);
+    }
+  });
+
+  ctx.rpc.register(createRpc, async (input) => {
+    assertWrite(input.instanceId);
+    const ref = workspaceRef(options, input.workspaceId);
+    const target = await assertExistingTarget(ref, input.path);
+    try {
+      const handle = await open(target.abs, "wx");
+      try {
+        await handle.writeFile(input.content ?? "");
+      } finally {
+        await handle.close();
+      }
+      return { path: target.rel, created: true as const };
     } catch (error) {
       throw fileError(error);
     }

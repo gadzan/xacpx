@@ -252,6 +252,13 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
 
   let ticking = false;
   let disposed = false;
+  const stillCurrent = (row: JobRow): boolean => {
+    const current = db.transaction((session) => session.get<JobRow>(
+      "SELECT * FROM scheduled_jobs WHERE id = ?",
+      [row.id],
+    ), "deferred");
+    return current?.enabled === 1 && current.next_run_at === row.next_run_at;
+  };
   const tick = async (): Promise<void> => {
     if (ticking || disposed) return;
     ticking = true;
@@ -271,8 +278,10 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
         try {
           await ctx.kernelExtensions.validateSchedulerJob(execution);
           if (disposed) return;
+          if (!stillCurrent(row)) continue;
           const handled = await ctx.kernelExtensions.executeSchedulerJob(execution);
           if (disposed) return;
+          if (!stillCurrent(row)) continue;
           if (!handled) {
             await ctx.rpc.dispatch("turns.send", {
               instanceId: execution.instanceId,
@@ -289,8 +298,8 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
           : trigger.type === "interval" ? Math.max(row.next_run_at + trigger.ms, now() + trigger.ms)
             : nextCron(trigger.expression, now());
         db.transaction((session) => session.run(
-          "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND enabled = 1",
-          [trigger.type === "once" ? 0 : 1, next, new Date(now()).toISOString(), row.id],
+          "UPDATE scheduled_jobs SET enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ? AND enabled = 1 AND next_run_at = ?",
+          [trigger.type === "once" ? 0 : 1, next, new Date(now()).toISOString(), row.id, row.next_run_at],
         ), "immediate");
       }
     } finally {
