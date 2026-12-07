@@ -69,9 +69,66 @@ const usagePercent = computed(() => props.usage ? `${Math.round(props.usage.perc
 const usageLabel = computed(() => props.usage
   ? i18nT("chat.contextUsage", { used: props.usage.contextTokens.toLocaleString(), size: props.usage.contextWindow.toLocaleString() })
   : i18nT("chat.usage.contextWindow"));
+
+const overrideContext = computed(() => ({
+  scope: props.scope,
+  store: props.store,
+  thread: props.thread,
+  adapter: adapter.value,
+  title: title.value,
+  driver: props.driver,
+  executionLabel: props.executionLabel,
+  description: props.description,
+  botDisabled: props.botDisabled,
+  members: props.members,
+  switchPending: props.switchPending,
+  switchError: props.switchError,
+  usage: props.usage,
+  usageSource: props.usageSource,
+  archived: archived.value,
+  canDelete: canDelete.value,
+  switchTarget: (target: ThreadSwitchTarget) => emit("switch", target),
+  cancelSwitch: (revision: number) => emit("cancelSwitch", revision),
+  setArchived: (value: boolean) => emit("archive", value),
+  fork: () => emit("fork"),
+  clear: () => emit("clear"),
+  remove: () => emit("delete"),
+  openScope: (scope: ThreadScope) => emit("open", scope),
+  openMembers: () => emit("members"),
+  openPolicy: () => emit("policy"),
+  openPersona: () => emit("persona"),
+  openTopic: () => emit("topic"),
+  openWorktree: () => emit("worktree"),
+  openRoundtable: () => emit("roundtable"),
+  openTrace: () => emit("trace"),
+  openUsage: () => emit("usage"),
+}));
+const overrideContextKey = computed(() => [
+  props.scope.instanceId,
+  props.scope.threadId,
+  props.thread?.revision,
+  props.thread?.status,
+  title.value,
+  props.driver,
+  targetAgent.value,
+  targetMachine.value,
+  props.description,
+  props.botDisabled,
+  props.members?.map((member) => `${member.id}:${member.enabled}`).join(","),
+  props.switchPending?.agent,
+  props.switchPending?.model,
+  props.switchPending?.effort,
+  props.switchPending?.executionInstanceId,
+  props.switchError,
+  props.usage?.percent,
+  props.usage?.contextTokens,
+  props.usage?.contextWindow,
+  props.usageSource,
+].join("|"));
 </script>
 
 <template>
+  <PluginSlot name="thread.header" replace :context="overrideContext" :context-key="overrideContextKey">
   <header class="thread-header" data-test="thread-header">
     <div class="thread-header-main">
       <div class="thread-header-title">
@@ -205,6 +262,7 @@ const usageLabel = computed(() => props.usage
       {{ switchError }}
     </p>
   </header>
+  </PluginSlot>
 </template>
 
 <style scoped>

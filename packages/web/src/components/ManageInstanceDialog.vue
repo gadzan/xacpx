@@ -6,6 +6,7 @@ import { api } from "../api/client";
 import WorkspacesManager from "./WorkspacesManager.vue";
 import AgentsManager from "./AgentsManager.vue";
 import InstanceFeaturesPanel from "./InstanceFeaturesPanel.vue";
+import PluginSlot from "../thread/PluginSlot.vue";
 
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
@@ -22,7 +23,8 @@ const busy = ref(false);
 const confirmRemove = ref(false);
 const error = ref("");
 
-async function rename(): Promise<void> {
+async function rename(nextName?: string): Promise<void> {
+  if (nextName !== undefined) name.value = nextName;
   const next = name.value.trim();
   if (!next || busy.value) return;
   busy.value = true;
@@ -38,8 +40,8 @@ async function rename(): Promise<void> {
   }
 }
 
-async function remove(): Promise<void> {
-  if (!confirmRemove.value) {
+async function remove(confirmed = false): Promise<void> {
+  if (!confirmed && !confirmRemove.value) {
     confirmRemove.value = true;
     return;
   }
@@ -55,9 +57,35 @@ async function remove(): Promise<void> {
     busy.value = false;
   }
 }
+
+const overrideContext = computed(() => ({
+  store: props.store,
+  instanceId: props.instanceId,
+  name: name.value,
+  tab: tab.value,
+  relayManaged: props.relayManaged,
+  busy: busy.value,
+  confirmRemove: confirmRemove.value,
+  error: error.value,
+  close: () => emit("close"),
+  refresh: async () => { await props.store.loadRemoteInstances(true); emit("changed"); },
+  rename,
+  remove,
+  setTab: (next: typeof tab.value) => { tab.value = next; },
+}));
+const overrideContextKey = computed(() => [
+  props.instanceId,
+  name.value,
+  tab.value,
+  props.relayManaged,
+  busy.value,
+  confirmRemove.value,
+  error.value,
+].join("|"));
 </script>
 
 <template>
+  <PluginSlot name="manage-instance" replace :context="overrideContext" :context-key="overrideContextKey">
   <div class="manage-scrim" data-test="manage-instance-dialog" role="dialog" aria-modal="true" :aria-label="zh ? '管理实例' : 'Manage instance'" @click.self="emit('close')">
     <div class="manage-panel">
       <header>
@@ -78,13 +106,13 @@ async function remove(): Promise<void> {
           <template v-if="relayManaged">
             <label class="field">
               <span>{{ zh ? "机器名称" : "Machine name" }}</span>
-              <input v-model="name" data-test="manage-instance-name" @keydown.enter.prevent="rename" />
+              <input v-model="name" data-test="manage-instance-name" @keydown.enter.prevent="rename()" />
             </label>
-            <button type="button" class="primary" :disabled="busy || !name.trim()" data-test="manage-instance-rename" @click="rename">{{ zh ? "保存名称" : "Save name" }}</button>
+            <button type="button" class="primary" :disabled="busy || !name.trim()" data-test="manage-instance-rename" @click="rename()">{{ zh ? "保存名称" : "Save name" }}</button>
             <section class="danger-zone">
               <h3>{{ zh ? "解除绑定" : "Unpair" }}</h3>
               <p>{{ zh ? "从当前账号移除这台机器，本地数据不会被删除。" : "Remove this machine from the current account. Local data is not deleted." }}</p>
-              <button type="button" class="danger" :disabled="busy" data-test="manage-instance-remove" @click="remove">
+              <button type="button" class="danger" :disabled="busy" data-test="manage-instance-remove" @click="remove()">
                 <Trash2 :size="14" aria-hidden="true" />{{ confirmRemove ? zh ? "确认解除绑定" : "Confirm unpair" : zh ? "解除绑定" : "Unpair" }}
               </button>
             </section>
@@ -98,6 +126,7 @@ async function remove(): Promise<void> {
       </div>
     </div>
   </div>
+  </PluginSlot>
 </template>
 
 <style scoped>

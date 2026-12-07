@@ -107,6 +107,44 @@ const context = computed(() => ({
   changes: totalChanges.value,
 }));
 
+const overrideContext = computed(() => ({
+  ...context.value,
+  status: status.value,
+  groups: groups.value,
+  branches: branches.value,
+  currentBranch: currentBranch.value,
+  loading: loading.value,
+  branchLoading: branchLoading.value,
+  error: errorLabel.value,
+  operation: operation.value,
+  actions: {
+    refresh: reload,
+    stage,
+    unstage,
+    untrack,
+    discard,
+    checkout: checkoutBranch,
+    createBranch: createBranchFrom,
+    openDiff: selectDiff,
+    enableGit,
+    dismissError,
+  },
+}));
+const overrideContextKey = computed(() => JSON.stringify({
+  scope: props.scope,
+  workspace: target.value?.workspace,
+  branch: status.value?.branch,
+  detached: status.value?.detached,
+  changes: totalChanges.value,
+  groups: groups.value.map((group) => `${group.key}:${group.paths.length}`),
+  branches: branches.value.length,
+  loading: loading.value,
+  branchLoading: branchLoading.value,
+  error: errorLabel.value,
+  operation: operation.value,
+  gitEnabled: gitEnabled.value,
+}));
+
 const errorLabel = computed(() => {
   if (!errorCode.value) return error.value;
   if (errorCode.value === "not-a-git-repo") return t("files.notGitRepoBody");
@@ -275,9 +313,8 @@ async function discard(path: string): Promise<void> {
   await runPaths("discard", [path], "discard");
 }
 
-async function checkout(event: Event): Promise<void> {
+async function checkoutBranch(next: string): Promise<void> {
   const current = target.value;
-  const next = (event.target as HTMLSelectElement).value;
   if (!current || !next || next === status.value?.branch) return;
   operation.value = "checkout";
   error.value = "";
@@ -295,6 +332,10 @@ async function checkout(event: Event): Promise<void> {
   } finally {
     operation.value = "";
   }
+}
+
+async function checkout(event: Event): Promise<void> {
+  await checkoutBranch((event.target as HTMLSelectElement).value);
 }
 
 async function createBranch(): Promise<void> {
@@ -321,6 +362,12 @@ async function createBranch(): Promise<void> {
   } finally {
     operation.value = "";
   }
+}
+
+async function createBranchFrom(name: string, base = ""): Promise<void> {
+  branchName.value = name;
+  branchStart.value = base;
+  await createBranch();
 }
 
 async function enableGit(): Promise<void> {
@@ -371,6 +418,7 @@ onMounted(() => { void loadPlugins(); });
 </script>
 
 <template>
+  <PluginSlot name="git.panel" replace :context="overrideContext" :context-key="overrideContextKey">
   <section class="git-panel" data-test="git-changes-panel" :aria-busy="loading">
     <div v-if="pluginLoading" class="git-empty">{{ t("files.loading") }}</div>
     <div v-else-if="!gitEnabled" class="git-empty" data-test="git-disabled">
@@ -534,6 +582,7 @@ onMounted(() => { void loadPlugins(); });
       </div>
     </template>
   </section>
+  </PluginSlot>
 </template>
 
 <style scoped>

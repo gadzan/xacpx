@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { CalendarClock, Plus, Trash2, X } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
+import PluginSlot from "../thread/PluginSlot.vue";
+import { isPluginUnavailable } from "../lib/bot-group-api";
 
 type Trigger =
   | { type: "once"; at: string }
@@ -48,6 +50,11 @@ function triggerLabel(trigger: Trigger): string {
   return trigger.expression;
 }
 
+function schedulerUnavailable(cause: unknown): boolean {
+  const code = (cause as { code?: unknown }).code;
+  return code === "METHOD_NOT_FOUND" || code === "method-not-found" || isPluginUnavailable(cause);
+}
+
 async function load(): Promise<void> {
   const instanceId = selectedInstanceId.value;
   const epoch = ++loadEpoch;
@@ -67,7 +74,7 @@ async function load(): Promise<void> {
   } catch (cause) {
     if (epoch !== loadEpoch) return;
     const code = (cause as { code?: string }).code;
-    if (code === "unknown-rpc" || code === "invalid-rpc-name") {
+    if (schedulerUnavailable(cause) || code === "unknown-rpc" || code === "invalid-rpc-name") {
       disabled.value = true;
       jobs.value = [];
     } else {
@@ -105,7 +112,8 @@ async function create(): Promise<void> {
     composerOpen.value = false;
     await load();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (schedulerUnavailable(cause)) disabled.value = true;
+    else error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     busy.value = false;
   }
@@ -119,7 +127,8 @@ async function remove(job: OwnedScheduledJob): Promise<void> {
     await props.store.rpc("plugin.scheduler.delete", { id: job.id }, { instanceId: job.ownerInstanceId });
     if (job.ownerInstanceId === selectedInstanceId.value) await load();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (schedulerUnavailable(cause)) disabled.value = true;
+    else error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     busy.value = false;
   }
@@ -136,9 +145,36 @@ onMounted(async () => {
   if (!selectedInstanceId.value) selectedInstanceId.value = props.store.data.remoteInstances[0]?.instanceId ?? "";
   else await load();
 });
+
+const overrideContext = computed(() => ({
+  store: props.store,
+  instanceId: selectedInstanceId.value,
+  jobs: jobs.value,
+  loading: loading.value,
+  busy: busy.value,
+  disabled: disabled.value,
+  error: error.value,
+  close: () => emit("close"),
+  refresh: load,
+  remove,
+  create,
+  setInstance: (instanceId: string) => { selectedInstanceId.value = instanceId; },
+  openCreate: () => { composerOpen.value = true; },
+  closeCreate: () => { composerOpen.value = false; },
+}));
+const overrideContextKey = computed(() => [
+  selectedInstanceId.value,
+  loading.value,
+  busy.value,
+  disabled.value,
+  error.value,
+  composerOpen.value,
+  jobs.value.map((job) => `${job.id}:${job.enabled}:${job.nextRunAt}`).join(","),
+].join("|"));
 </script>
 
 <template>
+  <PluginSlot name="tasks" replace :context="overrideContext" :context-key="overrideContextKey">
   <aside class="tasks-drawer" data-test="scheduled-tasks-panel" role="dialog" aria-modal="true" :aria-label="zh ? '定时任务' : 'Scheduled tasks'">
     <header class="tasks-header">
       <div>
@@ -186,6 +222,7 @@ onMounted(async () => {
       <p v-if="error" class="tasks-error" data-test="scheduled-error">{{ error }}</p>
     </div>
   </aside>
+  </PluginSlot>
 </template>
 
 <style scoped>

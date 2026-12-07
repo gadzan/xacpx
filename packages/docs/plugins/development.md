@@ -681,18 +681,41 @@ export function activate(ui) {
 | `getState` / `effect` | Read workbench state and register cleanup. |
 | `replaceApp` | Take over the whole workbench. The renderer may be async and return cleanup; the last activation wins. |
 | `registerThreadKind` | Register or override a Thread kind adapter and creation entry; returns an idempotent unregister function. |
+| `registerTimelineCard` | Claim a matching trace/event with `{ id, match, priority?, render }`; returns an unregister function. |
+| `registerCompletionProvider` | Add composer completions with `{ id, trigger, priority?, provide }`; returns an unregister function. |
+| `registerCommand` | Add a Command Palette command with `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }`; returns an unregister function. |
 
-The 28 slots are:
+The 60 slots are:
 
-- Top bar: `topbar.left`, `topbar.center`, `topbar.right`
-- Sidebar: `sidebar.top`, `sidebar.sections`, `sidebar.bottom`, `sidebar.thread-actions`
-- Pane: `pane.header.actions`, `pane.banner`, `pane.empty`
-- Timeline: `timeline.before`, `timeline.message-actions`, `timeline.after`
-- Composer: `composer.above`, `composer.toolbar`, `composer.below`
+- Shell and navigation: `topbar.left`, `topbar.center`, `topbar.right`, `sidebar`, `sidebar.top`, `sidebar.sections`, `sidebar.tabs`, `sidebar.bottom`, `sidebar.thread-actions`, `sidebar.group.header`, `sidebar.row.badges`, `sidebar.row.actions`, `home.empty`, `home.cards`, `center.tabs`, `workbench.view`, `drawer.right`, `panel.bottom`, `modal.overlay`
+- Dialogs and tools: `command-palette`, `inbox`, `tasks`, `manage-instance`, `workspaces.manager`, `thread-dialog`, `files.panel`, `git.panel`, `terminal.view`, `desktop.view`
+- Thread and composer: `thread.header`, `thread.banner`, `thread.topics`, `thread.worktree`, `thread.usage`, `pane.header.actions`, `pane.banner`, `pane.empty`, `composer`, `composer.above`, `composer.toolbar`, `composer.actions`, `composer.below`
+- Timeline and trace: `timeline.before`, `timeline.message-actions`, `timeline.after`, `timeline.footer`, `trace.detail`, `trace.subagents`
 - Bot and Group: `bot.empty`, `bot.starters`, `group.members`, `group.round-strip`
-- Terminal and Desktop: `terminal.toolbar`, `desktop.toolbar`
+- Editors and toolbars: `files.toolbar`, `git.toolbar`, `editor.toolbar`, `editor.preview`, `terminal.toolbar`, `desktop.toolbar`
 - Instance admin: `admin.agents`, `admin.features`
-- Whole surfaces: `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view`
+
+Fifteen of these are whole-surface `replace` slots: `command-palette`, `inbox`, `tasks`, `manage-instance`, `workspaces.manager`, `thread-dialog`, `thread.header`, `composer`, `files.panel`, `git.panel`, `terminal.view`, `desktop.view`, `bot.empty`, `group.members`, `group.round-strip`. While one is overridden the native implementation is unmounted, not just hidden; disabling or hot-reloading the plugin restores it immediately. Additive `ui.slot` registrations keep working alongside an override. Their contexts expose the region's data plus action callbacks so a replacement can operate the same feature:
+
+| Slot | Context highlights |
+|---|---|
+| `command-palette` | `{ store, query, rows, loading, active, close, openScope, refresh, run }` |
+| `inbox` | `{ entries, loading, error, actionError, busyId, close, openScope, answer }` |
+| `tasks` | `{ store, instanceId, jobs, loading, busy, disabled, error, close, refresh, remove, create, setInstance, openCreate, closeCreate }` |
+| `manage-instance` | `{ store, instanceId, name, tab, relayManaged, busy, confirmRemove, error, close, refresh, rename, remove, setTab }` |
+| `workspaces.manager` | `{ store, instanceId, items, loading, error, formOpen, busy, closePicker, refresh, create, rename, remove, showPicker, choosePath }` |
+| `thread-dialog` | `{ store, open, kind, locale, draft, mode, canCreate, loading, submitting, error, agents, workspaces, models, efforts, nativeSessions, selectedNative, nativeUnavailable, nativeUnsupported, close, refresh, submit, attachNativeSession, setMode, setDraft }` |
+| `thread.header` | `{ scope, store, thread, adapter, title, driver, executionLabel, description, botDisabled, members, switchPending, switchError, usage, usageSource, archived, canDelete, switchTarget, cancelSwitch, setArchived, fork, clear, remove, openScope, openMembers, openPolicy, openPersona, openTopic, openWorktree, openRoundtable, openTrace, openUsage }` |
+| `composer` | `{ scope, thread, draftKey, disabled, streaming, text, canSend, attachments, actions: { setText, insertText, focus, send, toggleExpanded, openAttachments, cancelQueued, stop, stopAll, commandsNeeded } }` |
+| `files.panel` | `{ store, scope, workspace, filesState, tab, showHidden, selectedFolder, loading, error, filesEnabled, gitEnabled, actions: { close, refresh, toggleHidden, setTab, openFile, openDiff, useFolderScope, clearFolderScope, clearSearch, showMore, enableFiles, createFile, mkdir } }` |
+| `git.panel` | `{ scope, thread, state, workspace, status, groups, branches, currentBranch, loading, branchLoading, error, operation, actions: { refresh, stage, unstage, untrack, discard, checkout, createBranch, openDiff, enableGit, dismissError } }` |
+| `terminal.view` | `{ scope, status, error, sessionId, role, viewerCount, canWrite, pluginMode, takingControl, keybarVisible, ctrlArmed, altArmed, keyboardInset, actions: { open, close, takeControl, copySelection, pasteClipboard, toggleKeybar, toggleModifier, sendKey, sendText } }` |
+| `desktop.view` | `{ scope, status, error, security, fit, smooth, actions: { open, close, submitCredentials, toggleSmooth, toggleFit, fullscreen } }` |
+| `bot.empty` | `{ scope, store, thread, disabled, title, description, starters, start }` |
+| `group.members` | `{ scope, store, thread, rows, members, round, description, busyMember, error, notice, interruptible, actions: { close, refresh, add, setEnabled, setRole, remove, stop, stopAll } }` |
+| `group.round-strip` | `{ scope, store, thread, round, progress, stateLabel, members, refresh }` |
+
+`ui.registerCommand` merges into the built-in Command Palette: the palette searches label, description, keywords, category and shortcut text, displays the shortcut, sorts by priority, and evaluates `when(state)` against the live `{ safeMode, activeScope, activeView, locale, theme }`. A throwing predicate hides only its command; a throwing run is caught and reported as a plugin failure toast. `ui.registerTimelineCard` claims matching events before the built-in transcript renderer and falls back to the native row when its `match` or `render` throws. `ui.registerCompletionProvider` adds `/`, `@` or plugin-owned composer prefixes, sorted by priority with a bounded await, and a failing provider contributes nothing without blocking built-in providers. All three return idempotent unregister functions and are removed when their owning plugin is disabled or hot-reloaded.
 
 Every activation and render is isolated. A broken renderer shows an inline error card with **Disable plugin** and **Ask Agent to fix**; the repair action opens a Direct Thread with the stack. If activation is broken, open `?safe=1` or `/__rescue` to skip all plugin scripts/styles and recover from the Plugin Center or CLI:
 

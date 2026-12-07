@@ -174,6 +174,15 @@ export const test = base.extend<{ hub: MockHub }>({
       webRevision: 1,
       webAssetUrl: "/api/plugins/bad/web/asset.js",
       rpcs: [],
+    }, {
+      id: "full-ui",
+      name: "Full UI",
+      version: "1.0.0",
+      enabled: false,
+      revision: 1,
+      webRevision: 1,
+      webAssetUrl: "/api/plugins/full-ui/web/asset.js",
+      rpcs: [],
     }];
     let settingsRevision = 1;
     let readme = "# xacpx\n\nLocal-first workbench.\n";
@@ -708,6 +717,13 @@ export const test = base.extend<{ hub: MockHub }>({
       }
       if (url.pathname.startsWith("/api/plugins/") && url.pathname.endsWith("/asset.js")) {
         hub.assetRequests.push(url.pathname);
+        if (url.pathname.includes("/full-ui/")) {
+          return route.fulfill({
+            status: 200,
+            contentType: "application/javascript",
+            body: 'export function activate(ui) { ui.registerCommand({ id: "ship", label: "Ship release", description: "Deploy the current branch", keywords: ["deploy", "production"], category: "Release", shortcut: "Ctrl+Enter", run: () => ui.toast("Plugin command ran", { tone: "success" }) }); ui.override("inbox", (el) => { const box = document.createElement("aside"); box.dataset.test = "plugin-inbox"; box.textContent = "Plugin inbox"; el.append(box); }); }',
+          });
+        }
         const bad = url.pathname.includes("/bad/");
         return route.fulfill({
           status: 200,

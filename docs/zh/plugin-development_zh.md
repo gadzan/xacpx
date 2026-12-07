@@ -769,8 +769,11 @@ export function activate(ui) {
 | `ui.effect(cleanup)` | 为定时器或其他外部资源注册显式清理。 |
 | `ui.replaceApp(render)` | 接管整个工作台。renderer 可以是异步函数并返回清理函数；最后激活的插件优先。 |
 | `ui.registerThreadKind(registration)` | 为当前插件注册或覆盖 Thread kind adapter 与创建入口；返回幂等的取消注册函数。 |
+| `ui.registerTimelineCard(card)` | 用 `{ id, match(event, ctx), priority?, render(el, ctx) }` 接管匹配的 trace/event；返回取消注册函数。 |
+| `ui.registerCompletionProvider(registration)` | 用 `{ id, trigger, priority?, provide(query, ctx) }` 增加 Composer 补全；返回取消注册函数。 |
+| `ui.registerCommand(command)` | 用 `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }` 增加命令面板命令；返回取消注册函数。 |
 
-监听器与定时器请使用 `ui.on` / `ui.effect`。插件禁用或重载时，宿主会停止插件的 Vue `EffectScope`，执行全部清理函数，移除所有 Slot/Override/MessageRenderer/View 注册，并删除插件样式。
+监听器与定时器请使用 `ui.on` / `ui.effect`。插件禁用或重载时，宿主会停止插件的 Vue `EffectScope`，执行全部清理函数，并移除所有 Slot/Override/MessageRenderer/View、TimelineCard、CompletionProvider 与 Command 注册。安全模式或插件作用域已销毁后进行的注册会被忽略。
 
 需要整页接管时调用 `ui.replaceApp(render)`。宿主按完整视口渲染，插件停用或卸载后恢复官方外壳；同步抛错或异步 render 被拒绝时，会回退并显示失败卡片。自定义页面上方的低干扰 `xacpx` 控件和 `Esc` 可返回官方工作台或插件中心。安全模式会完全跳过插件模块。
 
@@ -785,6 +788,33 @@ export function activate(ui) {
 ```
 
 如果希望前端在插件模块加载前接管整个文档，应使用 Custom Web Root。浏览器 SDK、原生 Web Components、静态托管、Agent MCP 工具、Relay 账号隔离和恢复路径见[自定义 Web Shell](./custom-web-shell.md)。
+
+### 命令、时间线卡片与补全
+
+`ui.registerCommand` 与内置 Thread 跳转一起出现在命令面板中。面板搜索 `label`、`description`、`keywords`、`category` 与快捷键文本，显示快捷键，按 `priority` 从高到低排序，并用实时 `{ safeMode, activeScope, activeView, locale, theme }` 状态求值 `when(state)`。`run(ctx)` 接收同一份状态。predicate 抛错只隐藏该命令；run 抛错会被捕获并显示插件失败提示，不会炸掉面板。
+
+```js
+export function activate(ui) {
+  ui.registerCommand({
+    id: "ship",
+    label: "Ship release",
+    description: "Deploy the current branch",
+    keywords: ["deploy", "production"],
+    category: "Release",
+    shortcut: "Ctrl+Enter",
+    priority: 20,
+    when: (state) => state.activeScope !== null,
+    run: async (ctx) => {
+      await ui.rpc("my.release.ship", { threadId: ctx.state.activeScope?.threadId });
+      ui.toast("Release shipped");
+    },
+  });
+}
+```
+
+`ui.registerTimelineCard({ id, match, priority, render })` 在内置转录渲染器之前认领匹配事件。`match(event, ctx)` 与 `render(el, ctx)` 相互隔离；卡片失败会回退到原生事件行。`ui.registerCompletionProvider({ id, trigger, priority, provide })` 为 Composer 增加 `/`、`@` 或插件自有前缀。提供者按优先级排序，异步调用有超时上限；某个提供者失败只贡献零项，不阻塞内置提供者。
+
+两个 API 都返回幂等的取消注册函数，并在所属插件禁用或热重载时自动移除。
 
 ### 动态 Thread kind 与安全降级
 
@@ -847,21 +877,43 @@ export function activate(ui) {
 
 高级工作台组件可读取注入 host 的 `kindRegistry`、调用 `adapterFor(kind)` 或观察 `creatableKinds`；独立组件回退到默认注册表。
 
-### 28 个具名 Slot
+### 60 个具名 Slot
+
+以下每个名称都支持 `ui.slot(name, render)` 追加 DOM，也支持 `ui.override(name, render)` 接管。`†` 表示整块 `replace` Slot：接管期间原生实现会被卸载，而不只是隐藏，因此布局、焦点与清理完全由插件负责。禁用或热重载插件会立即恢复原生实现；追加式 `ui.slot` 注册保持兼容，并可与 override 同时渲染。
 
 | 区域 | Slot 名称 |
 |---|---|
-| 顶栏 | `topbar.left`、`topbar.center`、`topbar.right` |
-| 侧边栏 | `sidebar.top`、`sidebar.sections`、`sidebar.bottom`、`sidebar.thread-actions` |
-| Thread 面板 | `pane.header.actions`、`pane.banner`、`pane.empty` |
-| 时间线 | `timeline.before`、`timeline.message-actions`、`timeline.after` |
-| 输入区 | `composer.above`、`composer.toolbar`、`composer.below` |
-| Bot 与群组 | `bot.empty`、`bot.starters`、`group.members`、`group.round-strip` |
-| 终端与桌面 | `terminal.toolbar`、`desktop.toolbar` |
+| 外壳与导航 | `topbar.left`、`topbar.center`、`topbar.right`、`sidebar`、`sidebar.top`、`sidebar.sections`、`sidebar.tabs`、`sidebar.bottom`、`sidebar.thread-actions`、`sidebar.group.header`、`sidebar.row.badges`、`sidebar.row.actions`、`home.empty`、`home.cards`、`center.tabs`、`workbench.view`、`drawer.right`、`panel.bottom`、`modal.overlay` |
+| 对话框与工具 | `command-palette`†、`inbox`†、`tasks`†、`manage-instance`†、`workspaces.manager`†、`thread-dialog`†、`files.panel`†、`git.panel`†、`terminal.view`†、`desktop.view`† |
+| Thread 与输入区 | `thread.header`†、`thread.banner`、`thread.topics`、`thread.worktree`、`thread.usage`、`pane.header.actions`、`pane.banner`、`pane.empty`、`composer`†、`composer.above`、`composer.toolbar`、`composer.actions`、`composer.below` |
+| 时间线与 Trace | `timeline.before`、`timeline.message-actions`、`timeline.after`、`timeline.footer`、`trace.detail`、`trace.subagents` |
+| Bot 与群组 | `bot.empty`†、`bot.starters`、`group.members`†、`group.round-strip`† |
+| 编辑器与工具栏 | `files.toolbar`、`git.toolbar`、`editor.toolbar`、`editor.preview`、`terminal.toolbar`、`desktop.toolbar` |
 | 实例管理 | `admin.agents`、`admin.features` |
-| 抽屉与整页视图 | `drawer.right`、`panel.bottom`、`modal.overlay`、`workbench.view` |
 
-`timeline.message-actions` 为每个事件渲染，接收 `{ event }`；`sidebar.thread-actions` 接收 `{ scope, thread }`。其他 Thread Slot 接收当前 `{ scope, thread }`；`group.members` 还会收到 `members`，`group.round-strip` 会收到当前 `round` 状态。`terminal.toolbar` 接收 `{ scope, status, role, canWrite, viewerCount, sessionId }`，`desktop.toolbar` 接收 `{ scope, status, fit, smooth, security }`，两个实例管理 Slot 接收被管理的实例而不是 Thread。宿主会把这些 context 与 `ui.getState()` 合并。
+message/event kind 使用 `ui.messageRenderer(kind, render)` 或时间线卡片，而不是具名 Slot。`timeline.message-actions` 为每个事件渲染，接收 `{ event }`；`sidebar.thread-actions` 接收 `{ scope, thread }`。其他 Thread 扩展 Slot 接收当前 `{ scope, thread }`；`group.members` 还会收到 `members`，`group.round-strip` 会收到当前 `round` 状态。`terminal.toolbar` 接收 `{ scope, status, role, canWrite, viewerCount, sessionId }`，`desktop.toolbar` 接收 `{ scope, status, fit, smooth, security }`，两个实例管理 Slot 接收被管理的实例而不是 Thread。宿主会把这些 context 与 `ui.getState()` 合并。
+
+#### 整块 replace 的 context
+
+这些 context 只暴露数据与少量动作回调，让替换实现操作同一项能力，而不必依赖组件内部细节。
+
+| Slot | Context 要点 |
+|---|---|
+| `command-palette` | `{ store, query, rows, loading, active, close, openScope, refresh, run }` |
+| `inbox` | `{ entries, loading, error, actionError, busyId, close, openScope, answer }` |
+| `tasks` | `{ store, instanceId, jobs, loading, busy, disabled, error, close, refresh, remove, create, setInstance, openCreate, closeCreate }` |
+| `manage-instance` | `{ store, instanceId, name, tab, relayManaged, busy, confirmRemove, error, close, refresh, rename, remove, setTab }` |
+| `workspaces.manager` | `{ store, instanceId, items, loading, error, formOpen, busy, closePicker, refresh, create, rename, remove, showPicker, choosePath }` |
+| `thread-dialog` | `{ store, open, kind, locale, draft, mode, canCreate, loading, submitting, error, agents, workspaces, models, efforts, nativeSessions, selectedNative, nativeUnavailable, nativeUnsupported, close, refresh, submit, attachNativeSession, setMode, setDraft }` |
+| `thread.header` | `{ scope, store, thread, adapter, title, driver, executionLabel, description, botDisabled, members, switchPending, switchError, usage, usageSource, archived, canDelete, switchTarget, cancelSwitch, setArchived, fork, clear, remove, openScope, openMembers, openPolicy, openPersona, openTopic, openWorktree, openRoundtable, openTrace, openUsage }` |
+| `composer` | `{ scope, thread, draftKey, disabled, streaming, text, canSend, attachments, actions: { setText, insertText, focus, send, toggleExpanded, openAttachments, cancelQueued, stop, stopAll, commandsNeeded } }` |
+| `files.panel` | `{ store, scope, workspace, filesState, tab, showHidden, selectedFolder, loading, error, filesEnabled, gitEnabled, actions: { close, refresh, toggleHidden, setTab, openFile, openDiff, useFolderScope, clearFolderScope, clearSearch, showMore, enableFiles, createFile, mkdir } }` |
+| `git.panel` | `{ scope, thread, state, workspace, status, groups, branches, currentBranch, loading, branchLoading, error, operation, actions: { refresh, stage, unstage, untrack, discard, checkout, createBranch, openDiff, enableGit, dismissError } }` |
+| `terminal.view` | `{ scope, status, error, sessionId, role, viewerCount, canWrite, pluginMode, takingControl, keybarVisible, ctrlArmed, altArmed, keyboardInset, actions: { open, close, takeControl, copySelection, pasteClipboard, toggleKeybar, toggleModifier, sendKey, sendText } }` |
+| `desktop.view` | `{ scope, status, error, security, fit, smooth, actions: { open, close, submitCredentials, toggleSmooth, toggleFit, fullscreen } }` |
+| `bot.empty` | `{ scope, store, thread, disabled, title, description, starters, start }` |
+| `group.members` | `{ scope, store, thread, rows, members, round, description, busyMember, error, notice, interruptible, actions: { close, refresh, add, setEnabled, setRole, remove, stop, stopAll } }` |
+| `group.round-strip` | `{ scope, store, thread, round, progress, stateLabel, members, refresh }` |
 
 ### 故障隔离与急救
 

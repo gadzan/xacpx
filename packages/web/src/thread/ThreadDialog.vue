@@ -14,6 +14,7 @@ import BotAvatarEditor from "../components/BotAvatarEditor.vue";
 import { rememberThreadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { rpcUnavailable } from "../lib/attachments";
+import PluginSlot from "./PluginSlot.vue";
 import {
   formatNativeSessionTime,
   nativeSessionMatches,
@@ -513,9 +514,105 @@ async function submit(): Promise<void> {
 function close(): void {
   if (!submitting.value) emit("close");
 }
+
+type ThreadDraftPatch = {
+  instanceId?: string;
+  executionInstanceId?: string;
+  agent?: string;
+  model?: string;
+  effort?: string;
+  workspaceId?: string;
+  title?: string;
+  botId?: string;
+  groupId?: string;
+  memberIds?: string;
+  persona?: string;
+  instructions?: string;
+  avatar?: BotAvatarConfig;
+  policy?: Partial<Policy>;
+};
+
+function setDraft(patch: ThreadDraftPatch): void {
+  if (patch.instanceId !== undefined) instanceId.value = patch.instanceId;
+  if (patch.executionInstanceId !== undefined) executionInstanceId.value = patch.executionInstanceId;
+  if (patch.agent !== undefined) agent.value = patch.agent;
+  if (patch.model !== undefined) model.value = patch.model;
+  if (patch.effort !== undefined) effort.value = patch.effort;
+  if (patch.workspaceId !== undefined) workspaceId.value = patch.workspaceId;
+  if (patch.title !== undefined) title.value = patch.title;
+  if (patch.botId !== undefined) botId.value = patch.botId;
+  if (patch.groupId !== undefined) groupId.value = patch.groupId;
+  if (patch.memberIds !== undefined) memberIds.value = patch.memberIds;
+  if (patch.persona !== undefined) persona.value = patch.persona;
+  if (patch.instructions !== undefined) instructions.value = patch.instructions;
+  if (patch.avatar !== undefined) avatar.value = patch.avatar;
+  if (patch.policy) Object.assign(policy, patch.policy);
+}
+
+const overrideContext = computed(() => ({
+  store,
+  open: props.open,
+  kind: props.kind,
+  locale: props.locale,
+  draft: {
+    instanceId: instanceId.value,
+    executionInstanceId: executionInstanceId.value,
+    agent: agent.value,
+    model: model.value,
+    effort: effort.value,
+    workspaceId: workspaceId.value,
+    title: title.value,
+    botId: botId.value,
+    groupId: groupId.value,
+    memberIds: memberIds.value,
+    persona: persona.value,
+    instructions: instructions.value,
+    avatar: avatar.value,
+    policy: { ...policy },
+  },
+  mode: mode.value,
+  canCreate: canCreate.value,
+  loading: loading.value,
+  submitting: submitting.value,
+  error: error.value,
+  agents: agentOptions.value,
+  workspaces: workspaceOptions.value,
+  models: modelOptions.value,
+  efforts: effortOptions.value,
+  nativeSessions: filteredNativeSessions.value,
+  selectedNative: selectedNative.value,
+  nativeUnavailable: nativeUnavailable.value,
+  nativeUnsupported: nativeUnsupported.value,
+  close,
+  refresh: initialize,
+  submit,
+  attachNativeSession,
+  setMode: (next: typeof mode.value) => { mode.value = next; },
+  setDraft,
+}));
+const overrideContextKey = computed(() => JSON.stringify({
+  open: props.open,
+  kind: props.kind,
+  instanceId: instanceId.value,
+  executionInstanceId: executionInstanceId.value,
+  agent: agent.value,
+  model: model.value,
+  effort: effort.value,
+  workspaceId: workspaceId.value,
+  title: title.value,
+  mode: mode.value,
+  loading: loading.value,
+  submitting: submitting.value,
+  error: error.value,
+  agents: agentOptions.value.length,
+  workspaces: workspaceOptions.value.length,
+  native: nativeSessions.value.length,
+  selectedNative: selectedNative.value,
+}));
 </script>
 
 <template>
+  <PluginSlot v-if="open" name="thread-dialog" replace :context="overrideContext" :context-key="overrideContextKey">
   <div v-if="open" class="thread-dialog-backdrop" data-test="thread-dialog" @click.self="close" @keydown.esc="close">
     <section class="thread-dialog" role="dialog" aria-modal="true" :aria-label="t('newThreadAria')">
       <header class="thread-dialog-header">
@@ -728,6 +825,7 @@ function close(): void {
       </form>
     </section>
   </div>
+  </PluginSlot>
 </template>
 
 <style scoped>

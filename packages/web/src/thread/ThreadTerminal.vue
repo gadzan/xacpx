@@ -90,6 +90,47 @@ const slotKey = computed(() => JSON.stringify({
   viewerCount: viewerCount.value,
   sessionId: terminalId.value,
 }));
+const overrideContext = computed(() => ({
+  scope: props.scope,
+  status: status.value,
+  error: error.value,
+  sessionId: terminalId.value,
+  role: role.value,
+  viewerCount: viewerCount.value,
+  canWrite: canWrite.value,
+  pluginMode: pluginMode.value,
+  takingControl: takingControl.value,
+  keybarVisible: keybarVisible.value,
+  ctrlArmed: ctrlArmed.value,
+  altArmed: altArmed.value,
+  keyboardInset: keyboardInset.value,
+  actions: {
+    open,
+    close: () => releaseFrontend(true),
+    takeControl,
+    copySelection,
+    pasteClipboard,
+    toggleKeybar,
+    toggleModifier,
+    sendKey,
+    sendText,
+  },
+}));
+const overrideContextKey = computed(() => JSON.stringify({
+  scope: props.scope,
+  status: status.value,
+  error: error.value,
+  sessionId: terminalId.value,
+  role: role.value,
+  viewerCount: viewerCount.value,
+  canWrite: canWrite.value,
+  pluginMode: pluginMode.value,
+  takingControl: takingControl.value,
+  keybarVisible: keybarVisible.value,
+  ctrlArmed: ctrlArmed.value,
+  altArmed: altArmed.value,
+  keyboardInset: keyboardInset.value,
+}));
 
 function isDesktop(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -623,6 +664,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <PluginSlot name="terminal.view" replace :context="overrideContext" :context-key="overrideContextKey">
   <section
     class="thread-terminal"
     data-test="thread-terminal"
@@ -691,6 +733,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
   </section>
+  </PluginSlot>
 </template>
 
 <style scoped>

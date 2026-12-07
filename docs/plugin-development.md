@@ -780,8 +780,11 @@ export function activate(ui) {
 | `ui.effect(cleanup)` | Register an explicit cleanup for timers or other external resources. |
 | `ui.replaceApp(render)` | Take over the whole workbench. The renderer may be async and may return a cleanup function; the last activation wins. |
 | `ui.registerThreadKind(registration)` | Register or override a Thread kind adapter and creation entry for this plugin; returns an idempotent unregister function. |
+| `ui.registerTimelineCard(card)` | Render a matching trace/event with `{ id, match(event, ctx), priority?, render(el, ctx) }`; returns an unregister function. |
+| `ui.registerCompletionProvider(registration)` | Add composer completions with `{ id, trigger, priority?, provide(query, ctx) }`; returns an unregister function. |
+| `ui.registerCommand(command)` | Add a Command Palette command with `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }`; returns an unregister function. |
 
-Use `ui.on` / `ui.effect` for listeners and timers. The host stops the plugin's Vue `EffectScope`, runs every registered cleanup, removes all Slot/Override/MessageRenderer/View registrations, and deletes plugin styles when the plugin is disabled or reloaded.
+Use `ui.on` / `ui.effect` for listeners and timers. The host stops the plugin's Vue `EffectScope`, runs every registered cleanup, and removes all Slot/Override/MessageRenderer/View, TimelineCard, CompletionProvider and Command registrations when the plugin is disabled or reloaded. Registrations made in safe mode or after the plugin scope is disposed are ignored.
 
 For whole-page takeover, call `ui.replaceApp(render)`. The host renders it at full viewport size, restores the official shell when the plugin is disabled or unloaded, and rolls back with a failure card if a synchronous or asynchronous renderer throws. A low-profile `xacpx` control and `Esc` return to the official workbench or Plugin Center. Safe mode skips the plugin module.
 
@@ -796,6 +799,33 @@ export function activate(ui) {
 ```
 
 Use Custom Web Root instead when the frontend should own the document before plugin modules load. See [Custom Web Shell](./custom-web-shell.md) for the browser SDK, native Web Components, static hosting, Agent MCP tools, Relay account isolation, and recovery paths.
+
+### Commands, timeline cards and completions
+
+`ui.registerCommand` contributes to the same Command Palette as built-in Thread navigation. The palette searches `label`, `description`, `keywords`, `category` and shortcut text, displays the shortcut, sorts by `priority` (higher first), and evaluates `when(state)` against the live `{ safeMode, activeScope, activeView, locale, theme }` state. `run(ctx)` receives that state. A throwing predicate hides only its command; a throwing run is caught, reported as a plugin failure toast, and cannot break the palette.
+
+```js
+export function activate(ui) {
+  ui.registerCommand({
+    id: "ship",
+    label: "Ship release",
+    description: "Deploy the current branch",
+    keywords: ["deploy", "production"],
+    category: "Release",
+    shortcut: "Ctrl+Enter",
+    priority: 20,
+    when: (state) => state.activeScope !== null,
+    run: async (ctx) => {
+      await ui.rpc("my.release.ship", { threadId: ctx.state.activeScope?.threadId });
+      ui.toast("Release shipped");
+    },
+  });
+}
+```
+
+`ui.registerTimelineCard({ id, match, priority, render })` claims a matching event before the built-in transcript renderer. `match(event, ctx)` and `render(el, ctx)` are isolated; a failed card falls back to the native event row. `ui.registerCompletionProvider({ id, trigger, priority, provide })` adds `/`, `@` or plugin-owned prefixes to the composer. Providers are sorted by priority, awaited with a bounded timeout, and a failing provider contributes no items without blocking the built-in providers.
+
+Both APIs return an idempotent unregister function and are also removed automatically when their owning plugin is disabled or hot-reloaded.
 
 ### Dynamic Thread kinds and safe fallback
 
@@ -858,21 +888,43 @@ Set `create: false` instead of `{ label: "New bot" }` to hide the Direct creatio
 
 Advanced workbench components can read the injected host's `kindRegistry`, call `adapterFor(kind)`, or observe `creatableKinds`; standalone components fall back to the default registry.
 
-### The 28 named slots
+### The 60 named slots
+
+Every name below accepts `ui.slot(name, render)` for additive DOM and `ui.override(name, render)` for takeover. A `†` marks the whole-surface `replace` slots: while overridden, the native implementation is unmounted rather than merely hidden, so the plugin owns layout, focus and cleanup. Disabling or hot-reloading the plugin restores the native implementation immediately. Additive `ui.slot` registrations remain compatible and render alongside an override.
 
 | Area | Slot names |
 |---|---|
-| Top bar | `topbar.left`, `topbar.center`, `topbar.right` |
-| Sidebar | `sidebar.top`, `sidebar.sections`, `sidebar.bottom`, `sidebar.thread-actions` |
-| Thread pane | `pane.header.actions`, `pane.banner`, `pane.empty` |
-| Timeline | `timeline.before`, `timeline.message-actions`, `timeline.after` |
-| Composer | `composer.above`, `composer.toolbar`, `composer.below` |
-| Bot and Group | `bot.empty`, `bot.starters`, `group.members`, `group.round-strip` |
-| Terminal and Desktop | `terminal.toolbar`, `desktop.toolbar` |
+| Shell and navigation | `topbar.left`, `topbar.center`, `topbar.right`, `sidebar`, `sidebar.top`, `sidebar.sections`, `sidebar.tabs`, `sidebar.bottom`, `sidebar.thread-actions`, `sidebar.group.header`, `sidebar.row.badges`, `sidebar.row.actions`, `home.empty`, `home.cards`, `center.tabs`, `workbench.view`, `drawer.right`, `panel.bottom`, `modal.overlay` |
+| Dialogs and tools | `command-palette`†, `inbox`†, `tasks`†, `manage-instance`†, `workspaces.manager`†, `thread-dialog`†, `files.panel`†, `git.panel`†, `terminal.view`†, `desktop.view`† |
+| Thread and composer | `thread.header`†, `thread.banner`, `thread.topics`, `thread.worktree`, `thread.usage`, `pane.header.actions`, `pane.banner`, `pane.empty`, `composer`†, `composer.above`, `composer.toolbar`, `composer.actions`, `composer.below` |
+| Timeline and trace | `timeline.before`, `timeline.message-actions`, `timeline.after`, `timeline.footer`, `trace.detail`, `trace.subagents` |
+| Bot and Group | `bot.empty`†, `bot.starters`, `group.members`†, `group.round-strip`† |
+| Editors and toolbars | `files.toolbar`, `git.toolbar`, `editor.toolbar`, `editor.preview`, `terminal.toolbar`, `desktop.toolbar` |
 | Instance admin | `admin.agents`, `admin.features` |
-| Drawers and whole views | `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view` |
 
-`timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread slots receive the active `{ scope, thread }`; `group.members` also receives `members`, and `group.round-strip` receives the current `round` state. `terminal.toolbar` receives `{ scope, status, role, canWrite, viewerCount, sessionId }`, `desktop.toolbar` receives `{ scope, status, fit, smooth, security }`, and the two instance-admin slots receive the instance being managed instead of a Thread. The host merges that context with `ui.getState()`.
+Message/event kinds use `ui.messageRenderer(kind, render)` (or a timeline card) rather than a named slot. `timeline.message-actions` is rendered for every event and receives `{ event }`; `sidebar.thread-actions` receives `{ scope, thread }`. Other Thread extension slots receive the active `{ scope, thread }`; `group.members` also receives `members`, and `group.round-strip` receives the current `round` state. `terminal.toolbar` receives `{ scope, status, role, canWrite, viewerCount, sessionId }`, `desktop.toolbar` receives `{ scope, status, fit, smooth, security }`, and the two instance-admin slots receive the instance being managed instead of a Thread. The host merges that context with `ui.getState()`.
+
+#### Whole-surface replace contexts
+
+These contexts intentionally expose data plus a small set of action callbacks, so a replacement can operate the same underlying feature without reaching into component internals.
+
+| Slot | Context highlights |
+|---|---|
+| `command-palette` | `{ store, query, rows, loading, active, close, openScope, refresh, run }` |
+| `inbox` | `{ entries, loading, error, actionError, busyId, close, openScope, answer }` |
+| `tasks` | `{ store, instanceId, jobs, loading, busy, disabled, error, close, refresh, remove, create, setInstance, openCreate, closeCreate }` |
+| `manage-instance` | `{ store, instanceId, name, tab, relayManaged, busy, confirmRemove, error, close, refresh, rename, remove, setTab }` |
+| `workspaces.manager` | `{ store, instanceId, items, loading, error, formOpen, busy, closePicker, refresh, create, rename, remove, showPicker, choosePath }` |
+| `thread-dialog` | `{ store, open, kind, locale, draft, mode, canCreate, loading, submitting, error, agents, workspaces, models, efforts, nativeSessions, selectedNative, nativeUnavailable, nativeUnsupported, close, refresh, submit, attachNativeSession, setMode, setDraft }` |
+| `thread.header` | `{ scope, store, thread, adapter, title, driver, executionLabel, description, botDisabled, members, switchPending, switchError, usage, usageSource, archived, canDelete, switchTarget, cancelSwitch, setArchived, fork, clear, remove, openScope, openMembers, openPolicy, openPersona, openTopic, openWorktree, openRoundtable, openTrace, openUsage }` |
+| `composer` | `{ scope, thread, draftKey, disabled, streaming, text, canSend, attachments, actions: { setText, insertText, focus, send, toggleExpanded, openAttachments, cancelQueued, stop, stopAll, commandsNeeded } }` |
+| `files.panel` | `{ store, scope, workspace, filesState, tab, showHidden, selectedFolder, loading, error, filesEnabled, gitEnabled, actions: { close, refresh, toggleHidden, setTab, openFile, openDiff, useFolderScope, clearFolderScope, clearSearch, showMore, enableFiles, createFile, mkdir } }` |
+| `git.panel` | `{ scope, thread, state, workspace, status, groups, branches, currentBranch, loading, branchLoading, error, operation, actions: { refresh, stage, unstage, untrack, discard, checkout, createBranch, openDiff, enableGit, dismissError } }` |
+| `terminal.view` | `{ scope, status, error, sessionId, role, viewerCount, canWrite, pluginMode, takingControl, keybarVisible, ctrlArmed, altArmed, keyboardInset, actions: { open, close, takeControl, copySelection, pasteClipboard, toggleKeybar, toggleModifier, sendKey, sendText } }` |
+| `desktop.view` | `{ scope, status, error, security, fit, smooth, actions: { open, close, submitCredentials, toggleSmooth, toggleFit, fullscreen } }` |
+| `bot.empty` | `{ scope, store, thread, disabled, title, description, starters, start }` |
+| `group.members` | `{ scope, store, thread, rows, members, round, description, busyMember, error, notice, interruptible, actions: { close, refresh, add, setEnabled, setRole, remove, stop, stopAll } }` |
+| `group.round-strip` | `{ scope, store, thread, round, progress, stateLabel, members, refresh }` |
 
 ### Failure isolation and recovery
 

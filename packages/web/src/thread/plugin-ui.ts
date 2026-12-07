@@ -1,4 +1,4 @@
-import { computed, effectScope, ref, type EffectScope } from "vue";
+import { computed, effectScope, ref, shallowRef, type EffectScope } from "vue";
 import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
@@ -49,6 +49,26 @@ export interface TimelineCardMatch {
   render: PluginRender;
 }
 
+export interface WorkbenchCommandRegistration {
+  /** Unique within the registering plugin. */
+  id: string;
+  label: string;
+  description?: string;
+  keywords?: string[];
+  category?: string;
+  shortcut?: string;
+  /** Higher priority commands appear first. */
+  priority?: number;
+  /** Receives the live workbench state; a throwing predicate hides only this command. */
+  when?: (state: WorkbenchState) => boolean;
+  run: (ctx: PluginRenderContext) => void | Promise<void>;
+}
+
+export interface WorkbenchCommandEntry extends WorkbenchCommandRegistration {
+  pluginId: string;
+  order: number;
+}
+
 export type PluginRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void);
 export type RootAppRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void) | Promise<void | (() => void)>;
 
@@ -79,6 +99,7 @@ export interface WorkbenchUI {
   registerThreadKind(registration: ThreadKindRegistration): () => void;
   registerTimelineCard(card: TimelineCardRegistration): () => void;
   registerCompletionProvider(registration: CompletionProviderRegistration): () => void;
+  registerCommand(command: WorkbenchCommandRegistration): () => void;
 }
 
 interface TimelineCardRecord extends TimelineCardRegistration {
@@ -101,6 +122,7 @@ interface ActivePlugin {
   cleanups: Array<() => void>;
   registrations: Registration[];
   timelineCards: TimelineCardRecord[];
+  commands: WorkbenchCommandEntry[];
   rootApp: RootAppTakeover | null;
   disposed: boolean;
 }
@@ -173,6 +195,7 @@ export class PluginUIHost {
   readonly activeView = ref<string | null>(null);
   readonly failures = ref<Array<{ pluginId: string; message: string }>>([]);
   readonly rootApp = ref<RootAppTakeover | null>(null);
+  readonly commands = shallowRef<WorkbenchCommandEntry[]>([]);
   readonly kindRegistry = new KindRegistry();
   readonly completionRegistry = new CompletionRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
@@ -187,6 +210,7 @@ export class PluginUIHost {
   private readonly channels = new Map<string, Registration[]>();
   private readonly timelineCards: TimelineCardRecord[] = [];
   private nextTimelineCardOrder = 0;
+  private nextCommandOrder = 0;
   private readonly listeners = new Map<string, Set<(payload?: unknown) => void>>();
   private readonly toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private nextToast = 0;
@@ -283,6 +307,7 @@ export class PluginUIHost {
       cleanups: [],
       registrations: [],
       timelineCards: [],
+      commands: [],
       rootApp: null,
       disposed: false,
     };
@@ -343,6 +368,7 @@ export class PluginUIHost {
       registration.runs.clear();
     }
     for (const card of record.timelineCards) this.removeTimelineCard(card);
+    for (const command of record.commands) this.removeCommand(command);
     for (const cleanup of record.cleanups.reverse()) {
       try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
     }
@@ -445,7 +471,66 @@ export class PluginUIHost {
         this.revision.value += 1;
         return unregister;
       },
+      registerCommand: (command) => this.registerCommand(record, command),
     };
+  }
+
+  private registerCommand(record: ActivePlugin, command: WorkbenchCommandRegistration): () => void {
+    if (this.safeMode || record.disposed) return () => {};
+    if (!command?.id || !command.label || typeof command.run !== "function") return () => {};
+    // Re-registering an id from the same plugin replaces its previous entry by
+    // identity, while a hot reload still removes the whole owner atomically.
+    for (const previous of [...record.commands]) {
+      if (previous.id === command.id) this.removeCommand(previous);
+    }
+    const entry: WorkbenchCommandEntry = {
+      ...command,
+      keywords: command.keywords ? [...command.keywords] : undefined,
+      pluginId: record.manifest.id,
+      order: ++this.nextCommandOrder,
+    };
+    record.commands.push(entry);
+    this.commands.value = [...this.commands.value, entry];
+    this.revision.value += 1;
+    return () => this.removeCommand(entry);
+  }
+
+  private removeCommand(command: WorkbenchCommandEntry): void {
+    if (!this.commands.value.includes(command)) return;
+    this.commands.value = this.commands.value.filter((entry) => entry !== command);
+    const record = this.active.get(command.pluginId);
+    if (record) record.commands = record.commands.filter((entry) => entry !== command);
+    this.revision.value += 1;
+  }
+
+  /** Sorted, condition-filtered commands for the palette. Predicate failures are isolated. */
+  visibleCommands(state: WorkbenchState): WorkbenchCommandEntry[] {
+    return this.commands.value
+      .filter((command) => {
+        if (!command.when) return true;
+        try {
+          return command.when(state) === true;
+        } catch (error) {
+          console.warn(`plugin command ${command.pluginId}/${command.id} predicate failed`, error);
+          return false;
+        }
+      })
+      .slice()
+      .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0) || left.order - right.order);
+  }
+
+  /** Run a palette command without letting a plugin failure break the panel. */
+  async runCommand(command: WorkbenchCommandEntry, ctx: PluginRenderContext): Promise<boolean> {
+    if (this.safeMode || this.disposed || !this.commands.value.includes(command)) return false;
+    try {
+      await command.run({ ...ctx, state: this.getState() });
+      return true;
+    } catch (error) {
+      console.error(`plugin command ${command.pluginId}/${command.id} failed`, error);
+      this.failures.value = [...this.failures.value, { pluginId: command.pluginId, message: errorText(error) }];
+      this.toast(`Plugin command “${command.label}” failed`, { pluginId: command.pluginId, tone: "error" });
+      return false;
+    }
   }
 
   private removeTimelineCard(card: TimelineCardRecord): void {
