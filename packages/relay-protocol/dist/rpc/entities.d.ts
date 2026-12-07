@@ -43,6 +43,7 @@ export declare const threadSchema: import("./schema.js").Schema<{
         memory: "on" | "off";
         isolation: "shared" | "dedicated" | "worktree";
     } & {}) | undefined;
+    settings?: Record<string, import("./schema.js").JsonValue> | undefined;
     executionDriver?: string | undefined;
     switchTarget?: ({
         agent: string;

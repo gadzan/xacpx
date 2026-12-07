@@ -82,6 +82,16 @@ describe("core RPC definitions", () => {
       .toEqual({ instanceId: "i1", name: "Gadzan-LEGION", online: true, capabilities: [] });
   });
 
+  test("thread output exposes persisted settings", () => {
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const thread = {
+      id: "t1", kind: "direct", status: "active", clearEpoch: 0, nextSeq: 0, revision: 1,
+      createdAt: timestamp, updatedAt: timestamp,
+      settings: { avatar: "new-avatar", instructions: "New rule", persona: "Reviewer" },
+    };
+    expect(CORE_RPCS["threads.get"].output.parse({ thread })).toEqual({ thread });
+  });
+
   test("remote agent output accepts discovery metadata", () => {
     expect(CORE_RPCS["remote.agents.list"].output.parse({ agents: [{
       name: "codex",

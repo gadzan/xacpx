@@ -116,6 +116,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -158,6 +159,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -196,6 +198,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -233,6 +236,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -281,6 +285,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -324,6 +329,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -359,6 +365,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
+        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;

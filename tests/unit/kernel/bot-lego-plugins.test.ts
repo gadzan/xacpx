@@ -278,6 +278,43 @@ describe("official Bot Lego plugins", () => {
     expect(prompts.at(-1)?.text).toBe("again");
   });
 
+  test("thread settings persist in DTOs and update the bot profile for the next turn", async () => {
+    const { boot, prompts } = await start();
+    const created = await boot.rpc.dispatch("plugin.persona_bot.create", {
+      name: "Editable",
+      agent: "alpha",
+      instructions: "Old rule",
+      avatar: "old-avatar",
+      title: "Editable bot",
+    }) as { thread: { id: string } };
+    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: created.thread.id, memory: "off" });
+
+    const current = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
+      thread: { revision: number };
+    };
+    const updated = await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1",
+      threadId: created.thread.id,
+      settings: { avatar: "new-avatar", instructions: "New rule" },
+      expectedRevision: current.thread.revision,
+    }) as { thread: { settings?: Record<string, unknown> } };
+    expect(updated.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule" });
+
+    const listed = await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as {
+      items: Array<{ id: string; settings?: Record<string, unknown> }>;
+    };
+    expect(listed.items.find((thread) => thread.id === created.thread.id)?.settings)
+      .toEqual({ avatar: "new-avatar", instructions: "New rule" });
+    const fetched = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
+      thread: { settings?: Record<string, unknown> };
+    };
+    expect(fetched.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule" });
+
+    await send(boot, created.thread.id, "hello", "settings-1");
+    expect(prompts.at(-1)?.text).toContain("New rule");
+    expect(prompts.at(-1)?.text).not.toContain("Old rule");
+  });
+
   test("persona create is atomic and its presets disappear with the plugin", async () => {
     const { boot } = await start();
     const presets = await boot.rpc.dispatch("plugin.persona_bot.presets", {}) as {

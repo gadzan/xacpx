@@ -35,6 +35,7 @@ export const threadSchema = s.object({
   profileId: idSchema.optional(),
   workspaceId: idSchema.optional(),
   policy: policySchema.optional(),
+  settings: s.record(s.json()).optional(),
   clearEpoch: revisionSchema,
   nextSeq: seqSchema,
   revision: revisionSchema,

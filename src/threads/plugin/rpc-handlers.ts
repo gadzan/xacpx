@@ -2,7 +2,7 @@ import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcO
 import { getAgentTemplate } from "../../config/agent-templates";
 import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
-import type { DbService } from "../db";
+import type { DbService, DbSession } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import type { Thread, ThreadService } from "../types";
@@ -123,14 +123,17 @@ export class ThreadRpcHandlers {
     const rest = Object.fromEntries(Object.entries(settings).filter(([key]) => key !== "clear"));
     if (input.title !== undefined || Object.keys(rest).length > 0) {
       thread = this.deps.db.transaction((db) => {
-        const policy = { ...thread.policy, ...(Object.keys(rest).length > 0 ? { settings: rest } : {}) };
+        const timestamp = now();
+        const nextSettings = { ...recordValue(thread.policy.settings), ...rest };
+        const policy = { ...thread.policy, ...(Object.keys(rest).length > 0 ? { settings: nextSettings } : {}) };
         const changed = db.run(
           `UPDATE threads SET title = ?, policy_json = ?, revision = revision + 1, updated_at = ?
            WHERE id = ? AND revision = ?`,
-          [input.title ?? thread.title, JSON.stringify(policy), now(), thread.id, thread.revision],
+          [input.title ?? thread.title, JSON.stringify(policy), timestamp, thread.id, thread.revision],
         );
         if (Number(changed.changes) !== 1) throw new RpcError("revision-conflict", "thread revision changed");
-        return { ...thread, title: input.title ?? thread.title, policy, revision: thread.revision + 1, updatedAt: now() };
+        this.syncLeadProfile(db, thread.id, rest, timestamp);
+        return { ...thread, title: input.title ?? thread.title, policy, revision: thread.revision + 1, updatedAt: timestamp };
       });
       thread = this.appendLifecycle(thread, "thread.updated", { title: input.title, settings: rest });
     }
@@ -487,6 +490,25 @@ export class ThreadRpcHandlers {
   private threadOutput(thread: Thread) {
     const profileId = this.deps.db.transaction((db) => firstProfileId(db, thread.id), "deferred");
     return toRpcThread(thread, profileId);
+  }
+  private syncLeadProfile(db: DbSession, threadId: string, settings: Record<string, unknown>, timestamp: string): void {
+    const profileId = firstProfileId(db, threadId);
+    if (!profileId) return;
+    const columns: string[] = [];
+    const params: Array<string | null> = [];
+    for (const key of ["persona", "instructions"] as const) {
+      if (!Object.hasOwn(settings, key)) continue;
+      const value = settings[key];
+      if (value !== null && typeof value !== "string") continue;
+      columns.push(`${key} = ?`);
+      params.push(value);
+    }
+    if (Object.hasOwn(settings, "avatar")) {
+      columns.push("avatar = ?");
+      params.push(settings.avatar === undefined ? null : JSON.stringify(settings.avatar));
+    }
+    if (columns.length === 0) return;
+    db.run(`UPDATE profiles SET ${columns.join(", ")}, updated_at = ? WHERE id = ?`, [...params, timestamp, profileId]);
   }
   private assertRevision(thread: Thread, expected: number | undefined): void {
     if (expected !== undefined && expected !== thread.revision) {

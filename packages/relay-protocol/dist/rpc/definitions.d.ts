@@ -43,6 +43,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -86,6 +87,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -125,6 +127,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -163,6 +166,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -213,6 +217,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -257,6 +262,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -293,6 +299,7 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
+            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
