@@ -7,6 +7,9 @@ export interface RemoteAgent {
   /** Declared by the execution machine. A local same-named agent is never a fallback. */
   driver?: string;
   workspaces?: readonly string[];
+  configured?: boolean;
+  installed?: "builtin" | "yes" | "unknown";
+  modelCandidates?: readonly string[];
 }
 
 export interface RemotePluginOptions {
@@ -59,6 +62,9 @@ export const remotePlugin: KernelPlugin<RemotePluginOptions> = (ctx, options = {
           name: agent.name,
           driver: agent.driver!,
           ...(agent.workspaces ? { workspaces: [...agent.workspaces] } : {}),
+          ...(agent.configured !== undefined ? { configured: agent.configured } : {}),
+          ...(agent.installed !== undefined ? { installed: agent.installed } : {}),
+          ...(agent.modelCandidates ? { modelCandidates: [...agent.modelCandidates] } : {}),
         })),
     };
   });

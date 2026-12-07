@@ -24,10 +24,14 @@ function switchTarget(value: unknown): SwitchTarget | undefined {
 export function toRpcThread(thread: Thread, profileId?: string): RpcThread {
   const status = thread.archived ? "archived" : thread.policy.status === "deleting" ? "deleting" : "active";
   const target = switchTarget(thread.switchTarget);
+  const settings = typeof thread.policy.settings === "object" && thread.policy.settings !== null && !Array.isArray(thread.policy.settings)
+    ? thread.policy.settings as NonNullable<RpcThread["settings"]>
+    : undefined;
   return {
     id: thread.id, kind: thread.kind, ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
     title: thread.title, status, ...(profileId ? { profileId } : {}), workspaceId: thread.workspaceId,
     policy: toRpcPolicy(thread.policy), clearEpoch: thread.clearEpoch, nextSeq: thread.nextSeq, revision: thread.revision,
+    ...(settings && Object.keys(settings).length > 0 ? { settings } : {}),
     ...(thread.executionInstanceId ? { executionInstanceId: thread.executionInstanceId } : {}),
     ...(thread.executionDriver ? { executionDriver: thread.executionDriver } : {}),
     ...(target ? { switchTarget: target } : {}), createdAt: thread.createdAt, updatedAt: thread.updatedAt,

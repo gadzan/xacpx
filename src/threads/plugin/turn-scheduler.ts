@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
+import { getAgentTemplate } from "../../config/agent-templates";
+import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command";
+import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
 import type { DbService } from "../db";
 import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem } from "../types";
@@ -30,6 +33,8 @@ export interface SchedulerOptions extends TurnSchedulerConfig {
   ctx: Context; db: DbService; threads: ThreadService; runtime?: SchedulerRuntime; instanceId: string;
   /** Live owner identity; the constructor-time `instanceId` is the fallback. */
   getInstanceId?: () => string;
+  config?: AppConfig;
+  runtimeRoot?: string;
 }
 interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
@@ -254,6 +259,15 @@ export class TurnScheduler {
       const currentInstanceId = this.currentInstanceId();
       const normalizedTargetInstanceId = targetInstanceId === "local" ? currentInstanceId : targetInstanceId;
       const remoteExecution = normalizedTargetInstanceId !== undefined && normalizedTargetInstanceId !== currentInstanceId;
+      const agentName = typeof target.agent === "string" ? target.agent : member.profile.agent;
+      const agentConfig = this.options.config?.agents?.[agentName];
+      const template = agentConfig ?? getAgentTemplate(agentName);
+      const driver = remoteExecution ? undefined : agentConfig?.driver ?? template?.driver ?? member.profile.driver ?? thread.executionDriver ?? agentName;
+      const launch = remoteExecution
+        ? undefined
+        : resolveConfiguredAgentLaunch(template ?? { driver: driver ?? agentName }, this.options.config?.transport, {
+            ...(this.options.runtimeRoot ? { runtimeRoot: this.options.runtimeRoot } : {}),
+          });
       return {
         thread, turn: foundTurn, attempt: foundAttempt, runtime,
         instanceId: this.normalizeInstance(
@@ -265,8 +279,13 @@ export class TurnScheduler {
           round: work.round, createdAt: work.created_at, updatedAt: work.updated_at,
         },
         input: {
-          agent: typeof target.agent === "string" ? target.agent : member.profile.agent,
-          driver: remoteExecution ? undefined : thread.executionDriver ?? member.profile.driver,
+          agent: agentName,
+          driver,
+          ...(launch?.agentCommand ? { agentCommand: launch.agentCommand } : {}),
+          ...(launch?.acpxAgent ? { acpxAgent: launch.acpxAgent } : {}),
+          ...(launch?.rawCommand ? { rawCommand: launch.rawCommand } : {}),
+          ...(launch?.agentArgv ? { agentArgv: [...launch.agentArgv] } : {}),
+          ...(template?.settingsPolicy ? { settingsPolicy: template.settingsPolicy } : {}),
           cwd: ws?.path ?? process.cwd(), name: sessionId, logicalSessionId: sessionId,
           ...(typeof target.model === "string" ? { model: target.model } : member.profile.model ? { model: member.profile.model } : {}),
           ...(typeof target.effort === "string" ? { effort: target.effort } : member.profile.effort ? { effort: member.profile.effort } : {}),

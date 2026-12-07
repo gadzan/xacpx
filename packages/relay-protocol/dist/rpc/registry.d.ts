@@ -62,6 +62,7 @@ export declare const realtimeEventSchema: Schema<({
         online: boolean;
         capabilities: string[];
     } & {
+        name?: string | undefined;
         driver?: string | undefined;
     };
     type: "runtime.status";
@@ -123,6 +124,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     kind: "session" | "direct" | "group" | "topic";
@@ -165,6 +167,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -203,6 +206,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     archived: boolean;
@@ -240,6 +244,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -288,6 +293,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -331,6 +337,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     revision: number;
@@ -366,6 +373,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -660,6 +668,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         online: boolean;
         capabilities: string[];
     } & {
+        name?: string | undefined;
         driver?: string | undefined;
     };
 } & {}>> | RpcDefinition<Schema<{} & {
@@ -670,6 +679,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         online: boolean;
         capabilities: string[];
     } & {
+        name?: string | undefined;
         driver?: string | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
@@ -680,6 +690,9 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
         driver: string;
     } & {
         workspaces?: string[] | undefined;
+        configured?: boolean | undefined;
+        installed?: "builtin" | "yes" | "unknown" | undefined;
+        modelCandidates?: string[] | undefined;
     })[];
 } & {}>> | RpcDefinition<Schema<{
     instanceId: string;

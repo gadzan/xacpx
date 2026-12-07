@@ -223,13 +223,13 @@ test("POST /api/rpc remote.instances.list aggregates only the logged-in account"
     expect(response.status).toBe(200);
     const body = await response.json() as {
       ok: boolean;
-      data: { instances: Array<{ instanceId: string; online: boolean; capabilities: string[] }> };
+      data: { instances: Array<{ instanceId: string; name?: string; online: boolean; capabilities: string[] }> };
     };
     expect(body.ok).toBe(true);
     expect(body.data.instances).toHaveLength(2);
     expect(body.data.instances).toEqual(expect.arrayContaining([
-      { instanceId: a1, online: true, capabilities: ["terminal", "desktop"] },
-      { instanceId: a2, online: true, capabilities: ["webShell"] },
+      { instanceId: a1, name: "a-1", online: true, capabilities: ["terminal", "desktop"] },
+      { instanceId: a2, name: "a-2", online: true, capabilities: ["webShell"] },
     ]));
     expect(body.data.instances.map((instance) => instance.instanceId)).not.toContain(b1);
   } finally {

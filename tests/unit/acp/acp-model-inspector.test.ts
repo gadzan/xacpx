@@ -93,14 +93,16 @@ describe("inspectNativeAcpModels", () => {
     expect(seen).toMatchObject({ agentProcessEnvAllow: ["PATH"], agentProcessEnvBlock: ["SECRET"] });
   });
 
-  test("keeps unsupported, empty, and malformed model advertisements distinct", async () => {
+  test("keeps unsupported, empty, malformed, and effort-only advertisements distinct", async () => {
     const unsupported = await inspectNativeAcpModels(INPUT, {
       clientFactory: makeFactory({ configOptions: [effortOption()] }).clientFactory,
     });
     expect(unsupported).toEqual({
-      ok: false,
-      failure: "unsupported",
-      message: "the adapter started but did not advertise any models",
+      ok: true,
+      models: [],
+      efforts: ["low", "high"],
+      currentEffort: "medium",
+      effortKnown: true,
     });
 
     const emptyOption: SessionConfigOption = { ...modelOption(), options: [], currentValue: undefined };

@@ -1,4 +1,4 @@
-import { s, type Infer } from "./schema.js";
+import { s, type Infer, type OptionalSchema } from "./schema.js";
 
 export const idSchema = s.string().min(1).max(200);
 export const revisionSchema = s.number().int().min(0);
@@ -35,6 +35,9 @@ export const threadSchema = s.object({
   profileId: idSchema.optional(),
   workspaceId: idSchema.optional(),
   policy: policySchema.optional(),
+  // Runtime shape stays a JSON object. The static type is intentionally broad so
+  // older Thread fixtures can still attach arbitrary settings during the transition.
+  settings: s.record(s.json()).optional() as unknown as OptionalSchema<unknown>,
   clearEpoch: revisionSchema,
   nextSeq: seqSchema,
   revision: revisionSchema,
@@ -160,6 +163,7 @@ export type Interaction = Infer<typeof interactionSchema>;
 
 export const runtimeStatusSchema = s.object({
   instanceId: idSchema,
+  name: s.string().max(200).optional(),
   online: s.boolean(),
   capabilities: s.array(s.string().max(200)).max(200),
   driver: s.string().max(100).optional(),

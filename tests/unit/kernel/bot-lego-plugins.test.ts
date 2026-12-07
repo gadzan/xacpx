@@ -278,6 +278,120 @@ describe("official Bot Lego plugins", () => {
     expect(prompts.at(-1)?.text).toBe("again");
   });
 
+  test("thread settings persist in DTOs and drive the next turn", async () => {
+    const { boot, prompts } = await start();
+    const created = await boot.rpc.dispatch("plugin.persona_bot.create", {
+      name: "Editable",
+      agent: "alpha",
+      instructions: "Old rule",
+      avatar: "old-avatar",
+      title: "Editable bot",
+    }) as { thread: { id: string } };
+    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: created.thread.id, memory: "off" });
+
+    const current = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
+      thread: { revision: number };
+    };
+    const updated = await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1",
+      threadId: created.thread.id,
+      settings: { avatar: "new-avatar", instructions: "New rule" },
+      expectedRevision: current.thread.revision,
+    }) as { thread: { settings?: Record<string, unknown> } };
+    expect(updated.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule" });
+
+    const listed = await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as {
+      items: Array<{ id: string; settings?: Record<string, unknown> }>;
+    };
+    expect(listed.items.find((thread) => thread.id === created.thread.id)?.settings)
+      .toEqual({ avatar: "new-avatar", instructions: "New rule" });
+    const fetched = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: created.thread.id }) as {
+      thread: { settings?: Record<string, unknown> };
+    };
+    expect(fetched.thread.settings).toEqual({ avatar: "new-avatar", instructions: "New rule" });
+
+    await send(boot, created.thread.id, "hello", "settings-1");
+    expect(prompts.at(-1)?.text).toContain("New rule");
+    expect(prompts.at(-1)?.text).not.toContain("Old rule");
+  });
+
+  test("thread settings isolate instructions between direct bots sharing a profile", async () => {
+    const { boot, prompts } = await start();
+    const create = async (title: string) => (await boot.rpc.dispatch("threads.create", {
+      instanceId: "i1", kind: "direct", agent: "codex", title,
+    }) as { thread: { id: string } }).thread;
+    const first = await create("Bot A");
+    const second = await create("Bot B");
+    const [firstMember, secondMember] = [
+      (await listMembers(boot, first.id))[0]!,
+      (await listMembers(boot, second.id))[0]!,
+    ];
+    expect(firstMember.profileId).toBe(secondMember.profileId);
+    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: first.id, memory: "off" });
+    await boot.rpc.dispatch("policies.update", { instanceId: "i1", threadId: second.id, memory: "off" });
+
+    const current = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: first.id }) as {
+      thread: { revision: number };
+    };
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1",
+      threadId: first.id,
+      settings: { persona: "Only A", instructions: "ONLY_A" },
+      expectedRevision: current.thread.revision,
+    });
+
+    await send(boot, first.id, "hello A", "shared-profile-a");
+    expect(prompts.at(-1)?.text).toContain("ONLY_A");
+    expect(prompts.at(-1)?.text).toContain("[BOT PERSONA — Only A]");
+
+    await send(boot, second.id, "hello B", "shared-profile-b");
+    expect(prompts.at(-1)?.text).toBe("hello B");
+    expect(prompts.at(-1)?.text).not.toContain("ONLY_A");
+  });
+
+  test("group thread settings carry each enabled member's avatar and profile", async () => {
+    const { boot } = await start();
+    const first = await boot.rpc.dispatch("plugin.persona_bot.create", {
+      name: "Bot A", agent: "codex", avatar: "profile-a", title: "Bot A",
+    }) as { thread: { id: string }; members: Array<{ profileId: string }> };
+    const second = await boot.rpc.dispatch("plugin.persona_bot.create", {
+      name: "Bot B", agent: "codex", avatar: "profile-b", title: "Bot B",
+    }) as { thread: { id: string }; members: Array<{ profileId: string }> };
+    const current = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: first.thread.id }) as {
+      thread: { revision: number };
+    };
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId: first.thread.id, settings: { avatar: "thread-a" }, expectedRevision: current.thread.revision,
+    });
+
+    const group = await boot.rpc.dispatch("plugin.group.create", {
+      title: "Avatar Group",
+      members: [
+        { profileId: first.members[0]!.profileId, role: "lead" },
+        { profileId: second.members[0]!.profileId, role: "member" },
+      ],
+    }) as { thread: { id: string } };
+    const groupCurrent = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: group.thread.id }) as {
+      thread: { revision: number };
+    };
+    await boot.rpc.dispatch("threads.update", {
+      instanceId: "i1", threadId: group.thread.id, settings: { custom: "keep" }, expectedRevision: groupCurrent.thread.revision,
+    });
+    const listed = await boot.rpc.dispatch("threads.list", { instanceId: "i1" }) as {
+      items: Array<{ id: string; settings?: Record<string, unknown> }>;
+    };
+    const row = listed.items.find((thread) => thread.id === group.thread.id);
+    expect(row?.settings?.custom).toBe("keep");
+    expect(row?.settings?.members).toEqual([
+      expect.objectContaining({ profileId: first.members[0]!.profileId, name: "Bot A", driver: "codex", role: "lead", avatar: "thread-a" }),
+      expect.objectContaining({ profileId: second.members[0]!.profileId, name: "Bot B", driver: "codex", role: "member", avatar: "profile-b" }),
+    ]);
+    const fetched = await boot.rpc.dispatch("threads.get", { instanceId: "i1", threadId: group.thread.id }) as {
+      thread: { settings?: Record<string, unknown> };
+    };
+    expect(fetched.thread.settings?.members).toEqual(row?.settings?.members);
+  });
+
   test("persona create is atomic and its presets disappear with the plugin", async () => {
     const { boot } = await start();
     const presets = await boot.rpc.dispatch("plugin.persona_bot.presets", {}) as {

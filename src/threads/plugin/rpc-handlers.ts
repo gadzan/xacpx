@@ -1,6 +1,8 @@
-import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcOutput, type Policy, type SwitchTarget } from "@ganglion/xacpx-relay-protocol";
+import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcOutput, type JsonValue, type Policy, type SwitchTarget } from "@ganglion/xacpx-relay-protocol";
+import { getAgentTemplate } from "../../config/agent-templates";
+import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
-import type { DbService } from "../db";
+import type { DbService, DbSession } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import type { Thread, ThreadService } from "../types";
@@ -15,6 +17,7 @@ export interface ThreadRpcDependencies {
   threads: ThreadService;
   instanceId: string;
   getInstanceId?: () => string;
+  config?: AppConfig;
   scheduler?: TurnScheduler;
 }
 const now = (): string => new Date().toISOString();
@@ -76,6 +79,8 @@ export class ThreadRpcHandlers {
     const instanceId = this.normalizeInstance(input.instanceId)!;
     const workspaceId = input.workspace ?? `ws_${instanceId}`;
     const profileId = input.botId ?? input.agent;
+    const agentName = input.agent ?? "codex";
+    const driver = this.deps.config?.agents?.[agentName]?.driver ?? getAgentTemplate(agentName)?.driver ?? "codex";
     const bundle = this.deps.threads.createBundle({
       ownerInstanceId: instanceId,
       thread: {
@@ -99,8 +104,8 @@ export class ThreadRpcHandlers {
             ensure: {
               id: profileId,
               name: profileId,
-              agent: input.agent ?? "codex",
-              driver: "codex",
+              agent: agentName,
+              driver,
             },
           },
           role: "lead",
@@ -118,14 +123,16 @@ export class ThreadRpcHandlers {
     const rest = Object.fromEntries(Object.entries(settings).filter(([key]) => key !== "clear"));
     if (input.title !== undefined || Object.keys(rest).length > 0) {
       thread = this.deps.db.transaction((db) => {
-        const policy = { ...thread.policy, ...(Object.keys(rest).length > 0 ? { settings: rest } : {}) };
+        const timestamp = now();
+        const nextSettings = { ...recordValue(thread.policy.settings), ...rest };
+        const policy = { ...thread.policy, ...(Object.keys(rest).length > 0 ? { settings: nextSettings } : {}) };
         const changed = db.run(
           `UPDATE threads SET title = ?, policy_json = ?, revision = revision + 1, updated_at = ?
            WHERE id = ? AND revision = ?`,
-          [input.title ?? thread.title, JSON.stringify(policy), now(), thread.id, thread.revision],
+          [input.title ?? thread.title, JSON.stringify(policy), timestamp, thread.id, thread.revision],
         );
         if (Number(changed.changes) !== 1) throw new RpcError("revision-conflict", "thread revision changed");
-        return { ...thread, title: input.title ?? thread.title, policy, revision: thread.revision + 1, updatedAt: now() };
+        return { ...thread, title: input.title ?? thread.title, policy, revision: thread.revision + 1, updatedAt: timestamp };
       });
       thread = this.appendLifecycle(thread, "thread.updated", { title: input.title, settings: rest });
     }
@@ -480,8 +487,52 @@ export class ThreadRpcHandlers {
       : { ...target, executionInstanceId };
   }
   private threadOutput(thread: Thread) {
-    const profileId = this.deps.db.transaction((db) => firstProfileId(db, thread.id), "deferred");
-    return toRpcThread(thread, profileId);
+    return this.deps.db.transaction((db) => {
+      const output = toRpcThread(thread, firstProfileId(db, thread.id));
+      if (thread.kind !== "group") return output;
+      return { ...output, settings: { ...recordValue(output.settings), members: this.groupMembers(db, thread.id) } };
+    }, "deferred");
+  }
+  private groupMembers(db: DbSession, threadId: string): JsonValue[] {
+    const rows = db.all<{ member_id: string; role: string; profile_id: string; name: string; driver: string; avatar: string | null }>(
+      `SELECT m.id AS member_id, m.role, p.id AS profile_id, p.name, p.driver, p.avatar
+       FROM members m JOIN profiles p ON p.id = m.profile_id
+       WHERE m.thread_id = ? AND m.enabled = 1
+       ORDER BY CASE m.role WHEN 'lead' THEN 0 ELSE 1 END, m.id`,
+      [threadId],
+    );
+    if (rows.length === 0) return [];
+    const profileIds = [...new Set(rows.map((row) => row.profile_id))];
+    const direct = db.all<{ profile_id: string; policy_json: string }>(
+      `SELECT m.profile_id, t.policy_json
+       FROM threads t JOIN members m ON m.thread_id = t.id
+       WHERE t.kind = 'direct' AND m.role = 'lead' AND m.enabled = 1
+         AND m.profile_id IN (${profileIds.map(() => "?").join(",")})
+       ORDER BY t.updated_at DESC, t.id DESC`,
+      profileIds,
+    );
+    const directSettings = new Map<string, { found: boolean; avatar?: JsonValue }>();
+    for (const row of direct) {
+      if (directSettings.has(row.profile_id)) continue;
+      const settings = recordValue(recordValue(JSON.parse(row.policy_json)).settings);
+      directSettings.set(row.profile_id, Object.hasOwn(settings, "avatar")
+        ? { found: true, avatar: settings.avatar as JsonValue }
+        : { found: false });
+    }
+    return rows.map((row) => {
+      const direct = directSettings.get(row.profile_id);
+      const avatar = direct?.found
+        ? direct.avatar
+        : row.avatar === null ? undefined : JSON.parse(row.avatar) as JsonValue;
+      return {
+        id: row.member_id,
+        profileId: row.profile_id,
+        name: row.name,
+        driver: row.driver,
+        role: row.role,
+        ...(avatar === undefined ? {} : { avatar }),
+      };
+    });
   }
   private assertRevision(thread: Thread, expected: number | undefined): void {
     if (expected !== undefined && expected !== thread.revision) {

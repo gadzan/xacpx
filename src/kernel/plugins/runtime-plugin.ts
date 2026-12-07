@@ -43,16 +43,23 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
     agent: string;
     workspace: string;
   }): Promise<AgentCapabilityProbeResult> => {
-    const request: AgentCapabilityProbeRequest = {
-      agent: input.agent,
-      cwd: await cwdFor(input.workspace),
-      ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
-    };
+    const requestedInstanceId = input.executionInstanceId === "local" ? options.instanceId : input.executionInstanceId;
+    if (requestedInstanceId && options.instanceId && requestedInstanceId !== options.instanceId) {
+      throw new RpcError("remote-unavailable", "capability probing must run on the target execution instance");
+    }
     try {
+      const request: AgentCapabilityProbeRequest = {
+        agent: input.agent,
+        cwd: await cwdFor(input.workspace),
+        ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
+      };
       if (options.probe) return await options.probe(request);
       if (engine.probeAgentCapabilities) return await engine.probeAgentCapabilities(request);
       return { ok: false, failure: "unsupported", message: "this runtime has no cold capability probe" };
     } catch (error) {
+      if ((error as { code?: unknown }).code === "remote-unavailable") {
+        throw new RpcError("remote-unavailable", messageOf(error));
+      }
       return { ok: false, failure: "transport", message: messageOf(error) };
     }
   };
@@ -65,7 +72,7 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
       models: result.models.map((model) => ({
         modelId: model.modelId,
         ...(model.name ? { name: model.name } : {}),
-        source: "probe",
+        source: model.source ?? "probe",
       })),
     };
   });
@@ -88,7 +95,7 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
       models: result.models.map((model) => ({
         modelId: model.modelId,
         ...(model.name ? { name: model.name } : {}),
-        source: "probe",
+        source: model.source ?? "probe",
       })),
       efforts: {
         available: result.efforts,
