@@ -1,0 +1,67 @@
+import type { Context } from "../../context.js";
+import type { KernelPluginDefinition } from "../../plugin-host.js";
+import { botLifecyclePlugin, type BotLifecyclePluginOptions } from "./bot-lifecycle-plugin.js";
+import { groupOrchestratorPlugin, type GroupOrchestratorPluginOptions } from "./group-orchestrator-plugin.js";
+import { topicManagerPlugin, type TopicManagerPluginOptions } from "./topic-manager-plugin.js";
+import { tracePlugin, type TracePluginOptions } from "./trace-plugin.js";
+import {
+  BOT_LIFECYCLE_PLUGIN_ID, GROUP_ORCHESTRATOR_PLUGIN_ID, TOPIC_MANAGER_PLUGIN_ID, TRACE_PLUGIN_ID, WORKTREE_PLUGIN_ID,
+} from "./ids.js";
+import { worktreePlugin, type WorktreePluginOptions } from "./worktree-plugin.js";
+
+export {
+  BOT_LIFECYCLE_PLUGIN_ID, GROUP_ORCHESTRATOR_PLUGIN_ID, OFFICIAL_WAVE3_PLUGIN_IDS, TOPIC_MANAGER_PLUGIN_ID,
+  TRACE_PLUGIN_ID, WORKTREE_PLUGIN_ID,
+} from "./ids.js";
+
+export interface OfficialWave3PluginsOptions {
+  getInstanceId?: () => string;
+  stateDir: string;
+}
+
+/** Wave 3 lifecycle, orchestration, topic, worktree and trace blocks. */
+export function officialWave3PluginDefinitions(options: OfficialWave3PluginsOptions): KernelPluginDefinition[] {
+  const common = { getInstanceId: options.getInstanceId, stateDir: options.stateDir };
+  const botLifecycle = Object.assign(
+    (ctx: Context) => botLifecyclePlugin(ctx, common satisfies BotLifecyclePluginOptions),
+    { inject: botLifecyclePlugin.inject },
+  );
+  const groupOrchestrator = Object.assign(
+    (ctx: Context) => groupOrchestratorPlugin(ctx, common satisfies GroupOrchestratorPluginOptions),
+    { inject: groupOrchestratorPlugin.inject },
+  );
+  const topicManager = Object.assign(
+    (ctx: Context) => topicManagerPlugin(ctx, common satisfies TopicManagerPluginOptions),
+    { inject: topicManagerPlugin.inject },
+  );
+  const worktree = Object.assign(
+    (ctx: Context) => worktreePlugin(ctx, common satisfies WorktreePluginOptions),
+    { inject: worktreePlugin.inject },
+  );
+  const trace = Object.assign(
+    (ctx: Context) => tracePlugin(ctx, common satisfies TracePluginOptions),
+    { inject: tracePlugin.inject },
+  );
+  return [
+    {
+      id: BOT_LIFECYCLE_PLUGIN_ID, name: "Bot Lifecycle", version: "1.0.0", component: botLifecycle,
+      rpcPrefixes: ["plugin.bots."],
+    },
+    {
+      id: GROUP_ORCHESTRATOR_PLUGIN_ID, name: "Group Orchestrator", version: "1.0.0", component: groupOrchestrator,
+      rpcPrefixes: ["plugin.groups."],
+    },
+    {
+      id: TOPIC_MANAGER_PLUGIN_ID, name: "Topic Manager", version: "1.0.0", component: topicManager,
+      rpcPrefixes: ["plugin.topics."],
+    },
+    {
+      id: WORKTREE_PLUGIN_ID, name: "Worktree", version: "1.0.0", component: worktree,
+      rpcPrefixes: ["plugin.worktree."],
+    },
+    {
+      id: TRACE_PLUGIN_ID, name: "Trace", version: "1.0.0", component: trace,
+      rpcPrefixes: ["plugin.trace."],
+    },
+  ];
+}

@@ -52,6 +52,11 @@ describe("RpcRegistry", () => {
     expect(manifest[0]!.output).toMatchObject({ type: "object", additionalProperties: false });
     dispose();
     expect(registry.listManifest()).toEqual([]);
+
+    const camel = defineRpc("plugin.acme.runDetail", "plugin.acme", s.object({}), s.object({}));
+    const disposeCamel = registry.register(camel, () => ({}));
+    expect(registry.listManifest()[0]).toMatchObject({ name: "plugin.acme.runDetail" });
+    disposeCamel();
   });
 
   test("rejects invalid RPC names", () => {

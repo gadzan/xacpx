@@ -273,6 +273,8 @@ export interface RouteInput {
 
 export interface RouteDecision {
   memberIds: string[];
+  /** Roundtable rounds; each round creates one work item per selected member. */
+  rounds?: number;
   /** Members the routing snapshot offered; a decision may not name anyone else. */
   candidateMemberIds?: readonly string[];
 }
@@ -370,6 +372,10 @@ export interface ThreadAfterTurnEvent extends PluginTurnScope {
   status: "completed" | "cancelled" | "failed" | "indeterminate";
   resultSeq?: number;
   text?: string;
+}
+
+export interface ThreadWorkItemSettledEvent extends PluginTurnScope {
+  status: "completed" | "cancelled" | "failed" | "indeterminate";
 }
 
 export interface ThreadMemorySnapshot {

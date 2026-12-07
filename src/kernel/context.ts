@@ -40,6 +40,7 @@ declare module "cordis" {
     "thread/turn.before"(event: ThreadTurnBeforeEvent): void | Promise<void>;
     "thread/route"(event: ThreadRouteEvent): ThreadRouteDecision | void | Promise<ThreadRouteDecision | void>;
     "thread/after-turn"(event: ThreadAfterTurnEvent): void | Promise<void>;
+    "thread/work-item.settled"(event: import("../threads/types.js").ThreadWorkItemSettledEvent): void | Promise<void>;
     /** Bridge for legacy data-shaped channel plugins until Wave 2B wires them. */
     "channel/register"(channels: readonly unknown[]): void;
     "plugins.changed"(plugin: PluginManifest): void;

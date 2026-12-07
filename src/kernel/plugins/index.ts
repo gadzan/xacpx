@@ -31,6 +31,15 @@ export { settingsPlugin } from "./settings-plugin.js";
 export type { SettingsPluginOptions, SettingsScope, SettingsStore } from "./settings-plugin.js";
 export { usagePlugin } from "./usage-plugin.js";
 export type { UsagePluginOptions } from "./usage-plugin.js";
+export {
+  BOT_LIFECYCLE_PLUGIN_ID,
+  GROUP_ORCHESTRATOR_PLUGIN_ID,
+  OFFICIAL_WAVE3_PLUGIN_IDS,
+  TOPIC_MANAGER_PLUGIN_ID,
+  TRACE_PLUGIN_ID,
+  WORKTREE_PLUGIN_ID,
+  officialWave3PluginDefinitions,
+} from "./wave3/index.js";
 export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";

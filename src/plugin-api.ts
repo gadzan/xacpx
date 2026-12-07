@@ -230,9 +230,19 @@ export type {
   AttachmentValidatorExtension,
   NativeSessionScanInput,
   NativeSessionScannerExtension,
+  RoundtablePlan,
+  RoundtablePlanInput,
+  RoundtablePlannerExtension,
+  ThreadDispatchGuardExtension,
+  ThreadDispatchGuardInput,
+  TraceProjectionExtension,
+  TraceProjectionInput,
   UsageCalculatorExtension,
   UsageExtensionInput,
   UsageSnapshot,
+  WorktreePolicyDecision,
+  WorktreePolicyExtension,
+  WorktreePolicyInput,
 } from "./kernel/extensions.js";
 export { KernelExtensionRegistry } from "./kernel/extensions.js";
 // Bot capability pluginization Phase 1: the extension points a block composes

@@ -2,6 +2,7 @@ import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcO
 import { getAgentTemplate } from "../../config/agent-templates";
 import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
+import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { DbService, DbSession } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
@@ -213,6 +214,11 @@ export class ThreadRpcHandlers {
   }
   private async sendTurn(input: CoreRpcInput<"turns.send">): Promise<CoreRpcOutput<"turns.send">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
+    const extensions = this.deps.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+    await extensions?.validateThreadDispatch({
+      instanceId: input.instanceId, threadId: thread.id, kind: thread.kind,
+      policy: thread.policy as Record<string, unknown>, text: input.text,
+    });
     await this.validateAttachments(thread, input.attachments);
     const switchTarget = recordValue(thread.switchTarget);
     const target = this.normalizeTarget(input.target ?? (typeof switchTarget.agent === "string" ? switchTarget as SwitchTarget : undefined));
