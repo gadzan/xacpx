@@ -10,7 +10,7 @@ import type {
   Workspace,
 } from "@ganglion/xacpx-relay-protocol";
 import { createThreadClient, type ThreadClient, type ThreadTransport } from "../../thread/client";
-import type { RpcRouting } from "../../thread/transport";
+import type { ConnectionLifecycleState, RpcRouting } from "../../thread/transport";
 
 export function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
   const now = "2026-12-04T00:00:00.000Z";
@@ -128,6 +128,7 @@ export interface FakeThreadClient {
   emit(event: RealtimeEvent): void;
   subscribed(): boolean;
   reconnect(): void;
+  connection(state: ConnectionLifecycleState): void;
   unauthorized(): void;
   tokens: Array<string | undefined>;
 }
@@ -138,13 +139,15 @@ export interface FakeThreadHost {
 }
 
 export function fakeClient(
-  handlers: Record<string, (input: unknown) => unknown>,
+  handlers: Record<string, (input: unknown, routing?: RpcRouting) => unknown>,
   host: FakeThreadHost = {},
 ): FakeThreadClient {
   const calls: RpcCall[] = [];
   let listener: ((event: RealtimeEvent) => void) | null = null;
   const reconnectHandlers = new Set<() => void>();
   const unauthorizedHandlers = new Set<() => void>();
+  const connectionHandlers = new Set<(state: ConnectionLifecycleState) => void>();
+  let connectionState: ConnectionLifecycleState = "open";
   const tokens: Array<string | undefined> = [];
   const transport: ThreadTransport = {
     ...(host.config ? { config: host.config } : {}),
@@ -153,7 +156,7 @@ export function fakeClient(
       calls.push({ name, input, ...(routing ? { routing } : {}) });
       const handler = handlers[name];
       if (!handler) throw new Error(`unhandled RPC ${name}`);
-      return handler(input);
+      return handler(input, routing);
     },
     subscribe(next) {
       listener = next;
@@ -162,6 +165,11 @@ export function fakeClient(
     onReconnect(handler) {
       reconnectHandlers.add(handler);
       return () => { reconnectHandlers.delete(handler); };
+    },
+    onConnectionState(handler) {
+      connectionHandlers.add(handler);
+      handler(connectionState);
+      return () => { connectionHandlers.delete(handler); };
     },
     onUnauthorized(handler) {
       unauthorizedHandlers.add(handler);
@@ -176,6 +184,10 @@ export function fakeClient(
     emit(event) { listener?.(event); },
     subscribed: () => listener !== null,
     reconnect() { for (const handler of [...reconnectHandlers]) handler(); },
+    connection(state) {
+      connectionState = state;
+      for (const handler of [...connectionHandlers]) handler(state);
+    },
     unauthorized() { for (const handler of [...unauthorizedHandlers]) handler(); },
   };
 }

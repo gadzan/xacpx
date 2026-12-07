@@ -461,6 +461,7 @@ export class InstanceGateway {
   disconnect(instanceId: string): void {
     const connection = this.connections.get(instanceId);
     if (!connection) return;
+    this.rejectPendingForSocket(connection.socket, "instance-disconnected");
     this.dropConnection(instanceId, connection.accountId);
     try {
       connection.socket.close(4408, "disconnected");

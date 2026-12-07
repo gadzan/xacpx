@@ -24,7 +24,7 @@ import {
   ThreadRpcError,
   type ThreadClient,
 } from "./client";
-import type { RpcRouting } from "./transport";
+import type { ConnectionLifecycleState, RpcRouting } from "./transport";
 import type { ThreadCommandNotice, ThreadCommandResult, ThreadCommandSummary } from "./types";
 
 export interface ThreadScope {
@@ -509,6 +509,11 @@ export function createThreadEngine(client: ThreadClient) {
     return client.onReconnect(listener);
   }
 
+  function onConnectionState(listener: (state: ConnectionLifecycleState) => void): () => void {
+    ensureSubscription();
+    return client.onConnectionState(listener);
+  }
+
   function rpc<T = unknown>(name: string, input: unknown = {}, routing?: RpcRouting): Promise<T> {
     return pluginRpc<T>(client, name, input, routing);
   }
@@ -883,6 +888,26 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
+  async function respondInteractionOnInstance(
+    instanceId: string,
+    interactionId: string,
+    answer: string | Record<string, JsonValue>,
+    requestId?: string,
+  ): Promise<Interaction> {
+    const result = await client.rpc["interactions.respond"]({
+      instanceId,
+      interactionId,
+      answer,
+      ...(requestId === undefined ? {} : { requestId }),
+    });
+    for (const pane of Object.values(data.panes)) {
+      if (pane.instanceId === instanceId && pane.threadId === result.interaction.threadId) {
+        pane.interactions = mergeInteraction(pane.interactions, result.interaction);
+      }
+    }
+    return result.interaction;
+  }
+
   async function respondInteraction(
     scope: ThreadScope,
     interactionId: string,
@@ -1104,6 +1129,18 @@ export function createThreadEngine(client: ThreadClient) {
     return result.workspaces;
   }
 
+  async function mutateInstanceWorkspace(
+    instanceId: string,
+    mutation: ThreadWorkspaceMutation,
+  ): Promise<Workspace> {
+    const result = await client.rpc["workspaces.mutate"]({ instanceId, ...mutation });
+    const current = data.workspaces[instanceId] ?? [];
+    data.workspaces[instanceId] = mutation.action === "remove"
+      ? current.filter((workspace) => workspace.id !== mutation.workspaceId)
+      : upsertById(current, result.workspace);
+    return result.workspace;
+  }
+
   async function mutateWorkspace(
     scope: ThreadScope,
     mutation: ThreadWorkspaceMutation,
@@ -1252,6 +1289,7 @@ export function createThreadEngine(client: ThreadClient) {
     client,
     subscribe,
     onReconnect,
+    onConnectionState,
     rpc,
     pane,
     ensurePane,
@@ -1280,6 +1318,7 @@ export function createThreadEngine(client: ThreadClient) {
     loadTrace,
     loadInteractions,
     respondInteraction,
+    respondInteractionOnInstance,
     loadMembers,
     mutateParticipant,
     removeParticipant,
@@ -1296,6 +1335,7 @@ export function createThreadEngine(client: ThreadClient) {
     loadRemoteAgents,
     loadWorkspaces,
     loadInstanceWorkspaces,
+    mutateInstanceWorkspace,
     mutateWorkspace,
     listPlugins,
     setPlugin,

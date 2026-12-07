@@ -7,6 +7,8 @@ import {
 export type RealtimeListener = (event: RealtimeEvent) => void;
 export type ReconnectListener = () => void;
 export type UnauthorizedListener = () => void;
+export type ConnectionLifecycleState = "connecting" | "open" | "reconnecting" | "closed";
+export type ConnectionLifecycleListener = (state: ConnectionLifecycleState) => void;
 
 export class ThreadRpcError extends Error {
   constructor(
@@ -30,6 +32,8 @@ export interface ThreadTransport {
   subscribe(listener: RealtimeListener): () => void;
   /** Invoked after `/ws/rpc` re-opens following a drop. */
   onReconnect?(listener: ReconnectListener): () => void;
+  /** Live WebSocket lifecycle, independent of application frames. */
+  onConnectionState?(listener: ConnectionLifecycleListener): () => void;
   /** Invoked when an RPC is rejected as unauthenticated. */
   onUnauthorized?(listener: UnauthorizedListener): () => void;
   setAuthToken?(token: string | undefined): void;
@@ -242,6 +246,8 @@ export function createWorkbenchTransport(
   const listeners = new Set<RealtimeListener>();
   const reconnectListeners = new Set<ReconnectListener>();
   const unauthorizedListeners = new Set<UnauthorizedListener>();
+  const connectionListeners = new Set<ConnectionLifecycleListener>();
+  let connectionState: ConnectionLifecycleState = "connecting";
   let socket: SocketLike | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let pipeOff: (() => void) | null = null;
@@ -296,6 +302,14 @@ export function createWorkbenchTransport(
     for (const listener of [...unauthorizedListeners]) listener();
   }
 
+  function emitConnectionState(next: ConnectionLifecycleState): void {
+    if (connectionState === next) return;
+    connectionState = next;
+    for (const listener of [...connectionListeners]) {
+      try { listener(next); } catch { /* a status renderer must not break the socket */ }
+    }
+  }
+
   function scheduleReconnect(): void {
     if (closed || listeners.size === 0 || retryTimer) return;
     retry = Math.min(retry + 1, 6);
@@ -310,10 +324,15 @@ export function createWorkbenchTransport(
     if (closed || listeners.size === 0 || socket) return;
     if (options.subscribe) {
       everOpened = true;
+      emitConnectionState("open");
       return;
     }
     const Ctor = options.WebSocket ?? globalThis.WebSocket;
-    if (!Ctor) return;
+    if (!Ctor) {
+      emitConnectionState("closed");
+      return;
+    }
+    emitConnectionState(everOpened ? "reconnecting" : "connecting");
     const ws = new Ctor(realtimeEndpoint({ ...options, token: authToken })) as unknown as SocketLike;
     socket = ws;
     const isCurrent = (): boolean => socket === ws;
@@ -322,6 +341,7 @@ export function createWorkbenchTransport(
       const reconnected = everOpened;
       everOpened = true;
       retry = 0;
+      emitConnectionState("open");
       if (reconnected) {
         for (const listener of [...reconnectListeners]) {
           try { listener(); } catch { /* one pane must not block the others */ }
@@ -340,6 +360,11 @@ export function createWorkbenchTransport(
     ws.onclose = () => {
       if (!isCurrent()) return;
       socket = null;
+      if (closed || listeners.size === 0) {
+        emitConnectionState("closed");
+        return;
+      }
+      emitConnectionState("reconnecting");
       scheduleReconnect();
     };
     ws.onerror = () => {
@@ -356,6 +381,8 @@ export function createWorkbenchTransport(
     const current = socket;
     socket = null;
     current?.close();
+    if (closed || listeners.size === 0) emitConnectionState("closed");
+    else if (current) emitConnectionState("reconnecting");
   }
 
   const transport: ThreadTransport = {
@@ -420,6 +447,7 @@ export function createWorkbenchTransport(
           if (listeners.size === 0 && pipeOff) {
             pipeOff();
             pipeOff = null;
+            emitConnectionState("closed");
           }
         };
       }
@@ -433,6 +461,12 @@ export function createWorkbenchTransport(
     onReconnect(listener) {
       reconnectListeners.add(listener);
       return () => { reconnectListeners.delete(listener); };
+    },
+
+    onConnectionState(listener) {
+      connectionListeners.add(listener);
+      try { listener(connectionState); } catch { /* status renderer */ }
+      return () => { connectionListeners.delete(listener); };
     },
 
     onUnauthorized(listener) {
@@ -457,6 +491,7 @@ export function createWorkbenchTransport(
       pipeOff?.();
       pipeOff = null;
       closeSocket();
+      connectionListeners.clear();
     },
   };
 

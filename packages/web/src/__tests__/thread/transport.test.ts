@@ -251,6 +251,24 @@ describe("workbench transport", () => {
     off();
   });
 
+  it("reports the real websocket lifecycle without waiting for application frames", async () => {
+    const transport = transportFor((async () => response({ ok: true, data: null })) as unknown as typeof fetch);
+    const states: string[] = [];
+    const offState = transport.onConnectionState?.((state) => { states.push(state); });
+    const off = transport.subscribe(() => {});
+    const first = FakeSocket.instances.at(-1)!;
+    first.open();
+    first.drop();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const second = FakeSocket.instances.at(-1)!;
+    expect(second).not.toBe(first);
+    second.open();
+    off();
+
+    expect(states).toEqual(["connecting", "open", "reconnecting", "open", "closed"]);
+    offState?.();
+  });
+
   it("fans a caller-supplied realtime pipe out to every subscriber", () => {
     const pipe: { push: ((value: unknown) => void) | null } = { push: null };
     const transport = transportFor((async () => response({ ok: true, data: null })) as unknown as typeof fetch, {

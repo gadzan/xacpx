@@ -21,6 +21,7 @@ import { readRelayVersion, type UpdateCheck } from "../version.js";
 
 export interface GatewayForApp {
   isOnline(instanceId: string): boolean;
+  disconnect?(instanceId: string): void;
   sendRequest(
     instanceId: string,
     type: string,
@@ -577,8 +578,13 @@ export function createApp(deps: AppDeps): Hono<Vars> {
   });
 
   app.delete("/api/instances/:id", (c) => {
-    const removed = deps.instances.remove(c.req.param("id"), c.get("account").id);
-    return removed ? c.json({ ok: true }) : c.json({ error: "not-found" }, 404);
+    const instanceId = c.req.param("id");
+    const removed = deps.instances.remove(instanceId, c.get("account").id);
+    if (!removed) return c.json({ error: "not-found" }, 404);
+    // The DB row is gone first so a racing handshake cannot re-register the
+    // removed instance; then drop its live socket and every remote lease.
+    deps.gateway.disconnect?.(instanceId);
+    return c.json({ ok: true });
   });
 
   app.post("/api/rpc", async (c) => {
