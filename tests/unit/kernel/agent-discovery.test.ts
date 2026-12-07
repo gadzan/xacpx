@@ -8,6 +8,7 @@ import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engin
 import type { AppConfig } from "../../../src/config/types.js";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
+import type { ThreadsPlugin } from "../../../src/threads/plugin/threads-plugin.js";
 
 function config(): AppConfig {
   return {
@@ -16,7 +17,7 @@ function config(): AppConfig {
     channels: [{ id: "web", type: "web", enabled: true, options: { name: "Friendly Test PC" } }],
     plugins: [],
     agents: {
-      "my-codex": { driver: "codex", modelCandidates: ["gpt-config"], model: "gpt-current" },
+      "my-codex": { driver: "codex", argv: ["custom-codex", "--acp"], modelCandidates: ["gpt-config"], model: "gpt-current" },
       claude: { driver: "claude" },
     },
     workspaces: {},
@@ -27,6 +28,7 @@ function config(): AppConfig {
 test("bootstrap exposes friendly instance names, full agent discovery, and real capability projection", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-agent-discovery-"));
   const prompts: EnginePromptInput[] = [];
+  let probeCalls = 0;
   const engine = {
     start() {},
     async dispose() {},
@@ -44,6 +46,7 @@ test("bootstrap exposes friendly instance names, full agent discovery, and real 
     workspaces: [{ name: "home", cwd: root }],
     runtime: { createEngine: () => engine },
     capabilityProbe: async (input) => {
+      probeCalls += 1;
       expect(input.agent).toBe("my-codex");
       expect(input.cwd).toBe(root);
       return {
@@ -115,32 +118,58 @@ test("bootstrap exposes friendly instance names, full agent discovery, and real 
     expect(capabilities.models).toEqual([{ modelId: "gpt-config", name: "Configured", source: "config" }]);
     expect(capabilities.efforts).toEqual({ available: ["low", "high"], current: "low", known: true });
 
-    const created = await boot.rpc.dispatch("threads.create", {
-      instanceId: "local-uuid",
-      kind: "direct",
-      agent: "pi",
-      workspace: "home",
-      title: "Unconfigured catalog agent",
-    }) as { thread: { id: string } };
-    const sent = await boot.rpc.dispatch("turns.send", {
-      instanceId: "local-uuid",
-      threadId: created.thread.id,
+    await expect(boot.rpc.dispatch("runtime.models.get", {
+      instanceId: "local-uuid", executionInstanceId: "remote-b", agent: "my-codex", workspace: "home",
+    })).rejects.toMatchObject({ code: "remote-unavailable" });
+    await expect(boot.rpc.dispatch("runtime.capabilities.get", {
+      instanceId: "local-uuid", executionInstanceId: "remote-b", agent: "my-codex", workspace: "home",
+    })).rejects.toMatchObject({ code: "remote-unavailable" });
+    await expect(boot.rpc.dispatch("runtime.models.get", {
+      instanceId: "local-uuid", executionInstanceId: "local", agent: "my-codex", workspace: "home",
+    })).resolves.toMatchObject({ models: [{ modelId: "gpt-config" }] });
+    await expect(boot.rpc.dispatch("runtime.models.get", {
+      instanceId: "local-uuid", agent: "my-codex", workspace: "not-registered",
+    })).rejects.toMatchObject({ code: "runtime-probe-unavailable" });
+    expect(probeCalls).toBe(2);
+
+    const runThread = async (agent: string, requestId: string) => {
+      const created = await boot.rpc.dispatch("threads.create", {
+        instanceId: "local-uuid", kind: "direct", agent, workspace: "home", title: `${agent} thread`,
+      }) as { thread: { id: string } };
+      const participants = await boot.rpc.dispatch("participants.list", {
+        instanceId: "local-uuid", threadId: created.thread.id,
+      }) as { members: Array<{ profileId: string }> };
+      const profile = (boot as unknown as { threads: ThreadsPlugin }).threads.db.transaction((db) =>
+        db.get<{ driver: string }>("SELECT driver FROM profiles WHERE id = ?", [participants.members[0]!.profileId]),
+      "deferred");
+      const sent = await boot.rpc.dispatch("turns.send", {
+        instanceId: "local-uuid", threadId: created.thread.id, text: "ping", requestId,
+      }) as { turn: { id: string } };
+      let state = "";
+      for (let index = 0; index < 200; index += 1) {
+        const run = await boot.rpc.dispatch("turns.runs.get", {
+          instanceId: "local-uuid", threadId: created.thread.id, runId: sent.turn.id,
+        }) as { turn: { state: string } };
+        state = run.turn.state;
+        if (state === "terminal") break;
+        await Bun.sleep(5);
+      }
+      expect(state).toBe("terminal");
+      return { profile, prompt: prompts.at(-1)! };
+    };
+
+    const catalog = await runThread("pi", "catalog-agent-turn");
+    expect(catalog.profile?.driver).toBe("pi");
+    expect(catalog.prompt).toMatchObject({ agent: "pi", driver: "pi", acpxAgent: "pi", text: "ping" });
+
+    const alias = await runThread("my-codex", "configured-alias-turn");
+    expect(alias.profile?.driver).toBe("codex");
+    expect(alias.prompt).toMatchObject({
+      agent: "my-codex",
+      driver: "codex",
+      agentArgv: ["custom-codex", "--acp"],
       text: "ping",
-      requestId: "catalog-agent-turn",
-    }) as { turn: { id: string } };
-    let state = "";
-    for (let index = 0; index < 200; index += 1) {
-      const run = await boot.rpc.dispatch("turns.runs.get", {
-        instanceId: "local-uuid",
-        threadId: created.thread.id,
-        runId: sent.turn.id,
-      }) as { turn: { state: string } };
-      state = run.turn.state;
-      if (state === "terminal") break;
-      await Bun.sleep(5);
-    }
-    expect(state).toBe("terminal");
-    expect(prompts.at(-1)?.text).toBe("ping");
+    });
   } finally {
     await boot.stop();
     for (let attempt = 0; attempt < 20; attempt += 1) {

@@ -94,12 +94,23 @@ export async function inspectNativeAcpModels(
     const response = await Promise.race([client.newSession({ cwd: input.cwd, mcpServers: [] }), interruption]);
     const parsed = parseSessionSnapshot(response.configOptions, response);
     if (parsed.models === undefined) {
-      status = "unsupported";
-      result = {
-        ok: false,
-        failure: "unsupported",
-        message: "the adapter started but did not advertise any models",
-      };
+      if (parsed.efforts.length > 0 || parsed.currentEffort || parsed.effortKnown) {
+        status = "ready";
+        result = {
+          ok: true,
+          models: [],
+          efforts: parsed.efforts,
+          ...(parsed.currentEffort ? { currentEffort: parsed.currentEffort } : {}),
+          ...(parsed.effortKnown ? { effortKnown: true } : {}),
+        };
+      } else {
+        status = "unsupported";
+        result = {
+          ok: false,
+          failure: "unsupported",
+          message: "the adapter started but did not advertise any models",
+        };
+      }
     } else if (parsed.models.availableModels.length === 0 && parsed.models.advertisedCount > 0) {
       status = "transport";
       result = {

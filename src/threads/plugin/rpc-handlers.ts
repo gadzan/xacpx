@@ -1,4 +1,6 @@
 import { CORE_RPCS, RpcError, type CoreRpcInput, type CoreRpcName, type CoreRpcOutput, type Policy, type SwitchTarget } from "@ganglion/xacpx-relay-protocol";
+import { getAgentTemplate } from "../../config/agent-templates";
+import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
 import type { DbService } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
@@ -15,6 +17,7 @@ export interface ThreadRpcDependencies {
   threads: ThreadService;
   instanceId: string;
   getInstanceId?: () => string;
+  config?: AppConfig;
   scheduler?: TurnScheduler;
 }
 const now = (): string => new Date().toISOString();
@@ -76,6 +79,8 @@ export class ThreadRpcHandlers {
     const instanceId = this.normalizeInstance(input.instanceId)!;
     const workspaceId = input.workspace ?? `ws_${instanceId}`;
     const profileId = input.botId ?? input.agent;
+    const agentName = input.agent ?? "codex";
+    const driver = this.deps.config?.agents?.[agentName]?.driver ?? getAgentTemplate(agentName)?.driver ?? "codex";
     const bundle = this.deps.threads.createBundle({
       ownerInstanceId: instanceId,
       thread: {
@@ -99,8 +104,8 @@ export class ThreadRpcHandlers {
             ensure: {
               id: profileId,
               name: profileId,
-              agent: input.agent ?? "codex",
-              driver: "codex",
+              agent: agentName,
+              driver,
             },
           },
           role: "lead",

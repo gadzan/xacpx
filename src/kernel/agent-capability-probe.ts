@@ -8,17 +8,26 @@ import type {
 } from "../transport/types.js";
 
 export interface AgentCapabilityProbeOptions {
+  instanceId: string;
   config?: AppConfig;
   runtimeRoot: string;
   loadAgentRegistry: () => AgentCommandRegistry | null;
   inspect?: (input: NativeAcpModelInspectorInput) => Promise<AgentCapabilityProbeResult>;
   now?: () => number;
   ttlMs?: number;
+  failureTtlMs?: number;
+  maxEntries?: number;
+  maxConcurrent?: number;
 }
 
 interface CacheEntry {
   expiresAt: number;
   result: AgentCapabilityProbeResult;
+}
+
+interface ProbeOutcome {
+  result: AgentCapabilityProbeResult;
+  cacheTtlMs?: number;
 }
 
 export function createAgentCapabilityProbe(
@@ -30,20 +39,57 @@ export function createAgentCapabilityProbe(
   });
   const now = options.now ?? Date.now;
   const ttlMs = options.ttlMs ?? 5 * 60_000;
+  const failureTtlMs = options.failureTtlMs ?? 15_000;
+  const maxEntries = options.maxEntries ?? 64;
+  const maxConcurrent = options.maxConcurrent ?? 2;
   const cache = new Map<string, CacheEntry>();
   const inFlight = new Map<string, Promise<AgentCapabilityProbeResult>>();
+  const inspectionWaiters: Array<() => void> = [];
+  let activeInspections = 0;
+
+  const inspectLimited = async (input: NativeAcpModelInspectorInput): Promise<AgentCapabilityProbeResult> => {
+    if (activeInspections >= maxConcurrent) {
+      await new Promise<void>((resolve) => inspectionWaiters.push(resolve));
+    } else {
+      activeInspections += 1;
+    }
+    try {
+      return await inspect(input);
+    } finally {
+      const next = inspectionWaiters.shift();
+      if (next) next();
+      else activeInspections -= 1;
+    }
+  };
 
   return async (input) => {
-    const key = `${input.agent}\u0000${input.cwd}`;
+    const requestedInstanceId = input.executionInstanceId === "local" ? options.instanceId : input.executionInstanceId;
+    if (requestedInstanceId && requestedInstanceId !== options.instanceId) {
+      throw Object.assign(new Error("remote capability probing must run on the target instance"), { code: "remote-unavailable" });
+    }
+    const owner = requestedInstanceId ?? options.instanceId;
+    const key = `${options.instanceId}\u0000${owner}\u0000${input.agent}\u0000${input.cwd}`;
     const cached = cache.get(key);
     if (cached && cached.expiresAt > now()) return cached.result;
     const pending = inFlight.get(key);
     if (pending) return pending;
 
     const request = (async (): Promise<AgentCapabilityProbeResult> => {
-      const result = await probe(input, options, inspect);
-      cache.set(key, { expiresAt: now() + ttlMs, result });
-      return result;
+      const outcome = await probe(input, options, inspectLimited, failureTtlMs);
+      const cacheFor = outcome.cacheTtlMs ?? (outcome.result.ok ? ttlMs : failureTtlMs);
+      if (cacheFor > 0) {
+        cache.delete(key);
+        cache.set(key, { expiresAt: now() + cacheFor, result: outcome.result });
+        while (cache.size > maxEntries) {
+          let oldestKey = cache.keys().next().value as string | undefined;
+          for (const [entryKey, entry] of cache) {
+            if (entry.expiresAt <= now()) { oldestKey = entryKey; break; }
+          }
+          if (oldestKey === undefined) break;
+          cache.delete(oldestKey);
+        }
+      }
+      return outcome.result;
     })();
     inFlight.set(key, request);
     try {
@@ -58,15 +104,18 @@ async function probe(
   input: AgentCapabilityProbeRequest,
   options: AgentCapabilityProbeOptions,
   inspect: (input: NativeAcpModelInspectorInput) => Promise<AgentCapabilityProbeResult>,
-): Promise<AgentCapabilityProbeResult> {
+  failureTtlMs: number,
+): Promise<ProbeOutcome> {
   const configured = options.config?.agents?.[input.agent];
   const template = configured ?? getAgentTemplate(input.agent);
   const driver = input.driver ?? template?.driver;
   const configModels = configuredModels(configured);
   if (!driver) {
-    return configModels.length > 0
-      ? successful(configModels, configured?.model)
-      : { ok: false, failure: "unsupported", message: `unknown agent: ${input.agent}` };
+    return {
+      result: configModels.length > 0
+        ? successful(configModels, configured?.model)
+        : { ok: false, failure: "unsupported", message: `unknown agent: ${input.agent}` },
+    };
   }
 
   const { resolveConfiguredAgentLaunch, resolveModelProbeLaunch } = await import("../config/resolve-agent-command.js");
@@ -81,16 +130,19 @@ async function probe(
         }
       : resolveConfiguredAgentLaunch(template ?? { driver }, options.config?.transport, { runtimeRoot: options.runtimeRoot });
   } catch (error) {
-    return configModels.length > 0
-      ? successful(configModels, configured?.model)
-      : { ok: false, failure: "transport", message: errorMessage(error) };
+    return {
+      result: configModels.length > 0
+        ? successful(configModels, configured?.model)
+        : { ok: false, failure: "transport", message: errorMessage(error) },
+      cacheTtlMs: failureTtlMs,
+    };
   }
 
   const resolved = resolveModelProbeLaunch(input.agent, {
     cwd: input.cwd,
     driver,
-    ...(configured?.settingsPolicy ?? input.settingsPolicy
-      ? { settingsPolicy: configured?.settingsPolicy ?? input.settingsPolicy }
+    ...(template?.settingsPolicy ?? input.settingsPolicy
+      ? { settingsPolicy: template?.settingsPolicy ?? input.settingsPolicy }
       : {}),
     ...(configured?.model ? { configuredModel: configured.model } : {}),
     launch,
@@ -101,9 +153,12 @@ async function probe(
     includeEnv: true,
   });
   if (!resolved.ok) {
-    return configModels.length > 0
-      ? successful(configModels, configured?.model)
-      : { ok: false, failure: "unsupported", message: resolved.message };
+    return {
+      result: configModels.length > 0
+        ? successful(configModels, configured?.model)
+        : { ok: false, failure: "unsupported", message: resolved.message },
+      cacheTtlMs: failureTtlMs,
+    };
   }
 
   let inspected: AgentCapabilityProbeResult;
@@ -126,9 +181,10 @@ async function probe(
   }
 
   if (!inspected.ok) {
-    return configModels.length > 0
-      ? successful(configModels, configured?.model)
-      : inspected;
+    return {
+      result: configModels.length > 0 ? successful(configModels, configured?.model) : inspected,
+      cacheTtlMs: failureTtlMs,
+    };
   }
   const models = [...configModels];
   const seen = new Set(models.map((model) => model.modelId));
@@ -138,9 +194,11 @@ async function probe(
     models.push({ ...model, source: model.source ?? "probe" });
   }
   return {
-    ...inspected,
-    models,
-    currentModelId: inspected.currentModelId ?? configured?.model,
+    result: {
+      ...inspected,
+      models,
+      currentModelId: inspected.currentModelId ?? configured?.model,
+    },
   };
 }
 

@@ -198,6 +198,8 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(ThreadsPlugin, {
         instanceId: currentInstanceId,
         getInstanceId: () => currentInstanceId,
+        ...(config ? { config } : {}),
+        runtimeRoot: stateDir,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       const officialPlugins = officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId });
@@ -288,9 +290,13 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       const loadAgentRegistry = createAcpxAgentRegistryLoader();
       const runtimeOptions = {
         instanceId: currentInstanceId,
-        workspaceCwd: (name: string) => workspace!.refs().find((ref) => ref.name === name)?.cwd ?? name,
+        workspaceCwd: (name: string) => {
+          const ref = workspace!.refs().find((entry) => entry.name === name);
+          if (!ref) throw new Error(`unknown workspace: ${name}`);
+          return ref.cwd;
+        },
         ...(options.capabilityProbe || config
-          ? { probe: options.capabilityProbe ?? createAgentCapabilityProbe({ config, runtimeRoot: stateDir, loadAgentRegistry }) }
+          ? { probe: options.capabilityProbe ?? createAgentCapabilityProbe({ instanceId: currentInstanceId, config, runtimeRoot: stateDir, loadAgentRegistry }) }
           : {}),
         status: localStatus,
       };

@@ -1,4 +1,5 @@
 import { Service } from "cordis";
+import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
 import type { RuntimeService } from "../../kernel/runtime-service";
 import type { DbService } from "../db";
@@ -35,6 +36,8 @@ export interface ThreadsPluginConfig {
   instanceId?: string;
   /** Live identity after relay pairing; `instanceId` remains the boot-time fallback. */
   getInstanceId?: () => string;
+  config?: AppConfig;
+  runtimeRoot?: string;
   scheduler?: boolean | TurnSchedulerConfig;
 }
 
@@ -76,11 +79,14 @@ export class ThreadsPlugin extends Service {
       this.scheduler = new TurnScheduler({
         ctx, db: this.db, threads: this.core, runtime, instanceId: this.instanceId,
         getInstanceId: () => this.instanceId, ...schedulerConfig,
+        ...(config.config ? { config: config.config } : {}),
+        ...(config.runtimeRoot ? { runtimeRoot: config.runtimeRoot } : {}),
       });
     }
     new ThreadRpcHandlers({
       ctx, db: this.db, threads: this.core, instanceId: this.instanceId,
       getInstanceId: () => this.instanceId,
+      ...(config.config ? { config: config.config } : {}),
       ...(this.scheduler ? { scheduler: this.scheduler } : {}),
     }).registerAll();
     ctx.effect(() => () => this.scheduler?.stop(), "threads-scheduler");
