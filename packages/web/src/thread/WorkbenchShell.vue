@@ -265,7 +265,7 @@ function focus(index: number): void {
   focused.value = index;
 }
 
-function openScope(scope: ThreadScope, split = false): void {
+function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: number): void {
   const existing = panes.value.findIndex((candidate) => sameScope(candidate, scope));
   if (existing >= 0) {
     focus(existing);
@@ -277,7 +277,7 @@ function openScope(scope: ThreadScope, split = false): void {
     next[focused.value] = scope;
     panes.value = next;
   }
-  store.rememberRecentThread(scope);
+  store.rememberRecentThread(scope, undefined, expectedAccountEpoch);
   if (isMobile.value) mobileSidebarOpen.value = false;
 }
 
@@ -325,7 +325,25 @@ function createFromHome(kind: ThreadKind, instanceId: string): void {
 }
 
 let deepLinkStarted = false;
+let workbenchUnmounted = false;
 const DEEP_LINK_QUERY_KEYS = ["instance", "thread", "instanceId", "sessionAlias"] as const;
+
+type ThreadAliasFields = {
+  id: string;
+  sessionAlias?: unknown;
+  legacySessionAlias?: unknown;
+  settings?: unknown;
+};
+
+function explicitThreadAliases(thread: ThreadAliasFields): string[] {
+  const settings = thread.settings;
+  const settingsAlias = settings && typeof settings === "object" && "sessionAlias" in settings
+    ? (settings as { sessionAlias?: unknown }).sessionAlias
+    : undefined;
+  return [thread.sessionAlias, thread.legacySessionAlias, settingsAlias]
+    .filter((alias): alias is string => typeof alias === "string" && alias.length > 0);
+}
+
 function openDeepLink(): void {
   if (deepLinkStarted || authGate.value || typeof window === "undefined") return;
   const params = new URLSearchParams(window.location.search);
@@ -336,24 +354,48 @@ function openDeepLink(): void {
   if (!instanceId || !threadId) return;
   deepLinkStarted = true;
   const zh = activeLocale.value.startsWith("zh");
+  const startedAtEpoch = store.accountEpoch();
+  const stale = () => workbenchUnmounted || store.accountEpoch() !== startedAtEpoch;
   void (async () => {
     let resolvedThreadId = threadId;
     try {
       if (!explicitThreadId && sessionAlias) {
         await store.loadThreads({ instanceId, limit: 200 }).catch(() => undefined);
+        if (stale()) return;
         const candidates = store.threadsFor(instanceId);
-        const match = candidates.find((thread) => thread.id === sessionAlias)
-          ?? candidates.find((thread) => thread.title === sessionAlias);
+        const exactId = candidates.find((thread) => thread.id === sessionAlias);
+        const aliasMatches = exactId
+          ? []
+          : candidates.filter((thread) => explicitThreadAliases(thread).includes(sessionAlias));
+        if (!exactId && aliasMatches.length > 1) {
+          pluginHost.toast(
+            `${zh ? "无法唯一确定会话" : "Ambiguous conversation alias"} “${sessionAlias}” — ${zh ? "请从侧栏选择会话" : "choose it from the sidebar"}`,
+            { tone: "error", duration: 6_000 },
+          );
+          return;
+        }
+        const match = exactId ?? aliasMatches[0];
         if (!match) {
+          const titleMatches = candidates.filter((thread) => thread.title === sessionAlias);
+          if (titleMatches.length > 0) {
+            pluginHost.toast(
+              `${zh ? "无法验证会话别名" : "Cannot verify conversation alias"} “${sessionAlias}” — ${zh ? "请从侧栏选择会话" : "choose it from the sidebar"}`,
+              { tone: "error", duration: 6_000 },
+            );
+            return;
+          }
           pluginHost.toast(`${zh ? "找不到会话" : "Conversation not found"} “${sessionAlias}”`, { tone: "error", duration: 6_000 });
           return;
         }
         resolvedThreadId = match.id;
       }
       await store.loadThread({ instanceId, threadId: resolvedThreadId });
+      if (stale()) return;
       await adoptHomeEntry(DEEP_LINK_QUERY_KEYS);
-      openScope({ instanceId, threadId: resolvedThreadId }, true);
+      if (stale()) return;
+      openScope({ instanceId, threadId: resolvedThreadId }, true, startedAtEpoch);
     } catch {
+      if (stale()) return;
       pluginHost.toast(`${zh ? "无法打开会话" : "Could not open conversation"} “${resolvedThreadId}”`, { tone: "error", duration: 6_000 });
     }
   })();
@@ -413,8 +455,6 @@ function syncOverlayLayers(): void {
     { id: "scheduled-tasks", active: tasksOpen.value, mobileOnly: false, close: () => { tasksOpen.value = false; } },
     { id: "manage-instance", active: Boolean(manageInstanceId.value), mobileOnly: false, close: () => { manageInstanceId.value = null; } },
     { id: "thread-dialog", active: dialogOpen.value, mobileOnly: false, close: () => { dialogOpen.value = false; } },
-    // Mobile drawers own their MobileSheet layer; desktop needs the same Escape/back treatment.
-    { id: "plugin-drawer", active: Boolean(pluginHost.drawer.value) && !isMobile.value, mobileOnly: false, close: () => pluginHost.closeDrawer() },
   ].filter((layer) => layer.active);
   const ids = new Set(desired.map((layer) => layer.id));
   for (const [id, remove] of overlayRemovers) {
@@ -427,7 +467,7 @@ function syncOverlayLayers(): void {
     overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
   }
 }
-watch([isMobile, mobileSidebarOpen, pluginsOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen, () => pluginHost.drawer.value?.id], syncOverlayLayers, { flush: "post", immediate: true });
+watch([isMobile, mobileSidebarOpen, pluginsOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
 onBeforeUnmount(() => {
   for (const remove of overlayRemovers.values()) remove();
   overlayRemovers.clear();
@@ -585,7 +625,6 @@ watch(
     () => pluginHost.drawer.value?.id,
     () => pluginHost.rootApp.value,
     () => pluginHost.revision.value,
-    () => isMobile.value,
     () => activeScope.value?.threadId,
     () => activeLocale.value,
     () => dark.value,
@@ -598,6 +637,7 @@ onMounted(() => {
   window.addEventListener("keydown", onRootEscapeKey);
 });
 onBeforeUnmount(() => {
+  workbenchUnmounted = true;
   window.removeEventListener("keydown", onRootEscapeKey);
   unsubscribePlugins?.();
   unsubscribeReconnect?.();
@@ -890,22 +930,17 @@ onBeforeUnmount(() => {
     </aside>
 
     <MobileSheet
-      v-if="pluginHost.drawer.value && isMobile"
+      v-if="pluginHost.drawer.value"
       :title="pluginHost.drawer.value.title"
       test-id="plugin-drawer"
       :locale="activeLocale"
       :mobile-only="false"
+      :desktop="!isMobile"
+      :class="{ 'workbench-extension-drawer': !isMobile }"
       @close="pluginHost.closeDrawer()"
     >
       <div ref="drawerHost" class="plugin-drawer-body" />
     </MobileSheet>
-    <div v-else-if="pluginHost.drawer.value" class="workbench-extension-drawer" data-test="plugin-drawer">
-      <header>
-        <strong>{{ pluginHost.drawer.value.title }}</strong>
-        <button type="button" class="workbench-icon" aria-label="Close plugin drawer" @click="pluginHost.closeDrawer()"><X :size="15" /></button>
-      </header>
-      <div ref="drawerHost" class="workbench-extension-drawer-body plugin-drawer-body" />
-    </div>
 
     <ToastHost
       :store="store"
@@ -1391,30 +1426,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .workbench-plugin-view {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-.workbench-extension-drawer {
-  position: fixed;
-  inset: 0 0 0 auto;
-  z-index: 46;
-  display: flex;
-  flex-direction: column;
-  width: min(28rem, 92vw);
-  border-left: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: -1rem 0 3rem color-mix(in srgb, var(--bg) 45%, transparent);
-}
-.workbench-extension-drawer > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 2.5rem;
-  padding: 0 0.625rem;
-  border-bottom: 1px solid var(--border);
-}
-.workbench-extension-drawer-body {
   flex: 1;
   min-height: 0;
   overflow: auto;

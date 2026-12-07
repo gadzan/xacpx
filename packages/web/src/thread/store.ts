@@ -345,6 +345,9 @@ export function createThreadEngine(client: ThreadClient) {
   const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
   let recentNamespace: string | null = LOCAL_RECENT_NAMESPACE;
+  // Bumped whenever the account changes so an in-flight RPC started under the
+  // previous account cannot apply its result (or remember its thread) here.
+  let accountEpoch = 0;
 
   let unsubscribe: (() => void) | null = null;
   let unsubscribeReconnect: (() => void) | null = null;
@@ -427,11 +430,13 @@ export function createThreadEngine(client: ThreadClient) {
     const next = namespace || null;
     if (next === recentNamespace) return;
     recentNamespace = next;
+    accountEpoch += 1;
     data.recentThreads = next ? readRecentThreads(next) : [];
   }
 
-  function rememberRecentThread(scope: ThreadScope, thread?: Thread): void {
+  function rememberRecentThread(scope: ThreadScope, thread?: Thread, expectedEpoch?: number): void {
     if (!recentNamespace) return;
+    if (expectedEpoch !== undefined && expectedEpoch !== accountEpoch) return;
     const known = thread ?? pane(scope)?.thread ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
     const previous = data.recentThreads.find((entry) => entry.instanceId === scope.instanceId && entry.threadId === scope.threadId);
     const next: RecentThread = {
@@ -596,14 +601,15 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadThread(scope: ThreadScope): Promise<Thread> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.thread;
+    const account = accountEpoch;
     p.loadingThread = true;
     p.error = null;
     try {
       const result = await client.rpc["threads.get"]({ ...scope });
-      if (p.epochs.thread === epoch) applyThread(p, result.thread);
+      if (p.epochs.thread === epoch && account === accountEpoch) applyThread(p, result.thread);
       return result.thread;
     } catch (error) {
-      if (p.epochs.thread === epoch) p.error = errorMessage(error);
+      if (p.epochs.thread === epoch && account === accountEpoch) p.error = errorMessage(error);
       throw error;
     } finally {
       if (p.epochs.thread === epoch) p.loadingThread = false;
@@ -613,17 +619,18 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadThreads(query: ThreadsListInput = {}): Promise<ThreadsListPage> {
     const list = ensureList(query);
     const epoch = ++list.epoch;
+    const account = accountEpoch;
     list.loading = true;
     list.error = null;
     try {
       const page = await client.rpc["threads.list"]({ ...query });
-      if (list.epoch === epoch) {
+      if (list.epoch === epoch && account === accountEpoch) {
         list.items = page.items;
         list.nextCursor = page.nextCursor;
       }
       return page;
     } catch (error) {
-      if (list.epoch === epoch) list.error = errorMessage(error);
+      if (list.epoch === epoch && account === accountEpoch) list.error = errorMessage(error);
       throw error;
     } finally {
       if (list.epoch === epoch) list.loading = false;
@@ -1356,6 +1363,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.workspaces = {};
     data.recentThreads = [];
     recentNamespace = null;
+    accountEpoch += 1;
     data.commands = {};
     data.plugins = [];
     data.pluginStates = {};
@@ -1432,6 +1440,7 @@ export function createThreadEngine(client: ThreadClient) {
     rememberThread,
     rememberRecentThread,
     setRecentNamespace,
+    accountEpoch: () => accountEpoch,
     resync,
     setAuthToken,
     dispose,

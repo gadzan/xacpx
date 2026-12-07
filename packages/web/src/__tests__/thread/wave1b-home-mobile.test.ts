@@ -10,6 +10,7 @@ import { createThreadEngine, RECENT_THREADS_KEY } from "../../thread/store";
 import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
 import { modalLayers, navigateBack } from "../../lib/mobile-back";
 import {
+  deferred,
   fakeClient,
   makeEvent,
   makeInteraction,
@@ -140,6 +141,45 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       kind: "session",
       driver: "codex",
     });
+  });
+
+  it("F3: drops a slow deep-link response after the account switched", async () => {
+    window.innerWidth = 800;
+    const router = await routerAt("/?instance=i1&thread=a1#trace");
+    const slow = deferred<{ thread: ReturnType<typeof makeThread> }>();
+    const fake = fakeClient({
+      "remote.instances.list": () => ({
+        instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })],
+      }),
+      "threads.list": () => ({ items: [] }),
+      "threads.get": () => slow.promise,
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    localStorage.setItem(RECENT_THREADS_KEY, JSON.stringify([{
+      instanceId: "i1", threadId: "a1", title: "A local account", kind: "session", openedAt: 1,
+    }]));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: { store, autoLoad: false },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    // B signs in while A's deep-link fetch is still in flight.
+    store.setRecentNamespace("relay:B");
+    store.rememberRecentThread(
+      { instanceId: "i1", threadId: "a1" },
+      makeThread({ id: "a1", title: "B keeps this", kind: "group" }),
+    );
+    slow.resolve({ thread: makeThread({ id: "a1", title: "A secret", kind: "session" }) });
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    expect(store.data.recentThreads[0]).toMatchObject({ threadId: "a1", title: "B keeps this", kind: "group" });
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+    expect(window.location.hash).toBe("#trace");
   });
 
   it("F3: refreshes the stored recent title when the thread loads", async () => {
@@ -333,6 +373,24 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
   });
 
+  it("F41: resolves a unique explicit legacy alias without using the title", async () => {
+    const router = await routerAt("/?instance=i1&sessionAlias=legacy-key");
+    const aliased = Object.assign(makeThread({ id: "alias-1", title: "Human title" }), { legacySessionAlias: "legacy-key" });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": () => ({ items: [aliased, makeThread({ id: "alias-2", title: "Other" })] }),
+      "threads.get": () => ({ thread: aliased }),
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "alias-1" });
+  });
+
   it("F41: reports an unresolved legacy sessionAlias instead of silently swallowing it", async () => {
     const router = await routerAt("/?instance=i1&sessionAlias=ghost#anchor");
     const fake = shellFake();
@@ -347,6 +405,30 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(host.toasts.value.some((toast) => toast.tone === "error" && toast.text.includes("ghost"))).toBe(true);
     expect(window.location.search).toContain("sessionAlias=ghost");
     expect(window.location.hash).toBe("#anchor");
+  });
+
+  it("F41: refuses to guess a legacy sessionAlias from a duplicated title", async () => {
+    const router = await routerAt("/?instance=i1&sessionAlias=Release");
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": () => ({
+        items: [makeThread({ id: "same-1", title: "Release" }), makeThread({ id: "same-2", title: "Release" })],
+      }),
+      "threads.get": () => { throw new Error("must not guess by title"); },
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });
+    await flushPromises();
+    await flushPromises();
+
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+    expect(host.toasts.value.some((toast) => toast.tone === "error" && toast.text.includes("Release") && toast.text.includes("sidebar"))).toBe(true);
+    expect(fake.calls.filter((call) => call.name === "threads.get")).toHaveLength(0);
+    expect(window.location.search).toContain("sessionAlias=Release");
   });
 
   it("F42: renders the mobile session bar, switches panes and closes the quick-switch sheet", async () => {
@@ -524,6 +606,54 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(modalLayers.value.some((layer) => layer.id === "command-palette")).toBe(true);
   });
 
+  it("F42: removing a lower layer leaves every layer above it alive", async () => {
+    window.innerWidth = 800;
+    const router = await routerAt("/");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: {
+        store,
+        initialPanes: [{ instanceId: "i1", threadId: "t1" }],
+        autoLoad: false,
+      },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    await flushPromises();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    vi.spyOn(host, "render").mockImplementation((channel, _name, el) => {
+      if (channel !== "drawer") return () => {};
+      el.textContent = "Still editing";
+      return () => { el.replaceChildren(); };
+    });
+
+    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    await nextTick();
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await nextTick();
+    await flushPromises();
+    host.drawer.value = { id: 4, title: "Plugin details", pluginId: "web" };
+    await nextTick();
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(backTag()).toMatchObject({ layer: "modal", id: "plugin-drawer", depth: 4 });
+    });
+
+    await wrapper.get('[data-test="workbench-sidebar-backdrop"]').trigger("click");
+    await vi.waitFor(() => {
+      expect(backTag()).toMatchObject({ layer: "modal", id: "plugin-drawer", depth: 3 });
+    });
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
+    expect(host.drawer.value).not.toBeNull();
+    expect(document.querySelector('[data-test="plugin-drawer"]')?.textContent).toContain("Still editing");
+    expect(modalLayers.value.some((layer) => layer.id === "command-palette")).toBe(true);
+    expect(modalLayers.value.some((layer) => layer.id === "plugin-drawer")).toBe(true);
+    expect(modalLayers.value.some((layer) => layer.id === "mobile-sidebar")).toBe(false);
+  });
+
   it("F42: keeps a plugin drawer open across the mobile-to-desktop breakpoint", async () => {
     let desktop = false;
     const listeners = new Set<(event: MediaQueryListEvent) => void>();
@@ -552,13 +682,18 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
     vi.spyOn(host, "render").mockImplementation((channel, _name, el) => {
       if (channel !== "drawer") return () => {};
-      el.textContent = "Drawer editing state";
+      const input = document.createElement("input");
+      input.dataset.test = "drawer-draft";
+      el.append(input);
       return () => { el.replaceChildren(); };
     });
     host.drawer.value = { id: 2, title: "Plugin details", pluginId: "web" };
     await nextTick();
     await flushPromises();
-    expect(document.querySelector('[data-test="plugin-drawer"]')?.classList.contains("mobile-sheet-panel")).toBe(true);
+    const mobileDrawer = document.querySelector('[data-test="plugin-drawer"]');
+    expect(mobileDrawer?.classList.contains("mobile-sheet-panel")).toBe(true);
+    const draft = document.querySelector('[data-test="drawer-draft"]') as HTMLInputElement;
+    draft.value = "unsaved-draft";
 
     desktop = true;
     window.innerWidth = 1280;
@@ -570,9 +705,11 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     await flushPromises();
 
     expect(host.drawer.value).not.toBeNull();
-    const drawer = wrapper.find('[data-test="plugin-drawer"]');
-    expect(drawer.classes()).toContain("workbench-extension-drawer");
-    expect(drawer.text()).toContain("Drawer editing state");
+    const drawer = document.querySelector('[data-test="plugin-drawer"]');
+    expect(drawer?.classList.contains("workbench-extension-drawer")).toBe(true);
+    expect(drawer).toBe(mobileDrawer);
+    expect((document.querySelector('[data-test="drawer-draft"]') as HTMLInputElement).value).toBe("unsaved-draft");
+    expect(host.render).toHaveBeenCalledTimes(1);
   });
 
   it("F42: browser back closes one mobile layer at a time and never leaves the page", async () => {

@@ -6,7 +6,7 @@ import { useModalA11y } from "../lib/use-modal-a11y";
 import { navigateBack } from "../lib/mobile-back";
 
 defineOptions({ inheritAttrs: false });
-const props = withDefaults(defineProps<{ title: string; testId?: string; locale?: string; mobileOnly?: boolean }>(), { testId: "mobile-sheet", locale: "en", mobileOnly: true });
+const props = withDefaults(defineProps<{ title: string; testId?: string; locale?: string; mobileOnly?: boolean; desktop?: boolean }>(), { testId: "mobile-sheet", locale: "en", mobileOnly: true, desktop: false });
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement | null>(null);
 const dragY = ref(0);
@@ -50,12 +50,12 @@ useModalA11y(panel, close, {
 
 <template>
   <Teleport to="body">
-    <div class="mobile-sheet-backdrop" data-test="sheet-backdrop" @click="navigateBack" />
+    <div v-if="!desktop" class="mobile-sheet-backdrop" data-test="sheet-backdrop" @click="navigateBack" />
     <section
       ref="panel"
       v-bind="$attrs"
       class="mobile-sheet-panel"
-      :class="{ dragging }"
+      :class="{ dragging, 'is-desktop': desktop }"
       :style="dragY ? { transform: `translateY(${dragY}px)` } : undefined"
       :data-test="testId"
       role="dialog"
@@ -92,6 +92,12 @@ useModalA11y(panel, close, {
 .mobile-sheet-header button { display: grid; width: 2.75rem; height: 2.75rem; place-items: center; border: 0; border-radius: 999px; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .mobile-sheet-header button:hover { background: var(--bg); color: var(--fg); }
 .mobile-sheet-body { min-height: 0; flex: 1; padding: 0 0.5rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); overflow-y: auto; overscroll-behavior: contain; }
+.mobile-sheet-panel.is-desktop { inset: 0 0 0 auto; width: min(28rem, 92vw); max-height: none; height: 100%; border: 0; border-left: 1px solid var(--border); border-radius: 0; animation: none; box-shadow: -1rem 0 3rem color-mix(in srgb, var(--bg) 45%, transparent); }
+.mobile-sheet-panel.is-desktop .mobile-sheet-grabber { display: none; }
+.mobile-sheet-panel.is-desktop .mobile-sheet-header { min-height: 2.5rem; padding: 0 0.625rem; border-bottom: 1px solid var(--border); }
+.mobile-sheet-panel.is-desktop .mobile-sheet-header h2 { font-size: 0.9rem; font-weight: 600; }
+.mobile-sheet-panel.is-desktop .mobile-sheet-header button { width: 2rem; height: 2rem; }
+.mobile-sheet-panel.is-desktop .mobile-sheet-body { padding: 0; }
 @keyframes mobile-sheet-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes mobile-sheet-rise { from { transform: translateY(100%); } to { transform: translateY(0); } }
 @media (prefers-reduced-motion: reduce) {

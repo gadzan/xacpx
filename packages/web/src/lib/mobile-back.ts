@@ -3,10 +3,11 @@ import { routerKey, type Router } from "vue-router";
 
 /**
  * Mobile back navigation. The browser history stack IS the layer stack: the top bar's
- * ←, the iOS Safari left-edge swipe and the Android back key all pop one entry, and
- * the resulting popstate closes exactly one layer. Closing a layer from the UI (X,
- * mask, Escape, picking a sheet item) pops the same entry instead of mutating state
- * directly, so there is one close path and no double handling.
+ * ←, the iOS Safari left-edge swipe and the Android back key all pop one entry.
+ * Closing a layer from the UI (X, mask, Escape, picking a sheet item) calls
+ * navigateBack(), which closes the top and then moves the history cursor. A system
+ * Back closes the top from the popstate. History cleanup our own stack performs
+ * updates the cursor only and never runs a close callback.
  *
  * Only below lg. On desktop a pane switch is not navigation and dialogs are closed
  * with Escape, so no entry is ever created there.
@@ -96,6 +97,9 @@ let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let syncQueued = false;
 let router: Router | undefined;
 let writing = false;
+/** Set while our own history traversal is in flight. Its popstate updates the
+ *  cursor but must never run close(): sync already knows the live stack. */
+let pendingProgrammaticPop: { targetDepth: number } | null = null;
 
 function readTag(): BackTag | null {
   const tag = (window.history.state as { xacpx?: BackTag } | null)?.xacpx;
@@ -154,15 +158,24 @@ function beginTraversal(): void {
   backInFlight.value = true;
   settleTimer = setTimeout(() => {
     settleTimer = null;
+    pendingProgrammaticPop = null;
     backInFlight.value = false;
     scheduleSync();
   }, BACK_SETTLE_MS);
 }
 
-function back(): void {
+function backToDepth(targetDepth: number): void {
   if (backInFlight.value) return;
+  const from = historyDepth();
+  if (from <= 0) return;
+  const target = Math.max(0, Math.min(targetDepth, from - 1));
+  pendingProgrammaticPop = { targetDepth: target };
   beginTraversal();
-  window.history.back();
+  window.history.go(target - from);
+}
+
+function sameLayer(left: BackLayer, right: BackLayer): boolean {
+  return left.kind === right.kind && left.id === right.id;
 }
 
 function matchesTag(layer: BackLayer, tag: BackTag): boolean {
@@ -175,6 +188,16 @@ function onPopState(): void {
     settleTimer = null;
   }
   backInFlight.value = false;
+  const pending = pendingProgrammaticPop;
+  pendingProgrammaticPop = null;
+  if (pending) {
+    // Our own traversal (a lower layer closed, or navigateBack already closed the
+    // top): drop only the entries above the cursor. No close callback belongs to
+    // this pop; sync rebuilds the history suffix from the live stack.
+    entryStack = entryStack.slice(0, Math.min(pending.targetDepth, historyDepth(), entryStack.length));
+    scheduleSync();
+    return;
+  }
   const tag = readTag();
   const depth = tag?.depth ?? 0;
   const target = tag ? liveLayers().find((layer) => matchesTag(layer, tag)) : undefined;
@@ -216,9 +239,14 @@ async function sync(): Promise<void> {
     return;
   }
   if (desired.length < depth) {
-    // A layer closed on its own: pop its entry. The popstate pops the entry stack
-    // and closes whatever still sits above the entry we land on.
-    back();
+    // A layer closed on its own. Pop back to the first entry that still matches
+    // the live stack, then let sync push the remaining suffix. A removed middle
+    // layer must not make a still-live layer above it look like a closed top.
+    let divergence = 0;
+    while (divergence < desired.length && entryStack[divergence] && sameLayer(entryStack[divergence]!, desired[divergence]!)) {
+      divergence += 1;
+    }
+    backToDepth(divergence);
     return;
   }
   if (desired.length > depth) {
@@ -270,6 +298,7 @@ function failWrites(): void {
  *  mount starts from a clean stack. */
 function resetStack(): void {
   entryStack = [];
+  pendingProgrammaticPop = null;
   degraded = false;
   backInFlight.value = false;
   if (settleTimer) {
@@ -295,8 +324,7 @@ function reclaimEntries(): void {
   const n = historyDepth();
   entryStack = [];
   if (n <= 0) return;
-  beginTraversal();
-  window.history.go(-n);
+  backToDepth(0);
 }
 
 function onBreakpoint(): void {
@@ -332,9 +360,10 @@ export function pushModal(layer: Omit<BackLayer, "kind">): () => void {
 
 /**
  * The one back entry point: the top bar's ← and every overlay's close affordance.
- * Pops the top layer's history entry and lets the popstate perform the close. With
- * no entry of ours to pop (a cold start whose entries the browser skipped), the top
- * layer is closed in place — never leave the site.
+ * Closes the top layer, then moves the history cursor; that programmatic popstate
+ * never runs another close callback. With no entry of ours to pop (a cold start whose
+ * entries the browser skipped), the top layer is still closed in place — never leave
+ * the site.
  */
 export function navigateBack(): void {
   if (backInFlight.value) return;
@@ -343,7 +372,10 @@ export function navigateBack(): void {
   const stackTop = entryStack[entryStack.length - 1];
   const aligned = !!stackTop && !!top && stackTop.kind === top.kind && stackTop.id === top.id;
   if (entryStack.length > live.length || (entryStack.length === live.length && aligned)) {
-    back();
+    // Close the top now; the history traversal only moves the cursor and must
+    // not run any close callback when its popstate lands.
+    top?.close();
+    backToDepth(historyDepth() - 1);
     return;
   }
   top?.close();
