@@ -18,6 +18,7 @@ describe("instance display names", () => {
   it("supports RPC names and falls back to a short UUID", () => {
     const fake = fakeClient({});
     const store = createThreadEngine(fake.client);
+    Object.assign(store, { instanceNameFor: (instanceId: string) => instanceId });
     store.data.remoteInstances = [makeRuntimeStatus(UUID, { name: "Workstation" })];
     expect(displayInstanceName(store, UUID)).toBe("Workstation");
     expect(displayInstanceName(store, "11111111-2222-3333-4444-555555555555")).toBe("11111111");

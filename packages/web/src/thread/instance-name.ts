@@ -37,7 +37,7 @@ export function displayInstanceName(store: ThreadEngine, instanceId: string): st
   void revision.value;
   const source = store as InstanceLabelStore;
   const fromCallback = cleanName(source.instanceNameFor?.(instanceId));
-  if (fromCallback) return fromCallback;
+  if (fromCallback && fromCallback !== instanceId) return fromCallback;
   const fromMap = cleanName(source.data.instanceNames?.[instanceId]);
   if (fromMap) return fromMap;
   const fromCache = cleanName(nameCache(store).get(instanceId));
