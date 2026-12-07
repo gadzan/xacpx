@@ -1,0 +1,189 @@
+import { test, expect } from "./fixtures";
+import type { Page } from "@playwright/test";
+
+const NOW = "2026-12-04T00:00:00.000Z";
+
+function topicThread(id: string, title: string) {
+  return {
+    id,
+    kind: "topic",
+    parentThreadId: "t2",
+    status: "active",
+    title,
+    workspaceId: "w1",
+    executionInstanceId: "local",
+    executionDriver: "claude",
+    switchTarget: { agent: "claude" },
+    clearEpoch: 0,
+    nextSeq: 0,
+    revision: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+}
+
+async function mockWave3(page: Page): Promise<void> {
+  await page.route((url) => new URL(url).pathname === "/api/rpc", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as { name?: string; input?: Record<string, unknown> };
+    const name = body.name ?? "";
+    const input = body.input ?? {};
+    const reply = (data: unknown) => route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, data }),
+    });
+
+    if (name === "plugin.topics.list") {
+      return reply({
+        topics: [
+          { threadId: "topic-a", title: "Parser cleanup", archived: false, workspaceId: "w1", activeTurnCount: 1, pendingApprovals: 0, lastActiveAt: NOW },
+          { threadId: "topic-old", title: "Old notes", archived: true, workspaceId: "w1", activeTurnCount: 0, pendingApprovals: 0, lastActiveAt: NOW },
+        ],
+      });
+    }
+    if (name === "plugin.topic.create") {
+      return reply({ thread: topicThread("topic-new", "New topic"), members: [] });
+    }
+    if (name === "plugin.topics.impact") {
+      return reply({
+        activeTurnCount: 0,
+        eventCount: 12,
+        messageCount: 6,
+        childTopicCount: 0,
+        attachmentCount: 2,
+        worktree: { bound: true, path: "/repo/.worktrees/topic-a", exists: true, workspaceKind: "registered" },
+      });
+    }
+    if (name === "plugin.worktree.status") {
+      return reply({
+        isGit: true,
+        bound: true,
+        path: "/repo/.worktrees/t2",
+        branch: "feat/review",
+        baseBranch: "main",
+        dirtyFiles: ["src/a.ts"],
+        conflicts: [],
+        ahead: 2,
+        behind: 1,
+        merging: false,
+      });
+    }
+    if (name === "plugin.worktree.mergePreview") {
+      return reply({ clean: true, targetBranch: "main", changedFiles: ["src/a.ts"], conflicts: [] });
+    }
+    if (name === "turns.runs.list") {
+      return reply({ items: [{ id: "run-1", threadId: String(input.threadId), state: "terminal", source: "prompt", routingGeneration: 0, createdAt: NOW, updatedAt: NOW }] });
+    }
+    if (name === "plugin.trace.runDetail") {
+      return reply({
+        detail: {
+          turn: { id: "run-1", threadId: String(input.threadId), status: "running", createdAt: NOW, updatedAt: NOW, durationMs: 1200 },
+          members: [{ workItemId: "w1", memberId: "m1", name: "Reviewer", role: "lead", round: 1, status: "running", attempts: [] }],
+          toolSteps: [{ toolCallId: "tool-1", isSubagent: false, toolName: "Read file", kind: "read", status: "completed", summary: "src/a.ts" }],
+          pendingInteractions: [],
+        },
+      });
+    }
+    if (name === "plugin.trace.subagents") {
+      return reply({
+        subagents: [{ toolCallId: "sub-1", title: "Scout", status: "running", depth: 1, steps: [] }],
+        sessions: [{ threadId: "topic-a", title: "Parser cleanup", status: "active", updatedAt: NOW }],
+      });
+    }
+    if (name === "threads.fork") {
+      return reply({ thread: { ...topicThread("fork-1", "Ship the release (fork)"), parentThreadId: "t1" } });
+    }
+    if (name === "threads.get" && (input.threadId === "topic-a" || input.threadId === "topic-new")) {
+      return reply({ thread: topicThread(String(input.threadId), input.threadId === "topic-new" ? "New topic" : "Parser cleanup") });
+    }
+    if (name === "threads.get" && input.threadId === "fork-1") {
+      return reply({ thread: { ...topicThread("fork-1", "Ship the release fork"), parentThreadId: undefined } });
+    }
+    if (name === "threads.update" && input.threadId === "fork-1") {
+      return reply({ thread: { ...topicThread("fork-1", String(input.title ?? "Ship the release fork")), parentThreadId: undefined } });
+    }
+    if (name === "threads.timeline.get" && (input.threadId === "topic-a" || input.threadId === "topic-new" || input.threadId === "fork-1")) {
+      return reply({ events: [], hasMore: false, clearEpoch: 0, revision: 1 });
+    }
+    return route.fallback();
+  });
+}
+
+function mobile(): boolean {
+  return test.info().project.name.includes("mobile");
+}
+
+async function boot(page: Page): Promise<void> {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("workbench-shell")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+}
+
+async function openThread(page: Page, id: string): Promise<void> {
+  if (mobile()) {
+    const sidebar = page.getByTestId("workbench-sidebar-host");
+    if (!(await sidebar.getAttribute("class"))?.includes("is-open")) {
+      await page.getByTestId("workbench-sidebar-toggle").click();
+      await expect(sidebar).toHaveClass(/is-open/);
+    }
+  }
+  const row = page.getByTestId(`thread-row-${id}`);
+  if (!(await row.isVisible().catch(() => false))) {
+    await page.getByTestId("sidebar-tab-bots").click();
+  }
+  await expect(row).toBeVisible();
+  await row.locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText(id === "t1" ? "Ship the release" : "Review the diff");
+}
+
+test("switches to a topic, creates a new one, and shows the worktree status", async ({ page }) => {
+  await mockWave3(page);
+  await boot(page);
+  await openThread(page, "t2");
+
+  await page.getByTestId("topic-switcher-trigger").click();
+  await expect(page.getByTestId("topic-item-topic-a")).toContainText("Parser cleanup");
+  await page.getByTestId("topic-item-topic-a").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Parser cleanup");
+
+  await openThread(page, "t2");
+  await page.getByTestId("topic-switcher-trigger").click();
+  await page.getByTestId("topic-new").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("New topic");
+
+  await openThread(page, "t2");
+  await page.getByTestId("thread-worktree").click();
+  await expect(page.getByTestId("worktree-status")).toContainText("/repo/.worktrees/t2");
+  await expect(page.getByTestId("worktree-dirty")).toContainText("src/a.ts");
+});
+
+test("forks at a timeline message and shows the source on the new topic", async ({ page }) => {
+  await mockWave3(page);
+  await boot(page);
+  await openThread(page, "t1");
+  await page.getByTestId("timeline-fork").first().click();
+  await expect(page.getByTestId("fork-topic-dialog")).toBeVisible();
+  await expect(page.getByTestId("fork-topic-title")).toHaveValue("Ship the release fork");
+  await page.getByTestId("fork-topic-submit").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release fork");
+  await expect(page.getByTestId("thread-fork-origin")).toContainText("Ship the release");
+});
+
+test("opens run detail and the subagent tree, and previews delete impact", async ({ page }) => {
+  await mockWave3(page);
+  await boot(page);
+  await openThread(page, "t1");
+
+  await page.getByTestId("thread-header").getByTestId("thread-delete").click();
+  await expect(page.getByTestId("thread-impact-dialog")).toBeVisible();
+  await expect(page.getByTestId("impact-unavailable")).toBeVisible();
+  await page.getByTestId("impact-cancel").click();
+
+  await page.getByTestId("thread-trace-open").click();
+  await expect(page.getByTestId("trace-overlay-drawer")).toBeVisible();
+  await expect(page.getByTestId("conversation-run-detail")).toContainText("Read file");
+  await page.getByTestId("trace-subagents-open").click();
+  await expect(page.getByTestId("subagent-step-card")).toContainText("Scout");
+  await page.getByTestId("subagent-trace-close").click();
+  await expect(page.getByTestId("subagent-trace-dialog")).toBeHidden();
+});

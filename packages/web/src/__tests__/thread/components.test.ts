@@ -193,18 +193,20 @@ describe("ThreadHeader", () => {
     expect(wrapper.find('[data-test="group-avatar-stack"]').exists()).toBe(true);
   });
 
-  it("shows direct persona and topic drawers only for direct panes", () => {
+  it("shows direct persona and the topic switcher for Bot panes", () => {
+    const fake = fakeClient({ "plugin.topics.list": () => ({ topics: [] }) });
     const wrapper = mount(ThreadHeader, {
       props: {
         scope: { instanceId: "i1", threadId: "t1" },
-        store: createThreadEngine(fakeClient({}).client),
+        store: createThreadEngine(fake.client),
         thread: makeThread({ id: "t1", kind: "direct", title: "Helper" }),
         adapter: adapterFor("direct"),
       },
     });
     expect(wrapper.find('[data-test="thread-persona"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-topic"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="topic-switcher"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-delete"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="bot-avatar"]').exists()).toBe(true);
   });
 });
@@ -339,12 +341,18 @@ describe("ThreadPane", () => {
     });
   });
 
-  it("opens the trace drawer for the newest run and loads its events", async () => {
+  it("opens the trace overlay for the newest run", async () => {
     const fake = fakeClient({
-      "turns.trace.get": () => ({
-        events: [makeEvent("t1", 9, { kind: "trace", payload: { summary: "ran tests" } })],
-        hasMore: false,
-        recordingState: "complete",
+      "turns.runs.list": () => ({ items: [makeTurn("t1", { id: "run-1", state: "terminal" })], hasMore: false }),
+      "plugin.trace.runDetail": () => ({
+        detail: {
+          turn: { id: "run-1", threadId: "t1", status: "terminal" },
+          members: [],
+          pendingInteractions: [],
+          toolSteps: [
+            { toolCallId: "tool-1", toolName: "read", kind: "read", status: "completed", summary: "ran tests" },
+          ],
+        },
       }),
     });
     const store = createThreadEngine(fake.client);
@@ -356,17 +364,19 @@ describe("ThreadPane", () => {
 
     const wrapper = mount(ThreadPane, {
       props: { scope, store, autoLoad: false },
+      attachTo: document.body,
     });
     await wrapper.get('[data-test="thread-trace-open"]').trigger("click");
     await flushPromises();
 
-    expect(fake.calls.find((entry) => entry.name === "turns.trace.get")?.input).toMatchObject({
+    expect(fake.calls.find((entry) => entry.name === "plugin.trace.runDetail")?.input).toMatchObject({
       instanceId: "i1",
       threadId: "t1",
-      runId: "run-1",
+      turnId: "run-1",
     });
-    expect(wrapper.find('[data-test="thread-trace"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="thread-trace"]').text()).toContain("ran tests");
+    const detail = document.body.querySelector('[data-test="conversation-run-detail"]');
+    expect(detail).not.toBeNull();
+    expect(detail?.textContent).toContain("ran tests");
   });
 
   it("routes an interaction answer through the scoped engine", async () => {
@@ -397,98 +407,69 @@ describe("ThreadPane", () => {
     expect(store.pane(scope)?.interactions[0]?.status).toBe("answered");
   });
 
-  it("creates a topic from the drawer with inherited members and opens the new topic", async () => {
+  it("creates a topic from the header switcher and opens it", async () => {
     const fake = fakeClient({
+      "plugin.topics.list": () => ({ topics: [] }),
       "plugin.topic.create": () => ({
         thread: makeThread({ id: "topic-1", kind: "topic", parentThreadId: "t1", title: "Plan" }),
       }),
-      "threads.get": (input) => ({
-        thread: makeThread({
-          id: (input as { threadId: string }).threadId,
-          kind: "topic",
-          parentThreadId: "t1",
-          title: "Plan",
-        }),
-      }),
-      "threads.list": () => ({ items: [makeThread({ id: "t1", kind: "direct", title: "Parent" })] }),
     });
     const store = createThreadEngine(fake.client);
-    await store.loadThreads({ instanceId: "i1" });
     const scope = { instanceId: "i1", threadId: "t1" };
     store.ensurePane(scope);
     const pane = store.pane(scope)!;
     pane.thread = makeThread({ id: "t1", kind: "direct", title: "Parent" });
-    pane.members = [makeMember("t1", { id: "m1", profileId: "profile-1", role: "lead" })];
 
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
-    await wrapper.get('[data-test="thread-topic"]').trigger("click");
-    await wrapper.get('[data-test="thread-topic-title"]').setValue("Plan");
-    await wrapper.get('[data-test="thread-topic-form"]').trigger("submit");
+    await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
+    await wrapper.get('[data-test="topic-new"]').trigger("click");
     await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.input).toEqual({
       parentThreadId: "t1",
-      title: "Plan",
     });
     expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.routing).toEqual({ instanceId: "i1" });
     expect(wrapper.emitted("open")?.[0]?.[0]).toEqual({ instanceId: "i1", threadId: "topic-1" });
-    expect(store.pane({ instanceId: "i1", threadId: "topic-1" })?.thread?.title).toBe("Plan");
-    expect(store.threadsFor("i1").map((thread) => thread.id)).toContain("topic-1");
   });
 
-  it("routes through the parent Thread instance and submits only checked members", async () => {
+  it("routes topic creation through the parent Thread instance", async () => {
     const fake = fakeClient({
+      "plugin.topics.list": () => ({ topics: [] }),
       "plugin.topic.create": () => ({ thread: makeThread({ id: "topic-2", kind: "topic" }) }),
-      "threads.get": () => ({ thread: makeThread({ id: "topic-2", kind: "topic" }) }),
     });
     const store = createThreadEngine(fake.client);
     const scope = { instanceId: "relay-parent", threadId: "t1" };
     store.ensurePane(scope);
     const pane = store.pane(scope)!;
     pane.thread = makeThread({ id: "t1", kind: "direct" });
-    pane.members = [
-      makeMember("t1", { id: "m1", profileId: "profile-1", role: "lead" }),
-      makeMember("t1", { id: "m2", profileId: "profile-2", role: "member" }),
-      makeMember("t1", { id: "m3", profileId: "profile-3", role: "observer", enabled: false }),
-    ];
 
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
-    await wrapper.get('[data-test="thread-topic"]').trigger("click");
-    await wrapper.get('[data-test="thread-topic-title"]').setValue("Plan");
-    await wrapper.get('[data-test="thread-topic-inherit"]').setValue(false);
-
-    expect(wrapper.find('[data-test="thread-topic-members"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-topic-member-m3"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="thread-topic-create"]').attributes("disabled")).toBeDefined();
-
-    await wrapper.get('[data-test="thread-topic-member-m1"]').setValue(true);
-    expect(wrapper.get('[data-test="thread-topic-create"]').attributes("disabled")).toBeUndefined();
-    await wrapper.get('[data-test="thread-topic-form"]').trigger("submit");
+    await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
+    await wrapper.get('[data-test="topic-new"]').trigger("click");
     await flushPromises();
 
-    expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.input).toEqual({
-      parentThreadId: "t1",
-      title: "Plan",
-      members: [{ profileId: "profile-1", role: "lead" }],
-    });
     expect(fake.calls.find((entry) => entry.name === "plugin.topic.create")?.routing).toEqual({ instanceId: "relay-parent" });
   });
 
-  it("hides the topic form when the Topic plugin is disabled", async () => {
-    const store = createThreadEngine(fakeClient({}).client);
+  it("shows the topic unavailable note when the Topic plugin is disabled", async () => {
+    const fake = fakeClient({
+      "plugin.topics.list": () => {
+        throw Object.assign(new Error("missing"), { code: "METHOD_NOT_FOUND" });
+      },
+    });
+    const store = createThreadEngine(fake.client);
     const scope = { instanceId: "i1", threadId: "t1" };
     store.ensurePane(scope);
-    store.data.pluginStates["plugin-topic"] = { pluginId: "plugin-topic", enabled: false, revision: 2 };
     store.pane(scope)!.thread = makeThread({ id: "t1", kind: "direct" });
 
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
-    expect(wrapper.find('[data-test="thread-topic"]').exists()).toBe(true);
-    await wrapper.get('[data-test="thread-topic"]').trigger("click");
-    expect(wrapper.find('[data-test="thread-topic-form"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="thread-topic-disabled"]').exists()).toBe(true);
+    await wrapper.get('[data-test="topic-switcher-trigger"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="topic-unavailable"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="topic-new"]').exists()).toBe(false);
   });
 
-  it("loads Direct policy panel and lazily fetches parent members for Topic member selection", async () => {
+  it("loads the Direct policy panel without fetching participants", async () => {
     const fake = fakeClient({
       "threads.get": () => ({ thread: makeThread({ id: "t-direct", kind: "direct", title: "My Bot" }) }),
       "threads.events.list": () => ({ items: [] }),
@@ -497,9 +478,7 @@ describe("ThreadPane", () => {
         policy: { routing: "lead", collaboration: "roundtable", memory: "on", isolation: "worktree" },
         revision: 1,
       }),
-      "participants.list": () => ({
-        members: [makeMember("t-direct", { id: "m-lead", profileId: "codex", role: "lead", enabled: true })],
-      }),
+      "participants.list": () => ({ members: [makeMember("t-direct", { id: "m-lead", profileId: "codex", role: "lead", enabled: true })] }),
     });
     const store = createThreadEngine(fake.client);
     const scope = { instanceId: "i1", threadId: "t-direct" };
@@ -508,19 +487,9 @@ describe("ThreadPane", () => {
     await flushPromises();
     await flushPromises();
 
-    // Direct thread exposes the Policy toggle and loads its policy automatically.
     expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(true);
     await wrapper.get('[data-test="thread-policy"]').trigger("click");
     expect(wrapper.get('[data-test="thread-policy-panel"]').text()).toContain("on");
-
-    // participants.list was not fetched on mount for Direct, but loads when opening Topic drawer.
     expect(fake.calls.filter((call) => call.name === "participants.list")).toHaveLength(0);
-    await wrapper.get('[data-test="thread-topic"]').trigger("click");
-    await flushPromises();
-    await wrapper.get('[data-test="thread-topic-inherit"]').setValue(false);
-    await flushPromises();
-
-    expect(fake.calls.filter((call) => call.name === "participants.list")).toHaveLength(1);
-    expect(wrapper.find('[data-test="thread-topic-member-m-lead"]').exists()).toBe(true);
   });
 });

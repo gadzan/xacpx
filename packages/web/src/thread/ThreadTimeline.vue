@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { GitFork } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -35,7 +36,7 @@ const props = defineProps<{
   instanceName?: (instanceId: string) => string;
 }>();
 
-const emit = defineEmits<{ loadOlder: [] }>();
+const emit = defineEmits<{ loadOlder: []; fork: [boundary: { eventId: string; seq: number }] }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
@@ -374,6 +375,16 @@ onBeforeUnmount(() => {
             name="timeline.message-actions"
             :context="row.events ? contextFor(event) : row.context"
           />
+          <div v-if="row.kind === 'message'" class="timeline-row-actions">
+            <button
+              type="button"
+              class="timeline-fork-action"
+              data-test="timeline-fork"
+              :title="t('forkFromHere')"
+              :aria-label="t('forkFromHere')"
+              @click="emit('fork', { eventId: row.event.id, seq: row.event.seq })"
+            ><GitFork :size="13" /></button>
+          </div>
         </li>
       </ol>
 
@@ -474,6 +485,24 @@ onBeforeUnmount(() => {
 .thread-event-source {
   margin-left: auto;
 }
+.timeline-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -0.375rem;
+}
+.timeline-fork-action {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  opacity: 0.55;
+  cursor: pointer;
+}
+.timeline-fork-action:hover { background: var(--fill-hover); color: var(--accent); opacity: 1; }
 .thread-event-payload {
   margin: 0.5rem 0 0;
   max-height: 16rem;
