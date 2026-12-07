@@ -239,6 +239,9 @@ export type {
   RoundtablePlan,
   RoundtablePlanInput,
   RoundtablePlannerExtension,
+  SchedulerExecutionHandler,
+  SchedulerExecutionInput,
+  SchedulerJobGuard,
   ThreadDispatchGuardExtension,
   ThreadDispatchGuardInput,
   ThreadMemberDispatchInput,
@@ -252,6 +255,7 @@ export type {
   WorktreePolicyInput,
 } from "./kernel/extensions.js";
 export { KernelExtensionRegistry } from "./kernel/extensions.js";
+export type { ScheduleTrigger, SchedulerJob } from "./kernel/plugins/scheduler-plugin.js";
 // Bot capability pluginization Phase 1: the extension points a block composes
 // against instead of reaching into core's SQLite tables.
 export type {

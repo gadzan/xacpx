@@ -16,7 +16,7 @@ import type { EngineSessionInput } from "../bridge/engine/runtime-engine-contrac
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
-import { Context, type Fiber, type XacpxKernel } from "./context";
+import { Context, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
 import {
@@ -33,7 +33,7 @@ import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
 import type { WebShellService } from "../web-shell/web-shell.js";
-import { schedulerPlugin, type SchedulerPluginOptions } from "./plugins/scheduler-plugin";
+import { officialSchedulerPluginDefinition, SCHEDULER_PLUGIN_ID, type SchedulerPluginOptions } from "./plugins/scheduler-plugin";
 import type { DbService } from "../threads/db";
 import type { KernelPluginDefinition } from "./plugin-host";
 import { DbPlugin } from "../threads/plugin/db-plugin";
@@ -192,8 +192,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let mcpService: McpPlugin | undefined;
   let webShell: WebShellService | undefined;
   let webShellOptions: WebShellPluginOptions | undefined;
-  let schedulerFiber: Fiber | undefined;
-  let schedulerOptions: SchedulerPluginOptions | undefined;
   let applyInstanceId: ((instanceId: string) => void) | undefined;
   let alignLegacyThreads: ((instanceId: string) => void) | undefined;
 
@@ -215,7 +213,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       await ctx.plugin(kernelExtensionsPlugin, {});
+      const schedulerOptions: SchedulerPluginOptions | undefined = options.schedulerPlugin === false
+        ? undefined
+        : {
+            ...(options.schedulerPlugin ?? {}),
+            getInstanceId: () => currentInstanceId,
+          };
       const officialPlugins = [
+        ...(schedulerOptions ? [officialSchedulerPluginDefinition(schedulerOptions)] : []),
         ...officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
         ...officialCapabilityPluginDefinitions({
           getInstanceId: () => currentInstanceId,
@@ -236,7 +241,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
       for (const definition of officialPlugins) {
-        if (!disabledOfficialPlugins.has(definition.id)) await ctx.plugins.set(definition.id, true);
+        if (definition.id !== SCHEDULER_PLUGIN_ID && !disabledOfficialPlugins.has(definition.id)) {
+          await ctx.plugins.set(definition.id, true);
+        }
       }
       // Without the market block, persist explicit enable/disable changes here.
       if (options.marketPlugin === false && persistBuiltinPlugins) {
@@ -396,10 +403,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         settings: settingsOptions,
       });
 
-      schedulerOptions = options.schedulerPlugin === false
-        ? undefined
-        : { ...(options.schedulerPlugin ?? {}), instanceId: currentInstanceId };
-      if (schedulerOptions) schedulerFiber = await ctx.plugin(schedulerPlugin, schedulerOptions);
+      if (schedulerOptions && !disabledOfficialPlugins.has(SCHEDULER_PLUGIN_ID)) {
+        await ctx.plugins.set(SCHEDULER_PLUGIN_ID, true);
+      }
 
       const mcpOptions = options.mcpPlugin === false
         ? undefined
@@ -456,7 +462,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         terminal!.options.localInstanceId = next;
         desktopOptions.localInstanceId = next;
         settingsOptions.localInstanceId = next;
-        if (schedulerOptions) schedulerOptions.instanceId = next;
         if (mcpOptions) mcpOptions.instanceId = next;
         if (marketOptions) marketOptions.localInstanceId = next;
         if (webShellOptions) webShellOptions.localInstanceId = next;
@@ -551,10 +556,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       applyInstanceId?.(next);
       gateway!.publish({ type: "runtime.status", status: { instanceId: previous, online: false, capabilities: [] } });
       gateway!.publish({ type: "runtime.status", status: { instanceId: next, online: true, capabilities: [] } });
-      if (schedulerFiber && schedulerOptions) {
-        await schedulerFiber.dispose();
-        schedulerFiber = await kernel.plugin(schedulerPlugin, schedulerOptions);
-      }
     };
     identityTail = identityTail.then(apply, apply);
     return identityTail;
