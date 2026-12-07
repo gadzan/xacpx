@@ -671,7 +671,7 @@ export function activate(ui) {
 | `replaceApp` | Take over the whole workbench. The renderer may be async and return cleanup; the last activation wins. |
 | `registerThreadKind` | Register or override a Thread kind adapter and creation entry; returns an idempotent unregister function. |
 
-The 24 slots are:
+The 28 slots are:
 
 - Top bar: `topbar.left`, `topbar.center`, `topbar.right`
 - Sidebar: `sidebar.top`, `sidebar.sections`, `sidebar.bottom`, `sidebar.thread-actions`
@@ -679,6 +679,8 @@ The 24 slots are:
 - Timeline: `timeline.before`, `timeline.message-actions`, `timeline.after`
 - Composer: `composer.above`, `composer.toolbar`, `composer.below`
 - Bot and Group: `bot.empty`, `bot.starters`, `group.members`, `group.round-strip`
+- Terminal and Desktop: `terminal.toolbar`, `desktop.toolbar`
+- Instance admin: `admin.agents`, `admin.features`
 - Whole surfaces: `drawer.right`, `panel.bottom`, `modal.overlay`, `workbench.view`
 
 Every activation and render is isolated. A broken renderer shows an inline error card with **Disable plugin** and **Ask Agent to fix**; the repair action opens a Direct Thread with the stack. If activation is broken, open `?safe=1` or `/__rescue` to skip all plugin scripts/styles and recover from the Plugin Center or CLI:

@@ -69,7 +69,7 @@ export interface DesktopRfbHooks {
 }
 
 export interface DesktopRfbConnection {
-  sendCredentials(password: string): void;
+  sendCredentials(password: string, username?: string): void;
   setScaleViewport(fit: boolean): void;
   /**
    * Request smooth-first encoding preferences. ON writes the public
@@ -277,11 +277,12 @@ export function connectDesktopRfb(input: DesktopRfbConnectInput): DesktopRfbConn
   });
 
   return {
-    sendCredentials(password: string): void {
+    sendCredentials(password: string, username?: string): void {
       // noVNC requires the credentials OBJECT, not a bare string: VncAuth reads
-      // `_rfbCredentials.password` to build the DES response.
+      // `_rfbCredentials.password` to build the DES response. ARD also reads the
+      // macOS account name from the same object.
       credentialsSubmitted = true;
-      try { rfb?.sendCredentials({ password }); } catch { /* gone */ }
+      try { rfb?.sendCredentials({ password, ...(username ? { username } : {}) }); } catch { /* gone */ }
     },
     setScaleViewport(fit: boolean): void {
       desiredFit = fit;

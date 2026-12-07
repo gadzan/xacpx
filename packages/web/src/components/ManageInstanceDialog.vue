@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Server, Trash2, X } from "lucide-vue-next";
+import { Server, SlidersHorizontal, Trash2, Users, X } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
 import { api } from "../api/client";
 import WorkspacesManager from "./WorkspacesManager.vue";
+import AgentsManager from "./AgentsManager.vue";
+import InstanceFeaturesPanel from "./InstanceFeaturesPanel.vue";
 
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
   instanceId: string;
   locale?: string;
-  initialTab?: "general" | "workspaces";
+  initialTab?: "general" | "workspaces" | "agents" | "features";
   relayManaged?: boolean;
 }>(), { locale: "en", initialTab: "general", relayManaged: true });
 const emit = defineEmits<{ close: []; changed: []; removed: [instanceId: string] }>();
 const zh = computed(() => props.locale.startsWith("zh"));
-const tab = ref<"general" | "workspaces">(props.initialTab);
+const tab = ref<"general" | "workspaces" | "agents" | "features">(props.initialTab);
 const name = ref(props.store.instanceNameFor(props.instanceId));
 const busy = ref(false);
 const confirmRemove = ref(false);
@@ -68,23 +70,30 @@ async function remove(): Promise<void> {
       <nav class="manage-tabs" role="tablist">
         <button v-if="relayManaged" type="button" role="tab" :aria-selected="tab === 'general'" data-test="manage-tab-general" @click="tab = 'general'">{{ zh ? "实例" : "Instance" }}</button>
         <button type="button" role="tab" :aria-selected="tab === 'workspaces'" data-test="manage-tab-workspaces" @click="tab = 'workspaces'">{{ zh ? "工作区" : "Workspaces" }}</button>
+        <button type="button" role="tab" :aria-selected="tab === 'agents'" data-test="manage-tab-agents" @click="tab = 'agents'"><Users :size="13" aria-hidden="true" />{{ zh ? "智能体" : "Agents" }}</button>
+        <button type="button" role="tab" :aria-selected="tab === 'features'" data-test="manage-tab-features" @click="tab = 'features'"><SlidersHorizontal :size="13" aria-hidden="true" />{{ zh ? "功能" : "Features" }}</button>
       </nav>
       <div class="manage-body">
-        <template v-if="tab === 'general' && relayManaged">
-          <label class="field">
-            <span>{{ zh ? "机器名称" : "Machine name" }}</span>
-            <input v-model="name" data-test="manage-instance-name" @keydown.enter.prevent="rename" />
-          </label>
-          <button type="button" class="primary" :disabled="busy || !name.trim()" data-test="manage-instance-rename" @click="rename">{{ zh ? "保存名称" : "Save name" }}</button>
-          <section class="danger-zone">
-            <h3>{{ zh ? "解除绑定" : "Unpair" }}</h3>
-            <p>{{ zh ? "从当前账号移除这台机器，本地数据不会被删除。" : "Remove this machine from the current account. Local data is not deleted." }}</p>
-            <button type="button" class="danger" :disabled="busy" data-test="manage-instance-remove" @click="remove">
-              <Trash2 :size="14" aria-hidden="true" />{{ confirmRemove ? zh ? "确认解除绑定" : "Confirm unpair" : zh ? "解除绑定" : "Unpair" }}
-            </button>
-          </section>
+        <template v-if="tab === 'general'">
+          <template v-if="relayManaged">
+            <label class="field">
+              <span>{{ zh ? "机器名称" : "Machine name" }}</span>
+              <input v-model="name" data-test="manage-instance-name" @keydown.enter.prevent="rename" />
+            </label>
+            <button type="button" class="primary" :disabled="busy || !name.trim()" data-test="manage-instance-rename" @click="rename">{{ zh ? "保存名称" : "Save name" }}</button>
+            <section class="danger-zone">
+              <h3>{{ zh ? "解除绑定" : "Unpair" }}</h3>
+              <p>{{ zh ? "从当前账号移除这台机器，本地数据不会被删除。" : "Remove this machine from the current account. Local data is not deleted." }}</p>
+              <button type="button" class="danger" :disabled="busy" data-test="manage-instance-remove" @click="remove">
+                <Trash2 :size="14" aria-hidden="true" />{{ confirmRemove ? zh ? "确认解除绑定" : "Confirm unpair" : zh ? "解除绑定" : "Unpair" }}
+              </button>
+            </section>
+          </template>
+          <WorkspacesManager v-else :store="store" :instance-id="instanceId" :locale="locale" />
         </template>
-        <WorkspacesManager v-else :store="store" :instance-id="instanceId" :locale="locale" />
+        <WorkspacesManager v-else-if="tab === 'workspaces'" :store="store" :instance-id="instanceId" :locale="locale" />
+        <AgentsManager v-else-if="tab === 'agents'" :store="store" :instance-id="instanceId" :locale="locale" />
+        <InstanceFeaturesPanel v-else-if="tab === 'features'" :store="store" :instance-id="instanceId" :locale="locale" />
         <p v-if="error" class="manage-error" data-test="manage-instance-error">{{ error }}</p>
       </div>
     </div>
@@ -98,8 +107,8 @@ async function remove(): Promise<void> {
 .manage-panel h2 { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--fg); font-size: 1rem; }
 .manage-panel header p { margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.6875rem; overflow-wrap: anywhere; }
 .manage-panel header button { display: grid; width: 2rem; height: 2rem; place-items: center; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
-.manage-tabs { display: flex; gap: 0.25rem; padding: 0.5rem 1rem 0; border-bottom: 1px solid var(--border); }
-.manage-tabs button { padding: 0.5rem 0.75rem; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--fg-muted); cursor: pointer; }
+.manage-tabs { display: flex; gap: 0.25rem; padding: 0.5rem 1rem 0; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.manage-tabs button { display: inline-flex; align-items: center; gap: 0.25rem; flex: 0 0 auto; white-space: nowrap; padding: 0.5rem 0.75rem; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .manage-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--fg); }
 .manage-body { min-height: 0; padding: 1rem; overflow-y: auto; }
 .field { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.75rem; color: var(--fg-muted); font-size: 0.75rem; }

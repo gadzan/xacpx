@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Expand, Monitor } from "lucide-vue-next";
+import { useI18n } from "vue-i18n";
+import { Expand, Gauge, Maximize, Minimize, Monitor } from "lucide-vue-next";
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
+import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
@@ -16,17 +18,31 @@ const host = ref<HTMLDivElement | null>(null);
 const status = ref<"idle" | "opening" | "auth" | "connecting" | "open" | "closed" | "error">("idle");
 const error = ref("");
 const password = ref("");
+const username = ref("");
+const security = ref<"none" | "password" | "token">("none");
 const fit = ref(true);
+const smooth = ref((() => {
+  try { return localStorage.getItem("xacpx.desktopSmooth") === "1"; } catch { return false; }
+})());
 let connection: DesktopRfbConnection | null = null;
 let streamId: string | null = null;
 let attempt = 0;
 let unsubscribeReconnect: (() => void) | null = null;
+const { t: i18nT } = useI18n();
+
+const macosAuth = computed(() => security.value === "token");
+const slotKey = computed(() => JSON.stringify({
+  status: status.value,
+  fit: fit.value,
+  smooth: smooth.value,
+  security: security.value,
+}));
 
 const label = computed(() => {
   const locale = resolveThreadLocale(props.locale);
   switch (status.value) {
     case "opening": return threadText("opening", locale);
-    case "auth": return threadText("passwordRequired", locale);
+    case "auth": return macosAuth.value ? i18nT("desktop.statusMacos") : threadText("passwordRequired", locale);
     case "connecting": return threadText("connecting", locale);
     case "open": return threadText("connected", locale);
     case "closed": return threadText("closed", locale);
@@ -55,6 +71,7 @@ async function open(): Promise<void> {
   status.value = "opening";
   error.value = "";
   password.value = "";
+  username.value = "";
   try {
     const opened = await props.store.client.rpc["desktop.open"]({ instanceId: props.scope.instanceId });
     if (currentAttempt !== attempt) {
@@ -65,12 +82,14 @@ async function open(): Promise<void> {
       return;
     }
     streamId = opened.streamId;
+    security.value = opened.security;
     status.value = "connecting";
     connection = connectDesktopRfb({
       url: absoluteWebSocketPath(opened.wsPath),
       security: securityFor(opened.security),
       target: host.value,
       fit: fit.value,
+      smooth: smooth.value,
       hooks: {
         onConnect: () => { status.value = "open"; },
         onDisconnect: (detail) => {
@@ -113,10 +132,17 @@ async function close(): Promise<void> {
 }
 
 function submitPassword(): void {
-  if (!connection || !password.value) return;
-  connection.sendCredentials(password.value);
+  if (!connection || !password.value || (macosAuth.value && !username.value.trim())) return;
+  if (macosAuth.value) connection.sendCredentials(password.value, username.value.trim());
+  else connection.sendCredentials(password.value);
   password.value = "";
   status.value = "connecting";
+}
+
+function toggleSmooth(): void {
+  smooth.value = !smooth.value;
+  connection?.setSmoothFirst(smooth.value);
+  try { localStorage.setItem("xacpx.desktopSmooth", smooth.value ? "1" : "0"); } catch { /* ignore */ }
 }
 
 function toggleFit(): void {
@@ -162,17 +188,52 @@ onBeforeUnmount(() => {
       <span class="thread-desktop-title">{{ scope.instanceId }}</span>
       <span class="thread-desktop-status" data-test="thread-desktop-status" :data-status="status">{{ label }}</span>
       <div class="thread-desktop-actions">
+        <PluginSlot
+          name="desktop.toolbar"
+          :context-key="slotKey"
+          :context="{ scope, status, fit, smooth, security }"
+        />
         <button v-if="status === 'error'" type="button" class="thread-desktop-retry" data-test="thread-desktop-retry" @click="void open()">{{ t('retry') }}</button>
-        <button type="button" data-test="thread-desktop-fit" :aria-pressed="fit" :aria-label="t('fitDesktop')" @click="toggleFit">
-          <Expand :size="14" />
+        <button
+          type="button"
+          data-test="thread-desktop-fit"
+          :aria-pressed="fit"
+          :aria-label="i18nT(fit ? 'desktop.fit' : 'desktop.actual')"
+          :title="i18nT(fit ? 'desktop.fit' : 'desktop.actual')"
+          :class="{ active: fit }"
+          @click="toggleFit"
+        >
+          <Minimize v-if="fit" :size="14" />
+          <Maximize v-else :size="14" />
         </button>
-        <button type="button" data-test="thread-desktop-fullscreen" :aria-label="t('fullscreenDesktop')" @click="void fullscreen()">
+        <button
+          type="button"
+          data-test="thread-desktop-smooth"
+          :aria-pressed="smooth"
+          :aria-label="i18nT(smooth ? 'desktop.smoothOn' : 'desktop.smoothOff')"
+          :title="i18nT('desktop.smoothHint')"
+          :class="{ active: smooth }"
+          @click="toggleSmooth"
+        >
+          <Gauge :size="14" />
+        </button>
+        <button type="button" data-test="thread-desktop-fullscreen" :aria-label="i18nT('desktop.fullscreen')" :title="i18nT('desktop.fullscreen')" @click="void fullscreen()">
           <Expand :size="14" />
         </button>
       </div>
     </header>
     <form v-if="status === 'auth'" class="thread-desktop-auth" data-test="thread-desktop-auth" @submit.prevent="submitPassword">
-      <label for="thread-desktop-password">{{ t('vncPassword') }}</label>
+      <template v-if="macosAuth">
+        <label for="thread-desktop-username">{{ i18nT('desktop.macosAccountName') }}</label>
+        <input
+          id="thread-desktop-username"
+          v-model="username"
+          type="text"
+          autocomplete="username"
+          data-test="thread-desktop-username"
+        />
+      </template>
+      <label for="thread-desktop-password">{{ macosAuth ? i18nT('desktop.macosPassword') : t('vncPassword') }}</label>
       <input
         id="thread-desktop-password"
         v-model="password"
@@ -180,7 +241,7 @@ onBeforeUnmount(() => {
         autocomplete="off"
         data-test="thread-desktop-password"
       />
-      <button type="submit" :disabled="!password">{{ t('connect') }}</button>
+      <button type="submit" :disabled="!password || (macosAuth && !username.trim())">{{ t('connect') }}</button>
     </form>
     <div v-show="status !== 'auth'" ref="host" class="thread-desktop-host" data-test="thread-desktop-host" />
   </section>
@@ -239,6 +300,10 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--fg);
 }
+.thread-desktop-actions button.active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent);
+}
 .thread-desktop-actions .thread-desktop-retry {
   width: auto;
   padding: 0 0.4rem;
@@ -252,10 +317,15 @@ onBeforeUnmount(() => {
 .thread-desktop-auth {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.75rem;
   color: var(--fg);
   font-size: 0.8125rem;
+}
+.thread-desktop-auth label {
+  color: var(--fg-muted);
+  font-size: 0.75rem;
 }
 .thread-desktop-auth input {
   min-width: 0;
