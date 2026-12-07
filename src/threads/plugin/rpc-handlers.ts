@@ -100,7 +100,7 @@ export class ThreadRpcHandlers {
               id: profileId,
               name: profileId,
               agent: input.agent ?? "codex",
-              driver: "codex",
+              driver: input.agent ?? "codex",
             },
           },
           role: "lead",
@@ -490,12 +490,19 @@ export class ThreadRpcHandlers {
   }
   private ensureProfile(id: string, agent: string, workspaceId: string) {
     const found = this.deps.db.transaction((db) => profile(db, id), "deferred");
-    if (found) return found;
+    if (found) {
+      if (found.driver === agent) return found;
+      this.deps.db.transaction((db) => db.run(
+        "UPDATE profiles SET driver = ?, updated_at = ? WHERE id = ?",
+        [agent, now(), id],
+      ), "immediate");
+      return { ...found, driver: agent };
+    }
     return this.deps.threads.createProfile({
       id,
       name: id,
       agent,
-      driver: "codex",
+      driver: agent,
       workspaceId,
     });
   }

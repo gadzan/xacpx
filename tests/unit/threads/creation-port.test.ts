@@ -176,6 +176,10 @@ describe("atomic thread creation", () => {
       instanceId: "i1", kind: "direct", agent: "alpha", title: "Created",
     }) as { thread: { id: string; title: string; profileId?: string; status: string; nextSeq: number } };
     expect(created.thread).toMatchObject({ title: "Created", profileId: "alpha", status: "active", nextSeq: 1 });
+    expect(threadsPlugin.db.transaction(
+      (db) => db.get<{ agent: string; driver: string }>("SELECT agent, driver FROM profiles WHERE id = ?", ["alpha"]),
+      "deferred",
+    )).toEqual({ agent: "alpha", driver: "alpha" });
     expect(events).toHaveLength(1);
     expect(events[0]?.type).toBe("thread.event");
     expect(events[0]?.event).toMatchObject({ kind: "lifecycle", seq: 1 });

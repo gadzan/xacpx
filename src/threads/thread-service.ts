@@ -1062,7 +1062,13 @@ export class SqliteThreadService implements ThreadService {
   /** The bundle owns the workspace, so an ensured profile is anchored to it. */
   private ensureProfile(db: DbSession, input: CreateProfileInput, timestamp: string): string {
     const profileId = input.id ?? id("pf");
-    if (db.get<{ id: string }>("SELECT id FROM profiles WHERE id = ?", [profileId])) return profileId;
+    const existing = db.get<{ id: string; driver: string }>("SELECT id, driver FROM profiles WHERE id = ?", [profileId]);
+    if (existing) {
+      if (existing.driver !== input.driver) {
+        db.run("UPDATE profiles SET driver = ?, updated_at = ? WHERE id = ?", [input.driver, timestamp, existing.id]);
+      }
+      return existing.id;
+    }
     db.run(`INSERT INTO profiles(
       id, name, agent, driver, model, effort, persona, instructions, avatar, workspace_id, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
