@@ -19,12 +19,17 @@ vi.mock("../../lib/terminal-adapter", () => ({
     rows: () => 24,
   }),
 }));
+vi.mock("../../lib/pwa-update", async () => {
+  const { ref } = await import("vue");
+  return { pwaUpdateReady: ref(false), applyPwaUpdate: vi.fn() };
+});
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import PluginSlot from "../../thread/PluginSlot.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { applyPwaUpdate, pwaUpdateReady } from "../../lib/pwa-update";
 
 function setup() {
   const fake = fakeClient({
@@ -66,6 +71,8 @@ afterEach(() => {
   document.documentElement.lang = "en";
   window.innerWidth = 1280;
   window.history.replaceState({}, "", "/");
+  pwaUpdateReady.value = false;
+  vi.mocked(applyPwaUpdate).mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -227,6 +234,9 @@ describe("WorkbenchShell", () => {
     await flushPromises();
     await wrapper.get('[data-test="thread-dialog-title"]').setValue("unfinished draft");
     const paneBefore = wrapper.get('[data-test="workbench-pane-0"]').element;
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    const revisionBefore = host.revision.value;
     const pluginListsBefore = fake.calls.filter((call) => call.name === "plugins.list").length;
     const catalogCallsBefore = fake.calls.filter((call) => call.name === "plugin.market.catalog").length;
 
@@ -237,8 +247,21 @@ describe("WorkbenchShell", () => {
     expect(wrapper.get('[data-test="workbench-pane-0"]').element).toBe(paneBefore);
     expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
     expect((wrapper.get('[data-test="thread-dialog-title"]').element as HTMLInputElement).value).toBe("unfinished draft");
-    expect(fake.calls.filter((call) => call.name === "plugins.list")).toHaveLength(pluginListsBefore + 1);
-    expect(fake.calls.filter((call) => call.name === "plugin.market.catalog")).toHaveLength(catalogCallsBefore);
+    expect(host.revision.value).toBe(revisionBefore);
+    expect(fake.calls.filter((call) => call.name === "plugins.list")).toHaveLength(pluginListsBefore + 2);
+    expect(fake.calls.filter((call) => call.name === "plugin.market.catalog")).toHaveLength(catalogCallsBefore + 1);
+  });
+
+  it("shows a manual PWA refresh action only when an update is ready", async () => {
+    const { wrapper } = await mountShell();
+    expect(wrapper.find('[data-test="workbench-pwa-update"]').exists()).toBe(false);
+
+    pwaUpdateReady.value = true;
+    await flushPromises();
+    const button = wrapper.get('[data-test="workbench-pwa-update"]');
+    expect(button.text()).toContain("New version available");
+    await button.trigger("click");
+    expect(applyPwaUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("emits active-scope for host integrations", async () => {

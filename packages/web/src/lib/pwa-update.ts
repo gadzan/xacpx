@@ -1,3 +1,5 @@
+import { ref } from "vue";
+
 // A `registerType: "prompt"` service worker prepares an update without
 // taking over the open tab. These checks force discovery on an interval and when
 // the tab becomes visible again; `registerPwa` only records that an update is
@@ -9,16 +11,23 @@ export interface UpdatableRegistration {
 }
 
 export const PWA_UPDATE_READY_EVENT = "xacpx:pwa-update-ready";
+export const pwaUpdateReady = ref(false);
+
+export type PwaUpdateWorker = (reloadPage?: boolean) => void | Promise<void>;
+
+let updateSW: PwaUpdateWorker | undefined;
+let applyingUpdate = false;
 
 export interface PwaUpdateTarget {
   document: { documentElement: { dataset: Record<string, string | undefined> } };
+  location?: { reload(): void };
   dispatchEvent(event: Event): boolean;
 }
 
 export interface PwaSwRegisterOptions {
   immediate: boolean;
   onNeedRefresh: () => void;
-  /** Overrides vite-plugin-pwa's fallback reload if the worker later takes control. */
+  /** Called when the worker takes control; reloads only after an explicit user action. */
   onNeedReload: () => void;
   onRegisteredSW: (swUrl: string, registration: UpdatableRegistration | undefined) => void;
 }
@@ -31,30 +40,57 @@ export interface RegisterPwaOptions {
 }
 
 /**
- * Register the service worker without ever reloading the current document. The
- * generated prompt-mode registrar falls back to `location.reload()` when a worker
- * takes control unless `onNeedReload` is supplied, so both update callbacks only
- * publish a non-interrupting ready signal.
+ * Register the service worker without ever reloading the current document on its
+ * own. The generated prompt-mode registrar falls back to `location.reload()` when
+ * a worker takes control unless `onNeedReload` is supplied; that callback only
+ * reloads after `applyPwaUpdate()` was called by an explicit user action.
  */
 export function registerPwa(
   registerSW: (options: PwaSwRegisterOptions) => unknown,
   opts: RegisterPwaOptions = {},
-): unknown {
+): PwaUpdateWorker | undefined {
+  pwaUpdateReady.value = false;
+  updateSW = undefined;
+  applyingUpdate = false;
+  const target = () => opts.target ?? (typeof window !== "undefined" ? window : undefined);
   const markUpdateReady = () => {
-    const target = opts.target ?? (typeof window !== "undefined" ? window : undefined);
-    if (!target) return;
-    target.document.documentElement.dataset.pwaUpdateReady = "true";
-    target.dispatchEvent(new Event(PWA_UPDATE_READY_EVENT));
+    pwaUpdateReady.value = true;
+    const current = target();
+    if (!current) return;
+    current.document.documentElement.dataset.pwaUpdateReady = "true";
+    current.dispatchEvent(new Event(PWA_UPDATE_READY_EVENT));
+  };
+  const onNeedReload = () => {
+    if (!applyingUpdate) {
+      markUpdateReady();
+      return;
+    }
+    applyingUpdate = false;
+    target()?.location?.reload();
   };
 
-  return registerSW({
+  const registered = registerSW({
     immediate: true,
     onNeedRefresh: markUpdateReady,
-    onNeedReload: markUpdateReady,
+    onNeedReload,
     onRegisteredSW(_swUrl, registration) {
       if (registration) (opts.schedule ?? schedulePwaUpdateChecks)(registration);
     },
   });
+  updateSW = typeof registered === "function" ? registered as PwaUpdateWorker : undefined;
+  return updateSW;
+}
+
+/** Apply a waiting worker only after the user explicitly asks to refresh. */
+export async function applyPwaUpdate(): Promise<void> {
+  if (!pwaUpdateReady.value || !updateSW) return;
+  applyingUpdate = true;
+  try {
+    await updateSW(true);
+  } catch (error) {
+    applyingUpdate = false;
+    throw error;
+  }
 }
 
 /** Minimal slice of `document` we use — narrow so a fake is assignable in tests
