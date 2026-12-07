@@ -216,6 +216,235 @@ describe("thread store sidebar indexes", () => {
     expect(store.activeTurn(scopeA)).toBeUndefined();
   });
 
+  it("keeps a turn active when the protocol explicitly says turnTerminal false", () => {
+    const store = createThreadEngine(fakeClient({}).client);
+    const start = (seq: number, workItemId: string) => makeEvent("t1", seq, {
+      kind: "lifecycle",
+      turnId: "turn-mixed",
+      workItemId,
+      payload: { action: "turn.started", attemptId: `attempt-${workItemId}` },
+    });
+    store.ingest({ type: "thread.event", instanceId: "i1", threadId: "t1", seq: 1, event: start(1, "wi-1") });
+    store.ingest({ type: "thread.event", instanceId: "i1", threadId: "t1", seq: 2, event: start(2, "wi-2") });
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 3,
+      event: makeEvent("t1", 3, {
+        kind: "lifecycle",
+        turnId: "turn-mixed",
+        workItemId: "wi-1",
+        payload: { action: "turn.settled", turnTerminal: false, turnStatus: "running" },
+      }),
+    });
+    expect(store.activeTurn(scopeA)?.turnId).toBe("turn-mixed");
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 4,
+      event: makeEvent("t1", 4, {
+        kind: "lifecycle",
+        turnId: "turn-mixed",
+        workItemId: "wi-2",
+        payload: { action: "turn.settled", turnTerminal: true, turnStatus: "completed" },
+      }),
+    });
+    expect(store.activeTurn(scopeA)).toBeUndefined();
+  });
+
+  it("does not revive a turn when its send reply arrives after the terminal frame", async () => {
+    const response = deferred<{ turn: ReturnType<typeof makeTurn>; event: ReturnType<typeof makeEvent> }>();
+    const fake = fakeClient({ "turns.send": () => response.promise });
+    const store = createThreadEngine(fake.client);
+    const sending = store.send(scopeA, { text: "hello" });
+
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 5,
+      event: makeEvent("t1", 5, {
+        kind: "lifecycle",
+        turnId: "turn-late-send",
+        payload: { action: "turn.settled", turnTerminal: true, turnStatus: "completed" },
+      }),
+    });
+    response.resolve({
+      turn: makeTurn("t1", { id: "turn-late-send", state: "accepted" }),
+      event: makeEvent("t1", 6, { turnId: "turn-late-send", payload: { text: "hello" } }),
+    });
+    await sending;
+
+    expect(store.activeTurn(scopeA)).toBeUndefined();
+    expect(store.pane(scopeA)?.turns.find((turn) => turn.id === "turn-late-send")?.state).toBe("terminal");
+  });
+
+  it("only clears the cancelled turn, not another active turn on the same thread", async () => {
+    const fake = fakeClient({
+      "turns.cancel": () => ({ turn: makeTurn("t1", { id: "turn-old", state: "terminal" }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "lifecycle",
+        turnId: "turn-current",
+        payload: { action: "turn.started", attemptId: "attempt-current" },
+      }),
+    });
+
+    await store.cancel(scopeA, { runId: "turn-old" });
+    expect(store.activeTurn(scopeA)?.turnId).toBe("turn-current");
+  });
+
+  it("clears the sidebar account caches when the account namespace changes", async () => {
+    const fake = fakeClient({
+      "threads.list": () => ({
+        items: [makeThread({ id: "t1" })],
+        nextCursor: "page-2",
+      }),
+      "interactions.list": () => ({
+        interactions: [makeInteraction("t1", { id: "open-account" })],
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1", kind: "session" });
+    await store.loadInstanceInteractions("i1");
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: makeEvent("t1", 1, {
+        kind: "lifecycle",
+        turnId: "turn-account",
+        payload: { action: "turn.started", attemptId: "attempt-account" },
+      }),
+    });
+
+    expect(store.activeTurn(scopeA)?.turnId).toBe("turn-account");
+    expect(store.pendingApprovalCount(scopeA)).toBe(1);
+    expect(Object.keys(store.data.listEpochs)).not.toHaveLength(0);
+    expect(Object.keys(store.data.interactionsByInstance)).not.toHaveLength(0);
+    expect(Object.keys(store.data.threadSequences)).not.toHaveLength(0);
+
+    store.setRecentNamespace("relay:other");
+
+    expect(store.activeTurn(scopeA)).toBeUndefined();
+    expect(store.pendingApprovalCount(scopeA)).toBe(0);
+    expect(store.data.listEpochs).toEqual({});
+    expect(store.data.listCursors).toEqual({});
+    expect(store.data.lists).toEqual({});
+    expect(store.data.interactionsByInstance).toEqual({});
+    expect(store.data.threadSequences).toEqual({});
+  });
+
+  it("reconciles a badge-only active turn against timeline replay after reconnect", async () => {
+    const fake = fakeClient({
+      "threads.list": () => ({ items: [] }),
+      "threads.timeline.get": () => ({
+        events: [makeEvent("t1", 5, {
+          kind: "lifecycle",
+          turnId: "turn-away",
+          payload: { action: "turn.settled", turnTerminal: true, turnStatus: "completed" },
+        })],
+        hasMore: false,
+        nextSeq: 5,
+        clearEpoch: 0,
+        revision: 1,
+      }),
+      "interactions.list": () => ({ interactions: [] }),
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1", kind: "session" });
+    store.ingest({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 4,
+      event: makeEvent("t1", 4, {
+        kind: "lifecycle",
+        turnId: "turn-away",
+        payload: { action: "turn.started", attemptId: "attempt-away" },
+      }),
+    });
+    expect(store.activeTurn(scopeA)?.turnId).toBe("turn-away");
+
+    fake.reconnect();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.activeTurn(scopeA)).toBeUndefined();
+  });
+
+  it("refreshes interactions once per instance on reconnect without replaying cached panes", async () => {
+    const fake = fakeClient({
+      "threads.list": () => ({ items: [] }),
+      "threads.get": (input) => ({ thread: makeThread({ id: (input as { threadId: string }).threadId }) }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+      "interactions.list": () => ({ interactions: [] }),
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1", kind: "session" });
+    store.openPane(scopeA);
+    store.openPane(scopeB);
+    fake.calls.length = 0;
+
+    fake.reconnect();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.calls.filter((call) => call.name === "interactions.list")).toHaveLength(1);
+    expect(fake.calls.find((call) => call.name === "interactions.list")?.input).toMatchObject({ instanceId: "i1" });
+    expect(fake.calls.filter((call) => call.name === "threads.get")).toHaveLength(2);
+    expect(fake.calls.filter((call) => call.name === "threads.timeline.get")).toHaveLength(2);
+  });
+
+  it("keeps the previous list page and cursor when a refresh fails", async () => {
+    let baseCalls = 0;
+    const fake = fakeClient({
+      "threads.list": (input) => {
+        if ((input as { cursor?: string }).cursor) return { items: [] };
+        baseCalls += 1;
+        if (baseCalls > 1) throw new Error("offline");
+        return { items: [makeThread({ id: "kept" })], nextCursor: "cursor-kept" };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1", kind: "session" });
+    expect(store.threadListCursor("i1", "session")).toBe("cursor-kept");
+
+    await expect(store.loadThreads({ instanceId: "i1", kind: "session" })).rejects.toThrow("offline");
+    expect(store.threadsForKinds("i1", ["session"]).map((thread) => thread.id)).toEqual(["kept"]);
+    expect(store.threadListCursor("i1", "session")).toBe("cursor-kept");
+  });
+
+  it("keeps the CommandPalette no-kind cache out of the sidebar kind source", async () => {
+    const fake = fakeClient({
+      "threads.list": (input) => {
+        const query = input as { kind?: string };
+        if (query.kind === "session") return { items: [makeThread({ id: "authoritative" })] };
+        if (!query.kind) return { items: [makeThread({ id: "search-cache" })] };
+        return { items: [] };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1", kind: "session" });
+    await store.loadThreads({ instanceId: "i1" });
+
+    expect(store.threadsFor("i1").map((thread) => thread.id).sort()).toEqual(["authoritative", "search-cache"]);
+    expect(store.threadsForKinds("i1", ["session"]).map((thread) => thread.id)).toEqual(["authoritative"]);
+  });
+
   it("shares pending approvals per instance without opening a pane", async () => {
     const fake = fakeClient({
       "interactions.list": () => ({ interactions: [
@@ -769,7 +998,7 @@ describe("thread store actions", () => {
       "plugins.list": () => ({ plugins: [] }),
     });
     const store = createThreadEngine(fake.client);
-    store.ensurePane(scopeA);
+    store.openPane(scopeA);
     await store.loadThread(scopeA);
     await store.loadTimeline(scopeA);
     const paneBefore = store.pane(scopeA);

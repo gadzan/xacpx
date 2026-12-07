@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import type { JsonValue, Thread } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
@@ -118,10 +118,18 @@ async function refresh(): Promise<void> {
   await Promise.allSettled(extras);
 }
 
-onMounted(() => { void refresh(); });
+onMounted(() => {
+  store.openPane(props.scope);
+  void refresh();
+});
+onBeforeUnmount(() => store.closePane(props.scope));
 watch(
   () => [props.scope.instanceId, props.scope.threadId],
-  () => { void refresh(); },
+  (_next, previous) => {
+    if (previous) store.closePane({ instanceId: previous[0]!, threadId: previous[1]! });
+    store.openPane(props.scope);
+    void refresh();
+  },
 );
 
 async function send(payload: ThreadComposerPayload): Promise<void> {

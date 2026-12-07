@@ -36,6 +36,7 @@ const emit = defineEmits<{
 }>();
 
 const PAGE_SIZE = 50;
+const SIDEBAR_KINDS: ThreadKind[] = ["session", "direct", "group", "topic"];
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const createKinds = computed(() => pluginHost?.creatableKinds.value ?? defaultCreatableKinds());
@@ -75,7 +76,7 @@ const allThreads = computed(() => {
   const seen = new Set<string>();
   const entries: Array<{ instanceId: string; thread: Thread }> = [];
   for (const instanceId of instanceIds.value) {
-    for (const thread of store.threadsFor(instanceId)) {
+    for (const thread of store.threadsForKinds(instanceId, SIDEBAR_KINDS)) {
       const key = threadPinKey(instanceId, thread.id);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -105,7 +106,7 @@ const sidebarActions = {
   createThread: (instanceId: string, kind: ThreadKind) => chooseCreate(instanceId, kind),
   toggleGroup: (instanceId: string, groupKey: string) => toggleGroup(`${instanceId}:${groupKey}`),
   togglePin: (scope: ThreadScope) => {
-    const thread = store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    const thread = store.threadsForKinds(scope.instanceId, SIDEBAR_KINDS).find((entry) => entry.id === scope.threadId);
     if (thread) togglePin(scope.instanceId, thread);
   },
   refresh: () => { void refresh(); },
@@ -132,7 +133,7 @@ const sidebarContextKey = computed(() => [
 const activeThread = computed(() => {
   if (!props.activeScope) return undefined;
   return store.pane(props.activeScope)?.thread
-    ?? store.threadsFor(props.activeScope.instanceId).find((thread) => thread.id === props.activeScope?.threadId);
+    ?? store.threadsForKinds(props.activeScope.instanceId, SIDEBAR_KINDS).find((thread) => thread.id === props.activeScope?.threadId);
 });
 const activeKind = computed(() => activeThread.value?.kind);
 const activePaneSequence = computed(() => {
@@ -160,7 +161,7 @@ function matchesSearch(instanceId: string, thread: Thread): boolean {
 
 function visibleThreads(instanceId: string): Thread[] {
   void listRevision.value;
-  return store.threadsFor(instanceId).filter((thread) => matchesSearch(instanceId, thread));
+  return store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((thread) => matchesSearch(instanceId, thread));
 }
 
 function isExpanded(instanceId: string): boolean {
@@ -325,7 +326,7 @@ function activityStartedAt(instanceId: string, thread: Thread): string | undefin
 function markRead(scope: ThreadScope): void {
   const key = threadPinKey(scope.instanceId, scope.threadId);
   const thread = store.pane(scope)?.thread
-    ?? store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    ?? store.threadsForKinds(scope.instanceId, SIDEBAR_KINDS).find((entry) => entry.id === scope.threadId);
   const sequence = Math.max(thread?.nextSeq ?? 0, paneSequence(scope));
   const stored = loadReadSequences();
   if (stored[key] !== undefined && stored[key] >= sequence) return;
@@ -437,7 +438,7 @@ function isContext(instanceId: string, thread: Thread): boolean {
 function toggleContextPin(): void {
   if (!contextFor.value) return;
   const { instanceId, threadId } = contextFor.value;
-  const thread = store.threadsFor(instanceId).find((entry) => entry.id === threadId);
+  const thread = store.threadsForKinds(instanceId, SIDEBAR_KINDS).find((entry) => entry.id === threadId);
   if (thread) togglePin(instanceId, thread);
 }
 

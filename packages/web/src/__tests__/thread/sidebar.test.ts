@@ -344,7 +344,10 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     await flushPromises();
     expect(fake.calls.filter((call) => call.name === "threads.get")).toHaveLength(0);
     expect(fake.calls.filter((call) => call.name === "threads.timeline.get")).toHaveLength(0);
-    expect(fake.calls.filter((call) => call.name === "interactions.list")).toHaveLength(0);
+    const refresh = fake.calls.filter((call) => call.name === "interactions.list");
+    expect(refresh).toHaveLength(1);
+    expect(refresh[0]?.input).toMatchObject({ instanceId: "i1" });
+    expect(store.pane({ instanceId: "i1", threadId: "session-old" })).toBeUndefined();
   });
 
   it("isolates identical thread ids across machines for pins, counts and active state", async () => {
@@ -372,6 +375,29 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     await local.get('[data-test="thread-pin-shared"]').trigger("click");
     expect(wrapper.get('[data-instance-id="i1"] [data-test="thread-row-shared"]').find('[data-test="thread-pinned"]').exists()).toBe(true);
     expect(wrapper.get('[data-instance-id="i2"] [data-test="thread-row-shared"]').find('[data-test="thread-pinned"]').exists()).toBe(false);
+  });
+
+  it("ignores no-kind search cache rows that the sidebar kind pages no longer contain", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Laptop" })] }),
+      "threads.list": (input) => {
+        const query = input as { kind?: string };
+        if (query.kind === "session") return { items: [makeThread({ id: "kept", title: "Kept", kind: "session", workspaceId: "w1" })] };
+        if (!query.kind) return { items: [makeThread({ id: "deleted", title: "Deleted", kind: "session", workspaceId: "w1" })] };
+        return { items: [] };
+      },
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1" });
+    const wrapper = mount(ThreadSidebar, { props: { store } });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="thread-row-kept"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-deleted"]').exists()).toBe(false);
   });
 
   it("opens sidebar tabs, group headers, row badges and row actions to plugins", async () => {
@@ -465,9 +491,11 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     type SlotActions = {
       mode?: string;
       unread?: number;
+      needsYou?: number;
       expanded?: boolean;
       pinned?: boolean;
       groupKey?: string;
+      thread?: { id: string };
       actions: {
         setMode(mode: "sessions" | "bots"): void;
         toggleGroup(): void;
@@ -501,7 +529,8 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
             const ctx = raw as unknown as SlotActions;
             const button = document.createElement("button");
             button.dataset.test = "plugin-row-action";
-            button.textContent = `pin:${ctx.pinned}`;
+            button.dataset.threadId = ctx.thread?.id ?? "";
+            button.textContent = `pin:${ctx.pinned}:needs:${ctx.needsYou}`;
             button.addEventListener("click", () => ctx.actions.togglePin());
             el.append(button);
           });
@@ -526,8 +555,19 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:sessions:unread:0");
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
 
-    await wrapper.get('[data-test="plugin-row-action"]').trigger("click");
-    expect(wrapper.get('[data-test="plugin-row-action"]').text()).toBe("pin:true");
+    const rowAction = () => wrapper.get('[data-test="plugin-row-action"][data-thread-id="session-old"]');
+    await rowAction().trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(rowAction().text()).toBe("pin:true:needs:0");
+
+    store.ingest({
+      type: "interaction.updated",
+      interaction: makeInteraction("session-old", { id: "plugin-needs" }),
+    });
+    await flushPromises();
+    await nextTick();
+    expect(rowAction().text()).toBe("pin:true:needs:1");
 
     await wrapper.get('[data-test="plugin-badge"]').trigger("click");
     expect(wrapper.emitted("open")).toBeUndefined();

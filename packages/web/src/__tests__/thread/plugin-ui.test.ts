@@ -345,4 +345,31 @@ describe("PluginUIHost", () => {
     expect(host.hasRootApp).toBe(false);
     host.dispose();
   });
+
+  it("combines an explicit context key with the automatic scope key", async () => {
+    const { host } = setup(async () => ({
+      activate(ui) {
+        ui.slot("test.scope", (el, ctx) => {
+          el.textContent = (ctx.scope as { threadId?: string } | undefined)?.threadId ?? "none";
+        });
+      },
+    }));
+    await host.refresh();
+    const wrapper = mount(PluginSlot, {
+      props: {
+        name: "test.scope",
+        contextKey: "fixed",
+        context: { scope: { instanceId: "i1", threadId: "t1" } },
+      },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-plugin-slot="test.scope"]').text()).toBe("t1");
+
+    await wrapper.setProps({ context: { scope: { instanceId: "i1", threadId: "t2" } } });
+    await flushPromises();
+    expect(wrapper.get('[data-plugin-slot="test.scope"]').text()).toBe("t2");
+    wrapper.unmount();
+    host.dispose();
+  });
 });

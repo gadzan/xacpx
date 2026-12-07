@@ -72,6 +72,10 @@ const badgeKey = computed(() => `badges:${props.pinned}:${props.unread}:${props.
 const actionsKey = computed(() => [
   "actions",
   props.pinned,
+  props.unread,
+  props.needsYou,
+  props.running,
+  props.startedAt ?? "",
   props.thread.revision,
   props.thread.status,
   props.thread.title ?? "",

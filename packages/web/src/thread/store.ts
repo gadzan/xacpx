@@ -203,13 +203,18 @@ function writeRecentThreads(namespace: string | null, entries: RecentThread[]): 
 
 /** Lightweight sidebar activity, kept without opening a pane. */
 export interface ThreadActiveTurn {
+  scope: ThreadScope;
   turnId: string;
   startedAt?: string;
+  /** Realtime seq used as the activity watermark (send event or turn.started). */
+  startedSeq?: number;
   state: Turn["state"];
 }
 
 export interface ThreadStoreData {
   panes: Record<string, ThreadPaneState>;
+  /** Panes whose ThreadPane is currently mounted, not every cached pane. */
+  openScopes: Record<string, boolean>;
   lists: Record<string, ThreadListState>;
   /** Monotonic refresh generation per (instanceId, kind) list group. */
   listEpochs: Record<string, number>;
@@ -226,7 +231,6 @@ export interface ThreadStoreData {
   instanceNames: Record<string, string>;
   remoteAgents: Record<string, ThreadRemoteAgent[]>;
   workspaces: Record<string, Workspace[]>;
-  recentThreads: RecentThread[];
   recentThreads: RecentThread[];
   commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
@@ -345,6 +349,26 @@ function isTerminalTurnStatus(status: string): boolean {
   return status === "completed" || status === "failed" || status === "cancelled" || status === "indeterminate";
 }
 
+function eventPayload(event: ThreadEvent): Record<string, unknown> {
+  return event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
+    ? event.payload as Record<string, unknown>
+    : {};
+}
+
+function eventAction(payload: Record<string, unknown>): string | undefined {
+  return typeof payload.action === "string" ? payload.action : undefined;
+}
+
+function turnStartedEvent(event: ThreadEvent, payload: Record<string, unknown>): boolean {
+  const action = eventAction(payload);
+  return event.kind === "lifecycle" && (action === "turn.started" || (action === undefined && typeof payload.attemptId === "string"));
+}
+
+function threadClearedEvent(event: ThreadEvent, payload: Record<string, unknown>): boolean {
+  return event.kind === "lifecycle"
+    && (eventAction(payload) === "thread.cleared" || typeof payload.clearEpoch === "number");
+}
+
 export interface ThreadRuntimeOptions {
   agent?: string;
   workspace?: string;
@@ -354,6 +378,7 @@ export interface ThreadRuntimeOptions {
 export function createThreadEngine(client: ThreadClient) {
   const data = shallowReactive<ThreadStoreData>({
     panes: shallowReactive<Record<string, ThreadPaneState>>({}),
+    openScopes: shallowReactive<Record<string, boolean>>({}),
     lists: shallowReactive<Record<string, ThreadListState>>({}),
     listEpochs: shallowReactive<Record<string, number>>({}),
     listCursors: shallowReactive<Record<string, string>>({}),
@@ -378,6 +403,7 @@ export function createThreadEngine(client: ThreadClient) {
   const interactionUpdateSeq = new Map<string, number>();
   const interactionUpdates = new Map<string, Array<{ seq: number; interaction: Interaction }>>();
   const turnWorkItems = new Map<string, { started: Set<string>; settled: Set<string> }>();
+  const settledTurnIds = new Set<string>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
   let recentNamespace: string | null = LOCAL_RECENT_NAMESPACE;
   // Bumped whenever the account changes so an in-flight RPC started under the
@@ -408,6 +434,27 @@ export function createThreadEngine(client: ThreadClient) {
     const created = shallowReactive(createPane(scope));
     data.panes[key] = created;
     return created;
+  }
+
+  /** Mark a pane as actually mounted by the workbench. Cached panes stay warm
+   *  after release, but reconnect replay ignores them. */
+  function openPane(scope: ThreadScope): ThreadPaneState {
+    const p = ensurePane(scope);
+    data.openScopes[p.key] = true;
+    return p;
+  }
+
+  function closePane(scope: ThreadScope): void {
+    delete data.openScopes[scopeKey(scope)];
+  }
+
+  function markTurnSettled(turnId: string | undefined): void {
+    if (!turnId) return;
+    settledTurnIds.delete(turnId);
+    settledTurnIds.add(turnId);
+    if (settledTurnIds.size <= 1_000) return;
+    const oldest = settledTurnIds.values().next().value;
+    if (oldest !== undefined) settledTurnIds.delete(oldest);
   }
 
   function ensureRuntime(executionInstanceId: string): ThreadRuntimeState {
@@ -446,12 +493,11 @@ export function createThreadEngine(client: ThreadClient) {
     return list;
   }
 
-  function clearListGroup(group: string): void {
+  function replaceListGroup(group: string, keepKey: string): void {
     for (const [key, list] of Object.entries(data.lists)) {
-      if (threadListGroupKey(list.query.instanceId, list.query.kind) !== group) continue;
+      if (key === keepKey || threadListGroupKey(list.query.instanceId, list.query.kind) !== group) continue;
       delete data.lists[key];
     }
-    delete data.listCursors[group];
   }
 
   function threadListEpoch(instanceId: string | undefined, kind: ThreadKind | undefined): number {
@@ -485,12 +531,10 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   function applyTurnEvent(instanceId: string, event: ThreadEvent): void {
-    const key = scopeKey({ instanceId, threadId: event.threadId });
-    const payload = event.payload && typeof event.payload === "object" && !Array.isArray(event.payload)
-      ? event.payload as Record<string, unknown>
-      : {};
-    const action = typeof payload.action === "string" ? payload.action : undefined;
-    if (action === "thread.cleared" || (event.kind === "lifecycle" && typeof payload.clearEpoch === "number")) {
+    const scope = { instanceId, threadId: event.threadId };
+    const key = scopeKey(scope);
+    const payload = eventPayload(event);
+    if (threadClearedEvent(event, payload)) {
       delete data.activeTurns[key];
       turnWorkItems.delete(key);
       for (const p of Object.values(data.panes)) {
@@ -502,14 +546,26 @@ export function createThreadEngine(client: ThreadClient) {
     }
     if (event.kind !== "lifecycle") return;
 
-    const started = action === "turn.started" || (action === undefined && typeof payload.attemptId === "string");
-    if (started && event.turnId) {
+    if (turnStartedEvent(event, payload) && event.turnId) {
+      if (settledTurnIds.has(event.turnId)) return;
       const current = data.activeTurns[key];
       const sameTurn = current?.turnId === event.turnId;
       const startedAt = event.createdAt || undefined;
       data.activeTurns[key] = sameTurn
-        ? { ...current, startedAt: current.startedAt ?? startedAt, state: "running" }
-        : { turnId: event.turnId, ...(startedAt ? { startedAt } : {}), state: "running" };
+        ? {
+          ...current,
+          scope,
+          startedAt: current.startedAt ?? startedAt,
+          startedSeq: current.startedSeq ?? event.seq,
+          state: "running",
+        }
+        : {
+          scope,
+          turnId: event.turnId,
+          ...(startedAt ? { startedAt } : {}),
+          startedSeq: event.seq,
+          state: "running",
+        };
       const items = sameTurn ? turnWorkItems.get(key) ?? { started: new Set<string>(), settled: new Set<string>() } : { started: new Set<string>(), settled: new Set<string>() };
       if (event.workItemId) items.started.add(event.workItemId);
       turnWorkItems.set(key, items);
@@ -517,34 +573,103 @@ export function createThreadEngine(client: ThreadClient) {
       return;
     }
 
+    const action = eventAction(payload);
     const status = typeof payload.turnStatus === "string"
       ? payload.turnStatus
       : typeof payload.status === "string" ? payload.status : undefined;
+    const hasTurnTerminal = Object.prototype.hasOwnProperty.call(payload, "turnTerminal")
+      && typeof payload.turnTerminal === "boolean";
+    if (hasTurnTerminal && payload.turnTerminal === false) return;
+    const explicitTerminal = hasTurnTerminal && payload.turnTerminal === true;
+    const cancelled = action === "turn.cancelled";
     const terminalAction = action === "turn.settled" || action === "turn.failed";
     const terminalStatus = status !== undefined && isTerminalTurnStatus(status);
+    // A running/waiting status is still active; never fall through to the
+    // legacy "all observed members settled" heuristic for it.
+    if (!explicitTerminal && !cancelled && status !== undefined && !terminalStatus) return;
     const emptyCancel = action === undefined && event.turnId !== undefined && Object.keys(payload).length === 0;
-    const marker = terminalAction
+    const marker = explicitTerminal
+      || terminalAction
       || terminalStatus
+      || cancelled
       || (action === undefined && typeof payload.reason === "string")
       || emptyCancel;
     if (!marker) return;
 
     const current = data.activeTurns[key];
-    if (current && event.turnId && current.turnId !== event.turnId) return;
+    if (current && event.turnId && current.turnId !== event.turnId) {
+      markTurnSettled(event.turnId);
+      return;
+    }
     const items = turnWorkItems.get(key);
     if (event.workItemId && items) items.settled.add(event.workItemId);
     const allStartedSettled = !items
       || items.started.size <= 1
       || [...items.started].every((workItemId) => items.settled.has(workItemId));
-    const force = payload.turnTerminal === true
-      || action === "turn.cancelled"
+    const force = explicitTerminal
+      || cancelled
       || emptyCancel
       || (action === undefined && typeof payload.reason === "string" && event.workItemId === undefined);
     if (!force && !allStartedSettled) return;
 
+    markTurnSettled(event.turnId);
     delete data.activeTurns[key];
     turnWorkItems.delete(key);
     if (event.turnId) setPaneTurnState(instanceId, event.threadId, event.turnId, "terminal");
+  }
+
+  function reconcileActiveFromPaneState(p: ThreadPaneState, useQueue = false, queueAuthoritative = false): void {
+    const active = data.activeTurns[p.key];
+    if (!active) {
+      if (!useQueue) return;
+      const running = p.queue.find((item) => item.state === "running");
+      if (running) {
+        data.activeTurns[p.key] = {
+          scope: { instanceId: p.instanceId, threadId: p.threadId },
+          turnId: running.turnId,
+          state: "running",
+        };
+      }
+      return;
+    }
+    const turn = p.turns.find((entry) => entry.id === active.turnId);
+    const queueKnown = useQueue && (queueAuthoritative || p.queue.length > 0);
+    const queueMatches = p.queue.some((item) => item.turnId === active.turnId);
+    if (turn?.state !== "terminal" && !(queueKnown && !queueMatches)) return;
+    markTurnSettled(active.turnId);
+    delete data.activeTurns[p.key];
+    turnWorkItems.delete(p.key);
+  }
+
+  function rebuildActiveTurn(p: ThreadPaneState): void {
+    delete data.activeTurns[p.key];
+    turnWorkItems.delete(p.key);
+    for (const event of p.events) applyTurnEvent(p.instanceId, event);
+    reconcileActiveFromPaneState(p);
+  }
+
+  /** Recover a badge-only active turn after a missed terminal frame without
+   *  opening or replaying a full pane. */
+  async function refreshActiveTurn(scope: ThreadScope): Promise<void> {
+    const key = scopeKey(scope);
+    const active = data.activeTurns[key];
+    if (!active) return;
+    const page = await client.rpc["threads.timeline.get"]({ ...scope, limit: 100 });
+    if (data.activeTurns[key]?.turnId !== active.turnId) return;
+    for (const event of page.events) {
+      const current = data.activeTurns[key];
+      if (!current) break;
+      const payload = eventPayload(event);
+      if (threadClearedEvent(event, payload)) {
+        applyTurnEvent(scope.instanceId, event);
+        break;
+      }
+      if (event.kind !== "lifecycle") continue;
+      const sameTurn = event.turnId === current.turnId;
+      const newerStart = turnStartedEvent(event, payload) && event.seq > (current.startedSeq ?? 0);
+      if (!sameTurn && !newerStart) continue;
+      applyTurnEvent(scope.instanceId, event);
+    }
   }
 
   function applyInstanceInteractions(instanceId: string, interactions: Interaction[]): void {
@@ -603,6 +728,7 @@ export function createThreadEngine(client: ThreadClient) {
     interactionUpdateSeq.clear();
     interactionUpdates.clear();
     turnWorkItems.clear();
+    settledTurnIds.clear();
   }
 
   function rememberRecentThread(scope: ThreadScope, thread?: Thread, expectedEpoch?: number): void {
@@ -676,6 +802,23 @@ export function createThreadEngine(client: ThreadClient) {
     const threads: Thread[] = [];
     for (const list of Object.values(data.lists)) {
       if (list.query.instanceId !== instanceId) continue;
+      for (const thread of list.items) {
+        if (seen.has(thread.id)) continue;
+        seen.add(thread.id);
+        threads.push(thread);
+      }
+    }
+    return threads.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  /** Authoritative sidebar source: only the explicit kind pages, never the
+   *  CommandPalette's no-kind search cache. */
+  function threadsForKinds(instanceId: string, kinds: readonly ThreadKind[]): Thread[] {
+    const allowed = new Set(kinds);
+    const seen = new Set<string>();
+    const threads: Thread[] = [];
+    for (const list of Object.values(data.lists)) {
+      if (list.query.instanceId !== instanceId || !list.query.kind || !allowed.has(list.query.kind)) continue;
       for (const thread of list.items) {
         if (seen.has(thread.id)) continue;
         seen.add(thread.id);
@@ -790,11 +933,7 @@ export function createThreadEngine(client: ThreadClient) {
     ensureSubscription();
     const group = threadListGroupKey(query.instanceId, query.kind);
     const cursor = query.cursor;
-    if (!cursor) {
-      const epoch = (data.listEpochs[group] ?? 0) + 1;
-      data.listEpochs[group] = epoch;
-      clearListGroup(group);
-    }
+    if (!cursor) data.listEpochs[group] = (data.listEpochs[group] ?? 0) + 1;
     const epoch = data.listEpochs[group] ?? 0;
     const list = ensureList(query);
     const listEpoch = ++list.epoch;
@@ -804,6 +943,7 @@ export function createThreadEngine(client: ThreadClient) {
     try {
       const page = await client.rpc["threads.list"]({ ...query });
       if (data.listEpochs[group] === epoch && list.epoch === listEpoch && account === accountEpoch) {
+        if (!cursor) replaceListGroup(group, list.key);
         list.items = page.items;
         list.nextCursor = page.nextCursor;
         if (page.nextCursor) data.listCursors[group] = page.nextCursor;
@@ -858,6 +998,7 @@ export function createThreadEngine(client: ThreadClient) {
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     });
     delete data.panes[p.key];
+    delete data.openScopes[p.key];
     forgetThread(scope);
     data.recentThreads = data.recentThreads.filter((entry) => !(
       entry.instanceId === scope.instanceId && entry.threadId === scope.threadId
@@ -883,7 +1024,9 @@ export function createThreadEngine(client: ThreadClient) {
     p.hasMore = false;
     p.nextSeq = undefined;
     p.clearEpoch = result.thread.clearEpoch;
-    delete data.activeTurns[scopeKey(scope)];
+    const key = scopeKey(scope);
+    markTurnSettled(data.activeTurns[key]?.turnId);
+    delete data.activeTurns[key];
     return result.thread;
   }
 
@@ -905,6 +1048,7 @@ export function createThreadEngine(client: ThreadClient) {
         p.nextSeq = Math.max(page.nextSeq ?? 0, ...p.events.map((event) => event.seq));
         p.clearEpoch = page.clearEpoch;
         p.revision = page.revision;
+        rebuildActiveTurn(p);
       }
       return page;
     } catch (error) {
@@ -1002,11 +1146,21 @@ export function createThreadEngine(client: ThreadClient) {
     p.events = mergeThreadEvent(p.events, result.event);
     const key = scopeKey(scope);
     const current = data.activeTurns[key];
-    data.activeTurns[key] = {
-      turnId: result.turn.id,
-      startedAt: current?.turnId === result.turn.id ? current.startedAt ?? result.turn.createdAt : result.turn.createdAt,
-      state: result.turn.state,
-    };
+    const settled = settledTurnIds.has(result.turn.id) || result.turn.state === "terminal";
+    if (settled) {
+      markTurnSettled(result.turn.id);
+      p.turns = p.turns.map((turn) => turn.id === result.turn.id ? { ...turn, state: "terminal" } : turn);
+      return result;
+    }
+    if (!current || current.turnId === result.turn.id) {
+      data.activeTurns[key] = {
+        scope,
+        turnId: result.turn.id,
+        ...(current?.turnId === result.turn.id && current.startedAt ? { startedAt: current.startedAt } : {}),
+        startedSeq: current?.turnId === result.turn.id ? current.startedSeq ?? result.event.seq : result.event.seq,
+        state: result.turn.state,
+      };
+    }
     return result;
   }
 
@@ -1076,16 +1230,22 @@ export function createThreadEngine(client: ThreadClient) {
     const p = ensurePane(scope);
     const result = await client.rpc["turns.cancel"]({ ...scope, ...draft });
     p.turns = upsertById(p.turns, result.turn);
-    delete data.activeTurns[scopeKey(scope)];
+    const key = scopeKey(scope);
+    if (data.activeTurns[key]?.turnId === result.turn.id) delete data.activeTurns[key];
+    markTurnSettled(result.turn.id);
     return result.turn;
   }
 
   async function loadQueue(scope: ThreadScope): Promise<WorkItem[]> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.queue;
+    const observedTurnId = data.activeTurns[p.key]?.turnId;
     try {
       const result = await client.rpc["turns.queue.list"]({ ...scope });
-      if (p.epochs.queue === epoch) p.queue = result.items;
+      if (p.epochs.queue === epoch) {
+        p.queue = result.items;
+        if (data.activeTurns[p.key]?.turnId === observedTurnId) reconcileActiveFromPaneState(p, true, true);
+      }
       return result.items;
     } catch (error) {
       if (p.epochs.queue === epoch) p.error = errorMessage(error);
@@ -1528,15 +1688,33 @@ export function createThreadEngine(client: ThreadClient) {
     return result.plugin;
   }
 
-  /** Re-fetch every open pane and cached first page after the socket returns. */
+  /** Re-fetch every mounted pane, every cached first page and one interactions
+   *  snapshot per online instance after the socket returns. */
   async function resync(): Promise<void> {
     const lists = Object.values(data.lists).filter((list) => !list.query.cursor);
-    const panes = Object.values(data.panes);
+    const openPanes = Object.values(data.panes).filter((p) => data.openScopes[p.key]);
+    const openKeys = new Set(openPanes.map((p) => p.key));
+    const activeScopes = Object.values(data.activeTurns)
+      .filter((turn) => !openKeys.has(scopeKey(turn.scope)))
+      .map((turn) => turn.scope);
+    const instanceIds = new Set<string>();
+    const offline = new Set<string>();
+    for (const instance of data.remoteInstances) {
+      if (instance.online) instanceIds.add(instance.instanceId);
+      else offline.add(instance.instanceId);
+    }
+    for (const p of openPanes) {
+      if (!offline.has(p.instanceId)) instanceIds.add(p.instanceId);
+    }
+    for (const scope of activeScopes) {
+      if (!offline.has(scope.instanceId)) instanceIds.add(scope.instanceId);
+    }
     await Promise.allSettled([
       ...lists.map((list) => loadThreads(list.query)),
-      ...panes.map((p) => loadThread(p)),
-      ...panes.map((p) => loadTimeline(p)),
-      ...panes.map((p) => loadInteractions(p)),
+      ...openPanes.map((p) => loadThread(p)),
+      ...openPanes.map((p) => loadTimeline(p)),
+      ...activeScopes.map((scope) => refreshActiveTurn(scope)),
+      ...[...instanceIds].map((instanceId) => loadInstanceInteractions(instanceId)),
       loadRemoteInstances(true),
       listPlugins(),
     ]);
@@ -1557,6 +1735,7 @@ export function createThreadEngine(client: ThreadClient) {
     unsubscribeUnauthorized = null;
     client.dispose();
     data.panes = {};
+    data.openScopes = {};
     data.lists = {};
     data.listEpochs = {};
     data.listCursors = {};
@@ -1581,6 +1760,7 @@ export function createThreadEngine(client: ThreadClient) {
     interactionUpdateSeq.clear();
     interactionUpdates.clear();
     turnWorkItems.clear();
+    settledTurnIds.clear();
     eventListeners.clear();
   }
 
@@ -1593,6 +1773,8 @@ export function createThreadEngine(client: ThreadClient) {
     rpc,
     pane,
     ensurePane,
+    openPane,
+    closePane,
     ingest,
     loadThread,
     loadThreads,
@@ -1654,6 +1836,7 @@ export function createThreadEngine(client: ThreadClient) {
     remoteAgentsFor,
     instanceNameFor,
     threadsFor,
+    threadsForKinds,
     rememberThread,
     rememberRecentThread,
     setRecentNamespace,
