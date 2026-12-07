@@ -26,6 +26,7 @@ const overridden = computed(() => {
   void host?.revision.value;
   return host?.hasOverride(props.name, props.message) ?? false;
 });
+const unmountFallbackWhenOverridden = computed(() => props.name === "home.empty");
 const contextKey = computed(() => {
   const context = props.context;
   return [
@@ -65,7 +66,7 @@ onBeforeUnmount(() => { stop?.(); });
 
 <template>
   <div class="plugin-slot" :data-plugin-slot="name">
-    <div ref="native" class="plugin-slot-native" v-show="!overridden"><slot /></div>
+    <div v-if="!unmountFallbackWhenOverridden || !overridden" ref="native" class="plugin-slot-native" v-show="!overridden"><slot /></div>
     <div ref="extensions" class="plugin-slot-extensions" />
   </div>
 </template>
@@ -81,6 +82,11 @@ onBeforeUnmount(() => { stop?.(); });
 </style>
 
 <style>
+.plugin-slot[data-plugin-slot="home.empty"] > .plugin-slot-extensions > .xacpx-plugin-mount {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
 .xacpx-plugin-error {
   display: grid;
   gap: 0.375rem;

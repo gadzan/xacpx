@@ -47,7 +47,7 @@ export interface WorkbenchUI {
   style(css: string): void;
   registerView(id: string, view: WorkbenchView): void;
   openDrawer(title: string, render: PluginRender): void;
-  toast(message: string, options?: { duration?: number; action?: { label: string; run: () => void } }): void;
+  toast(message: string, options?: { duration?: number; tone?: PluginToast["tone"]; action?: { label: string; run: () => void } }): void;
   rpc<T = unknown>(name: string, input?: unknown): Promise<T>;
   on(event: string, fn: (payload?: unknown) => void): () => void;
   getState(): WorkbenchState;
@@ -77,6 +77,9 @@ export interface PluginToast {
   id: number;
   text: string;
   pluginId?: string;
+  tone?: "success" | "error" | "info";
+  /** A toast that belongs to a workbench surface can jump back to it from Open. */
+  scope?: ThreadScope;
   action?: { label: string; run: () => void };
 }
 
@@ -494,9 +497,16 @@ export class PluginUIHost {
     };
   }
 
-  toast(message: string, options: { duration?: number; pluginId?: string; action?: { label: string; run: () => void } } = {}): void {
+  toast(message: string, options: { duration?: number; pluginId?: string; tone?: PluginToast["tone"]; scope?: ThreadScope; action?: { label: string; run: () => void } } = {}): void {
     const id = ++this.nextToast;
     this.toasts.value = [...this.toasts.value, { id, text: message, ...options }];
+    while (this.toasts.value.length > 24) {
+      const evicted = this.toasts.value[0]!;
+      this.toasts.value = this.toasts.value.slice(1);
+      const timer = this.toastTimers.get(evicted.id);
+      if (timer) clearTimeout(timer);
+      this.toastTimers.delete(evicted.id);
+    }
     const timer = setTimeout(() => this.dismissToast(id), options.duration ?? 4_000);
     this.toastTimers.set(id, timer);
   }
@@ -510,8 +520,11 @@ export class PluginUIHost {
 
   runToastAction(id: number): void {
     const toast = this.toasts.value.find((entry) => entry.id === id);
-    toast?.action?.run();
-    this.dismissToast(id);
+    try {
+      toast?.action?.run();
+    } finally {
+      this.dismissToast(id);
+    }
   }
 
   setActiveView(id: string | null): void {

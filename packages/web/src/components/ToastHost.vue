@@ -1,0 +1,128 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted } from "vue";
+import { AlertCircle, CheckCircle2, Info, X } from "lucide-vue-next";
+import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
+import type { ThreadScope, ThreadEngine } from "../thread/store";
+import { scopeKey } from "../thread/store";
+import type { PluginToast, PluginUIHost } from "../thread/plugin-ui";
+
+type ToastQueue = Pick<PluginUIHost, "toasts" | "toast" | "dismissToast" | "runToastAction">;
+type Tone = NonNullable<PluginToast["tone"]>;
+
+const props = withDefaults(defineProps<{
+  store: ThreadEngine;
+  host: ToastQueue;
+  locale?: string;
+  activeScope?: ThreadScope | null;
+}>(), { locale: "en", activeScope: null });
+const emit = defineEmits<{ "open-scope": [scope: ThreadScope] }>();
+
+const zh = computed(() => props.locale.startsWith("zh"));
+const visible = computed(() => props.host.toasts.value.slice(-4));
+const seen = new Set<string>();
+
+function remember(key: string): void {
+  seen.add(key);
+  if (seen.size > 200) seen.delete(seen.values().next().value!);
+}
+
+function threadTitle(scope: ThreadScope): string {
+  return props.store.pane(scope)?.thread?.title
+    || props.store.data.recentThreads.find((entry) => scopeKey(entry) === scopeKey(scope))?.title
+    || props.store.threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId)?.title
+    || props.store.instanceNameFor(scope.instanceId);
+}
+function push(text: string, tone: Tone, scope: ThreadScope): void {
+  props.host.toast(text, {
+    tone,
+    duration: 6_000,
+    scope,
+    action: {
+      label: zh.value ? "打开" : "Open",
+      run: () => emit("open-scope", scope),
+    },
+  });
+}
+function isActive(scope: ThreadScope): boolean {
+  return props.activeScope ? scopeKey(scope) === scopeKey(props.activeScope) : false;
+}
+function payloadRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>): void {
+  const scope = { instanceId: event.instanceId, threadId: event.threadId };
+  if (isActive(scope)) return;
+  const payload = payloadRecord(event.event.payload);
+  const kind = String((event.event as { kind?: unknown }).kind ?? "");
+  const action = typeof payload.action === "string" ? payload.action : kind;
+  if (action !== "turn.settled" && action !== "turn.failed") return;
+  if (payload.turnTerminal !== true) return;
+  const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
+  if (turnStatus !== "completed" && turnStatus !== "failed") return;
+  const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
+  if (seen.has(key)) return;
+  remember(key);
+  push(`${threadTitle(scope)} · ${turnStatus === "failed" ? (zh.value ? "运行失败" : "Run failed") : (zh.value ? "运行完成" : "Run completed")}`, turnStatus === "failed" ? "error" : "success", scope);
+}
+function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.updated" }>): void {
+  const interaction = event.interaction;
+  if (interaction.status !== "open") return;
+  const scope = { instanceId: interaction.instanceId, threadId: interaction.threadId };
+  if (isActive(scope)) return;
+  const key = `interaction:${interaction.instanceId}:${interaction.id}`;
+  if (seen.has(key)) return;
+  remember(key);
+  push(`${threadTitle(scope)} · ${zh.value ? "有待审批交互" : "Needs approval"}`, "info", scope);
+}
+function onEvent(event: RealtimeEvent): void {
+  if (event.type === "thread.event") onThreadEvent(event);
+  if (event.type === "interaction.updated") onInteraction(event);
+}
+
+let off: (() => void) | undefined;
+onMounted(() => { off = props.store.subscribe(onEvent); });
+onBeforeUnmount(() => { off?.(); });
+</script>
+
+<template>
+  <Teleport to="body">
+    <TransitionGroup name="global-toast" tag="div" class="global-toast-host" data-test="global-toast-host" aria-live="polite">
+      <div v-for="toast in visible" :key="toast.id" class="global-toast" :class="`is-${toast.tone ?? 'info'}`" data-test="global-toast">
+        <CheckCircle2 v-if="toast.tone === 'success'" :size="16" />
+        <AlertCircle v-else-if="toast.tone === 'error'" :size="16" />
+        <Info v-else :size="16" />
+        <span>{{ toast.text }}</span>
+        <button
+          v-if="toast.action"
+          type="button"
+          class="global-toast-action"
+          :data-test="toast.scope ? 'global-toast-open' : 'global-toast-action'"
+          @click="host.runToastAction(toast.id)"
+        >{{ toast.action.label }}</button>
+        <button type="button" class="global-toast-dismiss" data-test="global-toast-dismiss" :aria-label="zh ? '关闭通知' : 'Dismiss notification'" @click="host.dismissToast(toast.id)"><X :size="14" /></button>
+      </div>
+    </TransitionGroup>
+  </Teleport>
+</template>
+
+<style scoped>
+.global-toast-host { position: fixed; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); z-index: 95; display: flex; width: min(24rem, calc(100vw - 1.5rem)); flex-direction: column; gap: 0.375rem; pointer-events: none; }
+.global-toast { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; padding: 0.5rem 0.625rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--surface); color: var(--fg); box-shadow: 0 0.75rem 2rem rgb(0 0 0 / 20%); font-size: 0.75rem; pointer-events: auto; }
+.global-toast > svg { flex: none; color: var(--accent); }
+.global-toast.is-success > svg { color: var(--success); }
+.global-toast.is-error > svg { color: var(--danger); }
+.global-toast > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.global-toast-action { flex: none; min-height: 2rem; padding: 0 0.5rem; border: 0; border-radius: 0.375rem; background: transparent; color: var(--accent); font: inherit; font-weight: 650; cursor: pointer; }
+.global-toast-action:hover { background: var(--bg); }
+.global-toast-dismiss { display: grid; width: 2rem; height: 2rem; flex: none; place-items: center; border: 0; border-radius: 0.375rem; background: transparent; color: var(--fg-muted); cursor: pointer; }
+.global-toast-dismiss:hover { background: var(--bg); color: var(--fg); }
+.global-toast-enter-active, .global-toast-leave-active { transition: opacity 140ms ease-out, transform 160ms ease-out; }
+.global-toast-enter-from, .global-toast-leave-to { opacity: 0; transform: translateY(6px); }
+.global-toast-move { transition: transform 160ms ease-out; }
+@media (max-width: 720px) {
+  .global-toast-host { right: 0.5rem; bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)); width: calc(100vw - 1rem); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .global-toast-enter-active, .global-toast-leave-active, .global-toast-move { transition: none; }
+}
+</style>

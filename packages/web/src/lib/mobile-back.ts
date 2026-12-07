@@ -1,12 +1,13 @@
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { useRouter, type Router } from "vue-router";
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, inject } from "vue";
+import { routerKey, type Router } from "vue-router";
 
 /**
  * Mobile back navigation. The browser history stack IS the layer stack: the top bar's
- * ←, the iOS Safari left-edge swipe and the Android back key all pop one entry, and
- * the resulting popstate closes exactly one layer. Closing a layer from the UI (X,
- * mask, Escape, picking a sheet item) pops the same entry instead of mutating state
- * directly, so there is one close path and no double handling.
+ * ←, the iOS Safari left-edge swipe and the Android back key all pop one entry.
+ * Closing a layer from the UI (X, mask, Escape, picking a sheet item) calls
+ * navigateBack(), which closes the top and then moves the history cursor. A system
+ * Back closes the top from the popstate. History cleanup our own stack performs
+ * updates the cursor only and never runs a close callback.
  *
  * Only below lg. On desktop a pane switch is not navigation and dialogs are closed
  * with Escape, so no entry is ever created there.
@@ -96,6 +97,9 @@ let settleTimer: ReturnType<typeof setTimeout> | null = null;
 let syncQueued = false;
 let router: Router | undefined;
 let writing = false;
+/** Set while our own history traversal is in flight. Its popstate updates the
+ *  cursor but must never run close(): sync already knows the live stack. */
+let pendingProgrammaticPop: { targetDepth: number } | null = null;
 
 function readTag(): BackTag | null {
   const tag = (window.history.state as { xacpx?: BackTag } | null)?.xacpx;
@@ -106,11 +110,30 @@ function historyDepth(): number {
   return readTag()?.depth ?? 0;
 }
 
+/** The live URL with only explicitly consumed query keys removed. Every history
+ *  write keeps the rest of the query and the hash intact. */
+function currentLocation(consume: readonly string[] = []): { path: string; query: Record<string, string | string[]>; hash: string } {
+  const href = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const resolved = router?.resolve(href);
+  const query: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(resolved?.query ?? {})) {
+    if (Array.isArray(value)) query[key] = value.map((entry) => entry ?? "");
+    else query[key] = value ?? "";
+  }
+  for (const key of consume) delete query[key];
+  return {
+    path: resolved?.path ?? window.location.pathname,
+    query,
+    hash: resolved?.hash ?? window.location.hash,
+  };
+}
+
 /** Write our tag with the router (vue-router merges its own state fields). The result
  *  reads back the entry, so a browser that ignored the write fails the check. */
 async function writeEntry(replace: boolean, tag: BackTag | null): Promise<boolean> {
   if (!router) return false;
-  await router[replace ? "replace" : "push"]({ path: "/", force: true, state: { xacpx: tag ? { ...tag } : null } });
+  const location = currentLocation();
+  await router[replace ? "replace" : "push"]({ ...location, force: true, state: { xacpx: tag ? { ...tag } : null } });
   const after = readTag();
   if (tag) return !!after && after.layer === tag.layer && after.depth === tag.depth;
   return after === null;
@@ -135,15 +158,28 @@ function beginTraversal(): void {
   backInFlight.value = true;
   settleTimer = setTimeout(() => {
     settleTimer = null;
+    pendingProgrammaticPop = null;
     backInFlight.value = false;
     scheduleSync();
   }, BACK_SETTLE_MS);
 }
 
-function back(): void {
+function backToDepth(targetDepth: number): void {
   if (backInFlight.value) return;
+  const from = historyDepth();
+  if (from <= 0) return;
+  const target = Math.max(0, Math.min(targetDepth, from - 1));
+  pendingProgrammaticPop = { targetDepth: target };
   beginTraversal();
-  window.history.back();
+  window.history.go(target - from);
+}
+
+function sameLayer(left: BackLayer, right: BackLayer): boolean {
+  return left.kind === right.kind && left.id === right.id;
+}
+
+function matchesTag(layer: BackLayer, tag: BackTag): boolean {
+  return layer.kind === tag.layer && layer.id === tag.id;
 }
 
 function onPopState(): void {
@@ -152,10 +188,30 @@ function onPopState(): void {
     settleTimer = null;
   }
   backInFlight.value = false;
-  const depth = historyDepth();
-  // Close the layers whose entries we just popped, top first. Their close() may
-  // already have run (the UI closed first), which is why it must be idempotent.
-  while (entryStack.length > depth) entryStack.pop()!.close();
+  const pending = pendingProgrammaticPop;
+  pendingProgrammaticPop = null;
+  if (pending) {
+    // Our own traversal (a lower layer closed, or navigateBack already closed the
+    // top): drop only the entries above the cursor. No close callback belongs to
+    // this pop; sync rebuilds the history suffix from the live stack.
+    entryStack = entryStack.slice(0, Math.min(pending.targetDepth, historyDepth(), entryStack.length));
+    scheduleSync();
+    return;
+  }
+  const tag = readTag();
+  const depth = tag?.depth ?? 0;
+  const target = tag ? liveLayers().find((layer) => matchesTag(layer, tag)) : undefined;
+  const stacked = depth > 0 ? entryStack[depth - 1] : undefined;
+  if (tag && (!target || !stacked || !matchesTag(stacked, tag))) {
+    // The entry we landed on belonged to a layer that was removed from the middle
+    // of the stack. Never run close() for a still-live layer above it: just drop
+    // the stale suffix and let sync rebuild the entries from the live stack.
+    entryStack = entryStack.slice(0, Math.max(0, depth - 1));
+  } else {
+    // A real system Back popped these entries. Their close() may already have run
+    // (the UI closed first), which is why every close is idempotent.
+    while (entryStack.length > depth) entryStack.pop()!.close();
+  }
   scheduleSync();
 }
 
@@ -183,9 +239,14 @@ async function sync(): Promise<void> {
     return;
   }
   if (desired.length < depth) {
-    // A layer closed on its own: pop its entry. The popstate pops the entry stack
-    // and closes whatever still sits above the entry we land on.
-    back();
+    // A layer closed on its own. Pop back to the first entry that still matches
+    // the live stack, then let sync push the remaining suffix. A removed middle
+    // layer must not make a still-live layer above it look like a closed top.
+    let divergence = 0;
+    while (divergence < desired.length && entryStack[divergence] && sameLayer(entryStack[divergence]!, desired[divergence]!)) {
+      divergence += 1;
+    }
+    backToDepth(divergence);
     return;
   }
   if (desired.length > depth) {
@@ -237,6 +298,7 @@ function failWrites(): void {
  *  mount starts from a clean stack. */
 function resetStack(): void {
   entryStack = [];
+  pendingProgrammaticPop = null;
   degraded = false;
   backInFlight.value = false;
   if (settleTimer) {
@@ -262,8 +324,7 @@ function reclaimEntries(): void {
   const n = historyDepth();
   entryStack = [];
   if (n <= 0) return;
-  beginTraversal();
-  window.history.go(-n);
+  backToDepth(0);
 }
 
 function onBreakpoint(): void {
@@ -281,9 +342,9 @@ function onBreakpoint(): void {
 /** Cold start straight into a pane (notification deep link, new tab, PWA restore):
  *  claim the current entry as our home entry so the pane entry pushed on top of it
  *  makes ← and the Android back key return home instead of leaving the site. */
-export async function adoptHomeEntry(stripQuery: boolean): Promise<void> {
-  if (readTag() || !router || !stripQuery) return;
-  await router.replace({ path: "/", force: true, state: { xacpx: null } });
+export async function adoptHomeEntry(consume: readonly string[] = []): Promise<void> {
+  if (readTag() || !router) return;
+  await router.replace({ ...currentLocation(consume), force: true, state: { xacpx: null } });
 }
 
 /** Register a modal layer. Returns the remover; pair it with the overlay's lifetime. */
@@ -299,20 +360,26 @@ export function pushModal(layer: Omit<BackLayer, "kind">): () => void {
 
 /**
  * The one back entry point: the top bar's ← and every overlay's close affordance.
- * Pops the top layer's history entry and lets the popstate perform the close. With
- * no entry of ours to pop (a cold start whose entries the browser skipped), the top
- * layer is closed in place — never leave the site.
+ * Closes the top layer, then moves the history cursor; that programmatic popstate
+ * never runs another close callback. With no entry of ours to pop (a cold start whose
+ * entries the browser skipped), the top layer is still closed in place — never leave
+ * the site.
  */
 export function navigateBack(): void {
   if (backInFlight.value) return;
-  if (entryStack.length > 0) {
-    back();
-    return;
-  }
   const live = liveLayers();
   const top = live[live.length - 1];
+  const stackTop = entryStack[entryStack.length - 1];
+  const aligned = !!stackTop && !!top && stackTop.kind === top.kind && stackTop.id === top.id;
+  if (entryStack.length > live.length || (entryStack.length === live.length && aligned)) {
+    // Close the top now; the history traversal only moves the cursor and must
+    // not run any close callback when its popstate lands.
+    top?.close();
+    backToDepth(historyDepth() - 1);
+    return;
+  }
   top?.close();
-  if (top?.kind === "pane") void router?.replace({ path: "/", force: true, state: { xacpx: null } });
+  if (top?.kind === "pane") void router?.replace({ ...currentLocation(), force: true, state: { xacpx: null } });
 }
 
 /** Collapse our entries and go home without leaving a dead entry behind. Used when
@@ -323,13 +390,13 @@ export function goHomeReclaiming(): void {
 }
 
 export function useMobileBack(next: BackSources): void {
-  router = useRouter();
+  router = inject(routerKey, undefined);
   sources = next;
   let stops: Array<() => void> = [];
   onMounted(() => {
     window.addEventListener("popstate", onPopState);
     desktopMql = typeof window.matchMedia === "function" ? window.matchMedia(DESKTOP_QUERY) : null;
-    desktop = desktopMql?.matches ?? false;
+    desktop = desktopMql ? desktopMql.matches : typeof window !== "undefined" && window.innerWidth >= 1024;
     desktopMql?.addEventListener("change", onBreakpoint);
     stops = [
       watch(next.pane, scheduleSync, { flush: "post" }),

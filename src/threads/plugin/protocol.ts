@@ -75,11 +75,16 @@ export function toRpcEvent(event: ThreadEvent): RpcEvent {
   const kind = event.kind === "message" ? "message" : event.kind === "route" ? "route" : event.kind === "handoff" ? "handoff"
     : event.kind.startsWith("switch.") ? "switch" : event.kind === "interaction" ? "interaction"
       : event.kind === "lifecycle" || event.kind.startsWith("thread.") || event.kind.startsWith("turn.") ? "lifecycle" : "trace";
-  const payload = event.payload as Record<string, unknown> | null;
+  const payloadRecord = event.payload !== null && typeof event.payload === "object" && !Array.isArray(event.payload)
+    ? event.payload as Record<string, unknown>
+    : null;
+  const payload = kind === "lifecycle" && payloadRecord
+    ? { ...payloadRecord, action: typeof payloadRecord.action === "string" ? payloadRecord.action : event.kind }
+    : event.payload;
   return {
-    id: String(event.id), threadId: event.threadId, seq: event.seq, kind, payload: event.payload as never,
+    id: String(event.id), threadId: event.threadId, seq: event.seq, kind, payload: payload as never,
     ...(event.turnId ? { turnId: event.turnId } : {}), ...(event.workItemId ? { workItemId: event.workItemId } : {}),
-    ...(typeof payload?.memberId === "string" ? { memberId: payload.memberId } : {}), createdAt: event.createdAt,
+    ...(typeof payloadRecord?.memberId === "string" ? { memberId: payloadRecord.memberId } : {}), createdAt: event.createdAt,
   };
 }
 export interface InteractionPayload {

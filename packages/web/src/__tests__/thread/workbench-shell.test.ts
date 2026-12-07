@@ -25,6 +25,7 @@ vi.mock("../../lib/pwa-update", async () => {
 });
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import PluginSlot from "../../thread/PluginSlot.vue";
+import ToastHost from "../../components/ToastHost.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { i18n } from "../../i18n";
@@ -157,6 +158,31 @@ describe("WorkbenchShell", () => {
     expect(wrapper.get('[data-test="workbench-tool-panel-terminal"]').text()).toContain("terminal surface");
     await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-tool-panel-desktop"]').text()).toContain("desktop surface");
+  });
+
+  it("reveals a notified thread over the terminal or a plugin view", async () => {
+    const { wrapper } = await mountShell();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+
+    host.activeView.value = "board";
+    await nextTick();
+    expect(wrapper.find('[data-test="plugin-view-surface"]').exists()).toBe(true);
+    wrapper.findComponent(ToastHost).vm.$emit("open-scope", { instanceId: "i2", threadId: "r1" });
+    await nextTick();
+    await flushPromises();
+    expect(host.activeView.value).toBeNull();
+    expect(wrapper.find('[data-test="plugin-view-surface"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="workbench-pane-0"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
+    wrapper.findComponent(ToastHost).vm.$emit("open-scope", { instanceId: "i1", threadId: "t1" });
+    await nextTick();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="workbench-pane-0"]').exists()).toBe(true);
   });
 
   it("mounts the built-in terminal and desktop panels when no host slot overrides them", async () => {
@@ -407,6 +433,6 @@ describe("WorkbenchShell", () => {
 
     const reset = calls.find((call) => call.url === "/api/rpc");
     expect(JSON.parse(String(reset?.init?.body))).toEqual({ name: "plugin.web_shell.reset", input: {} });
-    expect(wrapper.get('[data-test="plugin-toasts"]').text()).toContain("built-in Web Shell is active");
+    expect(document.body.textContent).toContain("built-in Web Shell is active");
   });
 });

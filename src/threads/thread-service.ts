@@ -549,16 +549,16 @@ export class SqliteThreadService implements ThreadService {
       if (Number(attemptChanged.changes) !== 1) throw new Error("settle CAS failed");
       const workChanged = db.run("UPDATE work_items SET status = ?, updated_at = ? WHERE id = ? AND status = ?", [input.status, timestamp, workItem.id, workItem.status]);
       if (Number(workChanged.changes) !== 1) throw new Error("work item CAS failed");
+      const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
+        .map((row) => row.status);
+      const turnStatus = aggregateTurnStatus(statuses);
       this.appendEvent(db, thread.id, {
         turnId: turn.id,
         workItemId: workItem.id,
         kind: "turn.settled",
         actor: input.claim.ownerId,
-        payload: { status: input.status, result: input.result },
+        payload: { status: input.status, result: input.result, turnStatus, turnTerminal: isTurnTerminal(turnStatus) },
       });
-      const statuses = db.all<{ status: WorkItem["status"] }>("SELECT status FROM work_items WHERE turn_id = ?", [turn.id])
-        .map((row) => row.status);
-      const turnStatus = aggregateTurnStatus(statuses);
       if (turnStatus !== turn.status && isTurnTerminal(turnStatus)) {
         assertTurnTransition(turn.status, turnStatus);
         db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ?", [turnStatus, timestamp, turn.id]);
@@ -589,7 +589,7 @@ export class SqliteThreadService implements ThreadService {
       db.run(`UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ?
         WHERE work_item_id IN (SELECT id FROM work_items WHERE turn_id = ?)
           AND status NOT IN ('completed', 'failed', 'cancelled')`, [timestamp, turnId]);
-      this.appendEvent(db, turn.threadId, { turnId, kind: "turn.cancelled", actor: "system", payload: reason ? { reason } : {} });
+      this.appendEvent(db, turn.threadId, { turnId, kind: "turn.cancelled", actor: "system", payload: { ...(reason ? { reason } : {}), turnStatus: "cancelled", turnTerminal: true } });
     });
   }
 
@@ -944,7 +944,13 @@ export class SqliteThreadService implements ThreadService {
         assertTurnTransition(turn.status, status);
         db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [status, timestamp, turn.id, turn.status]);
       }
-      this.appendEvent(db, turn.threadId, { turnId: turn.id, workItemId: workItem.id, kind: "turn.failed", actor: claim.ownerId, payload: { reason } });
+      this.appendEvent(db, turn.threadId, {
+        turnId: turn.id,
+        workItemId: workItem.id,
+        kind: "turn.failed",
+        actor: claim.ownerId,
+        payload: { reason, turnStatus: status, turnTerminal: isTurnTerminal(status) },
+      });
     });
   }
 

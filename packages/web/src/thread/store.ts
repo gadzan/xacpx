@@ -158,6 +158,49 @@ export interface ThreadRuntimeState {
   healthEpoch: number;
 }
 
+export interface RecentThread {
+  instanceId: string;
+  threadId: string;
+  title: string;
+  kind: ThreadKind;
+  driver?: string;
+  openedAt: number;
+}
+
+export const RECENT_THREADS_KEY = "xacpx.recent-threads.v1";
+export const LOCAL_RECENT_NAMESPACE = "local";
+
+function recentThreadsKey(namespace: string | null): string | null {
+  if (!namespace) return null;
+  return namespace === LOCAL_RECENT_NAMESPACE
+    ? RECENT_THREADS_KEY
+    : `${RECENT_THREADS_KEY}.${encodeURIComponent(namespace)}`;
+}
+
+function readRecentThreads(namespace: string | null): RecentThread[] {
+  const key = recentThreadsKey(namespace);
+  if (!key || typeof localStorage === "undefined") return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) ?? "[]") as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is RecentThread => Boolean(
+      entry && typeof entry === "object"
+      && typeof (entry as RecentThread).instanceId === "string"
+      && typeof (entry as RecentThread).threadId === "string"
+      && typeof (entry as RecentThread).title === "string"
+      && typeof (entry as RecentThread).openedAt === "number",
+    )).slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+function writeRecentThreads(namespace: string | null, entries: RecentThread[]): void {
+  const key = recentThreadsKey(namespace);
+  if (!key || typeof localStorage === "undefined") return;
+  try { localStorage.setItem(key, JSON.stringify(entries)); } catch { /* storage blocked */ }
+}
+
 export interface ThreadStoreData {
   panes: Record<string, ThreadPaneState>;
   lists: Record<string, ThreadListState>;
@@ -166,6 +209,7 @@ export interface ThreadStoreData {
   instanceNames: Record<string, string>;
   remoteAgents: Record<string, ThreadRemoteAgent[]>;
   workspaces: Record<string, Workspace[]>;
+  recentThreads: RecentThread[];
   commands: Record<string, ThreadCommandSummary[]>;
   plugins: PluginManifest[];
   pluginStates: Record<string, { pluginId: string; enabled: boolean; revision: number }>;
@@ -290,6 +334,7 @@ export function createThreadEngine(client: ThreadClient) {
     instanceNames: shallowReactive<Record<string, string>>({}),
     remoteAgents: shallowReactive<Record<string, ThreadRemoteAgent[]>>({}),
     workspaces: shallowReactive<Record<string, Workspace[]>>({}),
+    recentThreads: readRecentThreads(LOCAL_RECENT_NAMESPACE),
     commands: shallowReactive<Record<string, ThreadCommandSummary[]>>({}),
     plugins: [],
     pluginStates: shallowReactive<Record<string, ThreadStoreData["pluginStates"][string]>>({}),
@@ -299,6 +344,10 @@ export function createThreadEngine(client: ThreadClient) {
 
   const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
+  let recentNamespace: string | null = LOCAL_RECENT_NAMESPACE;
+  // Bumped whenever the account changes so an in-flight RPC started under the
+  // previous account cannot apply its result (or remember its thread) here.
+  let accountEpoch = 0;
 
   let unsubscribe: (() => void) | null = null;
   let unsubscribeReconnect: (() => void) | null = null;
@@ -377,6 +426,33 @@ export function createThreadEngine(client: ThreadClient) {
     }
   }
 
+  function setRecentNamespace(namespace: string | null): void {
+    const next = namespace || null;
+    if (next === recentNamespace) return;
+    recentNamespace = next;
+    accountEpoch += 1;
+    data.recentThreads = next ? readRecentThreads(next) : [];
+  }
+
+  function rememberRecentThread(scope: ThreadScope, thread?: Thread, expectedEpoch?: number): void {
+    if (!recentNamespace) return;
+    if (expectedEpoch !== undefined && expectedEpoch !== accountEpoch) return;
+    const known = thread ?? pane(scope)?.thread ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    const previous = data.recentThreads.find((entry) => entry.instanceId === scope.instanceId && entry.threadId === scope.threadId);
+    const next: RecentThread = {
+      instanceId: scope.instanceId,
+      threadId: scope.threadId,
+      title: known?.title || previous?.title || scope.threadId,
+      kind: known?.kind ?? previous?.kind ?? "session",
+      ...(known?.executionDriver ?? previous?.driver ? { driver: known?.executionDriver ?? previous?.driver } : {}),
+      openedAt: Date.now(),
+    };
+    data.recentThreads = [next, ...data.recentThreads.filter((entry) => !(
+      entry.instanceId === scope.instanceId && entry.threadId === scope.threadId
+    ))].slice(0, 12);
+    writeRecentThreads(recentNamespace, data.recentThreads);
+  }
+
   function forgetThread(scope: ThreadScope): void {
     for (const list of Object.values(data.lists)) {
       if (list.query.instanceId && list.query.instanceId !== scope.instanceId) continue;
@@ -389,6 +465,10 @@ export function createThreadEngine(client: ThreadClient) {
     p.revision = thread.revision;
     p.clearEpoch = thread.clearEpoch;
     rememberThread(thread, p.instanceId);
+    const recent = data.recentThreads.find((entry) => entry.instanceId === p.instanceId && entry.threadId === p.threadId);
+    if (recent && (recent.title !== thread.title || recent.kind !== thread.kind || recent.driver !== thread.executionDriver)) {
+      rememberRecentThread({ instanceId: p.instanceId, threadId: p.threadId }, thread);
+    }
   }
 
   function executionInstanceIdFor(scope: ThreadScope): string {
@@ -521,14 +601,15 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadThread(scope: ThreadScope): Promise<Thread> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.thread;
+    const account = accountEpoch;
     p.loadingThread = true;
     p.error = null;
     try {
       const result = await client.rpc["threads.get"]({ ...scope });
-      if (p.epochs.thread === epoch) applyThread(p, result.thread);
+      if (p.epochs.thread === epoch && account === accountEpoch) applyThread(p, result.thread);
       return result.thread;
     } catch (error) {
-      if (p.epochs.thread === epoch) p.error = errorMessage(error);
+      if (p.epochs.thread === epoch && account === accountEpoch) p.error = errorMessage(error);
       throw error;
     } finally {
       if (p.epochs.thread === epoch) p.loadingThread = false;
@@ -538,17 +619,18 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadThreads(query: ThreadsListInput = {}): Promise<ThreadsListPage> {
     const list = ensureList(query);
     const epoch = ++list.epoch;
+    const account = accountEpoch;
     list.loading = true;
     list.error = null;
     try {
       const page = await client.rpc["threads.list"]({ ...query });
-      if (list.epoch === epoch) {
+      if (list.epoch === epoch && account === accountEpoch) {
         list.items = page.items;
         list.nextCursor = page.nextCursor;
       }
       return page;
     } catch (error) {
-      if (list.epoch === epoch) list.error = errorMessage(error);
+      if (list.epoch === epoch && account === accountEpoch) list.error = errorMessage(error);
       throw error;
     } finally {
       if (list.epoch === epoch) list.loading = false;
@@ -596,6 +678,10 @@ export function createThreadEngine(client: ThreadClient) {
     });
     delete data.panes[p.key];
     forgetThread(scope);
+    data.recentThreads = data.recentThreads.filter((entry) => !(
+      entry.instanceId === scope.instanceId && entry.threadId === scope.threadId
+    ));
+    writeRecentThreads(recentNamespace, data.recentThreads);
   }
 
   async function forkThread(scope: ThreadScope, draft: ThreadForkDraft = {}): Promise<Thread> {
@@ -1275,6 +1361,9 @@ export function createThreadEngine(client: ThreadClient) {
     data.instanceNames = {};
     data.remoteAgents = {};
     data.workspaces = {};
+    data.recentThreads = [];
+    recentNamespace = null;
+    accountEpoch += 1;
     data.commands = {};
     data.plugins = [];
     data.pluginStates = {};
@@ -1349,6 +1438,9 @@ export function createThreadEngine(client: ThreadClient) {
     instanceNameFor,
     threadsFor,
     rememberThread,
+    rememberRecentThread,
+    setRecentNamespace,
+    accountEpoch: () => accountEpoch,
     resync,
     setAuthToken,
     dispose,

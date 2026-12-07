@@ -42,6 +42,19 @@ afterEach(() => {
 });
 
 describe("PluginUIHost", () => {
+  it("caps the toast queue and always clears a toast whose action throws", () => {
+    const { host } = setup(async () => ({ activate() {} }));
+    for (let i = 0; i < 25; i += 1) host.toast(`toast-${i}`);
+    expect(host.toasts.value).toHaveLength(24);
+    expect(host.toasts.value[0]?.text).toBe("toast-1");
+
+    host.toast("explodes", { action: { label: "Explode", run: () => { throw new Error("boom"); } } });
+    const exploding = host.toasts.value.find((toast) => toast.text === "explodes")!;
+    expect(() => host.runToastAction(exploding.id)).toThrow("boom");
+    expect(host.toasts.value.some((toast) => toast.id === exploding.id)).toBe(false);
+    host.dispose();
+  });
+
   it("activates Web assets and removes every registration on deactivate", async () => {
     let pings = 0;
     let cleanups = 0;
@@ -243,6 +256,25 @@ describe("PluginUIHost", () => {
     await flushPromises();
     expect(wrapper.get('.plugin-slot-native').attributes('style') ?? '').not.toContain('display: none');
     expect(wrapper.text()).not.toContain("plugin empty");
+    host.dispose();
+  });
+
+  it("unmounts the native home fallback while home.empty is overridden", async () => {
+    const { host } = setup(async () => ({
+      activate(ui) { ui.override("home.empty", (el) => { el.textContent = "plugin home"; }); },
+    }));
+    const wrapper = mount(PluginSlot, {
+      props: { name: "home.empty" },
+      slots: { default: '<div data-test="native-home">native home</div>' },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await host.refresh();
+    await flushPromises();
+    expect(wrapper.find('[data-test="native-home"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain("plugin home");
+    await host.sync([]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="native-home"]').exists()).toBe(true);
     host.dispose();
   });
 
