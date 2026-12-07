@@ -21,6 +21,7 @@ describe("thread kind adapters", () => {
     expect(Object.keys(KIND_ADAPTERS)).toEqual(["session", "direct", "group", "topic"]);
     expect(adapterFor("session").capabilities.participants).toBe(false);
     expect(adapterFor("direct").capabilities.persona).toBe(true);
+    expect(adapterFor("direct").capabilities.policies).toBe(true);
     expect(adapterFor("group").capabilities.roundtable).toBe(true);
     expect(adapterFor("group").capabilities.mentions).toBe(true);
     expect(adapterFor("group").capabilities.stopAll).toBe(true);
@@ -446,5 +447,41 @@ describe("ThreadPane", () => {
     await wrapper.get('[data-test="thread-topic"]').trigger("click");
     expect(wrapper.find('[data-test="thread-topic-form"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-topic-disabled"]').exists()).toBe(true);
+  });
+
+  it("loads Direct policy panel and lazily fetches parent members for Topic member selection", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t-direct", kind: "direct", title: "My Bot" }) }),
+      "threads.events.list": () => ({ items: [] }),
+      "interactions.list": () => ({ items: [] }),
+      "policies.get": () => ({
+        policy: { routing: "lead", collaboration: "roundtable", memory: "on", isolation: "worktree" },
+        revision: 1,
+      }),
+      "participants.list": () => ({
+        members: [makeMember("t-direct", { id: "m-lead", profileId: "codex", role: "lead", enabled: true })],
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t-direct" };
+
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: true } });
+    await flushPromises();
+    await flushPromises();
+
+    // Direct thread exposes the Policy toggle and loads its policy automatically.
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-policy"]').trigger("click");
+    expect(wrapper.get('[data-test="thread-policy-panel"]').text()).toContain("on");
+
+    // participants.list was not fetched on mount for Direct, but loads when opening Topic drawer.
+    expect(fake.calls.filter((call) => call.name === "participants.list")).toHaveLength(0);
+    await wrapper.get('[data-test="thread-topic"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="thread-topic-inherit"]').setValue(false);
+    await flushPromises();
+
+    expect(fake.calls.filter((call) => call.name === "participants.list")).toHaveLength(1);
+    expect(wrapper.find('[data-test="thread-topic-member-m-lead"]').exists()).toBe(true);
   });
 });

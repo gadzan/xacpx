@@ -66,7 +66,7 @@ export const KIND_ADAPTERS: Record<ThreadKind, ThreadKindAdapter> = {
   direct: {
     kind: "direct",
     fallbackTitle: "Direct",
-    capabilities: { ...base, persona: true, topicDrawer: true },
+    capabilities: { ...base, policies: true, persona: true, topicDrawer: true },
     composer: { placeholder: "Message this bot…", showAttachments: true, showMentions: false },
     header: { showExecutionMachine: true, showParticipants: false, showPersona: true, showTopicDrawer: true, showStopAll: false },
   },

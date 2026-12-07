@@ -295,6 +295,8 @@ export interface ChannelStartInput {
   rpcGateway?: RpcGatewayPort;
   /** Current local kernel instance id, so structured channels can align aliases. */
   getInstanceId?: () => string;
+  /** Whether the kernel's PTY terminal port is enabled for this instance. */
+  terminalEnabled?: boolean;
   /** A-side Relay transport + authenticated instance identity, when connected. */
   remoteAgentTransportReady?: (input: {
     transport: RemoteSessionTransport;

@@ -73,8 +73,18 @@ const canCreateTopic = computed(() => Boolean(
   && pane.value?.thread
   && (inheritTopicMembers.value || selectedTopicMembers.value.length > 0),
 ));
+function ensureTopicMembersLoaded(): void {
+  if (!pane.value?.thread || (pane.value.members.length ?? 0) > 0) return;
+  void store.loadMembers(props.scope).catch(() => {});
+}
+watch(showTopic, (open) => {
+  if (open) ensureTopicMembersLoaded();
+});
 watch(inheritTopicMembers, (inherit) => {
-  if (!inherit) selectedTopicMemberIds.value = [];
+  if (!inherit) {
+    selectedTopicMemberIds.value = [];
+    ensureTopicMembersLoaded();
+  }
 });
 
 async function refresh(): Promise<void> {
