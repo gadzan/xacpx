@@ -347,6 +347,33 @@ describe("thread store sidebar indexes", () => {
     expect(store.data.threadSequences).toEqual({});
   });
 
+  it("drops late create, update and fork replies after an account switch", async () => {
+    const created = deferred<{ thread: ReturnType<typeof makeThread> }>();
+    const updated = deferred<{ thread: ReturnType<typeof makeThread> }>();
+    const forked = deferred<{ thread: ReturnType<typeof makeThread> }>();
+    const fake = fakeClient({
+      "threads.create": () => created.promise,
+      "threads.update": () => updated.promise,
+      "threads.fork": () => forked.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    const p = store.ensurePane(scopeA);
+    p.thread = makeThread({ id: "t1", title: "Alice only" });
+
+    const pendingCreate = store.createThread({ instanceId: "i1", kind: "session", title: "Alice new" });
+    const pendingUpdate = store.updateThread(scopeA, { title: "Alice renamed" });
+    const pendingFork = store.forkThread(scopeA, {});
+    store.setRecentNamespace("relay:bob");
+
+    created.resolve({ thread: makeThread({ id: "t-alice-new", title: "Alice new" }) });
+    updated.resolve({ thread: makeThread({ id: "t1", title: "Alice renamed" }) });
+    forked.resolve({ thread: makeThread({ id: "t-alice-fork", title: "Alice fork" }) });
+    await Promise.all([pendingCreate, pendingUpdate, pendingFork]);
+
+    expect(store.data.lists).toEqual({});
+    expect(p.thread).toBeNull();
+  });
+
   it("clears warm panes and drops late queue/member replies after an account switch", async () => {
     const queue = deferred<{ items: WorkItem[] }>();
     const members = deferred<{ members: ReturnType<typeof makeMember>[] }>();

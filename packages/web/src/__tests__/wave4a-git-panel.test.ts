@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import GitChangesPanel from "../components/GitChangesPanel.vue";
+import { confirm } from "../lib/use-confirm";
 import { createThreadEngine } from "../thread/store";
-import { fakeClient, makeWorkspace } from "./thread/helpers";
+import { deferred, fakeClient, makeWorkspace } from "./thread/helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -94,6 +95,34 @@ describe("GitChangesPanel", () => {
     await discardButtons.at(-1)!.trigger("click");
     await flushPromises();
     expect(fake.calls.some((call) => call.name === "plugin.files.delete")).toBe(true);
+  });
+
+  it("aborts a discard when the account changes during confirmation", async () => {
+    const pending = deferred<boolean>();
+    vi.mocked(confirm).mockImplementationOnce(() => pending.promise);
+    const { fake, store, wrapper } = await mountPanel();
+    await wrapper.get('[data-test="git-file"][data-path="changed.ts"]').trigger("click");
+    await wrapper.get('[data-test="git-discard"]').trigger("click");
+
+    store.setRecentNamespace("relay:bob");
+    pending.resolve(true);
+    await flushPromises();
+
+    expect(fake.calls.some((call) => call.name === "plugin.git.discard")).toBe(false);
+  });
+
+  it("aborts an untracked delete when the target changes during confirmation", async () => {
+    const pending = deferred<boolean>();
+    vi.mocked(confirm).mockImplementationOnce(() => pending.promise);
+    const { fake, wrapper } = await mountPanel();
+    await wrapper.get('[data-test="git-file"][data-path="new.ts"]').trigger("click");
+    await wrapper.findAll('[data-test="git-discard"]').at(-1)!.trigger("click");
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t2" } });
+    pending.resolve(true);
+    await flushPromises();
+
+    expect(fake.calls.some((call) => call.name === "plugin.files.delete")).toBe(false);
   });
 
   it("switches branch and creates a new one", async () => {

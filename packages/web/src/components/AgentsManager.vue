@@ -184,7 +184,9 @@ async function save(): Promise<void> {
       ...(driver.value.trim() ? { driver: driver.value.trim() } : {}),
       ...(command.value.trim() ? { command: command.value.trim() } : {}),
       ...(parsedArgs.length ? { args: parsedArgs } : {}),
-      ...(Object.keys(env).length ? { env } : {}),
+      // Always send the field: an omitted env keeps the backend's previous
+      // values, so clearing every row must be expressed as {} explicitly.
+      env,
       model: model.value.trim(),
       ...(settingsPolicy.value ? { settingsPolicy: settingsPolicy.value as AdminAgent["settingsPolicy"] } : {}),
     });

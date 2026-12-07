@@ -66,6 +66,8 @@ let terminalGeneration = "";
 let lastSequence = -1;
 let pending: RealtimeEvent[] = [];
 let epoch = 0;
+let mounted = false;
+let lastHost: HTMLElement | null = null;
 let ownsTerminal = false;
 let attached = false;
 let refreshingViewer = false;
@@ -423,17 +425,41 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   }
 }
 
-async function openCoreTerminal(dim: { cols: number; rows: number }) {
+interface CoreTerminal {
+  terminalId: string;
+  generation: string;
+}
+
+async function openCoreTerminal(dim: { cols: number; rows: number }): Promise<CoreTerminal> {
   const result = await props.store.client.rpc["terminal.open"]({
     instanceId: props.scope.instanceId,
     threadId: props.scope.threadId,
     cols: dim.cols,
     rows: dim.rows,
   });
-  terminalId.value = result.terminalId;
-  terminalGeneration = result.generation;
+  return { terminalId: result.terminalId, generation: result.generation };
+}
+
+function applyCoreTerminal(opened: CoreTerminal): void {
+  terminalId.value = opened.terminalId;
+  terminalGeneration = opened.generation;
   lastSequence = -1;
   ownsTerminal = true;
+}
+
+async function closeCoreTerminal(id: string): Promise<void> {
+  await props.store.client.rpc["terminal.close"]({
+    instanceId: props.scope.instanceId,
+    terminalId: id,
+  }).catch(() => undefined);
+}
+
+async function detachViewer(sessionId: string): Promise<void> {
+  await terminalDetach(props.store, {
+    instanceId: props.scope.instanceId,
+    sessionId,
+    viewerId,
+  }).catch(() => undefined);
 }
 
 function applyAttachment(result: {
@@ -496,24 +522,40 @@ async function open(): Promise<void> {
       })[0]
       : undefined;
 
-    let created = false;
-    if (existing) {
-      terminalId.value = existing.terminalId;
+    const stale = () => myEpoch !== epoch || accountEpoch !== props.store.accountEpoch();
+    let sessionId = existing?.terminalId;
+    let createdTerminalId: string | undefined;
+    if (sessionId) {
+      terminalId.value = sessionId;
       terminalGeneration = "";
     } else {
-      await openCoreTerminal(dim);
-      if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
-      created = true;
+      const opened = await openCoreTerminal(dim);
+      if (stale()) {
+        await closeCoreTerminal(opened.terminalId);
+        return;
+      }
+      applyCoreTerminal(opened);
+      sessionId = opened.terminalId;
+      createdTerminalId = opened.terminalId;
     }
 
-    if (sessions.ok && terminalId.value) {
+    if (sessions.ok && sessionId) {
+      const attachedSession = sessionId;
       const attachment = await terminalAttach(props.store, {
         instanceId: props.scope.instanceId,
-        sessionId: terminalId.value,
+        sessionId: attachedSession,
         viewerId,
         maxBytes: 256 * 1024,
       });
-      if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
+      if (stale()) {
+        // The attach may have registered this viewer after the pane moved on.
+        // Do not detach a session a newer open already re-attached to.
+        if (attachment.ok && !(attached && terminalId.value === attachedSession)) {
+          await detachViewer(attachedSession);
+        }
+        if (createdTerminalId) await closeCoreTerminal(createdTerminalId);
+        return;
+      }
       if (attachment.ok) {
         applyAttachment(attachment.data);
         if (attachment.data.buffer) await current.write(textBytes(attachment.data.buffer));
@@ -526,11 +568,15 @@ async function open(): Promise<void> {
         canWrite.value = true;
         role.value = "controller";
         viewerCount.value = 1;
-      } else if (!created) {
+      } else if (!createdTerminalId) {
         // The listed session ended before attach. Create a fresh PTY rather
         // than binding the UI to a dead id.
-        await openCoreTerminal(dim);
-        if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
+        const opened = await openCoreTerminal(dim);
+        if (stale()) {
+          await closeCoreTerminal(opened.terminalId);
+          return;
+        }
+        applyCoreTerminal(opened);
         pluginMode.value = false;
         attached = true;
         canWrite.value = true;
@@ -650,13 +696,27 @@ watch(
   },
 );
 
+// A whole-surface plugin override unmounts the native child subtree but keeps
+// this component alive, so `host` is what signals "native terminal gone" and
+// "native terminal back". Detach the viewer on the way out without killing the
+// durable PTY; reconnect when the native subtree returns.
+watch(host, (element) => {
+  if (!mounted || element === lastHost) return;
+  lastHost = element;
+  if (element) void open();
+  else void releaseFrontend(true);
+});
+
 onMounted(() => {
+  mounted = true;
+  lastHost = host.value;
   attachInputLifecycles();
   window.addEventListener("pagehide", onPageHide);
   if (props.active) void open();
 });
 
 onBeforeUnmount(() => {
+  mounted = false;
   detachInputLifecycles();
   window.removeEventListener("pagehide", onPageHide);
   void releaseFrontend(true);

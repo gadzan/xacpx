@@ -75,6 +75,12 @@ export function rpcMessage(error: unknown): string {
   return "request failed";
 }
 
+/** The installed Files plugin predates `plugin.files.create`. */
+function missingCreateRpc(error: unknown): boolean {
+  const code = rpcCode(error).toLowerCase().replace(/_/g, "-");
+  return code === "unknown-rpc" || code === "method-not-found" || code === "invalid-rpc-name";
+}
+
 export function absoluteWorkspacePath(cwd: string, rel: string): string {
   const separator = cwd.includes("\\") ? "\\" : "/";
   const root = cwd.replace(/[\\/]+$/, "");
@@ -328,16 +334,37 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
     return result?.path;
   }
 
-  /** Create an empty file through the Core write RPC (plugin.files has no file-create RPC). */
+  /**
+   * Create an empty file without ever overwriting an existing one. The Files
+   * plugin owns an exclusive create; the Core write RPC has no create-only
+   * mode, so the fallback below proves the path is absent before writing.
+   */
   async function createFile(dir: string, name: string): Promise<string | undefined> {
     const path = dir ? `${dir}/${name}` : name;
-    const result = await operate("create-file", (token) => {
-      if (!state.root) throw { code: "not-ready", message: "workspace root is not loaded" };
-      return options.rpc<{ path: string }>("files.write", {
-        instanceId: token.target.instanceId,
-        path: absoluteWorkspacePath(state.root, path),
-        content: "",
-      });
+    const result = await operate("create-file", async (token) => {
+      try {
+        return await options.rpc<{ path: string }>("plugin.files.create", {
+          instanceId: token.target.instanceId,
+          workspaceId: token.target.workspace,
+          path,
+          content: "",
+        });
+      } catch (error) {
+        if (!missingCreateRpc(error)) throw error;
+        if (!state.root) throw error;
+        const absolute = absoluteWorkspacePath(state.root, path);
+        try {
+          await options.rpc("files.read", { instanceId: token.target.instanceId, path: absolute });
+        } catch (readError) {
+          if (rpcCode(readError) !== "not-found") throw readError;
+          return options.rpc<{ path: string }>("files.write", {
+            instanceId: token.target.instanceId,
+            path: absolute,
+            content: "",
+          });
+        }
+        throw Object.assign(new Error("file already exists"), { code: "already-exists" });
+      }
     });
     if (result) await loadTree(dir, { quiet: true, force: true });
     return result ? path : undefined;

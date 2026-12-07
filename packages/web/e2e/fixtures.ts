@@ -378,6 +378,8 @@ export const test = base.extend<{ hub: MockHub }>({
           return { path: String(input.path ?? ""), deleted: true, ok: true };
         case "plugin.files.download":
           return { path: String(input.path ?? ""), base64: "IyB4YWNweAo=", size: 7, mimeType: "text/markdown" };
+        case "plugin.files.create":
+          return { path: String(input.path ?? "") };
         case "files.read":
           return { path: String(input.path ?? ""), content: readme, revision: 2 };
         case "files.write":

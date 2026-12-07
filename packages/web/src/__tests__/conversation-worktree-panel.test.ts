@@ -173,6 +173,24 @@ describe("ConversationWorktreePanel", () => {
     expect(wrapper.find("[data-test='worktree-abort']").exists()).toBe(false);
   });
 
+  it("drops a merge preview that arrives after the account changed", async () => {
+    const pending = deferred<{ clean: boolean; targetBranch: string; changedFiles: string[]; conflicts: string[] }>();
+    const { store, wrapper } = mountPanel({
+      "plugin.worktree.status": () => bound,
+      "plugin.worktree.mergePreview": () => pending.promise,
+    });
+    await flushPromises();
+
+    await wrapper.get("[data-test='worktree-preview']").trigger("click");
+    await flushPromises();
+    store.setRecentNamespace("relay:bob");
+    pending.resolve({ clean: true, targetBranch: "main", changedFiles: ["src/a.ts"], conflicts: [] });
+    await flushPromises();
+
+    expect(wrapper.find("[data-test='worktree-preview-result']").exists()).toBe(false);
+    expect(wrapper.find("[data-test='worktree-preview-summary']").exists()).toBe(false);
+  });
+
   it("drops a create result that arrives after the account changed", async () => {
     const pending = deferred<{ worktree: Record<string, string> }>();
     let created = false;

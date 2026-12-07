@@ -9,6 +9,7 @@ import InstanceFeaturesPanel from "../../components/InstanceFeaturesPanel.vue";
 import ManageInstanceDialog from "../../components/ManageInstanceDialog.vue";
 import WorkspacesManager from "../../components/WorkspacesManager.vue";
 import { createThreadEngine } from "../../thread/store";
+import { PluginUIHost, PLUGIN_UI_HOST_KEY } from "../../thread/plugin-ui";
 import { ThreadRpcError } from "../../thread/client";
 import { deferred, fakeClient } from "./helpers";
 
@@ -57,6 +58,38 @@ function fakeWith(handlers: Record<string, (input: unknown) => unknown>) {
 
 function unavailable(): never {
   throw new ThreadRpcError("unknown-rpc", 404);
+}
+
+function uiManifest(revision: number) {
+  return {
+    id: "ui-fixture",
+    name: "UI fixture",
+    version: "1.0.0",
+    enabled: true,
+    revision,
+    webRevision: revision,
+    webAssetUrl: "/ui.js",
+    rpcs: [],
+  };
+}
+
+async function overrideHost(store: ReturnType<typeof createThreadEngine>, slot: string): Promise<PluginUIHost> {
+  const host = new PluginUIHost({
+    store,
+    safeMode: false,
+    getState: () => ({ safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "dark" }),
+    loadModule: async () => ({
+      activate(ui) {
+        ui.override(slot, (el) => { el.textContent = `plugin:${slot}`; });
+      },
+    }),
+  });
+  await host.sync([uiManifest(1)]);
+  return host;
+}
+
+function hostProvide(host: PluginUIHost) {
+  return { [PLUGIN_UI_HOST_KEY]: host };
 }
 
 beforeEach(() => {
@@ -199,6 +232,7 @@ describe("Wave 4B terminal viewer", () => {
     const fake = fakeWith({
       "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
       "plugin.terminal.attach": () => pending.promise,
+      "plugin.terminal.detach": () => ({ detached: true }),
     });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadTerminal, { props: { store, scope } });
@@ -219,6 +253,108 @@ describe("Wave 4B terminal viewer", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="terminal-role"]').exists()).toBe(false);
     expect(terminalAdapter.write).not.toHaveBeenCalled();
+    const detach = fake.calls.find((entry) => entry.name === "plugin.terminal.detach");
+    expect(detach?.input).toMatchObject({ instanceId: "i1", sessionId: "term-1" });
+  });
+
+  it("closes an orphaned core PTY when the open reply arrives after an account switch", async () => {
+    const opened = deferred<{ terminalId: string; generation: string; cols: number; rows: number }>();
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": () => opened.promise,
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(fake.calls.some((entry) => entry.name === "terminal.open")).toBe(true);
+
+    store.setRecentNamespace("other-account");
+    opened.resolve({ terminalId: "term-orphan", generation: "g1", cols: 80, rows: 24 });
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "terminal.close")?.input).toMatchObject({
+      instanceId: "i1",
+      terminalId: "term-orphan",
+    });
+    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).not.toBe("open");
+  });
+
+  it("detaches the viewer when a terminal.view override takes over and reconnects when it is removed", async () => {
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
+      "plugin.terminal.attach": () => ({
+        sessionId: "term-1",
+        terminalId: "term-1",
+        buffer: "",
+        replay: "",
+        lastSeq: 0,
+        viewerId: "me",
+        viewers: ["me"],
+        viewerCount: 1,
+        canWrite: true,
+      }),
+      "plugin.terminal.detach": () => ({ detached: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const host = await overrideHost(store, "terminal.view");
+    const mounted = mount(ThreadTerminal, { props: { store, scope }, global: { provide: hostProvide(host) } });
+    await flushPromises();
+    expect(mounted.find('[data-test="thread-terminal-host"]').exists()).toBe(false);
+
+    await host.sync([]);
+    await flushPromises();
+    expect(mounted.find('[data-test="thread-terminal-host"]').exists()).toBe(true);
+    expect(fake.calls.filter((entry) => entry.name === "plugin.terminal.attach")).toHaveLength(1);
+
+    await host.sync([uiManifest(2)]);
+    await flushPromises();
+    expect(mounted.find('[data-test="thread-terminal-host"]').exists()).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "plugin.terminal.detach")).toBe(true);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+
+    await host.sync([]);
+    await flushPromises();
+    expect(mounted.find('[data-test="thread-terminal-host"]').exists()).toBe(true);
+    const attaches = fake.calls.filter((entry) => entry.name === "plugin.terminal.attach").length;
+    expect(attaches).toBe(2);
+    mounted.unmount();
+    host.dispose();
+  });
+
+  it("connects when a terminal.view override is removed and releases when it returns", async () => {
+    const fake = fakeWith({
+      "plugin.terminal.sessions": unavailable,
+      "terminal.open": () => ({ terminalId: "term-core", generation: "g1", cols: 80, rows: 24 }),
+      "terminal.resize": () => ({ ok: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const host = await overrideHost(store, "terminal.view");
+    const wrapper = mount(ThreadTerminal, { props: { store, scope }, global: { provide: hostProvide(host) } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal-host"]').exists()).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "terminal.open")).toBe(false);
+
+    await host.sync([]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal-host"]').exists()).toBe(true);
+    expect(fake.calls.filter((entry) => entry.name === "terminal.open")).toHaveLength(1);
+
+    await host.sync([uiManifest(2)]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-terminal-host"]').exists()).toBe(false);
+    expect(fake.calls.find((entry) => entry.name === "terminal.close")?.input).toMatchObject({
+      instanceId: "i1",
+      terminalId: "term-core",
+    });
+
+    await host.sync([]);
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "terminal.open")).toHaveLength(2);
+    wrapper.unmount();
+    host.dispose();
   });
 
   it("renders a plugin toolbar slot and keeps the fallback core terminal persistent flag separate", async () => {
@@ -268,6 +404,45 @@ describe("Wave 4B desktop", () => {
     await wrapper.get('[data-test="thread-desktop-password"]').setValue("secret");
     await wrapper.get('[data-test="thread-desktop-auth"]').trigger("submit");
     expect(desktop.connection.sendCredentials).toHaveBeenCalledWith("secret", "me");
+  });
+
+  it("disconnects when a desktop.view override takes over and reconnects when it is removed", async () => {
+    const fake = fakeWith({
+      "desktop.open": () => ({
+        streamId: "stream-1",
+        wsPath: "/desktop/stream-1",
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      }),
+      "desktop.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const host = await overrideHost(store, "desktop.view");
+    const wrapper = mount(ThreadDesktop, { props: { store, scope }, global: { provide: hostProvide(host) } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
+    expect(fake.calls.some((entry) => entry.name === "desktop.open")).toBe(false);
+
+    await host.sync([]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(true);
+    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(1);
+    expect(desktop.connect).toHaveBeenCalledTimes(1);
+
+    await host.sync([uiManifest(2)]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop-host"]').exists()).toBe(false);
+    expect(fake.calls.find((entry) => entry.name === "desktop.close")?.input).toMatchObject({
+      instanceId: "i1",
+      streamId: "stream-1",
+    });
+    expect(desktop.connection.dispose).toHaveBeenCalled();
+
+    await host.sync([]);
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "desktop.open")).toHaveLength(2);
+    wrapper.unmount();
+    host.dispose();
   });
 });
 
@@ -371,6 +546,28 @@ describe("Wave 4B agents manager", () => {
     await wrapper.get('[data-test="agents-remove-reviewer"]').trigger("click");
     await flushPromises();
     expect(fake.calls.some((entry) => entry.name === "plugin.admin.agents.remove")).toBe(true);
+  });
+
+  it("sends an explicit empty env object when every environment row is cleared", async () => {
+    const fake = fakeWith({
+      "plugin.admin.agents.list": () => ({
+        agents: [{ name: "reviewer", driver: "claude", env: { TOKEN: "abc" } }],
+        templates: [],
+        catalog: [],
+      }),
+      "plugin.admin.agents.upsert": (input) => ({ agent: { name: (input as { name: string }).name, driver: "claude" } }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(AgentsManager, { props: { store, instanceId: "i1" } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="agents-edit-reviewer"]').trigger("click");
+    expect((wrapper.get('[data-test="agents-env"]').element as HTMLTextAreaElement).value).toBe("TOKEN=abc");
+    await wrapper.get('[data-test="agents-env"]').setValue("");
+    await wrapper.get('[data-test="agents-form"]').trigger("submit");
+    await flushPromises();
+
+    expect(fake.calls.find((entry) => entry.name === "plugin.admin.agents.upsert")?.input).toMatchObject({ env: {} });
   });
 
   it("shows a read-only list when the admin plugin is unavailable", async () => {

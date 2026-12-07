@@ -393,19 +393,21 @@ async function closeCenterTabById(id: string): Promise<void> {
     return;
   }
   if (!centerKey.value) return;
-  const tab = centerTabsFor(centerKey.value).find((entry) => entry.id === id);
+  const key = centerKey.value;
+  const tab = centerTabsFor(key).find((entry) => entry.id === id);
   if (!tab) return;
-  if (centerTabDirty(centerKey.value, id)) {
+  if (centerTabDirty(key, id)) {
+    const account = store.accountEpoch();
     const ok = await confirm({
       title: i18n.global.t("files.unsavedTitle"),
       message: i18n.global.t("files.unsavedBody", { name: basename(tab.path) }),
       confirmLabel: i18n.global.t("files.unsavedDiscard"),
       tone: "danger",
     });
-    if (!ok) return;
+    if (!ok || account !== store.accountEpoch()) return;
   }
-  clearCenterDraft(centerKey.value, id);
-  closeCenterTab(centerKey.value, id);
+  clearCenterDraft(key, id);
+  closeCenterTab(key, id);
 }
 
 function closeActiveCenterTab(): void {

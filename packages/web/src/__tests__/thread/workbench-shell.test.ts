@@ -28,6 +28,8 @@ import PluginSlot from "../../thread/PluginSlot.vue";
 import ToastHost from "../../components/ToastHost.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
+import { centerTabsFor, closeCenterTab, openCenterFile, setCenterTabDirty } from "../../lib/center-tabs";
+import { settleConfirm } from "../../lib/use-confirm";
 import { i18n } from "../../i18n";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace, deferred } from "./helpers";
 import { applyPwaUpdate, pwaUpdateReady } from "../../lib/pwa-update";
@@ -100,6 +102,44 @@ describe("WorkbenchShell", () => {
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
     expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
     expect(wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("closes the tab captured before the discard confirmation, even after the active scope moved", async () => {
+    openCenterFile("i1::t1", "src/a.ts");
+    setCenterTabDirty("i1::t1", "file:src/a.ts", true);
+    const { wrapper } = await mountShell();
+    await nextTick();
+
+    await wrapper.get('[data-test="center-tab-close"]').trigger("click");
+    await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
+    await flushPromises();
+    expect(centerTabsFor("i1::t1").some((tab) => tab.id === "file:src/a.ts")).toBe(true);
+
+    settleConfirm(true);
+    await flushPromises();
+
+    expect(centerTabsFor("i1::t1").some((tab) => tab.id === "file:src/a.ts")).toBe(false);
+    closeCenterTab("i1::t1", "file:src/a.ts");
+  });
+
+  it("does not let a stale discard confirmation close the next account's tab", async () => {
+    openCenterFile("i1::t1", "src/b.ts");
+    setCenterTabDirty("i1::t1", "file:src/b.ts", true);
+    const { store, wrapper } = await mountShell();
+    await nextTick();
+
+    await wrapper.get('[data-test="center-tab-close"]').trigger("click");
+    store.setRecentNamespace("relay:bob");
+    await nextTick();
+    // The account switch clears tabs; the next account opens the same path again.
+    openCenterFile("i1::t1", "src/b.ts");
+    setCenterTabDirty("i1::t1", "file:src/b.ts", true);
+    settleConfirm(true);
+    await flushPromises();
+
+    expect(centerTabsFor("i1::t1").some((tab) => tab.id === "file:src/b.ts")).toBe(true);
+    closeCenterTab("i1::t1", "file:src/b.ts");
   });
 
   it("mounts multiple scoped panes, focuses them, and closes one without disturbing the other", async () => {
