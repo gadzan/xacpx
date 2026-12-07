@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
 import type { Context } from "../context.js";
+import type { AttachmentExtensionInput, KernelExtensionRegistry } from "../extensions.js";
 import { assertLocalInstance, type KernelPlugin } from "./shared.js";
 
 export const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
@@ -22,12 +22,12 @@ interface StoredAttachment {
   sizeBytes: number;
   kind: AttachmentKind;
   createdAt: string;
+  file: string;
 }
 
 export interface AttachmentsPluginOptions {
   instanceId?: string;
-  /** Isolated root, normally `<coreHome>/attachments`. */
-  rootDir: string;
+  getInstanceId?: () => string;
   maxBytes?: number;
 }
 
@@ -60,6 +60,7 @@ const readRpc = defineRpc(
     instanceId: s.string().min(1).max(200),
     threadId: s.string().min(1).max(200),
     attachmentId: s.string().min(1).max(200),
+    variant: s.string().min(1).max(100).optional(),
   }),
   s.object({
     id: s.string().min(1).max(200),
@@ -111,44 +112,55 @@ function decodeBase64(value: string, maxBytes: number): Buffer {
   return buffer;
 }
 
-function inside(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate);
-  return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
-}
-
 function requireSegment(value: string, label: string): string {
   if (!SAFE_SEGMENT.test(value)) throw new RpcError("invalid-attachment", `${label} is not a safe path segment`);
   return value;
 }
 
 export const attachmentsPlugin: KernelPlugin<AttachmentsPluginOptions> = (ctx, options) => {
-  const rootDir = path.resolve(options.rootDir);
+  const storage = ctx.storage;
+  if (!storage) throw new Error("attachments plugin requires plugin storage");
   const maxBytes = Math.min(options.maxBytes ?? MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES);
+  const localInstance = () => options.getInstanceId?.() ?? options.instanceId;
+  const extensions = ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
 
   const requireThread = async (instanceId: string, threadId: string): Promise<void> => {
-    assertLocalInstance(instanceId, options.instanceId);
+    assertLocalInstance(instanceId, localInstance());
     requireSegment(threadId, "threadId");
     await ctx.rpc.dispatch("threads.get", { instanceId, threadId });
   };
 
-  const threadDir = (threadId: string): string => path.join(rootDir, requireSegment(threadId, "threadId"));
+  const threadRoot = (threadId: string): string => `threads/${requireSegment(threadId, "threadId")}`;
   const metadataPath = (threadId: string, attachmentId: string): string =>
-    path.join(threadDir(threadId), `${requireSegment(attachmentId, "attachmentId")}.json`);
+    `${threadRoot(threadId)}/${requireSegment(attachmentId, "attachmentId")}.json`;
+
+  const validate = async (input: AttachmentExtensionInput): Promise<void> => {
+    for (const validator of extensions?.attachmentValidatorList() ?? []) await validator.validate(input);
+  };
+
+  const preview = async (input: AttachmentExtensionInput, content: Uint8Array): Promise<{ mimeType: string; content: Uint8Array }> => {
+    for (const previewer of extensions?.attachmentPreviewList() ?? []) {
+      const result = await previewer.preview({ ...input, content });
+      if (result) return result;
+    }
+    return { mimeType: input.mimeType, content };
+  };
 
   ctx.rpc.register(uploadRpc, async (input) => {
     await requireThread(input.instanceId, input.threadId);
     const mimeType = normalizeMimeType(input.mimeType);
     const buffer = decodeBase64(input.contentBase64, maxBytes);
-    const id = `att_${randomUUID()}`;
     const filename = sanitizeFilename(input.filename);
-    const dir = threadDir(input.threadId);
-    await mkdir(rootDir, { recursive: true, mode: 0o700 });
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const root = await realpath(rootDir);
-    const resolvedDir = await realpath(dir);
-    if (!inside(root, resolvedDir)) throw new RpcError("invalid-attachment", "attachment directory escapes the attachment root");
-    const filePath = path.join(resolvedDir, `${id}-${filename}`);
-    if (!inside(resolvedDir, filePath)) throw new RpcError("invalid-attachment", "attachment path escapes its thread directory");
+    await validate({
+      instanceId: input.instanceId,
+      threadId: input.threadId,
+      filename,
+      mimeType,
+      sizeBytes: buffer.byteLength,
+      content: buffer,
+    });
+    const id = `att_${randomUUID()}`;
+    const fileRel = `${threadRoot(input.threadId)}/${id}-${filename}`;
     const metadata: StoredAttachment = {
       id,
       threadId: input.threadId,
@@ -157,17 +169,18 @@ export const attachmentsPlugin: KernelPlugin<AttachmentsPluginOptions> = (ctx, o
       sizeBytes: buffer.byteLength,
       kind: attachmentKind(mimeType),
       createdAt: new Date().toISOString(),
+      file: fileRel,
     };
-    await writeFile(filePath, buffer, { mode: 0o600 });
+    await storage.writeFile(fileRel, buffer);
     try {
-      await writeFile(metadataPath(input.threadId, id), JSON.stringify(metadata), { mode: 0o600 });
+      await storage.writeJson(metadataPath(input.threadId, id), metadata);
     } catch (error) {
-      await rm(filePath, { force: true }).catch(() => {});
+      await storage.remove(fileRel).catch(() => {});
       throw error;
     }
     return {
       id: metadata.id,
-      filePath,
+      filePath: storage.resolve(fileRel),
       filename: metadata.filename,
       mimeType: metadata.mimeType,
       sizeBytes: metadata.sizeBytes,
@@ -180,43 +193,43 @@ export const attachmentsPlugin: KernelPlugin<AttachmentsPluginOptions> = (ctx, o
   ctx.rpc.register(readRpc, async (input) => {
     await requireThread(input.instanceId, input.threadId);
     const attachmentId = requireSegment(input.attachmentId, "attachmentId");
-    let parsed: StoredAttachment;
+    let metadata: StoredAttachment | undefined;
     try {
-      parsed = JSON.parse(await readFile(metadataPath(input.threadId, attachmentId), "utf8")) as StoredAttachment;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new RpcError("not-found", `attachment not found: ${attachmentId}`);
+      metadata = await storage.readJson<StoredAttachment>(metadataPath(input.threadId, attachmentId));
+    } catch {
       throw new RpcError("invalid-attachment", "attachment metadata is unreadable");
     }
-    if (parsed.id !== attachmentId || parsed.threadId !== input.threadId) {
+    if (!metadata || metadata.id !== attachmentId || metadata.threadId !== input.threadId || typeof metadata.file !== "string") {
       throw new RpcError("not-found", `attachment not found: ${attachmentId}`);
     }
-    const dir = threadDir(input.threadId);
-    const root = await realpath(rootDir);
-    const resolvedDir = await realpath(dir);
-    const candidate = path.join(resolvedDir, `${attachmentId}-${sanitizeFilename(parsed.filename)}`);
-    let filePath: string;
-    try {
-      filePath = await realpath(candidate);
-    } catch (error) {
+    const filename = sanitizeFilename(metadata.filename);
+    const mimeType = normalizeMimeType(metadata.mimeType);
+    const original = await storage.readFile(metadata.file).catch((error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new RpcError("not-found", `attachment not found: ${attachmentId}`);
       throw error;
-    }
-    if (!inside(root, filePath) || !inside(resolvedDir, filePath)) {
-      throw new RpcError("invalid-attachment", "attachment path escapes the attachment root");
-    }
-    const info = await stat(filePath);
-    if (!info.isFile() || info.size > maxBytes) {
-      throw new RpcError("attachment-too-large", `attachment exceeds ${maxBytes} bytes`);
-    }
-    const content = await readFile(filePath);
+    });
+    if (original.byteLength > maxBytes) throw new RpcError("attachment-too-large", `attachment exceeds ${maxBytes} bytes`);
+    const extensionInput: AttachmentExtensionInput = {
+      instanceId: input.instanceId,
+      threadId: input.threadId,
+      filename,
+      mimeType,
+      sizeBytes: original.byteLength,
+      content: original,
+      ...(input.variant ? { variant: input.variant } : {}),
+    };
+    await validate(extensionInput);
+    const rendered = await preview(extensionInput, original);
+    const renderedMime = normalizeMimeType(rendered.mimeType);
+    if (rendered.content.byteLength > maxBytes) throw new RpcError("attachment-too-large", `attachment preview exceeds ${maxBytes} bytes`);
     return {
-      id: parsed.id,
-      filename: sanitizeFilename(parsed.filename),
-      mimeType: normalizeMimeType(parsed.mimeType),
-      sizeBytes: content.byteLength,
-      size: content.byteLength,
-      kind: attachmentKind(parsed.mimeType),
-      contentBase64: content.toString("base64"),
+      id: metadata.id,
+      filename,
+      mimeType: renderedMime,
+      sizeBytes: rendered.content.byteLength,
+      size: rendered.content.byteLength,
+      kind: attachmentKind(renderedMime),
+      contentBase64: Buffer.from(rendered.content).toString("base64"),
     };
   });
 };

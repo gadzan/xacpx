@@ -6,6 +6,7 @@ import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command
 import type { AppConfig } from "../../config/types.js";
 import type { EngineListInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract.js";
 import type { Context } from "../context.js";
+import type { KernelExtensionRegistry, NativeSessionScanInput } from "../extensions.js";
 import type { RuntimeEngineLike } from "../runtime-service.js";
 import type { AgentSessionListResult } from "../../transport/types.js";
 import type { DbService } from "../../threads/db.js";
@@ -14,6 +15,7 @@ import { assertLocalInstance, type KernelPlugin } from "./shared.js";
 
 export interface NativeSessionsPluginOptions {
   instanceId?: string;
+  getInstanceId?: () => string;
   config?: AppConfig;
   runtimeRoot: string;
 }
@@ -101,6 +103,8 @@ function nativeSessionOf(thread: Thread): NativeSessionPolicy | undefined {
 export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (ctx, options) => {
   const db = ctx.db as unknown as DbService;
   const engine = ctx.runtimeEngine.engine as NativeEngine;
+  const localInstance = () => options.getInstanceId?.() ?? options.instanceId;
+  const extensions = ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
 
   const workspaceCwd = (workspace: string): string => {
     const row = db.transaction((session) => session.get<{ path: string }>(
@@ -151,17 +155,27 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
   };
 
   ctx.rpc.register(listRpc, async (input) => {
-    assertLocalInstance(input.instanceId, options.instanceId);
+    assertLocalInstance(input.instanceId, localInstance());
     const cwd = workspaceCwd(input.workspace);
-    if (!engine.listAgentSessions) {
-      return { supported: false, source: "agent" as const, cwd, sessions: [] };
-    }
-    const launch = launchFor(input.agent, cwd);
-    const result = await engine.listAgentSessions({
-      ...launch,
+    const scanInput: NativeSessionScanInput = {
+      instanceId: input.instanceId,
+      agent: input.agent,
+      workspace: input.workspace,
+      cwd,
       ...(input.cursor ? { cursor: input.cursor } : {}),
-      filterCwd: cwd,
-    });
+    };
+    let result: AgentSessionListResult | undefined;
+    for (const scanner of extensions?.nativeSessionScannerList() ?? []) {
+      result = await scanner.scan(scanInput);
+      if (result) break;
+    }
+    if (!result && !extensions && engine.listAgentSessions) {
+      result = await engine.listAgentSessions({
+        ...launchFor(input.agent, cwd),
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+        filterCwd: cwd,
+      });
+    }
     if (!result) {
       return { supported: false, source: "agent" as const, cwd, sessions: [] };
     }
@@ -188,7 +202,7 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
   });
 
   ctx.rpc.register(attachRpc, async (input) => {
-    assertLocalInstance(input.instanceId, options.instanceId);
+    assertLocalInstance(input.instanceId, localInstance());
     if (!engine.resumeAgentSession) {
       throw new RpcError("native-sessions-unavailable", "this runtime cannot attach agent-native sessions");
     }
@@ -286,6 +300,21 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
       throw error;
     }
   });
+  if (extensions) {
+    ctx.effect(() => extensions.registerNativeSessionScanner({
+      id: "core:engine",
+      priority: -1000,
+      scan: async (input) => {
+        if (!engine.listAgentSessions) return undefined;
+        const launch = launchFor(input.agent, input.cwd);
+        return engine.listAgentSessions({
+          ...launch,
+          ...(input.cursor ? { cursor: input.cursor } : {}),
+          filterCwd: input.cwd,
+        });
+      },
+    }), "native-sessions-engine-scanner");
+  }
 };
 
 nativeSessionsPlugin.inject = ["rpc", "db", "runtimeEngine"];

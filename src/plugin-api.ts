@@ -223,6 +223,18 @@ export type {
   ThreadTurnBeforeEvent,
   XacpxKernel,
 } from "./kernel/context.js";
+export type {
+  AttachmentExtensionInput,
+  AttachmentPreview,
+  AttachmentPreviewExtension,
+  AttachmentValidatorExtension,
+  NativeSessionScanInput,
+  NativeSessionScannerExtension,
+  UsageCalculatorExtension,
+  UsageExtensionInput,
+  UsageSnapshot,
+} from "./kernel/extensions.js";
+export { KernelExtensionRegistry } from "./kernel/extensions.js";
 // Bot capability pluginization Phase 1: the extension points a block composes
 // against instead of reaching into core's SQLite tables.
 export type {

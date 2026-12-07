@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 
 import writeFileAtomic from "write-file-atomic";
 
-import { OFFICIAL_BOT_PLUGIN_IDS } from "./ids.js";
+import { OFFICIAL_PLUGIN_IDS } from "../official-ids.js";
 
 export const BUILTIN_PLUGIN_STATE_FILE = "builtin-plugins.json";
 
@@ -26,14 +26,14 @@ export async function loadBuiltinPluginState(path: string): Promise<Set<string>>
   try {
     const parsed = JSON.parse(raw) as Partial<BuiltinPluginState>;
     if (parsed.version !== 1 || !Array.isArray(parsed.disabled)) return new Set();
-    return new Set(parsed.disabled.filter((id): id is string => typeof id === "string" && OFFICIAL_BOT_PLUGIN_IDS.has(id)));
+    return new Set(parsed.disabled.filter((id): id is string => typeof id === "string" && OFFICIAL_PLUGIN_IDS.has(id)));
   } catch {
     return new Set();
   }
 }
 
 export async function persistBuiltinPluginEnabled(path: string, id: string, enabled: boolean): Promise<void> {
-  if (!OFFICIAL_BOT_PLUGIN_IDS.has(id)) return;
+  if (!OFFICIAL_PLUGIN_IDS.has(id)) return;
   const previous = writes.get(path) ?? Promise.resolve();
   const next = previous.catch(() => {}).then(async () => {
     const disabled = await loadBuiltinPluginState(path);

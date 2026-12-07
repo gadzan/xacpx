@@ -30,6 +30,7 @@ declare module "cordis" {
     rpc: RpcService;
     runtimeEngine: RuntimeService;
     plugins: PluginHostService;
+    kernelExtensions: import("./extensions.js").KernelExtensionRegistry;
     commands: CommandsPlugin;
     /** Present only inside a plugin-owned scoped context. */
     storage?: PluginStorage;

@@ -124,7 +124,7 @@ test("plugin market refuses to install or uninstall official built-in plugins", 
     expect((await readPluginRegistry(join(root, "plugins"))).plugins["plugin-router"]).toBeUndefined();
     expect(kernel.plugins.has("plugin-router")).toBe(true);
 
-    for (const pluginId of ["plugin-router", "plugin-persona-bot"]) {
+    for (const pluginId of ["plugin-router", "plugin-persona-bot", "plugin-attachments", "plugin-native-sessions", "plugin-usage"]) {
       await expect(kernel.rpc.dispatch("plugin.market.uninstall", { instanceId: "i1", pluginId }))
         .rejects.toMatchObject({ code: "builtin-plugin-protected" });
       expect(kernel.plugins.has(pluginId)).toBe(true);

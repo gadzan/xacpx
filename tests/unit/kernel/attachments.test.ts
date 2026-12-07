@@ -44,7 +44,7 @@ test("attachments upload and read bytes inside one thread with traversal and siz
       sizeBytes: png.byteLength,
       kind: "image",
     });
-    expect(uploaded.filePath.startsWith(join(root, "attachments", threadId))).toBe(true);
+    expect(uploaded.filePath.startsWith(join(root, "plugin-data", "plugin-attachments", "threads", threadId))).toBe(true);
     expect(existsSync(uploaded.filePath)).toBe(true);
 
     const read = await boot.rpc.dispatch("plugin.attachments.read", {
@@ -53,6 +53,7 @@ test("attachments upload and read bytes inside one thread with traversal and siz
     expect(Buffer.from(read.contentBase64, "base64")).toEqual(png);
     expect(read).toMatchObject({ size: png.byteLength, filename: "photo.png" });
 
+    const storageRoot = join(root, "plugin-data", "plugin-attachments");
     const traversalName = await boot.rpc.dispatch("plugin.attachments.upload", {
       instanceId: INSTANCE,
       threadId,
@@ -61,8 +62,8 @@ test("attachments upload and read bytes inside one thread with traversal and siz
       contentBase64: Buffer.from("escape").toString("base64"),
     }) as { filePath: string; filename: string };
     expect(traversalName.filename).toBe("escape.txt");
-    expect(traversalName.filePath.startsWith(join(root, "attachments", threadId))).toBe(true);
-    expect(existsSync(join(root, "attachments", "escape.txt"))).toBe(false);
+    expect(traversalName.filePath.startsWith(join(storageRoot, "threads", threadId))).toBe(true);
+    expect(existsSync(join(storageRoot, "escape.txt"))).toBe(false);
 
     await expect(boot.rpc.dispatch("plugin.attachments.upload", {
       instanceId: "remote-instance",

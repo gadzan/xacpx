@@ -11,6 +11,7 @@ import { createAcpxAgentRegistryLoader } from "../transport/agent-registry";
 import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult, AgentCommand } from "../transport/types";
 import { createAgentCapabilityProbe } from "./agent-capability-probe";
 import { cachedAgentCommands, rememberAgentCommands } from "./agent-command-cache";
+import { kernelExtensionsPlugin } from "./extensions";
 import { recordValue } from "../threads/plugin/store";
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
@@ -20,11 +21,12 @@ import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
 import {
   BUILTIN_PLUGIN_STATE_FILE,
-  OFFICIAL_BOT_PLUGIN_IDS,
   loadBuiltinPluginState,
   officialBotPluginDefinitions,
   persistBuiltinPluginEnabled,
 } from "./plugins/bot-lego/index";
+import { officialCapabilityPluginDefinitions } from "./plugins/capabilities/index";
+import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
@@ -204,7 +206,15 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         runtimeRoot: stateDir,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
-      const officialPlugins = officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId });
+      await ctx.plugin(kernelExtensionsPlugin, {});
+      const officialPlugins = [
+        ...officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
+        ...officialCapabilityPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          ...(config ? { config } : {}),
+          runtimeRoot: stateDir,
+        }),
+      ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
       for (const definition of officialPlugins) {
         if (!disabledOfficialPlugins.has(definition.id)) await ctx.plugins.set(definition.id, true);
@@ -212,7 +222,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       // Without the market block, persist explicit enable/disable changes here.
       if (options.marketPlugin === false && persistBuiltinPlugins) {
         ctx.plugins.onChange(async (plugin) => {
-          if (OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id)) {
+          if (OFFICIAL_PLUGIN_IDS.has(plugin.id)) {
             await persistBuiltinPluginEnabled(builtinPluginStatePath, plugin.id, plugin.enabled);
           }
         });
@@ -388,12 +398,6 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         terminal: terminal.options,
         desktop: desktopOptions,
         settings: settingsOptions,
-        attachments: {
-          instanceId: currentInstanceId,
-          rootDir: join(stateDir, "attachments"),
-        },
-        usage: { instanceId: currentInstanceId },
-        nativeSessions: { instanceId: currentInstanceId, config, runtimeRoot: stateDir },
       });
 
       schedulerOptions = options.schedulerPlugin === false
@@ -465,7 +469,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       };
 
       for (const definition of options.plugins ?? []) {
-        if (!OFFICIAL_BOT_PLUGIN_IDS.has(definition.id)) ctx.plugins.register(definition);
+        if (!OFFICIAL_PLUGIN_IDS.has(definition.id)) ctx.plugins.register(definition);
       }
 
       const pluginQueues = new Map<string, Promise<void>>();
