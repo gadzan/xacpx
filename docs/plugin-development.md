@@ -321,6 +321,17 @@ These five IDs are market-protected. Plugin Center, `plugin.market.install`, and
 
 That new-ID path is also how an Agent rewrites a Bot live: ask it to create the block in a Direct Thread, install it with `plugin_install_local` under a fresh id, enable it, test it, and keep the official plugins available for rollback. The Agent cannot install or uninstall an official ID through the market, so the built-in behavior cannot be destroyed by an authoring run.
 
+#### Scheduler block and execution extensions
+
+`plugin-scheduler` is an official, default-enabled Plugin Host entry. It owns the `plugin.scheduler.*` RPCs and `/schedule`; `plugins.set({ pluginId: "plugin-scheduler", enabled: false })` unloads the RPCs, command, and timer while keeping existing `scheduled_jobs` rows. Enabling it again resumes polling and due jobs, and the disabled state persists in `builtin-plugins.json`. Embedders can still pass `schedulerPlugin: false` to keep scheduling host-owned.
+
+Third-party plugins can intercept a due occurrence without patching Core:
+
+- `ctx.kernelExtensions.registerSchedulerJobGuard({ id, priority, validate })` runs before handlers. All guards must pass; throwing rejects that occurrence and prevents dispatch.
+- `ctx.kernelExtensions.registerSchedulerExecutionHandler({ id, priority, execute })` runs in descending priority order. Return `true` to own the occurrence, or `false`/`void` to fall through. Handler errors are logged and isolated so the official `turns.send` dispatch remains the fallback.
+
+Both registrations bind to the caller's Cordis fiber and unload with that plugin. A custom handler that sends its own Turn should inject `rpc` alongside `kernelExtensions`.
+
 #### The core it composes, not replaces
 
 One SQLite database still owns every Thread. Its nine core tables are `workspaces`, `threads`, `profiles`, `members`, `turns`, `work_items`, `attempts`, `events`, and `receipts`; the public surface remains 44 schema-typed Core RPCs.

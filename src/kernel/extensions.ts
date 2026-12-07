@@ -3,6 +3,7 @@ import { Service, symbols } from "cordis";
 import type { AgentSessionListResult } from "../transport/types.js";
 import type { Context } from "./context.js";
 import type { KernelPlugin } from "./plugins/shared.js";
+import type { SchedulerJob } from "./plugins/scheduler-plugin.js";
 
 export interface AttachmentExtensionInput {
   instanceId: string;
@@ -196,6 +197,26 @@ export interface GitGuardExtension {
   validate(input: GitGuardInput): void | Promise<void>;
 }
 
+export interface SchedulerExecutionInput {
+  instanceId: string;
+  job: SchedulerJob;
+  requestId: string;
+}
+
+export interface SchedulerJobGuard {
+  id: string;
+  priority?: number;
+  /** Any thrown error rejects this occurrence before handlers or default dispatch. */
+  validate(input: SchedulerExecutionInput): void | Promise<void>;
+}
+
+export interface SchedulerExecutionHandler {
+  id: string;
+  priority?: number;
+  /** Return true to own this occurrence; false/void falls through to default dispatch. */
+  execute(input: SchedulerExecutionInput): boolean | void | Promise<boolean | void>;
+}
+
 interface ExtensionEntry<T> {
   extension: T;
   priority: number;
@@ -218,6 +239,8 @@ export class KernelExtensionRegistry extends Service {
   private readonly dispatchGuards: Array<ExtensionEntry<ThreadDispatchGuardExtension>> = [];
   private readonly fileSearchProviders: Array<ExtensionEntry<FileSearchProviderExtension>> = [];
   private readonly gitGuards: Array<ExtensionEntry<GitGuardExtension>> = [];
+  private readonly schedulerJobGuards: Array<ExtensionEntry<SchedulerJobGuard>> = [];
+  private readonly schedulerExecutionHandlers: Array<ExtensionEntry<SchedulerExecutionHandler>> = [];
 
   constructor(ctx: Context) {
     super(ctx, "kernelExtensions");
@@ -261,6 +284,14 @@ export class KernelExtensionRegistry extends Service {
 
   registerGitGuard(extension: GitGuardExtension): () => void {
     return this.add(this.gitGuards, extension);
+  }
+
+  registerSchedulerJobGuard(extension: SchedulerJobGuard): () => void {
+    return this.add(this.schedulerJobGuards, extension);
+  }
+
+  registerSchedulerExecutionHandler(extension: SchedulerExecutionHandler): () => void {
+    return this.add(this.schedulerExecutionHandlers, extension);
   }
 
   async validateAttachment(input: AttachmentExtensionInput): Promise<void> {
@@ -363,6 +394,21 @@ export class KernelExtensionRegistry extends Service {
     for (const guard of this.gitGuardList()) await guard.validate(input);
   }
 
+  async validateSchedulerJob(input: SchedulerExecutionInput): Promise<void> {
+    for (const guard of this.schedulerJobGuardList()) await guard.validate(input);
+  }
+
+  async executeSchedulerJob(input: SchedulerExecutionInput): Promise<boolean> {
+    for (const handler of this.schedulerExecutionHandlerList()) {
+      try {
+        if (await handler.execute(input) === true) return true;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] scheduler handler "${handler.id}" failed; falling back`, error);
+      }
+    }
+    return false;
+  }
+
   attachmentValidatorList(): readonly AttachmentValidatorExtension[] {
     return this.ordered(this.attachmentValidators);
   }
@@ -401,6 +447,14 @@ export class KernelExtensionRegistry extends Service {
 
   gitGuardList(): readonly GitGuardExtension[] {
     return this.ordered(this.gitGuards);
+  }
+
+  schedulerJobGuardList(): readonly SchedulerJobGuard[] {
+    return this.ordered(this.schedulerJobGuards);
+  }
+
+  schedulerExecutionHandlerList(): readonly SchedulerExecutionHandler[] {
+    return this.ordered(this.schedulerExecutionHandlers);
   }
 
   private add<T extends { id: string; priority?: number }>(entries: Array<ExtensionEntry<T>>, extension: T): () => void {

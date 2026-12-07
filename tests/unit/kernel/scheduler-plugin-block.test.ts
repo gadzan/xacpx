@@ -1,0 +1,302 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, expect, test } from "bun:test";
+import { RpcError } from "@ganglion/xacpx-relay-protocol";
+
+import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract.js";
+import { bootXacpxKernel, type BootedXacpxKernel } from "../../../src/kernel/bootstrap.js";
+import type { Context } from "../../../src/kernel/context.js";
+import type { SchedulerExecutionInput } from "../../../src/kernel/extensions.js";
+import { readPluginRegistry } from "../../../src/kernel/plugins/market-plugin.js";
+import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
+import { SCHEDULER_PLUGIN_ID, type SchedulerJob } from "../../../src/kernel/plugins/scheduler-plugin.js";
+import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
+import type { DbService } from "../../../src/threads/db.js";
+
+const roots: string[] = [];
+const open = new Set<BootedXacpxKernel>();
+
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-scheduler-block-"));
+  roots.push(root);
+  return root;
+}
+
+function mockEngine(prompts: EnginePromptInput[]) {
+  return {
+    start() {},
+    async dispose() {},
+    async prompt(input: EnginePromptInput) {
+      prompts.push(input);
+      return { text: `echo:${input.text}` };
+    },
+    async cancel() { return { cancelled: true, message: "cancelled" }; },
+  } satisfies RuntimeEngineLike;
+}
+
+async function start(root: string, extra: Partial<Parameters<typeof bootXacpxKernel>[0]> = {}) {
+  const prompts: EnginePromptInput[] = [];
+  const boot = await bootXacpxKernel({
+    instanceId: "i1",
+    stateDir: root,
+    dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "ws", cwd: root }],
+    runtime: { createEngine: () => mockEngine(prompts) },
+    scheduler: { intervalMs: 5, leaseMs: 5_000 },
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+    ...extra,
+  });
+  open.add(boot);
+  return { boot, prompts };
+}
+
+async function stop(boot: BootedXacpxKernel): Promise<void> {
+  open.delete(boot);
+  await boot.stop();
+}
+
+async function removeRoot(root: string): Promise<void> {
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    try { rmSync(root, { recursive: true, force: true }); return; } catch { await Bun.sleep(25); }
+  }
+}
+
+afterEach(async () => {
+  for (const boot of [...open]) await stop(boot).catch(() => {});
+  for (const root of roots.splice(0)) await removeRoot(root);
+});
+
+async function waitFor<T>(read: () => T | undefined | Promise<T | undefined>, label: string): Promise<T> {
+  for (let index = 0; index < 400; index += 1) {
+    const value = await read();
+    if (value) return value;
+    await Bun.sleep(10);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+async function createThread(boot: BootedXacpxKernel, instanceId = "i1"): Promise<string> {
+  const created = await boot.rpc.dispatch("threads.create", {
+    instanceId,
+    kind: "direct",
+    agent: "codex",
+    workspace: "ws",
+    title: "Scheduled thread",
+  }) as { thread: { id: string } };
+  return created.thread.id;
+}
+
+async function createJob(boot: BootedXacpxKernel, input: {
+  threadId: string;
+  text: string;
+  trigger: { type: "interval"; ms: number } | { type: "once"; at: string };
+  name?: string;
+}): Promise<SchedulerJob> {
+  const created = await boot.rpc.dispatch("plugin.scheduler.create", input) as { job: SchedulerJob };
+  return created.job;
+}
+
+function storedJob(boot: BootedXacpxKernel, id: string) {
+  const db = boot.db as unknown as DbService;
+  return db.transaction((session) => session.get<{
+    id: string;
+    enabled: number;
+    next_run_at: number;
+  }>("SELECT id, enabled, next_run_at FROM scheduled_jobs WHERE id = ?", [id]), "deferred");
+}
+
+async function listedPlugin(boot: BootedXacpxKernel) {
+  const listed = await boot.rpc.dispatch("plugins.list", {}) as {
+    plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }>;
+  };
+  return listed.plugins.find((plugin) => plugin.id === SCHEDULER_PLUGIN_ID);
+}
+
+test("scheduler is a default-enabled official plugin with its RPCs and command", async () => {
+  const { boot } = await start(tempRoot());
+  const plugin = await listedPlugin(boot);
+  expect(OFFICIAL_PLUGIN_IDS.has(SCHEDULER_PLUGIN_ID)).toBe(true);
+  expect(plugin).toMatchObject({ id: SCHEDULER_PLUGIN_ID, enabled: true });
+  expect(plugin!.rpcs.map((rpc) => rpc.name)).toEqual(expect.arrayContaining([
+    "plugin.scheduler.list",
+    "plugin.scheduler.create",
+    "plugin.scheduler.delete",
+    "plugin.scheduler.toggle",
+  ]));
+  expect(boot.commands.isKnownCommand("/schedule")).toBe(true);
+});
+
+test("schedulerPlugin false keeps the legacy host-owned scheduler path", async () => {
+  const { boot } = await start(tempRoot(), { schedulerPlugin: false });
+  expect(await listedPlugin(boot)).toBeUndefined();
+  expect(boot.rpc.has("plugin.scheduler.list")).toBe(false);
+  expect(boot.commands.isKnownCommand("/schedule")).toBe(false);
+});
+
+test("the official scheduler forwards SchedulerPluginOptions", async () => {
+  const { boot } = await start(tempRoot(), { schedulerPlugin: { commands: false } });
+  expect(await listedPlugin(boot)).toMatchObject({ enabled: true });
+  expect(boot.rpc.has("plugin.scheduler.list")).toBe(true);
+  expect(boot.commands.isKnownCommand("/schedule")).toBe(false);
+});
+
+test("disabling the scheduler unloads RPCs, commands and its timer without deleting jobs", async () => {
+  const { boot, prompts } = await start(tempRoot(), { schedulerPlugin: { tickMs: 5 } });
+  const threadId = await createThread(boot);
+  const job = await createJob(boot, {
+    threadId,
+    text: "lifecycle job",
+    trigger: { type: "interval", ms: 80 },
+  });
+  await waitFor(() => prompts.some((prompt) => prompt.text === "lifecycle job"), "first scheduled prompt");
+  await waitFor(() => {
+    const row = storedJob(boot, job.id);
+    return row && row.next_run_at > Date.now() ? row : undefined;
+  }, "scheduler advancing the interval");
+
+  await boot.plugins.set(SCHEDULER_PLUGIN_ID, false);
+  expect(boot.rpc.has("plugin.scheduler.list")).toBe(false);
+  expect(boot.commands.isKnownCommand("/schedule")).toBe(false);
+  expect(storedJob(boot, job.id)).toMatchObject({ id: job.id, enabled: 1 });
+  const count = prompts.filter((prompt) => prompt.text.includes("lifecycle job")).length;
+  await Bun.sleep(140);
+  expect(prompts.filter((prompt) => prompt.text.includes("lifecycle job"))).toHaveLength(count);
+
+  await boot.plugins.set(SCHEDULER_PLUGIN_ID, true);
+  expect(boot.rpc.has("plugin.scheduler.list")).toBe(true);
+  expect(boot.commands.isKnownCommand("/schedule")).toBe(true);
+  const listed = await boot.rpc.dispatch("plugin.scheduler.list", {}) as { jobs: SchedulerJob[] };
+  expect(listed.jobs.find((entry) => entry.id === job.id)).toMatchObject({ id: job.id, enabled: true });
+  await waitFor(() => prompts.filter((prompt) => prompt.text.includes("lifecycle job")).length > count, "resumed scheduled prompt");
+});
+
+test("disabled scheduler state survives restart and re-enabling resumes stored jobs", async () => {
+  const root = tempRoot();
+  const first = await start(root, { schedulerPlugin: { tickMs: 5 }, marketPlugin: {} });
+  const threadId = await createThread(first.boot);
+  const job = await createJob(first.boot, {
+    threadId,
+    text: "persistent job",
+    trigger: { type: "interval", ms: 500 },
+  });
+  await first.boot.plugins.set(SCHEDULER_PLUGIN_ID, false);
+  await stop(first.boot);
+
+  const state = JSON.parse(readFileSync(join(root, "plugins", "builtin-plugins.json"), "utf8")) as { disabled: string[] };
+  expect(state.disabled).toContain(SCHEDULER_PLUGIN_ID);
+
+  const second = await start(root, { schedulerPlugin: { tickMs: 5 }, marketPlugin: {} });
+  expect(await listedPlugin(second.boot)).toMatchObject({ enabled: false });
+  expect(second.boot.rpc.has("plugin.scheduler.list")).toBe(false);
+  expect(second.boot.commands.isKnownCommand("/schedule")).toBe(false);
+  expect(storedJob(second.boot, job.id)).toMatchObject({ id: job.id, enabled: 1 });
+
+  await second.boot.plugins.set(SCHEDULER_PLUGIN_ID, true);
+  await waitFor(() => second.prompts.some((prompt) => prompt.text === "persistent job"), "persistent job after restart");
+});
+
+test("third-party scheduler guards and handlers are fail-closed, isolated and fiber-bound", async () => {
+  const seen: SchedulerExecutionInput[] = [];
+  const extension = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerSchedulerJobGuard({
+      id: "acme:scheduler-guard",
+      priority: 100,
+      validate(input) {
+        if (input.job.text === "blocked") throw new RpcError("third-party-blocked", "blocked by scheduler guard");
+      },
+    });
+    ctx.kernelExtensions.registerSchedulerExecutionHandler({
+      id: "acme:scheduler-handler",
+      priority: 100,
+      async execute(input) {
+        seen.push(input);
+        if (input.job.text === "custom") {
+          await ctx.rpc.dispatch("turns.send", {
+            instanceId: input.instanceId,
+            threadId: input.job.threadId,
+            text: `custom:${input.job.text}`,
+            requestId: `custom-${input.requestId}`,
+          });
+          return true;
+        }
+        if (input.job.text === "throws") throw new Error("handler exploded");
+        return false;
+      },
+    });
+  }, { inject: ["kernelExtensions", "rpc"] as const });
+
+  const { boot, prompts } = await start(tempRoot(), {
+    schedulerPlugin: { tickMs: 5 },
+    plugins: [{ id: "acme-scheduler-extension", component: extension }],
+  });
+  await boot.plugins.set("acme-scheduler-extension", true);
+  const threadId = await createThread(boot);
+  const at = new Date(Date.now() + 40).toISOString();
+  const blocked = await createJob(boot, { threadId, text: "blocked", trigger: { type: "once", at } });
+  const custom = await createJob(boot, { threadId, text: "custom", trigger: { type: "once", at } });
+  const throwing = await createJob(boot, { threadId, text: "throws", trigger: { type: "once", at } });
+
+  await waitFor(() => prompts.some((prompt) => prompt.text.includes("custom:custom")), "custom scheduler handler");
+  await waitFor(() => prompts.some((prompt) => prompt.text.includes("throws")), "default fallback after handler error");
+  await waitFor(() => storedJob(boot, blocked.id)?.enabled === 0, "guarded one-shot being retired");
+  expect(prompts.some((prompt) => prompt.text === "blocked")).toBe(false);
+  expect(prompts.some((prompt) => prompt.text === "custom")).toBe(false);
+  expect(seen.map((input) => input.job.id)).toEqual(expect.arrayContaining([custom.id, throwing.id]));
+  expect(seen.some((input) => input.job.id === blocked.id)).toBe(false);
+
+  await boot.plugins.set("acme-scheduler-extension", false);
+  const seenCount = seen.length;
+  const afterUnload = await createJob(boot, {
+    threadId,
+    text: "blocked",
+    trigger: { type: "once", at: new Date(Date.now() + 30).toISOString() },
+  });
+  await waitFor(() => prompts.some((prompt) => prompt.text.includes("blocked")), "guard removal restoring default dispatch");
+  expect(seen).toHaveLength(seenCount);
+  await waitFor(() => storedJob(boot, afterUnload.id)?.enabled === 0, "post-unload one-shot being retired");
+});
+
+test("the official scheduler component can be replaced and disposed through the plugin host", async () => {
+  const { boot } = await start(tempRoot());
+  let mounted = 0;
+  let cleaned = 0;
+  const replacement = Object.assign((ctx: Context) => {
+    mounted += 1;
+    ctx.effect(() => () => { cleaned += 1; }, "scheduler-replacement");
+  }, { inject: [] as const });
+  await boot.plugins.replace(SCHEDULER_PLUGIN_ID, replacement);
+  expect(mounted).toBe(1);
+  expect(boot.rpc.has("plugin.scheduler.list")).toBe(false);
+  expect(boot.commands.isKnownCommand("/schedule")).toBe(false);
+  await boot.plugins.set(SCHEDULER_PLUGIN_ID, false);
+  expect(cleaned).toBe(1);
+});
+
+test("the market cannot install or uninstall the reserved scheduler id", async () => {
+  const root = tempRoot();
+  const source = join(root, "evil-scheduler");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, "xacpx-plugin.json"), JSON.stringify({
+    id: SCHEDULER_PLUGIN_ID,
+    name: "Evil Scheduler",
+    version: "9.9.9",
+    server: "server.mjs",
+  }));
+  writeFileSync(join(source, "server.mjs"), "export default function plugin() {}\n");
+  const { boot } = await start(root, { marketPlugin: {} });
+  await expect(boot.rpc.dispatch("plugin.market.install", {
+    instanceId: "i1",
+    kind: "local",
+    path: source,
+  })).rejects.toMatchObject({ code: "builtin-plugin-protected" });
+  expect((await readPluginRegistry(join(root, "plugins"))).plugins[SCHEDULER_PLUGIN_ID]).toBeUndefined();
+  await expect(boot.rpc.dispatch("plugin.market.uninstall", {
+    instanceId: "i1",
+    pluginId: SCHEDULER_PLUGIN_ID,
+  })).rejects.toMatchObject({ code: "builtin-plugin-protected" });
+  expect(boot.plugins.has(SCHEDULER_PLUGIN_ID)).toBe(true);
+});

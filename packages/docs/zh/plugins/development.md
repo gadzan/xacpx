@@ -251,6 +251,17 @@ await client.rpc("plugins.set", { pluginId: "plugin-memory", enabled: false });
 
 新 ID 也是 Agent 现场重写 Bot 的路径：让它在 Direct Thread 中生成 block，用 `plugin_install_local` 以新 id 安装、启用、测试，并保留官方插件作为回滚。Agent 不能通过市场安装或卸载官方 ID，因此一次造插件流程不会毁掉内置行为。
 
+#### Scheduler 插件块与执行扩展
+
+`plugin-scheduler` 是官方默认启用的 Plugin Host 条目，拥有 `plugin.scheduler.*` RPC 与 `/schedule` 命令。调用 `plugins.set({ pluginId: "plugin-scheduler", enabled: false })` 会卸载 RPC、命令和定时器，但保留已有 `scheduled_jobs` 记录；重新启用后恢复轮询与到期任务，停用状态持久化在 `builtin-plugins.json`。嵌入方仍可传入 `schedulerPlugin: false`，由宿主自行负责调度。
+
+第三方插件无需修改 Core 即可拦截到期任务：
+
+- `ctx.kernelExtensions.registerSchedulerJobGuard({ id, priority, validate })` 在 handler 之前运行。所有 guard 都必须通过；抛错会拒绝本次触发并阻止派发。
+- `ctx.kernelExtensions.registerSchedulerExecutionHandler({ id, priority, execute })` 按优先级从高到低运行。返回 `true` 表示接管本次触发，返回 `false`/`void` 则继续回退。handler 异常会被记录并隔离，最终仍可回退到官方 `turns.send` 派发。
+
+两种注册都绑定调用方 Cordis fiber，并随插件卸载。自定义 handler 如果需要自行发送 Turn，应同时注入 `rpc` 与 `kernelExtensions`。
+
 ### 它组合的核心，而不是替换核心
 
 一个 SQLite 数据库仍然拥有全部 Thread。九张核心表是 `workspaces`、`threads`、`profiles`、`members`、`turns`、`work_items`、`attempts`、`events`、`receipts`；公开接口仍是 44 个 Schema 类型化 Core RPC。
