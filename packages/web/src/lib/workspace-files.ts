@@ -75,6 +75,12 @@ export function rpcMessage(error: unknown): string {
   return "request failed";
 }
 
+/** The installed Files plugin predates `plugin.files.create`. */
+function missingCreateRpc(error: unknown): boolean {
+  const code = rpcCode(error).toLowerCase().replace(/_/g, "-");
+  return code === "unknown-rpc" || code === "method-not-found" || code === "invalid-rpc-name";
+}
+
 export function absoluteWorkspacePath(cwd: string, rel: string): string {
   const separator = cwd.includes("\\") ? "\\" : "/";
   const root = cwd.replace(/[\\/]+$/, "");
@@ -328,16 +334,28 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
     return result?.path;
   }
 
-  /** Create an empty file through the Core write RPC (plugin.files has no file-create RPC). */
+  /**
+   * Create an empty file with the Files plugin's exclusive create. An older
+   * plugin has no create RPC and Core writes have no create-only mode, so we
+   * fail closed instead of risking an overwrite.
+   */
   async function createFile(dir: string, name: string): Promise<string | undefined> {
     const path = dir ? `${dir}/${name}` : name;
-    const result = await operate("create-file", (token) => {
-      if (!state.root) throw { code: "not-ready", message: "workspace root is not loaded" };
-      return options.rpc<{ path: string }>("files.write", {
-        instanceId: token.target.instanceId,
-        path: absoluteWorkspacePath(state.root, path),
-        content: "",
-      });
+    const result = await operate("create-file", async (token) => {
+      try {
+        return await options.rpc<{ path: string }>("plugin.files.create", {
+          instanceId: token.target.instanceId,
+          workspaceId: token.target.workspace,
+          path,
+          content: "",
+        });
+      } catch (error) {
+        if (!missingCreateRpc(error)) throw error;
+        throw Object.assign(
+          new Error("file creation needs a newer Files plugin with plugin.files.create"),
+          { code: "plugin-unavailable" },
+        );
+      }
     });
     if (result) await loadTree(dir, { quiet: true, force: true });
     return result ? path : undefined;

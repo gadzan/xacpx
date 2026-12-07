@@ -66,6 +66,9 @@ let terminalGeneration = "";
 let lastSequence = -1;
 let pending: RealtimeEvent[] = [];
 let epoch = 0;
+let mounted = false;
+let lastHost: HTMLElement | null = null;
+let ownerInstanceId: string | null = null;
 let ownsTerminal = false;
 let attached = false;
 let refreshingViewer = false;
@@ -396,11 +399,15 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   const id = terminalId.value;
   const wasPlugin = pluginMode.value;
   const owned = ownsTerminal;
+  // Release against the instance that opened this backend, not whatever scope
+  // happens to be live during a slow switch.
+  const instanceId = ownerInstanceId;
   terminalId.value = null;
   terminalGeneration = "";
   lastSequence = -1;
   pluginMode.value = false;
   ownsTerminal = false;
+  ownerInstanceId = null;
   attached = false;
   canWrite.value = true;
   role.value = "";
@@ -408,35 +415,57 @@ async function releaseFrontend(detachBackend: boolean): Promise<void> {
   takingControl.value = false;
   disarmMods();
   status.value = "closed";
-  if (!detachBackend || !id) return;
+  if (!detachBackend || !id || !instanceId) return;
   if (wasPlugin) {
     await terminalDetach(props.store, {
-      instanceId: props.scope.instanceId,
+      instanceId,
       sessionId: id,
       viewerId,
     }).catch(() => undefined);
   } else if (owned) {
-    await props.store.client.rpc["terminal.close"]({
-      instanceId: props.scope.instanceId,
-      terminalId: id,
-    }).catch(() => undefined);
+    await closeCoreTerminal(instanceId, id);
   }
 }
 
-async function openCoreTerminal(dim: { cols: number; rows: number }) {
+interface CoreTerminal {
+  terminalId: string;
+  generation: string;
+}
+
+async function openCoreTerminal(instanceId: string, dim: { cols: number; rows: number }): Promise<CoreTerminal> {
   const result = await props.store.client.rpc["terminal.open"]({
-    instanceId: props.scope.instanceId,
+    instanceId,
     threadId: props.scope.threadId,
     cols: dim.cols,
     rows: dim.rows,
   });
-  terminalId.value = result.terminalId;
-  terminalGeneration = result.generation;
+  return { terminalId: result.terminalId, generation: result.generation };
+}
+
+function applyCoreTerminal(instanceId: string, opened: CoreTerminal): void {
+  terminalId.value = opened.terminalId;
+  terminalGeneration = opened.generation;
   lastSequence = -1;
+  ownerInstanceId = instanceId;
   ownsTerminal = true;
 }
 
-function applyAttachment(result: {
+async function closeCoreTerminal(instanceId: string, id: string): Promise<void> {
+  await props.store.client.rpc["terminal.close"]({
+    instanceId,
+    terminalId: id,
+  }).catch(() => undefined);
+}
+
+async function detachViewer(instanceId: string, sessionId: string): Promise<void> {
+  await terminalDetach(props.store, {
+    instanceId,
+    sessionId,
+    viewerId,
+  }).catch(() => undefined);
+}
+
+function applyAttachment(instanceId: string, result: {
   sessionId: string;
   terminalId: string;
   buffer: string;
@@ -453,6 +482,7 @@ function applyAttachment(result: {
   canWrite.value = result.canWrite;
   role.value = result.canWrite ? "controller" : "spectator";
   pluginMode.value = true;
+  ownerInstanceId = instanceId;
   attached = true;
 }
 
@@ -462,6 +492,7 @@ async function open(): Promise<void> {
   if (!props.active || !host.value) return;
   const myEpoch = epoch;
   const accountEpoch = props.store.accountEpoch();
+  const instanceId = props.scope.instanceId;
   status.value = "connecting";
   error.value = "";
   pending = [];
@@ -484,7 +515,7 @@ async function open(): Promise<void> {
     current.resize(dim.cols, dim.rows);
 
     const sessions = await terminalSessions(props.store, {
-      instanceId: props.scope.instanceId,
+      instanceId,
       threadId: props.scope.threadId,
     });
     if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
@@ -496,41 +527,67 @@ async function open(): Promise<void> {
       })[0]
       : undefined;
 
-    let created = false;
-    if (existing) {
-      terminalId.value = existing.terminalId;
+    const stale = () => myEpoch !== epoch || accountEpoch !== props.store.accountEpoch();
+    let sessionId = existing?.terminalId;
+    let createdTerminalId: string | undefined;
+    if (sessionId) {
+      // Publish only after attach succeeds, so a stale attach can tell whether
+      // a newer open already took over the same persistent session.
       terminalGeneration = "";
     } else {
-      await openCoreTerminal(dim);
-      if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
-      created = true;
+      const opened = await openCoreTerminal(instanceId, dim);
+      if (stale()) {
+        await closeCoreTerminal(instanceId, opened.terminalId);
+        return;
+      }
+      applyCoreTerminal(instanceId, opened);
+      sessionId = opened.terminalId;
+      createdTerminalId = opened.terminalId;
     }
 
-    if (sessions.ok && terminalId.value) {
+    if (sessions.ok && sessionId) {
+      const attachedSession = sessionId;
       const attachment = await terminalAttach(props.store, {
-        instanceId: props.scope.instanceId,
-        sessionId: terminalId.value,
+        instanceId,
+        sessionId: attachedSession,
         viewerId,
         maxBytes: 256 * 1024,
       });
-      if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
+      if (stale()) {
+        // A newer open may have taken over this persistent session. Never
+        // detach what it now owns; for a PTY this attempt created, close it
+        // only while it is still the published owner (release already closed
+        // it otherwise).
+        const takenOver = !createdTerminalId && terminalId.value === attachedSession;
+        if (attachment.ok && !takenOver) await detachViewer(instanceId, attachedSession);
+        if (createdTerminalId && terminalId.value === createdTerminalId) {
+          await closeCoreTerminal(instanceId, createdTerminalId);
+        }
+        return;
+      }
       if (attachment.ok) {
-        applyAttachment(attachment.data);
+        applyAttachment(instanceId, attachment.data);
         if (attachment.data.buffer) await current.write(textBytes(attachment.data.buffer));
       } else if (attachment.unavailable) {
         // The viewer plugin vanished between list and attach. The PTY itself is
         // still served by core terminal.*, so keep this tab usable without a
         // viewer role instead of tearing down a live session.
+        terminalId.value = attachedSession;
+        ownerInstanceId = instanceId;
         pluginMode.value = false;
         attached = true;
         canWrite.value = true;
         role.value = "controller";
         viewerCount.value = 1;
-      } else if (!created) {
+      } else if (!createdTerminalId) {
         // The listed session ended before attach. Create a fresh PTY rather
         // than binding the UI to a dead id.
-        await openCoreTerminal(dim);
-        if (myEpoch !== epoch || accountEpoch !== props.store.accountEpoch()) return;
+        const opened = await openCoreTerminal(instanceId, dim);
+        if (stale()) {
+          await closeCoreTerminal(instanceId, opened.terminalId);
+          return;
+        }
+        applyCoreTerminal(instanceId, opened);
         pluginMode.value = false;
         attached = true;
         canWrite.value = true;
@@ -634,9 +691,9 @@ function onPageHide(): void {
   // A refresh or discarded tab must release the viewer, but the durable PTY
   // stays for the next attach. Core-only fallback has no viewer to release.
   const id = terminalId.value;
-  if (!pluginMode.value || !id) return;
+  if (!pluginMode.value || !id || !ownerInstanceId) return;
   void terminalDetach(props.store, {
-    instanceId: props.scope.instanceId,
+    instanceId: ownerInstanceId,
     sessionId: id,
     viewerId,
   }).catch(() => undefined);
@@ -650,13 +707,27 @@ watch(
   },
 );
 
+// A whole-surface plugin override unmounts the native child subtree but keeps
+// this component alive, so `host` is what signals "native terminal gone" and
+// "native terminal back". Detach the viewer on the way out without killing the
+// durable PTY; reconnect when the native subtree returns.
+watch(host, (element) => {
+  if (!mounted || element === lastHost) return;
+  lastHost = element;
+  if (element) void open();
+  else void releaseFrontend(true);
+});
+
 onMounted(() => {
+  mounted = true;
+  lastHost = host.value;
   attachInputLifecycles();
   window.addEventListener("pagehide", onPageHide);
   if (props.active) void open();
 });
 
 onBeforeUnmount(() => {
+  mounted = false;
   detachInputLifecycles();
   window.removeEventListener("pagehide", onPageHide);
   void releaseFrontend(true);

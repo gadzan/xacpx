@@ -51,6 +51,7 @@ function setup(options: { enabled?: boolean; tree?: unknown; search?: unknown } 
     }),
     "plugin.files.rename": () => ({ path: "src/b.ts" }),
     "plugin.files.mkdir": () => ({ path: "docs", created: true, ok: true }),
+    "plugin.files.create": () => ({ path: "NOTES.md" }),
     "files.write": () => ({ path: "/repo/NOTES.md", revision: 1 }),
     "plugin.files.download": () => ({ path: "README.md", base64: "aGk=", size: 2, mimeType: "text/plain" }),
   });
@@ -119,10 +120,12 @@ describe("FilesPanel", () => {
     await wrapper.get('[data-test="files-root-name"]').setValue("NOTES.md");
     await wrapper.get('[data-test="files-root-name"]').trigger("keydown", { key: "Enter" });
     await flushPromises();
-    expect(fake.calls.find((call) => call.name === "files.write")?.input).toMatchObject({
-      path: "/repo/NOTES.md",
+    expect(fake.calls.find((call) => call.name === "plugin.files.create")?.input).toMatchObject({
+      workspaceId: "repo",
+      path: "NOTES.md",
       content: "",
     });
+    expect(fake.calls.some((call) => call.name === "files.write")).toBe(false);
   });
 
   it("refreshes the parent directory and reports a rename for open tabs", async () => {

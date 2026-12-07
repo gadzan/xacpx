@@ -166,4 +166,59 @@ describe("workspace files controller", () => {
     expect(copyNameFor("a.ts", siblings)).toBe("a copy 2.ts");
     expect(copyNameFor("README", [])).toBe("README copy");
   });
+
+  it("creates a file through the exclusive plugin RPC, never through a blind write", async () => {
+    const h = harness();
+    h.rpc
+      .mockResolvedValueOnce(tree("/repo", []))
+      .mockResolvedValueOnce({ path: "src/a.ts" })
+      .mockResolvedValueOnce(tree("/repo", [entry("a.ts", { relativePath: "src/a.ts" })]));
+    await h.files.loadTree();
+
+    expect(await h.files.createFile("src", "a.ts")).toBe("src/a.ts");
+    expect(h.rpc).toHaveBeenNthCalledWith(2, "plugin.files.create", {
+      instanceId: "i1",
+      workspaceId: "repo",
+      path: "src/a.ts",
+      content: "",
+    });
+    expect(h.rpc.mock.calls.some(([name]) => name === "files.write")).toBe(false);
+  });
+
+  it("surfaces an already-exists conflict instead of overwriting the existing file", async () => {
+    const h = harness();
+    h.rpc
+      .mockResolvedValueOnce(tree("/repo", []))
+      .mockRejectedValueOnce({ code: "already-exists", message: "file already exists" });
+    await h.files.loadTree();
+
+    expect(await h.files.createFile("src", "a.ts")).toBeUndefined();
+    expect(h.files.state.operationErrorCode).toBe("already-exists");
+    expect(h.rpc.mock.calls.some(([name]) => name === "files.write")).toBe(false);
+  });
+
+  it("fails closed when the installed files plugin has no create RPC", async () => {
+    const h = harness();
+    h.rpc
+      .mockResolvedValueOnce(tree("/repo", []))
+      .mockRejectedValueOnce({ code: "unknown-rpc", message: "unknown rpc" });
+    await h.files.loadTree();
+
+    expect(await h.files.createFile("src", "a.ts")).toBeUndefined();
+    expect(h.files.state.operationErrorCode).toBe("plugin-unavailable");
+    expect(h.files.state.operationError).toContain("plugin.files.create");
+    expect(h.rpc.mock.calls.some(([name]) => name === "files.read" || name === "files.write")).toBe(false);
+  });
+
+  it("does not fall back to a write when the old plugin path already exists", async () => {
+    const h = harness();
+    h.rpc
+      .mockResolvedValueOnce(tree("/repo", [entry("a.ts", { relativePath: "src/a.ts" })]))
+      .mockRejectedValueOnce({ code: "METHOD_NOT_FOUND", message: "no method" });
+    await h.files.loadTree();
+
+    expect(await h.files.createFile("src", "a.ts")).toBeUndefined();
+    expect(h.files.state.operationErrorCode).toBe("plugin-unavailable");
+    expect(h.rpc.mock.calls.some(([name]) => name === "files.read" || name === "files.write")).toBe(false);
+  });
 });

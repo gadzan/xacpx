@@ -27,6 +27,8 @@ const smooth = ref((() => {
 let connection: DesktopRfbConnection | null = null;
 let streamId: string | null = null;
 let attempt = 0;
+let mounted = false;
+let lastHost: HTMLElement | null = null;
 let unsubscribeReconnect: (() => void) | null = null;
 const { t: i18nT } = useI18n();
 
@@ -198,12 +200,25 @@ watch(
   },
 );
 
+// A whole-surface plugin override unmounts the native child subtree but keeps
+// this component alive. Disconnect the RFB stream when the native surface goes
+// away, and reconnect when the plugin is disabled or unloaded.
+watch(host, (element) => {
+  if (!mounted || element === lastHost) return;
+  lastHost = element;
+  if (element) void open();
+  else void close();
+});
+
 onMounted(() => {
+  mounted = true;
+  lastHost = host.value;
   unsubscribeReconnect = props.store.client.onReconnect(() => { void open(); });
   if (props.active) void open();
 });
 
 onBeforeUnmount(() => {
+  mounted = false;
   unsubscribeReconnect?.();
   unsubscribeReconnect = null;
   void close();

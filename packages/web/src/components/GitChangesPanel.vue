@@ -19,6 +19,7 @@ import { basename, dirname } from "../lib/file-icons";
 import {
   rpcCode,
   rpcMessage,
+  sameTarget,
   workspaceTargetFor,
   type WorkspaceTarget,
 } from "../lib/workspace-files";
@@ -281,9 +282,10 @@ async function untrack(path: string): Promise<void> {
 }
 
 async function discard(path: string): Promise<void> {
-  const current = target.value;
-  if (!current) return;
+  const confirmedTarget = target.value;
+  if (!confirmedTarget) return;
   const untracked = status.value?.untracked.includes(path);
+  const account = props.store.accountEpoch();
   const ok = await confirm({
     title: untracked ? t("files.git.discardUntrackedTitle") : t("files.git.discardTitle"),
     message: untracked
@@ -292,13 +294,13 @@ async function discard(path: string): Promise<void> {
     confirmLabel: untracked ? t("files.git.discardUntrackedConfirm") : t("files.git.discardConfirm"),
     tone: "danger",
   });
-  if (!ok) return;
+  if (!ok || account !== props.store.accountEpoch() || !sameTarget(confirmedTarget, target.value)) return;
   if (untracked) {
     operation.value = "discard";
     try {
       await props.store.rpc("plugin.files.delete", {
-        instanceId: current.instanceId,
-        workspaceId: current.workspace,
+        instanceId: confirmedTarget.instanceId,
+        workspaceId: confirmedTarget.workspace,
         path,
       });
       await loadStatus();

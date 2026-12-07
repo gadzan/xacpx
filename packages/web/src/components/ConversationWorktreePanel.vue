@@ -67,23 +67,26 @@ async function load(): Promise<void> {
   }
 }
 
-async function operate(run: () => Promise<void>, success?: string): Promise<void> {
+async function operate(run: () => Promise<(() => void) | void>, success?: string): Promise<void> {
   if (busy.value) return;
   const current = ++epoch;
   const account = props.store.accountEpoch();
   busy.value = true;
   error.value = null;
   notice.value = null;
+  let commit: (() => void) | void;
   try {
-    await run();
-    if (current === epoch && account === props.store.accountEpoch() && success) notice.value = success;
+    commit = await run();
   } catch (cause) {
     if (current === epoch && account === props.store.accountEpoch()) error.value = fail(cause);
     return;
   } finally {
     if (current === epoch) busy.value = false;
   }
-  if (current === epoch && account === props.store.accountEpoch()) await load();
+  if (current !== epoch || account !== props.store.accountEpoch()) return;
+  commit?.();
+  if (success) notice.value = success;
+  await load();
 }
 
 function create(): void {
@@ -92,55 +95,63 @@ function create(): void {
       ...(branchName.value.trim() ? { branchName: branchName.value.trim() } : {}),
       ...(baseBranch.value.trim() ? { baseBranch: baseBranch.value.trim() } : {}),
     });
-    branchName.value = "";
-    baseBranch.value = "";
+    return () => {
+      branchName.value = "";
+      baseBranch.value = "";
+    };
   }, t("worktreeCreated"));
 }
 
 function previewMerge(): void {
   void operate(async () => {
-    preview.value = await requestMergePreview(props.store, props.scope, targetBranch.value.trim() || undefined);
+    const next = await requestMergePreview(props.store, props.scope, targetBranch.value.trim() || undefined);
+    return () => { preview.value = next; };
   });
 }
 
 function merge(): void {
   void operate(async () => {
-    const result = await mergeWorktree(props.store, props.scope, targetBranch.value.trim() || undefined);
-    if (result.conflicts.length) {
-      preview.value = {
-        clean: false,
-        targetBranch: targetBranch.value.trim(),
-        changedFiles: preview.value?.changedFiles ?? [],
-        conflicts: result.conflicts,
-      };
-      error.value = null;
-    } else {
-      notice.value = t("worktreeMerged");
-      preview.value = null;
-    }
+    const target = targetBranch.value.trim() || undefined;
+    const result = await mergeWorktree(props.store, props.scope, target);
+    return () => {
+      if (result.conflicts.length) {
+        preview.value = {
+          clean: false,
+          targetBranch: target ?? "",
+          changedFiles: preview.value?.changedFiles ?? [],
+          conflicts: result.conflicts,
+        };
+        error.value = null;
+      } else {
+        notice.value = t("worktreeMerged");
+        preview.value = null;
+      }
+    };
   });
 }
 
 function continueCurrentMerge(): void {
   void operate(async () => {
     const result = await continueMerge(props.store, props.scope);
-    notice.value = result.merged ? t("worktreeMerged") : null;
+    return () => { notice.value = result.merged ? t("worktreeMerged") : null; };
   });
 }
 
 function abortCurrentMerge(): void {
   void operate(async () => {
     await abortMerge(props.store, props.scope);
-    preview.value = null;
+    return () => { preview.value = null; };
   });
 }
 
 function cleanup(): void {
   void operate(async () => {
     await cleanupWorktree(props.store, props.scope, deleteBranch.value);
-    deleteBranch.value = false;
-    preview.value = null;
-    status.value = null;
+    return () => {
+      deleteBranch.value = false;
+      preview.value = null;
+      status.value = null;
+    };
   }, t("worktreeCleaned"));
 }
 

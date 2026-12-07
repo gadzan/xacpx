@@ -1025,15 +1025,17 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   async function createThread(input: CoreRpcInput<"threads.create">): Promise<Thread> {
+    const account = accountEpoch;
     const result = await client.rpc["threads.create"](input);
-    rememberThread(result.thread, input.instanceId);
+    if (account === accountEpoch) rememberThread(result.thread, input.instanceId);
     return result.thread;
   }
 
   async function updateThread(scope: ThreadScope, draft: ThreadUpdateDraft): Promise<Thread> {
     const p = ensurePane(scope);
+    const account = accountEpoch;
     const result = await client.rpc["threads.update"]({ ...scope, ...draft });
-    applyThread(p, result.thread);
+    if (account === accountEpoch) applyThread(p, result.thread);
     return result.thread;
   }
 
@@ -1043,12 +1045,13 @@ export function createThreadEngine(client: ThreadClient) {
     expectedRevision?: number,
   ): Promise<Thread> {
     const p = ensurePane(scope);
+    const account = accountEpoch;
     const result = await client.rpc["threads.archive"]({
       ...scope,
       archived,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     });
-    applyThread(p, result.thread);
+    if (account === accountEpoch) applyThread(p, result.thread);
     return result.thread;
   }
 
@@ -1077,8 +1080,9 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   async function forkThread(scope: ThreadScope, draft: ThreadForkDraft = {}): Promise<Thread> {
+    const account = accountEpoch;
     const result = await client.rpc["threads.fork"]({ ...scope, ...draft });
-    rememberThread(result.thread, scope.instanceId);
+    if (account === accountEpoch) rememberThread(result.thread, scope.instanceId);
     return result.thread;
   }
 
