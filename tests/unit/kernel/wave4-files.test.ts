@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -63,6 +63,12 @@ describe("Wave 4 files explorer", () => {
       await expect(instance.rpc.dispatch("plugin.files.search", {
         instanceId: INSTANCE, workspaceId: "home", query: "[", mode: "content", regex: true,
       })).rejects.toMatchObject({ code: "invalid-regex" });
+      await expect(instance.rpc.dispatch("plugin.files.search", {
+        instanceId: INSTANCE, workspaceId: "home", query: "(a+)+$", mode: "content", regex: true,
+      })).rejects.toMatchObject({ code: "invalid-regex" });
+      await expect(instance.rpc.dispatch("plugin.files.search", {
+        instanceId: INSTANCE, workspaceId: "home", query: "a".repeat(201), mode: "content", regex: true,
+      })).rejects.toMatchObject({ code: "invalid-regex" });
 
       const removeProvider = instance.kernelExtensions.registerFileSearchProvider({
         id: "test-provider",
@@ -122,6 +128,49 @@ describe("Wave 4 files explorer", () => {
         instanceId: INSTANCE, workspaceId: "home", path: "../outside.txt",
       })).rejects.toMatchObject({ code: "path-outside-workspace" });
 
+      writeFileSync(join(workspace, "real.txt"), "real\n");
+      writeFileSync(join(workspace, "too-big.bin"), Buffer.alloc(16 * 1024 * 1024 + 1));
+      await expect(instance.rpc.dispatch("plugin.files.download", {
+        instanceId: INSTANCE, workspaceId: "home", path: "too-big.bin",
+      })).rejects.toMatchObject({ code: "file-too-large" });
+
+      let linkCreated = false;
+      try {
+        symlinkSync(join(workspace, "real.txt"), join(workspace, "link.txt"));
+        linkCreated = true;
+      } catch {
+        // Windows may require developer mode for symlinks; other checks still cover containment.
+      }
+      if (linkCreated) {
+        for (const action of ["delete", "rename", "copy"] as const) {
+          await expect(instance.rpc.dispatch(`plugin.files.${action}`, {
+            instanceId: INSTANCE,
+            workspaceId: "home",
+            path: "link.txt",
+            ...(action === "rename" ? { newName: "moved.txt" } : {}),
+            ...(action === "copy" ? { targetPath: "copied-link.txt" } : {}),
+          })).rejects.toMatchObject({ code: "symlink-not-allowed" });
+        }
+        expect(readFileSync(join(workspace, "real.txt"), "utf8")).toBe("real\n");
+      }
+
+      const outsideDir = join(root, "outside-dir");
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(join(outsideDir, "secret.txt"), "secret\n");
+      let dirLinkCreated = false;
+      try {
+        symlinkSync(outsideDir, join(workspace, "escape-dir"), "dir");
+        dirLinkCreated = true;
+      } catch {
+        // Windows symlink privilege is optional for this check.
+      }
+      if (dirLinkCreated) {
+        await expect(instance.rpc.dispatch("plugin.files.delete", {
+          instanceId: INSTANCE, workspaceId: "home", path: "escape-dir/secret.txt",
+        })).rejects.toMatchObject({ code: "path-outside-workspace" });
+        expect(readFileSync(join(outsideDir, "secret.txt"), "utf8")).toBe("secret\n");
+      }
+
       let linked = false;
       try {
         symlinkSync(outside, join(workspace, "escape.txt"));
@@ -135,7 +184,7 @@ describe("Wave 4 files explorer", () => {
         })).rejects.toMatchObject({ code: "path-outside-workspace" });
         await expect(instance.rpc.dispatch("plugin.files.delete", {
           instanceId: INSTANCE, workspaceId: "home", path: "escape.txt",
-        })).rejects.toMatchObject({ code: "path-outside-workspace" });
+        })).rejects.toMatchObject({ code: "symlink-not-allowed" });
         const tree = await instance.rpc.dispatch("plugin.files.tree", {
           instanceId: INSTANCE, workspaceId: "home", depth: 1,
         }) as { entries: Array<{ relativePath: string }> };

@@ -15,6 +15,7 @@ import { instanceOf, type Wave4PluginOptions } from "./shared.js";
 export interface InstanceAdminPluginOptions extends Wave4PluginOptions {
   config?: AppConfig;
   configStore?: ConfigStore;
+  desktopAvailable?: boolean;
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$/;
@@ -188,7 +189,8 @@ function agentOf(name: string, agent: AgentConfig) {
   };
 }
 
-function featuresOf(config: AppConfig | undefined, desktopRaw: unknown) {
+function featuresOf(config: AppConfig | undefined, desktopAvailable: boolean) {
+  const desktopEnabled = config?.desktop?.enabled !== false;
   return {
     permissionMode: config?.transport.permissionMode ?? "approve-all",
     remote: {
@@ -196,8 +198,8 @@ function featuresOf(config: AppConfig | undefined, desktopRaw: unknown) {
       allowedAgents: [...(config?.remoteExecution?.allowedAgents ?? [])].slice(0, 200),
     },
     desktop: {
-      enabled: desktopRaw !== false,
-      available: true,
+      enabled: desktopEnabled,
+      available: desktopAvailable && desktopEnabled,
     },
     terminal: {
       enabled: config?.terminal?.enabled === true,
@@ -239,11 +241,7 @@ export const instanceAdminPlugin: KernelPlugin<InstanceAdminPluginOptions> = (ct
     if (!options.configStore) return options.config;
     return await options.configStore.load();
   };
-  const desktopEnabled = async (): Promise<unknown> => {
-    if (!options.configStore) return true;
-    const value = await options.configStore.getRawValue(["desktop", "enabled"]);
-    return value.present ? value.value : true;
-  };
+  const desktopAvailable = options.desktopAvailable === true;
 
   ctx.rpc.register(browseRpc, async (input) => {
     assertLocalInstance(input.instanceId, local());
@@ -366,7 +364,7 @@ export const instanceAdminPlugin: KernelPlugin<InstanceAdminPluginOptions> = (ct
     assertLocalInstance(input.instanceId, local());
     const config = await loadConfig();
     return {
-      features: featuresOf(config, await desktopEnabled()),
+      features: featuresOf(config, desktopAvailable),
       diagnostics: diagnosticsOf(config),
     };
   });
@@ -402,7 +400,7 @@ export const instanceAdminPlugin: KernelPlugin<InstanceAdminPluginOptions> = (ct
     }
     const config = await configStore.load();
     return {
-      features: featuresOf(config, await desktopEnabled()),
+      features: featuresOf(config, desktopAvailable),
       diagnostics: diagnosticsOf(config),
       restartRequired: true,
       updated: true,

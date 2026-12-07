@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readdir, rename as fsRename, rm, rmdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename as fsRename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
@@ -7,12 +7,13 @@ import { WorkspaceFs } from "../../ports/workspace-fs.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import {
   assertExistingTarget,
-  assertNoSymlinkEscape,
   assertRelativePath,
   fileError,
   instanceOf,
   isBinaryFile,
   mimeTypeFor,
+  readFileCapped,
+  resolveEntry,
   resolveExisting,
   resolveTarget,
   toPosix,
@@ -29,6 +30,54 @@ const MAX_TREE_ENTRIES = 2000;
 const MAX_TREE_DEPTH = 8;
 const MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
 const MAX_SEARCH_RESULTS = 1000;
+const MAX_REGEX_LENGTH = 200;
+
+function assertSafeRegex(pattern: string): void {
+  if (pattern.length > MAX_REGEX_LENGTH) {
+    throw new RpcError("invalid-regex", `regular expression exceeds ${MAX_REGEX_LENGTH} characters`);
+  }
+  const groups: Array<{ quantified: boolean }> = [];
+  let escaped = false;
+  let inClass = false;
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (inClass) {
+      if (char === "]") inClass = false;
+      continue;
+    }
+    if (char === "[") {
+      inClass = true;
+      continue;
+    }
+    if (char === "(") {
+      groups.push({ quantified: false });
+      continue;
+    }
+    if (char === ")") {
+      const group = groups.pop();
+      if (group?.quantified) {
+        const next = pattern[index + 1];
+        if (next === "+" || next === "*"
+          || (next === "{" && /^\{\d+,\d*\}/.test(pattern.slice(index + 1)))) {
+          throw new RpcError("invalid-regex", "nested quantifiers can cause catastrophic backtracking");
+        }
+      }
+      if (group?.quantified && groups.length > 0) groups[groups.length - 1]!.quantified = true;
+      continue;
+    }
+    if (char === "+" || char === "*" || (char === "{" && /^\{\d+,\d*\}/.test(pattern.slice(index)))) {
+      if (groups.length > 0) groups[groups.length - 1]!.quantified = true;
+    }
+  }
+}
 
 const treeEntry = s.object({
   name: s.string().min(1).max(500),
@@ -291,6 +340,7 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
     const query = input.query.trim();
     if (!query) throw new RpcError("invalid-query", "search query must not be empty");
     if (input.regex) {
+      assertSafeRegex(query);
       try {
         new RegExp(query, input.caseSensitive ? "" : "i");
       } catch (error) {
@@ -364,7 +414,7 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
   ctx.rpc.register(renameRpc, async (input) => {
     assertWrite(input.instanceId);
     const ref = workspaceRef(options, input.workspaceId);
-    const source = await resolveExisting(ref, input.path, { allowRoot: false });
+    const source = await resolveEntry(ref, input.path);
     let targetRel: string;
     if (input.newPath !== undefined || input.targetPath !== undefined) {
       targetRel = assertRelativePath(input.newPath ?? input.targetPath!);
@@ -374,7 +424,6 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
       throw new RpcError("invalid-path", "newName or newPath is required");
     }
     const target = await assertExistingTarget(ref, targetRel);
-    await assertNoSymlinkEscape(ref, source.abs);
     try {
       await fsRename(source.abs, target.abs);
       return { path: target.rel };
@@ -386,12 +435,11 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
   ctx.rpc.register(copyRpc, async (input) => {
     assertWrite(input.instanceId);
     const ref = workspaceRef(options, input.workspaceId);
-    const source = await resolveExisting(ref, input.path, { allowRoot: false });
+    const source = await resolveEntry(ref, input.path);
     const requested = input.targetPath ?? input.newPath ?? input.destination
       ?? (input.newName ? toPosix(join(dirname(source.rel), validateNewName(input.newName))) : undefined);
     if (!requested) throw new RpcError("invalid-path", "targetPath is required");
     const target = await assertExistingTarget(ref, requested);
-    await assertNoSymlinkEscape(ref, source.abs);
     try {
       const { cp } = await import("node:fs/promises");
       await cp(source.abs, target.abs, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
@@ -407,9 +455,8 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
     if (assertRelativePath(input.path) === "") {
       throw new RpcError("refuse-delete-root", "the workspace root cannot be deleted");
     }
-    const target = await resolveExisting(ref, input.path, { allowRoot: false });
-    await assertNoSymlinkEscape(ref, target.abs);
-    const info = await lstat(target.abs);
+    const target = await resolveEntry(ref, input.path);
+    const info = target.info;
     try {
       if (info.isDirectory() && input.recursive === false) {
         await rmdir(target.abs);
@@ -428,14 +475,8 @@ export const filesExplorerPlugin: KernelPlugin<FilesExplorerPluginOptions> = (ct
     const target = await resolveExisting(ref, input.path, { allowRoot: false });
     const info = await stat(target.abs);
     if (!info.isFile()) throw new RpcError("not-a-file", "path is not a regular file");
-    if (info.size > MAX_DOWNLOAD_BYTES) {
-      throw new RpcError("file-too-large", "file exceeds the 16 MiB download limit");
-    }
     try {
-      const content = await readFile(target.abs);
-      if (content.byteLength > MAX_DOWNLOAD_BYTES) {
-        throw new RpcError("file-too-large", "file exceeds the 16 MiB download limit");
-      }
+      const content = await readFileCapped(target.abs, MAX_DOWNLOAD_BYTES);
       return {
         path: target.rel,
         base64: content.toString("base64"),

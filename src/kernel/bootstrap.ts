@@ -231,6 +231,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(options.configStore ? { configStore: options.configStore } : {}),
           terminalService: () => terminal?.options.terminal,
           filesWriteEnabled: config?.files?.writeEnabled ?? true,
+          desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
       ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
@@ -306,13 +307,15 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       const instanceName = (typeof configuredName === "string" && configuredName.trim()
         ? configuredName.trim()
         : hostname()).slice(0, 200);
+      const desktopEnabled = config?.desktop?.enabled !== false;
+      const desktopAvailable = desktopEnabled && Boolean(options.desktop?.host);
       const localStatus = (): RuntimeStatus => ({
         instanceId: currentInstanceId,
         name: instanceName,
         online: true,
         capabilities: [
           ...(terminal!.enabled ? ["terminal"] : []),
-          "desktop",
+          ...(desktopEnabled ? ["desktop"] : []),
           "webShell",
           ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
         ],
@@ -340,7 +343,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       };
       const desktopOptions = createDesktopPort({
         localInstanceId: currentInstanceId,
-        ...(options.desktop?.host ? { host: options.desktop.host } : {}),
+        ...(desktopAvailable && options.desktop?.host ? { host: options.desktop.host } : {}),
       });
       const settingsOptions = { store: settings, localInstanceId: currentInstanceId };
       await installBuiltinBlocks(ctx, {

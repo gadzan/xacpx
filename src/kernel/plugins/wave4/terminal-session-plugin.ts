@@ -11,6 +11,7 @@ export interface TerminalSessionPluginOptions extends Wave4PluginOptions {
 
 const DEFAULT_REPLAY_BYTES = 256 * 1024;
 const MAX_REPLAY_BYTES = 1024 * 1024;
+const MAX_VIEWERS = 200;
 
 const sessionItem = s.object({
   id: s.string().min(1).max(200),
@@ -54,7 +55,7 @@ const attachRpc = defineRpc(
     lastSeq: s.number().int().min(0),
     truncated: s.boolean(),
     viewerId: s.string().max(200),
-    viewers: s.array(s.string().max(200)).max(200),
+    viewers: s.array(s.string().max(200)).max(MAX_VIEWERS),
     viewerCount: s.number().int().min(0),
     controllerId: s.string().max(200).optional(),
     canWrite: s.boolean(),
@@ -92,10 +93,56 @@ const takeoverRpc = defineRpc(
     sessionId: s.string().min(1).max(200),
     controllerId: s.string().min(1).max(200),
     previousControllerId: s.string().max(200).optional(),
-    viewers: s.array(s.string().max(200)).max(200),
+    viewers: s.array(s.string().max(200)).max(MAX_VIEWERS),
     viewerCount: s.number().int().min(0),
     canWrite: s.boolean(),
   }),
+);
+
+const detachRpc = defineRpc(
+  "plugin.terminal.detach",
+  "terminal",
+  s.object({
+    instanceId: s.string().min(1).max(200),
+    sessionId: s.string().min(1).max(200).optional(),
+    terminalId: s.string().min(1).max(200).optional(),
+    viewerId: s.string().min(1).max(200),
+  }),
+  s.object({
+    sessionId: s.string().min(1).max(200),
+    viewerId: s.string().max(200),
+    detached: s.boolean(),
+    viewers: s.array(s.string().max(200)).max(MAX_VIEWERS),
+    viewerCount: s.number().int().min(0),
+    controllerId: s.string().max(200).optional(),
+  }),
+);
+
+const writeRpc = defineRpc(
+  "plugin.terminal.write",
+  "terminal",
+  s.object({
+    instanceId: s.string().min(1).max(200),
+    sessionId: s.string().min(1).max(200).optional(),
+    terminalId: s.string().min(1).max(200).optional(),
+    viewerId: s.string().min(1).max(200),
+    dataBase64: s.string().max(1_000_000),
+  }),
+  s.object({ ok: s.boolean(), sessionId: s.string().max(200), viewerId: s.string().max(200) }),
+);
+
+const resizeRpc = defineRpc(
+  "plugin.terminal.resize",
+  "terminal",
+  s.object({
+    instanceId: s.string().min(1).max(200),
+    sessionId: s.string().min(1).max(200).optional(),
+    terminalId: s.string().min(1).max(200).optional(),
+    viewerId: s.string().min(1).max(200),
+    cols: s.number().int().min(1).max(1000),
+    rows: s.number().int().min(1).max(500),
+  }),
+  s.object({ ok: s.boolean(), sessionId: s.string().max(200), viewerId: s.string().max(200) }),
 );
 
 interface ViewerState {
@@ -135,6 +182,29 @@ export const terminalSessionPlugin: KernelPlugin<TerminalSessionPluginOptions> =
       ...(state.controllerId ? { controllerId: state.controllerId } : {}),
       viewerCount: state.viewers.size,
     };
+  };
+
+  const addViewer = (state: ViewerState, viewerId: string): void => {
+    if (state.viewers.has(viewerId)) return;
+    if (state.viewers.size >= MAX_VIEWERS) {
+      const victim = [...state.viewers].find((id) => id !== state.controllerId)
+        ?? state.viewers.values().next().value;
+      if (victim) state.viewers.delete(victim);
+    }
+    state.viewers.add(viewerId);
+  };
+
+  const requireController = (state: ViewerState, viewerId: string): void => {
+    if (!state.controllerId || viewerId !== state.controllerId) {
+      throw new RpcError("not-controller", "only the terminal controller may input or resize");
+    }
+  };
+
+  const ensureSession = (sessionId: string): void => {
+    const live = liveSessions();
+    if (live && !live.some((session) => session.terminalId === sessionId)) {
+      throw new RpcError("unknown-session", "terminal session is not open");
+    }
   };
 
   const attachReplay = (sessionId: string, maxBytes?: number): { buffer: string; lastSeq: number; truncated: boolean } => {
@@ -203,7 +273,7 @@ export const terminalSessionPlugin: KernelPlugin<TerminalSessionPluginOptions> =
     const sessionId = sessionIdOf(input);
     const replay = attachReplay(sessionId, input.maxBytes);
     const state = viewerState(sessionId);
-    state.viewers.add(input.viewerId);
+    addViewer(state, input.viewerId);
     if (input.takeover === true || !state.controllerId || !state.viewers.has(state.controllerId)) {
       state.controllerId = input.viewerId;
     }
@@ -244,7 +314,7 @@ export const terminalSessionPlugin: KernelPlugin<TerminalSessionPluginOptions> =
     // create a ghost controller.
     attachReplay(sessionId, 1024);
     const state = viewerState(sessionId);
-    state.viewers.add(input.viewerId);
+    addViewer(state, input.viewerId);
     const previousControllerId = state.controllerId;
     state.controllerId = input.viewerId;
     const current = snapshot(sessionId);
@@ -256,6 +326,55 @@ export const terminalSessionPlugin: KernelPlugin<TerminalSessionPluginOptions> =
       viewerCount: current.viewerCount,
       canWrite: true,
     };
+  });
+
+  ctx.rpc.register(detachRpc, async (input) => {
+    assertLocalInstance(input.instanceId, instanceOf(options));
+    const sessionId = sessionIdOf(input);
+    const state = viewerState(sessionId);
+    const detached = state.viewers.delete(input.viewerId);
+    if (state.controllerId === input.viewerId) {
+      state.controllerId = state.viewers.values().next().value;
+    }
+    const current = snapshot(sessionId);
+    return {
+      sessionId,
+      viewerId: input.viewerId,
+      detached,
+      viewers: [...current.state.viewers].sort(),
+      viewerCount: current.viewerCount,
+      ...(current.controllerId ? { controllerId: current.controllerId } : {}),
+    };
+  });
+
+  ctx.rpc.register(writeRpc, async (input) => {
+    assertLocalInstance(input.instanceId, instanceOf(options));
+    const sessionId = sessionIdOf(input);
+    ensureSession(sessionId);
+    const state = viewerState(sessionId);
+    requireController(state, input.viewerId);
+    try {
+      service().write(sessionId, Buffer.from(input.dataBase64, "base64").toString("utf8"));
+    } catch (error) {
+      if (error instanceof RpcError) throw error;
+      throw new RpcError("terminal-unavailable", error instanceof Error ? error.message : "terminal is unavailable");
+    }
+    return { ok: true, sessionId, viewerId: input.viewerId };
+  });
+
+  ctx.rpc.register(resizeRpc, async (input) => {
+    assertLocalInstance(input.instanceId, instanceOf(options));
+    const sessionId = sessionIdOf(input);
+    ensureSession(sessionId);
+    const state = viewerState(sessionId);
+    requireController(state, input.viewerId);
+    try {
+      service().resize(sessionId, input.cols, input.rows);
+    } catch (error) {
+      if (error instanceof RpcError) throw error;
+      throw new RpcError("terminal-unavailable", error instanceof Error ? error.message : "terminal is unavailable");
+    }
+    return { ok: true, sessionId, viewerId: input.viewerId };
   });
 };
 

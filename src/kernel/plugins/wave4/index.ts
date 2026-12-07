@@ -26,6 +26,7 @@ export interface OfficialWave4PluginsOptions {
   configStore?: ConfigStore;
   terminalService?: () => TerminalService | undefined;
   filesWriteEnabled?: boolean;
+  desktopAvailable?: boolean;
 }
 
 /** Wave 4 files, Git, persistent terminal sessions and instance administration. */
@@ -59,6 +60,7 @@ export function officialWave4PluginDefinitions(options: OfficialWave4PluginsOpti
       ...common,
       ...(options.config ? { config: options.config } : {}),
       ...(options.configStore ? { configStore: options.configStore } : {}),
+      ...(options.desktopAvailable !== undefined ? { desktopAvailable: options.desktopAvailable } : {}),
     } satisfies InstanceAdminPluginOptions),
     { inject: instanceAdminPlugin.inject },
   );

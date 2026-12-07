@@ -182,6 +182,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
   const channel = raw.channel;
   const orchestration = raw.orchestration;
   const files = raw.files;
+  const desktop = raw.desktop;
   if (logging !== undefined && !isRecord(logging)) {
     throw new Error("logging must be an object");
   }
@@ -193,6 +194,12 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
   }
   if (isRecord(files) && "writeEnabled" in files && typeof files.writeEnabled !== "boolean") {
     throw new Error("files.writeEnabled must be boolean");
+  }
+  if (desktop !== undefined && (!isRecord(desktop) || Array.isArray(desktop))) {
+    throw new Error("desktop must be an object");
+  }
+  if (isRecord(desktop) && "enabled" in desktop && typeof desktop.enabled !== "boolean") {
+    throw new Error("desktop.enabled must be boolean");
   }
   const conversations = parseConversationsConfig(raw.conversations);
   if (isRecord(logging) && "level" in logging && logging.level !== "error" && logging.level !== "info" && logging.level !== "debug") {
@@ -377,6 +384,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
         }
       : {}),
     ...(isRecord(files) ? { files: { writeEnabled: files.writeEnabled === true } } : {}),
+    ...(isRecord(desktop) ? { desktop: { enabled: desktop.enabled !== false } } : {}),
   };
 }
 function parseAdapterVersions(raw: unknown): AdapterVersionOverrides | undefined {

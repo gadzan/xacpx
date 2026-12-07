@@ -317,7 +317,9 @@ export const gitPlugin: KernelPlugin<GitPluginOptions> = (ctx, options) => {
       branch,
     });
     await assertGitWorkspace(root);
-    const result = await runGitAllowFailure(root, ["checkout", branch]);
+    const exists = await runGitAllowFailure(root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
+    if (!exists.ok) throw new RpcError("unknown-branch", `local branch not found: ${branch}`);
+    const result = await runGitAllowFailure(root, ["checkout", "--no-guess", branch, "--"]);
     if (!result.ok) gitFailure(result);
     return { branch };
   });

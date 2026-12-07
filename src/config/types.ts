@@ -36,6 +36,9 @@ export interface TerminalConfig {
 export interface FilesConfig {
   writeEnabled: boolean;
 }
+export interface DesktopConfig {
+  enabled: boolean;
+}
 export type LoggingLevel = "error" | "info" | "debug";
 export interface PerfLogConfig {
   enabled: boolean;
@@ -121,6 +124,7 @@ export interface AppConfig {
   conversations?: ConversationsConfig;
   language?: Locale;
   terminal?: TerminalConfig;
+  desktop?: DesktopConfig;
   files?: FilesConfig;
   remoteExecution?: RemoteExecutionConfig;
 }

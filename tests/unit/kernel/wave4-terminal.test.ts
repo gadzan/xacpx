@@ -14,6 +14,8 @@ afterEach(async () => {
 class FakeTerminal implements TerminalService {
   readonly sessions = new Map<string, TerminalSessionInfo>();
   readonly buffers = new Map<string, string>();
+  readonly writes: string[] = [];
+  readonly resizes: Array<{ cols: number; rows: number }> = [];
   private next = 1;
 
   create(input: TerminalCreateInput): { terminalId: string } {
@@ -34,8 +36,8 @@ class FakeTerminal implements TerminalService {
     return { ok: true, buffer: this.buffers.get(terminalId) ?? "", lastSeq: 7 };
   }
 
-  write(): void {}
-  resize(): void {}
+  write(_terminalId: string, data: string): void { this.writes.push(data); }
+  resize(_terminalId: string, cols: number, rows: number): void { this.resizes.push({ cols, rows }); }
   close(terminalId: string): void { this.sessions.delete(terminalId); }
   disposeAll(): void { this.sessions.clear(); }
   listSessions(): TerminalSessionInfo[] { return [...this.sessions.values()]; }
@@ -74,6 +76,20 @@ describe("Wave 4 terminal sessions", () => {
         instanceId: INSTANCE, sessionId, viewerId: "viewer-2",
       }) as { canWrite: boolean; controllerId?: string; viewerCount: number; truncated: boolean };
       expect(observer).toMatchObject({ canWrite: false, controllerId: "viewer-1", viewerCount: 2, truncated: false });
+      await expect(instance.rpc.dispatch("plugin.terminal.write", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2", dataBase64: Buffer.from("nope").toString("base64"),
+      })).rejects.toMatchObject({ code: "not-controller" });
+      await instance.rpc.dispatch("plugin.terminal.write", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-1", dataBase64: Buffer.from("yes").toString("base64"),
+      });
+      await expect(instance.rpc.dispatch("plugin.terminal.resize", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2", cols: 100, rows: 30,
+      })).rejects.toMatchObject({ code: "not-controller" });
+      await instance.rpc.dispatch("plugin.terminal.resize", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-1", cols: 120, rows: 40,
+      });
+      expect(terminal.writes).toEqual(["yes"]);
+      expect(terminal.resizes).toEqual([{ cols: 120, rows: 40 }]);
 
       const stolen = await instance.rpc.dispatch("plugin.terminal.attach", {
         instanceId: INSTANCE, sessionId, viewerId: "viewer-3", takeover: true, maxBytes: 512,
@@ -91,11 +107,28 @@ describe("Wave 4 terminal sessions", () => {
         instanceId: INSTANCE, sessionId, viewerId: "viewer-2",
       }) as { controllerId: string; previousControllerId?: string; viewerCount: number };
       expect(takeover).toMatchObject({ controllerId: "viewer-2", previousControllerId: "viewer-3", viewerCount: 3 });
+      await expect(instance.rpc.dispatch("plugin.terminal.write", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-1", dataBase64: Buffer.from("no").toString("base64"),
+      })).rejects.toMatchObject({ code: "not-controller" });
+      await instance.rpc.dispatch("plugin.terminal.write", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2", dataBase64: Buffer.from("controller").toString("base64"),
+      });
+      expect(terminal.writes).toContain("controller");
+
+      const detached = await instance.rpc.dispatch("plugin.terminal.detach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2",
+      }) as { detached: boolean; controllerId?: string; viewerCount: number; viewers: string[] };
+      expect(detached).toMatchObject({ detached: true, controllerId: "viewer-1", viewerCount: 2 });
+      expect(detached.viewers).toEqual(["viewer-1", "viewer-3"]);
+      const detachedAgain = await instance.rpc.dispatch("plugin.terminal.detach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-2",
+      }) as { detached: boolean };
+      expect(detachedAgain.detached).toBe(false);
 
       const after = await instance.rpc.dispatch("plugin.terminal.sessions", {
         instanceId: INSTANCE,
       }) as { sessions: Array<{ viewerCount: number; controllerId?: string }> };
-      expect(after.sessions[0]).toMatchObject({ viewerCount: 3, controllerId: "viewer-2" });
+      expect(after.sessions[0]).toMatchObject({ viewerCount: 2, controllerId: "viewer-1" });
       expect(terminal.sessions.size).toBe(1);
 
       await expect(instance.rpc.dispatch("plugin.terminal.attach", {
@@ -111,6 +144,34 @@ describe("Wave 4 terminal sessions", () => {
       await instance.stop();
     }
   });
+
+  test("caps viewers at 200 and keeps the controller", async () => {
+    const { instance, sessionId } = await bootTerminal();
+    try {
+      await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-0",
+      });
+      for (let index = 1; index <= 200; index += 1) {
+        await instance.rpc.dispatch("plugin.terminal.attach", {
+          instanceId: INSTANCE, sessionId, viewerId: `viewer-${index}`,
+        });
+      }
+      const list = await instance.rpc.dispatch("plugin.terminal.sessions", {
+        instanceId: INSTANCE,
+      }) as { sessions: Array<{ viewerCount: number; controllerId?: string }> };
+      expect(list.sessions[0]).toMatchObject({ viewerCount: 200, controllerId: "viewer-0" });
+      const attached = await instance.rpc.dispatch("plugin.terminal.attach", {
+        instanceId: INSTANCE, sessionId, viewerId: "viewer-200",
+      }) as { viewers: string[]; viewerCount: number };
+      expect(attached.viewerCount).toBe(200);
+      expect(attached.viewers).toHaveLength(200);
+      expect(attached.viewers).toContain("viewer-0");
+      expect(attached.viewers).toContain("viewer-200");
+      expect(attached.viewers).not.toContain("viewer-1");
+    } finally {
+      await instance.stop();
+    }
+  }, 15_000);
 
   test("disabling the block removes its RPCs without touching live PTYs", async () => {
     const { terminal, instance, sessionId } = await bootTerminal();

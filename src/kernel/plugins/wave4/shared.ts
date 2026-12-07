@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -40,6 +40,14 @@ export function inside(root: string, target: string): boolean {
 export function insideOrRoot(root: string, target: string): boolean {
   const rel = relative(resolve(root), resolve(target));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === "win32" || process.platform === "darwin"
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
 }
 
 export function assertRelativePath(value: string): string {
@@ -90,6 +98,56 @@ export async function resolveExisting(
   return { root, abs, rel: toPosix(relative(root, abs)) };
 }
 
+/** Resolve an existing target whose final component must not be a symlink. */
+export async function resolveEntry(
+  ref: WorkspaceRef,
+  relPath: string,
+): Promise<ResolvedWorkspacePath & { info: Awaited<ReturnType<typeof lstat>> }> {
+  const relInput = assertRelativePath(relPath);
+  if (!relInput) throw new RpcError("invalid-path", "workspace root is not a valid entry");
+  const root = await canonicalRoot(ref);
+  const requested = resolve(root, relInput);
+  let parent: string;
+  try {
+    parent = await realpath(dirname(requested));
+  } catch {
+    throw new RpcError("not-found", "parent directory does not exist");
+  }
+  if (!insideOrRoot(root, parent)) {
+    throw new RpcError("path-outside-workspace", "path escapes the workspace");
+  }
+  const abs = join(parent, basename(requested));
+  if (!inside(root, abs)) throw new RpcError("path-outside-workspace", "path escapes the workspace");
+  let info;
+  try {
+    info = await lstat(abs);
+  } catch {
+    throw new RpcError("not-found", "path does not exist");
+  }
+  if (info.isSymbolicLink()) {
+    throw new RpcError("symlink-not-allowed", "operation refuses to follow a symbolic link");
+  }
+  return { root, abs, rel: toPosix(relative(root, abs)), info };
+}
+
+/** Read at most `maxBytes`; one extra byte proves the file is too large. */
+export async function readFileCapped(abs: string, maxBytes: number): Promise<Buffer> {
+  const handle = await open(abs, "r");
+  try {
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    if (total > maxBytes) throw new RpcError("file-too-large", `file exceeds the ${maxBytes} byte limit`);
+    return buffer.subarray(0, total);
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
 /** Resolve a path that may not exist yet; its real parent must stay inside the workspace. */
 export async function resolveTarget(ref: WorkspaceRef, relPath: string): Promise<ResolvedWorkspacePath> {
   const relInput = assertRelativePath(relPath);
@@ -118,19 +176,6 @@ export async function assertExistingTarget(ref: WorkspaceRef, relPath: string): 
     return target;
   }
   throw new RpcError("already-exists", "target already exists");
-}
-
-export async function assertNoSymlinkEscape(ref: WorkspaceRef, abs: string): Promise<void> {
-  const root = await canonicalRoot(ref);
-  const info = await lstat(abs);
-  if (!info.isSymbolicLink()) return;
-  try {
-    const target = await realpath(abs);
-    if (!inside(root, target)) throw new RpcError("path-outside-workspace", "symlink escapes the workspace");
-  } catch (error) {
-    if (error instanceof RpcError) throw error;
-    throw new RpcError("invalid-path", "symlink target is unavailable");
-  }
 }
 
 export async function isBinaryFile(abs: string): Promise<boolean> {
@@ -209,7 +254,7 @@ const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 export async function runGit(root: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync(
     "git",
-    ["-C", root, "-c", "gc.auto=0", ...args],
+    ["--literal-pathspecs", "-C", root, "-c", "gc.auto=0", ...args],
     { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, killSignal: "SIGKILL", windowsHide: true },
   );
   return stdout;
@@ -219,7 +264,7 @@ export async function runGitAllowFailure(root: string, args: string[]): Promise<
   try {
     const { stdout, stderr } = await execFileAsync(
       "git",
-      ["-C", root, "-c", "gc.auto=0", ...args],
+      ["--literal-pathspecs", "-C", root, "-c", "gc.auto=0", ...args],
       { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, killSignal: "SIGKILL", windowsHide: true },
     );
     return { ok: true, stdout, stderr };
@@ -238,6 +283,19 @@ export async function assertGitWorkspace(root: string): Promise<void> {
 
 export async function gitRoot(ref: WorkspaceRef): Promise<string> {
   const root = await canonicalRoot(ref);
+  const top = await runGitAllowFailure(root, ["rev-parse", "--show-toplevel"]);
+  if (!top.ok || !top.stdout.trim()) {
+    throw new RpcError("not-a-git-repo", "workspace is not a Git repository");
+  }
+  let canonicalTop: string;
+  try {
+    canonicalTop = await realpath(top.stdout.trim());
+  } catch {
+    throw new RpcError("not-a-git-repo", "Git repository root is unavailable");
+  }
+  if (!samePath(canonicalTop, root)) {
+    throw new RpcError("workspace-not-repo-root", "workspace must be the Git repository root");
+  }
   return root;
 }
 

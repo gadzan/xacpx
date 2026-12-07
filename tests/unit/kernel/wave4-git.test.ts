@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
@@ -50,6 +50,15 @@ describe("Wave 4 Git plugin", () => {
       }) as { staged: string[]; unstaged: string[] };
       expect(modified.unstaged).toContain("a.txt");
 
+      await expect(instance.rpc.dispatch("plugin.git.stage", {
+        instanceId: INSTANCE, workspaceId: "home", paths: ["*.txt"],
+      })).rejects.toMatchObject({ code: "git-failed" });
+      const stillUnstaged = await instance.rpc.dispatch("plugin.git.status", {
+        instanceId: INSTANCE, workspaceId: "home",
+      }) as { staged: string[]; unstaged: string[] };
+      expect(stillUnstaged.staged).toEqual([]);
+      expect(stillUnstaged.unstaged).toContain("a.txt");
+
       await instance.rpc.dispatch("plugin.git.stage", {
         instanceId: INSTANCE, workspaceId: "home", paths: ["a.txt"],
       });
@@ -94,11 +103,19 @@ describe("Wave 4 Git plugin", () => {
     } finally {
       await instance.stop();
     }
-  });
+  }, 15_000);
 
   test("creates and checks out safe branches and rejects flag/path injection", async () => {
-    const { instance } = await bootGit();
+    const { workspace, instance } = await bootGit();
     try {
+      writeFileSync(join(workspace, "ghost"), "tracked file\n");
+      git(workspace, "add", "ghost");
+      git(workspace, "commit", "-q", "-m", "tracked ghost");
+      await expect(instance.rpc.dispatch("plugin.git.checkout", {
+        instanceId: INSTANCE, workspaceId: "home", branch: "ghost",
+      })).rejects.toMatchObject({ code: "unknown-branch" });
+      expect(readFileSync(join(workspace, "ghost"), "utf8")).toBe("tracked file\n");
+
       await instance.rpc.dispatch("plugin.git.createBranch", {
         instanceId: INSTANCE, workspaceId: "home", name: "feature/x",
       });
@@ -126,6 +143,28 @@ describe("Wave 4 Git plugin", () => {
       await expect(instance.rpc.dispatch("plugin.git.status", {
         instanceId: "elsewhere", workspaceId: "home",
       })).rejects.toMatchObject({ code: "instance-mismatch" });
+    } finally {
+      await instance.stop();
+    }
+  });
+
+  test("refuses a workspace below the Git repository root", async () => {
+    const root = tempRoot("xacpx-wave4-git-subdir-");
+    roots.push(root);
+    const workspace = join(root, "ws");
+    const subdir = join(workspace, "sub");
+    mkdirSync(subdir, { recursive: true });
+    git(workspace, "init", "-q");
+    git(workspace, "config", "user.email", "wave4@example.test");
+    git(workspace, "config", "user.name", "Wave Four");
+    writeFileSync(join(workspace, "a.txt"), "one\n");
+    git(workspace, "add", "a.txt");
+    git(workspace, "commit", "-q", "-m", "init");
+    const instance = await bootWave4(root, { workspace: subdir });
+    try {
+      await expect(instance.rpc.dispatch("plugin.git.status", {
+        instanceId: INSTANCE, workspaceId: "home",
+      })).rejects.toMatchObject({ code: "workspace-not-repo-root" });
     } finally {
       await instance.stop();
     }

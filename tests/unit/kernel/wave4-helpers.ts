@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
 import type { TerminalPortInput } from "../../../src/kernel/ports/terminal-port.js";
+import type { DesktopHost } from "../../../src/kernel/plugins/desktop-plugin.js";
 import type { ConfigStore } from "../../../src/config/config-store.js";
 import type { AppConfig } from "../../../src/config/types.js";
 
@@ -24,6 +25,7 @@ export interface BootWave4Options {
   terminal?: Omit<TerminalPortInput, "localInstanceId">;
   config?: AppConfig;
   configStore?: ConfigStore;
+  desktopHost?: DesktopHost;
 }
 
 export async function bootWave4(root: string, options: BootWave4Options = {}) {
@@ -39,6 +41,7 @@ export async function bootWave4(root: string, options: BootWave4Options = {}) {
     marketPlugin: false,
     webShellPlugin: false,
     ...(options.terminal ? { terminal: options.terminal } : {}),
+    ...(options.desktopHost ? { desktop: { host: options.desktopHost } } : {}),
     ...(options.config ? { config: options.config } : {}),
     ...(options.configStore ? { configStore: options.configStore } : {}),
   });

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ConfigStore } from "../../../src/config/config-store.js";
+import type { DesktopHost } from "../../../src/kernel/plugins/desktop-plugin.js";
 import { cleanupRoot, bootWave4, INSTANCE, tempRoot } from "./wave4-helpers.js";
 
 const roots: string[] = [];
@@ -11,7 +12,7 @@ afterEach(async () => {
   while (roots.length > 0) await cleanupRoot(roots.pop()!);
 });
 
-async function bootAdmin() {
+async function bootAdmin(options: { desktopHost?: DesktopHost; desktopEnabled?: boolean } = {}) {
   const root = tempRoot("xacpx-wave4-admin-");
   roots.push(root);
   mkdirSync(join(root, "ws"), { recursive: true });
@@ -20,10 +21,11 @@ async function bootAdmin() {
     transport: { permissionMode: "approve-all", nonInteractivePermissions: "deny" },
     agents: {},
     workspaces: {},
+    ...(options.desktopEnabled !== undefined ? { desktop: { enabled: options.desktopEnabled } } : {}),
   }));
   const configStore = new ConfigStore(configPath);
   const config = await configStore.load();
-  const instance = await bootWave4(root, { config, configStore });
+  const instance = await bootWave4(root, { config, configStore, ...(options.desktopHost ? { desktopHost: options.desktopHost } : {}) });
   return { root, configPath, configStore, instance };
 }
 
@@ -125,6 +127,7 @@ describe("Wave 4 instance administration", () => {
       expect(initial.features.permissionMode).toBe("approve-all");
       expect(initial.features.terminal.enabled).toBe(false);
       expect(initial.features.remote.enabled).toBe(false);
+      expect((initial.features as { desktop: { available: boolean } }).desktop.available).toBe(false);
       expect(initial.diagnostics.autoCollab.available).toBe(false);
       expect(initial.diagnostics.jev.status).toBe("unavailable");
 
@@ -144,11 +147,13 @@ describe("Wave 4 instance administration", () => {
       expect(updated.features.permissionMode).toBe("deny-all");
       expect(updated.features.remote).toEqual({ enabled: true, allowedAgents: ["codex"] });
       expect(updated.features.desktop.enabled).toBe(false);
+      expect(updated.features.desktop.available).toBe(false);
       expect(updated.features.terminal).toMatchObject({ enabled: true, idleTimeoutSeconds: 30 });
 
       const persisted = await configStore.load();
       expect(persisted.transport.permissionMode).toBe("deny-all");
       expect(persisted.remoteExecution).toEqual({ enabled: true, allowedAgents: ["codex"] });
+      expect(persisted.desktop).toEqual({ enabled: false });
       expect(persisted.terminal).toMatchObject({ enabled: true, idleTimeoutSeconds: 30 });
 
       await expect(instance.rpc.dispatch("plugin.admin.features.update", {
@@ -159,6 +164,35 @@ describe("Wave 4 instance administration", () => {
       })).rejects.toMatchObject({ code: "instance-mismatch" });
     } finally {
       await instance.stop();
+    }
+  });
+
+  test("reports desktop availability only when a host is injected and the switch is on", async () => {
+    const host = {
+      open: () => { throw new Error("not opened in this test"); },
+      close: async () => {},
+    } as DesktopHost;
+    const enabled = await bootAdmin({ desktopHost: host });
+    try {
+      const features = await enabled.instance.rpc.dispatch("plugin.admin.features.get", {
+        instanceId: INSTANCE,
+      }) as { features: { desktop: { enabled: boolean; available: boolean } } };
+      expect(features.features.desktop).toEqual({ enabled: true, available: true });
+    } finally {
+      await enabled.instance.stop();
+    }
+
+    const disabled = await bootAdmin({ desktopHost: host, desktopEnabled: false });
+    try {
+      const features = await disabled.instance.rpc.dispatch("plugin.admin.features.get", {
+        instanceId: INSTANCE,
+      }) as { features: { desktop: { enabled: boolean; available: boolean } } };
+      expect(features.features.desktop).toEqual({ enabled: false, available: false });
+      await expect(disabled.instance.rpc.dispatch("desktop.open", {
+        instanceId: INSTANCE,
+      })).rejects.toMatchObject({ code: "desktop-unavailable" });
+    } finally {
+      await disabled.instance.stop();
     }
   });
 });
