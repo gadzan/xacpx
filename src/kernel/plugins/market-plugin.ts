@@ -576,7 +576,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
 
   const assertNotBuiltin = (pluginId: string): void => {
     if (OFFICIAL_PLUGIN_IDS.has(pluginId)) {
-      throw new RpcError("builtin-plugin-protected", `plugin ${pluginId} is an official built-in and cannot be installed or uninstalled through the market`);
+      throw new RpcError("builtin-plugin-protected", `plugin ${pluginId} is a reserved official plugin id and cannot be installed or uninstalled through the market`);
     }
   };
 
@@ -597,6 +597,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   });
 
   const mount = async (record: InstalledPluginRecord, component: Component): Promise<void> => {
+    assertNotBuiltin(record.id);
     const definition = {
       id: record.id,
       name: record.name,
@@ -611,6 +612,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   };
 
   const restore = async (record: InstalledPluginRecord): Promise<void> => {
+    assertNotBuiltin(record.id);
     const component = await loadPluginComponent(record, pluginHome, record.webRevision);
     await mount(record, component);
   };
@@ -705,6 +707,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   };
 
   const reload = async (pluginId: string): Promise<{ plugin: InstalledPluginInfo }> => {
+    assertNotBuiltin(pluginId);
     const registry = await readPluginRegistry(pluginHome);
     const current = registry.plugins[pluginId];
     if (!current) throw new RpcError("unknown-plugin", `plugin not installed: ${pluginId}`);
@@ -818,9 +821,13 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   const startupRegistry = await readPluginRegistry(pluginHome);
   for (const record of Object.values(startupRegistry.plugins).sort((a, b) => a.id.localeCompare(b.id))) {
     try {
+      assertNotBuiltin(record.id);
       const component = await loadPluginComponent(record, pluginHome, record.webRevision);
       await mount(record, component);
     } catch (error) {
+      if (OFFICIAL_PLUGIN_IDS.has(record.id)) {
+        ctx.logger.warn(`[plugin-market] refusing to restore reserved official plugin id "${record.id}"; keeping its data for migration`);
+      }
       record.loadError = formatError(error);
       await persist((registry) => { registry.plugins[record.id] = record; });
     }

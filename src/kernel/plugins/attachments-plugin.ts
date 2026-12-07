@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rename } from "node:fs/promises";
 import path from "node:path";
 
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
@@ -73,16 +74,36 @@ const readRpc = defineRpc(
   }),
 );
 
+function truncateUtf8(value: string, maxBytes: number): string {
+  let bytes = 0;
+  let result = "";
+  for (const character of value) {
+    const size = Buffer.byteLength(character, "utf8");
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    result += character;
+  }
+  return result;
+}
+
+function truncateFilename(value: string, maxBytes: number): string {
+  const dot = value.lastIndexOf(".");
+  const suffix = dot > 0 && value.length - dot <= 16 ? value.slice(dot) : "";
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  const base = truncateUtf8(suffix ? value.slice(0, dot) : value, Math.max(0, maxBytes - suffixBytes));
+  return `${base}${suffix}`;
+}
+
 function sanitizeFilename(value: string): string {
   const base = path.basename(value.replace(/\\/g, "/")).normalize("NFC");
   const safe = base
     .replace(/[\u0000-\u001f\u007f/\\:*?"<>|]+/g, "-")
     .replace(/^[. ]+$/g, "")
     .trim()
-    .replace(/[. ]+$/g, "")
-    .slice(0, 200);
-  if (!safe) return "attachment";
-  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(safe) ? `_${safe}` : safe;
+    .replace(/[. ]+$/g, "");
+  const truncated = truncateFilename(safe, 190);
+  if (!truncated) return "attachment";
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(truncated) ? `_${truncated}` : truncated;
 }
 
 function normalizeMimeType(value: string): string {
@@ -135,15 +156,12 @@ export const attachmentsPlugin: KernelPlugin<AttachmentsPluginOptions> = (ctx, o
     `${threadRoot(threadId)}/${requireSegment(attachmentId, "attachmentId")}.json`;
 
   const validate = async (input: AttachmentExtensionInput): Promise<void> => {
-    for (const validator of extensions?.attachmentValidatorList() ?? []) await validator.validate(input);
+    await extensions?.validateAttachment(input);
   };
 
   const preview = async (input: AttachmentExtensionInput, content: Uint8Array): Promise<{ mimeType: string; content: Uint8Array }> => {
-    for (const previewer of extensions?.attachmentPreviewList() ?? []) {
-      const result = await previewer.preview({ ...input, content });
-      if (result) return result;
-    }
-    return { mimeType: input.mimeType, content };
+    const result = await extensions?.previewAttachment({ ...input, content });
+    return result ?? { mimeType: input.mimeType, content };
   };
 
   ctx.rpc.register(uploadRpc, async (input) => {
@@ -151,6 +169,10 @@ export const attachmentsPlugin: KernelPlugin<AttachmentsPluginOptions> = (ctx, o
     const mimeType = normalizeMimeType(input.mimeType);
     const buffer = decodeBase64(input.contentBase64, maxBytes);
     const filename = sanitizeFilename(input.filename);
+    const kind = attachmentKind(mimeType);
+    if (kind !== "image" && kind !== "audio") {
+      throw new RpcError("unsupported-attachment", "runtime attachments support only image and audio files");
+    }
     await validate({
       instanceId: input.instanceId,
       threadId: input.threadId,
@@ -167,14 +189,17 @@ export const attachmentsPlugin: KernelPlugin<AttachmentsPluginOptions> = (ctx, o
       filename,
       mimeType,
       sizeBytes: buffer.byteLength,
-      kind: attachmentKind(mimeType),
+      kind,
       createdAt: new Date().toISOString(),
       file: fileRel,
     };
-    await storage.writeFile(fileRel, buffer);
+    const tempRel = `${threadRoot(input.threadId)}/.${id}.tmp-${randomUUID()}`;
     try {
+      await storage.writeFile(tempRel, buffer);
+      await rename(storage.resolve(tempRel), storage.resolve(fileRel));
       await storage.writeJson(metadataPath(input.threadId, id), metadata);
     } catch (error) {
+      await storage.remove(tempRel).catch(() => {});
       await storage.remove(fileRel).catch(() => {});
       throw error;
     }

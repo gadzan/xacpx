@@ -10,8 +10,48 @@ import { hostHeaderAllowed, jsonContentType, originAllowed, tokensMatch } from "
 
 export const SESSION_COOKIE = "xacpx_web_session";
 const LOCAL_ACCOUNT = "local";
-const RPC_BODY_MAX_BYTES = 24 * 1024 * 1024;
+const RPC_BODY_MAX_BYTES = 2 * 1024 * 1024;
+const ATTACHMENT_RPC_MAX_BYTES = 24 * 1024 * 1024;
+const ATTACHMENT_RPC_MARKER = "plugin.attachments.upload";
 const WEB_ASSET_MAX_BYTES = 16 * 1024 * 1024;
+
+class BodyTooLargeError extends Error {}
+
+async function readRpcBody(c: Context): Promise<unknown> {
+  const body = c.req.raw.body;
+  if (!body) return undefined;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let limit = RPC_BODY_MAX_BYTES;
+  let attachmentUpload = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (!attachmentUpload) {
+        const prefix = new TextDecoder().decode(Buffer.concat(chunks, total).subarray(0, 64 * 1024));
+        if (prefix.includes(ATTACHMENT_RPC_MARKER)) {
+          attachmentUpload = true;
+          limit = ATTACHMENT_RPC_MAX_BYTES;
+        }
+      }
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new BodyTooLargeError();
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks, total).toString("utf8")) as unknown;
+  } catch {
+    return undefined;
+  }
+}
 
 function mimeFor(path: string): string {
   switch (extname(path).toLowerCase()) {
@@ -179,10 +219,18 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     if (!options.rpcGateway) {
       return c.json({ ok: false, error: "rpc-unavailable", code: "rpc-unavailable" }, 503);
     }
-    if (Number(c.req.header("content-length") ?? 0) > RPC_BODY_MAX_BYTES) {
+    if (Number(c.req.header("content-length") ?? 0) > ATTACHMENT_RPC_MAX_BYTES) {
       return c.json({ ok: false, error: "request-too-large", code: "request-too-large" }, 413);
     }
-    const body = (await c.req.json().catch(() => undefined)) as unknown;
+    let body: unknown;
+    try {
+      body = await readRpcBody(c);
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        return c.json({ ok: false, error: "request-too-large", code: "request-too-large" }, 413);
+      }
+      body = undefined;
+    }
     return c.json(await options.rpcGateway.handle(alignLocalInstance(body, currentInstanceId())));
   });
 

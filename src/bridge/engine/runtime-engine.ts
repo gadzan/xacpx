@@ -11,6 +11,7 @@ import { isModelNotAdvertisedError } from "../../transport/model-not-advertised"
 import { isEffortNotAdvertisedError } from "../../transport/model-not-advertised";
 import { resolveHostPolicyEnv } from "../../transport/host-policy";
 import type {
+  AgentCommand,
   AgentSessionListResult,
   SessionEffortState,
   SessionModelState,
@@ -351,6 +352,8 @@ export interface RuntimeEngineOptions {
 
   /** Test/Cordis seam: replace the ACP client factory (no child process in tests). */
   clientFactory?: AcpClientFactory;
+  /** Observe every agent advertisement, including the first ensure/newSession. */
+  onAgentCommands?: (input: EngineSessionInput, commands: AgentCommand[]) => void;
   /** Idle TTL in seconds for warm sessions (plan §16). Set to 0 to disable. */
   queueOwnerTtlSeconds?: number;
   /** Maximum time for one cold/warm ACP session ensure. Defaults to 120_000 ms. */
@@ -681,6 +684,11 @@ export class RuntimeEngine implements RuntimeEngineContract {
     this.manager = new RuntimeSessionPool({
       resolvePermissionRequest: (payload) => this.handlePermissionRequest(payload),
       resolveElicitationRequest: (payload, signal) => this.handleElicitationRequest(payload, signal),
+      onSessionUpdate: (logicalSessionId, event) => {
+        if (event.type !== "status" || !("availableCommands" in event) || !event.availableCommands) return;
+        const input = this.sessionCatalog.get(logicalSessionId);
+        if (input) this.options.onAgentCommands?.(input, event.availableCommands);
+      },
     }, this.options.clientFactory, { shutdownWaitMs: this.options.sessionQuiescenceTimeoutMs ?? 8_000 });
     if (options.queueDir) {
       this.queueStore = new RuntimeQueueStore(options.queueDir);

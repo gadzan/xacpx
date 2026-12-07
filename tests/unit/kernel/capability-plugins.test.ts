@@ -40,7 +40,7 @@ async function upload(boot: Awaited<ReturnType<typeof bootXacpxKernel>>, threadI
     instanceId: INSTANCE,
     threadId,
     filename,
-    mimeType: "text/plain",
+    mimeType: "image/png",
     contentBase64: Buffer.from(`hello:${filename}`).toString("base64"),
   }) as { id: string; filePath: string; contentBase64?: string };
 }
@@ -78,7 +78,7 @@ test("capability blocks are official plugin-host entries with persistent data an
 
     await boot.plugins.set("plugin-attachments", false);
     await expect(boot.rpc.dispatch("plugin.attachments.upload", {
-      instanceId: INSTANCE, threadId, filename: "x.txt", mimeType: "text/plain", contentBase64: "eA==",
+      instanceId: INSTANCE, threadId, filename: "x.png", mimeType: "image/png", contentBase64: "eA==",
     })).rejects.toMatchObject({ code: "unknown-rpc" });
     expect(existsSync(uploaded.filePath)).toBe(true);
     await boot.plugins.set("plugin-attachments", true);
@@ -129,27 +129,89 @@ test("capability blocks are official plugin-host entries with persistent data an
   }
 });
 
+test("failing third-party enhancements fall back while validators stay fail-closed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-capability-extension-errors-"));
+  const extension = Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerAttachmentValidator({
+      id: "acme:validator-error",
+      priority: 100,
+      validate(input) {
+        if (input.filename === "deny-fail.txt") throw new Error("validator exploded");
+      },
+    });
+    ctx.kernelExtensions.registerAttachmentPreview({
+      id: "acme:preview-error",
+      priority: 100,
+      preview() { throw new Error("preview exploded"); },
+    });
+    ctx.kernelExtensions.registerNativeSessionScanner({
+      id: "acme:scanner-error",
+      priority: 100,
+      scan() { throw new Error("scanner exploded"); },
+    });
+    ctx.kernelExtensions.registerUsageCalculator({
+      id: "acme:usage-error",
+      priority: 100,
+      calculate() { throw new Error("calculator exploded"); },
+    });
+  }, { inject: ["kernelExtensions"] });
+  const boot = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: root,
+    dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    plugins: [{ id: "acme-errors", name: "Acme errors", version: "1.0.0", component: extension }],
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+  });
+  try {
+    await boot.plugins.set("acme-errors", true);
+    const threadId = await createThread(boot);
+    const allowed = await upload(boot, threadId, "allow-fail.txt");
+    const original = await boot.rpc.dispatch("plugin.attachments.read", {
+      instanceId: INSTANCE, threadId, attachmentId: allowed.id,
+    }) as { contentBase64: string };
+    expect(Buffer.from(original.contentBase64, "base64").toString()).toBe("hello:allow-fail.txt");
+    await expect(upload(boot, threadId, "deny-fail.txt")).rejects.toThrow("validator exploded");
+    const sessions = await boot.rpc.dispatch("plugin.native_sessions.list", {
+      instanceId: INSTANCE, agent: "codex", workspace: "home",
+    }) as { sessions: Array<{ sessionId: string }> };
+    expect(sessions.sessions[0]).toMatchObject({ sessionId: "engine-native" });
+    await expect(boot.rpc.dispatch("plugin.usage.get", {
+      instanceId: INSTANCE, threadId,
+    })).resolves.toEqual({});
+  } finally {
+    await boot.stop();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
+  }
+});
+
 test("third-party extensions can validate attachments and replace previews, scanners and usage", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-capability-extensions-"));
   const calls = { validate: 0, preview: 0, scan: 0, usage: 0 };
   const extension = Object.assign((ctx: Context) => {
-    ctx.effect(() => ctx.kernelExtensions.registerAttachmentValidator({
+    ctx.kernelExtensions.registerAttachmentValidator({
       id: "acme:deny",
       priority: 100,
       validate(input) {
         calls.validate += 1;
         if (input.filename === "deny.txt") throw new RpcError("attachment-rejected", "denied by extension");
       },
-    }), "acme-attachment-validator");
-    ctx.effect(() => ctx.kernelExtensions.registerAttachmentPreview({
+    });
+    ctx.kernelExtensions.registerAttachmentPreview({
       id: "acme:preview",
       priority: 100,
       preview(input) {
         calls.preview += 1;
         return { mimeType: "text/plain", content: Buffer.from(`preview:${input.filename}`) };
       },
-    }), "acme-attachment-preview");
-    ctx.effect(() => ctx.kernelExtensions.registerNativeSessionScanner({
+    });
+    ctx.kernelExtensions.registerNativeSessionScanner({
       id: "acme:scanner",
       priority: 100,
       scan(input) {
@@ -160,8 +222,8 @@ test("third-party extensions can validate attachments and replace previews, scan
           sessions: [{ sessionId: "acme-native", title: "Acme native", cwd: input.cwd }],
         };
       },
-    }), "acme-native-scanner");
-    ctx.effect(() => ctx.kernelExtensions.registerUsageCalculator({
+    });
+    ctx.kernelExtensions.registerUsageCalculator({
       id: "acme:usage",
       priority: 100,
       calculate() {
@@ -176,7 +238,7 @@ test("third-party extensions can validate attachments and replace previews, scan
           at: "2026-01-01T00:00:00.000Z",
         };
       },
-    }), "acme-usage-calculator");
+    });
   }, { inject: ["kernelExtensions"] });
 
   const boot = await bootXacpxKernel({

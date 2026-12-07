@@ -1,4 +1,4 @@
-import { Service } from "cordis";
+import { Service, symbols } from "cordis";
 
 import type { AgentSessionListResult } from "../transport/types.js";
 import type { Context } from "./context.js";
@@ -110,6 +110,46 @@ export class KernelExtensionRegistry extends Service {
     return this.add(this.usageCalculators, extension);
   }
 
+  async validateAttachment(input: AttachmentExtensionInput): Promise<void> {
+    for (const validator of this.attachmentValidatorList()) await validator.validate(input);
+  }
+
+  async previewAttachment(input: AttachmentExtensionInput): Promise<AttachmentPreview | undefined> {
+    for (const previewer of this.attachmentPreviewList()) {
+      try {
+        const result = await previewer.preview(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] attachment preview "${previewer.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
+  async scanNativeSessions(input: NativeSessionScanInput): Promise<AgentSessionListResult | undefined> {
+    for (const scanner of this.nativeSessionScannerList()) {
+      try {
+        const result = await scanner.scan(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] native-session scanner "${scanner.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
+  async calculateUsage(input: UsageExtensionInput): Promise<UsageSnapshot | undefined> {
+    for (const calculator of this.usageCalculatorList()) {
+      try {
+        const result = await calculator.calculate(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] usage calculator "${calculator.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
   attachmentValidatorList(): readonly AttachmentValidatorExtension[] {
     return this.ordered(this.attachmentValidators);
   }
@@ -127,14 +167,24 @@ export class KernelExtensionRegistry extends Service {
   }
 
   private add<T extends { id: string; priority?: number }>(entries: Array<ExtensionEntry<T>>, extension: T): () => void {
-    const existing = entries.findIndex((entry) => entry.extension.id === extension.id);
-    if (existing >= 0) entries.splice(existing, 1);
-    const entry = { extension, priority: extension.priority ?? 0 };
-    entries.push(entry);
-    entries.sort((left, right) => right.priority - left.priority);
+    const caller = ((this as unknown as Record<symbol, Context>)[symbols.caller] ?? this.ctx) as Context;
+    let active = true;
+    const remove = (): void => {
+      if (!active) return;
+      active = false;
+      const existing = entries.findIndex((entry) => entry.extension.id === extension.id);
+      if (existing >= 0) entries.splice(existing, 1);
+    };
+    const effect = caller.effect(() => {
+      const existing = entries.findIndex((entry) => entry.extension.id === extension.id);
+      if (existing >= 0) entries.splice(existing, 1);
+      entries.push({ extension, priority: extension.priority ?? 0 });
+      entries.sort((left, right) => right.priority - left.priority);
+      return remove;
+    }, `kernel-extension:${extension.id}`);
     return () => {
-      const index = entries.indexOf(entry);
-      if (index >= 0) entries.splice(index, 1);
+      remove();
+      void effect();
     };
   }
 

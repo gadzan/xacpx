@@ -21,6 +21,57 @@ async function waitForTerminal(boot: Awaited<ReturnType<typeof bootXacpxKernel>>
   throw new Error("turn did not become terminal");
 }
 
+test("cold start reads the attributed command snapshot without a prompt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-agent-commands-"));
+  const engine = {
+    start() {},
+    async dispose() {},
+    async prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void) {
+      onEvent?.({ type: "prompt.commands", commands: [{ name: "review", description: "Review", hasInput: true, kind: "skill" }] });
+      return { text: input.text };
+    },
+    async cancel() { return { cancelled: true, message: "cancelled" }; },
+    async resumeAgentSession() { return {}; },
+  } satisfies RuntimeEngineLike & { prompt(input: EnginePromptInput, onEvent?: (event: unknown) => void): Promise<{ text: string }> };
+  const first = await bootXacpxKernel({
+    instanceId: INSTANCE, stateDir: root, dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: root }], runtime: { createEngine: () => engine },
+    scheduler: { intervalMs: 5 }, schedulerPlugin: false, mcpPlugin: false, marketPlugin: false, webShellPlugin: false,
+  });
+  try {
+    const created = await first.rpc.dispatch("threads.create", {
+      instanceId: INSTANCE, kind: "direct", agent: "codex", workspace: "home", title: "Commands thread",
+    }) as { thread: { id: string } };
+    const sent = await first.rpc.dispatch("turns.send", {
+      instanceId: INSTANCE, threadId: created.thread.id, text: "learn commands", requestId: "commands-first",
+    }) as { turn: { id: string } };
+    await waitForTerminal(first, created.thread.id, sent.turn.id);
+  } finally {
+    await first.stop();
+  }
+
+  const second = await bootXacpxKernel({
+    instanceId: INSTANCE, stateDir: root, dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: root }],
+    runtime: { createEngine: () => ({ ...engine, async prompt() { return { text: "ok" }; } }) },
+    capabilityProbe: async () => ({ ok: true, models: [], efforts: [], effortKnown: false }),
+    schedulerPlugin: false, mcpPlugin: false, marketPlugin: false, webShellPlugin: false,
+  });
+  try {
+    const capabilities = await second.rpc.dispatch("runtime.capabilities.get", {
+      instanceId: INSTANCE, agent: "codex", workspace: "home",
+    }) as { commands: { items?: Array<Record<string, unknown>> } };
+    expect(capabilities.commands.items).toEqual([
+      { name: "review", description: "Review", hasInput: true, kind: "skill" },
+    ]);
+  } finally {
+    await second.stop();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
+  }
+});
+
 test("usage projection follows the latest turn and capability commands keep kind and input", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-usage-"));
   let promptCount = 0;
@@ -113,7 +164,13 @@ test("usage projection follows the latest turn and capability commands keep kind
     expect(earlier.usage).toMatchObject({ contextTokens: 1_234, turnId: first.turn.id });
     await expect(boot.rpc.dispatch("plugin.usage.get", {
       instanceId: INSTANCE, threadId, runId: "missing-run",
-    })).resolves.toEqual({});
+    })).rejects.toMatchObject({ code: "not-found" });
+    const other = await boot.rpc.dispatch("threads.create", {
+      instanceId: INSTANCE, kind: "direct", agent: "codex", workspace: "home", title: "Other usage thread",
+    }) as { thread: { id: string } };
+    await expect(boot.rpc.dispatch("plugin.usage.get", {
+      instanceId: INSTANCE, threadId: other.thread.id, runId: first.turn.id,
+    })).rejects.toMatchObject({ code: "not-found" });
     await expect(boot.rpc.dispatch("plugin.usage.get", {
       instanceId: "remote-instance", threadId,
     })).rejects.toMatchObject({ code: "instance-mismatch" });
@@ -124,6 +181,24 @@ test("usage projection follows the latest turn and capability commands keep kind
     expect(capabilities.commands.items).toEqual([
       { name: "fix", description: "Apply a fix", hasInput: true, kind: "command" },
     ]);
+
+    const appendTrace = (payload: unknown, turnId?: string): void => {
+      (boot as any).db.transaction((session: any) => {
+        const row = session.get("UPDATE threads SET next_seq = next_seq + 1, updated_at = ? WHERE id = ? RETURNING next_seq", [new Date().toISOString(), threadId]);
+        session.run(
+          "INSERT INTO events(seq, thread_id, turn_id, work_item_id, kind, actor, payload_json, created_at) VALUES (?, ?, ?, ?, 'trace', 'runtime', ?, ?)",
+          [row.next_seq, threadId, turnId ?? null, null, JSON.stringify(payload), new Date().toISOString()],
+        );
+      });
+    };
+    for (let index = 0; index < 450; index += 1) {
+      appendTrace({ stream: { type: "prompt.chunk", text: `noise-${index}` } });
+    }
+    appendTrace({ stream: { type: "prompt.usage", used: 9_000, size: 100_000 } }, second.turn.id);
+    const afterNoise = await boot.rpc.dispatch("plugin.usage.get", {
+      instanceId: INSTANCE, threadId,
+    }) as { usage: Record<string, unknown> };
+    expect(afterNoise.usage).toMatchObject({ contextTokens: 9_000, contextWindow: 100_000, turnId: second.turn.id });
   } finally {
     await boot.stop();
     for (let attempt = 0; attempt < 20; attempt += 1) {

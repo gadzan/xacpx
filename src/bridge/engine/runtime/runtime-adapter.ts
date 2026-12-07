@@ -131,6 +131,8 @@ export interface CreateXacpxRuntimeAdapterOptions {
     req: XacpxPermissionRequest,
     ctx: { signal: AbortSignal },
   ) => Promise<XacpxPermissionDecision | undefined>;
+  /** Host-side session update observer, including advertisements during ensure. */
+  onSessionUpdate?: AcpClientOptions["onSessionUpdate"];
   /**
    * ACP elicitation modes to advertise to the agent. Empty/undefined means NO
    * elicitation capability at all — the agent then never sends one instead of
@@ -258,6 +260,7 @@ export function createXacpxRuntimeAdapter(
     ...(options.elicitationModes ? { elicitationModes: [...options.elicitationModes] } : {}),
     ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
     ...(options.clientFactory ? { clientFactory: options.clientFactory } : {}),
+    ...(options.onSessionUpdate ? { onSessionUpdate: options.onSessionUpdate } : {}),
     ...(permissionBridge ? { onPermissionRequest: permissionBridge } : {}),
   });
 

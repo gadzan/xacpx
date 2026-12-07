@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import { RpcError, defineRpc, s, type JsonValue } from "@ganglion/xacpx-relay-protocol";
 
@@ -11,6 +12,7 @@ import type { RuntimeEngineLike } from "../runtime-service.js";
 import type { AgentSessionListResult } from "../../transport/types.js";
 import type { DbService } from "../../threads/db.js";
 import type { Thread } from "../../threads/types.js";
+import type { ThreadsPlugin } from "../../threads/plugin/threads-plugin.js";
 import { assertLocalInstance, type KernelPlugin } from "./shared.js";
 
 export interface NativeSessionsPluginOptions {
@@ -103,8 +105,10 @@ function nativeSessionOf(thread: Thread): NativeSessionPolicy | undefined {
 export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (ctx, options) => {
   const db = ctx.db as unknown as DbService;
   const engine = ctx.runtimeEngine.engine as NativeEngine;
+  const threads = ctx.threads as unknown as ThreadsPlugin;
   const localInstance = () => options.getInstanceId?.() ?? options.instanceId;
   const extensions = ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+  const attachLocks = new Map<string, Promise<void>>();
 
   const workspaceCwd = (workspace: string): string => {
     const row = db.transaction((session) => session.get<{ path: string }>(
@@ -134,6 +138,68 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
     } satisfies Omit<EngineSessionInput, "name">;
   };
 
+  const scanPage = async (input: NativeSessionScanInput): Promise<AgentSessionListResult | undefined> => {
+    const result = await extensions?.scanNativeSessions(input);
+    if (result) return result;
+    if (!extensions && engine.listAgentSessions) {
+      return engine.listAgentSessions({
+        ...launchFor(input.agent, input.cwd),
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+        filterCwd: input.cwd,
+      });
+    }
+    return undefined;
+  };
+
+  const findSourceSession = async (
+    instanceId: string,
+    workspace: string,
+    agent: string,
+    cwd: string,
+    agentSessionId: string,
+  ): Promise<{ sessionId: string; cwd?: string }> => {
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const result = await scanPage({
+        instanceId,
+        agent,
+        workspace,
+        cwd,
+        ...(cursor ? { cursor } : {}),
+      });
+      if (!result) break;
+      const found = result.sessions.find((session) => session.sessionId === agentSessionId);
+      if (found) {
+        if (typeof found.cwd === "string" && resolvePath(found.cwd) !== resolvePath(cwd)) {
+          throw new RpcError("native-session-workspace-mismatch", "the native session belongs to a different workspace");
+        }
+        return found;
+      }
+      if (!result.nextCursor || result.nextCursor === cursor) break;
+      cursor = result.nextCursor;
+    }
+    throw new RpcError("native-session-not-found", `native session not found: ${agentSessionId}`);
+  };
+
+  const findAttached = (agent: string, cwd: string, agentSessionId: string): { id: string; sessionId: string } | undefined => {
+    const rows = db.transaction((session) => session.all<{ id: string; policy_json: string }>(
+      "SELECT id, policy_json FROM threads WHERE kind = 'direct'",
+    ), "deferred");
+    for (const row of rows) {
+      try {
+        const native = record(record(JSON.parse(row.policy_json)).nativeSession);
+        if ((native.sessionId !== agentSessionId && native.requestedSessionId !== agentSessionId)
+          || native.agent !== agent
+          || typeof native.cwd !== "string"
+          || resolvePath(native.cwd) !== resolvePath(cwd)) continue;
+        return { id: row.id, sessionId: typeof native.sessionId === "string" ? native.sessionId : agentSessionId };
+      } catch {
+        // A malformed policy row must not hide every attachable session.
+      }
+    }
+    return undefined;
+  };
+
   const attachedBySession = (agent: string, cwd: string): Map<string, string> => {
     const rows = db.transaction((session) => session.all<{ id: string; policy_json: string }>(
       "SELECT id, policy_json FROM threads WHERE kind = 'direct'",
@@ -154,28 +220,31 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
     return result;
   };
 
+  const withAttachLock = async <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    const previous = attachLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const current = previous.then(() => gate);
+    attachLocks.set(key, current);
+    await previous;
+    try {
+      return await run();
+    } finally {
+      release();
+      if (attachLocks.get(key) === current) attachLocks.delete(key);
+    }
+  };
+
   ctx.rpc.register(listRpc, async (input) => {
     assertLocalInstance(input.instanceId, localInstance());
     const cwd = workspaceCwd(input.workspace);
-    const scanInput: NativeSessionScanInput = {
+    const result = await scanPage({
       instanceId: input.instanceId,
       agent: input.agent,
       workspace: input.workspace,
       cwd,
       ...(input.cursor ? { cursor: input.cursor } : {}),
-    };
-    let result: AgentSessionListResult | undefined;
-    for (const scanner of extensions?.nativeSessionScannerList() ?? []) {
-      result = await scanner.scan(scanInput);
-      if (result) break;
-    }
-    if (!result && !extensions && engine.listAgentSessions) {
-      result = await engine.listAgentSessions({
-        ...launchFor(input.agent, cwd),
-        ...(input.cursor ? { cursor: input.cursor } : {}),
-        filterCwd: cwd,
-      });
-    }
+    });
     if (!result) {
       return { supported: false, source: "agent" as const, cwd, sessions: [] };
     }
@@ -206,100 +275,91 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
     if (!engine.resumeAgentSession) {
       throw new RpcError("native-sessions-unavailable", "this runtime cannot attach agent-native sessions");
     }
+    const resumeAgentSession = engine.resumeAgentSession;
     const cwd = workspaceCwd(input.workspace);
-    const launch = launchFor(input.agent, cwd);
-    const existing = db.transaction((session) => session.all<{ id: string; policy_json: string }>(
-      "SELECT id, policy_json FROM threads WHERE kind = 'direct'",
-    ), "deferred").find((row) => {
-      try {
-        const policy = record(JSON.parse(row.policy_json));
-        const native = record(policy.nativeSession);
-        return (native.sessionId === input.agentSessionId || native.requestedSessionId === input.agentSessionId)
-          && native.agent === input.agent
-          && typeof native.cwd === "string"
-          && resolvePath(native.cwd) === resolvePath(cwd);
-      } catch {
-        return false;
+    const lockKey = `${input.instanceId}\u0000${input.agent}\u0000${input.workspace}\u0000${input.agentSessionId}`;
+    return withAttachLock(lockKey, async () => {
+      const existing = findAttached(input.agent, cwd, input.agentSessionId);
+      if (existing) {
+        const selected = await ctx.rpc.dispatch("threads.get", {
+          instanceId: input.instanceId,
+          threadId: existing.id,
+        }) as { thread: JsonValue };
+        return { thread: selected.thread, created: false, agentSessionId: existing.sessionId };
       }
-    });
-    if (existing) {
-      const native = record(record(JSON.parse(existing.policy_json)).nativeSession);
-      const selected = await ctx.rpc.dispatch("threads.get", { instanceId: input.instanceId, threadId: existing.id }) as { thread: JsonValue };
-      return {
-        thread: selected.thread,
-        created: false,
-        agentSessionId: typeof native.sessionId === "string" ? native.sessionId : input.agentSessionId,
-      };
-    }
 
-    const created = await ctx.rpc.dispatch("threads.create", {
-      instanceId: input.instanceId,
-      kind: "direct",
-      agent: input.agent,
-      workspace: input.workspace,
-      title: input.title ?? `${input.agent} native session`,
-    }) as { thread: { id: string } };
-    const threadId = created.thread.id;
-    let resumeInput: (EngineSessionInput & { agentSessionId: string }) | undefined;
-    try {
-      const row = db.transaction((session) => session.get<{ id: string; policy_json: string }>(
-        "SELECT id, policy_json FROM threads WHERE id = ?",
-        [threadId],
-      ), "deferred");
-      const member = db.transaction((session) => session.get<{ id: string }>(
-        "SELECT id FROM members WHERE thread_id = ? ORDER BY CASE role WHEN 'lead' THEN 0 ELSE 1 END, id LIMIT 1",
-        [threadId],
-      ), "deferred");
-      if (!row || !member) throw new RpcError("invalid-thread", "new native-session thread has no lead member");
-      const sessionKey = `${threadId}:${member.id}`;
-      resumeInput = {
+      const source = await findSourceSession(input.instanceId, input.workspace, input.agent, cwd, input.agentSessionId);
+      const launch = launchFor(input.agent, cwd);
+      const tempKey = `native-attach:${randomUUID()}`;
+      const resumeInput: EngineSessionInput & { agentSessionId: string } = {
         ...launch,
         ...(input.model ? { model: input.model } : {}),
         ...(input.effort ? { effort: input.effort } : {}),
-        name: sessionKey,
-        logicalSessionId: sessionKey,
-        agentSessionId: input.agentSessionId,
+        name: tempKey,
+        logicalSessionId: tempKey,
+        agentSessionId: source.sessionId,
       };
-      await engine.resumeAgentSession(resumeInput);
-      const verified = await engine.getAgentSessionId?.(resumeInput);
-      const actualId = verified?.agentSessionId;
-      if (!actualId) throw new RpcError("native-session-not-attached", "the agent did not report a resumable session id");
+      try {
+        await resumeAgentSession(resumeInput);
+        const verified = await engine.getAgentSessionId?.(resumeInput);
+        if (verified?.agentSessionId !== source.sessionId) {
+          throw new RpcError("native-session-attach-mismatch", "the agent resumed a different native session");
+        }
+      } finally {
+        await engine.deleteSession?.(resumeInput).catch(() => {});
+      }
+
       const nativeSession: NativeSessionPolicy = {
-        sessionId: actualId,
+        sessionId: source.sessionId,
         requestedSessionId: input.agentSessionId,
         agent: input.agent,
         ...(launch.driver ? { driver: launch.driver } : {}),
         cwd,
         attachedAt: new Date().toISOString(),
       };
-      const policy = { ...record(JSON.parse(row.policy_json)), nativeSession };
-      db.transaction((session) => session.run(
-        "UPDATE threads SET policy_json = ?, updated_at = ? WHERE id = ?",
-        [JSON.stringify(policy), new Date().toISOString(), threadId],
-      ), "immediate");
-      if (input.model || input.effort) {
-        await ctx.rpc.dispatch("threads.switch.set", {
-          instanceId: input.instanceId,
-          threadId,
-          target: {
-            agent: input.agent,
-            ...(input.model ? { model: input.model } : {}),
-            ...(input.effort ? { effort: input.effort } : {}),
+      let threadId: string | undefined;
+      try {
+        const bundle = threads.creation.createBundle({
+          ownerInstanceId: input.instanceId,
+          thread: {
+            kind: "direct",
+            title: input.title ?? `${input.agent} native session`,
+            policy: { nativeSession },
           },
+          workspace: { id: input.workspace },
+          members: [{
+            profile: {
+              ensure: {
+                id: input.agent,
+                name: input.agent,
+                agent: input.agent,
+                driver: launch.driver,
+              },
+            },
+            role: "lead",
+          }],
         });
+        threadId = bundle.thread.id;
+        if (input.model || input.effort) {
+          await ctx.rpc.dispatch("threads.switch.set", {
+            instanceId: input.instanceId,
+            threadId,
+            target: {
+              agent: input.agent,
+              ...(input.model ? { model: input.model } : {}),
+              ...(input.effort ? { effort: input.effort } : {}),
+            },
+          });
+        }
+        const selected = await ctx.rpc.dispatch("threads.get", { instanceId: input.instanceId, threadId }) as { thread: JsonValue };
+        return { thread: selected.thread, created: true, agentSessionId: source.sessionId };
+      } catch (error) {
+        if (threadId) await Promise.resolve(threads.core.delete(threadId, "delete")).catch(() => {});
+        throw error;
       }
-      const selected = await ctx.rpc.dispatch("threads.get", { instanceId: input.instanceId, threadId }) as { thread: JsonValue };
-      return { thread: selected.thread, created: true, agentSessionId: actualId };
-    } catch (error) {
-      if (resumeInput) await engine.deleteSession?.(resumeInput).catch(() => {});
-      await ctx.rpc.dispatch("threads.delete", {
-        instanceId: input.instanceId,
-        threadId,
-        mode: "delete",
-      }).catch(() => {});
-      throw error;
-    }
+    });
   });
+
   if (extensions) {
     ctx.effect(() => extensions.registerNativeSessionScanner({
       id: "core:engine",
@@ -317,4 +377,4 @@ export const nativeSessionsPlugin: KernelPlugin<NativeSessionsPluginOptions> = (
   }
 };
 
-nativeSessionsPlugin.inject = ["rpc", "db", "runtimeEngine"];
+nativeSessionsPlugin.inject = ["rpc", "db", "runtimeEngine", "threads"];

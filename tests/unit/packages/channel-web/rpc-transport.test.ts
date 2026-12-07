@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { request as httpRequest } from "node:http";
 
 import { WebSocket } from "ws";
 import { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
@@ -26,6 +27,10 @@ async function kernelWithEcho() {
     ctx.rpc.register(
       defineRpc("plugin.acme.echo", "acme", s.object({ text: s.string() }), s.object({ text: s.string() })),
       (input) => ({ text: input.text }),
+    );
+    ctx.rpc.register(
+      defineRpc("plugin.attachments.upload", "attachments", s.object({ contentBase64: s.string() }), s.object({ size: s.number() })),
+      (input) => ({ size: input.contentBase64.length }),
     );
   };
   echo.inject = ["rpc"];
@@ -59,6 +64,39 @@ test("POST /api/rpc reaches core and hot-pluggable Cordis RPCs", async () => {
       body: JSON.stringify({ name: "plugin.acme.echo", input: { text: "hi" } }),
     });
     expect(await echo.json()).toEqual({ ok: true, data: { text: "hi" } });
+  } finally {
+    await server.close();
+    await kernel.stop();
+  }
+});
+
+test("POST /api/rpc enforces a streaming limit and only raises it for attachment uploads", async () => {
+  const kernel = await kernelWithEcho();
+  const server = await startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, terminal: { enabled: false } },
+    port: 0,
+    control: control() as never,
+    rpcGateway: createRpcGateway({ rpc: kernel.rpc }),
+  });
+  const host = `127.0.0.1:${server.port}`;
+  const postChunked = (body: string): Promise<{ status: number; text: string }> => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port: server.port, path: "/api/rpc", method: "POST", headers: { "content-type": "application/json", host } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString() }));
+    });
+    req.on("error", reject);
+    req.write(body.slice(0, 64 * 1024));
+    req.write(body.slice(64 * 1024));
+    req.end();
+  });
+  try {
+    const ordinary = await postChunked(JSON.stringify({ name: "plugins.list", input: {}, padding: "x".repeat(3 * 1024 * 1024) }));
+    expect(ordinary.status).toBe(413);
+
+    const upload = await postChunked(JSON.stringify({ name: "plugin.attachments.upload", input: { contentBase64: "x".repeat(3 * 1024 * 1024) } }));
+    expect(upload.status).toBe(200);
+    expect(JSON.parse(upload.text)).toMatchObject({ ok: true, data: { size: 3 * 1024 * 1024 } });
   } finally {
     await server.close();
     await kernel.stop();

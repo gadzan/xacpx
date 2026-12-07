@@ -1,4 +1,4 @@
-import { defineRpc, s } from "@ganglion/xacpx-relay-protocol";
+import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 
 import type { Context } from "../context.js";
 import type { KernelExtensionRegistry, UsageExtensionInput, UsageSnapshot } from "../extensions.js";
@@ -57,7 +57,8 @@ function readLatestUsage(db: DbService, input: UsageExtensionInput): UsageSnapsh
   const rows = db.transaction((session) => session.all<TraceRow>(
     `SELECT seq, turn_id, payload_json, created_at FROM events
      WHERE thread_id = ? AND kind = 'trace'${input.runId ? " AND turn_id = ?" : ""}
-     ORDER BY seq DESC LIMIT 400`,
+       AND payload_json LIKE '%prompt.usage%'
+     ORDER BY seq DESC LIMIT 100`,
     input.runId ? [input.threadId, input.runId] : [input.threadId],
   ), "deferred");
   for (const row of rows) {
@@ -113,16 +114,22 @@ export const usagePlugin: KernelPlugin<UsagePluginOptions> = (ctx, options) => {
       instanceId: input.instanceId,
       threadId: input.threadId,
     }) as { thread: { id: string } };
+    if (input.runId) {
+      const runId = input.runId;
+      const owned = db.transaction((session) => session.get<{ id: string }>(
+        "SELECT id FROM turns WHERE id = ? AND thread_id = ?",
+        [runId, thread.thread.id],
+      ), "deferred");
+      if (!owned) throw new RpcError("not-found", "run does not belong to this thread");
+    }
     const extensionInput: UsageExtensionInput = {
       instanceId: input.instanceId,
       threadId: thread.thread.id,
       ...(input.runId ? { runId: input.runId } : {}),
     };
-    for (const calculator of extensions?.usageCalculatorList() ?? []) {
-      const usage = await calculator.calculate(extensionInput);
-      if (usage) return { usage };
-    }
-    const usage = readLatestUsage(db, extensionInput);
+    const usage = extensions
+      ? await extensions.calculateUsage(extensionInput)
+      : readLatestUsage(db, extensionInput);
     return usage ? { usage } : {};
   });
 };

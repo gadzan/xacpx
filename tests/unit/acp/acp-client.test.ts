@@ -107,6 +107,12 @@ async function handle(message) {
       const sessionId = "acp-" + nextSession++;
       sessions.set(sessionId, { cwd: params.cwd, title: "Session " + sessionId });
       respond(id, { sessionId, modes, configOptions: [modelOption, effortOption] });
+      if (params._meta?.advertiseCommands) {
+        update(sessionId, {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "review", description: "Review", input: { hint: "path" }, _meta: { kind: "skill" } }],
+        });
+      }
       return;
     }
     case "session/load":
@@ -648,6 +654,28 @@ describe("AcpClient", () => {
     expect(log.some((message) => message.method === "session/cancel")).toBe(true);
     expect(log.some((message) => message.handlerError)).toBe(false);
   }, 20_000);
+});
+
+test("forwards initial available_commands_update advertisements during newSession", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: { advertiseCommands: true },
+  } as never);
+  for (let index = 0; index < 100 && !seen.some((event) => event.type === "status" && event.tag === "commands"); index += 1) {
+    await Bun.sleep(10);
+  }
+  const commands = seen.find((event) => event.type === "status" && event.tag === "commands");
+  expect(commands).toMatchObject({
+    type: "status",
+    tag: "commands",
+    availableCommands: [{ name: "review", description: "Review", hasInput: true, kind: "skill" }],
+  });
 });
 
 test("maps available command skill metadata and usage token breakdown", () => {

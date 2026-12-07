@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import type { EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
 import { rememberAgentCommands } from "../../kernel/agent-command-cache";
+import { validateTurnAttachmentPaths } from "../attachment-guard";
 import { getAgentTemplate } from "../../config/agent-templates";
 import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command";
 import type { AppConfig } from "../../config/types";
@@ -171,6 +172,21 @@ export class TurnScheduler {
     const stopHeartbeat = this.heartbeat(claim);
     this.emitLatest(info.thread);
     try {
+      const media = info.input.media === undefined ? [] : Array.isArray(info.input.media) ? info.input.media : [info.input.media];
+      if (media.length > 0) {
+        const pluginHost = this.options.ctx.get("plugins", false) as { storageDir(id: string): string } | undefined;
+        await validateTurnAttachmentPaths({
+          attachments: media.map((item) => ({
+            filePath: item.filePath,
+            ...(item.fileName ? { filename: item.fileName } : {}),
+            mimeType: item.mimeType,
+            kind: item.type,
+          })),
+          threadId: info.thread.id,
+          workspaceCwd: info.input.cwd,
+          managedRoot: pluginHost?.storageDir("plugin-attachments"),
+        });
+      }
       if (info.nativeAgentSessionId && info.runtime.resumeAgentSession) {
         await info.runtime.resumeAgentSession({ ...info.input, agentSessionId: info.nativeAgentSessionId });
       } else {
@@ -254,7 +270,9 @@ export class TurnScheduler {
       const payload = messagePayload(db, foundTurn.id);
       const metadata = recordValue(payload.metadata);
       const target = { ...recordValue(thread.switchTarget), ...recordValue(metadata.target) };
-      const sessionId = `${thread.id}:${work.member_id}`;
+      const sessionId = thread.clearEpoch > 0
+        ? `${thread.id}:${work.member_id}:clear:${thread.clearEpoch}`
+        : `${thread.id}:${work.member_id}`;
       const media = (Array.isArray(metadata.attachments) ? metadata.attachments : []).flatMap((value) => {
         const attachment = recordValue(value);
         if (typeof attachment.filePath !== "string" || typeof attachment.mimeType !== "string") return [];
@@ -383,7 +401,7 @@ export class TurnScheduler {
   private recordStream(info: ExecutionContext, event: unknown): void {
     const stream = recordValue(event);
     if (stream.type === "prompt.commands" && Array.isArray(stream.commands)) {
-      rememberAgentCommands(info.input.agent, info.input.cwd, stream.commands as AgentCommand[]);
+      rememberAgentCommands(info.instanceId, info.input.agent, info.input.cwd, stream.commands as AgentCommand[]);
     }
     if (stream.type === "interaction") {
       const payload = this.interactionPayload(info, recordValue(stream.interaction));
@@ -411,10 +429,12 @@ export class TurnScheduler {
   private async cancelRuntime(info: { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<void> {
     if (!this.options.runtime?.cancel) return;
     try {
+      const base = info.memberId ? `${info.thread.id}:${info.memberId}` : info.thread.id;
+      const sessionId = info.thread.clearEpoch > 0 ? `${base}:clear:${info.thread.clearEpoch}` : base;
       await this.options.runtime.cancel({
         agent: info.profileAgent ?? "codex", driver: info.driver, cwd: info.cwd ?? process.cwd(),
-        name: info.memberId ? `${info.thread.id}:${info.memberId}` : info.thread.id,
-        logicalSessionId: info.memberId ? `${info.thread.id}:${info.memberId}` : info.thread.id,
+        name: sessionId,
+        logicalSessionId: sessionId,
       });
     } catch (error) { this.options.ctx.logger.debug(error); }
   }
