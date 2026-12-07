@@ -99,6 +99,20 @@ test("POST /api/rpc enforces a streaming limit and only raises it for attachment
     const ordinary = await postChunked(JSON.stringify({ name: "plugins.list", input: {}, padding: "x".repeat(3 * 1024 * 1024) }));
     expect(ordinary.status).toBe(413);
 
+    const substringBypass = await postChunked(JSON.stringify({
+      name: "settings.update",
+      input: { value: `plugin.attachments.upload${"A".repeat(3 * 1024 * 1024)}` },
+    }));
+    expect(substringBypass.status).toBe(413);
+
+    const nestedName = await postChunked(JSON.stringify({
+      input: { name: "plugin.attachments.upload", padding: "x".repeat(3 * 1024 * 1024) },
+    }));
+    expect(nestedName.status).toBe(413);
+
+    const shadowedName = await postChunked(`{"name":"plugin.attachments.upload","input":{"contentBase64":"${"x".repeat(3 * 1024 * 1024)}"},"name":"settings.update"}`);
+    expect(shadowedName.status).toBe(413);
+
     const uploadBody = JSON.stringify({ name: "plugin.attachments.upload", input: { contentBase64: "x".repeat(3 * 1024 * 1024) } });
     const uploadResponse = await server.local.app.request(`http://${host}/api/rpc`, {
       method: "POST",

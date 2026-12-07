@@ -191,6 +191,54 @@ test("failing third-party enhancements fall back while validators stay fail-clos
   }
 });
 
+test("disabling a plugin removes only its own extension, not a same-id replacement", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-capability-extension-identity-"));
+  const makeExtension = (label: string, rendered: string, priority: number) => Object.assign((ctx: Context) => {
+    ctx.kernelExtensions.registerAttachmentPreview({
+      id: "acme:shared-preview",
+      priority,
+      preview() { return { mimeType: "text/plain", content: Buffer.from(`${label}:${rendered}`) }; },
+    });
+  }, { inject: ["kernelExtensions"] });
+  const boot = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: root,
+    dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    plugins: [
+      { id: "acme-a", name: "Acme A", version: "1.0.0", component: makeExtension("a", "from-a", 100) },
+      { id: "acme-b", name: "Acme B", version: "1.0.0", component: makeExtension("b", "from-b", 200) },
+    ],
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+  });
+  try {
+    await boot.plugins.set("acme-a", true);
+    await boot.plugins.set("acme-b", true);
+    const threadId = await createThread(boot);
+    const uploaded = await upload(boot, threadId, "identity.txt");
+    const read = async () => {
+      const result = await boot.rpc.dispatch("plugin.attachments.read", {
+        instanceId: INSTANCE, threadId, attachmentId: uploaded.id,
+      }) as { contentBase64: string };
+      return Buffer.from(result.contentBase64, "base64").toString();
+    };
+    expect(await read()).toBe("b:from-b");
+    await boot.plugins.set("acme-a", false);
+    expect(await read()).toBe("b:from-b");
+    await boot.plugins.set("acme-b", false);
+    expect(await read()).toBe("hello:identity.txt");
+  } finally {
+    await boot.stop();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
+  }
+});
+
 test("third-party extensions can validate attachments and replace previews, scanners and usage", async () => {
   const root = mkdtempSync(join(tmpdir(), "xacpx-capability-extensions-"));
   const calls = { validate: 0, preview: 0, scan: 0, usage: 0 };

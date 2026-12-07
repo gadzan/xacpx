@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,6 +66,37 @@ test("cold start reads the attributed command snapshot without a prompt", async 
     ]);
   } finally {
     await second.stop();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
+  }
+});
+
+test("a corrupt command cache is ignored instead of blocking startup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-agent-commands-corrupt-"));
+  mkdirSync(join(root, "runtime"), { recursive: true });
+  writeFileSync(join(root, "runtime", "agent-commands.json"), "{ not json");
+  const boot = await bootXacpxKernel({
+    instanceId: INSTANCE, stateDir: root, dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: root }],
+    runtime: {
+      createEngine: () => ({
+        start() {},
+        async dispose() {},
+        async prompt() { return { text: "ok" }; },
+        async cancel() { return { cancelled: true, message: "cancelled" }; },
+      }),
+    },
+    capabilityProbe: async () => ({ ok: true, models: [], efforts: [], effortKnown: false }),
+    schedulerPlugin: false, mcpPlugin: false, marketPlugin: false, webShellPlugin: false,
+  });
+  try {
+    const capabilities = await boot.rpc.dispatch("runtime.capabilities.get", {
+      instanceId: INSTANCE, agent: "codex", workspace: "home",
+    }) as { commands: { items?: Array<Record<string, unknown>> } };
+    expect(capabilities.commands.items).toBeUndefined();
+  } finally {
+    await boot.stop();
     for (let attempt = 0; attempt < 20; attempt += 1) {
       try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
     }

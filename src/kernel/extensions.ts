@@ -168,17 +168,18 @@ export class KernelExtensionRegistry extends Service {
 
   private add<T extends { id: string; priority?: number }>(entries: Array<ExtensionEntry<T>>, extension: T): () => void {
     const caller = ((this as unknown as Record<symbol, Context>)[symbols.caller] ?? this.ctx) as Context;
+    const entry = { extension, priority: extension.priority ?? 0 };
     let active = true;
     const remove = (): void => {
       if (!active) return;
       active = false;
-      const existing = entries.findIndex((entry) => entry.extension.id === extension.id);
-      if (existing >= 0) entries.splice(existing, 1);
+      const index = entries.indexOf(entry);
+      if (index >= 0) entries.splice(index, 1);
     };
     const effect = caller.effect(() => {
-      const existing = entries.findIndex((entry) => entry.extension.id === extension.id);
+      const existing = entries.findIndex((candidate) => candidate.extension.id === extension.id);
       if (existing >= 0) entries.splice(existing, 1);
-      entries.push({ extension, priority: extension.priority ?? 0 });
+      entries.push(entry);
       entries.sort((left, right) => right.priority - left.priority);
       return remove;
     }, `kernel-extension:${extension.id}`);

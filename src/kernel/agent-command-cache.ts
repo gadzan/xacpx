@@ -74,7 +74,9 @@ export async function loadAgentCommandCache(path: string): Promise<void> {
       });
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.warn(`[agent-command-cache] ignoring an unreadable command cache: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 

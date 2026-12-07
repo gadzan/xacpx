@@ -24,6 +24,10 @@ async function kernelWithEcho() {
       defineRpc("plugin.acme.echo", "acme", s.object({ text: s.string() }), s.object({ text: s.string() })),
       (input) => ({ text: input.text }),
     );
+    ctx.rpc.register(
+      defineRpc("plugin.attachments.upload", "acme", s.object({ contentBase64: s.string() }), s.object({ size: s.number() })),
+      (input) => ({ size: input.contentBase64.length }),
+    );
   };
   echo.inject = ["rpc"];
   kernel.plugins.register({ id: "acme", name: "Acme", version: "1.0.0", component: echo });
@@ -97,6 +101,48 @@ test("POST /api/instances/:id/rpc forwards { name, input } through the connector
     });
     expect(await response.json()).toEqual({ ok: true, data: { text: "hi" } });
     expect(calls).toEqual([{ instanceId, type: RELAY_RPC_REQUEST_TYPE, payload: { name: "plugin.acme.echo", input: { text: "hi" } } }]);
+  } finally {
+    await kernel.stop();
+  }
+});
+
+test("POST /api/instances/:id/rpc enforces the stream limit unless the top-level name is an attachment upload", async () => {
+  const kernel = await kernelWithEcho();
+  const rpc = createRpcGateway({ rpc: kernel.rpc });
+  const { app, login, pair } = await makeApp(rpc);
+  try {
+    const cookie = await login();
+    const instanceId = await pair(cookie, "pc");
+    const postChunked = async (body: string): Promise<Response> => {
+      const bytes = new TextEncoder().encode(body);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 64 * 1024));
+          controller.enqueue(bytes.slice(64 * 1024));
+          controller.close();
+        },
+      });
+      return app.request(`/api/instances/${instanceId}/rpc`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: stream,
+        duplex: "half",
+      } as RequestInit);
+    };
+
+    const substring = await postChunked(JSON.stringify({
+      name: "settings.update",
+      input: { value: `plugin.attachments.upload${"A".repeat(3 * 1024 * 1024)}` },
+    }));
+    expect(substring.status).toBe(413);
+
+    const upload = await app.request(`/api/instances/${instanceId}/rpc`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ name: "plugin.attachments.upload", input: { contentBase64: "x".repeat(3 * 1024 * 1024) } }),
+    });
+    expect(upload.status).toBe(200);
+    expect(await upload.json()).toEqual({ ok: true, data: { size: 3 * 1024 * 1024 } });
   } finally {
     await kernel.stop();
   }
