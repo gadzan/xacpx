@@ -197,6 +197,26 @@
 /* Brand gradient — logo only. */
 :root { --brand-from: #4F9BF5; --brand-to: #69D689; }
 
+/* Semantic color aliases consumed by the Thread workbench components.
+   Declared on both :root and .dark so dark mode re-resolves each rgb(var(--c-*))
+   against the dark channel overrides above instead of inheriting light values. */
+:root,
+.dark {
+  --bg: rgb(var(--c-bg));
+  --surface: rgb(var(--c-surface));
+  --surface-2: rgb(var(--c-surface-2));
+  --raised: rgb(var(--c-raised));
+  --border: var(--hairline-strong);
+  --fg: rgb(var(--c-fg));
+  --fg-muted: rgb(var(--c-fg-muted));
+  --accent: rgb(var(--c-accent));
+  --on-accent: rgb(var(--c-on-accent));
+  --danger: rgb(var(--c-danger-text));
+  --success: rgb(var(--c-run));
+  --warning: rgb(var(--c-warn));
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 html, body, #app { height: 100%; }
 /* Off-canvas drawers (translate-x-full) live off the viewport edges; clip the page so
    they can't add horizontal scroll on mobile. The app is a fixed-height SPA whose real
