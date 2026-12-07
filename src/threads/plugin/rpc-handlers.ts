@@ -5,8 +5,9 @@ import type { Context } from "../../kernel/context";
 import type { DbService, DbSession } from "../db";
 import { toThread, toTurn, type TurnRow } from "../rows";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
+import { validateTurnAttachmentPaths } from "../attachment-guard";
 import type { Thread, ThreadService } from "../types";
-import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, members, recordValue } from "./store";
+import { appendEvent, attempts, decodeTurnCursor, encodeTurnCursor, firstProfileId, interactionEvent, interactionEvents, latestEvent, listThreadEvents, listTraceEvents, memberProfileRows, messageEvent, profile, queueItems, turn, turnByRequest, workItems, members, recordValue, workspace } from "./store";
 import { toRpcAttempt, toRpcEvent, toRpcInteraction, toRpcMember, toRpcPolicy, toRpcThread, toRpcTurn, toRpcWorkItem, threadInstance, type InteractionPayload } from "./protocol";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import type { TurnScheduler } from "./turn-scheduler";
@@ -210,9 +211,9 @@ export class ThreadRpcHandlers {
       revision: thread.revision,
     };
   }
-  private sendTurn(input: CoreRpcInput<"turns.send">): CoreRpcOutput<"turns.send"> {
+  private async sendTurn(input: CoreRpcInput<"turns.send">): Promise<CoreRpcOutput<"turns.send">> {
     const thread = this.requireThread(input.threadId, input.instanceId);
-    if (input.attachments?.some((attachment) => !attachment.filePath)) throw new RpcError("invalid-attachment", "attachment has no readable filePath");
+    await this.validateAttachments(thread, input.attachments);
     const switchTarget = recordValue(thread.switchTarget);
     const target = this.normalizeTarget(input.target ?? (typeof switchTarget.agent === "string" ? switchTarget as SwitchTarget : undefined));
     const member = this.sendMember(thread, target);
@@ -240,6 +241,23 @@ export class ThreadRpcHandlers {
       turn: toRpcTurn(foundTurn, event.id === undefined ? undefined : String(event.id)),
       event: toRpcEvent(event),
     };
+  }
+  private async validateAttachments(thread: Thread, attachments: CoreRpcInput<"turns.send">["attachments"]): Promise<void> {
+    if (!attachments || attachments.length === 0) return;
+    const ws = this.deps.db.transaction((db) => workspace(db, thread.workspaceId), "deferred");
+    if (!ws) throw new RpcError("invalid-attachment", "thread workspace is unavailable");
+    await validateTurnAttachmentPaths({
+      attachments: attachments.map((attachment) => ({
+        ...(attachment.filePath ? { filePath: attachment.filePath } : {}),
+        filename: attachment.filename,
+        mimeType: attachment.mimeType,
+        kind: attachment.kind,
+        size: attachment.size,
+      })),
+      threadId: thread.id,
+      workspaceCwd: ws.path,
+      managedRoot: (this.deps.ctx.get("plugins", false) as { storageDir(id: string): string } | undefined)?.storageDir("plugin-attachments"),
+    });
   }
   private async cancelTurn(input: CoreRpcInput<"turns.cancel">): Promise<CoreRpcOutput<"turns.cancel">> {
     const thread = this.requireThread(input.threadId, input.instanceId);

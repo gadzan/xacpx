@@ -8,8 +8,11 @@ import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
 import type { ConfigStore } from "../config/config-store";
 import { createAcpxAgentRegistryLoader } from "../transport/agent-registry";
-import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult } from "../transport/types";
+import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult, AgentCommand } from "../transport/types";
 import { createAgentCapabilityProbe } from "./agent-capability-probe";
+import { cachedAgentCommands, loadAgentCommandCache, rememberAgentCommands } from "./agent-command-cache";
+import { kernelExtensionsPlugin } from "./extensions";
+import type { EngineSessionInput } from "../bridge/engine/runtime-engine-contract";
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
@@ -18,11 +21,12 @@ import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
 import {
   BUILTIN_PLUGIN_STATE_FILE,
-  OFFICIAL_BOT_PLUGIN_IDS,
   loadBuiltinPluginState,
   officialBotPluginDefinitions,
   persistBuiltinPluginEnabled,
 } from "./plugins/bot-lego/index";
+import { officialCapabilityPluginDefinitions } from "./plugins/capabilities/index";
+import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
 import { webShellPlugin, type WebShellPluginOptions } from "./plugins/web-shell-plugin";
@@ -174,6 +178,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   const disabledOfficialPlugins = persistBuiltinPlugins
     ? await loadBuiltinPluginState(builtinPluginStatePath)
     : new Set<string>();
+  await loadAgentCommandCache(join(stateDir, "runtime", "agent-commands.json"));
 
   let gateway: KernelRpcGateway | undefined;
   let channels: ChannelBridge | undefined;
@@ -191,7 +196,12 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let alignLegacyThreads: ((instanceId: string) => void) | undefined;
 
   const kernel = await createXacpxKernel({
-    ...(options.runtime ? { runtime: options.runtime } : {}),
+    runtime: {
+      ...(options.runtime ?? {}),
+      onAgentCommands: options.runtime?.onAgentCommands ?? ((input: EngineSessionInput, commands: AgentCommand[]) => {
+        rememberAgentCommands(currentInstanceId, input.agent, input.cwd, commands);
+      }),
+    },
     storage: { rootDir: join(stateDir, "plugin-data"), ephemeral: dbPath === ":memory:" },
     setup: async (ctx: Context) => {
       await ctx.plugin(DbPlugin, { path: dbPath });
@@ -202,7 +212,15 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         runtimeRoot: stateDir,
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
-      const officialPlugins = officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId });
+      await ctx.plugin(kernelExtensionsPlugin, {});
+      const officialPlugins = [
+        ...officialBotPluginDefinitions({ getInstanceId: () => currentInstanceId }),
+        ...officialCapabilityPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          ...(config ? { config } : {}),
+          runtimeRoot: stateDir,
+        }),
+      ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
       for (const definition of officialPlugins) {
         if (!disabledOfficialPlugins.has(definition.id)) await ctx.plugins.set(definition.id, true);
@@ -210,7 +228,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       // Without the market block, persist explicit enable/disable changes here.
       if (options.marketPlugin === false && persistBuiltinPlugins) {
         ctx.plugins.onChange(async (plugin) => {
-          if (OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id)) {
+          if (OFFICIAL_PLUGIN_IDS.has(plugin.id)) {
             await persistBuiltinPluginEnabled(builtinPluginStatePath, plugin.id, plugin.enabled);
           }
         });
@@ -298,6 +316,9 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...(options.capabilityProbe || config
           ? { probe: options.capabilityProbe ?? createAgentCapabilityProbe({ instanceId: currentInstanceId, config, runtimeRoot: stateDir, loadAgentRegistry }) }
           : {}),
+        commands: (input: { agent: string; cwd: string }) => {
+          return cachedAgentCommands(currentInstanceId, input.agent, input.cwd)?.commands;
+        },
         status: localStatus,
       };
       const filesOptions = {
@@ -429,7 +450,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       };
 
       for (const definition of options.plugins ?? []) {
-        if (!OFFICIAL_BOT_PLUGIN_IDS.has(definition.id)) ctx.plugins.register(definition);
+        if (!OFFICIAL_PLUGIN_IDS.has(definition.id)) ctx.plugins.register(definition);
       }
 
       const pluginQueues = new Map<string, Promise<void>>();

@@ -1,3 +1,5 @@
+export { attachmentsPlugin } from "./attachments-plugin.js";
+export type { AttachmentsPluginOptions } from "./attachments-plugin.js";
 export { desktopPlugin } from "./desktop-plugin.js";
 export type { DesktopHost, DesktopPluginOptions, DesktopStream } from "./desktop-plugin.js";
 export { filesPlugin } from "./files-plugin.js";
@@ -5,6 +7,8 @@ export type { FilesPluginOptions } from "./files-plugin.js";
 export { McpPlugin } from "./mcp-plugin.js";
 export type { McpToolContext, McpToolHandler, McpToolResult, McpToolSpec } from "./mcp-plugin.js";
 export { pluginMarket } from "./market-plugin.js";
+export { nativeSessionsPlugin } from "./native-sessions-plugin.js";
+export type { NativeSessionsPluginOptions } from "./native-sessions-plugin.js";
 export type {
   InstalledPluginInfo,
   InstalledPluginRecord,
@@ -25,6 +29,8 @@ export { schedulerPlugin } from "./scheduler-plugin.js";
 export type { ScheduleTrigger, SchedulerPluginOptions } from "./scheduler-plugin.js";
 export { settingsPlugin } from "./settings-plugin.js";
 export type { SettingsPluginOptions, SettingsScope, SettingsStore } from "./settings-plugin.js";
+export { usagePlugin } from "./usage-plugin.js";
+export type { UsagePluginOptions } from "./usage-plugin.js";
 export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";
@@ -62,7 +68,7 @@ export interface BuiltinBlocksOptions {
   settings?: SettingsPluginOptions;
 }
 
-/** Compose the seven built-in blocks on one kernel context; omitted blocks stay unloaded. */
+/** Compose the built-in blocks on one kernel context; omitted blocks stay unloaded. */
 export async function installBuiltinBlocks(
   ctx: Context,
   options: BuiltinBlocksOptions,

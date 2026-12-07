@@ -55,11 +55,89 @@ export const GLOBAL_MAX_FAILURES = 200;
 
 const RELAY_RPC_REQUEST_TYPE = "rpc.unified";
 const PLUGIN_ASSET_REQUEST_TYPE = "plugin.web.asset";
-const RPC_MAX_BODY_BYTES = 16 * 1024 * 1024;
+const RPC_MAX_BODY_BYTES = 2 * 1024 * 1024;
+const ATTACHMENT_RPC_MAX_BYTES = 24 * 1024 * 1024;
+const ATTACHMENT_RPC_MARKER = "plugin.attachments.upload";
+const RPC_PREFIX_MAX_BYTES = 64 * 1024;
+const PLUGIN_ASSET_MAX_BYTES = 16 * 1024 * 1024;
 const WEB_SHELL_MAX_BODY_BYTES = 24 * 1024 * 1024;
 const WEB_SHELL_MAX_ASSET_BYTES = 16 * 1024 * 1024;
 const WEB_SHELL_MAX_BASE64_LENGTH = 4 * Math.ceil(WEB_SHELL_MAX_ASSET_BYTES / 3);
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+class BodyTooLargeError extends Error {}
+
+interface TopLevelNameScanner {
+  feed(bytes: Uint8Array): void;
+  name: string | undefined;
+}
+
+/** Strictly reads only a depth-1 string value of a top-level `name` key. */
+function createTopLevelNameScanner(): TopLevelNameScanner {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let token: number[] | undefined;
+  let pending: number[] | undefined;
+  let currentKey: string | undefined;
+  let name: string | undefined;
+  const decode = (raw: number[]): unknown => {
+    try { return JSON.parse(Buffer.from(raw).toString("utf8")) as unknown; } catch { return undefined; }
+  };
+  const consumePending = (next: number): void => {
+    if (!pending) return;
+    const decoded = decode(pending);
+    if (next === 0x3a) {
+      currentKey = depth === 1 && typeof decoded === "string" ? decoded : undefined;
+    } else {
+      if (depth === 1 && currentKey === "name" && typeof decoded === "string") name = decoded;
+      currentKey = undefined;
+    }
+    pending = undefined;
+  };
+  return {
+    get name() { return name; },
+    feed(bytes) {
+      for (const byte of bytes) {
+        if (inString) {
+          token!.push(byte);
+          if (escaped) escaped = false;
+          else if (byte === 0x5c) escaped = true;
+          else if (byte === 0x22) {
+            inString = false;
+            pending = token;
+            token = undefined;
+          }
+          continue;
+        }
+        if (byte === 0x22) {
+          consumePending(byte);
+          inString = true;
+          token = [byte];
+          continue;
+        }
+        if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) continue;
+        if (byte === 0x3a) { consumePending(byte); continue; }
+        if (byte === 0x2c || byte === 0x7d || byte === 0x5d) {
+          consumePending(byte);
+          if (depth === 1) currentKey = undefined;
+          if (byte !== 0x2c) depth = Math.max(0, depth - 1);
+          continue;
+        }
+        if (byte === 0x7b || byte === 0x5b) {
+          consumePending(byte);
+          if (depth === 1) currentKey = undefined;
+          depth += 1;
+        }
+      }
+    },
+  };
+}
+
+function isAttachmentUpload(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    && (value as { name?: unknown }).name === ATTACHMENT_RPC_MARKER;
+}
 
 function rewritePluginAsset(asset: unknown, prefix: string): unknown {
   if (typeof asset !== "string" || !asset.startsWith("/api/plugins/")) return asset;
@@ -139,6 +217,46 @@ async function readLimitedText(c: Context, maxBytes: number): Promise<string | n
   } finally {
     reader.releaseLock();
   }
+}
+
+async function readRpcRequest(c: Context): Promise<{ name: string; input?: unknown } | null> {
+  const body = c.req.raw.body;
+  if (!body) return null;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  const prefix = new Uint8Array(RPC_PREFIX_MAX_BYTES);
+  const scanner = createTopLevelNameScanner();
+  let prefixLength = 0;
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (prefixLength < RPC_PREFIX_MAX_BYTES) {
+        const slice = value.subarray(0, RPC_PREFIX_MAX_BYTES - prefixLength);
+        prefix.set(slice, prefixLength);
+        prefixLength += slice.byteLength;
+        scanner.feed(slice);
+      }
+      const limit = scanner.name === ATTACHMENT_RPC_MARKER ? ATTACHMENT_RPC_MAX_BYTES : RPC_MAX_BODY_BYTES;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new BodyTooLargeError();
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks, total).toString("utf8")) as unknown;
+  } catch {
+    return null;
+  }
+  if (total > RPC_MAX_BODY_BYTES && !isAttachmentUpload(parsed)) throw new BodyTooLargeError();
+  return isUnifiedRpcRequest(parsed) ? parsed : null;
 }
 
 function isUnifiedRpcRequest(body: unknown): body is { name: string; input?: unknown } {
@@ -593,8 +711,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (tooLarge(c.req.header("content-length"))) {
       return c.json({ error: "payload-too-large" }, 413);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { instanceId?: unknown; name?: unknown; input?: unknown };
-    if (!isUnifiedRpcRequest(body)) {
+    const body = await readRpcRequest(c).catch((error) => {
+      if (error instanceof BodyTooLargeError) return "too-large" as const;
+      throw error;
+    });
+    if (body === "too-large") return c.json({ error: "payload-too-large" }, 413);
+    if (!body) {
       return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
     }
     const request = body as { name: string; input?: unknown; instanceId?: unknown };
@@ -627,8 +749,12 @@ export function createApp(deps: AppDeps): Hono<Vars> {
     if (tooLarge(c.req.header("content-length"))) {
       return c.json({ error: "payload-too-large" }, 413);
     }
-    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; input?: unknown };
-    if (!isUnifiedRpcRequest(body)) {
+    const body = await readRpcRequest(c).catch((error) => {
+      if (error instanceof BodyTooLargeError) return "too-large" as const;
+      throw error;
+    });
+    if (body === "too-large") return c.json({ error: "payload-too-large" }, 413);
+    if (!body) {
       return c.json({ ok: false, error: "invalid-request", code: "invalid-request" }, 400);
     }
     return c.json(rewritePluginMarketAssets(await forwardUnifiedRpc(deps.gateway, instance.id, body), body.name, instance.id));
@@ -658,7 +784,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
         return c.json({ error: typeof result.error === "string" ? result.error : code }, code === "invalid-plugin-asset" ? 403 : 404);
       }
       const body = Buffer.from(result.bodyBase64, "base64");
-      if (body.byteLength > RPC_MAX_BODY_BYTES) return c.json({ error: "plugin-asset-too-large" }, 413);
+      if (body.byteLength > PLUGIN_ASSET_MAX_BYTES) return c.json({ error: "plugin-asset-too-large" }, 413);
       c.header("Cache-Control", "no-store");
       c.header("X-Content-Type-Options", "nosniff");
       return c.body(new Uint8Array(body) as Uint8Array<ArrayBuffer>, 200, { "Content-Type": result.contentType });
@@ -818,7 +944,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
 
 function tooLarge(header: string | undefined): boolean {
   const length = Number(header);
-  return Number.isFinite(length) && length > RPC_MAX_BODY_BYTES;
+  return Number.isFinite(length) && length > ATTACHMENT_RPC_MAX_BYTES;
 }
 
 function validPushMaterial(p256dh: string, auth: string): boolean {

@@ -10,8 +10,125 @@ import { hostHeaderAllowed, jsonContentType, originAllowed, tokensMatch } from "
 
 export const SESSION_COOKIE = "xacpx_web_session";
 const LOCAL_ACCOUNT = "local";
-const RPC_BODY_MAX_BYTES = 16 * 1024 * 1024;
+const RPC_BODY_MAX_BYTES = 2 * 1024 * 1024;
+const ATTACHMENT_RPC_MAX_BYTES = 24 * 1024 * 1024;
+const ATTACHMENT_RPC_MARKER = "plugin.attachments.upload";
+const RPC_PREFIX_MAX_BYTES = 64 * 1024;
 const WEB_ASSET_MAX_BYTES = 16 * 1024 * 1024;
+
+class BodyTooLargeError extends Error {}
+
+interface TopLevelNameScanner {
+  feed(bytes: Uint8Array): void;
+  name: string | undefined;
+}
+
+/** Strictly reads only a depth-1 string value of a top-level `name` key. */
+function createTopLevelNameScanner(): TopLevelNameScanner {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let token: number[] | undefined;
+  let pending: number[] | undefined;
+  let currentKey: string | undefined;
+  let name: string | undefined;
+  const decode = (raw: number[]): unknown => {
+    try { return JSON.parse(Buffer.from(raw).toString("utf8")) as unknown; } catch { return undefined; }
+  };
+  const consumePending = (next: number): void => {
+    if (!pending) return;
+    const decoded = decode(pending);
+    if (next === 0x3a) {
+      currentKey = depth === 1 && typeof decoded === "string" ? decoded : undefined;
+    } else {
+      if (depth === 1 && currentKey === "name" && typeof decoded === "string") name = decoded;
+      currentKey = undefined;
+    }
+    pending = undefined;
+  };
+  return {
+    get name() { return name; },
+    feed(bytes) {
+      for (const byte of bytes) {
+        if (inString) {
+          token!.push(byte);
+          if (escaped) escaped = false;
+          else if (byte === 0x5c) escaped = true;
+          else if (byte === 0x22) {
+            inString = false;
+            pending = token;
+            token = undefined;
+          }
+          continue;
+        }
+        if (byte === 0x22) {
+          consumePending(byte);
+          inString = true;
+          token = [byte];
+          continue;
+        }
+        if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) continue;
+        if (byte === 0x3a) { consumePending(byte); continue; }
+        if (byte === 0x2c || byte === 0x7d || byte === 0x5d) {
+          consumePending(byte);
+          if (depth === 1) currentKey = undefined;
+          if (byte !== 0x2c) depth = Math.max(0, depth - 1);
+          continue;
+        }
+        if (byte === 0x7b || byte === 0x5b) {
+          consumePending(byte);
+          if (depth === 1) currentKey = undefined;
+          depth += 1;
+        }
+      }
+    },
+  };
+}
+
+function isAttachmentUpload(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    && (value as { name?: unknown }).name === ATTACHMENT_RPC_MARKER;
+}
+
+async function readRpcBody(c: Context): Promise<unknown> {
+  const body = c.req.raw.body;
+  if (!body) return undefined;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  const prefix = new Uint8Array(RPC_PREFIX_MAX_BYTES);
+  const scanner = createTopLevelNameScanner();
+  let prefixLength = 0;
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (prefixLength < RPC_PREFIX_MAX_BYTES) {
+        const slice = value.subarray(0, RPC_PREFIX_MAX_BYTES - prefixLength);
+        prefix.set(slice, prefixLength);
+        prefixLength += slice.byteLength;
+        scanner.feed(slice);
+      }
+      const limit = scanner.name === ATTACHMENT_RPC_MARKER ? ATTACHMENT_RPC_MAX_BYTES : RPC_BODY_MAX_BYTES;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new BodyTooLargeError();
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks, total).toString("utf8")) as unknown;
+  } catch {
+    return undefined;
+  }
+  if (total > RPC_BODY_MAX_BYTES && !isAttachmentUpload(parsed)) throw new BodyTooLargeError();
+  return parsed;
+}
 
 function mimeFor(path: string): string {
   switch (extname(path).toLowerCase()) {
@@ -179,10 +296,18 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
     if (!options.rpcGateway) {
       return c.json({ ok: false, error: "rpc-unavailable", code: "rpc-unavailable" }, 503);
     }
-    if (Number(c.req.header("content-length") ?? 0) > RPC_BODY_MAX_BYTES) {
+    if (Number(c.req.header("content-length") ?? 0) > ATTACHMENT_RPC_MAX_BYTES) {
       return c.json({ ok: false, error: "request-too-large", code: "request-too-large" }, 413);
     }
-    const body = (await c.req.json().catch(() => undefined)) as unknown;
+    let body: unknown;
+    try {
+      body = await readRpcBody(c);
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        return c.json({ ok: false, error: "request-too-large", code: "request-too-large" }, 413);
+      }
+      body = undefined;
+    }
     return c.json(await options.rpcGateway.handle(alignLocalInstance(body, currentInstanceId())));
   });
 

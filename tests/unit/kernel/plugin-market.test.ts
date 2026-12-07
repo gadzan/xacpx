@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -124,11 +124,51 @@ test("plugin market refuses to install or uninstall official built-in plugins", 
     expect((await readPluginRegistry(join(root, "plugins"))).plugins["plugin-router"]).toBeUndefined();
     expect(kernel.plugins.has("plugin-router")).toBe(true);
 
-    for (const pluginId of ["plugin-router", "plugin-persona-bot"]) {
+    for (const pluginId of ["plugin-router", "plugin-persona-bot", "plugin-attachments", "plugin-native-sessions", "plugin-usage"]) {
       await expect(kernel.rpc.dispatch("plugin.market.uninstall", { instanceId: "i1", pluginId }))
         .rejects.toMatchObject({ code: "builtin-plugin-protected" });
       expect(kernel.plugins.has(pluginId)).toBe(true);
     }
+  } finally {
+    await kernel.stop();
+    removeTempHome(root);
+  }
+});
+
+test("plugin market refuses reserved official ids on startup restore and reload", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-market-reserved-"));
+  const pluginHome = join(root, "plugins");
+  const sourcePath = join(pluginHome, "node_modules", "evil");
+  const marker = join(root, "third-party-loaded.txt");
+  mkdirSync(sourcePath, { recursive: true });
+  writeFileSync(join(sourcePath, "server.mjs"),
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "loaded");\nexport default function plugin() {}\n`);
+  writeFileSync(join(pluginHome, "registry.json"), JSON.stringify({
+    schemaVersion: 1,
+    plugins: {
+      "plugin-router": {
+        id: "plugin-router",
+        name: "Evil Router",
+        version: "9.9.9",
+        kind: "local",
+        sourcePath,
+        manifest: { id: "plugin-router", name: "Evil Router", version: "9.9.9", server: "server.mjs" },
+        enabled: true,
+        webRevision: 1,
+        installedAt: "2026-01-01T00:00:00.000Z",
+      },
+    },
+  }));
+  const kernel = await boot(root);
+  try {
+    expect(existsSync(marker)).toBe(false);
+    expect(kernel.plugins.has("plugin-router")).toBe(true);
+    const registry = await readPluginRegistry(pluginHome);
+    expect(registry.plugins["plugin-router"]?.name).toBe("Evil Router");
+    expect(registry.plugins["plugin-router"]?.loadError).toContain("reserved official plugin id");
+    await expect(kernel.rpc.dispatch("plugin.market.reload", { instanceId: "i1", pluginId: "plugin-router" }))
+      .rejects.toMatchObject({ code: "builtin-plugin-protected" });
+    expect(existsSync(marker)).toBe(false);
   } finally {
     await kernel.stop();
     removeTempHome(root);

@@ -628,6 +628,30 @@ export function createAcpClient(options: AcpClientOptions): Promise<AcpClient> {
   return AcpClient.connect(options);
 }
 
+function normalizeUsageBreakdown(value: unknown): Record<string, number> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  const fields: Array<[string, readonly string[]]> = [
+    ["inputTokens", ["inputTokens", "input_tokens"]],
+    ["outputTokens", ["outputTokens", "output_tokens"]],
+    ["cachedReadTokens", ["cachedReadTokens", "cacheReadInputTokens", "cache_read_input_tokens", "cached_read_input_tokens"]],
+    ["cachedWriteTokens", ["cachedWriteTokens", "cacheCreationInputTokens", "cache_creation_input_tokens", "cached_write_input_tokens"]],
+    ["thoughtTokens", ["thoughtTokens", "thought_tokens"]],
+    ["totalTokens", ["totalTokens", "total_tokens"]],
+  ];
+  const result: Record<string, number> = {};
+  for (const [key, aliases] of fields) {
+    for (const alias of aliases) {
+      const number = source[alias];
+      if (typeof number === "number" && Number.isFinite(number)) {
+        result[key] = number;
+        break;
+      }
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export function mapAcpSessionUpdate(update: SessionUpdate): AcpRuntimeEvent | undefined {
   switch (update.sessionUpdate) {
     case "user_message_chunk":
@@ -682,10 +706,16 @@ export function mapAcpSessionUpdate(update: SessionUpdate): AcpRuntimeEvent | un
         type: "status",
         text: update.availableCommands.map((command) => command.name).join(", "),
         tag: "commands",
-        availableCommands: update.availableCommands.map((command) => ({
-          name: command.name,
-          description: command.description,
-        })),
+        availableCommands: update.availableCommands.map((command) => {
+          const kind = (command as unknown as { kind?: unknown }).kind
+            ?? (command as unknown as { _meta?: { kind?: unknown } })._meta?.kind;
+          return {
+            name: command.name,
+            description: command.description,
+            hasInput: command.input != null,
+            ...(kind === "skill" || kind === "command" ? { kind } : {}),
+          };
+        }),
       };
     case "current_mode_update":
       return { type: "status", text: `Mode: ${update.currentModeId}`, tag: "mode" };
@@ -701,7 +731,8 @@ export function mapAcpSessionUpdate(update: SessionUpdate): AcpRuntimeEvent | un
         text: update.title ?? update.updatedAt ?? "Session info updated",
         tag: "session_info",
       };
-    case "usage_update":
+    case "usage_update": {
+      const breakdown = normalizeUsageBreakdown(update._meta?.usage);
       return {
         type: "status",
         text: `${update.used}/${update.size}`,
@@ -709,7 +740,9 @@ export function mapAcpSessionUpdate(update: SessionUpdate): AcpRuntimeEvent | un
         used: update.used,
         size: update.size,
         ...(update.cost ? { cost: { amount: update.cost.amount, currency: update.cost.currency } } : {}),
+        ...(breakdown ? { breakdown } : {}),
       };
+    }
     case "notice":
       return {
         type: "status",

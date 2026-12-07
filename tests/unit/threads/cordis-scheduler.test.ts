@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract";
 import { createXacpxKernel, type CreateXacpxKernelOptions } from "../../../src/kernel/index";
 import type { XacpxKernel } from "../../../src/kernel/context";
@@ -92,7 +93,7 @@ test("scheduler keeps a long prompt leased and forwards target, media, and one d
   await kernel.rpc.dispatch("threads.switch.set", { instanceId: "i1", threadId, target: { agent: "alpha", model: "stale-model" } });
   const sent = await send(kernel, threadId, "long prompt", "long-1", {
     target: { agent: "beta", model: "B", effort: "high" },
-    attachments: [{ id: "att-1", filename: "image.png", mimeType: "image/png", size: 4, kind: "image", filePath: "/tmp/image.png" }],
+    attachments: [{ id: "att-1", filename: "image.png", mimeType: "image/png", size: 4, kind: "image", filePath: join(process.cwd(), "AGENTS.md") }],
   });
   await waitTerminal(kernel, threadId, sent.turn.id);
   const trace = await kernel.rpc.dispatch("turns.trace.get", { instanceId: "i1", threadId, runId: sent.turn.id }) as {
@@ -103,7 +104,7 @@ test("scheduler keeps a long prompt leased and forwards target, media, and one d
   expect(prompts[0]?.model).toBe("B");
   expect(prompts[0]?.effort).toBe("high");
   expect(prompts[0]?.interactionId).toContain(`${threadId}:${sent.turn.id}`);
-  expect(prompts[0]?.media).toEqual([{ type: "image", filePath: "/tmp/image.png", mimeType: "image/png", fileName: "image.png" }]);
+  expect(prompts[0]?.media).toEqual([{ type: "image", filePath: join(process.cwd(), "AGENTS.md"), mimeType: "image/png", fileName: "image.png" }]);
   expect(trace.recordingState).toBe("complete");
 });
 

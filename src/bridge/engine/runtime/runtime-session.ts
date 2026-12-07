@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { ELICITATION_RPC_TIMEOUT_MS } from "../../../interactions/elicitation-interaction-broker.js";
 import type { AcpClientFactory } from "../../../acp/native-acp-runtime";
+import type { AcpRuntimeEvent } from "../../../acp/acp-client";
 import { parseSessionEffortRecord } from "../../../transport/session-effort";
 import { raceWithTimeout } from "../../../util/async.js";
 import {
@@ -63,6 +64,7 @@ export interface RuntimeSessionHost {
     payload: RuntimeSessionElicitationRequestPayload,
     signal: AbortSignal,
   ): Promise<RuntimeElicitationDecision>;
+  onSessionUpdate?(logicalSessionId: string, event: AcpRuntimeEvent): void;
 }
 
 export class RuntimeSessionError extends RuntimeSessionRpcError {
@@ -376,6 +378,7 @@ export class RuntimeSession {
       ...(mcpServers ? { mcpServers } : {}),
       ...(this.clientFactory ? { clientFactory: this.clientFactory } : {}),
       onPermissionRequest: (req, ctx) => this.handlePermissionRequest(req, ctx),
+      onSessionUpdate: (event) => this.host.onSessionUpdate?.(this.ref.logicalSessionId, event),
     });
     this.state.ensureParams = params;
     const adapter = this.state.adapter;

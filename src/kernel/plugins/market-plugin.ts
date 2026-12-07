@@ -22,9 +22,9 @@ import { registerChannelPlugin, unregisterChannelPlugin } from "../../channels/p
 import { expandHome } from "../../util/path.js";
 import {
   BUILTIN_PLUGIN_STATE_FILE,
-  OFFICIAL_BOT_PLUGIN_IDS,
   persistBuiltinPluginEnabled,
 } from "./bot-lego/index.js";
+import { OFFICIAL_PLUGIN_IDS } from "./official-ids.js";
 
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const ASSET_EXTENSIONS = new Set([
@@ -575,14 +575,14 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   };
 
   const assertNotBuiltin = (pluginId: string): void => {
-    if (OFFICIAL_BOT_PLUGIN_IDS.has(pluginId)) {
-      throw new RpcError("builtin-plugin-protected", `plugin ${pluginId} is an official built-in and cannot be installed or uninstalled through the market`);
+    if (OFFICIAL_PLUGIN_IDS.has(pluginId)) {
+      throw new RpcError("builtin-plugin-protected", `plugin ${pluginId} is a reserved official plugin id and cannot be installed or uninstalled through the market`);
     }
   };
 
   ctx.plugins.onChange(async (manifest, config) => {
     if (!active) return;
-    if (OFFICIAL_BOT_PLUGIN_IDS.has(manifest.id)) {
+    if (OFFICIAL_PLUGIN_IDS.has(manifest.id)) {
       if (options.persistBuiltinPlugins !== false) {
         await persistBuiltinPluginEnabled(join(pluginHome, BUILTIN_PLUGIN_STATE_FILE), manifest.id, manifest.enabled);
       }
@@ -597,6 +597,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   });
 
   const mount = async (record: InstalledPluginRecord, component: Component): Promise<void> => {
+    assertNotBuiltin(record.id);
     const definition = {
       id: record.id,
       name: record.name,
@@ -611,6 +612,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   };
 
   const restore = async (record: InstalledPluginRecord): Promise<void> => {
+    assertNotBuiltin(record.id);
     const component = await loadPluginComponent(record, pluginHome, record.webRevision);
     await mount(record, component);
   };
@@ -705,6 +707,7 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   };
 
   const reload = async (pluginId: string): Promise<{ plugin: InstalledPluginInfo }> => {
+    assertNotBuiltin(pluginId);
     const registry = await readPluginRegistry(pluginHome);
     const current = registry.plugins[pluginId];
     if (!current) throw new RpcError("unknown-plugin", `plugin not installed: ${pluginId}`);
@@ -818,9 +821,13 @@ export const pluginMarket: KernelPlugin<PluginMarketPluginOptions> = async (ctx,
   const startupRegistry = await readPluginRegistry(pluginHome);
   for (const record of Object.values(startupRegistry.plugins).sort((a, b) => a.id.localeCompare(b.id))) {
     try {
+      assertNotBuiltin(record.id);
       const component = await loadPluginComponent(record, pluginHome, record.webRevision);
       await mount(record, component);
     } catch (error) {
+      if (OFFICIAL_PLUGIN_IDS.has(record.id)) {
+        ctx.logger.warn(`[plugin-market] refusing to restore reserved official plugin id "${record.id}"; keeping its data for migration`);
+      }
       record.loadError = formatError(error);
       await persist((registry) => { registry.plugins[record.id] = record; });
     }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import {
   AcpClient,
+  mapAcpSessionUpdate,
   type AcpClientOptions,
   type AcpRuntimeEvent,
 } from "../../../src/acp/acp-client";
@@ -106,6 +107,12 @@ async function handle(message) {
       const sessionId = "acp-" + nextSession++;
       sessions.set(sessionId, { cwd: params.cwd, title: "Session " + sessionId });
       respond(id, { sessionId, modes, configOptions: [modelOption, effortOption] });
+      if (params._meta?.advertiseCommands) {
+        update(sessionId, {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "review", description: "Review", input: { hint: "path" }, _meta: { kind: "skill" } }],
+        });
+      }
       return;
     }
     case "session/load":
@@ -248,6 +255,7 @@ async function handle(message) {
           used: 20,
           size: 100,
           cost: { amount: 0.01, currency: "USD" },
+          _meta: { usage: { input_tokens: 10, output_tokens: 5, cached_read_input_tokens: 3 } },
         });
         respond(id, { stopReason: "end_turn", _meta: { trace: "done" } });
         return;
@@ -434,6 +442,7 @@ describe("AcpClient", () => {
       used: 20,
       size: 100,
       cost: { amount: 0.01, currency: "USD" },
+      breakdown: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 3 },
     });
 
     const tools = events.filter((event): event is Extract<AcpRuntimeEvent, { type: "tool_call" }> =>
@@ -645,4 +654,58 @@ describe("AcpClient", () => {
     expect(log.some((message) => message.method === "session/cancel")).toBe(true);
     expect(log.some((message) => message.handlerError)).toBe(false);
   }, 20_000);
+});
+
+test("forwards initial available_commands_update advertisements during newSession", async () => {
+  const seen: AcpRuntimeEvent[] = [];
+  const { client, directory } = await startClient({
+    onSessionUpdate: (event) => { seen.push(event); },
+  });
+  await client.initialize({});
+  await client.newSession({
+    cwd: directory,
+    mcpServers: [],
+    _meta: { advertiseCommands: true },
+  } as never);
+  for (let index = 0; index < 100 && !seen.some((event) => event.type === "status" && event.tag === "commands"); index += 1) {
+    await Bun.sleep(10);
+  }
+  const commands = seen.find((event) => event.type === "status" && event.tag === "commands");
+  expect(commands).toMatchObject({
+    type: "status",
+    tag: "commands",
+    availableCommands: [{ name: "review", description: "Review", hasInput: true, kind: "skill" }],
+  });
+});
+
+test("maps available command skill metadata and usage token breakdown", () => {
+  const commands = mapAcpSessionUpdate({
+    sessionUpdate: "available_commands_update",
+    availableCommands: [
+      { name: "review", description: "Review the change", input: { hint: "path" }, _meta: { kind: "skill" } },
+      { name: "fix", description: "Apply a fix", _meta: { kind: "command" } },
+    ],
+  } as never);
+  expect(commands).toMatchObject({
+    type: "status",
+    tag: "commands",
+    availableCommands: [
+      { name: "review", description: "Review the change", hasInput: true, kind: "skill" },
+      { name: "fix", description: "Apply a fix", hasInput: false, kind: "command" },
+    ],
+  });
+
+  const usage = mapAcpSessionUpdate({
+    sessionUpdate: "usage_update",
+    used: 50,
+    size: 200,
+    _meta: { usage: { input_tokens: 20, output_tokens: 10, cache_read_input_tokens: 5, thought_tokens: 2 } },
+  } as never);
+  expect(usage).toMatchObject({
+    type: "status",
+    tag: "usage",
+    used: 50,
+    size: 200,
+    breakdown: { inputTokens: 20, outputTokens: 10, cachedReadTokens: 5, thoughtTokens: 2 },
+  });
 });

@@ -200,7 +200,8 @@ describe("official Bot Lego plugins", () => {
     const listed = await boot.rpc.dispatch("plugins.list", {}) as {
       plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }>;
     };
-    expect(listed.plugins).toHaveLength(5);
+    const botPlugins = listed.plugins.filter((plugin) => OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id));
+    expect(botPlugins).toHaveLength(5);
     expect(listed.plugins.every((plugin) => plugin.enabled)).toBe(true);
     const rpcNames = (pluginId: string) => listed.plugins.find((plugin) => plugin.id === pluginId)
       ?.rpcs.map((rpc) => rpc.name) ?? [];
