@@ -102,6 +102,44 @@ describe("ModelPicker", () => {
     expect(document.activeElement).toBe(input.element);
     wrapper.unmount();
   });
+
+  it("opens the toggle with Space and keeps Escape from reopening the panel on focus return", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: { modelValue: "", models: [{ modelId: "gpt-5" }], locale: "en" },
+      attachTo: document.body,
+    });
+    const toggle = wrapper.get('[data-test="model-picker-toggle"]');
+    const input = wrapper.get('[data-test="model-picker"]');
+    (toggle.element as HTMLElement).focus();
+    await toggle.trigger("keydown", { key: " " });
+    await flushPromises();
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(true);
+
+    await toggle.trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
+    expect(document.activeElement).toBe(input.element);
+    wrapper.unmount();
+  });
+
+  it("selects with Space from the toggle without reopening the panel", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: { modelValue: "", models: [{ modelId: "gpt-5" }], locale: "en" },
+      attachTo: document.body,
+    });
+    const toggle = wrapper.get('[data-test="model-picker-toggle"]');
+    (toggle.element as HTMLElement).focus();
+    await toggle.trigger("keydown", { key: " " });
+    await flushPromises();
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(true);
+
+    await toggle.trigger("keydown", { key: "ArrowDown" });
+    await toggle.trigger("keydown", { key: " " });
+    await flushPromises();
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual([""]);
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
+    wrapper.unmount();
+  });
 });
 
 describe("SelectMenu", () => {

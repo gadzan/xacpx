@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Interaction } from "@ganglion/xacpx-relay-protocol";
+import type { Interaction, Thread } from "@ganglion/xacpx-relay-protocol";
 import {
   avatarForThread,
   avatarHasOpenInteraction,
@@ -16,7 +16,7 @@ const avatarB: CharacterAvatarConfig = { version: 1, kind: "character", shape: "
 const avatarC: CharacterAvatarConfig = { version: 1, kind: "character", shape: "nuage", color: "vert", expression: "heureux", motion: "off" };
 
 function withSettings(id: string, settings: unknown, revision = 1) {
-  return makeThread({ id, revision, ...({ settings } as { settings: unknown }) });
+  return makeThread({ id, revision, settings: settings as Thread["settings"] });
 }
 
 
