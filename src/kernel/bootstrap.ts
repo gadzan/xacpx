@@ -1,9 +1,15 @@
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 
+import type { RuntimeStatus } from "@ganglion/xacpx-relay-protocol";
+
 import type { AppConfig } from "../config/types";
+import { listAgentCatalog } from "../config/agent-catalog";
 import type { ConfigStore } from "../config/config-store";
+import { createAcpxAgentRegistryLoader } from "../transport/agent-registry";
+import type { AgentCapabilityProbeRequest, AgentCapabilityProbeResult } from "../transport/types";
+import { createAgentCapabilityProbe } from "./agent-capability-probe";
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
@@ -48,6 +54,8 @@ export interface BootXacpxKernelOptions {
   /** Defaults to `<stateDir>/xacpx.sqlite`; tests pass `:memory:`. */
   dbPath?: string;
   runtime?: RuntimeServiceOptions;
+  /** Test/host seam for cold model discovery; production uses the native ACP inspector. */
+  capabilityProbe?: (input: AgentCapabilityProbeRequest) => Promise<AgentCapabilityProbeResult>;
   config?: AppConfig;
   configStore?: ConfigStore;
   workspaces?: readonly WorkspaceSeed[];
@@ -259,9 +267,32 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       });
       ctx.effect(() => () => terminal?.dispose(), "kernel-terminal-port");
 
+      const webChannel = (config?.channels ?? []).find((channel) =>
+        (channel.type === "web" || channel.id === "web") && channel.enabled !== false,
+      ) ?? (config?.channel?.type === "web" ? config.channel : undefined);
+      const configuredName = webChannel?.options?.name ?? webChannel?.options?.instanceName;
+      const instanceName = (typeof configuredName === "string" && configuredName.trim()
+        ? configuredName.trim()
+        : hostname()).slice(0, 200);
+      const localStatus = (): RuntimeStatus => ({
+        instanceId: currentInstanceId,
+        name: instanceName,
+        online: true,
+        capabilities: [
+          ...(terminal!.enabled ? ["terminal"] : []),
+          "desktop",
+          "webShell",
+          ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
+        ],
+      });
+      const loadAgentRegistry = createAcpxAgentRegistryLoader();
       const runtimeOptions = {
         instanceId: currentInstanceId,
         workspaceCwd: (name: string) => workspace!.refs().find((ref) => ref.name === name)?.cwd ?? name,
+        ...(options.capabilityProbe || config
+          ? { probe: options.capabilityProbe ?? createAgentCapabilityProbe({ config, runtimeRoot: stateDir, loadAgentRegistry }) }
+          : {}),
+        status: localStatus,
       };
       const filesOptions = {
         localInstanceId: currentInstanceId,
@@ -277,23 +308,43 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         runtime: runtimeOptions,
         remote: {
           ...createRemotePort(options.remote),
-          localInstance: () => ({
-            instanceId: currentInstanceId,
-            online: true,
-            capabilities: [
-              ...(terminal!.enabled ? ["terminal"] : []),
-              "desktop",
-              "webShell",
-              ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
-            ],
-          }),
+          localInstance: localStatus,
           localAgents: () => {
             const workspaceNames = workspace!.refs().map((ref) => ref.name);
-            return Object.entries(config?.agents ?? {}).map(([name, agent]) => ({
-              name,
-              driver: agent.driver,
-              ...(workspaceNames.length > 0 ? { workspaces: workspaceNames } : {}),
-            }));
+            const catalogConfig = config ?? { agents: {}, workspaces: {} } as AppConfig;
+            const catalog = listAgentCatalog(catalogConfig, { registry: loadAgentRegistry() });
+            const installedByDriver = new Map(catalog.map((entry) => [entry.driver, entry.installed]));
+            const configuredAgents = Object.entries(catalogConfig.agents ?? {}).map(([name, agent]) => {
+              const modelCandidates = [...new Set([
+                ...(agent.modelCandidates ?? []),
+                ...(agent.model ? [agent.model] : []),
+              ]
+                .map((value) => value.trim())
+                .filter((value) => value.length > 0 && value.length <= 200)
+                .slice(0, 200))];
+              return {
+                name,
+                driver: agent.driver,
+                ...(workspaceNames.length > 0 ? { workspaces: workspaceNames } : {}),
+                configured: true,
+                installed: installedByDriver.get(agent.driver) ?? "unknown" as const,
+                ...(modelCandidates.length > 0 ? { modelCandidates } : {}),
+              };
+            });
+            const configuredNames = new Set(configuredAgents.map((agent) => agent.name));
+            const configuredDrivers = new Set(configuredAgents.map((agent) => agent.driver));
+            const discoveredAgents = catalog
+              .filter((entry) => !configuredNames.has(entry.driver) && !configuredDrivers.has(entry.driver)
+                && (entry.installed === "yes" || entry.installed === "builtin"))
+              .sort((left, right) => left.installed === right.installed ? 0 : left.installed === "yes" ? -1 : 1)
+              .map((entry) => ({
+                name: entry.driver,
+                driver: entry.driver,
+                ...(workspaceNames.length > 0 ? { workspaces: workspaceNames } : {}),
+                configured: false,
+                installed: entry.installed,
+              }));
+            return [...configuredAgents, ...discoveredAgents];
           },
         },
         workspaces: workspace.options,

@@ -51,7 +51,7 @@ test("runtime plugin projects models, capabilities and health, then unloads", as
     capabilities: ["turns"],
     probe: async () => ({
       ok: true,
-      models: [{ modelId: "gpt-5", name: "GPT-5" }],
+      models: [{ modelId: "gpt-5", name: "GPT-5", source: "config" }],
       efforts: ["low", "high"],
       currentEffort: "low",
       effortKnown: true,
@@ -63,7 +63,7 @@ test("runtime plugin projects models, capabilities and health, then unloads", as
   try {
     await expect(kernel.rpc.dispatch("runtime.models.get", {
       instanceId: "local", agent: "codex", workspace: "ws",
-    })).resolves.toEqual({ models: [{ modelId: "gpt-5", name: "GPT-5", source: "probe" }] });
+    })).resolves.toEqual({ models: [{ modelId: "gpt-5", name: "GPT-5", source: "config" }] });
     await expect(kernel.rpc.dispatch("runtime.capabilities.get", {
       instanceId: "local", agent: "codex", workspace: "ws",
     })).resolves.toMatchObject({
@@ -83,7 +83,7 @@ test("remote plugin filters unconfirmed drivers instead of borrowing local ones"
   const kernel = await kernelWithFakeRuntime();
   const fiber = await kernel.plugin(remotePlugin, {
     listInstances: () => [
-      { instanceId: "remote", online: true, capabilities: [] },
+      { instanceId: "remote", name: "Remote PC", online: true, capabilities: [] },
       { instanceId: "offline", online: false, capabilities: [] },
     ],
     listAgents: async () => [
@@ -94,7 +94,7 @@ test("remote plugin filters unconfirmed drivers instead of borrowing local ones"
 
   try {
     await expect(kernel.rpc.dispatch("remote.instances.list", {})).resolves.toEqual({
-      instances: [{ instanceId: "remote", online: true, capabilities: [] }],
+      instances: [{ instanceId: "remote", name: "Remote PC", online: true, capabilities: [] }],
     });
     await expect(kernel.rpc.dispatch("remote.agents.list", { executionInstanceId: "remote" }))
       .resolves.toEqual({ agents: [{ name: "agent-a", driver: "codex" }] });
@@ -110,14 +110,14 @@ test("remote plugin serves localAgents only for the local instance and fails clo
   const fiber = await kernel.plugin(remotePlugin, {
     localInstance: () => ({ instanceId: "local-uuid", online: true, capabilities: ["workspace:xacpx"] }),
     localAgents: () => [
-      { name: "codex", driver: "codex", workspaces: ["xacpx"] },
+      { name: "codex", driver: "codex", workspaces: ["xacpx"], configured: true, installed: "builtin", modelCandidates: ["gpt-5"] },
       { name: "broken-no-driver" },
     ],
   });
 
   try {
     await expect(kernel.rpc.dispatch("remote.agents.list", { executionInstanceId: "local-uuid" }))
-      .resolves.toEqual({ agents: [{ name: "codex", driver: "codex", workspaces: ["xacpx"] }] });
+      .resolves.toEqual({ agents: [{ name: "codex", driver: "codex", workspaces: ["xacpx"], configured: true, installed: "builtin", modelCandidates: ["gpt-5"] }] });
     await expect(kernel.rpc.dispatch("remote.agents.list", { executionInstanceId: "other-machine" }))
       .rejects.toThrow(/remote agent discovery is unavailable/);
   } finally {

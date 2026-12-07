@@ -53,6 +53,9 @@ const agentSchema = s.object({
   name: idSchema,
   driver: s.string().min(1).max(100),
   workspaces: s.array(s.string().max(500)).max(200).optional(),
+  configured: s.boolean().optional(),
+  installed: s.enum("builtin", "yes", "unknown").optional(),
+  modelCandidates: s.array(s.string().max(200)).max(200).optional(),
 });
 const attachmentSchema = s.object({
   id: idSchema,

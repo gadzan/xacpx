@@ -5,6 +5,7 @@ import {
   type CoreRpcName,
 } from "../../../../packages/relay-protocol/src/rpc/definitions";
 import { SchemaError } from "../../../../packages/relay-protocol/src/rpc/schema";
+import { runtimeStatusSchema } from "../../../../packages/relay-protocol/src/rpc/entities";
 
 const validInputs: Record<CoreRpcName, unknown> = {
   "threads.list": { instanceId: "i1", kind: "session", limit: 10 },
@@ -76,6 +77,27 @@ const invalidInputs: Array<[CoreRpcName, unknown]> = [
 ];
 
 describe("core RPC definitions", () => {
+  test("runtime status accepts an optional friendly instance name", () => {
+    expect(runtimeStatusSchema.parse({ instanceId: "i1", name: "Gadzan-LEGION", online: true, capabilities: [] }))
+      .toEqual({ instanceId: "i1", name: "Gadzan-LEGION", online: true, capabilities: [] });
+  });
+
+  test("remote agent output accepts discovery metadata", () => {
+    expect(CORE_RPCS["remote.agents.list"].output.parse({ agents: [{
+      name: "codex",
+      driver: "codex",
+      configured: false,
+      installed: "builtin",
+      modelCandidates: ["gpt-5"],
+    }] })).toEqual({ agents: [{
+      name: "codex",
+      driver: "codex",
+      configured: false,
+      installed: "builtin",
+      modelCandidates: ["gpt-5"],
+    }] });
+  });
+
   test("declares exactly 44 RPCs across 13 domains", () => {
     expect(CORE_RPC_NAMES).toHaveLength(44);
     const counts: Record<string, number> = {};

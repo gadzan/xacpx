@@ -160,6 +160,7 @@ export type Interaction = Infer<typeof interactionSchema>;
 
 export const runtimeStatusSchema = s.object({
   instanceId: idSchema,
+  name: s.string().max(200).optional(),
   online: s.boolean(),
   capabilities: s.array(s.string().max(200)).max(200),
   driver: s.string().max(100).optional(),

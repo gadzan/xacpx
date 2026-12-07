@@ -174,6 +174,7 @@ export declare const runtimeStatusSchema: import("./schema.js").Schema<{
     online: boolean;
     capabilities: string[];
 } & {
+    name?: string | undefined;
     driver?: string | undefined;
 }>;
 export type RuntimeStatus = Infer<typeof runtimeStatusSchema>;

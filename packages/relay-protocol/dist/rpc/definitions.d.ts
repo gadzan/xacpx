@@ -608,6 +608,7 @@ export declare const CORE_RPCS: {
             online: boolean;
             capabilities: string[];
         } & {
+            name?: string | undefined;
             driver?: string | undefined;
         };
     } & {}>>;
@@ -619,6 +620,7 @@ export declare const CORE_RPCS: {
             online: boolean;
             capabilities: string[];
         } & {
+            name?: string | undefined;
             driver?: string | undefined;
         })[];
     } & {}>>;
@@ -630,6 +632,9 @@ export declare const CORE_RPCS: {
             driver: string;
         } & {
             workspaces?: string[] | undefined;
+            configured?: boolean | undefined;
+            installed?: "builtin" | "yes" | "unknown" | undefined;
+            modelCandidates?: string[] | undefined;
         })[];
     } & {}>>;
     readonly "workspaces.list": RpcDefinition<Schema<{

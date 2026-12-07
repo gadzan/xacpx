@@ -872,6 +872,7 @@ var interactionSchema = s.object({
 });
 var runtimeStatusSchema = s.object({
   instanceId: idSchema,
+  name: s.string().max(200).optional(),
   online: s.boolean(),
   capabilities: s.array(s.string().max(200)).max(200),
   driver: s.string().max(100).optional()
@@ -908,7 +909,10 @@ var modelSchema = s.object({
 var agentSchema = s.object({
   name: idSchema,
   driver: s.string().min(1).max(100),
-  workspaces: s.array(s.string().max(500)).max(200).optional()
+  workspaces: s.array(s.string().max(500)).max(200).optional(),
+  configured: s.boolean().optional(),
+  installed: s.enum("builtin", "yes", "unknown").optional(),
+  modelCandidates: s.array(s.string().max(200)).max(200).optional()
 });
 var attachmentSchema = s.object({
   id: idSchema,

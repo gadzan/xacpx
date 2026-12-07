@@ -65,7 +65,7 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
       models: result.models.map((model) => ({
         modelId: model.modelId,
         ...(model.name ? { name: model.name } : {}),
-        source: "probe",
+        source: model.source ?? "probe",
       })),
     };
   });
@@ -88,7 +88,7 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
       models: result.models.map((model) => ({
         modelId: model.modelId,
         ...(model.name ? { name: model.name } : {}),
-        source: "probe",
+        source: model.source ?? "probe",
       })),
       efforts: {
         available: result.efforts,

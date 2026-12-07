@@ -388,7 +388,7 @@ export interface AgentCapabilityProbeRequest {
 export type AgentCapabilityProbeResult =
   | {
       ok: true;
-      models: Array<{ modelId: string; name: string }>;
+      models: Array<{ modelId: string; name: string; source?: string }>;
       currentModelId?: string;
       efforts: string[];
       currentEffort?: string;

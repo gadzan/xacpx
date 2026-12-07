@@ -600,6 +600,7 @@ export function createApp(deps: AppDeps): Hono<Vars> {
           instanceId: row.id,
           online: deps.gateway.isOnline(row.id),
           capabilities: row.capabilities,
+          ...(row.name ? { name: row.name } : {}),
         }))
         .filter((instance) => includeOffline || instance.online);
       return c.json({ ok: true, data: { instances } });
