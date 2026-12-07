@@ -671,18 +671,41 @@ export function activate(ui) {
 | `getState` / `effect` | 读取工作台状态并注册清理。 |
 | `replaceApp` | 接管整个工作台。renderer 可以是异步函数并返回清理函数；最后激活的插件优先。 |
 | `registerThreadKind` | 注册或覆盖 Thread kind adapter 与创建入口；返回幂等的取消注册函数。 |
+| `registerTimelineCard` | 用 `{ id, match, priority?, render }` 认领匹配的 trace/event；返回取消注册函数。 |
+| `registerCompletionProvider` | 用 `{ id, trigger, priority?, provide }` 增加 Composer 补全；返回取消注册函数。 |
+| `registerCommand` | 用 `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }` 增加命令面板命令；返回取消注册函数。 |
 
-28 个 Slot：
+60 个 Slot：
 
-- 顶栏：`topbar.left`、`topbar.center`、`topbar.right`
-- 侧边栏：`sidebar.top`、`sidebar.sections`、`sidebar.bottom`、`sidebar.thread-actions`
-- 面板：`pane.header.actions`、`pane.banner`、`pane.empty`
-- 时间线：`timeline.before`、`timeline.message-actions`、`timeline.after`
-- 输入区：`composer.above`、`composer.toolbar`、`composer.below`
+- 外壳与导航：`topbar.left`、`topbar.center`、`topbar.right`、`sidebar`、`sidebar.top`、`sidebar.sections`、`sidebar.tabs`、`sidebar.bottom`、`sidebar.thread-actions`、`sidebar.group.header`、`sidebar.row.badges`、`sidebar.row.actions`、`home.empty`、`home.cards`、`center.tabs`、`workbench.view`、`drawer.right`、`panel.bottom`、`modal.overlay`
+- 对话框与工具：`command-palette`、`inbox`、`tasks`、`manage-instance`、`workspaces.manager`、`thread-dialog`、`files.panel`、`git.panel`、`terminal.view`、`desktop.view`
+- Thread 与输入区：`thread.header`、`thread.banner`、`thread.topics`、`thread.worktree`、`thread.usage`、`pane.header.actions`、`pane.banner`、`pane.empty`、`composer`、`composer.above`、`composer.toolbar`、`composer.actions`、`composer.below`
+- 时间线与 Trace：`timeline.before`、`timeline.message-actions`、`timeline.after`、`timeline.footer`、`trace.detail`、`trace.subagents`
 - Bot 与群组：`bot.empty`、`bot.starters`、`group.members`、`group.round-strip`
-- 终端与桌面：`terminal.toolbar`、`desktop.toolbar`
+- 编辑器与工具栏：`files.toolbar`、`git.toolbar`、`editor.toolbar`、`editor.preview`、`terminal.toolbar`、`desktop.toolbar`
 - 实例管理：`admin.agents`、`admin.features`
-- 整块界面：`drawer.right`、`panel.bottom`、`modal.overlay`、`workbench.view`
+
+其中 15 个是整块 `replace` Slot：`command-palette`、`inbox`、`tasks`、`manage-instance`、`workspaces.manager`、`thread-dialog`、`thread.header`、`composer`、`files.panel`、`git.panel`、`terminal.view`、`desktop.view`、`bot.empty`、`group.members`、`group.round-strip`。接管期间原生实现会被卸载而不只是隐藏；禁用或热重载插件会立即恢复。追加式 `ui.slot` 注册仍然兼容，并可与 override 同时渲染。它们的 context 暴露该区域的数据与动作回调，让替换实现操作同一项能力：
+
+| Slot | Context 要点 |
+|---|---|
+| `command-palette` | `{ store, query, rows, loading, active, close, openScope, refresh, run }` |
+| `inbox` | `{ entries, loading, error, actionError, busyId, close, openScope, answer }` |
+| `tasks` | `{ store, instanceId, jobs, loading, busy, disabled, error, close, refresh, remove, create, setInstance, openCreate, closeCreate }` |
+| `manage-instance` | `{ store, instanceId, name, tab, relayManaged, busy, confirmRemove, error, close, refresh, rename, remove, setTab }` |
+| `workspaces.manager` | `{ store, instanceId, items, loading, error, formOpen, busy, closePicker, refresh, create, rename, remove, showPicker, choosePath }` |
+| `thread-dialog` | `{ store, open, kind, locale, draft, mode, canCreate, loading, submitting, error, agents, workspaces, models, efforts, nativeSessions, selectedNative, nativeUnavailable, nativeUnsupported, close, refresh, submit, attachNativeSession, setMode, setDraft }` |
+| `thread.header` | `{ scope, store, thread, adapter, title, driver, executionLabel, description, botDisabled, members, switchPending, switchError, usage, usageSource, archived, canDelete, switchTarget, cancelSwitch, setArchived, fork, clear, remove, openScope, openMembers, openPolicy, openPersona, openTopic, openWorktree, openRoundtable, openTrace, openUsage }` |
+| `composer` | `{ scope, thread, draftKey, disabled, streaming, text, canSend, attachments, actions: { setText, insertText, focus, send, toggleExpanded, openAttachments, cancelQueued, stop, stopAll, commandsNeeded } }` |
+| `files.panel` | `{ store, scope, workspace, filesState, tab, showHidden, selectedFolder, loading, error, filesEnabled, gitEnabled, actions: { close, refresh, toggleHidden, setTab, openFile, openDiff, useFolderScope, clearFolderScope, clearSearch, showMore, enableFiles, createFile, mkdir } }` |
+| `git.panel` | `{ scope, thread, state, workspace, status, groups, branches, currentBranch, loading, branchLoading, error, operation, actions: { refresh, stage, unstage, untrack, discard, checkout, createBranch, openDiff, enableGit, dismissError } }` |
+| `terminal.view` | `{ scope, status, error, sessionId, role, viewerCount, canWrite, pluginMode, takingControl, keybarVisible, ctrlArmed, altArmed, keyboardInset, actions: { open, close, takeControl, copySelection, pasteClipboard, toggleKeybar, toggleModifier, sendKey, sendText } }` |
+| `desktop.view` | `{ scope, status, error, security, fit, smooth, actions: { open, close, submitCredentials, toggleSmooth, toggleFit, fullscreen } }` |
+| `bot.empty` | `{ scope, store, thread, disabled, title, description, starters, start }` |
+| `group.members` | `{ scope, store, thread, rows, members, round, description, busyMember, error, notice, interruptible, actions: { close, refresh, add, setEnabled, setRole, remove, stop, stopAll } }` |
+| `group.round-strip` | `{ scope, store, thread, round, progress, stateLabel, members, refresh }` |
+
+`ui.registerCommand` 与内置命令面板合并：面板搜索 label、description、keywords、category 与快捷键文本，显示快捷键，按优先级排序，并用实时 `{ safeMode, activeScope, activeView, locale, theme }` 求值 `when(state)`。predicate 抛错只隐藏该命令；run 抛错会被捕获并显示插件失败提示。`ui.registerTimelineCard` 在内置转录渲染器之前认领匹配事件；`match` 或 `render` 抛错时回退到原生事件行。`ui.registerCompletionProvider` 增加 `/`、`@` 或插件自有前缀，按优先级排序且异步调用有超时上限；某个提供者失败只贡献零项，不阻塞内置提供者。三个 API 都返回幂等的取消注册函数，并在所属插件禁用或热重载时自动移除。
 
 每次激活与渲染都相互隔离。渲染失败只在该区域显示错误卡，提供 **Disable plugin** 与 **Ask Agent to fix**；修复操作会打开 Direct Thread 并带入错误堆栈。如果激活阶段就崩溃，用 `?safe=1` 或 `/__rescue` 跳过所有插件脚本与样式，然后从插件中心或 CLI 急救：
 

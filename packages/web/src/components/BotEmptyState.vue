@@ -33,11 +33,29 @@ const starters = computed(() => {
     { title: t("bot.starters.review"), prompt: t("bot.starters.reviewPrompt") },
   ];
 });
+const overrideContext = computed(() => ({
+  scope: props.scope,
+  store: props.store,
+  thread: props.thread,
+  disabled: props.disabled ?? false,
+  title: title.value,
+  description: description.value,
+  starters: starters.value,
+  start: (prompt: string) => emit("starter", prompt),
+}));
+const overrideContextKey = computed(() => JSON.stringify({
+  scope: props.scope,
+  revision: props.thread.revision,
+  disabled: props.disabled ?? false,
+  title: title.value,
+  description: description.value,
+  starters: starters.value.map((starter) => starter.prompt),
+}));
 </script>
 
 <template>
+  <PluginSlot name="bot.empty" replace :context="overrideContext" :context-key="overrideContextKey">
   <section class="bot-empty" data-test="bot-empty-state">
-    <PluginSlot name="bot.empty" :context="{ scope, thread, disabled: disabled ?? false }" />
     <div class="bot-empty-hero">
       <BotAvatar :avatar="avatar" :driver="thread.executionDriver" :name="title" :size="52" state="idle" />
       <div>
@@ -65,6 +83,7 @@ const starters = computed(() => {
     </div>
     <PluginSlot name="bot.starters" :context="{ scope, thread, starters }" />
   </section>
+  </PluginSlot>
 </template>
 
 <style scoped>

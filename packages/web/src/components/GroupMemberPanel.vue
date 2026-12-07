@@ -101,6 +101,37 @@ const slotKey = computed(() => JSON.stringify({
     })),
   } : null,
 }));
+const overrideContext = computed(() => ({
+  scope: props.scope,
+  store: props.store,
+  thread: props.thread,
+  rows: rows.value,
+  members: members.value,
+  round: round.value,
+  description: description.value,
+  busyMember: busyMember.value,
+  error: error.value,
+  notice: notice.value,
+  interruptible: interruptible.value,
+  actions: {
+    close: () => emit("close"),
+    refresh: async () => { await props.store.loadMembers(props.scope); listRefresh(); },
+    add: () => { showAdd.value = true; },
+    setEnabled,
+    setRole,
+    remove,
+    stop,
+    stopAll,
+  },
+}));
+const overrideContextKey = computed(() => [
+  slotKey.value,
+  description.value,
+  showAdd.value,
+  busyMember.value,
+  error.value,
+  notice.value,
+].join("|"));
 
 function isRoundEvent(event: ThreadEvent): boolean {
   if (String(event.kind).startsWith("round.")) return true;
@@ -305,6 +336,7 @@ async function stopAll(): Promise<void> {
 </script>
 
 <template>
+  <PluginSlot name="group.members" replace :context-key="overrideContextKey" :context="overrideContext">
   <aside class="group-member-panel" data-test="thread-members-panel">
     <header class="group-member-panel-header">
       <div>
@@ -348,8 +380,6 @@ async function stopAll(): Promise<void> {
     <p v-if="error" class="group-member-error" role="alert" data-test="group-member-panel-error">{{ error }}</p>
     <p v-if="notice" class="group-member-notice" data-test="group-member-panel-notice">{{ notice }}</p>
 
-    <PluginSlot name="group.members" :context-key="slotKey" :context="{ scope, thread, members }" />
-
     <GroupMemberDialog
       v-if="showAdd"
       :scope="scope"
@@ -361,6 +391,7 @@ async function stopAll(): Promise<void> {
       @added="onMemberAdded"
     />
   </aside>
+  </PluginSlot>
 </template>
 
 <style scoped>

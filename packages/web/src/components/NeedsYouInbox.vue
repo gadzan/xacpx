@@ -3,6 +3,7 @@ import { computed, reactive, ref } from "vue";
 import { Inbox, X } from "lucide-vue-next";
 import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
 import type { NeedsYouEntry } from "./needs-you";
+import PluginSlot from "../thread/PluginSlot.vue";
 
 const props = defineProps<{
   entries: NeedsYouEntry[];
@@ -31,9 +32,32 @@ async function answer(entry: NeedsYouEntry, value: string | Record<string, JsonV
     busyId.value = "";
   }
 }
+
+function openScope(entry: NeedsYouEntry): void {
+  emit("open-scope", { instanceId: entry.instanceId, threadId: entry.interaction.threadId });
+}
+
+const overrideContext = computed(() => ({
+  entries: props.entries,
+  loading: props.loading,
+  error: props.error,
+  actionError: actionError.value,
+  busyId: busyId.value,
+  close: () => emit("close"),
+  openScope,
+  answer,
+}));
+const overrideContextKey = computed(() => [
+  props.loading,
+  props.error,
+  actionError.value,
+  busyId.value,
+  ...props.entries.map((entry) => `${entry.instanceId}:${entry.interaction.id}:${entry.interaction.status}`),
+].join("|"));
 </script>
 
 <template>
+  <PluginSlot name="inbox" replace :context="overrideContext" :context-key="overrideContextKey">
   <aside class="inbox-drawer" data-test="needs-you-inbox" role="dialog" aria-modal="true" :aria-label="zh ? '待你处理' : 'Needs you'">
     <header class="inbox-header">
       <div>
@@ -71,6 +95,7 @@ async function answer(entry: NeedsYouEntry, value: string | Record<string, JsonV
       <p v-if="actionError" class="inbox-error">{{ actionError }}</p>
     </div>
   </aside>
+  </PluginSlot>
 </template>
 
 <style scoped>

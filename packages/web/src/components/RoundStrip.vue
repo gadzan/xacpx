@@ -199,9 +199,20 @@ const slotKey = computed(() => JSON.stringify({
     state: member.state,
   })),
 }));
+const overrideContext = computed(() => ({
+  scope: props.scope,
+  store: props.store,
+  thread: props.thread,
+  round: state.value,
+  progress: progress.value,
+  stateLabel: stateLabel.value,
+  members: memberStates.value,
+  refresh,
+}));
 </script>
 
 <template>
+  <PluginSlot v-if="visible && state" name="group.round-strip" replace :context-key="slotKey" :context="overrideContext">
   <div v-if="visible && state" class="round-strip" data-test="round-strip" :data-state="state.state">
     <div class="round-strip-main">
       <CircleDotDashed :size="15" class="round-strip-icon" />
@@ -218,7 +229,7 @@ const slotKey = computed(() => JSON.stringify({
       >{{ resolvedMemberLabel(member) }}</li>
     </ul>
   </div>
-  <PluginSlot v-if="visible" name="group.round-strip" :context-key="slotKey" :context="{ scope, thread, round: state }" />
+  </PluginSlot>
 </template>
 
 <style scoped>

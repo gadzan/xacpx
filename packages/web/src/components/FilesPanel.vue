@@ -117,6 +117,52 @@ const panelError = computed(() => {
 
 const loading = computed(() => state.loadingRoot || state.loadingDirs.size > 0);
 
+const overrideContext = computed(() => ({
+  store: props.store,
+  scope: props.scope ?? undefined,
+  workspace: workspace.value,
+  filesState: state,
+  tab: tab.value,
+  showHidden: showHidden.value,
+  selectedFolder: selectedFolder.value,
+  loading: loading.value,
+  error: panelError.value,
+  filesEnabled: filesEnabled.value,
+  gitEnabled: gitEnabled.value,
+  actions: {
+    close: () => emit("close"),
+    refresh,
+    toggleHidden,
+    setTab: (next: typeof tab.value) => { tab.value = next; },
+    openFile: openResult,
+    openDiff,
+    useFolderScope,
+    clearFolderScope,
+    clearSearch,
+    showMore,
+    enableFiles,
+    createFile: (path: string) => files.createFile(selectedFolder.value, path),
+    mkdir: (path: string) => files.mkdir(selectedFolder.value, path),
+  },
+}));
+const overrideContextKey = computed(() => JSON.stringify({
+  scope: props.scope,
+  workspace: workspace.value,
+  tab: tab.value,
+  showHidden: showHidden.value,
+  selectedFolder: selectedFolder.value,
+  query: state.query,
+  mode: state.mode,
+  searching: state.searching,
+  loading: loading.value,
+  error: panelError.value,
+  root: rootEntries.value.length,
+  matches: state.matches.length,
+  hits: state.hits.length,
+  filesEnabled: filesEnabled.value,
+  gitEnabled: gitEnabled.value,
+}));
+
 function operationErrorLabel(code: string, fallback: string): string {
   const known: Record<string, string> = {
     "symlink-not-allowed": t("files.errors.symlink"),
@@ -327,6 +373,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <PluginSlot name="files.panel" replace :context="overrideContext" :context-key="overrideContextKey">
   <section class="files-panel" data-test="files-panel" :aria-busy="loading">
     <header class="files-panel-head">
       <div class="files-panel-workspace" :title="workspace?.cwd ?? ''">
@@ -556,6 +603,7 @@ onBeforeUnmount(() => {
       @open-diff="openDiff($event.path, $event.staged)"
     />
   </section>
+  </PluginSlot>
 </template>
 
 <style scoped>

@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { Check, FolderOpen, FolderSearch, Pencil, Plus, Trash2 } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
 import DirectoryPicker from "./DirectoryPicker.vue";
+import PluginSlot from "../thread/PluginSlot.vue";
 
 const props = withDefaults(defineProps<{ store: ThreadEngine; instanceId: string; locale?: string }>(), { locale: "en" });
 const zh = computed(() => props.locale.startsWith("zh"));
@@ -83,9 +84,63 @@ async function remove(id: string): Promise<void> {
 
 watch(() => props.instanceId, () => void load());
 onMounted(() => void load());
+
+function createWorkspace(input?: { name?: string; cwd?: string }): Promise<void> {
+  if (input?.name !== undefined) name.value = input.name;
+  if (input?.cwd !== undefined) cwd.value = input.cwd;
+  return create();
+}
+
+function renameWorkspace(id: string, next?: string): Promise<void> {
+  editingId.value = id;
+  if (next !== undefined) editName.value = next;
+  return rename(id);
+}
+
+function removeWorkspace(id: string, confirmed = false): Promise<void> {
+  if (confirmed) confirmRemoveId.value = "";
+  return remove(id);
+}
+
+function showPicker(): void {
+  formOpen.value = true;
+  pickerOpen.value = true;
+}
+
+function choosePath(path: string): void {
+  cwd.value = path;
+  pickerOpen.value = false;
+}
+
+const overrideContext = computed(() => ({
+  store: props.store,
+  instanceId: props.instanceId,
+  items: items.value,
+  loading: loading.value,
+  error: error.value,
+  formOpen: formOpen.value,
+  busy: busy.value,
+  closePicker: () => { pickerOpen.value = false; },
+  refresh: load,
+  create: createWorkspace,
+  rename: renameWorkspace,
+  remove: removeWorkspace,
+  showPicker,
+  choosePath,
+}));
+const overrideContextKey = computed(() => [
+  props.instanceId,
+  loading.value,
+  error.value,
+  formOpen.value,
+  pickerOpen.value,
+  busy.value,
+  items.value.map((workspace) => `${workspace.id}:${workspace.revision}:${workspace.name}:${workspace.cwd}`).join(","),
+].join("|"));
 </script>
 
 <template>
+  <PluginSlot name="workspaces.manager" replace :context="overrideContext" :context-key="overrideContextKey">
   <section class="workspaces-manager" data-test="workspaces-manager">
     <div class="wm-toolbar">
       <input v-model="filter" data-test="workspace-filter" :placeholder="zh ? '搜索工作区…' : 'Search workspaces…'" />
@@ -135,6 +190,7 @@ onMounted(() => void load());
       @close="pickerOpen = false"
     />
   </section>
+  </PluginSlot>
 </template>
 
 <style scoped>

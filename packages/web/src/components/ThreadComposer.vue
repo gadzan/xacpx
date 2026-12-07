@@ -766,6 +766,31 @@ const composerContext = computed(() => ({
   actions: composerActions,
 }));
 
+const composerOverrideContext = computed(() => ({
+  ...composerContext.value,
+  text: text.value,
+  canSend: canSend.value,
+  attachments: readyAttachments.value,
+  actions: {
+    ...composerActions,
+    stop: () => emit("stop"),
+    stopAll: () => emit("stopAll"),
+    commandsNeeded: () => emit("commandsNeeded"),
+  },
+}));
+const composerOverrideContextKey = computed(() => JSON.stringify({
+  scope: props.scope,
+  threadRevision: (props.thread as { revision?: number } | undefined)?.revision,
+  draftKey: props.draftKey,
+  disabled: props.disabled ?? false,
+  streaming: props.streaming ?? false,
+  text: text.value,
+  canSend: canSend.value,
+  attachments: readyAttachments.value.map((attachment) => attachment.id),
+  expanded: expanded.value,
+  queue: props.queue?.length ?? 0,
+}));
+
 onMounted(() => {
   window.addEventListener("resize", onViewportResize);
   scheduleCompletion();
@@ -779,6 +804,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <PluginSlot name="composer" replace :context="composerOverrideContext" :context-key="composerOverrideContextKey">
   <form
     class="thread-composer"
     data-test="thread-composer"
@@ -942,6 +968,7 @@ onBeforeUnmount(() => {
       @close="viewerOpen = false"
     />
   </form>
+  </PluginSlot>
 </template>
 
 <style scoped>

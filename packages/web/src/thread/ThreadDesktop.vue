@@ -37,6 +37,30 @@ const slotKey = computed(() => JSON.stringify({
   smooth: smooth.value,
   security: security.value,
 }));
+const overrideContext = computed(() => ({
+  scope: props.scope,
+  status: status.value,
+  error: error.value,
+  security: security.value,
+  fit: fit.value,
+  smooth: smooth.value,
+  actions: {
+    open,
+    close,
+    submitCredentials,
+    toggleSmooth,
+    toggleFit,
+    fullscreen,
+  },
+}));
+const overrideContextKey = computed(() => JSON.stringify({
+  scope: props.scope,
+  status: status.value,
+  error: error.value,
+  security: security.value,
+  fit: fit.value,
+  smooth: smooth.value,
+}));
 
 const label = computed(() => {
   const locale = resolveThreadLocale(props.locale);
@@ -131,12 +155,17 @@ async function close(): Promise<void> {
   }).catch(() => {});
 }
 
-function submitPassword(): void {
-  if (!connection || !password.value || (macosAuth.value && !username.value.trim())) return;
-  if (macosAuth.value) connection.sendCredentials(password.value, username.value.trim());
-  else connection.sendCredentials(password.value);
+function submitCredentials(passwordValue: string, usernameValue?: string): void {
+  if (!connection || !passwordValue || (macosAuth.value && !usernameValue?.trim())) return;
+  if (macosAuth.value) connection.sendCredentials(passwordValue, usernameValue!.trim());
+  else connection.sendCredentials(passwordValue);
   password.value = "";
+  username.value = "";
   status.value = "connecting";
+}
+
+function submitPassword(): void {
+  submitCredentials(password.value, macosAuth.value ? username.value : undefined);
 }
 
 function toggleSmooth(): void {
@@ -182,6 +211,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <PluginSlot name="desktop.view" replace :context="overrideContext" :context-key="overrideContextKey">
   <section class="thread-desktop" data-test="thread-desktop">
     <header class="thread-desktop-bar">
       <Monitor :size="14" />
@@ -245,6 +275,7 @@ onBeforeUnmount(() => {
     </form>
     <div v-show="status !== 'auth'" ref="host" class="thread-desktop-host" data-test="thread-desktop-host" />
   </section>
+  </PluginSlot>
 </template>
 
 <style scoped>
