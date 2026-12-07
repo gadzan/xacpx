@@ -66,10 +66,20 @@ const createRpc = defineRpc(
   s.object({ thread: s.json(), members: s.array(s.json()).max(16) }),
 );
 
-function injectPersona(event: ThreadTurnBeforeEvent): void {
-  const instructions = event.profile.instructions?.trim();
+function injectPersona(ctx: Context, event: ThreadTurnBeforeEvent): void {
+  const policy = (ctx.threads as unknown as { core: { getThread(id: string): { policy: Record<string, unknown> } } })
+    .core.getThread(event.threadId).policy;
+  const settings = typeof policy.settings === "object" && policy.settings !== null && !Array.isArray(policy.settings)
+    ? policy.settings as Record<string, unknown>
+    : {};
+  const instructions = typeof settings.instructions === "string"
+    ? settings.instructions.trim()
+    : event.profile.instructions?.trim();
   if (!instructions) return;
-  const header = `[BOT PERSONA — ${event.profile.name}]\n`;
+  const persona = typeof settings.persona === "string" && settings.persona.trim()
+    ? settings.persona.trim()
+    : event.profile.persona?.trim() || event.profile.name;
+  const header = `[BOT PERSONA — ${persona}]\n`;
   const footer = "\n[END BOT PERSONA]\n\n";
   const original = event.input.text;
   const budget = MAX_HOOK_INPUT_CHARS - original.length - header.length - footer.length;
@@ -80,7 +90,7 @@ function injectPersona(event: ThreadTurnBeforeEvent): void {
 }
 
 export function pluginPersonaBot(ctx: Context, config: OfficialBotPluginConfig = {}): void {
-  ctx.on("thread/turn.before", injectPersona);
+  ctx.on("thread/turn.before", (event) => injectPersona(ctx, event));
   ctx.rpc.register(presetsRpc, () => ({ presets: PERSONA_PRESETS.map((preset) => ({ ...preset })) }));
   ctx.rpc.register(createRpc, (input) => {
     const instanceId = currentInstanceId(config);
