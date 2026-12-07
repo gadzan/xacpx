@@ -18,6 +18,8 @@ const props = defineProps<{
   /** Extra reactive signature. It is combined with the default context key. */
   contextKey?: string;
   message?: boolean;
+  /** Hide the native fallback when a plugin overrides this slot. */
+  replace?: boolean;
 }>();
 
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -28,7 +30,7 @@ const overridden = computed(() => {
   void host?.revision.value;
   return host?.hasOverride(props.name, props.message) ?? false;
 });
-const unmountFallbackWhenOverridden = computed(() => props.name === "home.empty");
+const unmountFallbackWhenOverridden = computed(() => props.replace === true || props.name === "home.empty");
 const autoContextKey = computed(() => {
   const context = props.context;
   return [

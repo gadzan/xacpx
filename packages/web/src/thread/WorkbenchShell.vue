@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
-import { Blocks, CalendarClock, Inbox, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { Blocks, CalendarClock, FolderTree, Inbox, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -17,6 +17,30 @@ import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WorkbenchState } from "./plugin-
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
+import FilesPanel from "../components/FilesPanel.vue";
+import CenterTabStrip from "../components/CenterTabStrip.vue";
+import FileViewer from "../components/FileViewer.vue";
+import { basename } from "../lib/file-icons";
+import {
+  CENTER_TAB_DROP_END,
+  centerActiveFor,
+  centerSessionKey,
+  centerTabDirty,
+  centerTabRevision,
+  centerTabsFor,
+  clearAllCenterTabs,
+  clearCenterDraft,
+  closeCenterTab,
+  openCenterDiff,
+  openCenterFile,
+  removeCenterPaths,
+  renameCenterPath,
+  reorderCenterTab,
+  setCenterActive,
+  setCenterTabDirty,
+  type CenterTabDisplay,
+} from "../lib/center-tabs";
+import { confirm } from "../lib/use-confirm";
 import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
@@ -127,6 +151,8 @@ watch(() => auth?.account, (account) => {
   if (account) store.data.authRequired = false;
   if (props.authenticate) authReady.value = true;
 });
+watch(() => auth?.account?.username, () => clearAllCenterTabs());
+watch(() => store.recentNamespace(), () => clearAllCenterTabs());
 
 onMounted(async () => {
   if (!auth || !runtime) return;
@@ -160,6 +186,7 @@ const focused = ref(0);
 const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
 const pluginsOpen = ref(false);
+const filesOpen = ref(false);
 const tool = ref<ToolKind | null>(null);
 const dragFrom = ref<number | null>(null);
 const dialogOpen = ref(false);
@@ -185,13 +212,67 @@ const activeTitle = computed(() => {
 });
 const hasPanes = computed(() => panes.value.length > 0);
 const mobileChrome = computed(() => isMobile.value && hasPanes.value && !tool.value && !pluginHost.activeView.value);
-const visibleScope = computed(() => tool.value || pluginHost.activeView.value ? null : activeScope.value);
+const visibleScope = computed(() => tool.value || pluginHost.activeView.value || centerFileVisible.value ? null : activeScope.value);
 const activeSubtitle = computed(() => {
   const scope = activeScope.value;
   if (!scope) return "";
   const thread = store.pane(scope)?.thread;
   return [store.instanceNameFor(scope.instanceId), thread?.executionDriver ?? thread?.kind].filter(Boolean).join(" · ");
 });
+const centerKey = computed(() => activeScope.value ? centerSessionKey(activeScope.value.instanceId, activeScope.value.threadId) : "");
+const activeCenterId = computed(() => {
+  void centerTabRevision();
+  if (pluginHost.activeView.value) return `view:${pluginHost.activeView.value}`;
+  if (!centerKey.value) return "chat";
+  const active = centerActiveFor(centerKey.value);
+  return active === "chat" || centerTabsFor(centerKey.value).some((tab) => tab.id === active) ? active : "chat";
+});
+const centerTabItems = computed<CenterTabDisplay[]>(() => {
+  void centerTabRevision();
+  const items: CenterTabDisplay[] = [{
+    id: "chat",
+    kind: "chat",
+    title: activeTitle.value,
+    closable: false,
+  }];
+  if (centerKey.value) {
+    for (const tab of centerTabsFor(centerKey.value)) {
+      items.push({
+        id: tab.id,
+        kind: tab.kind,
+        title: tab.kind === "diff" ? `${basename(tab.path)} Δ` : basename(tab.path),
+        path: tab.path,
+        ...(tab.kind === "file" && tab.dirty ? { dirty: true } : {}),
+        ...(tab.kind === "file" && tab.targetLine !== undefined ? { targetLine: tab.targetLine } : {}),
+        ...(tab.kind === "file" && tab.targetRev !== undefined ? { targetRev: tab.targetRev } : {}),
+        ...(tab.kind === "diff" && tab.staged ? { staged: true } : {}),
+        closable: true,
+        hint: tab.path + (tab.kind === "diff" ? ` · ${tab.staged ? i18n.global.t("files.staged") : i18n.global.t("files.changes")}` : ""),
+      });
+    }
+  }
+  for (const view of pluginHost.views.value) {
+    items.push({
+      id: `view:${view.id}`,
+      kind: "view",
+      title: view.title,
+      closable: true,
+      hint: view.title,
+    });
+  }
+  return items;
+});
+const activeCenterTab = computed(() => centerTabItems.value.find((tab) => tab.id === activeCenterId.value));
+const activeFileTab = computed(() => {
+  const tab = activeCenterTab.value;
+  return tab?.kind === "file" ? tab : null;
+});
+const activeDiffTab = computed(() => {
+  const tab = activeCenterTab.value;
+  return tab?.kind === "diff" ? tab : null;
+});
+const centerFileVisible = computed(() => Boolean(activeFileTab.value || activeDiffTab.value));
+const centerStripVisible = computed(() => Boolean(activeScope.value || pluginHost.activeView.value || pluginHost.views.value.length));
 const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
 const safeMode = props.safeMode || (typeof window !== "undefined" && (
   new URLSearchParams(window.location.search).get("safe") === "1"
@@ -237,6 +318,11 @@ useMobileBack({
       kind: "full" as const,
       id: `view:${pluginHost.activeView.value}`,
       close: () => pluginHost.setActiveView(null),
+    }] : []),
+    ...(centerFileVisible.value ? [{
+      kind: "full" as const,
+      id: `center:${activeCenterId.value}`,
+      close: () => { if (centerKey.value) setCenterActive(centerKey.value, "chat"); },
     }] : []),
   ],
 });
@@ -284,6 +370,72 @@ function openScope(scope: ThreadScope, split = false, expectedAccountEpoch?: num
 function threadRemoved(scope: ThreadScope): void {
   const index = panes.value.findIndex((candidate) => candidate.instanceId === scope.instanceId && candidate.threadId === scope.threadId);
   if (index >= 0) closePane(index);
+}
+
+function selectCenterTab(id: string): void {
+  if (id === "chat") {
+    pluginHost.setActiveView(null);
+    if (centerKey.value) setCenterActive(centerKey.value, "chat");
+    return;
+  }
+  if (id.startsWith("view:")) {
+    pluginHost.setActiveView(id.slice("view:".length));
+    return;
+  }
+  pluginHost.setActiveView(null);
+  if (centerKey.value) setCenterActive(centerKey.value, id);
+}
+
+async function closeCenterTabById(id: string): Promise<void> {
+  if (id === "chat") return;
+  if (id.startsWith("view:")) {
+    if (pluginHost.activeView.value === id.slice("view:".length)) pluginHost.setActiveView(null);
+    return;
+  }
+  if (!centerKey.value) return;
+  const tab = centerTabsFor(centerKey.value).find((entry) => entry.id === id);
+  if (!tab) return;
+  if (centerTabDirty(centerKey.value, id)) {
+    const ok = await confirm({
+      title: i18n.global.t("files.unsavedTitle"),
+      message: i18n.global.t("files.unsavedBody", { name: basename(tab.path) }),
+      confirmLabel: i18n.global.t("files.unsavedDiscard"),
+      tone: "danger",
+    });
+    if (!ok) return;
+  }
+  clearCenterDraft(centerKey.value, id);
+  closeCenterTab(centerKey.value, id);
+}
+
+function closeActiveCenterTab(): void {
+  if (activeCenterTab.value) void closeCenterTabById(activeCenterTab.value.id);
+}
+
+function openPanelFile(payload: { path: string; line?: number }): void {
+  if (!centerKey.value) return;
+  openCenterFile(centerKey.value, payload.path, payload.line);
+  pluginHost.setActiveView(null);
+  tool.value = null;
+  if (isMobile.value) filesOpen.value = false;
+}
+
+function openPanelDiff(payload: { path: string; staged?: boolean }): void {
+  if (!centerKey.value) return;
+  openCenterDiff(centerKey.value, payload.path, payload.staged === true);
+  pluginHost.setActiveView(null);
+  tool.value = null;
+  if (isMobile.value) filesOpen.value = false;
+}
+
+function onCenterReorder(draggedId: string, targetId: string): void {
+  if (!centerKey.value) return;
+  reorderCenterTab(centerKey.value, draggedId, targetId === CENTER_TAB_DROP_END ? CENTER_TAB_DROP_END : targetId);
+}
+
+function onFileDirty(dirty: boolean): void {
+  if (!activeCenterTab.value || !centerKey.value) return;
+  setCenterTabDirty(centerKey.value, activeCenterTab.value.id, dirty);
 }
 
 function closePane(index: number): void {
@@ -415,6 +567,8 @@ function openNotificationScope(scope: ThreadScope): void {
   tool.value = null;
   pluginHost.setActiveView(null);
   pluginHost.closeDrawer();
+  const key = centerSessionKey(scope.instanceId, scope.threadId);
+  setCenterActive(key, "chat");
   openScope(scope);
 }
 
@@ -460,6 +614,7 @@ function syncOverlayLayers(): void {
   const desired = [
     { id: "mobile-sidebar", active: mobileSidebarOpen.value, mobileOnly: true, close: () => { mobileSidebarOpen.value = false; } },
     { id: "plugins-panel", active: pluginsOpen.value, mobileOnly: false, close: () => { pluginsOpen.value = false; } },
+    { id: "files-panel", active: filesOpen.value, mobileOnly: false, close: () => { filesOpen.value = false; } },
     { id: "command-palette", active: paletteOpen.value, mobileOnly: false, close: () => { paletteOpen.value = false; } },
     { id: "needs-you", active: inboxOpen.value, mobileOnly: false, close: () => { inboxOpen.value = false; } },
     { id: "scheduled-tasks", active: tasksOpen.value, mobileOnly: false, close: () => { tasksOpen.value = false; } },
@@ -477,7 +632,7 @@ function syncOverlayLayers(): void {
     overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
   }
 }
-watch([isMobile, mobileSidebarOpen, pluginsOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
+watch([isMobile, mobileSidebarOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
 onBeforeUnmount(() => {
   for (const remove of overlayRemovers.values()) remove();
   overlayRemovers.clear();
@@ -715,6 +870,25 @@ onBeforeUnmount(() => {
       />
     </div>
 
+    <div
+      v-if="isMobile && filesOpen"
+      class="workbench-files-backdrop"
+      data-test="workbench-files-backdrop"
+      @click="filesOpen = false"
+    />
+    <aside v-if="filesOpen" class="workbench-files" data-test="workbench-files">
+      <FilesPanel
+        :store="store"
+        :scope="activeScope"
+        :locale="activeLocale"
+        @open-file="openPanelFile"
+        @open-diff="openPanelDiff"
+        @close="filesOpen = false"
+        @renamed-path="renameCenterPath(centerKey, $event.from, $event.to)"
+        @deleted-path="removeCenterPaths(centerKey, $event)"
+      />
+    </aside>
+
     <main class="workbench-main">
       <MobileConnStrip :status="connection.status.value" :locale="activeLocale" />
       <header class="workbench-toolbar">
@@ -735,17 +909,6 @@ onBeforeUnmount(() => {
         </div>
 
         <PluginSlot name="topbar.center" :context="workbenchContext">
-          <nav v-if="pluginHost.views.value.length" class="workbench-pane-tabs" aria-label="Plugin views" data-test="plugin-view-tabs">
-            <button
-              v-for="view in pluginHost.views.value"
-              :key="view.id"
-              type="button"
-              class="workbench-pane-tab"
-              :class="{ active: pluginHost.activeView.value === view.id }"
-              :data-test="`plugin-view-${view.id}`"
-              @click="pluginHost.setActiveView(pluginHost.activeView.value === view.id ? null : view.id)"
-            >{{ view.icon }} {{ view.title }}</button>
-          </nav>
           <nav v-if="panes.length > 1" class="workbench-pane-tabs" :aria-label="t('openPanes')">
           <button
             v-for="(scope, index) in panes"
@@ -769,6 +932,15 @@ onBeforeUnmount(() => {
           </button>
           <button type="button" class="workbench-icon" :class="{ active: tasksOpen }" data-test="workbench-tasks-open" :aria-label="activeLocale === 'zh' ? '定时任务' : 'Scheduled tasks'" @click="tasksOpen = !tasksOpen"><CalendarClock :size="16" /></button>
           <button type="button" class="workbench-icon" data-test="workbench-manage-instance" :aria-label="activeLocale === 'zh' ? '管理实例与工作区' : 'Manage instance and workspaces'" @click="openManageInstance"><ServerCog :size="16" /></button>
+          <button
+            v-if="activeScope"
+            type="button"
+            class="workbench-icon"
+            :class="{ active: filesOpen }"
+            data-test="workbench-files-toggle"
+            :aria-label="filesOpen ? t('hideFiles') : t('showFiles')"
+            @click="filesOpen = !filesOpen"
+          ><FolderTree :size="16" /></button>
           <button
             v-if="activeScope || $slots.terminal"
             type="button"
@@ -858,7 +1030,39 @@ onBeforeUnmount(() => {
 
       <PluginSlot name="workbench.view" :context="workbenchContext">
         <div class="workbench-body">
+          <PluginSlot
+            v-if="centerStripVisible && !tool"
+            name="center.tabs"
+            replace
+            :context="workbenchContext"
+            :context-key="`${activeCenterId}:${centerTabItems.length}`"
+          >
+            <CenterTabStrip
+              :tabs="centerTabItems"
+              :active-id="activeCenterId"
+              :locale="activeLocale"
+              @select="selectCenterTab"
+              @close="closeCenterTabById"
+              @reorder="onCenterReorder"
+            />
+          </PluginSlot>
+
           <div v-if="pluginHost.activeView.value" ref="viewHost" class="workbench-plugin-view" data-test="plugin-view-surface" />
+          <FileViewer
+            v-else-if="centerFileVisible && !tool"
+            :key="activeCenterTab?.id ?? 'file-viewer'"
+            :store="store"
+            :scope="activeScope"
+            :path="activeFileTab?.path"
+            :diff-path="activeDiffTab?.path"
+            :staged="activeDiffTab?.staged"
+            :line="activeFileTab?.targetLine"
+            :line-rev="activeFileTab?.targetRev"
+            :tab-id="activeCenterTab?.id ?? ''"
+            :locale="activeLocale"
+            @dirty="onFileDirty"
+            @close="closeActiveCenterTab"
+          />
 
           <template v-else>
             <PluginSlot v-if="!hasPanes && !tool" name="home.empty" :context="workbenchContext">
@@ -1147,6 +1351,47 @@ onBeforeUnmount(() => {
   inset: 0;
   z-index: 30;
   background: color-mix(in srgb, var(--bg) 50%, transparent);
+}
+.workbench-files-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 33;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  animation: workbench-fade-in var(--dur-overlay-in) var(--ease);
+}
+.workbench-files {
+  position: relative;
+  z-index: 34;
+  display: flex;
+  flex: none;
+  width: min(20rem, 34vw);
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  animation: workbench-files-in var(--dur-base) var(--ease);
+}
+@keyframes workbench-files-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes workbench-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (max-width: 720px) {
+  .workbench-files {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100dvh;
+    border-right: 0;
+    animation: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workbench-files,
+  .workbench-files-backdrop {
+    animation: none;
+  }
 }
 .workbench-main {
   display: flex;

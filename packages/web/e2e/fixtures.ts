@@ -142,6 +142,24 @@ export const test = base.extend<{ hub: MockHub }>({
       rpcs: [],
     }];
     let settingsRevision = 1;
+    let readme = "# xacpx\n\nLocal-first workbench.\n";
+    const fileTree = (path = "") => ({
+      workspaceId: "xacpx",
+      root: "/repo/xacpx",
+      path,
+      depth: 1,
+      entries: path === "src"
+        ? [{
+          name: "index.ts", relativePath: "src/index.ts", isDir: false, size: 12,
+          mtime: NOW, mtimeMs: 1, isBinary: false,
+        }]
+        : [
+          { name: "src", relativePath: "src", isDir: true, size: 0, mtime: NOW, mtimeMs: 1 },
+          { name: "README.md", relativePath: "README.md", isDir: false, size: readme.length, mtime: NOW, mtimeMs: 2, isBinary: false },
+        ],
+      skipped: [],
+      truncated: false,
+    });
 
     function find(threadId: unknown): Thread {
       const thread = threads.find((entry) => entry.id === threadId);
@@ -296,6 +314,61 @@ export const test = base.extend<{ hub: MockHub }>({
           }] };
         case "plugins.list":
           return { plugins };
+        case "plugin.files.tree":
+          return fileTree(typeof input.path === "string" ? input.path : "");
+        case "plugin.files.search":
+          return {
+            workspaceId: "xacpx",
+            query: String(input.query ?? ""),
+            mode: input.mode === "content" ? "content" : "filename",
+            matches: ["src/index.ts"],
+            hits: [{ path: "src/index.ts", line: 1, text: "export const value = 1;" }],
+            truncated: false,
+          };
+        case "plugin.files.mkdir":
+          return { path: String(input.path ?? ""), created: true, ok: true };
+        case "plugin.files.rename":
+          return { path: String(input.newPath ?? input.path ?? "") };
+        case "plugin.files.copy":
+          return { path: String(input.targetPath ?? input.path ?? "") };
+        case "plugin.files.delete":
+          return { path: String(input.path ?? ""), deleted: true, ok: true };
+        case "plugin.files.download":
+          return { path: String(input.path ?? ""), base64: "IyB4YWNweAo=", size: 7, mimeType: "text/markdown" };
+        case "files.read":
+          return { path: String(input.path ?? ""), content: readme, revision: 2 };
+        case "files.write":
+          readme = String(input.content ?? "");
+          return { path: String(input.path ?? ""), revision: 3 };
+        case "plugin.git.status":
+          return {
+            workspaceId: "xacpx", branch: "main", detached: false,
+            upstream: "origin/main", ahead: 1, behind: 0,
+            staged: [], unstaged: ["README.md"], untracked: ["notes.md"], conflicted: [],
+            files: [
+              { path: "README.md", index: " ", worktree: "M", conflicted: false },
+              { path: "notes.md", index: "?", worktree: "?", conflicted: false },
+            ],
+            truncated: false,
+          };
+        case "plugin.git.diff":
+          return {
+            diff: "@@ -1,2 +1,3 @@\n # xacpx\n-\n+Local-first workbench.\n+More.\n",
+            path: String(input.path ?? ""),
+            staged: input.staged === true,
+            truncated: false,
+          };
+        case "plugin.git.branches":
+          return { current: "main", branches: ["main", "release"] };
+        case "plugin.git.stage":
+        case "plugin.git.unstage":
+        case "plugin.git.discard":
+        case "plugin.git.untrack":
+          return { paths: input.paths ?? [input.path] };
+        case "plugin.git.createBranch":
+          return { name: String(input.name ?? "") };
+        case "plugin.git.checkout":
+          return { branch: String(input.branch ?? "main") };
         case "plugin.commands.list":
           return { commands: [
             { name: "/help", aliases: [], description: "List every registered command" },

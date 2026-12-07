@@ -1,0 +1,748 @@
+<script setup lang="ts">
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import {
+  Download,
+  FileDiff,
+  FileText,
+  Loader2,
+  Pencil,
+  RefreshCw,
+  Save,
+  Search,
+  X,
+} from "lucide-vue-next";
+import type { ThreadEngine, ThreadScope } from "../thread/store";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import PluginSlot from "../thread/PluginSlot.vue";
+import CodeEditor from "./CodeEditor.vue";
+import { confirm } from "../lib/use-confirm";
+import { dirname, formatBytes } from "../lib/file-icons";
+import { parseUnifiedDiff, type ParsedDiff } from "../lib/unified-diff";
+import {
+  absoluteWorkspacePath,
+  downloadBase64File,
+  rpcCode,
+  rpcMessage,
+  workspaceTargetFor,
+  type FilesDownloadResult,
+  type FilesTreeEntry,
+  type FilesTreeResult,
+  type WorkspaceTarget,
+} from "../lib/workspace-files";
+import {
+  centerDraftFor,
+  centerTabsFor,
+  clearCenterDraft,
+  setCenterDraft,
+} from "../lib/center-tabs";
+
+interface ReadResult {
+  path: string;
+  content: string;
+  revision?: number;
+}
+
+interface WriteResult {
+  path: string;
+  revision: number;
+}
+
+interface DiffResult {
+  diff: string;
+  path?: string;
+  staged: boolean;
+  truncated: boolean;
+}
+
+const props = defineProps<{
+  store: ThreadEngine;
+  scope?: ThreadScope | null;
+  path?: string;
+  diffPath?: string;
+  staged?: boolean;
+  line?: number;
+  lineRev?: number;
+  tabId?: string;
+  locale?: string;
+}>();
+
+const emit = defineEmits<{
+  dirty: [dirty: boolean];
+  close: [];
+  saved: [path: string];
+  downloaded: [path: string];
+}>();
+
+const { t } = useI18n();
+const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const root = ref<HTMLElement | null>(null);
+const editor = ref<InstanceType<typeof CodeEditor> | null>(null);
+
+const loading = ref(false);
+const error = ref("");
+const errorCode = ref("");
+const content = ref("");
+const savedContent = ref("");
+const revision = ref<number | undefined>();
+const editing = ref(false);
+const saving = ref(false);
+const conflict = ref(false);
+const metadata = ref<FilesTreeEntry | null>(null);
+const workspaceRoot = ref("");
+const diffResult = ref<DiffResult | null>(null);
+const downloadedBusy = ref(false);
+
+const workspace = computed<WorkspaceTarget | null>(() => props.scope ? workspaceTargetFor(props.store, props.scope) : null);
+const isDiff = computed(() => Boolean(props.diffPath));
+const absolutePath = computed(() => {
+  if (!workspace.value || !props.path) return "";
+  return absoluteWorkspacePath(workspaceRoot.value || workspace.value.cwd, props.path);
+});
+const tabId = computed(() => props.tabId ?? (props.path ? `file:${props.path}` : ""));
+const dirty = computed(() => !isDiff.value && editing.value && content.value !== savedContent.value);
+const binary = computed(() => !isDiff.value && (metadata.value?.isBinary === true || content.value.includes("\u0000")));
+const canEdit = computed(() => Boolean(props.path && !binary.value && content.value.length <= 1_000_000));
+const sizeLabel = computed(() => metadata.value ? formatBytes(metadata.value.size) : "");
+const lineCount = computed(() => content.value ? content.value.split("\n").length : 0);
+const parsedDiff = computed<ParsedDiff | null>(() => diffResult.value ? parseUnifiedDiff(diffResult.value.diff) : null);
+const diffLabel = computed(() => props.diffPath ? props.diffPath : "");
+const title = computed(() => props.path ?? props.diffPath ?? "");
+
+const context = computed(() => ({
+  scope: props.scope ?? undefined,
+  thread: props.scope ? props.store.pane(props.scope)?.thread : undefined,
+  state: host?.getState(),
+  path: props.path,
+  diffPath: props.diffPath,
+  staged: props.staged === true,
+  dirty: dirty.value,
+  editing: editing.value,
+  binary: binary.value,
+  revision: revision.value,
+  save,
+  reload,
+}));
+
+function errorLabel(code: string, fallback: string): string {
+  const known: Record<string, string> = {
+    "stale-write": t("files.staleConflict"),
+    "files-write-disabled": t("files.writeDisabled"),
+    "is-binary": t("files.binaryNotEditable"),
+    "file-too-large": t("files.tooLarge"),
+    "not-found": t("files.errors.notFound"),
+    "path-outside-workspace": t("files.errors.outside"),
+    "not-a-git-repo": t("files.notGitRepoBody"),
+    "files-failed": fallback,
+    "unknown-rpc": t("files.pluginDisabledBody"),
+  };
+  return known[code] ?? fallback ?? code;
+}
+
+let loadEpoch = 0;
+
+function resetView(): void {
+  loading.value = false;
+  error.value = "";
+  errorCode.value = "";
+  content.value = "";
+  savedContent.value = "";
+  revision.value = undefined;
+  editing.value = false;
+  conflict.value = false;
+  metadata.value = null;
+  workspaceRoot.value = "";
+  diffResult.value = null;
+}
+
+function persistDraft(): void {
+  if (!dirty.value || !tabId.value) return;
+  setCenterDraft(
+    props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "",
+    tabId.value,
+    content.value,
+  );
+}
+
+function restoreDraft(sessionKey: string): string | undefined {
+  return tabId.value ? centerDraftFor(sessionKey, tabId.value) : undefined;
+}
+
+async function loadMetadata(): Promise<void> {
+  const target = workspace.value;
+  const path = props.path;
+  if (!target || !path) return;
+  try {
+    const result = await props.store.rpc<FilesTreeResult>("plugin.files.tree", {
+      instanceId: target.instanceId,
+      workspaceId: target.workspace,
+      path: dirname(path),
+      depth: 1,
+      includeHidden: true,
+    });
+    workspaceRoot.value = result.root;
+    metadata.value = result.entries.find((entry) => entry.relativePath === path) ?? null;
+  } catch {
+    // Metadata is optional: Core files.read still gives the content and revision.
+    metadata.value = null;
+  }
+}
+
+async function load(): Promise<void> {
+  const epoch = ++loadEpoch;
+  const target = workspace.value;
+  resetView();
+  if (!target) {
+    errorCode.value = "unknown-workspace";
+    error.value = t("files.noWorkspaceBody");
+    return;
+  }
+  loading.value = true;
+  try {
+    if (isDiff.value && props.diffPath) {
+      const result = await props.store.rpc<DiffResult>("plugin.git.diff", {
+        instanceId: target.instanceId,
+        workspaceId: target.workspace,
+        path: props.diffPath,
+        staged: props.staged === true,
+      });
+      if (epoch !== loadEpoch) return;
+      diffResult.value = result;
+      return;
+    }
+    if (!props.path) return;
+    await loadMetadata();
+    if (epoch !== loadEpoch) return;
+    const absolute = absoluteWorkspacePath(workspaceRoot.value || target.cwd, props.path);
+    const result = await props.store.rpc<ReadResult>("files.read", {
+      instanceId: target.instanceId,
+      path: absolute,
+    });
+    if (epoch !== loadEpoch) return;
+    content.value = result.content;
+    savedContent.value = result.content;
+    revision.value = result.revision;
+    const sessionKey = props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "";
+    const draft = restoreDraft(sessionKey);
+    if (draft !== undefined && draft !== result.content && !binary.value && canEdit.value) {
+      content.value = draft;
+      editing.value = true;
+    }
+  } catch (caught) {
+    if (epoch !== loadEpoch) return;
+    errorCode.value = rpcCode(caught);
+    error.value = errorLabel(errorCode.value, rpcMessage(caught));
+  } finally {
+    if (epoch === loadEpoch) loading.value = false;
+  }
+}
+
+async function save(overwrite = false): Promise<void> {
+  const target = workspace.value;
+  if (!target || !props.path || !editing.value || saving.value) return;
+  if (content.value.length > 1_000_000) {
+    errorCode.value = "file-too-large";
+    error.value = errorLabel("file-too-large", "");
+    return;
+  }
+  saving.value = true;
+  error.value = "";
+  errorCode.value = "";
+  conflict.value = false;
+  try {
+    const result = await props.store.rpc<WriteResult>("files.write", {
+      instanceId: target.instanceId,
+      path: absolutePath.value,
+      content: content.value,
+      ...(overwrite || revision.value === undefined ? {} : { expectedRevision: revision.value }),
+    });
+    savedContent.value = content.value;
+    revision.value = result.revision;
+    editing.value = false;
+    conflict.value = false;
+    if (tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
+    emit("saved", props.path);
+  } catch (caught) {
+    const code = rpcCode(caught);
+    errorCode.value = code;
+    error.value = errorLabel(code, rpcMessage(caught));
+    conflict.value = code === "stale-write";
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function overwrite(): Promise<void> {
+  const ok = await confirm({
+    title: t("files.overwriteTitle"),
+    message: t("files.overwriteBody", { name: title.value }),
+    confirmLabel: t("files.overwriteConfirm"),
+    tone: "danger",
+  });
+  if (ok) await save(true);
+}
+
+async function reload(): Promise<void> {
+  if (dirty.value) {
+    const ok = await confirm({
+      title: t("files.reloadTitle"),
+      message: t("files.reloadBody", { name: title.value }),
+      confirmLabel: t("files.reload"),
+      tone: "danger",
+    });
+    if (!ok) return;
+  }
+  if (tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
+  await load();
+}
+
+function startEditing(): void {
+  if (!canEdit.value) return;
+  conflict.value = false;
+  error.value = "";
+  errorCode.value = "";
+  editing.value = true;
+}
+
+function cancelEditing(): void {
+  content.value = savedContent.value;
+  editing.value = false;
+  conflict.value = false;
+  if (tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
+}
+
+async function downloadFile(): Promise<void> {
+  const target = workspace.value;
+  if (!target || !props.path || downloadedBusy.value) return;
+  downloadedBusy.value = true;
+  try {
+    const result = await props.store.rpc<FilesDownloadResult>("plugin.files.download", {
+      instanceId: target.instanceId,
+      workspaceId: target.workspace,
+      path: props.path,
+    });
+    downloadBase64File(result);
+    emit("downloaded", props.path);
+  } catch (caught) {
+    errorCode.value = rpcCode(caught);
+    error.value = errorLabel(errorCode.value, rpcMessage(caught));
+  } finally {
+    downloadedBusy.value = false;
+  }
+}
+
+function openSearch(): void {
+  editor.value?.openSearch();
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const modifier = event.metaKey || event.ctrlKey;
+  const target = event.target as HTMLElement | null;
+  const inFormField = Boolean(target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+  if (modifier && event.key.toLowerCase() === "s" && editing.value && !inFormField) {
+    event.preventDefault();
+    void save();
+    return;
+  }
+  if (modifier && event.key.toLowerCase() === "f" && !isDiff.value && !binary.value) {
+    if (inFormField) return;
+    event.preventDefault();
+    openSearch();
+  }
+}
+
+watch(
+  () => [props.scope?.instanceId, props.scope?.threadId, props.path, props.diffPath, props.staged] as const,
+  () => { void load(); },
+  { immediate: true },
+);
+
+watch(dirty, (value) => {
+  emit("dirty", value);
+  if (value) persistDraft();
+  else if (tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
+}, { flush: "sync" });
+
+watch(content, () => { if (dirty.value) persistDraft(); }, { flush: "sync" });
+
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => {
+  const sessionKey = props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "";
+  const tabStillOpen = Boolean(tabId.value) && centerTabsFor(sessionKey).some((tab) => tab.id === tabId.value);
+  if (tabStillOpen) persistDraft();
+  else if (tabId.value) clearCenterDraft(sessionKey, tabId.value);
+  window.removeEventListener("keydown", onKeydown);
+});
+
+defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value; } });
+</script>
+
+<template>
+  <section ref="root" class="file-viewer" data-test="file-viewer" :data-path="title">
+    <header class="file-viewer-head">
+      <FileDiff v-if="isDiff" :size="14" class="file-viewer-icon diff" />
+      <FileText v-else :size="14" class="file-viewer-icon" />
+      <span class="file-viewer-path" :title="title">{{ title }}</span>
+      <span v-if="sizeLabel" class="file-viewer-meta">{{ sizeLabel }}</span>
+      <span v-if="lineCount && !isDiff" class="file-viewer-meta">{{ lineCount }}</span>
+      <span v-if="binary" class="file-viewer-chip">{{ t("files.binary") }}</span>
+      <span v-if="diffResult?.truncated" class="file-viewer-chip warn">{{ t("files.diffTruncated") }}</span>
+      <span v-if="dirty" class="file-viewer-dirty" data-test="file-viewer-dirty" :aria-label="t('files.unsaved')" />
+      <div class="file-viewer-actions">
+        <PluginSlot name="editor.toolbar" :context="context" />
+        <button
+          v-if="!isDiff && !binary"
+          type="button"
+          class="file-viewer-btn"
+          data-test="file-viewer-find"
+          :title="t('files.find')"
+          @click="openSearch"
+        ><Search :size="14" /></button>
+        <button
+          v-if="!isDiff && canEdit && !editing"
+          type="button"
+          class="file-viewer-btn"
+          data-test="file-viewer-edit"
+          :title="t('files.editFile')"
+          @click="startEditing"
+        ><Pencil :size="14" /></button>
+        <template v-if="editing">
+          <button
+            type="button"
+            class="file-viewer-btn primary"
+            data-test="file-viewer-save"
+            :disabled="saving || !dirty"
+            :title="t('files.save')"
+            @click="save()"
+          ><Loader2 v-if="saving" :size="14" class="spin" /><Save v-else :size="14" />{{ t("files.save") }}</button>
+          <button type="button" class="file-viewer-btn" data-test="file-viewer-cancel" @click="cancelEditing">{{ t("files.cancel") }}</button>
+        </template>
+        <button
+          v-if="!isDiff && (binary || !editing)"
+          type="button"
+          class="file-viewer-btn"
+          data-test="file-viewer-download"
+          :disabled="downloadedBusy"
+          :title="t('files.menu.download')"
+          @click="downloadFile"
+        ><Loader2 v-if="downloadedBusy" :size="14" class="spin" /><Download v-else :size="14" /></button>
+        <button
+          type="button"
+          class="file-viewer-btn"
+          data-test="file-viewer-reload"
+          :disabled="saving"
+          :title="t('files.reload')"
+          @click="reload"
+        ><RefreshCw :size="14" /></button>
+        <button type="button" class="file-viewer-btn" data-test="file-viewer-close" :aria-label="t('files.closeFile')" @click="emit('close')">
+          <X :size="15" />
+        </button>
+      </div>
+    </header>
+
+    <div v-if="error || conflict" class="file-viewer-error" data-test="file-viewer-error" role="alert">
+      <span>{{ error }}</span>
+      <button v-if="conflict" type="button" class="file-viewer-danger-btn" data-test="file-viewer-overwrite" @click="overwrite">{{ t("files.overwrite") }}</button>
+      <button v-if="conflict" type="button" data-test="file-viewer-reload-conflict" @click="reload">{{ t("files.reload") }}</button>
+      <button type="button" class="file-viewer-error-close" :aria-label="t('common.close')" @click="error = ''; errorCode = ''; conflict = false"><X :size="12" /></button>
+    </div>
+
+    <div class="file-viewer-body">
+      <div v-if="loading" class="file-viewer-loading" data-test="file-viewer-loading">
+        <Loader2 :size="16" class="spin" />{{ t("files.loading") }}
+      </div>
+      <div v-else-if="isDiff" class="file-viewer-diff" data-test="file-viewer-diff">
+        <div v-if="parsedDiff && parsedDiff.rows.length" class="diff-rows">
+          <div
+            v-for="(row, index) in parsedDiff.rows"
+            :key="index"
+            class="diff-row"
+            :class="row.type"
+          >
+            <span class="diff-no">{{ row.oldNo ?? "" }}</span>
+            <span class="diff-no">{{ row.newNo ?? "" }}</span>
+            <span class="diff-sign">{{ row.type === "add" ? "+" : row.type === "del" ? "−" : "" }}</span>
+            <span class="diff-text">{{ row.type === "hunk" ? row.text : row.text }}</span>
+          </div>
+        </div>
+        <p v-else class="file-viewer-note">{{ t("files.noDiffContent") }}</p>
+      </div>
+      <div v-else-if="binary" class="file-viewer-binary" data-test="file-viewer-binary">
+        <FileText :size="28" />
+        <strong>{{ t("files.binaryNotShown") }}</strong>
+        <span>{{ t("files.binaryNotEditable") }}</span>
+        <button type="button" class="file-viewer-primary" @click="downloadFile">{{ t("files.menu.download") }}</button>
+      </div>
+      <PluginSlot v-else name="editor.preview" replace :context="context">
+        <CodeEditor
+          ref="editor"
+          v-model="content"
+          :filename="path"
+          :editable="editing"
+          :line="line"
+          :line-rev="lineRev"
+          @save="save()"
+        />
+      </PluginSlot>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.file-viewer {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+.file-viewer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 37px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+.file-viewer-icon {
+  flex: none;
+  color: var(--accent);
+}
+.file-viewer-icon.diff {
+  color: var(--warning);
+}
+.file-viewer-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font: 11px var(--font-mono);
+}
+.file-viewer-meta {
+  flex: none;
+  color: var(--fg-muted);
+  font: 10px var(--font-mono);
+  opacity: .8;
+}
+.file-viewer-chip {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fill-track);
+  color: var(--fg-muted);
+  font-size: 9px;
+  font-weight: 600;
+}
+.file-viewer-chip.warn {
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
+}
+.file-viewer-dirty {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.file-viewer-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex: none;
+}
+.file-viewer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: 600 10px inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.file-viewer-btn:hover {
+  background: var(--fill-hover);
+  color: var(--fg);
+}
+.file-viewer-btn.primary {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.file-viewer-btn:disabled {
+  opacity: .4;
+  cursor: default;
+}
+.file-viewer-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: 7px 10px 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.file-viewer-error > span {
+  flex: 1;
+  min-width: 0;
+}
+.file-viewer-error button {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--fg);
+  font: 600 10px inherit;
+  cursor: pointer;
+}
+.file-viewer-error button.file-viewer-danger-btn {
+  border-color: transparent;
+  background: var(--danger);
+  color: rgb(var(--c-on-danger));
+}
+.file-viewer-error button.file-viewer-error-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--danger);
+}
+.file-viewer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.file-viewer-loading,
+.file-viewer-note,
+.file-viewer-binary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 100%;
+  padding: 24px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-align: center;
+}
+.file-viewer-loading {
+  flex-direction: row;
+}
+.file-viewer-binary strong {
+  color: var(--fg);
+}
+.file-viewer-primary {
+  height: 28px;
+  margin-top: 3px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 11px inherit;
+  cursor: pointer;
+}
+.file-viewer-diff {
+  height: 100%;
+  overflow: auto;
+  font: 11.5px/1.6 var(--font-mono);
+}
+.diff-rows {
+  min-width: max-content;
+}
+.diff-row {
+  display: flex;
+  min-height: 18px;
+  border-left: 2px solid transparent;
+}
+.diff-row.add {
+  border-left-color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+.diff-row.del {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+}
+.diff-row.hunk {
+  margin-top: 4px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--fg-muted);
+}
+.diff-no {
+  width: 38px;
+  flex: none;
+  padding-right: 7px;
+  color: var(--fg-muted);
+  text-align: right;
+  user-select: none;
+  opacity: .7;
+}
+.diff-sign {
+  width: 15px;
+  flex: none;
+  color: var(--fg-muted);
+  text-align: center;
+  user-select: none;
+}
+.diff-row.add .diff-sign {
+  color: var(--success);
+}
+.diff-row.del .diff-sign {
+  color: var(--danger);
+}
+.diff-text {
+  flex: 1;
+  min-width: 0;
+  padding-right: 12px;
+  white-space: pre;
+}
+.spin {
+  animation: file-spin .9s linear infinite;
+}
+@keyframes file-spin {
+  to { transform: rotate(360deg); }
+}
+@media (max-width: 720px) {
+  .file-viewer-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    min-height: 42px;
+    padding-block: 4px;
+  }
+  .file-viewer-actions {
+    width: 100%;
+    justify-content: flex-end;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .file-viewer-btn {
+    min-height: 30px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-viewer-btn { transition: none; }
+  .spin { animation: none; }
+}
+</style>
