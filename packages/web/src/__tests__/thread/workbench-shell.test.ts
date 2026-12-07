@@ -264,6 +264,26 @@ describe("WorkbenchShell", () => {
     expect(applyPwaUpdate).toHaveBeenCalledTimes(1);
   });
 
+  it("opens Wave 1 tools from the global shortcut and topbar", async () => {
+    const { wrapper } = await mountShell();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
+    await wrapper.get('[data-test="command-palette"]').trigger("click");
+
+    await wrapper.get('[data-test="workbench-inbox-open"]').trigger("click");
+    expect(wrapper.find('[data-test="needs-you-inbox"]').exists()).toBe(true);
+    await wrapper.get('[data-test="needs-you-close"]').trigger("click");
+
+    await wrapper.get('[data-test="workbench-tasks-open"]').trigger("click");
+    expect(wrapper.find('[data-test="scheduled-tasks-panel"]').exists()).toBe(true);
+    await wrapper.get('[data-test="scheduled-tasks-close"]').trigger("click");
+
+    await wrapper.get('[data-test="workbench-manage-instance"]').trigger("click");
+    expect(wrapper.find('[data-test="manage-instance-dialog"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="workspaces-manager"]').exists()).toBe(true);
+  });
+
   it("emits active-scope for host integrations", async () => {
     const { wrapper } = await mountShell();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });

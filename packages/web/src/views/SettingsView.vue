@@ -22,18 +22,27 @@ import {
 import Tooltip from "../components/Tooltip.vue";
 import UiButton from "../components/UiButton.vue";
 import UiSwitch from "../components/UiSwitch.vue";
+import AddInstanceDialog from "../components/AddInstanceDialog.vue";
+import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
+import { useThreadStore } from "../thread/store";
 
 const auth = useAuthStore();
 const runtime = useRuntimeStore();
 const theme = useThemeStore();
 const router = useRouter();
 const locale = useLocaleStore();
+const threadStore = useThreadStore();
+const addInstanceOpen = ref(false);
+const manageInstanceId = ref<string | null>(null);
+const canPairInstances = computed(() => runtime.config.hostMode === "relay" && runtime.config.capabilities.pairing);
 const { t } = useI18n();
 const localeLabels: Record<string, string> = { en: "English", "zh-CN": "中文" };
+const zh = computed(() => locale.locale.startsWith("zh"));
 const relay = ref<{ current: string; latest: string | null; updateAvailable: boolean } | null>(null);
 
 onMounted(async () => {
   await runtime.ensure().catch(() => undefined);
+  await threadStore.loadRemoteInstances(true).catch(() => undefined);
   try {
     relay.value = await api.get<{ current: string; latest: string | null; updateAvailable: boolean }>("/api/version");
   } catch { /* leave relay section showing a dash */ }
@@ -254,6 +263,25 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
+      <section v-if="canPairInstances" data-test="instance-settings" class="border-t border-hairline">
+        <div class="flex min-h-11 flex-wrap items-center justify-between gap-3 px-4 py-2">
+          <div>
+            <h2 class="text-sm font-medium text-fg">{{ zh ? "实例管理" : "Instances" }}</h2>
+            <p class="text-xs text-fg-muted">{{ zh ? "配对机器、修改名称或解除绑定。" : "Pair machines, rename them, or unpair." }}</p>
+          </div>
+          <UiButton data-test="settings-add-instance" @click="addInstanceOpen = true">{{ $t("settings.addInstance") }}</UiButton>
+        </div>
+        <ul v-if="threadStore.data.remoteInstances.length" class="border-t border-hairline">
+          <li v-for="instance in threadStore.data.remoteInstances" :key="instance.instanceId" class="flex min-h-11 items-center justify-between gap-3 px-4 py-2">
+            <div class="min-w-0">
+              <p class="truncate text-sm text-fg">{{ threadStore.instanceNameFor(instance.instanceId) }}</p>
+              <p class="truncate text-xs text-fg-muted">{{ instance.instanceId }}</p>
+            </div>
+            <UiButton variant="secondary" size="sm" :data-test="`settings-manage-instance-${instance.instanceId}`" @click="manageInstanceId = instance.instanceId">{{ zh ? "管理" : "Manage" }}</UiButton>
+          </li>
+        </ul>
+      </section>
+
       <section data-test="notif-setting" class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
         <h2 class="text-sm font-medium text-fg">{{ $t("settings.notifTitle") }}</h2>
         <div class="flex items-center gap-1.5">
@@ -288,5 +316,7 @@ onBeforeUnmount(() => {
         </UiButton>
       </section>
     </div>
+    <AddInstanceDialog v-if="addInstanceOpen" @close="addInstanceOpen = false" @created="addInstanceOpen = false; void threadStore.loadRemoteInstances(true)" />
+    <ManageInstanceDialog v-if="manageInstanceId" :store="threadStore" :instance-id="manageInstanceId" @close="manageInstanceId = null" @changed="void threadStore.loadRemoteInstances(true)" @removed="void threadStore.loadRemoteInstances(true)" />
   </div>
 </template>

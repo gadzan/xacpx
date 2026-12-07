@@ -349,6 +349,19 @@ describe("thread store actions", () => {
     expect(store.pane(scopeA)?.interactions[0]?.status).toBe("answered");
   });
 
+  it("responds to an instance interaction without creating an unrelated pane", async () => {
+    const fake = fakeClient({
+      "interactions.respond": () => ({ interaction: makeInteraction("t1", { id: "open-1", status: "answered", answer: "yes" }) }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scopeA);
+    store.pane(scopeA)!.interactions = [makeInteraction("t1", { id: "open-1" })];
+
+    await store.respondInteractionOnInstance("i1", "open-1", "yes");
+    expect(store.pane(scopeA)?.interactions[0]?.status).toBe("answered");
+    expect(store.pane(scopeB)).toBeUndefined();
+  });
+
   it("loads and mutates participants and policy", async () => {
     const fake = fakeClient({
       "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
@@ -529,6 +542,25 @@ describe("thread store actions", () => {
     const store = createThreadEngine(fake.client);
 
     expect(await store.loadRemoteInstances()).toEqual([]);
+  });
+
+  it("mutates an instance workspace cache without requiring a thread scope", async () => {
+    const fake = fakeClient({
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "workspaces.mutate": (input) => {
+        const mutation = input as { action: string; name?: string; cwd?: string; workspaceId?: string };
+        if (mutation.action === "create") return { workspace: { ...makeWorkspace("w2"), name: mutation.name!, cwd: mutation.cwd! } };
+        if (mutation.action === "rename") return { workspace: { ...makeWorkspace(mutation.workspaceId!), name: mutation.name! } };
+        return { workspace: makeWorkspace(mutation.workspaceId!) };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadInstanceWorkspaces("i1");
+    await store.mutateInstanceWorkspace("i1", { action: "create", name: "two", cwd: "/two" });
+    await store.mutateInstanceWorkspace("i1", { action: "rename", workspaceId: "w1", name: "one" });
+    expect(store.data.workspaces.i1?.map((workspace) => workspace.name)).toEqual(["one", "two"]);
+    await store.mutateInstanceWorkspace("i1", { action: "remove", workspaceId: "w1" });
+    expect(store.data.workspaces.i1?.map((workspace) => workspace.id)).toEqual(["w2"]);
   });
 
   it("unsubscribes and clears every pane on dispose", () => {

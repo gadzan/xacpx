@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
-import { Blocks, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { Blocks, CalendarClock, Inbox, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -21,6 +21,14 @@ import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
 import { applyPwaUpdate, pwaUpdateReady } from "../lib/pwa-update";
+import ConnectionBadge from "../components/ConnectionBadge.vue";
+import MobileConnStrip from "../components/MobileConnStrip.vue";
+import CommandPalette from "../components/CommandPalette.vue";
+import NeedsYouInbox from "../components/NeedsYouInbox.vue";
+import ScheduledTasksPanel from "../components/ScheduledTasksPanel.vue";
+import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
+import { useConnectionState } from "../components/connection-state";
+import { useNeedsYou } from "../components/needs-you";
 
 type CreateKind = ThreadKind;
 type ToolKind = "terminal" | "desktop";
@@ -64,6 +72,9 @@ const pwaUpdateLabel = computed(() => activeLocale.value === "zh"
 const authGate = computed(() => Boolean(
   props.authenticate
   && (!authReady.value || !auth?.account || store.data.authRequired),
+));
+const canManageInstances = computed(() => Boolean(
+  runtime?.config.hostMode === "relay" && runtime.config.capabilities.pairing,
 ));
 
 function applyTheme(next: boolean): void {
@@ -135,6 +146,13 @@ const dialogOpen = ref(false);
 const dialogKind = ref<CreateKind>("session");
 const defaultCreateKind = computed(() => pluginHost.creatableKinds.value[0]?.kind ?? null);
 const dialogInstanceId = ref("");
+const connection = useConnectionState(store);
+const inbox = useNeedsYou(store);
+const paletteOpen = ref(false);
+const inboxOpen = ref(false);
+const tasksOpen = ref(false);
+const manageInstanceId = ref<string | null>(null);
+const manageInitialTab = ref<"general" | "workspaces">("general");
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
 const activeTitle = computed(() => {
@@ -253,6 +271,38 @@ function created(payload: { scope: ThreadScope }): void {
 function openTool(next: ToolKind): void {
   tool.value = tool.value === next ? null : next;
 }
+
+function openPaletteScope(scope: ThreadScope): void {
+  openScope(scope);
+  paletteOpen.value = false;
+}
+
+function openManageInstance(): void {
+  manageInitialTab.value = canManageInstances.value ? "general" : "workspaces";
+  manageInstanceId.value = activeScope.value?.instanceId ?? store.data.remoteInstances[0]?.instanceId ?? null;
+}
+
+function instanceChanged(): void {
+  void store.loadRemoteInstances(true);
+  void inbox.refresh();
+}
+
+function instanceRemoved(instanceId: string): void {
+  panes.value = panes.value.filter((scope) => scope.instanceId !== instanceId);
+  focused.value = Math.max(0, Math.min(focused.value, panes.value.length - 1));
+  manageInstanceId.value = null;
+  void store.loadRemoteInstances(true);
+  void inbox.refresh();
+}
+
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    paletteOpen.value = !paletteOpen.value;
+  }
+}
+onMounted(() => window.addEventListener("keydown", onGlobalKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown));
 
 async function startAgentTask(title: string, prompt: string): Promise<void> {
   const instanceId = activeScope.value?.instanceId ?? store.data.remoteInstances[0]?.instanceId;
@@ -444,6 +494,7 @@ onBeforeUnmount(() => {
     </div>
 
     <main class="workbench-main">
+      <MobileConnStrip :status="connection.status.value" :locale="activeLocale" />
       <header class="workbench-toolbar">
         <div class="workbench-toolbar-group">
           <button
@@ -457,6 +508,7 @@ onBeforeUnmount(() => {
             <PanelLeftOpen v-else :size="17" />
           </button>
           <span class="workbench-title" data-test="workbench-title">{{ activeTitle }}</span>
+          <ConnectionBadge :status="connection.status.value" :locale="activeLocale" />
           <PluginSlot name="topbar.left" :context="workbenchContext" />
         </div>
 
@@ -488,6 +540,13 @@ onBeforeUnmount(() => {
         </PluginSlot>
 
         <div class="workbench-toolbar-group">
+          <button type="button" class="workbench-icon" data-test="workbench-command-open" :aria-label="activeLocale === 'zh' ? '快速跳转' : 'Quick jump'" @click="paletteOpen = true"><Search :size="16" /></button>
+          <button type="button" class="workbench-icon workbench-counted" :class="{ active: inboxOpen }" data-test="workbench-inbox-open" :aria-label="activeLocale === 'zh' ? '待你处理' : 'Needs you'" @click="inboxOpen = !inboxOpen">
+            <Inbox :size="16" />
+            <span v-if="inbox.entries.value.length" class="workbench-count" data-test="workbench-inbox-count">{{ inbox.entries.value.length }}</span>
+          </button>
+          <button type="button" class="workbench-icon" :class="{ active: tasksOpen }" data-test="workbench-tasks-open" :aria-label="activeLocale === 'zh' ? '定时任务' : 'Scheduled tasks'" @click="tasksOpen = !tasksOpen"><CalendarClock :size="16" /></button>
+          <button type="button" class="workbench-icon" data-test="workbench-manage-instance" :aria-label="activeLocale === 'zh' ? '管理实例与工作区' : 'Manage instance and workspaces'" @click="openManageInstance"><ServerCog :size="16" /></button>
           <button
             v-if="activeScope || $slots.terminal"
             type="button"
@@ -666,6 +725,19 @@ onBeforeUnmount(() => {
       @close="dialogOpen = false"
       @created="created"
     />
+    <CommandPalette v-if="paletteOpen" :store="store" :locale="activeLocale" @close="paletteOpen = false" @select-scope="openPaletteScope" />
+    <NeedsYouInbox
+      v-if="inboxOpen"
+      :entries="inbox.entries.value"
+      :loading="inbox.loading.value"
+      :error="inbox.error.value"
+      :locale="activeLocale"
+      :respond="inbox.respond"
+      @close="inboxOpen = false"
+      @open-scope="openScope($event)"
+    />
+    <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" />
+    <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
   </div>
 </template>
 
@@ -893,6 +965,23 @@ onBeforeUnmount(() => {
 .workbench-icon.danger:hover {
   color: var(--danger);
 }
+.workbench-counted { position: relative; }
+.workbench-count {
+  position: absolute;
+  top: -0.125rem;
+  right: -0.125rem;
+  display: grid;
+  min-width: 1rem;
+  height: 1rem;
+  place-items: center;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1;
+}
 .workbench-pwa-update {
   display: inline-flex;
   width: auto;
@@ -910,6 +999,26 @@ onBeforeUnmount(() => {
     padding: 0;
   }
   .workbench-pwa-update-label {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .workbench-toolbar {
+    flex-wrap: wrap;
+    row-gap: 0.125rem;
+    padding-block: 0.25rem;
+  }
+  .workbench-toolbar > .workbench-toolbar-group:last-child {
+    flex: 1 0 100%;
+    min-width: 0;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .workbench-toolbar > .workbench-toolbar-group:last-child::-webkit-scrollbar {
+    display: none;
+  }
+  .workbench-title {
     display: none;
   }
 }
