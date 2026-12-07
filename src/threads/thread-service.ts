@@ -340,6 +340,10 @@ export class SqliteThreadService implements ThreadService {
     if (offered && memberIds.some((memberId) => !offered.includes(memberId))) {
       throw new Error("route decision selects a member outside the snapshot");
     }
+    const rounds = decision.rounds ?? 1;
+    if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 3) {
+      throw new Error("route decision rounds must be between 1 and 3");
+    }
 
     return this.db.transaction((db) => {
       const thread = this.requireThread(db, initial.thread.id);
@@ -356,6 +360,7 @@ export class SqliteThreadService implements ThreadService {
         JOIN work_items w ON w.id = a.work_item_id
         WHERE w.turn_id = ? AND a.status IN ('claimed', 'started') LIMIT 1`, [turnId]);
       if (liveAttempt) throw new Error("cannot route started work");
+      if (rounds > 1 && existingRows.some((row) => row.round > 1)) throw new Error("roundtable route cannot be replayed after work exists");
       const existing = new Map(existingRows
         .filter((row) => !isWorkItemTerminal(row.status))
         .map((row) => [row.member_id, row]));
@@ -389,10 +394,23 @@ export class SqliteThreadService implements ThreadService {
           VALUES (?, ?, 'pending', ?, ?, ?)`, [id("at"), workItemId, JSON.stringify({ origin: "router" }), timestamp, timestamp]);
         workItemIds.push(workItemId);
       }
+      for (let round = 2; round <= rounds; round += 1) {
+        for (const memberId of memberIds) {
+          const member = this.requireMember(db, memberId);
+          if (member.threadId !== thread.id) throw new Error("route member does not belong to thread");
+          this.assertUsable(db, thread, member);
+          const workItemId = id("wi");
+          db.run(`INSERT INTO work_items(id, turn_id, thread_id, member_id, status, round, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, [workItemId, turnId, thread.id, memberId, round, timestamp, timestamp]);
+          db.run(`INSERT INTO attempts(id, work_item_id, status, result_json, created_at, updated_at)
+            VALUES (?, ?, 'pending', ?, ?, ?)`, [id("at"), workItemId, JSON.stringify({ origin: "router", round }), timestamp, timestamp]);
+          workItemIds.push(workItemId);
+        }
+      }
       assertTurnTransition(turn.status, "routing");
       const changed = db.run("UPDATE turns SET status = 'routing', revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?", [timestamp, turnId, turn.status]);
       if (Number(changed.changes) !== 1) throw new Error("route CAS failed");
-      this.appendEvent(db, thread.id, { turnId, kind: "route", actor: "system", payload: { memberIds } });
+      this.appendEvent(db, thread.id, { turnId, kind: "route", actor: "system", payload: { memberIds, rounds } });
       return { turnId, workItemIds };
     });
   }
@@ -407,10 +425,18 @@ export class SqliteThreadService implements ThreadService {
         JOIN turns t ON t.id = w.turn_id
         WHERE a.status = 'pending' AND w.status = 'queued'
           AND t.status IN ('accepted', 'routing', 'running')
-        ORDER BY w.created_at, w.id, a.created_at, a.id`);
+        ORDER BY w.round, w.created_at, w.id, a.created_at, a.id`);
       let selected: { row: AttemptRow; workItem: WorkItem; turn: Turn; thread: Thread; member: Member } | undefined;
       for (const row of rows) {
         const workItem = this.requireWorkItem(db, row.work_item_id);
+        if (workItem.round > 1) {
+          const earlier = db.get<{ id: string }>(
+            `SELECT id FROM work_items WHERE turn_id = ? AND round < ?
+             AND status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate') LIMIT 1`,
+            [workItem.turnId, workItem.round],
+          );
+          if (earlier) continue;
+        }
         const turn = this.requireTurn(db, workItem.turnId);
         const thread = this.requireThread(db, turn.threadId);
         if (this.routingTurns.has(turn.id)) continue;

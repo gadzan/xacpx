@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolve as resolvePath } from "node:path";
+import { isAbsolute, resolve as resolvePath } from "node:path";
 import type { EnginePromptInput, EngineSessionInput } from "../../bridge/engine/runtime-engine-contract";
 import { rememberAgentCommands } from "../../kernel/agent-command-cache";
 import { validateTurnAttachmentPaths } from "../attachment-guard";
@@ -8,8 +8,10 @@ import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command
 import type { AppConfig } from "../../config/types";
 import type { AgentCommand } from "../../transport/types";
 import type { Context } from "../../kernel/context";
+import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { DbService } from "../db";
-import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem } from "../types";
+import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
+import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
 import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import { appendEvent, attempt, latestEvent, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload } from "./protocol";
@@ -41,7 +43,7 @@ export interface SchedulerOptions extends TurnSchedulerConfig {
   config?: AppConfig;
   runtimeRoot?: string;
 }
-interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string; nativeAgentSessionId?: string }
+interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string; nativeAgentSessionId?: string; member: { profile: { id: string } } }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
 export class TurnScheduler {
   private readonly ownerId: string;
@@ -113,6 +115,7 @@ export class TurnScheduler {
     for (const info of infos) {
       this.resolvePending(info.thread.id, turnId, "cancel");
       await this.cancelRuntime(this.targetOf(info));
+      await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
     const thread = infos[0]?.thread ?? this.threadForTurn(turnId);
     this.emitLatest(thread);
@@ -123,7 +126,56 @@ export class TurnScheduler {
       if (info.thread.id !== threadId || info.turn.clearEpoch >= olderThanEpoch) continue;
       this.resolvePending(threadId, info.turn.id, "cancel");
       await this.cancelRuntime(this.targetOf(info));
+      await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
     }
+  }
+  /** Cancel one member's work without cancelling sibling members of the same turn. */
+  async cancelWorkItem(turnId: string, workItemId: string): Promise<boolean> {
+    const info = [...this.contexts.values()].find((entry) => entry.turn.id === turnId && entry.workItem.id === workItemId);
+    const applied = this.options.db.transaction((db) => {
+      const foundTurn = turn(db, turnId);
+      if (!foundTurn) return false;
+      const thread = threadOfTurn(db, foundTurn.id);
+      const item = db.get<{ id: string; status: string; thread_id: string }>(
+        "SELECT id, status, thread_id FROM work_items WHERE id = ? AND turn_id = ?", [workItemId, turnId],
+      );
+      if (!thread || !item || item.thread_id !== thread.id || ["completed", "failed", "cancelled", "indeterminate"].includes(item.status)) return false;
+      const timestamp = new Date().toISOString();
+      db.run("UPDATE attempts SET status = 'cancelled', owner_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE work_item_id = ? AND status NOT IN ('completed', 'failed', 'cancelled', 'indeterminate')", [timestamp, workItemId]);
+      db.run("UPDATE work_items SET status = 'cancelled', updated_at = ? WHERE id = ?", [timestamp, workItemId]);
+      const statuses = db.all<{ status: Parameters<typeof aggregateTurnStatus>[0][number] }>(
+        "SELECT status FROM work_items WHERE turn_id = ?", [turnId],
+      ).map((row) => row.status);
+      const turnStatus = aggregateTurnStatus(statuses);
+      if (isTurnTerminal(turnStatus) && foundTurn.status !== turnStatus) {
+        assertTurnTransition(foundTurn.status, turnStatus);
+        db.run("UPDATE turns SET status = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND status = ?",
+          [turnStatus, timestamp, turnId, foundTurn.status]);
+      }
+      appendEvent(db, thread.id, {
+        turnId, workItemId, kind: "work.cancelled", actor: "system", payload: { action: "work.cancelled", workItemId },
+      });
+      return true;
+    }, "immediate");
+    if (!applied) return false;
+    if (info) {
+      this.resolvePending(info.thread.id, turnId, "cancel");
+      await this.cancelRuntime(this.targetOf(info));
+      await this.notifyWorkItem(info, "cancelled").catch((error) => this.options.ctx.logger.debug(error));
+    }
+    this.emitLatest(info?.thread ?? this.threadForTurn(turnId));
+    return true;
+  }
+  private async notifyWorkItem(
+    info: ExecutionContext,
+    status: ThreadWorkItemSettledEvent["status"],
+  ): Promise<void> {
+    const event: ThreadWorkItemSettledEvent = {
+      threadId: info.thread.id, turnId: info.turn.id, workItemId: info.workItem.id,
+      attemptId: info.attempt.id, memberId: info.workItem.memberId,
+      clearEpoch: info.turn.clearEpoch, attemptGeneration: info.attempt.generation, status,
+    };
+    await this.options.ctx.parallel("thread/work-item.settled", event);
   }
   private targetOf(info: ExecutionContext): { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string } {
     return { thread: info.thread, memberId: info.workItem.memberId, profileAgent: info.input.agent, driver: info.input.driver, cwd: info.input.cwd };
@@ -167,6 +219,21 @@ export class TurnScheduler {
     this.claims.delete(claim.attemptId);
     const info = this.executionContext(claim, started);
     if (!info) { await this.settleFailure(claim, { error: "execution context is unavailable" }); return; }
+    const extensions = this.options.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+    try {
+      await extensions?.validateThreadMemberDispatch({
+        instanceId: info.instanceId, threadId: info.thread.id, kind: info.thread.kind,
+        ...(info.thread.parentThreadId ? { parentThreadId: info.thread.parentThreadId } : {}),
+        memberId: info.workItem.memberId, profileId: info.member.profile.id,
+      });
+    } catch (error) {
+      const failure = error as { code?: unknown };
+      await this.settleFailure(claim, {
+        error: error instanceof Error ? error.message : String(error),
+        ...(typeof failure.code === "string" ? { code: failure.code } : {}),
+      });
+      return;
+    }
     const key = this.contextKey(info);
     this.contexts.set(key, info);
     const stopHeartbeat = this.heartbeat(claim);
@@ -248,6 +315,7 @@ export class TurnScheduler {
     if (!current.turn || !current.attempt || current.attempt.status === "cancelled" || current.turn.status === "cancelled") return;
     try {
       await this.options.threads.settle({ claim, status, result });
+      await this.notifyWorkItem(info, status).catch((error) => this.options.ctx.logger.debug(error));
       this.emitLatest(info.thread);
     } catch (error) { this.options.ctx.logger.debug(error); }
   }
@@ -266,6 +334,9 @@ export class TurnScheduler {
       const member = memberProfile(db, work.member_id);
       if (!foundTurn || !thread || !foundAttempt || !member) return undefined;
       const ws = workspace(db, thread.workspaceId);
+      const boundWorktree = recordValue(thread.policy.worktree);
+      const boundPath = typeof boundWorktree.path === "string" && isAbsolute(boundWorktree.path) && !boundWorktree.path.includes("\0")
+        ? boundWorktree.path : undefined;
       const annotations = recordValue(recordValue(foundAttempt.result).annotations);
       const payload = messagePayload(db, foundTurn.id);
       const metadata = recordValue(payload.metadata);
@@ -294,7 +365,7 @@ export class TurnScheduler {
         : resolveConfiguredAgentLaunch(template ?? { driver: driver ?? agentName }, this.options.config?.transport, {
             ...(this.options.runtimeRoot ? { runtimeRoot: this.options.runtimeRoot } : {}),
           });
-      const cwd = ws?.path ?? process.cwd();
+      const cwd = boundPath ? resolvePath(boundPath) : ws?.path ?? process.cwd();
       const nativePolicy = recordValue(thread.policy.nativeSession);
       const nativeAgentSessionId = typeof nativePolicy.sessionId === "string"
         && nativePolicy.agent === agentName
@@ -303,7 +374,7 @@ export class TurnScheduler {
         ? nativePolicy.sessionId
         : undefined;
       return {
-        thread, turn: foundTurn, attempt: foundAttempt, runtime,
+        thread, turn: foundTurn, attempt: foundAttempt, runtime, member,
         instanceId: this.normalizeInstance(
           typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : currentInstanceId,
         ),

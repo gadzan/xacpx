@@ -1,6 +1,7 @@
 import { Service } from "cordis";
 import type { AppConfig } from "../../config/types";
 import type { Context } from "../../kernel/context";
+import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { RuntimeService } from "../../kernel/runtime-service";
 import type { DbService } from "../db";
 import { SqliteThreadMemory } from "../memory";
@@ -168,7 +169,25 @@ export class ThreadsPlugin extends Service {
     const candidateMemberIds = snapshot.candidates.map((candidate) => candidate.memberId);
     const decision = await this.routing.decide(snapshot);
     if (decision.kind === "reject") throw new Error(`routing rejected the turn: ${decision.reason}`);
-    if (decision.kind === "select") return { memberIds: [...decision.memberIds], candidateMemberIds };
+    if (decision.kind === "select") {
+      const memberIds = [...decision.memberIds];
+      if (snapshot.policy.collaboration !== "roundtable") return { memberIds, candidateMemberIds };
+      const settings = recordValue(snapshot.policy.settings);
+      const configured = typeof settings.rounds === "number" ? settings.rounds : 1;
+      const requestedRounds = Number.isSafeInteger(configured) ? Math.min(3, Math.max(1, configured)) : 1;
+      const extensions = this.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+      const plan = await extensions?.planRoundtable({
+        threadId: snapshot.threadId, turnId: snapshot.turnId, memberIds, requestedRounds,
+      });
+      const planned = plan?.memberIds ? [...plan.memberIds] : memberIds;
+      const rounds = plan?.rounds ?? requestedRounds;
+      if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 3) throw new Error("roundtable plan rounds must be between 1 and 3");
+      if (planned.length === 0 || new Set(planned).size !== planned.length
+        || planned.some((memberId) => !candidateMemberIds.includes(memberId))) {
+        throw new Error("roundtable plan selected an invalid member set");
+      }
+      return { memberIds: planned, rounds, candidateMemberIds };
+    }
     const fallback = snapshot.requestedMemberIds.length > 0
       ? [...snapshot.requestedMemberIds]
       : fallbackRouteMembers(snapshot.candidates);

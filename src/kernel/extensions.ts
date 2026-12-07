@@ -73,6 +73,84 @@ export interface UsageCalculatorExtension {
   calculate(input: UsageExtensionInput): UsageSnapshot | undefined | Promise<UsageSnapshot | undefined>;
 }
 
+export interface RoundtablePlanInput {
+  threadId: string;
+  turnId: string;
+  memberIds: readonly string[];
+  requestedRounds: number;
+}
+
+export interface RoundtablePlan {
+  rounds: number;
+  memberIds?: readonly string[];
+}
+
+export interface RoundtablePlannerExtension {
+  id: string;
+  priority?: number;
+  plan(input: RoundtablePlanInput): RoundtablePlan | undefined | Promise<RoundtablePlan | undefined>;
+}
+
+export interface WorktreePolicyInput {
+  instanceId: string;
+  threadId: string;
+  workspaceCwd: string;
+  branchName?: string;
+  baseBranch?: string;
+}
+
+export interface WorktreePolicyDecision {
+  /** Deny creation when false. */
+  allowed?: boolean;
+  /** Extra branch prefix, validated again by the worktree block. */
+  branchPrefix?: string;
+  /** Base ref override; still validated as a safe Git ref by the block. */
+  baseBranch?: string;
+}
+
+export interface WorktreePolicyExtension {
+  id: string;
+  priority?: number;
+  decide(input: WorktreePolicyInput): WorktreePolicyDecision | undefined | Promise<WorktreePolicyDecision | undefined>;
+}
+
+export interface TraceProjectionInput {
+  instanceId: string;
+  threadId: string;
+  turnId: string;
+}
+
+export interface TraceProjectionExtension {
+  id: string;
+  priority?: number;
+  project(input: TraceProjectionInput): Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>;
+}
+
+export interface ThreadDispatchGuardInput {
+  instanceId: string;
+  threadId: string;
+  kind: string;
+  policy: Record<string, unknown>;
+  text: string;
+}
+
+export interface ThreadMemberDispatchInput {
+  instanceId: string;
+  threadId: string;
+  kind: string;
+  parentThreadId?: string;
+  memberId: string;
+  profileId: string;
+}
+
+export interface ThreadDispatchGuardExtension {
+  id: string;
+  priority?: number;
+  validate(input: ThreadDispatchGuardInput): void | Promise<void>;
+  /** Optional per-member check before a claimed member starts its prompt. */
+  validateMember?(input: ThreadMemberDispatchInput): void | Promise<void>;
+}
+
 interface ExtensionEntry<T> {
   extension: T;
   priority: number;
@@ -89,6 +167,10 @@ export class KernelExtensionRegistry extends Service {
   private readonly attachmentPreviewers: Array<ExtensionEntry<AttachmentPreviewExtension>> = [];
   private readonly sessionScanners: Array<ExtensionEntry<NativeSessionScannerExtension>> = [];
   private readonly usageCalculators: Array<ExtensionEntry<UsageCalculatorExtension>> = [];
+  private readonly roundtablePlanners: Array<ExtensionEntry<RoundtablePlannerExtension>> = [];
+  private readonly worktreePolicies: Array<ExtensionEntry<WorktreePolicyExtension>> = [];
+  private readonly traceProjectors: Array<ExtensionEntry<TraceProjectionExtension>> = [];
+  private readonly dispatchGuards: Array<ExtensionEntry<ThreadDispatchGuardExtension>> = [];
 
   constructor(ctx: Context) {
     super(ctx, "kernelExtensions");
@@ -108,6 +190,22 @@ export class KernelExtensionRegistry extends Service {
 
   registerUsageCalculator(extension: UsageCalculatorExtension): () => void {
     return this.add(this.usageCalculators, extension);
+  }
+
+  registerRoundtablePlanner(extension: RoundtablePlannerExtension): () => void {
+    return this.add(this.roundtablePlanners, extension);
+  }
+
+  registerWorktreePolicy(extension: WorktreePolicyExtension): () => void {
+    return this.add(this.worktreePolicies, extension);
+  }
+
+  registerTraceProjection(extension: TraceProjectionExtension): () => void {
+    return this.add(this.traceProjectors, extension);
+  }
+
+  registerThreadDispatchGuard(extension: ThreadDispatchGuardExtension): () => void {
+    return this.add(this.dispatchGuards, extension);
   }
 
   async validateAttachment(input: AttachmentExtensionInput): Promise<void> {
@@ -150,6 +248,50 @@ export class KernelExtensionRegistry extends Service {
     return undefined;
   }
 
+  async planRoundtable(input: RoundtablePlanInput): Promise<RoundtablePlan | undefined> {
+    for (const planner of this.roundtablePlannerList()) {
+      try {
+        const result = await planner.plan(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] roundtable planner "${planner.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
+  async decideWorktree(input: WorktreePolicyInput): Promise<WorktreePolicyDecision | undefined> {
+    for (const policy of this.worktreePolicyList()) {
+      try {
+        const result = await policy.decide(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] worktree policy "${policy.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
+  async projectTrace(input: TraceProjectionInput): Promise<Record<string, unknown> | undefined> {
+    for (const projector of this.traceProjectorList()) {
+      try {
+        const result = await projector.project(input);
+        if (result) return result;
+      } catch (error) {
+        this.ctx.logger.warn(`[kernelExtensions] trace projection "${projector.id}" failed; falling back`, error);
+      }
+    }
+    return undefined;
+  }
+
+  async validateThreadDispatch(input: ThreadDispatchGuardInput): Promise<void> {
+    for (const guard of this.dispatchGuardList()) await guard.validate(input);
+  }
+
+  async validateThreadMemberDispatch(input: ThreadMemberDispatchInput): Promise<void> {
+    for (const guard of this.dispatchGuardList()) await guard.validateMember?.(input);
+  }
+
   attachmentValidatorList(): readonly AttachmentValidatorExtension[] {
     return this.ordered(this.attachmentValidators);
   }
@@ -164,6 +306,22 @@ export class KernelExtensionRegistry extends Service {
 
   usageCalculatorList(): readonly UsageCalculatorExtension[] {
     return this.ordered(this.usageCalculators);
+  }
+
+  roundtablePlannerList(): readonly RoundtablePlannerExtension[] {
+    return this.ordered(this.roundtablePlanners);
+  }
+
+  worktreePolicyList(): readonly WorktreePolicyExtension[] {
+    return this.ordered(this.worktreePolicies);
+  }
+
+  traceProjectorList(): readonly TraceProjectionExtension[] {
+    return this.ordered(this.traceProjectors);
+  }
+
+  dispatchGuardList(): readonly ThreadDispatchGuardExtension[] {
+    return this.ordered(this.dispatchGuards);
   }
 
   private add<T extends { id: string; priority?: number }>(entries: Array<ExtensionEntry<T>>, extension: T): () => void {
