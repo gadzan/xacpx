@@ -388,3 +388,75 @@ test("disposing ThreadsPlugin cancels an in-flight runtime prompt and unregister
   const status = plugin.db.transaction((db) => db.get<{ status: string }>("SELECT status FROM turns WHERE id = ?", [sent.turn.id])!.status, "deferred");
   expect(status).toBe("cancelled");
 });
+
+test("threads.create stamps the selected agent as the profile driver and the scheduler forwards it", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      prompts.push(input);
+      return { text: "ok" };
+    },
+  });
+  const { kernel, plugin } = await setup(engine);
+  const threadId = await createThread(kernel, "claude");
+  const stored = plugin.db.transaction(
+    (db) => db.get<{ agent: string; driver: string }>("SELECT agent, driver FROM profiles WHERE id = ?", ["claude"]),
+    "deferred",
+  );
+  expect(stored).toEqual({ agent: "claude", driver: "claude" });
+  const sent = await send(kernel, threadId, "hi", "claude-driver-1");
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]?.agent).toBe("claude");
+  expect(prompts[0]?.driver).toBe("claude");
+});
+
+test("turns.send onto a new agent stamps that agent as the profile driver", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      prompts.push(input);
+      return { text: "ok" };
+    },
+  });
+  const { kernel, plugin } = await setup(engine);
+  const threadId = await createThread(kernel, "codex");
+  const sent = await send(kernel, threadId, "hi", "switch-claude", { target: { agent: "claude" } });
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  const stored = plugin.db.transaction(
+    (db) => db.get<{ driver: string }>("SELECT driver FROM profiles WHERE id = ?", ["claude"]),
+    "deferred",
+  );
+  expect(stored).toEqual({ driver: "claude" });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]?.agent).toBe("claude");
+  expect(prompts[0]?.driver).toBe("claude");
+});
+
+test("threads.create repairs a reused profile whose driver was hardcoded to codex", async () => {
+  const prompts: EnginePromptInput[] = [];
+  const engine = runtimeEngine({
+    prompt: async (input: EnginePromptInput) => {
+      prompts.push(input);
+      return { text: "ok" };
+    },
+  });
+  const { kernel, plugin } = await setup(engine);
+  plugin.core.createWorkspace({ id: "ws_i1", name: "ws_i1", path: process.cwd(), executionInstanceId: "i1" });
+  plugin.core.createProfile({
+    id: "claude",
+    name: "claude",
+    agent: "claude",
+    driver: "codex",
+    workspaceId: "ws_i1",
+  });
+  const threadId = await createThread(kernel, "claude");
+  const stored = plugin.db.transaction(
+    (db) => db.get<{ agent: string; driver: string }>("SELECT agent, driver FROM profiles WHERE id = ?", ["claude"]),
+    "deferred",
+  );
+  expect(stored).toEqual({ agent: "claude", driver: "claude" });
+  const sent = await send(kernel, threadId, "hi", "claude-driver-repair");
+  await waitTerminal(kernel, threadId, sent.turn.id);
+  expect(prompts[0]?.driver).toBe("claude");
+});
