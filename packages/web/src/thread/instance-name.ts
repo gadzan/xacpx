@@ -6,7 +6,6 @@ type InstanceLabelStore = ThreadEngine & {
   instanceNameFor?: (instanceId: string) => string | undefined;
   data: ThreadEngine["data"] & {
     instanceNames?: Record<string, string>;
-    remoteInstances?: Array<InstanceNameSource>;
   };
 };
 
@@ -42,7 +41,8 @@ export function displayInstanceName(store: ThreadEngine, instanceId: string): st
   if (fromMap) return fromMap;
   const fromCache = cleanName(nameCache(store).get(instanceId));
   if (fromCache) return fromCache;
-  const fromRemote = cleanName(source.data.remoteInstances?.find((entry) => entry.instanceId === instanceId)?.name);
+  const remoteInstances = source.data.remoteInstances as InstanceNameSource[] | undefined;
+  const fromRemote = cleanName(remoteInstances?.find((entry) => entry.instanceId === instanceId)?.name);
   return fromRemote ?? shortId(instanceId);
 }
 
