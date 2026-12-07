@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { shallowReactive } from "vue";
+import { ref, shallowReactive } from "vue";
 import type {
   CoreRpcInput,
   CoreRpcOutput,
@@ -412,6 +412,7 @@ export function createThreadEngine(client: ThreadClient) {
   const settledTurnIds = new Set<string>();
   const eventListeners = new Set<(event: RealtimeEvent) => void>();
   let recentNamespace: string | null = LOCAL_RECENT_NAMESPACE;
+  const recentNamespaceSignal = ref<string | null>(recentNamespace);
   // Bumped whenever the account changes so an in-flight RPC started under the
   // previous account cannot apply its result (or remember its thread) here.
   let accountEpoch = 0;
@@ -720,13 +721,38 @@ export function createThreadEngine(client: ThreadClient) {
     const next = namespace || null;
     if (next === recentNamespace) return;
     recentNamespace = next;
+    recentNamespaceSignal.value = next;
     accountEpoch += 1;
     for (const p of Object.values(data.panes)) {
-      if (!p.tailSeeded) continue;
+      // A mounted pane stays warm in memory, so every account-owned field must
+      // be reset together with its in-flight request generation. Leaving any
+      // one of these behind (queue, members, events, attachments) leaks the
+      // previous account into a same-scope thread.
+      p.thread = null;
+      p.loadingThread = false;
+      p.timelineLoading = false;
+      p.loadingOlder = false;
       p.events = [];
       p.tailSeeded = false;
       p.hasMore = false;
       p.nextSeq = undefined;
+      p.clearEpoch = 0;
+      p.revision = 0;
+      p.turns = [];
+      p.queue = [];
+      p.interactions = [];
+      p.members = [];
+      p.policy = null;
+      p.runs = [];
+      p.runsNextCursor = undefined;
+      p.runDetail = null;
+      p.trace = null;
+      p.switchPending = null;
+      p.switchError = null;
+      p.commandReplies = [];
+      p.error = null;
+      p.timelineError = null;
+      for (const channel of Object.keys(p.epochs) as ThreadPaneChannel[]) p.epochs[channel] += 1;
     }
     data.recentThreads = next ? readRecentThreads(next) : [];
     // Sidebar indexes are account-scoped too: no active turn, unread sequence,
@@ -742,6 +768,14 @@ export function createThreadEngine(client: ThreadClient) {
     interactionUpdates.clear();
     turnWorkItems.clear();
     settledTurnIds.clear();
+    data.commands = {};
+    commandLoads.clear();
+    for (const runtime of Object.values(data.runtimes)) {
+      // Commands/skills are projected from the authenticated runtime target.
+      runtime.capabilities = undefined;
+      runtime.capabilitiesLoading = false;
+      runtime.capabilitiesEpoch += 1;
+    }
   }
 
   function rememberRecentThread(scope: ThreadScope, thread?: Thread, expectedEpoch?: number): void {
@@ -1231,6 +1265,7 @@ export function createThreadEngine(client: ThreadClient) {
     const pending = commandLoads.get(instanceId);
     if (pending) return pending;
     const load = (async () => {
+      const account = accountEpoch;
       try {
         const result = await pluginRpc<{ commands?: ThreadCommandSummary[] }>(
           client,
@@ -1246,11 +1281,11 @@ export function createThreadEngine(client: ThreadClient) {
               description: typeof command.description === "string" ? command.description : "",
             }))
           : [];
-        data.commands[instanceId] = commands;
+        if (account === accountEpoch) data.commands[instanceId] = commands;
         return commands;
       } catch (error) {
         // A kernel without CommandsPlugin simply has no slash commands.
-        if (commandRpcUnavailable(error)) data.commands[instanceId] = [];
+        if (account === accountEpoch && commandRpcUnavailable(error)) data.commands[instanceId] = [];
         return [];
       } finally {
         commandLoads.delete(instanceId);
@@ -1300,16 +1335,17 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadQueue(scope: ThreadScope): Promise<WorkItem[]> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.queue;
+    const account = accountEpoch;
     const observedTurnId = data.activeTurns[p.key]?.turnId;
     try {
       const result = await client.rpc["turns.queue.list"]({ ...scope });
-      if (p.epochs.queue === epoch) {
+      if (p.epochs.queue === epoch && account === accountEpoch) {
         p.queue = result.items;
         if (data.activeTurns[p.key]?.turnId === observedTurnId) reconcileActiveFromPaneState(p, true, true);
       }
       return result.items;
     } catch (error) {
-      if (p.epochs.queue === epoch) p.error = errorMessage(error);
+      if (p.epochs.queue === epoch && account === accountEpoch) p.error = errorMessage(error);
       throw error;
     }
   }
@@ -1375,9 +1411,10 @@ export function createThreadEngine(client: ThreadClient) {
     ensureSubscription();
     const epoch = (interactionLoadEpochs.get(instanceId) ?? 0) + 1;
     interactionLoadEpochs.set(instanceId, epoch);
+    const account = accountEpoch;
     const updateSeq = interactionUpdateSeq.get(instanceId) ?? 0;
     const result = await client.rpc["interactions.list"]({ instanceId, limit: 100 });
-    if (interactionLoadEpochs.get(instanceId) === epoch) {
+    if (interactionLoadEpochs.get(instanceId) === epoch && account === accountEpoch) {
       let merged = result.interactions.slice();
       for (const update of interactionUpdates.get(instanceId) ?? []) {
         if (update.seq > updateSeq) merged = mergeInteraction(merged, update.interaction);
@@ -1390,14 +1427,15 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadInteractions(scope: ThreadScope): Promise<Interaction[]> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.interactions;
+    const account = accountEpoch;
     try {
       const result = await loadInstanceInteractions(scope.instanceId);
       const interactions = (data.interactionsByInstance[scope.instanceId] ?? result)
         .filter((entry) => entry.threadId === scope.threadId);
-      if (p.epochs.interactions === epoch) p.interactions = interactions;
+      if (p.epochs.interactions === epoch && account === accountEpoch) p.interactions = interactions;
       return interactions;
     } catch (error) {
-      if (p.epochs.interactions === epoch) p.error = errorMessage(error);
+      if (p.epochs.interactions === epoch && account === accountEpoch) p.error = errorMessage(error);
       throw error;
     }
   }
@@ -1437,12 +1475,13 @@ export function createThreadEngine(client: ThreadClient) {
   async function loadMembers(scope: ThreadScope): Promise<Member[]> {
     const p = ensurePane(scope);
     const epoch = ++p.epochs.members;
+    const account = accountEpoch;
     try {
       const result = await client.rpc["participants.list"]({ ...scope });
-      if (p.epochs.members === epoch) p.members = result.members;
+      if (p.epochs.members === epoch && account === accountEpoch) p.members = result.members;
       return result.members;
     } catch (error) {
-      if (p.epochs.members === epoch) p.error = errorMessage(error);
+      if (p.epochs.members === epoch && account === accountEpoch) p.error = errorMessage(error);
       throw error;
     }
   }
@@ -1521,6 +1560,10 @@ export function createThreadEngine(client: ThreadClient) {
       return undefined;
     }
     const epoch = ++runtime.capabilitiesEpoch;
+    // A different Thread may share this execution instance. Drop the previous
+    // command/skill projection while the probe runs so stale commands cannot
+    // bleed into the new target if the probe returns an older response.
+    runtime.capabilities = undefined;
     runtime.capabilitiesLoading = true;
     runtime.error = null;
     try {
@@ -1774,6 +1817,7 @@ export function createThreadEngine(client: ThreadClient) {
       ...lists.map((list) => loadThreads(list.query)),
       ...openPanes.map((p) => loadThread(p)),
       ...openPanes.map((p) => loadTimeline(p)),
+      ...openPanes.map((p) => loadQueue(p)),
       ...activeScopes.map((scope) => refreshActiveTurn(scope)),
       ...[...instanceIds].map((instanceId) => loadInstanceInteractions(instanceId)),
       loadRemoteInstances(true),
@@ -1810,6 +1854,7 @@ export function createThreadEngine(client: ThreadClient) {
     data.workspaces = {};
     data.recentThreads = [];
     recentNamespace = null;
+    recentNamespaceSignal.value = null;
     accountEpoch += 1;
     data.commands = {};
     data.plugins = [];
@@ -1901,6 +1946,7 @@ export function createThreadEngine(client: ThreadClient) {
     rememberThread,
     rememberRecentThread,
     setRecentNamespace,
+    recentNamespace: () => recentNamespaceSignal.value,
     accountEpoch: () => accountEpoch,
     accountNamespace: () => recentNamespace,
     resync,

@@ -346,6 +346,24 @@ describe("PluginUIHost", () => {
     host.dispose();
   });
 
+  it("registers plugin completion providers and removes them on deactivate", async () => {
+    const { host } = setup(async () => ({
+      activate(ui) {
+        ui.registerCompletionProvider({
+          id: "tags",
+          trigger: "#",
+          priority: 30,
+          provide: () => [{ id: "ship", label: "#ship", insert: "#ship" }],
+        });
+      },
+    }));
+    await host.refresh();
+    expect((await host.completionRegistry.complete("#", "", {})).map((item) => item.label)).toEqual(["#ship"]);
+
+    await host.sync([]);
+    expect(await host.completionRegistry.complete("#", "", {})).toEqual([]);
+  });
+
   it("combines an explicit context key with the automatic scope key", async () => {
     const { host } = setup(async () => ({
       activate(ui) {

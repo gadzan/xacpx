@@ -7,7 +7,7 @@ import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import ThreadHeader from "./ThreadHeader.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
-import ThreadComposer from "./ThreadComposer.vue";
+import ThreadComposer from "../components/ThreadComposer.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ThreadTraceDrawer from "./ThreadTraceDrawer.vue";
 import SessionModelBanner from "../components/SessionModelBanner.vue";
@@ -18,6 +18,7 @@ import { useThreadUsage } from "../components/usage-state";
 import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
+import { toSendAttachment } from "../lib/attachments";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
 import { avatarForThread, rememberThreadAvatar, threadAvatarMembers, threadSettings, type BotAvatarState } from "../lib/bot-avatar-state";
@@ -94,6 +95,18 @@ const avatarMembers = computed<AvatarMember[]>(() => {
   const current = pane.value;
   return current?.thread ? threadAvatarMembers(current.thread, current.members, current.events) : [];
 });
+const composerMembers = computed(() => (pane.value?.members ?? []).map((member) => {
+  const avatar = avatarMembers.value.find((entry) => entry.id === member.id);
+  return {
+    id: member.id,
+    profileId: member.profileId,
+    name: avatar?.name ?? member.profileId,
+    ...(avatar?.avatar ? { avatar: avatar.avatar } : {}),
+    driver: avatar?.driver ?? member.profileId,
+    role: member.role,
+    enabled: member.enabled,
+  };
+}));
 const canCreateTopic = computed(() => Boolean(
   topicTitle.value.trim()
   && !topicBusy.value
@@ -184,7 +197,7 @@ async function refresh(): Promise<void> {
     const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
     rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
   }
-  const extras: Promise<unknown>[] = [store.loadInteractions(props.scope)];
+  const extras: Promise<unknown>[] = [store.loadInteractions(props.scope), store.loadQueue(props.scope)];
   if (adapter.value.capabilities.participants) extras.push(store.loadMembers(props.scope));
   if (adapter.value.capabilities.policies) extras.push(store.loadPolicy(props.scope));
   await Promise.allSettled(extras);
@@ -192,9 +205,19 @@ async function refresh(): Promise<void> {
 
 onMounted(() => {
   store.openPane(props.scope);
+  unsubscribeEvents = store.subscribe((event) => {
+    if (event.type !== "thread.event") return;
+    if (event.instanceId !== props.scope.instanceId || event.threadId !== props.scope.threadId) return;
+    if (event.event.kind !== "lifecycle") return;
+    void store.loadQueue(props.scope).catch(() => {});
+  });
   void refresh();
 });
-onBeforeUnmount(() => store.closePane(props.scope));
+onBeforeUnmount(() => {
+  unsubscribeEvents?.();
+  unsubscribeEvents = null;
+  store.closePane(props.scope);
+});
 watch(
   () => [props.scope.instanceId, props.scope.threadId],
   (_next, previous) => {
@@ -204,10 +227,12 @@ watch(
   },
 );
 
+let unsubscribeEvents: (() => void) | null = null;
+
 async function send(payload: ThreadComposerPayload): Promise<void> {
   composerError.value = null;
   const text = payload.text.trim();
-  if (text.startsWith("/")) {
+  if (!payload.attachments?.length && text.startsWith("/")) {
     try {
       const command = await store.execCommand(props.scope, text);
       if (command.handled) {
@@ -228,9 +253,13 @@ async function send(payload: ThreadComposerPayload): Promise<void> {
   const draft: ThreadSendDraft = {
     text,
     ...(payload.mentions ? { mentions: payload.mentions } : {}),
+    ...(payload.attachments?.length
+      ? { attachments: payload.attachments.map(toSendAttachment) }
+      : {}),
   };
   try {
     await store.send(props.scope, draft);
+    void store.loadQueue(props.scope).catch(() => {});
   } catch (error) {
     composerError.value = error instanceof Error ? error.message : String(error);
   }
@@ -616,6 +645,10 @@ async function createTopic(): Promise<void> {
       :disabled="!pane?.thread"
       :placeholder="kind === 'direct' ? t('directComposerPlaceholder') : undefined"
       :streaming="!!activeTurn"
+      :store="store"
+      :members="composerMembers"
+      :queue="pane?.queue ?? []"
+      :events="pane?.events ?? []"
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"

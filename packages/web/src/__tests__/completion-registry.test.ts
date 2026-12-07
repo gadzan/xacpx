@@ -1,0 +1,180 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  applyCompletion,
+  CompletionRegistry,
+  completionQueryAt,
+} from "../lib/completion-registry";
+
+describe("completion registry", () => {
+  it("serves slash commands and Agent skills through one built-in provider", async () => {
+    const registry = new CompletionRegistry();
+    expect(registry.providers("/").map((provider) => provider.providerId)).toEqual(["commands"]);
+
+    const items = await registry.complete("/", "he", {
+      commands: [
+        { name: "help", description: "List commands", hasInput: false, kind: "command" },
+        { name: "helper", description: "Agent skill", hasInput: true, kind: "skill" },
+        { name: "status", description: "Ignored" },
+      ],
+    }, 0, 3);
+
+    expect(items.map((item) => item.label)).toEqual(["/help", "/helper"]);
+    expect(items.map((item) => item.kind)).toEqual(["command", "skill"]);
+    expect(items[1]?.badge).toBe("Skill");
+  });
+
+  it("disambiguates duplicate member names while inserting the stable handle", async () => {
+    const registry = new CompletionRegistry();
+    const items = await registry.complete("@", "re", {
+      members: [
+        { id: "m1", profileId: "reviewer-a", name: "Reviewer", role: "lead" },
+        { id: "m2", profileId: "reviewer-b", name: "Reviewer", role: "observer" },
+      ],
+    }, 0, 3);
+
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ label: "@Reviewer", insert: "@reviewer-a", detail: "reviewer-a" });
+    expect(items[1]).toMatchObject({ label: "@Reviewer", insert: "@reviewer-b", detail: "reviewer-b" });
+  });
+
+  it("orders third-party providers by priority and unregisters them cleanly", async () => {
+    const registry = new CompletionRegistry();
+    const unregisterLow = registry.register("plugin-a", {
+      id: "low",
+      trigger: "#",
+      priority: 5,
+      provide: () => [{ id: "low", label: "low", insert: "#low" }],
+    });
+    const unregisterHigh = registry.register("plugin-b", {
+      id: "high",
+      trigger: "#",
+      priority: 20,
+      provide: () => [{ id: "high", label: "high", insert: "#high" }],
+    });
+
+    const first = await registry.complete("#", "", {});
+    expect(first.map((item) => item.label)).toEqual(["high", "low"]);
+    expect(first.map((item) => item.data?.providerId)).toEqual(["high", "low"]);
+
+    unregisterHigh();
+    expect((await registry.complete("#", "", {})).map((item) => item.label)).toEqual(["low"]);
+
+    unregisterLow();
+    unregisterLow();
+    expect(await registry.complete("#", "", {})).toEqual([]);
+    expect(registry.triggers()).toEqual(["/", "@"]);
+  });
+
+  it("isolates a throwing provider so built-ins and other plugins still answer", async () => {
+    const registry = new CompletionRegistry();
+    const warnings: unknown[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+      registry.register("plugin-broken", {
+        id: "explode",
+        trigger: "/",
+        priority: 100,
+        provide: () => { throw new Error("boom"); },
+      });
+      registry.register("plugin-async-broken", {
+        id: "reject",
+        trigger: "/",
+        priority: 90,
+        provide: async () => { throw new Error("async boom"); },
+      });
+      const items = await registry.complete("/", "he", {
+        commands: [{ name: "help", description: "List commands" }],
+      });
+      expect(items.map((item) => item.label)).toEqual(["/help"]);
+      expect(warnings).toHaveLength(2);
+    } finally {
+      console.warn = original;
+    }
+  });
+
+  it("times out a hung plugin provider without blocking built-ins", async () => {
+    vi.useFakeTimers();
+    const warnings: unknown[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+      const registry = new CompletionRegistry();
+      registry.register("plugin-hung", {
+        id: "never",
+        trigger: "/",
+        priority: 100,
+        provide: () => new Promise(() => {}),
+      });
+      const pending = registry.complete("/", "he", {
+        commands: [{ name: "help", description: "List commands" }],
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).map((item) => item.label)).toEqual(["/help"]);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      console.warn = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it("unregisters every trigger owned by a disabled plugin", () => {
+    const registry = new CompletionRegistry();
+    registry.register("plugin-a", {
+      id: "multi",
+      trigger: ["#", "$"],
+      provide: () => [],
+    });
+    registry.register("plugin-b", {
+      id: "other",
+      trigger: "#",
+      provide: () => [],
+    });
+    registry.unregisterOwner("plugin-a");
+    expect(registry.providers("#").map((provider) => provider.ownerId)).toEqual(["plugin-b"]);
+    expect(registry.providers("$")).toEqual([]);
+  });
+});
+
+describe("completion query helpers", () => {
+  it("finds slash and mention tokens at the caret only", () => {
+    expect(completionQueryAt("/he", 3, ["/", "@"])).toMatchObject({
+      trigger: "/",
+      query: "he",
+      start: 0,
+      end: 3,
+    });
+    expect(completionQueryAt("hello\n/he", 9, ["/"])).toMatchObject({ trigger: "/", query: "he", start: 6 });
+    expect(completionQueryAt("hello /he", 9, ["/"])).toBeNull();
+    expect(completionQueryAt("hi @rev", 7, ["@"])).toMatchObject({ trigger: "@", query: "rev", start: 3 });
+    expect(completionQueryAt("mail@example", 12, ["@"])).toBeNull();
+    expect(completionQueryAt("use /help now", 13, ["/"])).toBeNull();
+    expect(completionQueryAt("tag #one", 8, ["#"])).toMatchObject({ trigger: "#", query: "one" });
+  });
+
+  it("replaces only the active token and adds a space only when the item wants one", () => {
+    const query = { trigger: "/", query: "he", start: 2, end: 5 };
+    expect(applyCompletion("x /he y", query, {
+      id: "help",
+      label: "/help",
+      insert: "/help",
+      kind: "command",
+      hasInput: true,
+    })).toEqual({ text: "x /help  y", caret: 8 });
+
+    expect(applyCompletion("x /he", query, {
+      id: "help",
+      label: "/help",
+      insert: "/help",
+      kind: "command",
+      hasInput: false,
+    })).toEqual({ text: "x /help", caret: 7 });
+
+    expect(applyCompletion("x @re", { trigger: "@", query: "re", start: 2, end: 5 }, {
+      id: "m1",
+      label: "@Reviewer",
+      insert: "@reviewer",
+      kind: "member",
+    })).toEqual({ text: "x @reviewer ", caret: 12 });
+  });
+});

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computed, nextTick } from "vue";
+import type { WorkItem } from "@ganglion/xacpx-relay-protocol";
 import {
   createThreadEngine,
   mergeThreadEvent,
@@ -344,6 +345,69 @@ describe("thread store sidebar indexes", () => {
     expect(store.data.lists).toEqual({});
     expect(store.data.interactionsByInstance).toEqual({});
     expect(store.data.threadSequences).toEqual({});
+  });
+
+  it("clears warm panes and drops late queue/member replies after an account switch", async () => {
+    const queue = deferred<{ items: WorkItem[] }>();
+    const members = deferred<{ members: ReturnType<typeof makeMember>[] }>();
+    const fake = fakeClient({
+      "turns.queue.list": () => queue.promise,
+      "participants.list": () => members.promise,
+    });
+    const store = createThreadEngine(fake.client);
+    const p = store.ensurePane(scopeA);
+    p.thread = makeThread({ id: "t1" });
+    p.events = [makeEvent("t1", 1, { payload: { text: "Alice only" } })];
+    p.members = [makeMember("t1")];
+    p.queue = [{
+      id: "queue-alice",
+      threadId: "t1",
+      turnId: "turn-alice",
+      kind: "member-turn",
+      state: "queued",
+      dependsOn: [],
+      attempt: 0,
+      revision: 1,
+    }];
+    const pendingQueue = store.loadQueue(scopeA);
+    const pendingMembers = store.loadMembers(scopeA);
+
+    store.setRecentNamespace("relay:bob");
+    expect(p.thread).toBeNull();
+    expect(p.events).toEqual([]);
+    expect(p.members).toEqual([]);
+    expect(p.queue).toEqual([]);
+
+    queue.resolve({
+      items: [{
+        id: "queue-bob",
+        threadId: "t1",
+        turnId: "turn-bob",
+        kind: "member-turn",
+        state: "queued",
+        dependsOn: [],
+        attempt: 0,
+        revision: 1,
+      }],
+    });
+    members.resolve({ members: [makeMember("t1", { id: "bob-member" })] });
+    await Promise.all([pendingQueue, pendingMembers]);
+
+    expect(p.queue).toEqual([]);
+    expect(p.members).toEqual([]);
+  });
+
+  it("refreshes queued work for mounted panes after reconnect", async () => {
+    const fake = fakeClient({
+      "turns.queue.list": () => ({ items: [] }),
+      "threads.get": () => ({ thread: makeThread({ id: "t1" }) }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, nextSeq: 0, clearEpoch: 0, revision: 1 }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.openPane(scopeA);
+    await store.resync();
+
+    expect(fake.calls.some((call) => call.name === "turns.queue.list")).toBe(true);
   });
 
   it("reconciles a badge-only active turn against timeline replay after reconnect", async () => {
