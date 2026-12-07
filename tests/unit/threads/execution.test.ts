@@ -8,6 +8,16 @@ function expire(db: ReturnType<typeof setup>["db"], attemptId: string) {
   ));
 }
 
+function lastPayload(db: ReturnType<typeof setup>["db"], turnId: string, kind: string): Record<string, unknown> {
+  return db.transaction((sql) => {
+    const row = sql.get<{ payload_json: string }>(
+      "SELECT payload_json FROM events WHERE turn_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1",
+      [turnId, kind],
+    )!;
+    return JSON.parse(row.payload_json) as Record<string, unknown>;
+  }, "deferred");
+}
+
 describe("thread execution", () => {
   it("claims, starts, and settles through the unified state machine", async () => {
     const { db, threads, thread, member } = setup();
@@ -24,6 +34,11 @@ describe("thread execution", () => {
       attempt: sql.get<{ status: string }>("SELECT status FROM attempts WHERE id = ?", [claim.attemptId])!.status,
     }), "deferred");
     expect(state).toEqual({ turn: "completed", work: "completed", attempt: "completed" });
+    expect(lastPayload(db, turn.turnId, "turn.settled")).toMatchObject({
+      status: "completed",
+      turnStatus: "completed",
+      turnTerminal: true,
+    });
   });
 
   it("rejects a stale claim after recovery", async () => {
@@ -188,13 +203,49 @@ describe("thread execution", () => {
     await threads.start(first);
     await threads.settle({ claim: first, status: "failed" });
     expect(turnStatus()).toBe("running");
+    expect(lastPayload(db, turn.turnId, "turn.settled")).toMatchObject({
+      status: "failed",
+      turnStatus: "running",
+      turnTerminal: false,
+    });
 
     const second = threads.claim("owner-2")!;
     await threads.start(second);
     expect(() => threads.delete(thread.id, "delete")).toThrow("active work");
     await threads.settle({ claim: second, status: "cancelled" });
     expect(turnStatus()).toBe("failed");
+    expect(lastPayload(db, turn.turnId, "turn.settled")).toMatchObject({
+      status: "cancelled",
+      turnStatus: "failed",
+      turnTerminal: true,
+    });
     threads.delete(thread.id, "delete");
+  });
+
+  it("aggregates a group turn from a successful first item to a failed terminal item", async () => {
+    const { db, threads, thread, member, profile, workspace } = setup();
+    const secondProfile = threads.createProfile({ id: "profile-2", name: "Second", agent: "codex", driver: "codex", workspaceId: workspace.id });
+    const secondMember = threads.addMember({ id: "member-2", threadId: thread.id, profileId: secondProfile.id });
+    const turn = accept(threads, thread.id, member.id, "request-1");
+    await threads.route(turn.turnId, [member.id, secondMember.id]);
+
+    const first = threads.claim("owner-1")!;
+    await threads.start(first);
+    await threads.settle({ claim: first, status: "completed" });
+    expect(lastPayload(db, turn.turnId, "turn.settled")).toMatchObject({
+      status: "completed",
+      turnStatus: "running",
+      turnTerminal: false,
+    });
+
+    const second = threads.claim("owner-2")!;
+    await threads.start(second);
+    await threads.settle({ claim: second, status: "failed" });
+    expect(lastPayload(db, turn.turnId, "turn.settled")).toMatchObject({
+      status: "failed",
+      turnStatus: "failed",
+      turnTerminal: true,
+    });
   });
 
   it("keeps a turn running when an indeterminate item has queued siblings", async () => {
@@ -288,6 +339,18 @@ describe("thread execution", () => {
     await expect(services.threads.start(claim)).rejects.toThrow("removal barrier");
   });
 
+  it("records terminal turn metadata when a claim is vetoed", async () => {
+    const services = setup({ beforeTurn: () => ({ veto: "blocked" }) });
+    const turn = accept(services.threads, services.thread.id, services.member.id, "request-1");
+    const claim = services.threads.claim("owner-1")!;
+    await expect(services.threads.start(claim)).rejects.toThrow("blocked");
+    expect(lastPayload(services.db, turn.turnId, "turn.failed")).toMatchObject({
+      reason: "blocked",
+      turnStatus: "failed",
+      turnTerminal: true,
+    });
+  });
+
   it("cancels an entire turn and its physical attempts", async () => {
     const { db, threads, thread, member } = setup();
     const turn = accept(threads, thread.id, member.id, "request-1");
@@ -300,5 +363,9 @@ describe("thread execution", () => {
       attempt: sql.get<{ status: string }>("SELECT status FROM attempts WHERE id = ?", [claim.attemptId])!.status,
     }), "deferred");
     expect(statuses).toEqual({ turn: "cancelled", work: "cancelled", attempt: "cancelled" });
+    expect(lastPayload(db, turn.turnId, "turn.cancelled")).toEqual({
+      turnStatus: "cancelled",
+      turnTerminal: true,
+    });
   });
 });

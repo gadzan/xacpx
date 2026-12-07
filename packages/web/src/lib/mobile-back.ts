@@ -106,12 +106,30 @@ function historyDepth(): number {
   return readTag()?.depth ?? 0;
 }
 
+/** The live URL with only explicitly consumed query keys removed. Every history
+ *  write keeps the rest of the query and the hash intact. */
+function currentLocation(consume: readonly string[] = []): { path: string; query: Record<string, string | string[]>; hash: string } {
+  const href = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const resolved = router?.resolve(href);
+  const query: Record<string, string | string[]> = {};
+  for (const [key, value] of Object.entries(resolved?.query ?? {})) {
+    if (Array.isArray(value)) query[key] = value.map((entry) => entry ?? "");
+    else query[key] = value ?? "";
+  }
+  for (const key of consume) delete query[key];
+  return {
+    path: resolved?.path ?? window.location.pathname,
+    query,
+    hash: resolved?.hash ?? window.location.hash,
+  };
+}
+
 /** Write our tag with the router (vue-router merges its own state fields). The result
  *  reads back the entry, so a browser that ignored the write fails the check. */
 async function writeEntry(replace: boolean, tag: BackTag | null): Promise<boolean> {
   if (!router) return false;
-  const path = router.currentRoute.value.path;
-  await router[replace ? "replace" : "push"]({ path, force: true, state: { xacpx: tag ? { ...tag } : null } });
+  const location = currentLocation();
+  await router[replace ? "replace" : "push"]({ ...location, force: true, state: { xacpx: tag ? { ...tag } : null } });
   const after = readTag();
   if (tag) return !!after && after.layer === tag.layer && after.depth === tag.depth;
   return after === null;
@@ -147,16 +165,30 @@ function back(): void {
   window.history.back();
 }
 
+function matchesTag(layer: BackLayer, tag: BackTag): boolean {
+  return layer.kind === tag.layer && layer.id === tag.id;
+}
+
 function onPopState(): void {
   if (settleTimer) {
     clearTimeout(settleTimer);
     settleTimer = null;
   }
   backInFlight.value = false;
-  const depth = historyDepth();
-  // Close the layers whose entries we just popped, top first. Their close() may
-  // already have run (the UI closed first), which is why it must be idempotent.
-  while (entryStack.length > depth) entryStack.pop()!.close();
+  const tag = readTag();
+  const depth = tag?.depth ?? 0;
+  const target = tag ? liveLayers().find((layer) => matchesTag(layer, tag)) : undefined;
+  const stacked = depth > 0 ? entryStack[depth - 1] : undefined;
+  if (tag && (!target || !stacked || !matchesTag(stacked, tag))) {
+    // The entry we landed on belonged to a layer that was removed from the middle
+    // of the stack. Never run close() for a still-live layer above it: just drop
+    // the stale suffix and let sync rebuild the entries from the live stack.
+    entryStack = entryStack.slice(0, Math.max(0, depth - 1));
+  } else {
+    // A real system Back popped these entries. Their close() may already have run
+    // (the UI closed first), which is why every close is idempotent.
+    while (entryStack.length > depth) entryStack.pop()!.close();
+  }
   scheduleSync();
 }
 
@@ -282,9 +314,9 @@ function onBreakpoint(): void {
 /** Cold start straight into a pane (notification deep link, new tab, PWA restore):
  *  claim the current entry as our home entry so the pane entry pushed on top of it
  *  makes ← and the Android back key return home instead of leaving the site. */
-export async function adoptHomeEntry(stripQuery: boolean): Promise<void> {
-  if (readTag() || !router || !stripQuery) return;
-  await router.replace({ path: router.currentRoute.value.path, force: true, state: { xacpx: null } });
+export async function adoptHomeEntry(consume: readonly string[] = []): Promise<void> {
+  if (readTag() || !router) return;
+  await router.replace({ ...currentLocation(consume), force: true, state: { xacpx: null } });
 }
 
 /** Register a modal layer. Returns the remover; pair it with the overlay's lifetime. */
@@ -315,7 +347,7 @@ export function navigateBack(): void {
     return;
   }
   top?.close();
-  if (top?.kind === "pane") void router?.replace({ path: router.currentRoute.value.path, force: true, state: { xacpx: null } });
+  if (top?.kind === "pane") void router?.replace({ ...currentLocation(), force: true, state: { xacpx: null } });
 }
 
 /** Collapse our entries and go home without leaving a dead entry behind. Used when

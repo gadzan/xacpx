@@ -55,13 +55,14 @@ function onThreadEvent(event: Extract<RealtimeEvent, { type: "thread.event" }>):
   const payload = payloadRecord(event.event.payload);
   const kind = String((event.event as { kind?: unknown }).kind ?? "");
   const action = typeof payload.action === "string" ? payload.action : kind;
-  const failed = action === "turn.failed" || (action === "turn.settled" && payload.status === "failed");
-  const completed = action === "turn.settled" && payload.status === "completed";
-  if (!failed && !completed) return;
+  if (action !== "turn.settled" && action !== "turn.failed") return;
+  if (payload.turnTerminal !== true) return;
+  const turnStatus = typeof payload.turnStatus === "string" ? payload.turnStatus : "";
+  if (turnStatus !== "completed" && turnStatus !== "failed") return;
   const key = `turn:${event.instanceId}:${event.threadId}:${event.event.turnId ?? event.event.seq}`;
   if (seen.has(key)) return;
   remember(key);
-  push(`${threadTitle(scope)} · ${failed ? (zh.value ? "运行失败" : "Run failed") : (zh.value ? "运行完成" : "Run completed")}`, failed ? "error" : "success", scope);
+  push(`${threadTitle(scope)} · ${turnStatus === "failed" ? (zh.value ? "运行失败" : "Run failed") : (zh.value ? "运行完成" : "Run completed")}`, turnStatus === "failed" ? "error" : "success", scope);
 }
 function onInteraction(event: Extract<RealtimeEvent, { type: "interaction.updated" }>): void {
   const interaction = event.interaction;

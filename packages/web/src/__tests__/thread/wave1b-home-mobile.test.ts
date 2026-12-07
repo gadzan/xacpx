@@ -31,6 +31,10 @@ function shellFake() {
         ? [makeThread({ id: "t1", title: "Ship" }), makeThread({ id: "t2", title: "Review", kind: "group" })]
         : [makeThread({ id: "r1", title: "Remote" })],
     }),
+    "threads.get": (input) => {
+      const threadId = (input as { threadId?: string }).threadId ?? "thread";
+      return { thread: makeThread({ id: threadId, title: threadId === "deep-9" ? "Deep dive" : threadId }) };
+    },
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({ plugins: [] }),
   });
@@ -42,6 +46,7 @@ async function routerAt(path: string) {
     routes: [
       { path: "/", component: { template: "<div />" } },
       { path: "/__rescue", component: { template: "<div />" } },
+      { path: "/__rescue/:pathMatch(.*)*", component: { template: "<div />" } },
     ],
   });
   await router.push(path);
@@ -160,6 +165,24 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(wrapper.find('[data-plugin-slot="home.cards"]').exists()).toBe(true);
   });
 
+  it("F3: isolates recent threads by account namespace", () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    store.setRecentNamespace("relay:alice");
+    store.rememberRecentThread({ instanceId: "i1", threadId: "a1" }, makeThread({ id: "a1", title: "Alice only" }));
+
+    store.setRecentNamespace("relay:bob");
+    expect(store.data.recentThreads).toEqual([]);
+    store.rememberRecentThread({ instanceId: "i1", threadId: "b1" }, makeThread({ id: "b1", title: "Bob only" }));
+
+    store.setRecentNamespace("relay:alice");
+    expect(store.data.recentThreads.map((entry) => entry.threadId)).toEqual(["a1"]);
+    store.setRecentNamespace(null);
+    expect(store.data.recentThreads).toEqual([]);
+    store.rememberRecentThread({ instanceId: "i1", threadId: "a2" });
+    expect(store.data.recentThreads).toEqual([]);
+  });
+
   it("F41: merges business, interaction and plugin toasts with direct jumps", async () => {
     const fake = fakeClient({});
     const store = createThreadEngine(fake.client);
@@ -188,14 +211,14 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       instanceId: "i2",
       threadId: "t2",
       seq: 9,
-      event: makeEvent("t2", 9, { kind: "lifecycle", payload: { action: "turn.settled", status: "completed" } }),
+      event: makeEvent("t2", 9, { kind: "lifecycle", payload: { action: "turn.settled", status: "completed", turnStatus: "completed", turnTerminal: true } }),
     });
     fake.emit({
       type: "thread.event",
       instanceId: "i1",
       threadId: "t1",
       seq: 10,
-      event: makeEvent("t1", 10, { kind: "lifecycle", payload: { action: "turn.settled", status: "failed" } }),
+      event: makeEvent("t1", 10, { kind: "lifecycle", payload: { action: "turn.settled", status: "failed", turnStatus: "failed", turnTerminal: true } }),
     });
     fake.emit({
       type: "interaction.updated",
@@ -229,6 +252,46 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(host.toasts.value.some((toast) => toast.text === "Dismiss me")).toBe(false);
   });
 
+  it("F41: waits for the aggregate group terminal state", async () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    store.rememberRecentThread({ instanceId: "i2", threadId: "t4" }, makeThread({ id: "t4", title: "Roundtable" }));
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+    });
+    onTestFinished(() => host.dispose());
+    mount(ToastHost, {
+      props: { store, host, activeScope: { instanceId: "i1", threadId: "t1" } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i2",
+      threadId: "t4",
+      seq: 21,
+      event: makeEvent("t4", 21, { kind: "lifecycle", payload: { action: "turn.settled", status: "completed", turnStatus: "running", turnTerminal: false } }),
+    });
+    await nextTick();
+    expect(document.body.textContent).not.toContain("Roundtable · Run completed");
+    expect(host.toasts.value).toHaveLength(0);
+
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i2",
+      threadId: "t4",
+      seq: 22,
+      event: makeEvent("t4", 22, { kind: "lifecycle", payload: { action: "turn.settled", status: "failed", turnStatus: "failed", turnTerminal: true } }),
+    });
+    await nextTick();
+    expect(document.body.textContent).toContain("Roundtable · Run failed");
+    expect(document.body.textContent).not.toContain("Roundtable · Run completed");
+    expect(host.toasts.value).toHaveLength(1);
+  });
+
   it("F41: opens the thread from URL after startup and strips the query", async () => {
     const router = await routerAt("/?instance=i1&thread=deep-9");
     const fake = shellFake();
@@ -240,6 +303,50 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "deep-9" });
     expect(store.data.recentThreads[0]?.threadId).toBe("deep-9");
     expect(window.location.search).toBe("");
+  });
+
+  it("F41: preserves unrelated query params and hash while consuming a deep link", async () => {
+    const router = await routerAt("/?safe=1&keep=yes&instance=i1&thread=deep-9#trace");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "deep-9" });
+    const url = new URL(window.location.href);
+    expect(url.searchParams.get("safe")).toBe("1");
+    expect(url.searchParams.get("keep")).toBe("yes");
+    expect(url.searchParams.has("instance")).toBe(false);
+    expect(url.searchParams.has("thread")).toBe(false);
+    expect(url.hash).toBe("#trace");
+  });
+
+  it("F41: resolves a legacy sessionAlias from the loaded thread list", async () => {
+    const router = await routerAt("/?instance=i1&sessionAlias=t1");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
+  });
+
+  it("F41: reports an unresolved legacy sessionAlias instead of silently swallowing it", async () => {
+    const router = await routerAt("/?instance=i1&sessionAlias=ghost#anchor");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false }, global: { plugins: [router] } });
+    await flushPromises();
+    await flushPromises();
+
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+    expect(host.toasts.value.some((toast) => toast.tone === "error" && toast.text.includes("ghost"))).toBe(true);
+    expect(window.location.search).toContain("sessionAlias=ghost");
+    expect(window.location.hash).toBe("#anchor");
   });
 
   it("F42: renders the mobile session bar, switches panes and closes the quick-switch sheet", async () => {
@@ -360,6 +467,112 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
     expect(window.location.pathname).toBe("/__rescue");
     expect(backTag()).toBeNull();
+  });
+
+  it("F42: preserves the rescue sub-route query and hash across history writes", async () => {
+    window.innerWidth = 800;
+    const router = await routerAt("/__rescue/sub?foo=bar#anchor");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: { store, initialPanes: [{ instanceId: "i1", threadId: "t1" }], autoLoad: false },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+    expect(window.location.pathname).toBe("/__rescue/sub");
+    expect(window.location.search).toBe("?foo=bar");
+    expect(window.location.hash).toBe("#anchor");
+    expect(backTag()).toMatchObject({ layer: "pane", depth: 1 });
+
+    await systemBack();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(0);
+    expect(window.location.pathname).toBe("/__rescue/sub");
+    expect(window.location.search).toBe("?foo=bar");
+    expect(window.location.hash).toBe("#anchor");
+  });
+
+  it("F42: closing a lower sidebar does not close the command palette above it", async () => {
+    window.innerWidth = 800;
+    const router = await routerAt("/");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: { store, autoLoad: false },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    await nextTick();
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await nextTick();
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(backTag()).toMatchObject({ layer: "modal", id: "command-palette", depth: 2 });
+    });
+
+    await wrapper.get('[data-test="workbench-sidebar-backdrop"]').trigger("click");
+    await vi.waitFor(() => {
+      expect(backTag()).toMatchObject({ layer: "modal", id: "command-palette", depth: 1 });
+    });
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
+    expect(modalLayers.value.some((layer) => layer.id === "mobile-sidebar")).toBe(false);
+    expect(modalLayers.value.some((layer) => layer.id === "command-palette")).toBe(true);
+  });
+
+  it("F42: keeps a plugin drawer open across the mobile-to-desktop breakpoint", async () => {
+    let desktop = false;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
+      get matches() { return desktop; },
+      media,
+      onchange: null,
+      addEventListener: (_type: string, callback: (event: MediaQueryListEvent) => void) => { listeners.add(callback); },
+      removeEventListener: (_type: string, callback: (event: MediaQueryListEvent) => void) => { listeners.delete(callback); },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    window.innerWidth = 800;
+    const router = await routerAt("/");
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, {
+      props: { store, autoLoad: false },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    await flushPromises();
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    vi.spyOn(host, "render").mockImplementation((channel, _name, el) => {
+      if (channel !== "drawer") return () => {};
+      el.textContent = "Drawer editing state";
+      return () => { el.replaceChildren(); };
+    });
+    host.drawer.value = { id: 2, title: "Plugin details", pluginId: "web" };
+    await nextTick();
+    await flushPromises();
+    expect(document.querySelector('[data-test="plugin-drawer"]')?.classList.contains("mobile-sheet-panel")).toBe(true);
+
+    desktop = true;
+    window.innerWidth = 1280;
+    window.dispatchEvent(new Event("resize"));
+    for (const listener of [...listeners]) listener({ matches: true } as MediaQueryListEvent);
+    await nextTick();
+    await flushPromises();
+    await nextTick();
+    await flushPromises();
+
+    expect(host.drawer.value).not.toBeNull();
+    const drawer = wrapper.find('[data-test="plugin-drawer"]');
+    expect(drawer.classes()).toContain("workbench-extension-drawer");
+    expect(drawer.text()).toContain("Drawer editing state");
   });
 
   it("F42: browser back closes one mobile layer at a time and never leaves the page", async () => {

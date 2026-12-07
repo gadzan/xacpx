@@ -6,7 +6,7 @@ import { useModalA11y } from "../lib/use-modal-a11y";
 import { navigateBack } from "../lib/mobile-back";
 
 defineOptions({ inheritAttrs: false });
-const props = withDefaults(defineProps<{ title: string; testId?: string; locale?: string }>(), { testId: "mobile-sheet", locale: "en" });
+const props = withDefaults(defineProps<{ title: string; testId?: string; locale?: string; mobileOnly?: boolean }>(), { testId: "mobile-sheet", locale: "en", mobileOnly: true });
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement | null>(null);
 const dragY = ref(0);
@@ -43,7 +43,7 @@ function pointerCancel(): void {
 }
 onBeforeUnmount(() => { dragging.value = false; });
 useModalA11y(panel, close, {
-  mobileOnly: true,
+  mobileOnly: props.mobileOnly,
   initialFocus: () => panel.value?.querySelector<HTMLElement>("[data-sheet-initial-focus]") ?? null,
 });
 </script>

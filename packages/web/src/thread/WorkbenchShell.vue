@@ -115,6 +115,14 @@ watch(() => props.locale, (value) => {
   }
 });
 watch(() => props.authToken, (token) => store.setAuthToken(token), { immediate: true });
+function recentNamespaceForAccount(): string | null {
+  if (!props.authenticate) return "local";
+  if (!auth?.account) return null;
+  return runtime?.config.hostMode === "relay" ? `relay:${auth.account.username}` : "local";
+}
+watch([() => auth?.account, () => runtime?.config.hostMode], () => {
+  store.setRecentNamespace(recentNamespaceForAccount());
+}, { immediate: true });
 watch(() => auth?.account, (account) => {
   if (account) store.data.authRequired = false;
   if (props.authenticate) authReady.value = true;
@@ -317,21 +325,67 @@ function createFromHome(kind: ThreadKind, instanceId: string): void {
 }
 
 let deepLinkStarted = false;
+const DEEP_LINK_QUERY_KEYS = ["instance", "thread", "instanceId", "sessionAlias"] as const;
 function openDeepLink(): void {
   if (deepLinkStarted || authGate.value || typeof window === "undefined") return;
   const params = new URLSearchParams(window.location.search);
   const instanceId = params.get("instance") ?? params.get("instanceId");
-  const threadId = params.get("thread") ?? params.get("sessionAlias");
+  const explicitThreadId = params.get("thread");
+  const sessionAlias = params.get("sessionAlias");
+  const threadId = explicitThreadId ?? sessionAlias;
   if (!instanceId || !threadId) return;
   deepLinkStarted = true;
+  const zh = activeLocale.value.startsWith("zh");
   void (async () => {
-    await adoptHomeEntry(true);
-    openScope({ instanceId, threadId }, true);
+    let resolvedThreadId = threadId;
+    try {
+      if (!explicitThreadId && sessionAlias) {
+        await store.loadThreads({ instanceId, limit: 200 }).catch(() => undefined);
+        const candidates = store.threadsFor(instanceId);
+        const match = candidates.find((thread) => thread.id === sessionAlias)
+          ?? candidates.find((thread) => thread.title === sessionAlias);
+        if (!match) {
+          pluginHost.toast(`${zh ? "找不到会话" : "Conversation not found"} “${sessionAlias}”`, { tone: "error", duration: 6_000 });
+          return;
+        }
+        resolvedThreadId = match.id;
+      }
+      await store.loadThread({ instanceId, threadId: resolvedThreadId });
+      await adoptHomeEntry(DEEP_LINK_QUERY_KEYS);
+      openScope({ instanceId, threadId: resolvedThreadId }, true);
+    } catch {
+      pluginHost.toast(`${zh ? "无法打开会话" : "Could not open conversation"} “${resolvedThreadId}”`, { tone: "error", duration: 6_000 });
+    }
   })();
 }
 
+function openNotificationScope(scope: ThreadScope): void {
+  tool.value = null;
+  pluginHost.setActiveView(null);
+  pluginHost.closeDrawer();
+  openScope(scope);
+}
+
+function swipeExcluded(target: EventTarget | null, container: EventTarget | null): boolean {
+  const element = target instanceof Element ? target : null;
+  if (!element || !(container instanceof Element)) return true;
+  if (element.closest("input, textarea, select, button, a[href], [contenteditable='true'], [contenteditable=''], pre, code, table, .cm-editor, .xterm")) return true;
+  for (let node: Element | null = element; node && node !== container; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (node.scrollWidth > node.clientWidth + 1 && (style.overflowX === "auto" || style.overflowX === "scroll")) return true;
+  }
+  return false;
+}
+
+function onTouchCancel(): void {
+  touchStartX = Number.NaN;
+}
+
 function onTouchStart(event: TouchEvent): void {
-  if (!isMobile.value || panes.value.length < 2) return;
+  if (!isMobile.value || panes.value.length < 2 || swipeExcluded(event.target, event.currentTarget)) {
+    touchStartX = Number.NaN;
+    return;
+  }
   const touch = event.touches[0];
   if (!touch) return;
   touchStartX = touch.clientX;
@@ -339,11 +393,12 @@ function onTouchStart(event: TouchEvent): void {
 }
 
 function onTouchEnd(event: TouchEvent): void {
-  if (!isMobile.value || panes.value.length < 2) return;
+  if (!Number.isFinite(touchStartX) || !isMobile.value || panes.value.length < 2) return;
   const touch = event.changedTouches[0];
   if (!touch) return;
   const dx = touch.clientX - touchStartX;
   const dy = touch.clientY - touchStartY;
+  touchStartX = Number.NaN;
   if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
   focus(focused.value + (dx < 0 ? 1 : -1));
 }
@@ -759,7 +814,7 @@ onBeforeUnmount(() => {
               <EmptySessionState :store="store" :locale="activeLocale" @select-scope="openScope($event)" @create="createFromHome" />
             </PluginSlot>
 
-            <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile, 'has-pages': panes.length > 1 }" @touchstart="onTouchStart" @touchend="onTouchEnd">
+            <div v-else-if="hasPanes && !tool" class="workbench-panes" :class="{ 'is-mobile': isMobile, 'has-pages': panes.length > 1 }" @touchstart="onTouchStart" @touchend="onTouchEnd" @touchcancel="onTouchCancel">
               <section
                 v-for="(scope, index) in panes"
                 :key="scopeKey(scope)"
@@ -839,6 +894,7 @@ onBeforeUnmount(() => {
       :title="pluginHost.drawer.value.title"
       test-id="plugin-drawer"
       :locale="activeLocale"
+      :mobile-only="false"
       @close="pluginHost.closeDrawer()"
     >
       <div ref="drawerHost" class="plugin-drawer-body" />
@@ -856,7 +912,7 @@ onBeforeUnmount(() => {
       :host="pluginHost"
       :locale="activeLocale"
       :active-scope="visibleScope"
-      @open-scope="openScope($event)"
+      @open-scope="openNotificationScope($event)"
     />
 
     <PluginSlot name="modal.overlay" :context="workbenchContext" />
