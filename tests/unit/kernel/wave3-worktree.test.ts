@@ -171,9 +171,24 @@ test("worktree cleanup refuses a forged binding outside its managed root", async
       instanceId: INSTANCE, threadId,
     })).rejects.toMatchObject({ code: "worktree-unsafe" });
     expect(existsSync(created.worktree.path)).toBe(true);
+    instance.threads.db.transaction((session) => {
+      const row = session.get<{ policy_json: string }>("SELECT policy_json FROM threads WHERE id = ?", [threadId])!;
+      const policy = JSON.parse(row.policy_json) as Record<string, unknown>;
+      policy.worktree = { ...created.worktree, sourceRoot: join(root, "repo"), path: join(root, "plugin-data", "plugin-worktree", "worktrees") };
+      session.run("UPDATE threads SET policy_json = ?, revision = revision + 1 WHERE id = ?", [JSON.stringify(policy), threadId]);
+    }, "immediate");
+    await expect(instance.rpc.dispatch("plugin.worktree.cleanup", {
+      instanceId: INSTANCE, threadId,
+    })).rejects.toMatchObject({ code: "worktree-unsafe" });
+    await expect(instance.rpc.dispatch("plugin.worktree.merge", {
+      instanceId: INSTANCE, threadId, targetBranch: "main",
+    })).rejects.toMatchObject({ code: "worktree-unsafe" });
+    expect(existsSync(created.worktree.path)).toBe(true);
     await expect(instance.rpc.dispatch("plugin.worktree.status", {
       instanceId: INSTANCE, threadId,
-    })).resolves.toMatchObject({ isGit: false, bound: true, path: join(root, "outside") });
+    })).resolves.toMatchObject({
+      isGit: false, bound: true, path: join(root, "plugin-data", "plugin-worktree", "worktrees"),
+    });
   } finally {
     await instance.stop();
     await cleanupRoot(root);

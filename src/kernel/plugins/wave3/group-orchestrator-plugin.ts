@@ -100,7 +100,7 @@ const roundStateRpc = defineRpc(
     roundtable: s.boolean(),
     rounds: s.number().int().min(0).max(3),
     currentRound: s.number().int().min(1).max(3).optional(),
-    state: s.enum("idle", "running", "completed", "cancelled"),
+    state: s.enum("idle", "running", "completed", "cancelled", "failed"),
     turnId: s.string().min(1).max(200).optional(),
     members: s.array(roundMember).max(300),
   }),
@@ -302,12 +302,15 @@ export const groupOrchestratorPlugin: KernelPlugin<GroupOrchestratorPluginOption
     const terminal = new Set(["completed", "failed", "cancelled", "indeterminate"]);
     const current = rows.find((row) => !terminal.has(row.status));
     const allTerminal = rows.length > 0 && rows.every((row) => terminal.has(row.status));
+    const failed = allTerminal && (turnRow?.status === "failed" || turnRow?.status === "indeterminate");
     const cancelled = allTerminal && turnRow?.status === "cancelled";
     return {
       roundtable,
       rounds,
       ...(current ? { currentRound: current.round } : {}),
-      state: rows.length === 0 ? "idle" as const : allTerminal ? (cancelled ? "cancelled" as const : "completed" as const) : "running" as const,
+      state: rows.length === 0 ? "idle" as const
+        : failed ? "failed" as const
+          : allTerminal ? (cancelled ? "cancelled" as const : "completed" as const) : "running" as const,
       ...(turnRow ? { turnId: turnRow.id } : {}),
       members: rows.map((row) => ({
         round: row.round, memberId: row.member_id, name: row.name, role: row.role, status: row.status as never,

@@ -235,6 +235,7 @@ export type {
   RoundtablePlannerExtension,
   ThreadDispatchGuardExtension,
   ThreadDispatchGuardInput,
+  ThreadMemberDispatchInput,
   TraceProjectionExtension,
   TraceProjectionInput,
   UsageCalculatorExtension,

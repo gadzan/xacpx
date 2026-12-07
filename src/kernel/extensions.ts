@@ -134,10 +134,21 @@ export interface ThreadDispatchGuardInput {
   text: string;
 }
 
+export interface ThreadMemberDispatchInput {
+  instanceId: string;
+  threadId: string;
+  kind: string;
+  parentThreadId?: string;
+  memberId: string;
+  profileId: string;
+}
+
 export interface ThreadDispatchGuardExtension {
   id: string;
   priority?: number;
   validate(input: ThreadDispatchGuardInput): void | Promise<void>;
+  /** Optional per-member check before a claimed member starts its prompt. */
+  validateMember?(input: ThreadMemberDispatchInput): void | Promise<void>;
 }
 
 interface ExtensionEntry<T> {
@@ -275,6 +286,10 @@ export class KernelExtensionRegistry extends Service {
 
   async validateThreadDispatch(input: ThreadDispatchGuardInput): Promise<void> {
     for (const guard of this.dispatchGuardList()) await guard.validate(input);
+  }
+
+  async validateThreadMemberDispatch(input: ThreadMemberDispatchInput): Promise<void> {
+    for (const guard of this.dispatchGuardList()) await guard.validateMember?.(input);
   }
 
   attachmentValidatorList(): readonly AttachmentValidatorExtension[] {

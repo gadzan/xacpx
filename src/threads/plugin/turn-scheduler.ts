@@ -8,6 +8,7 @@ import { resolveConfiguredAgentLaunch } from "../../config/resolve-agent-command
 import type { AppConfig } from "../../config/types";
 import type { AgentCommand } from "../../transport/types";
 import type { Context } from "../../kernel/context";
+import type { KernelExtensionRegistry } from "../../kernel/extensions";
 import type { DbService } from "../db";
 import { aggregateTurnStatus, assertTurnTransition, isTurnTerminal } from "../transitions";
 import type { Attempt, Claim, Thread, ThreadService, Turn, WorkItem, ThreadWorkItemSettledEvent } from "../types";
@@ -42,7 +43,7 @@ export interface SchedulerOptions extends TurnSchedulerConfig {
   config?: AppConfig;
   runtimeRoot?: string;
 }
-interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string; nativeAgentSessionId?: string }
+interface ExecutionContext { thread: Thread; turn: Turn; workItem: WorkItem; attempt: Attempt; runtime: SchedulerRuntime; input: EnginePromptInput; instanceId: string; nativeAgentSessionId?: string; member: { profile: { id: string } } }
 /** Drains the physical `attempts` queue; route/start settle all invariants in `ctx.threads`. */
 export class TurnScheduler {
   private readonly ownerId: string;
@@ -218,6 +219,21 @@ export class TurnScheduler {
     this.claims.delete(claim.attemptId);
     const info = this.executionContext(claim, started);
     if (!info) { await this.settleFailure(claim, { error: "execution context is unavailable" }); return; }
+    const extensions = this.options.ctx.get("kernelExtensions", false) as KernelExtensionRegistry | undefined;
+    try {
+      await extensions?.validateThreadMemberDispatch({
+        instanceId: info.instanceId, threadId: info.thread.id, kind: info.thread.kind,
+        ...(info.thread.parentThreadId ? { parentThreadId: info.thread.parentThreadId } : {}),
+        memberId: info.workItem.memberId, profileId: info.member.profile.id,
+      });
+    } catch (error) {
+      const failure = error as { code?: unknown };
+      await this.settleFailure(claim, {
+        error: error instanceof Error ? error.message : String(error),
+        ...(typeof failure.code === "string" ? { code: failure.code } : {}),
+      });
+      return;
+    }
     const key = this.contextKey(info);
     this.contexts.set(key, info);
     const stopHeartbeat = this.heartbeat(claim);
@@ -358,7 +374,7 @@ export class TurnScheduler {
         ? nativePolicy.sessionId
         : undefined;
       return {
-        thread, turn: foundTurn, attempt: foundAttempt, runtime,
+        thread, turn: foundTurn, attempt: foundAttempt, runtime, member,
         instanceId: this.normalizeInstance(
           typeof thread.policy.instanceId === "string" ? thread.policy.instanceId : currentInstanceId,
         ),

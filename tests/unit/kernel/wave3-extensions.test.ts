@@ -6,6 +6,8 @@ import type { Context } from "../../../src/kernel/context.js";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import { cleanupRoot, engine, INSTANCE, tempRoot, waitForTerminal } from "./wave3-helpers.js";
 
+let traceCalls = 0;
+
 const extension = Object.assign((ctx: Context) => {
   ctx.kernelExtensions.registerThreadDispatchGuard({
     id: "acme:dispatch-guard",
@@ -23,6 +25,7 @@ const extension = Object.assign((ctx: Context) => {
     id: "acme:trace",
     priority: 200,
     project(input) {
+      traceCalls += 1;
       return {
         detail: {
           turn: { id: input.turnId, threadId: input.threadId, status: "custom", createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() },
@@ -74,10 +77,19 @@ test("third-party extensions override dispatch, roundtable and trace projections
       instanceId: INSTANCE, threadId: created.thread.id, turnId: sent.turn.id,
     }) as { detail: { turn: { status: string } } };
     expect(detail.detail.turn.status).toBe("custom");
+    expect(traceCalls).toBe(1);
+    await expect(instance.rpc.dispatch("plugin.trace.runDetail", {
+      instanceId: "another-instance", threadId: created.thread.id, turnId: sent.turn.id,
+    })).rejects.toMatchObject({ code: "instance-mismatch" });
+    expect(traceCalls).toBe(1);
 
     const group = await instance.rpc.dispatch("threads.create", {
       instanceId: INSTANCE, kind: "group", workspace: "home", title: "Extension group",
     }) as { thread: { id: string } };
+    await expect(instance.rpc.dispatch("plugin.trace.runDetail", {
+      instanceId: INSTANCE, threadId: group.thread.id, turnId: sent.turn.id,
+    })).rejects.toMatchObject({ code: "not-found" });
+    expect(traceCalls).toBe(1);
     await instance.rpc.dispatch("participants.mutate", {
       instanceId: INSTANCE, threadId: group.thread.id, action: "add", botId: "extension-member", role: "lead",
     });

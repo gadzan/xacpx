@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { boot, cleanupRoot, createThread, INSTANCE, tempRoot } from "./wave3-helpers.js";
+import { boot, cleanupRoot, createThread, engine, INSTANCE, tempRoot, waitForTerminal } from "./wave3-helpers.js";
 
 test("bot lifecycle isolates shared profiles, blocks disabled dispatch and removes selected references", async () => {
   const root = tempRoot("xacpx-wave3-bot-");
@@ -70,6 +70,119 @@ test("bot lifecycle isolates shared profiles, blocks disabled dispatch and remov
     }) as { members: Array<{ profileId: string; enabled: boolean }> };
     expect(groupParticipants.members.find((member) => member.profileId === updated.bot.profileId)?.enabled).toBe(false);
     await expect(instance.rpc.dispatch("threads.get", { instanceId: INSTANCE, threadId: topic })).rejects.toThrow("thread not found");
+  } finally {
+    await instance.stop();
+    await cleanupRoot(root);
+  }
+});
+
+test("bot workspace allocation clones shared profiles and refuses to delete another bot's directory", async () => {
+  const root = tempRoot("xacpx-wave3-bot-workspace-");
+  const instance = await boot(root);
+  try {
+    const first = await createThread(instance, { kind: "direct", title: "First workspace bot", botId: "workspace-bot" });
+    const second = await createThread(instance, { kind: "direct", title: "Second workspace bot", botId: "workspace-bot" });
+    const firstProfileBefore = (await instance.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: first,
+    }) as { members: Array<{ profileId: string }> }).members[0]!.profileId;
+    const secondProfileBefore = (await instance.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: second,
+    }) as { members: Array<{ profileId: string }> }).members[0]!.profileId;
+    expect(secondProfileBefore).toBe(firstProfileBefore);
+
+    const firstWorkspace = await instance.rpc.dispatch("plugin.bots.allocateWorkspace", {
+      instanceId: INSTANCE, threadId: first,
+    }) as { workspace: { id: string; cwd: string } };
+    const secondWorkspace = await instance.rpc.dispatch("plugin.bots.allocateWorkspace", {
+      instanceId: INSTANCE, threadId: second,
+    }) as { workspace: { id: string; cwd: string } };
+    const firstProfileAfter = (await instance.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: first,
+    }) as { members: Array<{ profileId: string }> }).members[0]!.profileId;
+    const secondProfileAfter = (await instance.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: second,
+    }) as { members: Array<{ profileId: string }> }).members[0]!.profileId;
+    expect(firstProfileAfter).not.toBe(secondProfileAfter);
+    expect(secondProfileAfter).toBe(secondProfileBefore);
+    const secondThread = await instance.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE, threadId: second,
+    }) as { thread: { workspaceId: string } };
+    expect(secondThread.thread.workspaceId).toBe(secondWorkspace.workspace.id);
+    expect(secondWorkspace.workspace.id).not.toBe(firstWorkspace.workspace.id);
+
+    const workspaces = (await instance.rpc.dispatch("workspaces.list", {
+      instanceId: INSTANCE,
+    }) as { workspaces: Array<{ id: string; name: string; cwd: string }> }).workspaces;
+    const home = workspaces.find((entry) => entry.name === "home")!;
+    const managedRoot = join(root, "plugin-data", "plugin-bot-lifecycle", "workspaces");
+    await instance.rpc.dispatch("threads.update", {
+      instanceId: INSTANCE, threadId: first,
+      settings: { botWorkspace: { managed: true, path: managedRoot, workspaceId: home.id } },
+    });
+    const rootAttempt = await instance.rpc.dispatch("plugin.bots.remove", {
+      instanceId: INSTANCE, threadId: first, deleteWorkspace: true,
+    }) as { workspaceDeleted: boolean; warnings: string[] };
+    expect(rootAttempt.workspaceDeleted).toBe(false);
+    expect(rootAttempt.warnings.join(" ")).toContain("managed root");
+    expect(existsSync(managedRoot)).toBe(true);
+
+    await instance.rpc.dispatch("threads.update", {
+      instanceId: INSTANCE, threadId: second,
+      settings: {
+        botWorkspace: {
+          managed: true, path: firstWorkspace.workspace.cwd,
+          workspaceId: workspaces.find((entry) => entry.cwd === firstWorkspace.workspace.cwd)!.id,
+        },
+      },
+    });
+    const siblingAttempt = await instance.rpc.dispatch("plugin.bots.remove", {
+      instanceId: INSTANCE, threadId: second, deleteWorkspace: true,
+    }) as { workspaceDeleted: boolean; warnings: string[] };
+    expect(siblingAttempt.workspaceDeleted).toBe(false);
+    expect(siblingAttempt.warnings.join(" ")).toContain("dedicated workspace directory");
+    expect(existsSync(firstWorkspace.workspace.cwd)).toBe(true);
+  } finally {
+    await instance.stop();
+    await cleanupRoot(root);
+  }
+});
+
+test("a disabled bot blocks its topics and group member dispatch", async () => {
+  const root = tempRoot("xacpx-wave3-bot-disabled-");
+  const prompts: string[] = [];
+  const instance = await boot(root, () => engine(async (input) => {
+    prompts.push(input.text);
+    return { text: "should not run" };
+  }));
+  try {
+    const bot = await createThread(instance, { kind: "direct", title: "Disabled bot", botId: "disabled-bot" });
+    const profileId = (await instance.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: bot,
+    }) as { members: Array<{ profileId: string }> }).members[0]!.profileId;
+    const topic = await createThread(instance, {
+      kind: "topic", title: "Disabled topic", workspace: "home", parentThreadId: bot,
+    });
+    const group = await createThread(instance, { kind: "group", title: "Disabled group", workspace: "home", withAgent: false });
+    await instance.rpc.dispatch("participants.mutate", {
+      instanceId: INSTANCE, threadId: group, action: "add", botId: profileId, role: "lead",
+    });
+    await instance.rpc.dispatch("plugin.bots.setDisabled", {
+      instanceId: INSTANCE, threadId: bot, disabled: true,
+    });
+    await expect(instance.rpc.dispatch("turns.send", {
+      instanceId: INSTANCE, threadId: topic, text: "blocked topic", requestId: "disabled-topic",
+    })).rejects.toMatchObject({ code: "bot-disabled" });
+
+    const sent = await instance.rpc.dispatch("turns.send", {
+      instanceId: INSTANCE, threadId: group, text: "blocked group", requestId: "disabled-group",
+    }) as { turn: { id: string } };
+    await waitForTerminal(instance, group, sent.turn.id);
+    expect(prompts).toEqual([]);
+    const state = await instance.rpc.dispatch("plugin.groups.roundState", {
+      instanceId: INSTANCE, threadId: group, turnId: sent.turn.id,
+    }) as { state: string; members: Array<{ status: string }> };
+    expect(state.state).toBe("failed");
+    expect(state.members.every((member) => member.status === "failed")).toBe(true);
   } finally {
     await instance.stop();
     await cleanupRoot(root);

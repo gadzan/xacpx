@@ -154,6 +154,32 @@ function leadRow(db: DbService, threadId: string): LeadRow | undefined {
   return db.transaction((session) => leadRowIn(session, threadId), "deferred");
 }
 
+function botDisabled(db: DbService, threadId: string): boolean {
+  const row = db.transaction((session) => session.get<{ policy_json: string }>(
+    "SELECT policy_json FROM threads WHERE id = ?", [threadId],
+  ), "deferred");
+  if (!row) return false;
+  try { return recordValue(recordValue(JSON.parse(row.policy_json)).settings).botDisabled === true; } catch { return false; }
+}
+
+function profileBotDisabled(db: DbService, profileId: string): boolean {
+  const rows = db.transaction((session) => session.all<{ policy_json: string }>(
+    `SELECT t.policy_json FROM threads t JOIN members m ON m.thread_id = t.id
+     WHERE t.kind = 'direct' AND m.profile_id = ? AND m.enabled = 1`,
+    [profileId],
+  ), "deferred");
+  if (rows.length === 0) return false;
+  return rows.every((row) => {
+    try { return recordValue(recordValue(JSON.parse(row.policy_json)).settings).botDisabled === true; } catch { return false; }
+  });
+}
+
+function topicParentId(db: DbService, threadId: string): string | undefined {
+  return db.transaction((session) => session.get<{ parent_thread_id: string | null }>(
+    "SELECT parent_thread_id FROM threads WHERE id = ?", [threadId],
+  ), "deferred")?.parent_thread_id ?? undefined;
+}
+
 function parseAvatar(raw: string | null): JsonValue | undefined {
   if (raw === null) return undefined;
   try { return JSON.parse(raw) as JsonValue; } catch { return undefined; }
@@ -202,7 +228,13 @@ function safeBotSegment(threadId: string): string {
 
 function inside(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 async function canonicalDirectory(path: string): Promise<string> {
@@ -291,9 +323,26 @@ export const botLifecyclePlugin: KernelPlugin<BotLifecyclePluginOptions> = (ctx,
       id: "core:bot-lifecycle-disabled",
       priority: 100,
       validate(input) {
-        if (input.kind !== "direct") return;
-        if (recordValue(input.policy.settings).botDisabled === true) {
+        if (input.kind === "direct" && recordValue(input.policy.settings).botDisabled === true) {
           throw new RpcError("bot-disabled", "bot is disabled; restore it before sending a new turn");
+        }
+        if (input.kind === "topic") {
+          const parentId = topicParentId(db, input.threadId);
+          if (parentId && botDisabled(db, parentId)) {
+            throw new RpcError("bot-disabled", "the parent bot is disabled; restore it before sending a new turn");
+          }
+        }
+      },
+      validateMember(input) {
+        if (input.kind === "direct") {
+          if (botDisabled(db, input.threadId)) throw new RpcError("bot-disabled", "bot is disabled");
+          return;
+        }
+        if (input.kind === "topic" && input.parentThreadId && botDisabled(db, input.parentThreadId)) {
+          throw new RpcError("bot-disabled", "the parent bot is disabled");
+        }
+        if (profileBotDisabled(db, input.profileId)) {
+          throw new RpcError("bot-disabled", "the bot for this group member is disabled");
         }
       },
     }), "bot-lifecycle-dispatch-guard");
@@ -372,24 +421,44 @@ export const botLifecyclePlugin: KernelPlugin<BotLifecyclePluginOptions> = (ctx,
   });
 
   ctx.rpc.register(allocateRpc, async (input) => {
-    let thread = requireBot(input.instanceId, input.threadId);
+    const thread = requireBot(input.instanceId, input.threadId);
     const workspace = await allocateWorkspace(ctx, db, options, thread);
-    thread = updateThreadSettings(db, thread, (settings) => ({
-      ...settings,
+    const settings = {
+      ...settingsOf(thread),
       botWorkspace: { workspaceId: workspace.id, name: workspace.name, path: workspace.cwd, managed: true },
-    }));
-    db.transaction((session) => {
-      const lead = session.get<LeadRow>(
-        `SELECT m.id AS member_id, p.id AS profile_id, p.name, p.agent, p.driver, p.model, p.effort,
-                p.persona, p.instructions, p.avatar
-         FROM members m JOIN profiles p ON p.id = m.profile_id
-         WHERE m.thread_id = ? AND m.role = 'lead' AND m.enabled = 1 ORDER BY m.id LIMIT 1`,
-        [thread.id],
+    };
+    const timestamp = new Date().toISOString();
+    const updated = db.transaction((session) => {
+      const lead = leadRowIn(session, thread.id);
+      if (!lead) throw new RpcError("bot-unavailable", "bot has no lead profile");
+      const shared = (session.get<{ count: number }>(
+        "SELECT COUNT(DISTINCT thread_id) AS count FROM members WHERE profile_id = ?", [lead.profile_id],
+      )?.count ?? 0) > 1;
+      let profileId = lead.profile_id;
+      if (shared) {
+        profileId = `pf_${randomUUID()}`;
+        session.run(`INSERT INTO profiles(id, name, agent, driver, model, effort, persona, instructions, avatar,
+          workspace_id, created_at, updated_at)
+          SELECT ?, name, agent, driver, model, effort, persona, instructions, avatar, workspace_id, created_at, updated_at
+          FROM profiles WHERE id = ?`, [profileId, lead.profile_id]);
+        session.run("UPDATE members SET profile_id = ? WHERE id = ?", [profileId, lead.member_id]);
+      }
+      session.run("UPDATE profiles SET workspace_id = ?, updated_at = ? WHERE id = ?", [workspace.id, timestamp, profileId]);
+      const changed = session.run(
+        `UPDATE threads SET workspace_id = ?, policy_json = ?, revision = revision + 1, updated_at = ?
+         WHERE id = ? AND revision = ?`,
+        [workspace.id, JSON.stringify({ ...thread.policy, settings }), timestamp, thread.id, thread.revision],
       );
-      if (lead) session.run("UPDATE profiles SET workspace_id = ?, updated_at = ? WHERE id = ?", [workspace.id, new Date().toISOString(), lead.profile_id]);
-      session.run("UPDATE threads SET workspace_id = ? WHERE id = ?", [workspace.id, thread.id]);
+      if (Number(changed.changes) !== 1) throw new RpcError("revision-conflict", "thread revision changed");
+      appendEvent(session, thread.id, {
+        kind: "bot.workspace", actor: "human",
+        payload: { action: "bot.workspace", workspaceId: workspace.id, path: workspace.cwd },
+      });
+      return {
+        ...thread, workspaceId: workspace.id, policy: { ...thread.policy, settings },
+        revision: thread.revision + 1, updatedAt: timestamp,
+      };
     }, "immediate");
-    const updated = requireThread(db, input.instanceId, thread.id, local());
     return { workspace, bot: botSummaryOf(db, updated) };
   });
 
@@ -499,9 +568,16 @@ export const botLifecyclePlugin: KernelPlugin<BotLifecyclePluginOptions> = (ctx,
           warnings.push("Dedicated workspace is still used by another thread and was kept");
         } else {
           try {
+            const stats = await lstat(storedPath).catch(() => undefined);
+            if (!stats || !stats.isDirectory() || stats.isSymbolicLink()) {
+              throw new Error("dedicated workspace is not a plain directory");
+            }
             const root = await canonicalDirectory(managedWorkspaceRoot(options));
             const target = await realpath(storedPath);
-            if (!inside(root, target)) throw new Error("outside");
+            if (!inside(root, target)) throw new Error("outside the managed root");
+            if (!samePath(join(root, safeBotSegment(thread.id)), target)) {
+              throw new Error("not the bot's dedicated workspace directory");
+            }
             await ctx.rpc.dispatch("workspaces.mutate", {
               instanceId: input.instanceId, action: "remove", workspaceId: storedWorkspaceId,
             });

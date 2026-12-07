@@ -127,7 +127,16 @@ function durationBetween(start: string, end: string): number | undefined {
 
 function toolProjection(db: DbService, turnId: string): ToolProjection[] {
   const steps = new Map<string, ToolProjection>();
-  const { events } = db.transaction((session) => listTraceEvents(session, { turnId, limit: 500 }), "deferred");
+  const events: Array<{ createdAt: string; payload: unknown }> = [];
+  let afterSeq = 0;
+  for (;;) {
+    const page = db.transaction((session) => listTraceEvents(session, { turnId, afterSeq, limit: 500 }), "deferred");
+    events.push(...page.events);
+    if (!page.hasMore) break;
+    const last = page.events.at(-1)?.seq;
+    if (last === undefined || last === afterSeq) break;
+    afterSeq = last;
+  }
   for (const event of events) {
     const payload = recordValue(event.payload);
     const stream = recordValue(payload.stream);
@@ -144,7 +153,7 @@ function toolProjection(db: DbService, turnId: string): ToolProjection[] {
         toolName: typeof raw.toolName === "string" ? raw.toolName : previous?.toolName ?? "Tool",
         kind: typeof raw.kind === "string" ? raw.kind : previous?.kind ?? "other",
         status: typeof raw.status === "string" ? raw.status : previous?.status ?? "running",
-        ...(typeof raw.summary === "string" ? { summary: raw.summary } : previous?.summary ? { summary: previous.summary } : {}),
+        ...(typeof raw.summary === "string" ? { summary: raw.summary.slice(0, 4_000) } : previous?.summary ? { summary: previous.summary } : {}),
         ...(started !== undefined ? { startedAt: started } : {}),
         ...(duration !== undefined ? { durationMs: duration } : {}),
         ...(raw.rawInput !== undefined ? { input: raw.rawInput } : previous?.input !== undefined ? { input: previous.input } : {}),
@@ -155,14 +164,15 @@ function toolProjection(db: DbService, turnId: string): ToolProjection[] {
     } else if (stream.type === "subagent_update") {
       const id = typeof stream.sessionId === "string" ? stream.sessionId : typeof stream.id === "string" ? stream.id : undefined;
       if (!id) continue;
+      const previous = steps.get(id);
       steps.set(id, {
         toolCallId: id,
         isSubagent: true,
-        toolName: typeof stream.title === "string" ? stream.title : "Subagent",
+        toolName: typeof stream.title === "string" ? stream.title : previous?.toolName ?? "Subagent",
         kind: "other",
-        status: typeof stream.status === "string" ? stream.status : "running",
-        ...(typeof stream.description === "string" ? { summary: stream.description } : {}),
-        firstAt: event.createdAt,
+        status: typeof stream.status === "string" ? stream.status : previous?.status ?? "running",
+        ...(typeof stream.description === "string" ? { summary: stream.description.slice(0, 4_000) } : previous?.summary ? { summary: previous.summary } : {}),
+        firstAt: previous?.firstAt ?? event.createdAt,
         lastAt: event.createdAt,
       });
     }
@@ -335,6 +345,10 @@ export const tracePlugin: KernelPlugin<TracePluginOptions> = (ctx, options) => {
     subagents: Array<Record<string, unknown>>;
     sessions: Array<Record<string, unknown>>;
   }> => {
+    assertLocalInstance(instanceId, instanceOf(ctx, options));
+    const thread = requireThread(db, instanceId, threadId, instanceOf(ctx, options));
+    const turnRow = db.transaction((session) => turn(session, turnId), "deferred");
+    if (!turnRow || turnRow.threadId !== thread.id) throw new RpcError("not-found", "turn not found");
     const result = await extensions?.projectTrace({ instanceId, threadId, turnId });
     if (result && typeof result.detail === "object" && result.detail !== null && Array.isArray(result.subagents) && Array.isArray(result.sessions)) {
       return result as never;

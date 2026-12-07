@@ -171,7 +171,13 @@ function bindingOf(thread: Thread): WorktreeBinding | undefined {
 
 function inside(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 function managedRoot(options: WorktreePluginOptions): string {
@@ -218,7 +224,7 @@ async function requireRepository(thread: Thread, db: DbService): Promise<string>
   if (!rootResult.ok) throw new RpcError("worktree-not-git", "thread workspace is not a Git repository");
   const root = await realpath(rootResult.stdout.trim());
   const canonicalWorkspace = await realpath(ws.path);
-  if (resolve(root).toLowerCase() !== resolve(canonicalWorkspace).toLowerCase()) {
+  if (!samePath(root, canonicalWorkspace)) {
     throw new RpcError("worktree-not-root", "register the Git repository root as the thread workspace");
   }
   return root;
@@ -383,7 +389,7 @@ export const worktreePlugin: KernelPlugin<WorktreePluginOptions> = (ctx, options
 
   ctx.rpc.register(mergeRpc, async (input) => {
     const thread = requireThreadFor(input.instanceId, input.threadId);
-    const binding = requireBinding(thread);
+    const binding = await requireManagedBinding(thread, options);
     if (!(await isGitWorktree(binding.path))) throw new RpcError("worktree-missing", "bound worktree is unavailable");
     if ((await conflicts(binding.path)).length > 0) throw new RpcError("worktree-merging", "resolve the active merge first");
     if ((await dirtyFiles(binding.path)).length > 0) throw new RpcError("worktree-dirty", "commit or stash changes before merging");
@@ -413,7 +419,7 @@ export const worktreePlugin: KernelPlugin<WorktreePluginOptions> = (ctx, options
 
   ctx.rpc.register(continueRpc, async (input) => {
     const thread = requireThreadFor(input.instanceId, input.threadId);
-    const binding = requireBinding(thread);
+    const binding = await requireManagedBinding(thread, options);
     const mergeHead = await gitAllowFailure(binding.sourceRoot, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
     if (!mergeHead.ok) throw new RpcError("worktree-no-merge", "no merge is in progress");
     const conflicted = await conflicts(binding.sourceRoot);
@@ -429,7 +435,7 @@ export const worktreePlugin: KernelPlugin<WorktreePluginOptions> = (ctx, options
 
   ctx.rpc.register(abortRpc, async (input) => {
     const thread = requireThreadFor(input.instanceId, input.threadId);
-    const binding = requireBinding(thread);
+    const binding = await requireManagedBinding(thread, options);
     const mergeHead = await gitAllowFailure(binding.sourceRoot, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
     if (!mergeHead.ok) return { aborted: false };
     const abort = await gitAllowFailure(binding.sourceRoot, ["merge", "--abort"]);
