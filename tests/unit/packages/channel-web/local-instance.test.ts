@@ -120,3 +120,73 @@ test("paired channel-web exposes the kernel instance and accepts the local alias
     resources[resources.length - 1]!.server = undefined;
   }
 });
+
+test("capabilities.terminal reflects actual kernel and web terminal availability", async () => {
+  const rootDisabled = mkdtempSync(join(tmpdir(), "xacpx-web-term-off-"));
+  const kernelDisabled = await bootXacpxKernel({
+    instanceId: "term-off",
+    stateDir: rootDisabled,
+    dbPath: join(rootDisabled, "kernel.sqlite"),
+    workspaces: [{ name: "ws", cwd: rootDisabled }],
+    terminal: { enabled: false },
+    marketPlugin: false,
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    webShellPlugin: false,
+    channelBridge: { logger: createNoopAppLogger() },
+  });
+  resources.push({ boot: kernelDisabled, dir: rootDisabled });
+
+  const serverDisabled = await startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, name: "NoTerm", terminal: { enabled: true } },
+    port: 0,
+    rpcGateway: kernelDisabled.rpcGateway,
+    getInstanceId: () => kernelDisabled.getInstanceId(),
+    terminalEnabled: kernelDisabled.terminal.enabled,
+  });
+  resources[resources.length - 1]!.server = serverDisabled;
+
+  expect(kernelDisabled.terminal.enabled).toBe(false);
+  const cfgDisabled = await (await fetch(`http://127.0.0.1:${serverDisabled.port}/api/config`)).json() as {
+    capabilities: { terminal: boolean };
+  };
+  expect(cfgDisabled.capabilities.terminal).toBe(false);
+  const listDisabled = await kernelDisabled.rpc.dispatch("remote.instances.list", { includeOffline: true }) as {
+    instances: Array<{ capabilities: string[] }>;
+  };
+  expect(listDisabled.instances[0]!.capabilities).not.toContain("terminal");
+
+  const rootEnabled = mkdtempSync(join(tmpdir(), "xacpx-web-term-on-"));
+  const kernelEnabled = await bootXacpxKernel({
+    instanceId: "term-on",
+    stateDir: rootEnabled,
+    dbPath: join(rootEnabled, "kernel.sqlite"),
+    workspaces: [{ name: "ws", cwd: rootEnabled }],
+    terminal: { enabled: true },
+    marketPlugin: false,
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    webShellPlugin: false,
+    channelBridge: { logger: createNoopAppLogger() },
+  });
+  resources.push({ boot: kernelEnabled, dir: rootEnabled });
+
+  const serverEnabled = await startLocalWebServer({
+    config: { host: "127.0.0.1", port: 0, name: "WithTerm", terminal: { enabled: true } },
+    port: 0,
+    rpcGateway: kernelEnabled.rpcGateway,
+    getInstanceId: () => kernelEnabled.getInstanceId(),
+    terminalEnabled: kernelEnabled.terminal.enabled,
+  });
+  resources[resources.length - 1]!.server = serverEnabled;
+
+  expect(kernelEnabled.terminal.enabled).toBe(true);
+  const cfgEnabled = await (await fetch(`http://127.0.0.1:${serverEnabled.port}/api/config`)).json() as {
+    capabilities: { terminal: boolean };
+  };
+  expect(cfgEnabled.capabilities.terminal).toBe(true);
+  const listEnabled = await kernelEnabled.rpc.dispatch("remote.instances.list", { includeOffline: true }) as {
+    instances: Array<{ capabilities: string[] }>;
+  };
+  expect(listEnabled.instances[0]!.capabilities).toContain("terminal");
+});

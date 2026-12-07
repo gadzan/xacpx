@@ -43,6 +43,7 @@ export class WebChannel {
       ...(webRoot ? { webRoot } : {}),
       ...(input.rpcGateway ? { rpcGateway: input.rpcGateway } : {}),
       ...(input.getInstanceId ? { getInstanceId: input.getInstanceId } : {}),
+      ...(input.terminalEnabled === undefined ? {} : { terminalEnabled: input.terminalEnabled }),
     });
     const actualPort = this.server.port;
     const host = config.host.includes(":") ? `[${config.host}]` : config.host;

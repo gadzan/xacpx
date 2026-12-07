@@ -16,6 +16,7 @@ export interface TerminalPortInput {
 }
 
 export interface TerminalPort {
+  readonly enabled: boolean;
   options: TerminalPluginOptions;
   bus?: TerminalEventBus;
   dispose(): void;
@@ -39,13 +40,14 @@ function unavailableService(): TerminalService {
 export function createTerminalPort(input: TerminalPortInput): TerminalPort {
   if (input.service) {
     return {
+      enabled: true,
       options: terminalOptions(input, input.service),
       ...(input.bus ? { bus: input.bus } : {}),
       dispose: () => input.service?.disposeAll(),
     };
   }
   if (input.enabled !== true) {
-    return { options: terminalOptions(input, unavailableService()), dispose: () => {} };
+    return { enabled: false, options: terminalOptions(input, unavailableService()), dispose: () => {} };
   }
 
   const bus = createTerminalEventBus();
@@ -55,6 +57,7 @@ export function createTerminalPort(input: TerminalPortInput): TerminalPort {
     ...(input.shell ? { shell: input.shell } : {}),
   });
   return {
+    enabled: true,
     options: terminalOptions(input, service),
     bus,
     dispose: () => service.disposeAll(),

@@ -98,6 +98,8 @@ export interface LocalWebAppOptions {
   rpcGateway?: RpcGatewayPort;
   /** Real kernel identity once this installation is paired; falls back to "local". */
   getInstanceId?: () => string;
+  /** Whether the hosting kernel has PTY terminal support enabled. */
+  terminalEnabled?: boolean;
   /** Called after a session is removed so its WebSocket connections can close. */
   onSessionClosed?: (session: string) => void;
   now?: () => number;
@@ -201,7 +203,7 @@ export function createLocalWebApp(options: LocalWebAppOptions): LocalWebApp {
         invites: false,
         webPush: false,
         relayUpdate: false,
-        terminal: true,
+        terminal: config.terminal.enabled && (options.terminalEnabled ?? true),
         desktop: true,
         webShell: true,
       },

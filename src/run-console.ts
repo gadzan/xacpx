@@ -199,6 +199,7 @@ export async function runConsole(paths: RuntimePaths, deps: RunConsoleDeps): Pro
       control: kernelControlFacade(),
       sessionResources: kernel?.sessionResources,
       getInstanceId: () => kernel?.getInstanceId() ?? "local",
+      terminalEnabled: kernel?.terminal?.enabled,
       remoteAgentHost: runtime.remoteAgentHost,
       rpcGateway: kernel?.rpcGateway,
       remoteAgentTransportReady: ({ transport, instanceId }) => {

@@ -281,7 +281,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             instanceId: currentInstanceId,
             online: true,
             capabilities: [
-              "terminal",
+              ...(terminal!.enabled ? ["terminal"] : []),
               "desktop",
               "webShell",
               ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
@@ -348,6 +348,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         startInput: {
           sessionResources,
           getInstanceId: () => currentInstanceId,
+          terminalEnabled: terminal.enabled,
         },
         ...options.channelBridge,
         ...(options.channels ? { channels: options.channels } : {}),
