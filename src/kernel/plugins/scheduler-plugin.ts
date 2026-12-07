@@ -259,6 +259,7 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
     ), "deferred");
     return current?.enabled === 1 && current.next_run_at === row.next_run_at;
   };
+  const stillRunnable = (row: JobRow): boolean => !disposed && stillCurrent(row);
   const tick = async (): Promise<void> => {
     if (ticking || disposed) return;
     ticking = true;
@@ -277,12 +278,12 @@ export const schedulerPlugin: KernelPlugin<SchedulerPluginOptions> = (ctx, optio
         };
         try {
           await ctx.kernelExtensions.validateSchedulerJob(execution);
+          if (!stillRunnable(row)) continue;
+          const result = await ctx.kernelExtensions.executeSchedulerJob(execution, () => stillRunnable(row));
           if (disposed) return;
-          if (!stillCurrent(row)) continue;
-          const handled = await ctx.kernelExtensions.executeSchedulerJob(execution);
-          if (disposed) return;
-          if (!stillCurrent(row)) continue;
-          if (!handled) {
+          if (result.aborted) continue;
+          if (!stillRunnable(row)) continue;
+          if (!result.handled) {
             await ctx.rpc.dispatch("turns.send", {
               instanceId: execution.instanceId,
               threadId: row.thread_id,
