@@ -14,7 +14,7 @@ import PluginSlot from "./PluginSlot.vue";
 import type { ThreadCommandSummary, ThreadComposerPayload } from "./types";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
-import { avatarForThread, rememberThreadAvatar, threadSettings, type BotAvatarState } from "../lib/bot-avatar-state";
+import { avatarForThread, rememberThreadAvatar, threadAvatarMembers, threadSettings, type BotAvatarState } from "../lib/bot-avatar-state";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import BotAvatarEditor from "../components/BotAvatarEditor.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
@@ -80,12 +80,10 @@ const topicMemberOptions = computed(() =>
 const selectedTopicMembers = computed(() =>
   topicMemberOptions.value.filter((member) => selectedTopicMemberIds.value.includes(member.id)),
 );
-const avatarMembers = computed<AvatarMember[]>(() => (pane.value?.members ?? []).map((member) => ({
-  id: member.id,
-  name: member.profileId,
-  driver: member.profileId,
-  enabled: member.enabled,
-})));
+const avatarMembers = computed<AvatarMember[]>(() => {
+  const current = pane.value;
+  return current?.thread ? threadAvatarMembers(current.thread, current.members, current.events) : [];
+});
 const canCreateTopic = computed(() => Boolean(
   topicTitle.value.trim()
   && !topicBusy.value
@@ -112,7 +110,7 @@ async function refresh(): Promise<void> {
   await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
   if (pane.value?.thread) {
     const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
-    if (resolvedAvatar) rememberThreadAvatar(pane.value.thread.id, resolvedAvatar);
+    rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
   }
   const extras: Promise<unknown>[] = [store.loadInteractions(props.scope)];
   if (adapter.value.capabilities.participants) extras.push(store.loadMembers(props.scope));
@@ -280,14 +278,14 @@ async function savePersona(): Promise<void> {
   personaBusy.value = true;
   personaError.value = null;
   try {
-    await store.updateThread(props.scope, {
+    const updated = await store.updateThread(props.scope, {
       settings: {
         persona: personaDraft.value,
         instructions: instructionsDraft.value,
         avatar: avatarDraft.value ? { ...avatarDraft.value } : null,
       },
     });
-    rememberThreadAvatar(pane.value.thread.id, avatarDraft.value);
+    rememberThreadAvatar(updated.id, avatarDraft.value, updated.revision);
     await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
   } catch (error) {
     personaError.value = error instanceof Error ? error.message : String(error);

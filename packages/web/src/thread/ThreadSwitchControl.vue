@@ -28,6 +28,7 @@ const loading = ref(false);
 const error = ref("");
 const machine = ref(props.executionInstanceId);
 const selectedAgent = ref(props.agent);
+const probedAgent = ref(props.agent);
 const selectedModel = ref(props.model ?? "");
 const selectedEffort = ref(props.effort ?? "");
 const agents = ref<AgentOption[]>([]);
@@ -99,6 +100,7 @@ async function loadAgents(): Promise<void> {
     agents.value = list;
     if (!list.some((entry) => entry.name === selectedAgent.value)) {
       selectedAgent.value = list[0]?.name ?? "";
+      probedAgent.value = selectedAgent.value;
       selectedModel.value = "";
       selectedEffort.value = "";
     }
@@ -122,6 +124,7 @@ async function openPanel(): Promise<void> {
   }
   machine.value = props.executionInstanceId;
   selectedAgent.value = props.agent;
+  probedAgent.value = props.agent;
   selectedModel.value = props.model ?? "";
   selectedEffort.value = props.effort ?? "";
   open.value = true;
@@ -140,6 +143,8 @@ async function chooseMachine(value: string): Promise<void> {
 
 async function chooseAgent(value: string): Promise<void> {
   selectedAgent.value = value;
+  if (value === probedAgent.value) return;
+  probedAgent.value = value;
   selectedModel.value = "";
   selectedEffort.value = "";
   await refreshRuntime();

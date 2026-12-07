@@ -45,6 +45,13 @@ const suggestions = computed(() => {
   return props.candidates.filter((candidate) => !known.has(candidate) && matches(candidate, candidate));
 });
 const showDefault = computed(() => matches(t("defaultOption"), ""));
+const navigable = computed(() => [
+  ...(showDefault.value ? [""] : []),
+  ...detected.value.map((model) => model.modelId),
+  ...suggestions.value,
+]);
+const detectedBase = computed(() => (showDefault.value ? 1 : 0));
+const suggestionBase = computed(() => detectedBase.value + detected.value.length);
 const busy = computed(() => props.loading || props.refreshing);
 
 function place(): void {
@@ -73,6 +80,22 @@ function choose(value: string): void {
   emit("update:modelValue", value);
   dd.closeMenu({ focusTrigger: true });
 }
+
+function selectIndex(index: number): void {
+  const value = navigable.value[index];
+  if (value !== undefined) choose(value);
+}
+
+function selectHighlighted(event: KeyboardEvent): void {
+  if (!dd.open || dd.highlight < 0) return;
+  event.preventDefault();
+  selectIndex(dd.highlight);
+}
+
+watch(navigable, (values) => {
+  dd.setNav(values.length, selectIndex);
+  if (dd.highlight >= values.length) dd.highlight = values.length ? values.length - 1 : -1;
+}, { immediate: true });
 
 watch(() => dd.open, (open) => {
   window.removeEventListener("scroll", place, true);
@@ -107,6 +130,7 @@ onBeforeUnmount(() => {
         @focus="open"
         @click="open"
         @input="input"
+        @keydown.space="selectHighlighted"
       />
       <button
         type="button"
@@ -150,8 +174,9 @@ onBeforeUnmount(() => {
         data-test="model-picker-default"
         :aria-selected="modelValue === ''"
         class="flex min-h-[32px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm hover:bg-fill-hover"
-        :class="modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg'"
-        @mousedown.prevent="choose('')"
+        :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
+        @mousedown.prevent
+        @click="choose('')"
       >
         <span class="min-w-0 flex-1 truncate">{{ t("defaultOption") }}</span>
         <Check v-if="modelValue === ''" :size="15" class="shrink-0 text-accent-text" />
@@ -159,7 +184,7 @@ onBeforeUnmount(() => {
       <template v-if="detected.length">
         <p class="px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">{{ t("detectedModels") }}</p>
         <button
-          v-for="model in detected"
+          v-for="(model, index) in detected"
           :key="model.modelId"
           type="button"
           role="option"
@@ -167,8 +192,9 @@ onBeforeUnmount(() => {
           :data-model-id="model.modelId"
           :aria-selected="model.modelId === modelValue"
           class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm hover:bg-fill-hover"
-          :class="model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg'"
-          @mousedown.prevent="choose(model.modelId)"
+          :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
+          @mousedown.prevent
+          @click="choose(model.modelId)"
         >
           <span class="min-w-0 flex-1">
             <span class="block truncate">{{ model.name ?? model.modelId }}</span>
@@ -180,7 +206,7 @@ onBeforeUnmount(() => {
       <template v-if="suggestions.length">
         <p class="px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">{{ t("modelCandidates") }}</p>
         <button
-          v-for="candidate in suggestions"
+          v-for="(candidate, index) in suggestions"
           :key="candidate"
           type="button"
           role="option"
@@ -188,8 +214,9 @@ onBeforeUnmount(() => {
           :data-model-id="candidate"
           :aria-selected="candidate === modelValue"
           class="flex min-h-[32px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm hover:bg-fill-hover"
-          :class="candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg'"
-          @mousedown.prevent="choose(candidate)"
+          :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
+          @mousedown.prevent
+          @click="choose(candidate)"
         >
           <span class="min-w-0 flex-1 truncate">{{ candidate }}</span>
           <Check v-if="candidate === modelValue" :size="15" class="shrink-0 text-accent-text" />

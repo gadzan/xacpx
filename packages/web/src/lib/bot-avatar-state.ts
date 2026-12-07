@@ -43,9 +43,34 @@ export function avatarHasOpenInteraction(
 
 type ThreadAvatarSource = {
   id: string;
+  revision?: number;
   settings?: unknown;
   policy?: unknown;
 };
+
+export interface ThreadMemberAvatar {
+  id: string;
+  name?: string;
+  avatar?: BotAvatarConfig;
+  driver?: string | null;
+  enabled?: boolean;
+  retired?: boolean;
+}
+
+type MemberSource = {
+  id?: unknown;
+  memberId?: unknown;
+  profileId?: unknown;
+  name?: unknown;
+  avatar?: unknown;
+  driver?: unknown;
+  enabled?: unknown;
+  retired?: unknown;
+  status?: unknown;
+};
+
+type AvatarSetting = { present: boolean; avatar?: BotAvatarConfig };
+type CachedAvatar = { avatar?: BotAvatarConfig; revision: number };
 
 function settingsRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -53,48 +78,121 @@ function settingsRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-const avatarRevision = ref(0);
-const avatarCache = new Map<string, BotAvatarConfig | undefined>();
+function textValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
 
-function avatarFromSettings(settings: unknown): BotAvatarConfig | undefined | null {
-  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return undefined;
-  return parseStoredBotAvatar((settings as { avatar?: unknown }).avatar);
+function avatarSetting(value: unknown): AvatarSetting {
+  const settings = settingsRecord(value);
+  if (!settings || !Object.prototype.hasOwnProperty.call(settings, "avatar")) return { present: false };
+  return { present: true, avatar: parseStoredBotAvatar(settings.avatar) ?? undefined };
+}
+
+function lifecycleSettings(payload: unknown): unknown {
+  const record = settingsRecord(payload);
+  if (!record) return undefined;
+  return settingsRecord(record.detail)?.settings ?? record.settings;
+}
+
+const avatarRevision = ref(0);
+const avatarCache = new Map<string, CachedAvatar>();
+
+function cachedAvatar(threadId: string): CachedAvatar | undefined {
+  return avatarCache.get(threadId);
 }
 
 /** Keep avatar edits reactive across the sidebar, header and transcript without
  *  widening the Thread RPC contract. The server remains the source of truth;
  *  this cache only bridges the current session's settings update response. */
-export function rememberThreadAvatar(threadId: string, avatar: BotAvatarConfig | undefined): void {
-  avatarCache.set(threadId, copyBotAvatar(avatar));
+export function rememberThreadAvatar(threadId: string, avatar: BotAvatarConfig | undefined, revision = 0): void {
+  const previous = cachedAvatar(threadId);
+  if (previous && revision < previous.revision) return;
+  avatarCache.set(threadId, { avatar: copyBotAvatar(avatar), revision });
   avatarRevision.value++;
 }
 
 export function avatarForThread(thread: ThreadAvatarSource, events: readonly ThreadEvent[] = []): BotAvatarConfig | undefined {
   void avatarRevision.value;
-  if (avatarCache.has(thread.id)) return copyBotAvatar(avatarCache.get(thread.id));
+  const cached = cachedAvatar(thread.id);
+  const threadRevision = thread.revision ?? 0;
+  const direct = avatarSetting(thread.settings ?? settingsRecord(thread.policy)?.settings);
+  if (direct.present) {
+    if (!cached || cached.revision <= threadRevision) return direct.avatar;
+    return copyBotAvatar(cached.avatar);
+  }
+  if (cached && cached.revision > threadRevision) return copyBotAvatar(cached.avatar);
 
-  const fromThread = avatarFromSettings(thread.settings) ?? avatarFromSettings(settingsRecord(thread.policy)?.settings);
-  if (fromThread !== undefined) return fromThread ?? undefined;
-
+  let latest: AvatarSetting | undefined;
   for (const event of events) {
-    if (event.kind !== "lifecycle" || typeof event.payload !== "object" || event.payload === null || Array.isArray(event.payload)) continue;
-    const settings = (event.payload as { settings?: unknown }).settings;
-    const parsed = avatarFromSettings(settings);
-    if (parsed !== undefined) return parsed ?? undefined;
+    if (event.kind !== "lifecycle") continue;
+    const parsed = avatarSetting(lifecycleSettings(event.payload));
+    if (parsed.present) latest = parsed;
+  }
+  if (latest) return latest.avatar;
+  return copyBotAvatar(cached?.avatar);
+}
+
+export function threadSettings(thread: ThreadAvatarSource, events: readonly ThreadEvent[] = []): Record<string, unknown> {
+  let fromEvents: Record<string, unknown> = {};
+  for (const event of events) {
+    if (event.kind !== "lifecycle") continue;
+    const next = settingsRecord(lifecycleSettings(event.payload));
+    if (next) fromEvents = next;
+  }
+  const direct = settingsRecord(thread.settings ?? settingsRecord(thread.policy)?.settings);
+  return direct ? { ...fromEvents, ...direct } : fromEvents;
+}
+
+function memberAvatar(value: unknown): ThreadMemberAvatar | null {
+  const source = settingsRecord(value) as MemberSource | undefined;
+  if (!source) return null;
+  const id = textValue(source.id) ?? textValue(source.memberId) ?? textValue(source.profileId);
+  if (!id) return null;
+  const name = textValue(source.name) ?? textValue(source.profileId);
+  const avatar = parseStoredBotAvatar(source.avatar) ?? undefined;
+  const driver = textValue(source.driver);
+  return {
+    id,
+    ...(name ? { name } : {}),
+    ...(avatar ? { avatar } : {}),
+    ...(driver ? { driver } : {}),
+    enabled: source.enabled !== false,
+    retired: source.retired === true || source.status === "retired",
+  };
+}
+
+function listedMembers(settings: Record<string, unknown>): unknown[] | undefined {
+  for (const key of ["members", "participants"]) {
+    const value = settings[key];
+    if (Array.isArray(value) && value.length) return value;
   }
   return undefined;
 }
 
-export function threadSettings(thread: ThreadAvatarSource, events: readonly ThreadEvent[] = []): Record<string, unknown> {
-  const direct = thread.settings ?? settingsRecord(thread.policy)?.settings;
-  if (typeof direct === "object" && direct !== null && !Array.isArray(direct)) return direct as Record<string, unknown>;
-  let settings: Record<string, unknown> = {};
-  for (const event of events) {
-    if (event.kind !== "lifecycle" || typeof event.payload !== "object" || event.payload === null || Array.isArray(event.payload)) continue;
-    const next = (event.payload as { settings?: unknown }).settings;
-    if (typeof next === "object" && next !== null && !Array.isArray(next)) settings = next as Record<string, unknown>;
-  }
-  return settings;
+/** Resolve the member identity a group avatar stack can draw. Thread settings
+ *  may carry the full profile rows after a reload; live panes only carry member
+ *  ids, so those fall back to the profile id while their avatar is still loaded
+ *  from the same settings snapshot when available. */
+export function threadAvatarMembers(
+  thread: ThreadAvatarSource,
+  members: readonly { id: string; profileId?: string; enabled?: boolean }[] = [],
+  events: readonly ThreadEvent[] = [],
+): ThreadMemberAvatar[] {
+  const settings = threadSettings(thread, events);
+  const listed = listedMembers(settings)?.map(memberAvatar).filter((member): member is ThreadMemberAvatar => member !== null);
+  if (listed?.length) return listed;
+
+  const profiles = settingsRecord(settings.profiles);
+  return members.map((member) => {
+    const profile = settingsRecord(profiles?.[member.profileId ?? member.id]);
+    const resolved = profile ? memberAvatar({ ...profile, id: member.id, enabled: member.enabled }) : null;
+    return resolved ?? {
+      id: member.id,
+      name: member.profileId ?? member.id,
+      driver: member.profileId ?? null,
+      enabled: member.enabled !== false,
+    };
+  });
 }
 
 export function threadAvatar(thread: Thread, events: readonly ThreadEvent[] = []): BotAvatarConfig | undefined {

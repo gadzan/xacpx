@@ -28,11 +28,18 @@ const emit = defineEmits<{
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const dd = useDropdown();
 const draft = ref(props.modelValue);
+const lastCommitted = ref(props.modelValue);
+let dirty = false;
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
 
-watch(() => props.modelValue, (value) => { draft.value = value; });
+watch(() => props.modelValue, (value) => {
+  if (value === draft.value) return;
+  draft.value = value;
+  lastCommitted.value = value;
+  dirty = false;
+});
 
 const configured = computed(() => props.agents.filter((agent) => {
   const installed: unknown = agent.installed;
@@ -74,6 +81,7 @@ function open(): void {
 function input(event: Event): void {
   draft.value = (event.target as HTMLInputElement).value;
   query.value = draft.value;
+  dirty = true;
   emit("update:modelValue", draft.value);
   if (!dd.open) open();
 }
@@ -81,13 +89,19 @@ function input(event: Event): void {
 function choose(name: string): void {
   draft.value = name;
   query.value = "";
+  dirty = false;
+  lastCommitted.value = name;
   emit("update:modelValue", name);
   emit("select", name);
   dd.closeMenu({ focusTrigger: true });
 }
 
 function commit(): void {
-  if (draft.value.trim()) emit("commit", draft.value.trim());
+  const value = draft.value.trim();
+  if (!dirty || !value || value === lastCommitted.value) return;
+  dirty = false;
+  lastCommitted.value = value;
+  emit("commit", value);
 }
 
 function selectIndex(index: number): void {

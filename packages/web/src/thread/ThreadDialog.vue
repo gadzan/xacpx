@@ -61,6 +61,8 @@ const modelOptions = ref<ThreadRuntimeModels>([]);
 const effortOptions = ref<string[]>([]);
 const createdThread = ref<Thread | null>(null);
 let suppressSelectionWatch = false;
+let modelProbeEpoch = 0;
+let refreshEpoch = 0;
 
 const targetInstance = computed(() => instanceId.value || props.instanceId || "");
 const machineOptions = computed(() => {
@@ -110,6 +112,11 @@ function resetDraft(): void {
   avatarPreviewState.value = "idle";
   instructions.value = "";
   createdThread.value = null;
+  modelOptions.value = [];
+  effortOptions.value = [];
+  modelProbeEpoch++;
+  refreshEpoch++;
+  loadingModels.value = false;
   policy.routing = "lead";
   policy.collaboration = "roundtable";
   policy.memory = "on";
@@ -118,45 +125,45 @@ function resetDraft(): void {
 }
 
 async function loadModels(): Promise<void> {
-  const target = executionInstanceId.value || targetInstance.value;
-  if (!target || !agent.value.trim() || !workspaceId.value.trim()) {
+  const epoch = ++modelProbeEpoch;
+  const instance = targetInstance.value;
+  const target = executionInstanceId.value || instance;
+  const agentName = agent.value.trim();
+  const workspace = workspaceId.value.trim();
+  if (!target || !agentName || !workspace) {
     modelOptions.value = [];
     effortOptions.value = [];
     model.value = "";
     effort.value = "";
+    loadingModels.value = false;
     return;
   }
   loadingModels.value = true;
   try {
-    modelOptions.value = await store.loadExecutionModels(
-      targetInstance.value,
-      target,
-      agent.value.trim(),
-      workspaceId.value.trim(),
-    );
+    const loadedModels = await store.loadExecutionModels(instance, target, agentName, workspace);
+    if (epoch !== modelProbeEpoch) return;
+    modelOptions.value = loadedModels;
     try {
-      const capabilities = await store.loadExecutionCapabilities(
-        targetInstance.value,
-        target,
-        agent.value.trim(),
-        workspaceId.value.trim(),
-      );
+      const capabilities = await store.loadExecutionCapabilities(instance, target, agentName, workspace);
+      if (epoch !== modelProbeEpoch) return;
       effortOptions.value = Object.keys(capabilities.efforts ?? {});
     } catch {
       // Keep the last known effort list when a refresh probe is unavailable.
     }
   } catch (cause) {
+    if (epoch !== modelProbeEpoch) return;
     // A cold runtime without an active probe is expected before any session runs;
     // model selection is optional and must not block or alarm the creation form.
     if (!(cause instanceof ThreadRpcError && cause.code === "runtime-probe-unavailable")) {
       error.value = cause instanceof Error ? cause.message : String(cause);
     }
   } finally {
-    loadingModels.value = false;
+    if (epoch === modelProbeEpoch) loadingModels.value = false;
   }
 }
 
 async function refreshTarget(initial: boolean): Promise<void> {
+  const epoch = ++refreshEpoch;
   const target = executionInstanceId.value || targetInstance.value;
   if (!target) return;
   loading.value = true;
@@ -174,6 +181,7 @@ async function refreshTarget(initial: boolean): Promise<void> {
       store.loadRemoteAgents(target),
       store.loadInstanceWorkspaces(targetInstance.value, target),
     ]);
+    if (epoch !== refreshEpoch) return;
     const loadedAgents = agentsResult.status === "fulfilled" ? agentsResult.value : [];
     const loadedWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
     agentOptions.value = loadedAgents;
@@ -195,10 +203,12 @@ async function refreshTarget(initial: boolean): Promise<void> {
     }
     await loadModels();
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    if (epoch === refreshEpoch) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    suppressSelectionWatch = false;
-    loading.value = false;
+    if (epoch === refreshEpoch) {
+      suppressSelectionWatch = false;
+      loading.value = false;
+    }
   }
 }
 
@@ -229,7 +239,16 @@ watch(executionInstanceId, (value, previous) => {
 
 watch(workspaceId, () => {
   if (props.open && !suppressSelectionWatch) void loadModels();
-});
+}, { flush: "sync" });
+
+watch(agent, (value, previous) => {
+  if (suppressSelectionWatch || value === previous) return;
+  model.value = "";
+  effort.value = "";
+  modelOptions.value = [];
+  effortOptions.value = [];
+  modelProbeEpoch++;
+}, { flush: "sync" });
 
 function parseMemberIds(): string[] {
   return [...new Set(memberIds.value.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
@@ -264,14 +283,14 @@ async function submit(): Promise<void> {
     }
 
     if (isDirect.value && (persona.value || avatar.value || instructions.value)) {
-      await store.updateThread(scope, {
+      const updated = await store.updateThread(scope, {
         settings: {
           ...(persona.value ? { persona: persona.value } : {}),
           ...(avatar.value ? { avatar: { ...avatar.value } } : { avatar: null }),
           ...(instructions.value ? { instructions: instructions.value } : {}),
         },
       });
-      rememberThreadAvatar(thread.id, avatar.value);
+      rememberThreadAvatar(updated.id, avatar.value, updated.revision);
     }
 
     if (isGroup.value) {

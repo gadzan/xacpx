@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
+import ModelPicker from "../../components/ModelPicker.vue";
+import SelectMenu from "../../components/SelectMenu.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/transport";
 import {
+  deferred,
   fakeClient,
   makeMember,
   makePolicy,
@@ -97,6 +100,48 @@ describe("ThreadDialog", () => {
       scope: { instanceId: "i1", threadId: "new-thread" },
     });
     expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("discards a slow agent's model probe and clears model and effort when the agent changes", async () => {
+    const slowModels = deferred<{ models: Array<{ modelId: string; name: string }> }>();
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "remote.agents.list": () => ({ agents: [
+        { name: "codex", driver: "codex", workspaces: ["w1"] },
+        { name: "claude", driver: "claude", workspaces: ["w1"] },
+      ] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "runtime.models.get": (input) => {
+        const agent = (input as { agent: string }).agent;
+        return agent === "codex"
+          ? slowModels.promise
+          : { models: [{ modelId: "claude-fast", name: "Claude fast" }] };
+      },
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "claude-fast", name: "Claude fast" }],
+        efforts: { high: {} },
+        commands: {},
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDialog, { props: { open: true, kind: "session", instanceId: "i1", store } });
+    await flushPromises();
+
+    await wrapper.get('[data-test="thread-dialog-model"]').setValue("codex-picked");
+    await wrapper.get('[data-test="thread-dialog-effort"]').setValue("high");
+    const agentInput = wrapper.get('[data-test="thread-dialog-agent"]');
+    await agentInput.trigger("focus");
+    await agentInput.setValue("claude");
+    await agentInput.trigger("blur");
+    await flushPromises();
+
+    expect(wrapper.findComponent(ModelPicker).props("modelValue")).toBe("");
+    expect(wrapper.findComponent(SelectMenu).props("modelValue")).toBe("");
+    expect(wrapper.findComponent(ModelPicker).props("models")).toEqual([{ modelId: "claude-fast", name: "Claude fast" }]);
+
+    slowModels.resolve({ models: [{ modelId: "codex-slow", name: "Codex slow" }] });
+    await flushPromises();
+    expect(wrapper.findComponent(ModelPicker).props("models")).toEqual([{ modelId: "claude-fast", name: "Claude fast" }]);
   });
 
   it("keeps remote agent and workspace selection isolated to the execution machine", async () => {

@@ -12,7 +12,7 @@ import { adapterFor, KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
 import TranscriptRow from "../../components/TranscriptRow.vue";
 import StreamMarkdown from "../../components/StreamMarkdown.vue";
-import { fakeClient, makeEvent, makeInteraction, makeMember, makeThread, makeTurn } from "./helpers";
+import { fakeClient, makeEvent, makeInteraction, makeMember, makeRuntimeStatus, makeThread, makeTurn } from "./helpers";
 
 beforeEach(() => setActivePinia(createPinia()));
 
@@ -251,6 +251,40 @@ describe("ThreadSwitchControl", () => {
       effort: "high",
       executionInstanceId: "i2",
     });
+  });
+
+  it("does not switch or clear model and effort when the agent only gains and loses focus", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true })] }),
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "fast", name: "Fast" }],
+        efforts: { low: {}, high: {} },
+        commands: {},
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadSwitchControl, {
+      props: {
+        store,
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread: makeThread({ id: "t1", workspaceId: "w1", executionDriver: "codex" }),
+        agent: "codex",
+        executionInstanceId: "i1",
+        model: "fast",
+        effort: "high",
+      },
+    });
+    await wrapper.get('[data-test="thread-switch-trigger"]').trigger("click");
+    await flushPromises();
+    const agentInput = wrapper.get('[data-test="thread-switch-agent"]');
+    await agentInput.trigger("focus");
+    await agentInput.trigger("blur");
+    await flushPromises();
+
+    expect(wrapper.emitted("apply")).toBeUndefined();
+    expect((wrapper.get('[data-test="thread-switch-model"]').element as HTMLInputElement).value).toBe("fast");
+    expect(wrapper.get('[data-test="thread-switch-effort"]').attributes("data-selected")).toBe("high");
   });
 });
 

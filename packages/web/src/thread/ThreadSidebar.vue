@@ -9,9 +9,9 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
-import { avatarForThread } from "../lib/bot-avatar-state";
+import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
 import BotAvatar from "../components/BotAvatar.vue";
-import GroupAvatarStack from "../components/GroupAvatarStack.vue";
+import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarStack.vue";
 
 const props = defineProps<{
   store?: ThreadEngine;
@@ -77,6 +77,19 @@ function toggleInstance(instanceId: string): void {
 
 function threadKey(instanceId: string, thread: Thread): string {
   return `${instanceId}:${thread.id}`;
+}
+
+function threadEvents(instanceId: string, thread: Thread) {
+  return store.pane({ instanceId, threadId: thread.id })?.events ?? [];
+}
+
+function groupMembers(instanceId: string, thread: Thread): AvatarMember[] {
+  const pane = store.pane({ instanceId, threadId: thread.id });
+  return threadAvatarMembers(thread, pane?.members ?? [], pane?.events ?? []);
+}
+
+function groupDisabledCount(instanceId: string, thread: Thread): number {
+  return groupMembers(instanceId, thread).filter((member) => member.enabled === false || member.retired === true).length;
 }
 
 function isActive(instanceId: string, thread: Thread): boolean {
@@ -257,10 +270,10 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
             >
               <button type="button" class="thread-row-main" @click="open(instanceId, thread, false)">
                 <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
-                  <BotAvatar :avatar="avatarForThread(thread)" :driver="store.driverFor({ instanceId, threadId: thread.id })" :name="thread.title || thread.profileId" :size="32" static />
+                  <BotAvatar :avatar="avatarForThread(thread, threadEvents(instanceId, thread))" :driver="store.driverFor({ instanceId, threadId: thread.id })" :name="thread.title || thread.profileId" :size="32" static />
                 </span>
                 <span v-else-if="thread.kind === 'group' || thread.kind === 'topic'" class="thread-row-avatar">
-                  <GroupAvatarStack :bots="[]" :size="32" :name="thread.title || kindLabel(thread.kind)" :total-count="0" :disabled-count="0" decorative />
+                  <GroupAvatarStack :bots="groupMembers(instanceId, thread)" :size="32" :name="thread.title || kindLabel(thread.kind)" :total-count="groupMembers(instanceId, thread).length" :disabled-count="groupDisabledCount(instanceId, thread)" decorative />
                 </span>
                 <span class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel(thread.kind) }}</span>
                 <span v-if="renamingKey !== threadKey(instanceId, thread)" class="thread-row-title">

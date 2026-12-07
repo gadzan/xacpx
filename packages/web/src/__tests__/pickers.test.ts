@@ -29,6 +29,16 @@ describe("AgentPicker", () => {
     await wrapper.get('[data-test="agent-picker"]').setValue("custom-agent");
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["custom-agent"]);
   });
+
+  it("does not commit when focus leaves without a value change", async () => {
+    const wrapper = mount(AgentPicker, {
+      props: { modelValue: "codex", agents: [{ name: "codex", driver: "codex" }], locale: "en" },
+    });
+    const input = wrapper.get('[data-test="agent-picker"]');
+    await input.trigger("focus");
+    await input.trigger("blur");
+    expect(wrapper.emitted("commit")).toBeUndefined();
+  });
 });
 
 describe("ModelPicker", () => {
@@ -48,6 +58,49 @@ describe("ModelPicker", () => {
     expect((wrapper.get('[data-test="model-picker"]').element as HTMLInputElement).value).toBe("custom-model");
     await wrapper.get('[data-test="model-picker-refresh"]').trigger("click");
     expect(wrapper.emitted("refresh")).toHaveLength(1);
+  });
+
+  it("moves the highlight with arrows and selects the highlighted model with Enter", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: {
+        modelValue: "",
+        models: [{ modelId: "gpt-5", name: "GPT-5" }],
+        candidates: ["o3"],
+        locale: "en",
+      },
+      attachTo: document.body,
+    });
+    const input = wrapper.get('[data-test="model-picker"]');
+    (input.element as HTMLInputElement).focus();
+    await flushPromises();
+    await input.setValue("gpt");
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["gpt-5"]);
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("selects the highlighted row with Space and returns focus on Escape", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: { modelValue: "", models: [{ modelId: "gpt-5" }], candidates: ["o3"], locale: "en" },
+      attachTo: document.body,
+    });
+    const input = wrapper.get('[data-test="model-picker"]');
+    (input.element as HTMLInputElement).focus();
+    await flushPromises();
+    await input.setValue("o");
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await input.trigger("keydown", { key: " " });
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["o3"]);
+
+    await input.trigger("click");
+    await flushPromises();
+    await input.trigger("keydown", { key: "Escape" });
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
+    expect(document.activeElement).toBe(input.element);
+    wrapper.unmount();
   });
 });
 
