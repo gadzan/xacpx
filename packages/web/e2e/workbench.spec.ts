@@ -19,8 +19,17 @@ async function showSidebar(page: Page): Promise<void> {
   await expect(sidebar).toHaveClass(/is-open/);
 }
 
-async function openThread(page: Page, id: string): Promise<void> {
+async function revealThread(page: Page, id: string): Promise<void> {
   await showSidebar(page);
+  const row = page.getByTestId(`thread-row-${id}`);
+  if (!(await row.isVisible().catch(() => false))) {
+    await page.getByTestId("sidebar-tab-bots").click();
+  }
+  await expect(row).toBeVisible();
+}
+
+async function openThread(page: Page, id: string): Promise<void> {
+  await revealThread(page, id);
   await page.getByTestId(`thread-row-${id}`).locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText(id === "t1" ? "Ship the release" : "Review the diff");
 }
@@ -97,6 +106,7 @@ test("switches machine, agent and model without disturbing the split pane", asyn
   test.skip(isMobile(), "the split workbench is a desktop interaction");
   await boot(page);
   await openThread(page, "t1");
+  await revealThread(page, "t2");
   const secondRow = page.getByTestId("thread-row-t2");
   await secondRow.hover();
   await secondRow.getByTestId("thread-split").click();
@@ -247,6 +257,7 @@ test("keeps the shell usable on a phone: drawer, create, theme and language", as
   await boot(page);
   await page.getByTestId("workbench-sidebar-toggle").click();
   await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  await revealThread(page, "t2");
   await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
   await page.getByTestId("workbench-new").click();

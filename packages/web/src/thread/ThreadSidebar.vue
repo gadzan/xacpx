@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref } from "vue";
-import { Archive, FolderTree, Plus, RefreshCw, Search, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
-import type { Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Archive, ChevronRight, FolderTree, Pin, PinOff, Plus, RefreshCw, Search } from "lucide-vue-next";
+import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
 import { adapterFor, creatableKinds as defaultCreatableKinds } from "./kind-adapters";
@@ -10,8 +10,19 @@ import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
-import BotAvatar from "../components/BotAvatar.vue";
-import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarStack.vue";
+import { loadPinnedThreads, loadReadSequences, savePinnedThreads, saveReadSequences, threadPinKey } from "../lib/sidebar-prefs";
+import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
+import type { AvatarMember } from "../components/GroupAvatarStack.vue";
+
+type NavMode = "sessions" | "bots";
+type SessionGroup = {
+  key: string;
+  workspace: string;
+  agent: string;
+  active: Thread[];
+  archived: Thread[];
+};
+type BotEntry = { thread: Thread; depth: number };
 
 const props = defineProps<{
   store?: ThreadEngine;
@@ -24,20 +35,29 @@ const emit = defineEmits<{
   create: [payload: { instanceId: string; kind: ThreadKind }];
 }>();
 
+const PAGE_SIZE = 50;
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const createKinds = computed(() => pluginHost?.creatableKinds.value ?? defaultCreatableKinds());
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const search = ref("");
-const archiveFilter = ref<"active" | "archived" | "all">("active");
+const navMode = ref<NavMode>("sessions");
+let modePinned = false;
 const expanded = ref<Record<string, boolean>>({});
+const groupExpanded = ref<Record<string, boolean>>({});
+const archiveExpanded = ref<Record<string, boolean>>({});
 const renamingKey = ref<string | null>(null);
 const renameDraft = ref("");
 const deleteKey = ref<string | null>(null);
 const createMenuFor = ref<string | null>(null);
+const contextFor = ref<{ instanceId: string; threadId: string } | null>(null);
 const loading = ref(false);
+const loadingMore = ref<Record<string, boolean>>({});
 const error = ref<string | null>(null);
 const listRevision = ref(0);
+const pinned = ref(loadPinnedThreads());
+const readSequences = ref(loadReadSequences());
+const cursors = ref<Record<string, string | null>>({});
 
 const instanceIds = computed(() => {
   const ids = new Set(store.data.remoteInstances.map((instance) => instance.instanceId));
@@ -51,20 +71,52 @@ const onlineIds = computed(() =>
   new Set(store.data.remoteInstances.filter((instance) => instance.online).map((instance) => instance.instanceId)),
 );
 
-function threadsFor(instanceId: string): Thread[] {
+const allThreads = computed(() => {
   void listRevision.value;
-  const query = search.value.trim().toLowerCase();
-  return store.threadsFor(instanceId).filter((thread) => {
-    if (archiveFilter.value === "active" && thread.status !== "active") return false;
-    if (archiveFilter.value === "archived" && thread.status !== "archived") return false;
-    if (!query) return true;
-    return thread.id.toLowerCase().includes(query)
-      || (thread.title ?? "").toLowerCase().includes(query);
-  });
+  const seen = new Set<string>();
+  const entries: Array<{ instanceId: string; thread: Thread }> = [];
+  for (const instanceId of instanceIds.value) {
+    for (const thread of store.threadsFor(instanceId)) {
+      if (seen.has(thread.id)) continue;
+      seen.add(thread.id);
+      entries.push({ instanceId, thread });
+    }
+  }
+  return entries;
+});
+
+const sessionThreads = computed(() => allThreads.value.filter((entry) => isSessionKind(entry.thread.kind)));
+const botThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind)));
+const activeKey = computed(() => props.activeScope ? threadPinKey(props.activeScope.instanceId, props.activeScope.threadId) : "");
+const activeThread = computed(() => {
+  if (!props.activeScope) return undefined;
+  return store.pane(props.activeScope)?.thread
+    ?? store.threadsFor(props.activeScope.instanceId).find((thread) => thread.id === props.activeScope?.threadId);
+});
+const activeKind = computed(() => activeThread.value?.kind);
+const activePaneSequence = computed(() => props.activeScope ? paneSequence(props.activeScope) : 0);
+
+function isSessionKind(kind: ThreadKind): boolean {
+  return kind !== "direct" && kind !== "group" && kind !== "topic";
 }
 
-function workspacesFor(instanceId: string) {
-  return store.workspacesForInstance(instanceId);
+function isBotKind(kind: ThreadKind): boolean {
+  return kind === "direct" || kind === "group" || kind === "topic";
+}
+
+function matchesSearch(instanceId: string, thread: Thread): boolean {
+  const query = search.value.trim().toLowerCase();
+  if (!query) return true;
+  return thread.id.toLowerCase().includes(query)
+    || (thread.title ?? "").toLowerCase().includes(query)
+    || (thread.workspaceId ?? "").toLowerCase().includes(query)
+    || workspaceLabel(instanceId, thread).toLowerCase().includes(query)
+    || agentLabel(thread).toLowerCase().includes(query);
+}
+
+function visibleThreads(instanceId: string): Thread[] {
+  void listRevision.value;
+  return store.threadsFor(instanceId).filter((thread) => matchesSearch(instanceId, thread));
 }
 
 function isExpanded(instanceId: string): boolean {
@@ -75,11 +127,99 @@ function toggleInstance(instanceId: string): void {
   expanded.value = { ...expanded.value, [instanceId]: !isExpanded(instanceId) };
 }
 
-function threadKey(instanceId: string, thread: Thread): string {
-  return `${instanceId}:${thread.id}`;
+function isGroupExpanded(key: string): boolean {
+  return groupExpanded.value[key] !== false;
 }
 
-function threadEvents(instanceId: string, thread: Thread) {
+function toggleGroup(key: string): void {
+  groupExpanded.value = { ...groupExpanded.value, [key]: !isGroupExpanded(key) };
+}
+
+function isArchiveExpanded(key: string): boolean {
+  return archiveExpanded.value[key] === true;
+}
+
+function toggleArchiveGroup(key: string): void {
+  archiveExpanded.value = { ...archiveExpanded.value, [key]: !isArchiveExpanded(key) };
+}
+
+function workspaceLabel(instanceId: string, thread: Thread): string {
+  if (!thread.workspaceId) return t("noWorkspace");
+  return store.workspacesForInstance(instanceId).find((workspace) => workspace.id === thread.workspaceId)?.name
+    ?? thread.workspaceId;
+}
+
+function agentLabel(thread: Thread): string {
+  return thread.switchTarget?.agent ?? thread.executionDriver ?? thread.profileId ?? t("unknownAgent");
+}
+
+function pinRank(instanceId: string, thread: Thread): number {
+  const index = pinned.value.indexOf(threadPinKey(instanceId, thread.id));
+  return index < 0 ? Number.POSITIVE_INFINITY : index;
+}
+
+function sortThreads(instanceId: string, threads: Thread[], byName = false): Thread[] {
+  return [...threads].sort((left, right) => {
+    const pinDelta = pinRank(instanceId, left) - pinRank(instanceId, right);
+    if (pinDelta !== 0) return pinDelta;
+    if (byName) return (left.title ?? left.id).localeCompare(right.title ?? right.id, undefined, { sensitivity: "base" });
+    return right.updatedAt.localeCompare(left.updatedAt);
+  });
+}
+
+function sessionGroups(instanceId: string): SessionGroup[] {
+  const groups = new Map<string, SessionGroup>();
+  for (const thread of visibleThreads(instanceId).filter((entry) => isSessionKind(entry.kind))) {
+    const workspace = workspaceLabel(instanceId, thread);
+    const agent = agentLabel(thread);
+    const key = `${thread.workspaceId ?? "*"}:${agent}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, workspace, agent, active: [], archived: [] };
+      groups.set(key, group);
+    }
+    group[thread.status === "archived" ? "archived" : "active"].push(thread);
+  }
+  return [...groups.values()]
+    .map((group) => ({
+      ...group,
+      active: sortThreads(instanceId, group.active),
+      archived: sortThreads(instanceId, group.archived),
+    }))
+    .sort((left, right) => left.workspace.localeCompare(right.workspace, undefined, { sensitivity: "base" })
+      || left.agent.localeCompare(right.agent, undefined, { sensitivity: "base" }));
+}
+
+function botEntries(instanceId: string): BotEntry[] {
+  const threads = visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind));
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  const children = new Map<string, Thread[]>();
+  for (const thread of threads) {
+    if (thread.kind !== "topic" || !thread.parentThreadId || !byId.has(thread.parentThreadId)) continue;
+    const siblings = children.get(thread.parentThreadId) ?? [];
+    siblings.push(thread);
+    children.set(thread.parentThreadId, siblings);
+  }
+  const roots = threads.filter((thread) => thread.kind !== "topic"
+    || !thread.parentThreadId
+    || !byId.has(thread.parentThreadId));
+  const entries: BotEntry[] = [];
+  const seen = new Set<string>();
+  const append = (thread: Thread, depth: number): void => {
+    if (seen.has(thread.id)) return;
+    seen.add(thread.id);
+    entries.push({ thread, depth });
+    for (const child of sortThreads(instanceId, children.get(thread.id) ?? [])) append(child, depth + 1);
+  };
+  for (const root of sortThreads(instanceId, roots, true)) append(root, root.kind === "topic" ? 1 : 0);
+  return entries;
+}
+
+function threadKey(instanceId: string, thread: Thread): string {
+  return threadPinKey(instanceId, thread.id);
+}
+
+function threadEvents(instanceId: string, thread: Thread): ThreadEvent[] {
   return store.pane({ instanceId, threadId: thread.id })?.events ?? [];
 }
 
@@ -88,8 +228,76 @@ function groupMembers(instanceId: string, thread: Thread): AvatarMember[] {
   return threadAvatarMembers(thread, pane?.members ?? [], pane?.events ?? []);
 }
 
-function groupDisabledCount(instanceId: string, thread: Thread): number {
-  return groupMembers(instanceId, thread).filter((member) => member.enabled === false || member.retired === true).length;
+function paneSequence(scope: ThreadScope): number {
+  const pane = store.pane(scope);
+  let sequence = pane?.nextSeq ?? 0;
+  for (const event of pane?.events ?? []) sequence = Math.max(sequence, event.seq);
+  return sequence;
+}
+
+function latestSequence(instanceId: string, thread: Thread): number {
+  return Math.max(thread.nextSeq, paneSequence({ instanceId, threadId: thread.id }));
+}
+
+function unreadCount(instanceId: string, thread: Thread): number {
+  const key = threadPinKey(instanceId, thread.id);
+  return Math.max(0, latestSequence(instanceId, thread) - (readSequences.value[key] ?? thread.nextSeq));
+}
+
+function needsYouCount(instanceId: string, thread: Thread): number {
+  return store.pane({ instanceId, threadId: thread.id })?.interactions
+    .filter((interaction) => interaction.status === "open").length ?? 0;
+}
+
+function runningTurn(instanceId: string, thread: Thread) {
+  const pane = store.pane({ instanceId, threadId: thread.id });
+  const active = [...(pane?.turns ?? [])].reverse().find((turn) => (
+    turn.state === "accepted" || turn.state === "routing" || turn.state === "running" || turn.state === "waiting-human"
+  ));
+  if (active) return active;
+  return (pane?.queue ?? []).find((item) => item.state === "queued" || item.state === "blocked" || item.state === "running");
+}
+
+function isRunning(instanceId: string, thread: Thread): boolean {
+  return runningTurn(instanceId, thread) !== undefined;
+}
+
+function activityStartedAt(instanceId: string, thread: Thread): string | undefined {
+  const turn = runningTurn(instanceId, thread);
+  return turn && "createdAt" in turn ? turn.createdAt : thread.updatedAt;
+}
+
+function markRead(scope: ThreadScope): void {
+  const key = threadPinKey(scope.instanceId, scope.threadId);
+  const sequence = paneSequence(scope);
+  if ((readSequences.value[key] ?? -1) >= sequence) return;
+  readSequences.value = { ...readSequences.value, [key]: sequence };
+  saveReadSequences(readSequences.value);
+}
+
+function syncThreadPanes(): void {
+  const sequences = { ...readSequences.value };
+  for (const { instanceId, thread } of allThreads.value) {
+    const pane = store.ensurePane({ instanceId, threadId: thread.id });
+    pane.nextSeq = Math.max(pane.nextSeq ?? 0, thread.nextSeq);
+    const key = threadPinKey(instanceId, thread.id);
+    if (sequences[key] === undefined) sequences[key] = thread.nextSeq;
+  }
+  readSequences.value = sequences;
+  saveReadSequences(sequences);
+}
+
+function isPinned(instanceId: string, thread: Thread): boolean {
+  return pinned.value.includes(threadPinKey(instanceId, thread.id));
+}
+
+function togglePin(instanceId: string, thread: Thread): void {
+  const key = threadPinKey(instanceId, thread.id);
+  pinned.value = pinned.value.includes(key)
+    ? pinned.value.filter((entry) => entry !== key)
+    : [...pinned.value, key];
+  savePinnedThreads(pinned.value);
+  contextFor.value = null;
 }
 
 function isActive(instanceId: string, thread: Thread): boolean {
@@ -98,6 +306,11 @@ function isActive(instanceId: string, thread: Thread): boolean {
 
 function open(instanceId: string, thread: Thread, split: boolean): void {
   emit("open", { scope: { instanceId, threadId: thread.id }, split });
+}
+
+function chooseNav(mode: NavMode): void {
+  navMode.value = mode;
+  modePinned = true;
 }
 
 function beginRename(instanceId: string, thread: Thread): void {
@@ -121,11 +334,7 @@ async function commitRename(instanceId: string, thread: Thread): Promise<void> {
 async function toggleArchive(instanceId: string, thread: Thread): Promise<void> {
   deleteKey.value = null;
   try {
-    await store.archiveThread(
-      { instanceId, threadId: thread.id },
-      thread.status !== "archived",
-      thread.revision,
-    );
+    await store.archiveThread({ instanceId, threadId: thread.id }, thread.status !== "archived", thread.revision);
     listRevision.value += 1;
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -152,15 +361,51 @@ function chooseCreate(instanceId: string, kind: ThreadKind): void {
   emit("create", { instanceId, kind });
 }
 
+function openContext(event: MouseEvent, instanceId: string, thread: Thread): void {
+  contextFor.value = { instanceId, threadId: thread.id };
+  void event;
+}
+
+function closeContext(): void {
+  contextFor.value = null;
+}
+
+function isContext(instanceId: string, thread: Thread): boolean {
+  return contextFor.value?.instanceId === instanceId && contextFor.value.threadId === thread.id;
+}
+
+function toggleContextPin(): void {
+  if (!contextFor.value) return;
+  const { instanceId, threadId } = contextFor.value;
+  const thread = store.threadsFor(instanceId).find((entry) => entry.id === threadId);
+  if (thread) togglePin(instanceId, thread);
+}
+
+function cursorKey(instanceId: string, kind: ThreadKind): string {
+  return `${instanceId}:${kind}`;
+}
+
+async function loadKindPage(instanceId: string, kind: ThreadKind, cursor?: string): Promise<void> {
+  const page = await store.loadThreads({
+    instanceId,
+    kind,
+    limit: PAGE_SIZE,
+    ...(cursor ? { cursor } : {}),
+  });
+  cursors.value = { ...cursors.value, [cursorKey(instanceId, kind)]: page.nextCursor ?? null };
+}
+
 async function refresh(): Promise<void> {
   loading.value = true;
   error.value = null;
   try {
     await store.loadRemoteInstances(true);
+    const kinds: ThreadKind[] = ["session", "direct", "group", "topic"];
     await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
-      store.loadThreads({ instanceId }),
+      ...kinds.map((kind) => loadKindPage(instanceId, kind)),
       store.loadInstanceWorkspaces(instanceId),
     ]));
+    syncThreadPanes();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -169,10 +414,48 @@ async function refresh(): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void ensureInstanceNames(store);
-  void refresh();
-});
+function sessionHasMore(instanceId: string): boolean {
+  return Boolean(cursors.value[cursorKey(instanceId, "session")]);
+}
+
+function botsHaveMore(instanceId: string): boolean {
+  return (["direct", "group", "topic"] as ThreadKind[])
+    .some((kind) => Boolean(cursors.value[cursorKey(instanceId, kind)]));
+}
+
+async function loadMoreSessions(instanceId: string): Promise<void> {
+  const key = `sessions:${instanceId}`;
+  const cursor = cursors.value[cursorKey(instanceId, "session")];
+  if (!cursor || loadingMore.value[key]) return;
+  loadingMore.value = { ...loadingMore.value, [key]: true };
+  error.value = null;
+  try {
+    await loadKindPage(instanceId, "session", cursor);
+    syncThreadPanes();
+    listRevision.value += 1;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    loadingMore.value = { ...loadingMore.value, [key]: false };
+  }
+}
+
+async function loadMoreBots(instanceId: string): Promise<void> {
+  const key = `bots:${instanceId}`;
+  if (loadingMore.value[key]) return;
+  loadingMore.value = { ...loadingMore.value, [key]: true };
+  error.value = null;
+  try {
+    await Promise.allSettled((["direct", "group", "topic"] as ThreadKind[]).flatMap((kind) => {
+      const cursor = cursors.value[cursorKey(instanceId, kind)];
+      return cursor ? [loadKindPage(instanceId, kind, cursor)] : [];
+    }));
+    syncThreadPanes();
+    listRevision.value += 1;
+  } finally {
+    loadingMore.value = { ...loadingMore.value, [key]: false };
+  }
+}
 
 function kindLabel(kind: ThreadKind): string {
   if (kind === "session") return t("kindSession");
@@ -185,6 +468,28 @@ function kindLabel(kind: ThreadKind): string {
 function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }): string {
   return item.pluginId === "builtin" ? kindLabel(item.kind) : item.label;
 }
+
+watch(activeKey, () => {
+  modePinned = false;
+  if (activeKind.value) navMode.value = isSessionKind(activeKind.value) ? "sessions" : "bots";
+  if (props.activeScope) markRead(props.activeScope);
+}, { immediate: true, flush: "post" });
+
+watch(activeKind, (kind) => {
+  if (!kind || modePinned) return;
+  navMode.value = isSessionKind(kind) ? "sessions" : "bots";
+});
+
+watch(activePaneSequence, () => {
+  if (props.activeScope) markRead(props.activeScope);
+}, { flush: "post" });
+
+onMounted(() => {
+  document.addEventListener("click", closeContext);
+  void ensureInstanceNames(store);
+  void refresh();
+});
+onBeforeUnmount(() => document.removeEventListener("click", closeContext));
 </script>
 
 <template>
@@ -206,112 +511,278 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
 
     <PluginSlot name="sidebar.top" :context="{ scope: activeScope ?? undefined }" />
     <PluginSlot name="sidebar.sections" :context="{ scope: activeScope ?? undefined }">
-    <label class="thread-sidebar-search">
-      <Search :size="15" aria-hidden="true" />
-      <input
-        v-model="search"
-        data-test="thread-sidebar-search"
-        type="search"
-        :placeholder="t('searchThreads')"
-        :aria-label="t('searchThreads')"
-      />
-    </label>
+      <label class="thread-sidebar-search">
+        <Search :size="15" aria-hidden="true" />
+        <input
+          v-model="search"
+          data-test="thread-sidebar-search"
+          type="search"
+          :placeholder="t('searchThreads')"
+          :aria-label="t('searchThreads')"
+        />
+      </label>
 
-    <select v-model="archiveFilter" class="thread-sidebar-filter" data-test="thread-sidebar-filter" :aria-label="t('statusFilter')">
-      <option value="active">{{ t('filterActive') }}</option>
-      <option value="archived">{{ t('filterArchived') }}</option>
-      <option value="all">{{ t('filterAll') }}</option>
-    </select>
+      <nav class="thread-sidebar-tabs" :aria-label="t('threads')" data-test="thread-sidebar-tabs">
+        <button
+          type="button"
+          data-test="sidebar-tab-sessions"
+          :class="{ active: navMode === 'sessions' }"
+          :aria-pressed="navMode === 'sessions'"
+          @click="chooseNav('sessions')"
+        >
+          <span>{{ t('sidebarSessions') }}</span>
+          <span class="thread-sidebar-tab-count" data-test="sessions-tab-count">{{ sessionThreads.length }}</span>
+        </button>
+        <button
+          type="button"
+          data-test="sidebar-tab-bots"
+          :class="{ active: navMode === 'bots' }"
+          :aria-pressed="navMode === 'bots'"
+          @click="chooseNav('bots')"
+        >
+          <span>{{ t('sidebarBotsGroups') }}</span>
+          <span class="thread-sidebar-tab-count" data-test="bots-tab-count">{{ botThreads.length }}</span>
+        </button>
+      </nav>
 
-    <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
+      <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
+      <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
+        {{ t('noInstances') }}
+      </div>
 
-    <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
-      {{ t('noInstances') }}
-    </div>
-
-    <div class="thread-sidebar-scroll">
-      <section v-for="instanceId in instanceIds" :key="instanceId" class="thread-instance" :data-instance-id="instanceId">
-        <div class="thread-instance-header">
-          <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
-            <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
-            <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
-          </button>
-          <button
-            type="button"
-            class="thread-sidebar-icon"
-            :data-test="`thread-sidebar-new-${instanceId}`"
-            :aria-label="t('newThreadAria')"
-            @click="createMenuFor = createMenuFor === instanceId ? null : instanceId"
-          ><Plus :size="15" /></button>
-        </div>
-
-        <div v-if="createMenuFor === instanceId" class="thread-create-menu" :data-test="`thread-create-menu-${instanceId}`">
-          <button v-for="item in createKinds" :key="item.kind" type="button" :data-test="`thread-create-${item.kind}`" @click="chooseCreate(instanceId, item.kind)">{{ createLabel(item) }}</button>
-        </div>
-
-        <template v-if="isExpanded(instanceId)">
-          <div v-if="workspacesFor(instanceId).length" class="thread-workspaces" :data-test="`thread-workspaces-${instanceId}`">
-            <p class="thread-workspaces-title"><FolderTree :size="13" /> {{ t('workspaces') }}</p>
-            <ul>
-              <li v-for="workspace in workspacesFor(instanceId)" :key="workspace.id" :title="workspace.cwd">
-                {{ workspace.name }}
-              </li>
-            </ul>
-          </div>
-
-          <p v-if="threadsFor(instanceId).length === 0" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
-          <ul class="thread-list">
-            <li
-              v-for="thread in threadsFor(instanceId)"
-              :key="thread.id"
-              class="thread-row"
-              :class="{ active: isActive(instanceId, thread), archived: thread.status === 'archived' }"
-              :data-test="`thread-row-${thread.id}`"
-            >
-              <button type="button" class="thread-row-main" @click="open(instanceId, thread, false)">
-                <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
-                  <BotAvatar :avatar="avatarForThread(thread, threadEvents(instanceId, thread))" :driver="store.driverFor({ instanceId, threadId: thread.id })" :name="thread.title || thread.profileId" :size="32" static />
-                </span>
-                <span v-else-if="thread.kind === 'group' || thread.kind === 'topic'" class="thread-row-avatar">
-                  <GroupAvatarStack :bots="groupMembers(instanceId, thread)" :size="32" :name="thread.title || kindLabel(thread.kind)" :total-count="groupMembers(instanceId, thread).length" :disabled-count="groupDisabledCount(instanceId, thread)" decorative />
-                </span>
-                <span class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel(thread.kind) }}</span>
-                <span v-if="renamingKey !== threadKey(instanceId, thread)" class="thread-row-title">
-                  {{ thread.title || thread.id }}
-                </span>
-                <input
-                  v-else
-                  v-model="renameDraft"
-                  class="thread-rename"
-                  data-test="thread-rename-input"
-                  @click.stop
-                  @keydown.enter.prevent="commitRename(instanceId, thread)"
-                  @keydown.esc.prevent="renamingKey = null"
-                  @blur="commitRename(instanceId, thread)"
-                />
+      <div class="thread-sidebar-scroll">
+        <template v-if="navMode === 'sessions'">
+          <section v-for="instanceId in instanceIds" :key="instanceId" class="thread-instance" :data-instance-id="instanceId">
+            <div class="thread-instance-header">
+              <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
+                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(instanceId) }" />
+                <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
+                <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
+                <span class="thread-instance-count">{{ visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind)).length }}</span>
               </button>
-              <div class="thread-row-actions">
-                <button type="button" data-test="thread-rename" :aria-label="t('renameThread')" @click.stop="beginRename(instanceId, thread)">{{ t('rename') }}</button>
-                <button type="button" data-test="thread-split" :aria-label="t('openInSplit')" @click.stop="open(instanceId, thread, true)">
-                  <SplitSquareHorizontal :size="14" />
-                </button>
-                <button type="button" data-test="thread-archive" :aria-label="thread.status === 'archived' ? t('unarchiveThread') : t('archiveThread')" @click.stop="toggleArchive(instanceId, thread)">
-                  <Archive :size="14" />
-                </button>
+              <button
+                type="button"
+                class="thread-sidebar-icon"
+                :data-test="`thread-sidebar-new-${instanceId}`"
+                :aria-label="t('newThreadAria')"
+                @click="createMenuFor = createMenuFor === instanceId ? null : instanceId"
+              ><Plus :size="15" /></button>
+            </div>
+
+            <div v-if="createMenuFor === instanceId" class="thread-create-menu" :data-test="`thread-create-menu-${instanceId}`">
+              <button v-for="item in createKinds" :key="item.kind" type="button" :data-test="`thread-create-${item.kind}`" @click="chooseCreate(instanceId, item.kind)">{{ createLabel(item) }}</button>
+            </div>
+
+            <template v-if="isExpanded(instanceId)">
+              <p v-if="!sessionGroups(instanceId).length" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
+              <section
+                v-for="group in sessionGroups(instanceId)"
+                :key="`${instanceId}:${group.key}`"
+                class="thread-session-group"
+                :data-group-key="group.key"
+              >
                 <button
                   type="button"
-                  class="danger"
-                  data-test="thread-delete"
-                  :aria-label="deleteKey === threadKey(instanceId, thread) ? t('confirmDeleteThread') : t('deleteThread')"
-                  @click.stop="confirmDelete(instanceId, thread)"
-                ><Trash2 :size="14" /></button>
-                <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
-              </div>
-            </li>
-          </ul>
+                  class="thread-session-group-toggle"
+                  data-test="session-group-toggle"
+                  :data-group-key="group.key"
+                  :aria-expanded="isGroupExpanded(`${instanceId}:${group.key}`)"
+                  @click="toggleGroup(`${instanceId}:${group.key}`)"
+                >
+                  <ChevronRight :size="12" class="thread-instance-chevron" :class="{ open: isGroupExpanded(`${instanceId}:${group.key}`) }" />
+                  <FolderTree :size="13" />
+                  <span class="thread-session-group-label" :title="`${group.workspace} · ${group.agent}`">
+                    <span>{{ group.workspace }}</span>
+                    <span class="thread-session-group-agent">{{ group.agent }}</span>
+                  </span>
+                  <span class="thread-instance-count">{{ group.active.length + group.archived.length }}</span>
+                </button>
+
+                <template v-if="isGroupExpanded(`${instanceId}:${group.key}`)">
+                  <ul class="thread-list">
+                    <ThreadSidebarRow
+                      v-for="thread in group.active"
+                      :key="thread.id"
+                      :instance-id="instanceId"
+                      :thread="thread"
+                      :store="store"
+                      :active="isActive(instanceId, thread)"
+                      :pinned="isPinned(instanceId, thread)"
+                      :kind-label="kindLabel(thread.kind)"
+                      :avatar="avatarForThread(thread, threadEvents(instanceId, thread))"
+                      :members="groupMembers(instanceId, thread)"
+                      :unread="unreadCount(instanceId, thread)"
+                      :needs-you="needsYouCount(instanceId, thread)"
+                      :running="isRunning(instanceId, thread)"
+                      :started-at="activityStartedAt(instanceId, thread)"
+                      :renaming="renamingKey === threadKey(instanceId, thread)"
+                      :rename-draft="renameDraft"
+                      :delete-confirm="deleteKey === threadKey(instanceId, thread)"
+                      :locale="locale"
+                      @open="open(instanceId, thread, $event)"
+                      @rename="beginRename(instanceId, thread)"
+                      @rename-update="renameDraft = $event"
+                      @rename-commit="commitRename(instanceId, thread)"
+                      @rename-cancel="renamingKey = null"
+                      @archive="toggleArchive(instanceId, thread)"
+                      @delete="confirmDelete(instanceId, thread)"
+                      @pin="togglePin(instanceId, thread)"
+                      @context="openContext($event, instanceId, thread)"
+                    >
+                      <template #context>
+                        <div v-if="isContext(instanceId, thread)" class="thread-row-context" data-test="thread-context-menu" @click.stop>
+                          <button type="button" data-test="thread-context-pin" @click.stop="toggleContextPin">
+                            <PinOff v-if="isPinned(instanceId, thread)" :size="13" />
+                            <Pin v-else :size="13" />
+                            {{ t(isPinned(instanceId, thread) ? 'unpinThread' : 'pinThread') }}
+                          </button>
+                        </div>
+                      </template>
+                    </ThreadSidebarRow>
+                  </ul>
+
+                  <div v-if="group.archived.length" class="thread-archive-group">
+                    <button
+                      type="button"
+                      class="thread-archive-toggle"
+                      data-test="archive-toggle"
+                      :data-group-key="group.key"
+                      :aria-expanded="isArchiveExpanded(`${instanceId}:${group.key}`)"
+                      @click="toggleArchiveGroup(`${instanceId}:${group.key}`)"
+                    >
+                      <ChevronRight :size="12" class="thread-instance-chevron" :class="{ open: isArchiveExpanded(`${instanceId}:${group.key}`) }" />
+                      <Archive :size="12" />
+                      <span>{{ t('archivedSessions') }}</span>
+                      <span class="thread-instance-count">{{ group.archived.length }}</span>
+                    </button>
+                    <ul v-if="isArchiveExpanded(`${instanceId}:${group.key}`)" class="thread-list">
+                      <ThreadSidebarRow
+                        v-for="thread in group.archived"
+                        :key="thread.id"
+                        :instance-id="instanceId"
+                        :thread="thread"
+                        :store="store"
+                        :active="isActive(instanceId, thread)"
+                        :pinned="isPinned(instanceId, thread)"
+                        :kind-label="kindLabel(thread.kind)"
+                        :avatar="avatarForThread(thread, threadEvents(instanceId, thread))"
+                        :members="groupMembers(instanceId, thread)"
+                        :unread="unreadCount(instanceId, thread)"
+                        :needs-you="needsYouCount(instanceId, thread)"
+                        :running="isRunning(instanceId, thread)"
+                        :started-at="activityStartedAt(instanceId, thread)"
+                        :renaming="renamingKey === threadKey(instanceId, thread)"
+                        :rename-draft="renameDraft"
+                        :delete-confirm="deleteKey === threadKey(instanceId, thread)"
+                        :locale="locale"
+                        @open="open(instanceId, thread, $event)"
+                        @rename="beginRename(instanceId, thread)"
+                        @rename-update="renameDraft = $event"
+                        @rename-commit="commitRename(instanceId, thread)"
+                        @rename-cancel="renamingKey = null"
+                        @archive="toggleArchive(instanceId, thread)"
+                        @delete="confirmDelete(instanceId, thread)"
+                        @pin="togglePin(instanceId, thread)"
+                        @context="openContext($event, instanceId, thread)"
+                      >
+                        <template #context>
+                          <div v-if="isContext(instanceId, thread)" class="thread-row-context" data-test="thread-context-menu" @click.stop>
+                            <button type="button" data-test="thread-context-pin" @click.stop="toggleContextPin">
+                              <PinOff v-if="isPinned(instanceId, thread)" :size="13" />
+                              <Pin v-else :size="13" />
+                              {{ t(isPinned(instanceId, thread) ? 'unpinThread' : 'pinThread') }}
+                            </button>
+                          </div>
+                        </template>
+                      </ThreadSidebarRow>
+                    </ul>
+                  </div>
+
+                  <button
+                    v-if="sessionHasMore(instanceId)"
+                    type="button"
+                    class="thread-load-more"
+                    data-test="session-load-more"
+                    :disabled="loadingMore[`sessions:${instanceId}`]"
+                    @click="loadMoreSessions(instanceId)"
+                  >{{ t('loadMore') }}</button>
+                </template>
+              </section>
+            </template>
+          </section>
         </template>
-      </section>
-    </div>
+
+        <template v-else>
+          <section v-for="instanceId in instanceIds" :key="instanceId" class="thread-instance" :data-instance-id="instanceId">
+            <div class="thread-instance-header">
+              <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
+                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(instanceId) }" />
+                <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
+                <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
+                <span class="thread-instance-count">{{ visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length }}</span>
+              </button>
+              <div class="thread-sidebar-quick-create">
+                <button type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ t('newBot') }}</button>
+                <button type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ t('newGroup') }}</button>
+              </div>
+            </div>
+
+            <template v-if="isExpanded(instanceId)">
+              <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <ul class="thread-list">
+                <ThreadSidebarRow
+                  v-for="entry in botEntries(instanceId)"
+                  :key="entry.thread.id"
+                  :instance-id="instanceId"
+                  :thread="entry.thread"
+                  :store="store"
+                  :active="isActive(instanceId, entry.thread)"
+                  :pinned="isPinned(instanceId, entry.thread)"
+                  :depth="entry.depth"
+                  :kind-label="kindLabel(entry.thread.kind)"
+                  :avatar="avatarForThread(entry.thread, threadEvents(instanceId, entry.thread))"
+                  :members="groupMembers(instanceId, entry.thread)"
+                  :unread="unreadCount(instanceId, entry.thread)"
+                  :needs-you="needsYouCount(instanceId, entry.thread)"
+                  :running="isRunning(instanceId, entry.thread)"
+                  :started-at="activityStartedAt(instanceId, entry.thread)"
+                  :renaming="renamingKey === threadKey(instanceId, entry.thread)"
+                  :rename-draft="renameDraft"
+                  :delete-confirm="deleteKey === threadKey(instanceId, entry.thread)"
+                  :locale="locale"
+                  @open="open(instanceId, entry.thread, $event)"
+                  @rename="beginRename(instanceId, entry.thread)"
+                  @rename-update="renameDraft = $event"
+                  @rename-commit="commitRename(instanceId, entry.thread)"
+                  @rename-cancel="renamingKey = null"
+                  @archive="toggleArchive(instanceId, entry.thread)"
+                  @delete="confirmDelete(instanceId, entry.thread)"
+                  @pin="togglePin(instanceId, entry.thread)"
+                  @context="openContext($event, instanceId, entry.thread)"
+                >
+                  <template #context>
+                    <div v-if="isContext(instanceId, entry.thread)" class="thread-row-context" data-test="thread-context-menu" @click.stop>
+                      <button type="button" data-test="thread-context-pin" @click.stop="toggleContextPin">
+                        <PinOff v-if="isPinned(instanceId, entry.thread)" :size="13" />
+                        <Pin v-else :size="13" />
+                        {{ t(isPinned(instanceId, entry.thread) ? 'unpinThread' : 'pinThread') }}
+                      </button>
+                    </div>
+                  </template>
+                </ThreadSidebarRow>
+              </ul>
+              <button
+                v-if="botsHaveMore(instanceId)"
+                type="button"
+                class="thread-load-more"
+                data-test="bots-load-more"
+                :disabled="loadingMore[`bots:${instanceId}`]"
+                @click="loadMoreBots(instanceId)"
+              >{{ t('loadMore') }}</button>
+            </template>
+          </section>
+        </template>
+      </div>
     </PluginSlot>
     <PluginSlot name="sidebar.bottom" :context="{ scope: activeScope ?? undefined }" />
   </aside>
@@ -355,19 +826,13 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
   color: var(--fg-muted);
   cursor: pointer;
 }
-.thread-sidebar-icon:hover {
-  background: var(--bg);
-  color: var(--fg);
-}
-.thread-sidebar-icon:disabled {
-  cursor: wait;
-  opacity: 0.6;
-}
+.thread-sidebar-icon:hover { background: var(--bg); color: var(--fg); }
+.thread-sidebar-icon:disabled { cursor: wait; opacity: 0.6; }
 .thread-sidebar-search {
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  margin: 0 0.875rem;
+  margin: 0 0.875rem 0.5rem;
   padding: 0.375rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
@@ -384,15 +849,57 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
   font: inherit;
   font-size: 0.8125rem;
 }
-.thread-sidebar-filter {
-  margin: 0.5rem 0.875rem;
+.thread-sidebar-tabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 0.25rem;
+  margin: 0 0.875rem 0.5rem;
+  padding: 0.1875rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--bg);
+}
+.thread-sidebar-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-width: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
   color: var(--fg-muted);
-  padding: 0.25rem 0.375rem;
+  padding: 0.375rem 0.25rem;
   font: inherit;
   font-size: 0.75rem;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.thread-sidebar-tabs button > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-sidebar-tabs button.active {
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+.thread-sidebar-tab-count,
+.thread-instance-count {
+  flex: none;
+  min-width: 1.1rem;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  padding: 0 0.3rem;
+  font-size: 0.625rem;
+  line-height: 1.25;
+  text-align: center;
+}
+.thread-sidebar-tabs button.active .thread-sidebar-tab-count {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .thread-sidebar-error {
   margin: 0.25rem 0.875rem;
@@ -410,19 +917,19 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
   overflow-y: auto;
   padding: 0.25rem 0.5rem 1rem;
 }
-.thread-instance {
-  margin-top: 0.5rem;
-}
+.thread-instance { margin-top: 0.5rem; }
 .thread-instance-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 0.25rem;
 }
 .thread-instance-toggle {
   display: flex;
   align-items: center;
   gap: 0.375rem;
   min-width: 0;
+  flex: 1;
   border: 0;
   background: transparent;
   color: var(--fg-muted);
@@ -432,20 +939,37 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
   font-weight: 600;
   cursor: pointer;
 }
+.thread-instance-chevron { flex: none; transition: transform 150ms ease; }
+.thread-instance-chevron.open { transform: rotate(90deg); }
 .thread-instance-dot {
   width: 0.4375rem;
   height: 0.4375rem;
   border-radius: 999px;
   background: var(--fg-muted);
 }
-.thread-instance-dot.online {
-  background: var(--success);
-}
+.thread-instance-dot.online { background: var(--success); }
 .thread-instance-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.thread-sidebar-quick-create {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+.thread-sidebar-quick-create button {
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0.1875rem 0.3125rem;
+  font: inherit;
+  font-size: 0.625rem;
+  cursor: pointer;
+}
+.thread-sidebar-quick-create button:hover { color: var(--fg); background: var(--bg); }
 .thread-create-menu {
   display: grid;
   gap: 0.125rem;
@@ -466,161 +990,109 @@ function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }
   font-size: 0.8125rem;
   cursor: pointer;
 }
-.thread-create-menu button:hover {
-  background: var(--surface);
-}
-.thread-workspaces {
-  margin: 0.25rem 0.375rem 0.5rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px dashed var(--border);
-  border-radius: 0.5rem;
-  color: var(--fg-muted);
-  font-size: 0.6875rem;
-}
-.thread-workspaces-title {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  margin: 0 0 0.25rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.thread-workspaces ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-.thread-workspaces li {
-  padding: 0.0625rem 0.3125rem;
-  border-radius: 0.25rem;
-  background: var(--surface);
-  color: var(--fg);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.thread-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.thread-row {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  border-radius: 0.5rem;
-  padding: 0.125rem;
-}
-.thread-row:hover {
-  background: var(--bg);
-}
-.thread-row.active {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.thread-row.archived .thread-row-title {
-  color: var(--fg-muted);
-}
-.thread-row-avatar {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  --avatar-ring: rgb(var(--c-surface));
-}
-.thread-row:hover .thread-row-avatar {
-  --avatar-ring: rgb(var(--c-bg));
-}
-.thread-row.active .thread-row-avatar {
-  --avatar-ring: color-mix(in srgb, var(--accent) 12%, var(--surface));
-}
-.thread-row-main {
+.thread-create-menu button:hover { background: var(--surface); }
+.thread-session-group { margin: 0.125rem 0 0.375rem; }
+.thread-session-group-toggle {
   display: flex;
   align-items: center;
   gap: 0.375rem;
+  width: 100%;
   min-width: 0;
-  flex: 1;
   border: 0;
+  border-radius: 0.375rem;
   background: transparent;
-  color: var(--fg);
-  padding: 0.375rem;
+  color: var(--fg-muted);
+  padding: 0.3125rem 0.375rem;
   font: inherit;
-  font-size: 0.8125rem;
-  text-align: left;
+  font-size: 0.6875rem;
   cursor: pointer;
 }
-.thread-kind {
-  flex: none;
-  border-radius: 0.25rem;
-  background: var(--surface);
-  color: var(--fg-muted);
-  padding: 0.0625rem 0.25rem;
-  font-size: 0.625rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.thread-session-group-toggle:hover { background: var(--bg); color: var(--fg); }
+.thread-session-group-label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  min-width: 0;
+  flex: 1;
 }
-.thread-row-title {
+.thread-session-group-label > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-rename {
-  min-width: 0;
-  width: 100%;
-  border: 1px solid var(--accent);
-  border-radius: 0.25rem;
-  background: var(--bg);
-  color: var(--fg);
-  padding: 0.125rem 0.25rem;
-  font: inherit;
-  font-size: 0.8125rem;
+.thread-session-group-agent {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.625rem;
 }
-.thread-row-actions {
-  display: none;
-  align-items: center;
-  gap: 0.0625rem;
-}
-.thread-row:hover .thread-row-actions,
-.thread-row:focus-within .thread-row-actions {
+.thread-archive-group { margin-left: 0.75rem; }
+.thread-archive-toggle {
   display: flex;
-}
-@media (hover: none) {
-  .thread-row-actions {
-    display: flex;
-  }
-}
-.thread-row-actions button {
-  display: inline-grid;
-  place-items: center;
-  min-width: 1.5rem;
-  height: 1.5rem;
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
   border: 0;
-  border-radius: 0.25rem;
+  border-radius: 0.375rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.1875rem;
+  padding: 0.3125rem 0.375rem;
   font: inherit;
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   cursor: pointer;
 }
-.thread-row-actions button:hover {
-  color: var(--fg);
+.thread-archive-toggle:hover { background: var(--bg); color: var(--fg); }
+.thread-list { list-style: none; margin: 0; padding: 0; }
+.thread-load-more {
+  display: block;
+  width: calc(100% - 0.75rem);
+  margin: 0.25rem 0.375rem;
+  border: 1px dashed var(--border);
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0.3125rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  cursor: pointer;
+}
+.thread-load-more:hover { color: var(--fg); background: var(--bg); }
+.thread-load-more:disabled { cursor: wait; opacity: 0.6; }
+.thread-row-context {
+  position: absolute;
+  z-index: 30;
+  right: 0.25rem;
+  top: calc(100% - 0.125rem);
+  min-width: 8rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
   background: var(--surface);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 18%);
 }
-.thread-row-actions button.danger:hover {
-  color: var(--danger);
+.thread-row-context button {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg);
+  padding: 0.375rem 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
 }
-.spinning {
-  animation: spin 1s linear infinite;
-}
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
+.thread-row-context button:hover { background: var(--bg); }
+.spinning { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
+  .thread-instance-chevron, .thread-sidebar-tabs button { transition: none; }
   .spinning { animation: none; }
 }
 </style>
