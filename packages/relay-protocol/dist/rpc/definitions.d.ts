@@ -43,7 +43,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -52,6 +51,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.create": RpcDefinition<Schema<{
@@ -87,7 +87,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -96,6 +95,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.update": RpcDefinition<Schema<{
@@ -127,7 +127,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -136,6 +135,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.archive": RpcDefinition<Schema<{
@@ -166,7 +166,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -175,6 +174,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.delete": RpcDefinition<Schema<{
@@ -217,7 +217,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -226,6 +225,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.switch.set": RpcDefinition<Schema<{
@@ -262,7 +262,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -271,6 +270,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.switch.cancel": RpcDefinition<Schema<{
@@ -299,7 +299,6 @@ export declare const CORE_RPCS: {
                 memory: "on" | "off";
                 isolation: "shared" | "dedicated" | "worktree";
             } & {}) | undefined;
-            settings?: Record<string, import("./schema.js").JsonValue> | undefined;
             executionDriver?: string | undefined;
             switchTarget?: ({
                 agent: string;
@@ -308,6 +307,7 @@ export declare const CORE_RPCS: {
                 effort?: string | undefined;
                 executionInstanceId?: string | undefined;
             }) | undefined;
+            settings?: unknown;
         };
     } & {}>>;
     readonly "threads.timeline.get": RpcDefinition<Schema<{

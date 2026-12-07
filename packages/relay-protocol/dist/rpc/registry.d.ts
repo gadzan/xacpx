@@ -116,7 +116,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -125,6 +124,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     kind: "session" | "direct" | "group" | "topic";
@@ -159,7 +159,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -168,6 +167,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -198,7 +198,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -207,6 +206,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     archived: boolean;
@@ -236,7 +236,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -245,6 +244,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -285,7 +285,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -294,6 +293,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;
@@ -329,7 +329,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -338,6 +337,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     revision: number;
@@ -365,7 +365,6 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             memory: "on" | "off";
             isolation: "shared" | "dedicated" | "worktree";
         } & {}) | undefined;
-        settings?: Record<string, import("./schema.js").JsonValue> | undefined;
         executionDriver?: string | undefined;
         switchTarget?: ({
             agent: string;
@@ -374,6 +373,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
             effort?: string | undefined;
             executionInstanceId?: string | undefined;
         }) | undefined;
+        settings?: unknown;
     };
 } & {}>> | RpcDefinition<Schema<{
     threadId: string;

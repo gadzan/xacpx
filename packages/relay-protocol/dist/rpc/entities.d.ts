@@ -43,7 +43,6 @@ export declare const threadSchema: import("./schema.js").Schema<{
         memory: "on" | "off";
         isolation: "shared" | "dedicated" | "worktree";
     } & {}) | undefined;
-    settings?: Record<string, import("./schema.js").JsonValue> | undefined;
     executionDriver?: string | undefined;
     switchTarget?: ({
         agent: string;
@@ -52,6 +51,7 @@ export declare const threadSchema: import("./schema.js").Schema<{
         effort?: string | undefined;
         executionInstanceId?: string | undefined;
     }) | undefined;
+    settings?: unknown;
 }>;
 export type Thread = Infer<typeof threadSchema>;
 export declare const profileSchema: import("./schema.js").Schema<{

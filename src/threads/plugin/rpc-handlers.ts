@@ -490,7 +490,7 @@ export class ThreadRpcHandlers {
     return this.deps.db.transaction((db) => {
       const output = toRpcThread(thread, firstProfileId(db, thread.id));
       if (thread.kind !== "group") return output;
-      return { ...output, settings: { ...output.settings, members: this.groupMembers(db, thread.id) } };
+      return { ...output, settings: { ...recordValue(output.settings), members: this.groupMembers(db, thread.id) } };
     }, "deferred");
   }
   private groupMembers(db: DbSession, threadId: string): JsonValue[] {
