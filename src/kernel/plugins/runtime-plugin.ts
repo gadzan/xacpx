@@ -42,6 +42,7 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
     executionInstanceId?: string;
     agent: string;
     workspace: string;
+    refresh?: boolean;
   }): Promise<AgentCapabilityProbeResult> => {
     const requestedInstanceId = input.executionInstanceId === "local" ? options.instanceId : input.executionInstanceId;
     if (requestedInstanceId && options.instanceId && requestedInstanceId !== options.instanceId) {
@@ -52,6 +53,7 @@ export const runtimePlugin: KernelPlugin<RuntimePluginOptions> = (ctx, options =
         agent: input.agent,
         cwd: await cwdFor(input.workspace),
         ...(input.executionInstanceId ? { executionInstanceId: input.executionInstanceId } : {}),
+        ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
       };
       if (options.probe) return await options.probe(request);
       if (engine.probeAgentCapabilities) return await engine.probeAgentCapabilities(request);

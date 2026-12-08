@@ -635,6 +635,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
     instanceId: string;
 } & {
     executionInstanceId?: string | undefined;
+    refresh?: boolean | undefined;
 }>, Schema<{
     models: ({
         modelId: string;
@@ -650,6 +651,7 @@ export declare const coreRpcDefinitions: (RpcDefinition<Schema<{} & {
 } & {
     botId?: string | undefined;
     executionInstanceId?: string | undefined;
+    refresh?: boolean | undefined;
 }>, Schema<{
     models: ({
         modelId: string;
