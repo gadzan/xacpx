@@ -120,6 +120,7 @@ describe("thread chrome", () => {
     expect((lone.element as HTMLElement).style.display).toBe("none");
 
     await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
     await flushPromises();
     await nextTick();
