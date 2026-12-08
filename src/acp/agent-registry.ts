@@ -1,4 +1,14 @@
 import type { AgentCommandRegistry } from "../config/agent-catalog";
+import { isExecutableOnPath } from "../config/local-agent-bin";
+import { ANTIGRAVITY_PRIMARY_ARGV, resolveAntigravityArgv } from "./antigravity";
+
+export {
+  ANTIGRAVITY_PRIMARY_ARGV,
+  antigravityLegacyArgv,
+  antigravityLegacyBinary,
+  resolveAntigravityArgv,
+  type ResolveAntigravityArgvOptions,
+} from "./antigravity";
 
 /** ACP adapter ranges from acpx 0.23.0's agent-registry command table. */
 const ACP_ADAPTER_PACKAGE_RANGES = {
@@ -34,9 +44,7 @@ const AGENT_DEFINITIONS: Record<string, readonly string[]> = {
   cursor: ["cursor-agent", "acp"],
   copilot: ["copilot", "--acp", "--stdio"],
   ante: ["ante", "acp"],
-  antigravity: process.platform === "win32"
-    ? ["agy_acp_server.exe"]
-    : ["agy_acp_server.par", ...(process.platform === "linux" ? ["--uid="] : [])],
+  antigravity: [...ANTIGRAVITY_PRIMARY_ARGV],
   "deepseek-harness": ["dsh", "--profile", "acp"],
   devin: ["devin", "acp"],
   droid: ["droid", "exec", "--output-format", "acp"],
@@ -119,6 +127,8 @@ export function mergeAgentRegistry(overrides?: Record<string, string>): Record<s
 
 export interface CreateAgentRegistryOptions {
   overrides?: Record<string, string | string[]>;
+  platform?: NodeJS.Platform;
+  onPath?: (binary: string) => boolean;
 }
 
 /** Structurally compatible with acpx's AgentCommandRegistry (without importing acpx).
@@ -126,6 +136,8 @@ export interface CreateAgentRegistryOptions {
  *  still accept the result. */
 export function createAgentRegistry(options: CreateAgentRegistryOptions = {}): AgentCommandRegistry & { list(): string[] } {
   const overrides: Record<string, string | string[]> = {};
+  const platform = options.platform ?? process.platform;
+  const onPath = options.onPath ?? ((binary: string) => isExecutableOnPath(binary));
   for (const [name, value] of Object.entries(options.overrides ?? {})) {
     const normalized = normalizeAgentName(name);
     if (!normalized) continue;
@@ -138,7 +150,11 @@ export function createAgentRegistry(options: CreateAgentRegistryOptions = {}): A
     resolve(agentName: string): string | string[] {
       const override = findAgentEntry(overrides, agentName);
       if (Array.isArray(override)) return [...override];
-      return override ?? resolveAgentArgv(agentName) ?? resolveAgentCommand(agentName);
+      if (override !== undefined) return override;
+      if (resolveCanonicalAgentName(agentName) === "antigravity") {
+        return resolveAntigravityArgv({ platform, onPath });
+      }
+      return resolveAgentArgv(agentName) ?? resolveAgentCommand(agentName);
     },
     list(): string[] {
       return [...new Set([...Object.keys(AGENT_ARGV_REGISTRY), ...Object.keys(overrides)])];

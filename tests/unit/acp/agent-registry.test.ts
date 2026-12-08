@@ -9,6 +9,7 @@ import {
   normalizeAgentName,
   resolveAgentArgv,
   resolveAgentCommand,
+  resolveAntigravityArgv,
   resolveCanonicalAgentName,
 } from "../../../src/acp/agent-registry";
 
@@ -23,22 +24,57 @@ describe("Node-native ACP agent registry", () => {
     expect(registry.resolve("reasonix")).toEqual(["reasonix", "acp"]);
   });
 
-  test("pins the acpx 0.23.0 argv table and platform-specific antigravity launch", () => {
+  test("pins the acpx 0.23.0 argv table and prefers the Antigravity CLI", () => {
     expect(AGENT_ARGV_REGISTRY.codex).toEqual([
       "npx", "-y", "--package=@agentclientprotocol/codex-acp@^1.1.5", "--", "codex-acp",
     ]);
     expect(AGENT_ARGV_REGISTRY.claude).toEqual([
       "npx", "-y", "--package=@agentclientprotocol/claude-agent-acp@^0.95.0", "--", "claude-agent-acp",
     ]);
-    expect(AGENT_ARGV_REGISTRY.antigravity).toEqual(
-      process.platform === "win32"
-        ? ["agy_acp_server.exe"]
-        : ["agy_acp_server.par", ...(process.platform === "linux" ? ["--uid="] : [])],
-    );
+    expect(AGENT_ARGV_REGISTRY.antigravity).toEqual(["agy", "acp"]);
     expect(AGENT_REGISTRY.droid).toBe("droid exec --output-format acp");
     expect(AGENT_REGISTRY["deepseek-harness"]).toBe("dsh --profile acp");
     expect(AGENT_REGISTRY.goose).toBe("goose acp");
     expect(AGENT_REGISTRY.trae).toEqual("traecli acp serve");
+  });
+
+  test("prefers agy acp and falls back to the legacy standalone runtime", () => {
+    const none = () => false;
+    expect(resolveAntigravityArgv({ platform: "win32", onPath: none })).toEqual(["agy", "acp"]);
+    expect(resolveAntigravityArgv({ platform: "darwin", onPath: none })).toEqual(["agy", "acp"]);
+    expect(resolveAntigravityArgv({ platform: "linux", onPath: none })).toEqual(["agy", "acp"]);
+
+    expect(resolveAntigravityArgv({ platform: "win32", onPath: (bin) => bin === "agy" })).toEqual(["agy", "acp"]);
+    expect(resolveAntigravityArgv({ platform: "win32", onPath: (bin) => bin === "agy_acp_server.exe" })).toEqual([
+      "agy_acp_server.exe",
+    ]);
+    expect(resolveAntigravityArgv({ platform: "darwin", onPath: (bin) => bin === "agy_acp_server.par" })).toEqual([
+      "agy_acp_server.par",
+    ]);
+    expect(resolveAntigravityArgv({ platform: "linux", onPath: (bin) => bin === "agy_acp_server.par" })).toEqual([
+      "agy_acp_server.par",
+      "--uid=",
+    ]);
+    expect(resolveAntigravityArgv({ platform: "win32", onPath: () => true })).toEqual(["agy", "acp"]);
+
+    const fallbackRegistry = createAgentRegistry({
+      platform: "linux",
+      onPath: (bin) => bin === "agy_acp_server.par",
+    });
+    expect(fallbackRegistry.resolve("antigravity")).toEqual(["agy_acp_server.par", "--uid="]);
+    const noRuntime = createAgentRegistry({ platform: "win32", onPath: () => false });
+    expect(noRuntime.resolve("antigravity")).toEqual(["agy", "acp"]);
+    const explicit = createAgentRegistry({
+      platform: "win32",
+      onPath: (bin) => bin === "agy_acp_server.exe",
+      overrides: { antigravity: ["C:\\Tools\\agy.exe", "acp"] },
+    });
+    expect(explicit.resolve("antigravity")).toEqual(["C:\\Tools\\agy.exe", "acp"]);
+    const explicitCommand = createAgentRegistry({
+      overrides: { antigravity: "C:\\Tools\\agy.exe acp" },
+      onPath: () => false,
+    });
+    expect(explicitCommand.resolve("antigravity")).toBe("C:\\Tools\\agy.exe acp");
   });
 
   test("normalizes case/whitespace and resolves common aliases", () => {
