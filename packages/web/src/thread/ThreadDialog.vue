@@ -665,10 +665,10 @@ const overrideContextKey = computed(() => JSON.stringify({
           </select>
         </label>
 
-        <label class="thread-field">
+        <div class="thread-field">
           <span>{{ t('agent') }}</span>
           <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
-        </label>
+        </div>
 
         <label class="thread-field">
           <span>{{ t('workspace') }}</span>
@@ -736,15 +736,15 @@ const overrideContextKey = computed(() => JSON.stringify({
         </section>
 
         <div class="thread-field-grid">
-          <label class="thread-field">
+          <div class="thread-field">
             <span>{{ t('model') }}</span>
             <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" :disabled="submitting" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
-          </label>
-          <label class="thread-field">
+          </div>
+          <div class="thread-field">
             <span>{{ t('effort') }}</span>
             <SelectMenu v-if="efforts.length" v-model="effort" :groups="effortGroups" :disabled="submitting" data-test="thread-dialog-effort" :aria-label="t('effort')" />
             <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" :disabled="submitting" />
-          </label>
+          </div>
         </div>
 
         <label class="thread-field">

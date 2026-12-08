@@ -189,21 +189,21 @@ function apply(): void {
         </select>
       </label>
 
-      <label class="thread-switch-field">
+      <div class="thread-switch-field">
         <span>{{ t('agent') }}</span>
         <AgentPicker :model-value="selectedAgent" :agents="agents" :loading="loading" data-test="thread-switch-agent" :locale="locale" @update:model-value="selectedAgent = $event" @select="chooseAgent" @commit="chooseAgent" />
-      </label>
+      </div>
 
-      <label class="thread-switch-field">
+      <div class="thread-switch-field">
         <span>{{ t('model') }}</span>
         <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime" />
-      </label>
+      </div>
 
-      <label class="thread-switch-field">
+      <div class="thread-switch-field">
         <span>{{ t('effort') }}</span>
         <SelectMenu v-if="efforts.length" v-model="selectedEffort" :groups="effortGroups" data-test="thread-switch-effort" :aria-label="t('effort')" />
         <input v-else v-model="selectedEffort" data-test="thread-switch-effort" :placeholder="t('defaultOption')" />
-      </label>
+      </div>
 
       <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
       <button

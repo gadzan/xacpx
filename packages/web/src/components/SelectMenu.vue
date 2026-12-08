@@ -70,8 +70,13 @@ function selectIndex(index: number): void {
   if (option) choose(option.value);
 }
 
+function onScroll(event: Event): void {
+  if (event.target instanceof Element && event.target.closest("[data-dd-panel]")) return;
+  place();
+}
+
 watch(() => dd.open, async (open) => {
-  window.removeEventListener("scroll", place, true);
+  window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
   if (!open) {
     query.value = "";
@@ -83,13 +88,13 @@ watch(() => dd.open, async (open) => {
   else dd.trigger?.focus();
   const selected = navigable.value.findIndex((option) => option.value === props.modelValue);
   dd.highlight = selected;
-  window.addEventListener("scroll", place, true);
+  window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", place);
 });
 
 watch(navigable, (options) => dd.setNav(options.length, selectIndex), { immediate: true });
 onBeforeUnmount(() => {
-  window.removeEventListener("scroll", place, true);
+  window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
 });
 </script>
@@ -119,9 +124,9 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="thin-scroll absolute z-40 min-w-full overflow-y-auto rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 min-w-full overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
-      :style="maxHeight === null ? undefined : { maxHeight: `${maxHeight}px` }"
+      :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
       <div v-if="showSearch" class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2">
         <Search :size="14" class="shrink-0 text-fg-muted" />
