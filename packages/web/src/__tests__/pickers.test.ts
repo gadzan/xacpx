@@ -166,6 +166,106 @@ describe("ModelPicker", () => {
     wrapper.unmount();
   });
 
+  it("always shows a container-ringed filter when the panel opens, even for a short list", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: {
+        modelValue: "gpt-5",
+        models: [{ modelId: "gpt-5", name: "GPT-5" }, { modelId: "o3-mini", name: "O3 Mini" }],
+        locale: "en",
+      },
+    });
+    await wrapper.get('[data-test="model-picker-toggle"]').trigger("click");
+    await flushPromises();
+
+    const search = wrapper.get('[data-test="model-picker-search"]');
+    expect(search.attributes("type")).toBe("search");
+    expect(search.attributes("data-ring")).toBe("container");
+    expect(search.attributes("placeholder")).toBe("Filter options");
+    expect(search.attributes("aria-label")).toBe("Filter options");
+  });
+
+  it("filters models and suggestions without committing, then clears the filter on reopen", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: {
+        modelValue: "gpt-5",
+        models: [{ modelId: "gpt-5", name: "GPT-5" }, { modelId: "o3-mini", name: "O3 Mini" }],
+        candidates: ["claude-sonnet"],
+        locale: "en",
+      },
+      attachTo: document.body,
+    });
+    await wrapper.get('[data-test="model-picker-toggle"]').trigger("click");
+    await flushPromises();
+
+    const search = wrapper.get('[data-test="model-picker-search"]');
+    await search.setValue("MINI");
+    expect(wrapper.find('[data-test="model-option"][data-model-id="gpt-5"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="model-option"][data-model-id="o3-mini"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="model-picker-default"]').exists()).toBe(false);
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+
+    await search.setValue("CLAUDE");
+    expect(wrapper.find('[data-test="model-option"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="model-suggestion"][data-model-id="claude-sonnet"]').exists()).toBe(true);
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+
+    await search.trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
+    await wrapper.get('[data-test="model-picker-toggle"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="model-picker-search"]').element as HTMLInputElement).value).toBe("");
+    expect(wrapper.findAll('[data-test="model-option"]')).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("keeps the typed filter when the main input opens a closed panel", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: {
+        modelValue: "",
+        models: [{ modelId: "gpt-5", name: "GPT-5" }, { modelId: "o3-mini", name: "O3 Mini" }],
+        locale: "en",
+      },
+    });
+    await wrapper.get('[data-test="model-picker"]').setValue("MINI");
+    await flushPromises();
+
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(true);
+    expect((wrapper.get('[data-test="model-picker-search"]').element as HTMLInputElement).value).toBe("MINI");
+    expect(wrapper.find('[data-test="model-option"][data-model-id="gpt-5"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="model-option"][data-model-id="o3-mini"]').exists()).toBe(true);
+  });
+
+  it("navigates and selects from the filter, ignores Space there, and returns focus on Escape", async () => {
+    const wrapper = mount(ModelPicker, {
+      props: { modelValue: "", models: [{ modelId: "gpt-5" }], candidates: ["o3"], locale: "en" },
+      attachTo: document.body,
+    });
+    await wrapper.get('[data-test="model-picker-toggle"]').trigger("click");
+    await flushPromises();
+    const input = wrapper.get('[data-test="model-picker"]');
+    const search = wrapper.get('[data-test="model-picker-search"]');
+    (search.element as HTMLInputElement).focus();
+
+    await search.setValue("o");
+    await search.trigger("keydown", { key: "ArrowDown" });
+    await search.trigger("keydown", { key: " " });
+    expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+
+    await search.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["o3"]);
+
+    await wrapper.get('[data-test="model-picker-toggle"]').trigger("click");
+    await flushPromises();
+    (wrapper.get('[data-test="model-picker-search"]').element as HTMLInputElement).focus();
+    await wrapper.get('[data-test="model-picker-search"]').trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
+    expect(document.activeElement).toBe(input.element);
+    wrapper.unmount();
+  });
+
   it("always bounds dropdown height with overflow scrolling for long model lists", async () => {
     const models = Array.from({ length: 40 }, (_, index) => ({ modelId: `model-${index}`, name: `Model ${index}` }));
     const wrapper = mount(ModelPicker, {
