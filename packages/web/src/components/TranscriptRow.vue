@@ -95,6 +95,8 @@ const emit = defineEmits<{ speakerClick: [] }>();
 .cv-bubble {
   content-visibility: auto;
   contain-intrinsic-size: auto 88px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* The avatar hangs at the scroller top until the next assistant row pushes it

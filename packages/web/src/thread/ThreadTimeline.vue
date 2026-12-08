@@ -63,7 +63,7 @@ interface TimelineRow {
   card?: TimelineCardMatch;
   context: TimelineCardContext;
   /** What the native fallback draws when no plugin card claims this event. */
-  display?: "message" | "parts" | "switch" | "summary" | "failure";
+  display?: "message" | "parts" | "merged" | "switch" | "summary" | "failure";
   own?: boolean;
 }
 
@@ -168,6 +168,26 @@ function contextFor(event: ThreadEvent): TimelineCardContext {
   };
 }
 
+function memberIdForEvent(event: ThreadEvent): string | undefined {
+  const payloadMemberId = payload(event).memberId;
+  const memberId = event.memberId ?? (typeof payloadMemberId === "string" ? payloadMemberId : undefined);
+  return memberId || undefined;
+}
+function speakerKey(event: ThreadEvent): string {
+  const key = payload(event).key;
+  if (typeof key === "string" && key) return key;
+  return memberIdForEvent(event) ?? messageSpeaker(event) ?? "";
+}
+function turnIdForEvent(event: ThreadEvent): string | undefined {
+  const payloadTurnId = payload(event).turnId;
+  return event.turnId ?? (typeof payloadTurnId === "string" && payloadTurnId ? payloadTurnId : undefined);
+}
+function renderedGroupKey(event: ThreadEvent): string | null {
+  const turnId = turnIdForEvent(event);
+  return turnId ? `${turnId}\0${speakerKey(event)}` : null;
+}
+function isRenderedMessage(event: ThreadEvent): boolean { return event.kind === "message" && !messageOwn(event); }
+
 function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
   let group: ThreadEvent[] = [];
@@ -179,24 +199,26 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   const flush = (): void => {
     if (group.length === 0) return;
     const last = group[group.length - 1]!;
+    const messages = group.filter(isRenderedMessage);
+    const traces = group.filter((event) => event.kind === "trace" && DISPLAY_TRACE_TYPES.has(timelinePart(event).streamType ?? ""));
     const streamType = timelinePart(last).streamType;
-    const streamActive = last.id === props.events.at(-1)?.id
+    const streamActive = messages.length === 0 && last.id === props.events.at(-1)?.id
       && (streamType === "prompt.segment" || streamType === "prompt.thought");
-    const parts = turnPartsFromEvents(group, streamActive)
+    const parts = turnPartsFromEvents(traces, streamActive)
       .filter((part) => part.type !== "usage" && part.type !== "unknown");
-    if (parts.length > 0) {
-      rows.push({
-        key: `trace:${groupKey}:${group[0]!.id}`,
-        kind: "trace",
-        event: last,
-        events: group,
-        parts,
-        context: contextFor(last),
-        display: "parts",
-        own: false,
-      });
-      hasConversation = true;
-    }
+    if (parts.length === 0 && messages.length === 0) return;
+    const event = messages.at(-1) ?? last;
+    rows.push({
+      key: `group:${groupKey}:${group[0]!.id}`,
+      kind: messages.length > 0 ? "message" : "trace",
+      event,
+      events: group,
+      parts,
+      context: contextFor(event),
+      display: messages.length > 0 ? (parts.length > 0 ? "merged" : "message") : "parts",
+      own: false,
+    });
+    hasConversation = true;
     group = [];
     groupKey = "";
   };
@@ -210,10 +232,23 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
       continue;
     }
     if (event.kind === "message") {
-      flush();
       const own = messageOwn(event);
-      rows.push({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own });
-      hasConversation = true;
+      if (own) {
+        flush();
+        rows.push({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own });
+        hasConversation = true;
+        continue;
+      }
+      const key = renderedGroupKey(event);
+      if (!key || pluginHost?.hasOverride("message", true)) {
+        flush();
+        rows.push({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own: false });
+        hasConversation = true;
+        continue;
+      }
+      if (group.length > 0 && groupKey !== key) flush();
+      if (group.length === 0) groupKey = key;
+      group.push(event);
       continue;
     }
     if (event.kind === "switch") {
@@ -238,9 +273,16 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
     if (event.kind === "trace") {
       const streamType = context.streamType ?? "";
       if (DISPLAY_TRACE_TYPES.has(streamType)) {
-        const key = `${event.turnId ?? "turn"}:${event.memberId ?? ""}:${event.workItemId ?? ""}`;
-        if (group.length > 0 && key !== groupKey) flush();
-        if (group.length === 0) groupKey = key;
+        const key = renderedGroupKey(event);
+        if (key && !pluginHost?.hasOverride("trace", true)) {
+          if (group.length > 0 && key !== groupKey) flush();
+          if (group.length === 0) groupKey = key;
+          group.push(event);
+          continue;
+        }
+        const traceKey = `${event.turnId ?? "turn"}\0${memberIdForEvent(event) ?? ""}\0${event.workItemId ?? ""}`;
+        if (group.length > 0 && traceKey !== groupKey) flush();
+        if (group.length === 0) groupKey = traceKey;
         group.push(event);
         continue;
       }
@@ -262,7 +304,6 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   flush();
   return rows;
 }
-
 const rows = computed(() => {
   void pluginHost?.revision.value;
   return rowsFor(props.events);
@@ -278,10 +319,13 @@ watch(() => pluginHost?.revision.value, () => { failedPluginCards.value = new Se
 const copiedKey = ref<string | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 function copyText(row: TimelineRow): string {
-  if (!row.parts) return messageText(row.event);
-  return row.parts.flatMap((part) => part.type === "markdown"
+  const partsText = row.parts?.flatMap((part) => part.type === "markdown"
     ? [part.text]
-    : part.type === "agent-message" ? [part.message.text] : []).join("\n\n");
+    : part.type === "agent-message" ? [part.message.text] : []) ?? [];
+  const messagesText = (row.events ?? (row.event.kind === "message" ? [row.event] : []))
+    .filter(isRenderedMessage)
+    .map(messageText);
+  return [...partsText, ...messagesText].filter((text) => text.length > 0).join("\n\n");
 }
 function timeLabel(event: ThreadEvent): string {
   const date = new Date(event.createdAt);
@@ -450,7 +494,7 @@ onBeforeUnmount(() => {
           />
           <PluginSlot v-else :name="row.kind" message :context="row.context">
             <TranscriptRow
-              v-if="row.display === 'message' || row.display === 'parts'"
+              v-if="row.display === 'message' || row.display === 'parts' || row.display === 'merged'"
               :data-test="row.own ? 'timeline-user-message' : 'timeline-agent-reply'"
               :row-id="row.event.id"
               :driver="driverForEvent(row.event)"
@@ -470,11 +514,28 @@ onBeforeUnmount(() => {
               >
                 <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
               </div>
-              <TurnParts v-else-if="row.parts" :parts="row.parts" />
-              <StreamMarkdown v-else :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+              <TurnParts v-if="!row.own && row.display === 'parts'" :parts="row.parts ?? []" />
+              <StreamMarkdown v-else-if="!row.own && row.display === 'message'" :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+              <template v-else-if="!row.own && row.display === 'merged'">
+                <PluginSlot
+                  v-if="row.parts?.length"
+                  name="trace"
+                  message
+                  :context="contextFor(row.events?.[0] ?? row.event)"
+                >
+                  <TurnParts :parts="row.parts ?? []" />
+                </PluginSlot>
+                <StreamMarkdown
+                  v-for="event in (row.events ?? []).filter(isRenderedMessage)"
+                  :key="event.id"
+                  class="timeline-agent-message"
+                  :text="messageText(event)"
+                  :streaming="streaming(event, events.indexOf(event))"
+                />
+              </template>
               <template #meta>
                 <div
-                  class="timeline-meta flex min-h-[22px] items-center gap-1.5 pt-0.5 text-fg-muted"
+                  class="timeline-meta flex items-center text-fg-muted"
                   :class="row.own ? 'flex-row-reverse' : ''"
                   data-test="timeline-meta"
                 >
@@ -489,33 +550,33 @@ onBeforeUnmount(() => {
                     name="timeline.message-actions"
                     :context="row.events ? contextFor(event) : row.context"
                   />
-                  <div class="timeline-meta-actions flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 motion-reduce:transition-none">
+                  <div class="timeline-meta-actions flex shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 motion-reduce:transition-none">
                     <button
                       v-if="!row.own && row.event.turnId"
                       type="button"
-                      class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      class="timeline-meta-action grid place-items-center border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       data-test="timeline-trace"
                       :title="t('trace')"
                       :aria-label="t('trace')"
                       @click="emit('trace', row.event.turnId!)"
-                    ><Activity :size="13" /></button>
+                    ><Activity :size="14" /></button>
                     <button
                       type="button"
-                      class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      class="timeline-meta-action grid place-items-center border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       data-test="timeline-fork"
                       :title="t('forkFromHere')"
                       :aria-label="t('forkFromHere')"
                       @click="emit('fork', { eventId: row.event.id, seq: row.event.seq })"
-                    ><GitFork :size="13" /></button>
+                    ><GitFork :size="14" /></button>
                     <button
                       v-if="copyText(row)"
                       type="button"
-                      class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      class="timeline-meta-action grid place-items-center border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                       data-test="timeline-copy"
                       :title="t('copySelection')"
                       :aria-label="t('copySelection')"
                       @click="copyRow(row)"
-                    ><Check v-if="copiedKey === row.key" :size="13" /><Copy v-else :size="13" /></button>
+                    ><Check v-if="copiedKey === row.key" :size="14" /><Copy v-else :size="14" /></button>
                   </div>
                 </div>
               </template>
@@ -563,7 +624,8 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 0.75rem;
+  padding: 1rem 0.75rem 0.75rem;
+  padding-top: calc(1rem + var(--mobile-bar-inset, 0px));
   display: grid;
   align-content: start;
   gap: 0.75rem;
@@ -572,7 +634,7 @@ onBeforeUnmount(() => {
 .thread-timeline-list {
   list-style: none;
   width: 100%;
-  max-width: 48rem;
+  max-width: 57.125rem;
   margin: 0 auto;
   padding: 0;
   display: grid;
@@ -654,7 +716,55 @@ onBeforeUnmount(() => {
   font-size: 0.8125rem;
   line-height: 1.5;
 }
-.timeline-meta-action { cursor: pointer; }
+.timeline-meta {
+  min-height: 2rem;
+  gap: 0.25rem;
+  padding-top: 0.125rem;
+  user-select: none;
+  touch-action: manipulation;
+}
+.timeline-meta-actions {
+  order: -1;
+  gap: 0.25rem;
+  margin-left: -0.5625rem;
+}
+.timeline-meta-action {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+.conversation-row.items-end .timeline-meta-actions {
+  order: 0;
+  margin-left: 0;
+}
+.thread-timeline :deep(.stream-md),
+.thread-timeline :deep(.turn-parts) {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.timeline-agent-message { min-width: 0; }
+@media (max-width: 1023px), (pointer: coarse) {
+  .timeline-meta {
+    min-height: 2.75rem;
+    gap: 0;
+    padding-top: 0;
+    margin-top: -0.25rem;
+  }
+  .timeline-meta-actions {
+    gap: 0;
+    margin-left: -0.9375rem;
+    opacity: 1;
+  }
+  .timeline-meta-action {
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 0.5rem;
+  }
+  .conversation-row.items-end .timeline-meta-actions {
+    margin-left: 0;
+  }
+}
 .thread-event-payload {
   margin: 0.5rem 0 0;
   max-height: 16rem;
