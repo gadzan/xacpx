@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, GitFork, Gauge, RotateCcw, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, GitBranch, GitFork, Gauge, MessagesSquare, RotateCcw, Shield, Sparkles, Trash2, Users } from "lucide-vue-next";
+import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import PluginSlot from "./PluginSlot.vue";
@@ -63,6 +64,10 @@ const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.th
 const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
 const machineName = computed(() => displayInstanceName(props.store, targetMachine.value));
 const showTopics = computed(() => adapter.value.kind === "direct" || adapter.value.kind === "group" || adapter.value.kind === "topic");
+// A plain Session is the default thing this workbench opens, so its kind label is noise.
+// Keep it only for a kind whose type the reader actually has to tell apart.
+const showKindLabel = computed(() => adapter.value.kind !== "session");
+const agentDriver = computed(() => (props.driver ?? "").trim());
 const canDelete = computed(() => adapter.value.kind === "topic" || adapter.value.kind === "session");
 const { t: i18nT } = useI18n();
 const usagePercent = computed(() => props.usage ? `${Math.round(props.usage.percent)}%` : "");
@@ -134,10 +139,16 @@ const overrideContextKey = computed(() => [
       <div class="thread-header-title">
         <BotAvatar v-if="adapter.kind === 'direct'" :avatar="avatar ?? (thread ? avatarForThread(thread) : undefined)" :driver="driver" :name="title" :size="36" static class="thread-header-avatar" />
         <GroupAvatarStack v-else-if="adapter.kind === 'group' || adapter.kind === 'topic'" :bots="members ?? []" :size="36" :name="title" :total-count="members?.length ?? 0" :disabled-count="members?.filter((member) => member.enabled === false).length ?? 0" class="thread-header-avatar" />
-        <span class="thread-header-kind" data-test="thread-kind">{{ adapter.kind }}</span>
+        <span v-show="showKindLabel" class="thread-header-kind" data-test="thread-kind">{{ adapter.kind }}</span>
+        <AgentIcon
+          v-if="adapter.kind === 'session' && agentDriver"
+          :driver="agentDriver"
+          :size="18"
+          :title="agentDriver"
+          class="thread-header-agent"
+        />
         <h1 class="thread-header-name" data-test="thread-title">{{ title }}</h1>
         <span v-if="botDisabled" class="thread-header-status" data-test="thread-bot-disabled">{{ i18nT('bot.status.disabled') }}</span>
-        <span v-if="driver" class="thread-header-driver" data-test="thread-driver">{{ driver }}</span>
         <span v-if="targetMachine !== scope.instanceId" class="thread-header-execution" data-test="thread-execution" :title="targetMachine">{{ machineName }}</span>
       </div>
 
@@ -179,22 +190,28 @@ const overrideContextKey = computed(() => [
           type="button"
           class="thread-header-button"
           data-test="thread-persona"
+          :aria-label="t('persona')"
+          :title="t('persona')"
           @click="emit('persona')"
-        >{{ t('persona') }}</button>
+        ><Sparkles :size="16" /></button>
         <button
           v-if="adapter.capabilities.worktree"
           type="button"
           class="thread-header-button"
           data-test="thread-worktree"
+          :aria-label="t('worktree')"
+          :title="t('worktree')"
           @click="emit('worktree')"
-        >{{ t('worktree') }}</button>
+        ><GitBranch :size="16" /></button>
         <button
           v-if="adapter.capabilities.roundtable"
           type="button"
           class="thread-header-button"
           data-test="thread-roundtable"
+          :aria-label="t('collaborationRoundtable')"
+          :title="t('collaborationRoundtable')"
           @click="emit('roundtable')"
-        >{{ t('collaborationRoundtable') }}</button>
+        ><MessagesSquare :size="16" /></button>
         <button
           v-if="adapter.capabilities.participants"
           type="button"
@@ -208,8 +225,10 @@ const overrideContextKey = computed(() => [
           type="button"
           class="thread-header-button"
           data-test="thread-policy"
+          :aria-label="t('policy')"
+          :title="t('policy')"
           @click="emit('policy')"
-        >{{ t('policy') }}</button>
+        ><Shield :size="16" /></button>
         <button
           type="button"
           class="thread-header-button"
@@ -268,7 +287,7 @@ const overrideContextKey = computed(() => [
 <style scoped>
 .thread-header {
   border-bottom: 1px solid var(--border);
-  padding: 0.75rem 1rem;
+  padding: 0.5rem 0.875rem;
   background: var(--surface);
 }
 .thread-header-main {
@@ -277,22 +296,6 @@ const overrideContextKey = computed(() => [
   justify-content: space-between;
   gap: 0.75rem;
   min-width: 0;
-}
-.thread-header-title {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-}
-.thread-header-avatar {
-  --avatar-ring: rgb(var(--c-surface));
-}
-.thread-header-kind {
-  color: var(--accent);
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .thread-header-name {
   margin: 0;
@@ -306,9 +309,27 @@ const overrideContextKey = computed(() => [
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
-.thread-header-driver {
+.thread-header-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.thread-header-avatar {
+  --avatar-ring: rgb(var(--c-surface));
+}
+.thread-header-kind {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
   color: var(--fg-muted);
-  font-size: 0.75rem;
+  padding: 0.0625rem 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.thread-header-agent {
+  color: var(--fg-muted);
 }
 .thread-header-status {
   border-radius: 999px;
@@ -330,7 +351,7 @@ const overrideContextKey = computed(() => [
 .thread-header-actions {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.125rem;
   flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -338,21 +359,31 @@ const overrideContextKey = computed(() => [
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  min-height: 1.75rem;
+  min-width: 1.75rem;
+  border: 1px solid transparent;
+  border-radius: 0.4375rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.5rem;
+  padding: 0 0.375rem;
   font: inherit;
   font-size: 0.8125rem;
   cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
 }
 .thread-header-button:hover {
   color: var(--fg);
-  border-color: var(--accent);
+  background: var(--surface-2);
 }
-.thread-header-button.is-danger:hover { color: var(--danger); border-color: var(--danger); }
+.thread-header-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  color: var(--fg);
+}
+.thread-header-button.is-danger:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
 .thread-header-topics {
   display: flex;
   align-items: center;

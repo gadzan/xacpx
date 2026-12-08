@@ -1083,6 +1083,7 @@ onBeforeUnmount(() => {
                 @drop.prevent="onDrop(index)"
               >
                 <header
+                  v-show="panes.length > 1"
                   class="workbench-pane-bar"
                   draggable="true"
                   @dragstart="onDragStart(index)"

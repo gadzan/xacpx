@@ -14,7 +14,6 @@ import ThreadImpactDialog from "../components/ThreadImpactDialog.vue";
 import ConversationWorktreePanel from "../components/ConversationWorktreePanel.vue";
 import TraceOverlayDrawer from "../components/TraceOverlayDrawer.vue";
 import SubagentTraceDialog from "../components/SubagentTraceDialog.vue";
-import SessionModelBanner from "../components/SessionModelBanner.vue";
 import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
 import PeerChipGroup from "../components/PeerChipGroup.vue";
 import UsagePopover from "../components/UsagePopover.vue";
@@ -430,15 +429,6 @@ function botRemoved(): void {
 
     <PluginSlot name="pane.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <PluginSlot name="thread.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
-    <SessionModelBanner
-      v-if="pane?.thread"
-      :thread-title="pane.thread.title"
-      :agent="switchTarget?.agent ?? pane.thread.switchTarget?.agent"
-      :driver="store.driverFor(scope)"
-      :model="switchTarget?.model"
-      :effort="switchTarget?.effort"
-      :instance-name="executionLabel"
-    />
     <aside v-if="forkOrigin" class="thread-pane-handoff" data-test="thread-fork-origin">
       <p>{{ t('forkSource') }} <strong>{{ forkOrigin.title }}</strong></p>
       <button type="button" data-test="thread-fork-return" @click="emit('open', forkOrigin.scope)">{{ t('forkReturnSource') }}</button>
