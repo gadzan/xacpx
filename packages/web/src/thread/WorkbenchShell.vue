@@ -50,6 +50,7 @@ import MobileConnStrip from "../components/MobileConnStrip.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
 import ToastHost from "../components/ToastHost.vue";
 import MobileSessionBar from "../components/MobileSessionBar.vue";
+import type { MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
 import MobileSheet from "../components/MobileSheet.vue";
@@ -188,6 +189,7 @@ const focused = ref(0);
 const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
 const mobileActionsOpen = ref(false);
+const mobileDetailsOpen = ref(false);
 const pluginsOpen = ref(false);
 const filesOpen = ref(false);
 const tool = ref<ToolKind | null>(null);
@@ -400,7 +402,13 @@ let rootCleanup: (() => void) | undefined;
 let unsubscribePlugins: (() => void) | undefined;
 let unsubscribeReconnect: (() => void) | undefined;
 
-watch(activeScope, (scope) => emit("active-scope", scope), { immediate: true });
+watch(activeScope, (scope) => {
+  mobileDetailsOpen.value = false;
+  emit("active-scope", scope);
+}, { immediate: true });
+watch(mobileChrome, (visible) => {
+  if (!visible) mobileDetailsOpen.value = false;
+});
 
 watch(isMobile, (mobile) => {
   if (!mobile) {
@@ -721,6 +729,17 @@ onBeforeUnmount(() => {
 function openTool(next: ToolKind): void {
   mobileActionsOpen.value = false;
   tool.value = tool.value === next ? null : next;
+}
+
+function handleMobileWorkbenchAction(action: MobileWorkbenchAction): void {
+  switch (action) {
+    case "files": filesOpen.value = !filesOpen.value; break;
+    case "terminal": case "desktop": openTool(action); break;
+    case "sessions": mobileSidebarOpen.value = true; break;
+    case "search": paletteOpen.value = true; break;
+    case "inbox": inboxOpen.value = !inboxOpen.value; break;
+    case "split": panePagesOpen.value = true; break;
+  }
 }
 
 function runMobileAction(action: () => void): void {
@@ -1113,7 +1132,7 @@ onBeforeUnmount(() => {
         @quick-switch="mobileActionsOpen = false; quickSwitchOpen = true"
         @search="paletteOpen = true"
         @inbox="mobileActionsOpen = false; inboxOpen = !inboxOpen"
-        @more="mobileActionsOpen = true"
+        @more="hasPanes ? (mobileDetailsOpen = true) : (mobileActionsOpen = true)"
       />
       <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" />
       <div v-if="isMobile" class="workbench-mobile-plugins">
@@ -1210,7 +1229,21 @@ onBeforeUnmount(() => {
                     @click.stop="closePane(index)"
                   ><X :size="14" /></button>
                 </header>
-                <ThreadPane :scope="scope" :store="store" :auto-load="props.autoLoad !== false" :locale="activeLocale" @open="openScope($event)" @removed="threadRemoved" @split="openScope($event, true)" @deleted="closeScope" />
+                <ThreadPane
+                  :scope="scope"
+                  :store="store"
+                  :auto-load="props.autoLoad !== false"
+                  :locale="activeLocale"
+                  :mobile-chrome="mobileChrome"
+                  :mobile-details-open="index === focused && mobileDetailsOpen"
+                  :inbox-count="inbox.entries.value.length"
+                  @close-mobile-details="mobileDetailsOpen = false"
+                  @mobile-workbench="handleMobileWorkbenchAction"
+                  @open="openScope($event)"
+                  @removed="threadRemoved"
+                  @split="openScope($event, true)"
+                  @deleted="closeScope"
+                />
               </section>
             </div>
 
@@ -1305,7 +1338,7 @@ onBeforeUnmount(() => {
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
     <MobileSheet
-      v-if="isMobile && mobileActionsOpen"
+      v-if="isMobile && !hasPanes && mobileActionsOpen"
       :title="activeLocale === 'zh' ? '快捷操作' : 'Quick actions'"
       test-id="mobile-actions"
       :locale="activeLocale"
@@ -1315,16 +1348,6 @@ onBeforeUnmount(() => {
         <button v-if="!mobileHomeList" type="button" data-test="workbench-sidebar-toggle" @click="runMobileAction(() => { mobileSidebarOpen = true; })">
           <PanelLeftOpen :size="18" /><span>{{ t('threads') }}</span>
         </button>
-        <button v-if="defaultCreateKind && hasPanes" type="button" data-test="workbench-new" @click="runMobileAction(() => openCreate(defaultCreateKind ?? undefined))">
-          <Plus :size="18" /><span>{{ t('newThread') }}</span>
-        </button>
-        <button v-if="hasPanes" type="button" data-test="workbench-command-open" @click="runMobileAction(() => { paletteOpen = true; })">
-          <Search :size="18" /><span>{{ activeLocale === 'zh' ? '快速跳转' : 'Quick jump' }}</span>
-        </button>
-        <button v-if="hasPanes" type="button" class="workbench-counted" data-test="workbench-inbox-open" @click="runMobileAction(() => { inboxOpen = !inboxOpen; })">
-          <Inbox :size="18" /><span>{{ activeLocale === 'zh' ? '待你处理' : 'Needs you' }}</span>
-          <span v-if="inbox.entries.value.length" class="workbench-count" data-test="workbench-inbox-count">{{ inbox.entries.value.length }}</span>
-        </button>
         <button type="button" data-test="mobile-refresh" @click="runMobileAction(() => { void sidebarRef?.refresh(); })">
           <RefreshCw :size="18" /><span>{{ activeLocale === 'zh' ? '刷新列表' : 'Refresh list' }}</span>
         </button>
@@ -1333,15 +1356,6 @@ onBeforeUnmount(() => {
         </button>
         <button type="button" data-test="workbench-manage-instance" @click="runMobileAction(openManageInstance)">
           <ServerCog :size="18" /><span>{{ activeLocale === 'zh' ? '管理实例' : 'Manage instance' }}</span>
-        </button>
-        <button v-if="activeScope" type="button" data-test="workbench-files-toggle" @click="runMobileAction(() => { filesOpen = !filesOpen; })">
-          <FolderTree :size="18" /><span>{{ filesOpen ? t('hideFiles') : t('showFiles') }}</span>
-        </button>
-        <button v-if="activeScope || $slots.terminal" type="button" data-test="workbench-tool-terminal" @click="runMobileAction(() => openTool('terminal'))">
-          <TerminalSquare :size="18" /><span>{{ t('toggleTerminal') }}</span>
-        </button>
-        <button v-if="activeScope || $slots.desktop" type="button" data-test="workbench-tool-desktop" @click="runMobileAction(() => openTool('desktop'))">
-          <Blocks :size="18" /><span>{{ t('toggleDesktop') }}</span>
         </button>
         <button type="button" data-test="workbench-plugins-toggle" @click="runMobileAction(() => { pluginsOpen = !pluginsOpen; })">
           <Blocks :size="18" /><span>{{ t('togglePlugins') }}</span>
@@ -1930,11 +1944,8 @@ onBeforeUnmount(() => {
   .workbench-shell.is-mobile-home {
     flex-direction: column;
   }
-  /* Floating glass bar: the conversation canvas starts at the very top so its
-     real scrollport runs behind the bar; the inner header keeps the first row
-     readable instead of hiding controls under the glass. */
-  .workbench-shell.has-mobile-bar:not(.is-mobile-home) :deep(.thread-header) {
-    padding-top: calc(3.25rem + env(safe-area-inset-top, 0px) + 0.375rem);
+  .workbench-shell.has-mobile-bar:not(.is-mobile-home) {
+    --mobile-bar-inset: calc(3.25rem + env(safe-area-inset-top, 0px));
   }
   .workbench-shell.is-mobile-home .workbench-main {
     order: -1;

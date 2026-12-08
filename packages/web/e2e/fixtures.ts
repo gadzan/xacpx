@@ -2,14 +2,15 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 export { expect };
 
-/** Mobile conversation chrome keeps desktop toolbar actions in a Quick actions sheet.
- *  Opening it is a no-op on desktop and on the mobile home, where the toolbar is present. */
+/** Opens the mobile bar's menu: global shortcuts at home, conversation details in a pane. */
 export async function openMobileActions(page: Page): Promise<void> {
   if (!base.info().project.name.includes("mobile")) return;
-  const more = page.getByTestId("mobile-more");
+  const bar = page.getByTestId("mobile-session-bar");
+  const more = bar.getByTestId("mobile-more");
   if (!(await more.isVisible().catch(() => false))) return;
+  const home = await bar.evaluate((element) => element.classList.contains("is-home"));
   await more.click();
-  await expect(page.getByTestId("mobile-actions")).toBeVisible();
+  await expect(page.getByTestId(home ? "mobile-actions" : "mobile-session-details-sheet")).toBeVisible();
 }
 
 type Kind = "session" | "direct" | "group" | "topic";

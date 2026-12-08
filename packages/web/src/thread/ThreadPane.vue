@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Gauge } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
@@ -20,6 +20,7 @@ import SubagentTraceDialog from "../components/SubagentTraceDialog.vue";
 import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
 import PeerChipGroup from "../components/PeerChipGroup.vue";
 import UsagePopover from "../components/UsagePopover.vue";
+import MobileSessionDetailsSheet, { type MobileConversationAction, type MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
 import { useThreadUsage } from "../components/usage-state";
 import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
@@ -43,8 +44,13 @@ const props = defineProps<{
   store?: ThreadEngine;
   autoLoad?: boolean;
   locale?: ThreadLocale | string;
+  mobileChrome?: boolean;
+  mobileDetailsOpen?: boolean;
+  inboxCount?: number;
 }>();
 const emit = defineEmits<{
+  "close-mobile-details": [];
+  "mobile-workbench": [action: MobileWorkbenchAction];
   open: [scope: ThreadScope];
   removed: [scope: ThreadScope];
   split: [scope: ThreadScope];
@@ -410,6 +416,30 @@ function togglePolicy(focus: "policy" | "roundtable"): void {
   showPolicy.value = showPolicy.value && sameSection ? false : true;
 }
 
+async function leaveMobileDetails(run: () => void): Promise<void> {
+  emit("close-mobile-details");
+  // Release the sheet's focus and scroll lock before the next panel mounts.
+  await nextTick();
+  run();
+}
+
+function openMobileConversationAction(action: MobileConversationAction): void {
+  void leaveMobileDetails(() => {
+    switch (action) {
+      case "trace": openTrace(); break;
+      case "members": showMembers.value = !showMembers.value; break;
+      case "policy": togglePolicy("policy"); break;
+      case "persona": togglePersona(); break;
+      case "worktree": showWorktree.value = !showWorktree.value; break;
+      case "roundtable": togglePolicy("roundtable"); break;
+      case "fork": openFork(); break;
+      case "clear": openImpact("clear"); break;
+      case "archive": void archive(pane.value?.thread?.status !== "archived"); break;
+      case "delete": openImpact("delete"); break;
+    }
+  });
+}
+
 async function sendStarter(text: string): Promise<void> {
   await send({ text });
 }
@@ -423,8 +453,9 @@ function botRemoved(): void {
 </script>
 
 <template>
-  <article class="thread-pane" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
+  <article class="thread-pane" :class="{ 'has-mobile-chrome': mobileChrome }" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
     <ThreadHeader
+      :mobile-chrome="mobileChrome"
       :scope="scope"
       :store="store"
       :thread="pane?.thread ?? null"
@@ -454,6 +485,26 @@ function botRemoved(): void {
       @roundtable="togglePolicy('roundtable')"
       @trace="openTrace()"
       :locale="locale"
+    />
+
+    <MobileSessionDetailsSheet
+      v-if="mobileChrome && mobileDetailsOpen"
+      :store="store"
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :adapter="adapter"
+      :driver="store.driverFor(scope)"
+      :avatar="pane?.thread ? avatarForThread(pane.thread, pane.events) : undefined"
+      :description="currentGroupDescription"
+      :members="avatarMembers"
+      :usage="usage"
+      :usage-source="usageSource"
+      :inbox-count="inboxCount ?? 0"
+      :locale="locale"
+      @close="emit('close-mobile-details')"
+      @conversation="openMobileConversationAction"
+      @workbench="(action) => leaveMobileDetails(() => emit('mobile-workbench', action))"
+      @open="(target) => leaveMobileDetails(() => emit('open', target))"
     />
 
     <PluginSlot name="pane.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
@@ -721,6 +772,10 @@ function botRemoved(): void {
   min-height: 0;
   height: 100%;
   background: var(--bg);
+}
+/* Reserve the glass bar's footprint until the timeline owns the scroll inset. */
+.thread-pane.has-mobile-chrome {
+  padding-top: var(--mobile-bar-inset, 0px);
 }
 .thread-pane > * {
   flex: none;

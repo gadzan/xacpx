@@ -35,6 +35,7 @@ const props = defineProps<{
   usage?: UsageSnapshot | null;
   usageSource?: UsageSource;
   locale?: ThreadLocale | string;
+  mobileChrome?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -133,7 +134,10 @@ const overrideContextKey = computed(() => [
 
 <template>
   <PluginSlot name="thread.header" replace :context="overrideContext" :context-key="overrideContextKey">
-  <header class="thread-header" data-test="thread-header">
+  <header v-if="mobileChrome" class="thread-header thread-header-anchor" data-test="thread-header">
+    <h1 class="sr-only" data-test="thread-title">{{ title }}</h1>
+  </header>
+  <header v-else class="thread-header" data-test="thread-header">
     <div class="thread-header-main">
       <div class="thread-header-title">
         <BotAvatar v-if="adapter.kind === 'direct'" :avatar="avatar ?? (thread ? avatarForThread(thread) : undefined)" :driver="driver" :name="title" :size="36" static class="thread-header-avatar" />
@@ -259,6 +263,11 @@ const overrideContextKey = computed(() => [
   border-bottom: 1px solid var(--hairline);
   padding: 0.4375rem 0.875rem;
   background: transparent;
+}
+.thread-header.thread-header-anchor {
+  height: 0;
+  padding: 0;
+  border: 0;
 }
 .thread-header-main {
   display: flex;

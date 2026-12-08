@@ -33,6 +33,9 @@ async function mockWave3(page: Page): Promise<void> {
       body: JSON.stringify({ ok: true, data }),
     });
 
+    if (name === "plugin.usage.get") {
+      return reply({ usage: { contextTokens: 800, contextWindow: 2000, cost: { amount: 0.125, currency: "USD" } } });
+    }
     if (name === "plugin.topics.list") {
       return reply({
         topics: [
@@ -119,12 +122,17 @@ async function boot(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 }
 
+async function conversationActions(page: Page) {
+  if (!mobile()) return page.getByTestId("thread-header");
+  await openMobileActions(page);
+  return page.getByTestId("mobile-session-details-sheet");
+}
+
 async function openThread(page: Page, id: string): Promise<void> {
   if (mobile()) {
     const sidebar = page.getByTestId("workbench-sidebar-host");
     if (!(await sidebar.getAttribute("class"))?.includes("is-open")) {
-      await openMobileActions(page);
-      await page.getByTestId("workbench-sidebar-toggle").click();
+      await (await conversationActions(page)).getByTestId("workbench-sidebar-toggle").click();
       await expect(sidebar).toHaveClass(/is-open/);
     }
   }
@@ -142,20 +150,53 @@ test("switches to a topic, creates a new one, and shows the worktree status", as
   await boot(page);
   await openThread(page, "t2");
 
-  await page.getByTestId("topic-switcher-trigger").click();
-  await expect(page.getByTestId("topic-item-topic-a")).toContainText("Parser cleanup");
-  await page.getByTestId("topic-item-topic-a").click();
+  const actions = await conversationActions(page);
+  await actions.getByTestId("topic-switcher-trigger").click();
+  await expect(actions.getByTestId("topic-item-topic-a")).toContainText("Parser cleanup");
+  await actions.getByTestId("topic-item-topic-a").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Parser cleanup");
 
   await openThread(page, "t2");
-  await page.getByTestId("topic-switcher-trigger").click();
-  await page.getByTestId("topic-new").click();
+  const topicActions = await conversationActions(page);
+  await topicActions.getByTestId("topic-switcher-trigger").click();
+  await topicActions.getByTestId("topic-new").click();
   await expect(page.getByTestId("thread-title")).toHaveText("New topic");
 
   await openThread(page, "t2");
-  await page.getByTestId("thread-worktree").click();
+  await (await conversationActions(page)).getByTestId("thread-worktree").click();
   await expect(page.getByTestId("worktree-status")).toContainText("/repo/.worktrees/t2");
   await expect(page.getByTestId("worktree-dirty")).toContainText("src/a.ts");
+});
+
+test("keeps one mobile conversation bar and fits usage and both action groups in the details sheet", async ({ page }) => {
+  test.skip(!mobile(), "phone-specific layout");
+  await mockWave3(page);
+  await boot(page);
+  await openThread(page, "t1");
+
+  const bar = page.getByTestId("mobile-session-bar");
+  await expect(bar).toHaveCount(1);
+  await expect(bar).toBeVisible();
+  await expect(page.getByTestId("thread-header")).toBeHidden();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
+  const timelineBox = await page.getByTestId("thread-timeline").boundingBox();
+  const barBox = await bar.boundingBox();
+  expect(timelineBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height - 1);
+
+  const sheet = await conversationActions(page);
+  await expect(page.getByTestId("mobile-actions")).toHaveCount(0);
+  const usage = sheet.getByTestId("mobile-session-usage-card");
+  await expect(usage).toContainText("Ship the release");
+  await expect(usage.getByText("Context window")).toBeVisible();
+  await expect(usage.getByTestId("usage-percent")).toHaveText("40%");
+  await expect(usage.getByTestId("usage-cost")).toBeVisible();
+  await expect(sheet.getByTestId("mobile-session-open").getByRole("button")).toHaveCount(8);
+  await expect(sheet.getByTestId("mobile-session-conversation").getByTestId("thread-delete")).toBeVisible();
+  const overflow = await sheet.evaluate((el) => {
+    const body = el.querySelector(".mobile-sheet-body")!;
+    return body.scrollWidth - body.clientWidth;
+  });
+  expect(overflow).toBe(0);
 });
 
 test("forks at a timeline message and shows the source on the new topic", async ({ page }) => {
@@ -175,12 +216,13 @@ test("opens run detail and the subagent tree, and previews delete impact", async
   await boot(page);
   await openThread(page, "t1");
 
-  await page.getByTestId("thread-header").getByTestId("thread-delete").click();
+  await (await conversationActions(page)).getByTestId("thread-delete").click();
+  await expect(page.getByTestId("mobile-session-details-sheet")).toHaveCount(0);
   await expect(page.getByTestId("thread-impact-dialog")).toBeVisible();
   await expect(page.getByTestId("impact-unavailable")).toBeVisible();
   await page.getByTestId("impact-cancel").click();
 
-  await page.getByTestId("thread-trace-open").click();
+  await (await conversationActions(page)).getByTestId("thread-trace-open").click();
   await expect(page.getByTestId("trace-overlay-drawer")).toBeVisible();
   await expect(page.getByTestId("conversation-run-detail")).toContainText("Read file");
   await page.getByTestId("trace-subagents-open").click();

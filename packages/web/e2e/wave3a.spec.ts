@@ -15,9 +15,14 @@ async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
   if ((await sidebar.getAttribute("class"))?.includes("is-open")) return;
-  await openMobileActions(page);
-  await page.getByTestId("workbench-sidebar-toggle").click();
+  await (await conversationActions(page)).getByTestId("workbench-sidebar-toggle").click();
   await expect(sidebar).toHaveClass(/is-open/);
+}
+
+async function conversationActions(page: Page) {
+  if (!isMobile()) return page.getByTestId("thread-header");
+  await openMobileActions(page);
+  return page.getByTestId("mobile-session-details-sheet");
 }
 
 async function revealThread(page: Page, id: string): Promise<void> {
@@ -44,18 +49,19 @@ test("shows the Group description, visual members, round progress and editable p
   await revealThread(page, "t2");
   await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
-  await expect(page.getByTestId("thread-group-description")).toHaveText("Review the diff before it ships");
   await expect(page.getByTestId("round-strip")).toBeVisible();
   await expect(page.getByTestId("round-progress")).toHaveText("1/2");
   await expect(page.getByTestId("round-strip")).toContainText("Ada");
 
-  await page.getByTestId("thread-members").click();
+  const actions = await conversationActions(page);
+  await expect(actions.getByTestId("thread-group-description")).toHaveText("Review the diff before it ships");
+  await actions.getByTestId("thread-members").click();
   await expect(page.getByTestId("thread-members-panel")).toBeVisible();
   await expect(page.getByTestId("group-member-member-ada")).toContainText("codex");
   await expect(page.getByTestId("group-member-member-lin")).toBeVisible();
   await page.getByTestId("group-member-close").click();
 
-  await page.getByTestId("thread-policy").click();
+  await (await conversationActions(page)).getByTestId("thread-policy").click();
   await expect(page.getByTestId("thread-policy-panel")).toBeVisible();
   await expect(page.getByTestId("group-policy-description")).toHaveValue("Review the diff before it ships");
   await expect(page.getByTestId("group-policy-roundtable-toggle")).toBeChecked();
@@ -78,7 +84,7 @@ test("starts from a Bot starter prompt and opens its edit panel", async ({ page,
   await page.locator('[data-test^="bot-starter-"]').first().click();
   await expect.poll(() => hasCall(hub, "turns.send")).toBe(true);
 
-  await page.getByTestId("thread-persona").click();
+  await (await conversationActions(page)).getByTestId("thread-persona").click();
   await expect(page.getByTestId("thread-persona-panel")).toBeVisible();
   await expect(page.getByTestId("bot-edit-name")).toHaveValue("Helper Bot");
   await expect(page.getByTestId("bot-edit-save")).toBeVisible();
