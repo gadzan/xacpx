@@ -6,9 +6,11 @@ import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 const props = withDefaults(defineProps<{
   items: readonly WorkItem[];
   events?: readonly ThreadEvent[];
+  members?: ReadonlyArray<{ id: string; name?: string }>;
   locale?: "en" | "zh";
 }>(), {
   events: () => [],
+  members: () => [],
   locale: "en",
 });
 
@@ -59,10 +61,22 @@ function stateLabel(item: WorkItem): string {
 }
 
 const pendingCount = computed(() => props.items.filter((item) => item.state !== "running").length);
+const memberNames = computed(() => {
+  const names = new Map<string, string>();
+  for (const member of props.members) {
+    const name = member.name?.trim();
+    if (name) names.set(member.id, name);
+  }
+  return names;
+});
+
+function memberLabel(item: WorkItem): string | undefined {
+  return item.memberId ? memberNames.value.get(item.memberId) : undefined;
+}
 </script>
 
 <template>
-  <section v-if="items.length" class="queue-strip" data-test="queue-strip" aria-live="polite">
+  <section v-if="pendingCount > 0" class="queue-strip" data-test="queue-strip" aria-live="polite">
     <header class="queue-strip-header">
       <Clock3 :size="13" aria-hidden="true" />
       <span>{{ labels.heading(pendingCount) }}</span>
@@ -77,8 +91,8 @@ const pendingCount = computed(() => props.items.filter((item) => item.state !== 
       >
         <span class="queue-state" :data-state="item.state">{{ stateLabel(item) }}</span>
         <span class="queue-preview">{{ previews.get(item.turnId) ?? labels.fallback }}</span>
-        <span v-if="item.memberId" class="queue-member" :title="item.memberId">
-          {{ item.memberId.slice(0, 10) }}
+        <span v-if="memberLabel(item)" class="queue-member" :title="memberLabel(item)">
+          {{ memberLabel(item) }}
         </span>
         <button
           v-if="item.state !== 'running'"

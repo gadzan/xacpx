@@ -204,6 +204,7 @@ describe("ThreadSidebar navigation", () => {
       expect(row.find('[data-test="agent-icon"]').exists()).toBe(true);
     }
     expect(wrapper.get('[data-test="thread-row-session-old"]').get('[data-test="agent-icon"]').attributes("data-driver")).toBe("codex");
+    expect(wrapper.get('[data-test="thread-row-session-docs"]').get('[data-test="agent-icon"]').attributes("data-driver")).toBe("claude");
     const sessionRow = wrapper.get('[data-test="thread-row-session-old"]');
     expect(sessionRow.findAll('[data-test="thread-row-menu"]')).toHaveLength(1);
     expect(sessionRow.find('[data-test="thread-pin-session-old"]').exists()).toBe(false);

@@ -45,4 +45,24 @@ describe("QueueStrip", () => {
     const wrapper = mount(QueueStrip, { props: { items: [] } });
     expect(wrapper.find('[data-test="queue-strip"]').exists()).toBe(false);
   });
+
+  it("renders nothing when the only work item is already running", () => {
+    const wrapper = mount(QueueStrip, {
+      props: { items: [item({ state: "running", memberId: "member-1" })] },
+    });
+    expect(wrapper.find('[data-test="queue-strip"]').exists()).toBe(false);
+  });
+
+  it("shows a readable member name and omits the raw internal member id", () => {
+    const wrapper = mount(QueueStrip, {
+      props: {
+        items: [item(), item({ id: "queue-2", turnId: "turn-running", state: "running", memberId: "mb_ffdebfe" })],
+        members: [{ id: "mb_ffdebfe", name: "Reviewer" }, { id: "mb_unused" }],
+      },
+    });
+
+    const running = wrapper.get('[data-test="queue-item-queue-2"]');
+    expect(running.text()).toContain("Reviewer");
+    expect(running.text()).not.toContain("mb_ffdebfe");
+  });
 });

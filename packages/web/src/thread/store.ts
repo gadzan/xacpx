@@ -841,8 +841,25 @@ export function createThreadEngine(client: ThreadClient) {
     return pane(scope)?.thread?.executionInstanceId ?? scope.instanceId;
   }
 
+  /** Resolve the brand driver for a Thread even when the runtime has not reported
+   *  executionDriver yet: the switch target (or profile) is the agent the user picked. */
+  function driverForThread(thread: Thread | null | undefined, instanceId?: string): string | undefined {
+    if (!thread) return undefined;
+    const executionDriver = thread.executionDriver?.trim();
+    if (executionDriver) return executionDriver;
+    const agentName = (thread.switchTarget?.agent ?? thread.profileId)?.trim();
+    if (!agentName) return undefined;
+    const executionInstanceId = thread.executionInstanceId ?? instanceId;
+    const agent = executionInstanceId
+      ? data.remoteAgents[executionInstanceId]?.find((entry) => entry.name === agentName)
+      : undefined;
+    return agent?.driver?.trim() || agentName;
+  }
+
   function driverFor(scope: ThreadScope): string | undefined {
-    return pane(scope)?.thread?.executionDriver;
+    const thread = pane(scope)?.thread
+      ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    return driverForThread(thread, scope.instanceId);
   }
 
   function modelsFor(scope: ThreadScope): ThreadRuntimeModels {
@@ -1989,6 +2006,7 @@ export function createThreadEngine(client: ThreadClient) {
     setPlugin,
     executionInstanceIdFor,
     driverFor,
+    driverForThread,
     modelsFor,
     capabilitiesFor,
     workspacesFor,
