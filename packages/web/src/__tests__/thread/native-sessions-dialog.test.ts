@@ -116,7 +116,9 @@ describe("ThreadDialog native session attach", () => {
       }),
     });
     const wrapper = await mountSession(store);
-    await wrapper.get('[data-test="thread-dialog-execution"]').setValue("i2");
+    await wrapper.get('[data-test="thread-dialog-execution"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="machine-option"][data-value="i2"]').trigger("mousedown");
     await flushPromises();
     await flushPromises();
     await wrapper.get('[data-test="thread-dialog-mode-attach"]').trigger("click");
@@ -160,7 +162,7 @@ describe("ThreadDialog native session attach", () => {
     await wrapper.get("form").trigger("submit");
     await wrapper.get("form").trigger("submit");
     expect(attachCalls).toBe(1);
-    expect((wrapper.get('[data-test="thread-dialog-execution"]').element as HTMLSelectElement).disabled).toBe(true);
+    expect((wrapper.get('[data-test="thread-dialog-execution"]').element as HTMLButtonElement).disabled).toBe(true);
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).disabled).toBe(true);
 
     await wrapper.setProps({ open: false });

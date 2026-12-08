@@ -85,8 +85,10 @@ test("creates a session from the unified dialog", async ({ page, hub }) => {
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
 
   await page.getByTestId("thread-dialog-title").fill("Fresh session");
-  await expect(page.getByTestId("thread-dialog-workspace").locator("option[value='w1']")).toBeAttached();
-  await page.getByTestId("thread-dialog-workspace").selectOption("w1");
+  const workspace = page.getByTestId("thread-dialog-workspace");
+  await workspace.click();
+  await page.locator('[data-test="workspace-option"][data-value="w1"]').click();
+  await expect(workspace).toHaveAttribute("data-selected", "w1");
   await page.getByTestId("thread-dialog-agent").fill("codex");
   await expect(page.getByTestId("thread-dialog-submit")).toBeEnabled();
   await page.getByTestId("thread-dialog-submit").click();
@@ -100,6 +102,33 @@ test("creates a session from the unified dialog", async ({ page, hub }) => {
     agent: "codex",
   });
   await expect(page.getByTestId("thread-row-t-new-3")).toBeAttached();
+});
+
+test("creates a Group from the visual Bot picker with the recommended defaults", async ({ page, hub }) => {
+  await boot(page);
+  hub.handle("threads.create", { kind: "direct", title: "Docs Bot", profileId: "bot-docs", agent: "codex" });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("thread-row-t1")).toBeAttached();
+
+  await showSidebar(page);
+  await page.getByTestId("sidebar-tab-bots").click();
+  await page.getByTestId("thread-create-group").first().click();
+  await expect(page.getByTestId("thread-dialog")).toBeVisible();
+
+  await page.getByTestId("thread-dialog-title").fill("Release crew");
+  await page.getByTestId("thread-dialog-member-bot-docs").click();
+  await expect(page.getByTestId("thread-dialog-members-count")).toHaveText(/1 selected|已选 1 个/);
+  await expect(page.getByTestId("thread-dialog-routing")).toContainText(/Lead \(Recommended\)|主理人（推荐）/);
+  await page.getByTestId("thread-dialog-submit").click();
+
+  await expect.poll(() => hasCall(hub, "participants.mutate")).toBe(true);
+  expect(hub.calls.find((call) => call.name === "participants.mutate")?.input).toMatchObject({ botId: "bot-docs" });
+  expect(hub.calls.find((call) => call.name === "policies.update")?.input).toMatchObject({
+    routing: "lead",
+    collaboration: "dispatch",
+    memory: "on",
+    isolation: "shared",
+  });
 });
 
 test("switches machine, agent and model without disturbing the split pane", async ({ page, hub }) => {

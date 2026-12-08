@@ -140,6 +140,50 @@ describe("avatar geometry and deterministic sampling", () => {
     expect(sampleAvatar({ ...completed, celebrate: true }, 0.35)).not.toEqual(sampleAvatar(completed, 0.35));
     expect(sampleAvatar({ ...completed, celebrate: true }, 2)).toEqual(sampleAvatar(completed, 2));
   });
+  it("reads while working: a rhythmic gaze sweep the still and idle poses never make", () => {
+    const working = { config, state: "working" as const, motion: true };
+    const still = { config, state: "working" as const, motion: false };
+    const gazeX = (target: { config: CharacterAvatarConfig; state: BotAvatarState; motion: boolean }, t: number) => {
+      const pose = sampleAvatar(target, t);
+      return (pose.eyes[0].x + pose.eyes[1].x) / 2;
+    };
+    const samples = (target: { config: CharacterAvatarConfig; state: BotAvatarState; motion: boolean }) =>
+      Array.from({ length: 40 }, (_, i) => gazeX(target, i * 0.06));
+    const span = (values: number[]) => Math.max(...values) - Math.min(...values);
+
+    const workingSpan = span(samples(working));
+    const idleSpan = span(samples({ config, state: "idle", motion: true }));
+    expect(workingSpan).toBeGreaterThan(0.8);
+    expect(workingSpan).toBeGreaterThan(idleSpan);
+    // Frozen (motion off, static, reduced motion) keeps the calm attentive pose.
+    expect(span(samples(still))).toBe(0);
+    // The sweep is rhythmic, not noise: one period later the gaze is back where it was
+    // (the couple of degrees the vertical focus settles by never move it sideways).
+    const period = 2.4;
+    expect(Math.abs(gazeX(working, 0.7) - gazeX(working, 0.7 + period))).toBeLessThan(0.01);
+    expect(Math.abs(gazeX(working, 4.3) - gazeX(working, 4.3 + period * 2))).toBeLessThan(0.01);
+  });
+  it("breathes and bobs while working, and holds perfectly still otherwise", () => {
+    const working = { config, state: "working" as const, motion: true };
+    const poses = Array.from({ length: 24 }, (_, i) => sampleAvatar(working, i * 0.11));
+    const lifts = poses.map((pose) => Number(pose.dy.toFixed(2)));
+    expect(new Set(lifts).size).toBeGreaterThan(4);
+    expect(Math.max(...lifts)).toBeGreaterThan(0.4);
+    expect(Math.min(...lifts)).toBeLessThan(-0.4);
+    // The breathing squashes the body with it, so the whole character moves as one.
+    expect(Math.min(...poses.map((pose) => pose.sy))).toBeLessThan(0.99);
+    expect(Math.max(...poses.map((pose) => pose.sx))).toBeGreaterThan(1.01);
+
+    for (const state of states) {
+      const still = sampleAvatar({ config, state, motion: false }, 3.2);
+      expect(still.dy).toBe(0);
+      expect(still.sx).toBe(1);
+      expect(still.sy).toBe(1);
+    }
+    // Streaming keeps its own fast flick instead of the working breath.
+    const streaming = Array.from({ length: 12 }, (_, i) => sampleAvatar({ config, state: "streaming", motion: true }, i * 0.1));
+    expect(Math.max(...streaming.map((pose) => Math.abs(pose.dy)))).toBe(0);
+  });
 });
 
 describe("avatar interrupted transitions", () => {

@@ -1076,6 +1076,7 @@ export default {
         states: "预览任务状态",
         hint: "仅用于预览，不会改变任务或保存设置。",
         sizes: "实际展示尺寸",
+        px: "{size} 像素",
       },
       motion: {
         title: "启用动画",

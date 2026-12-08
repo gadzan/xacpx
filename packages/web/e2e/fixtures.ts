@@ -241,6 +241,9 @@ export const test = base.extend<{ hub: MockHub }>({
               executionInstanceId: typeof input.executionInstanceId === "string" ? input.executionInstanceId : LOCAL,
               executionDriver: typeof input.agent === "string" ? input.agent : "codex",
               switchTarget: { agent: typeof input.agent === "string" ? input.agent : "codex" },
+              // A Bot is a `direct` Thread with a profile; the Group member picker
+              // reads that profile id, so the mock has to echo it like the daemon.
+              ...(kind === "direct" ? { profileId: String(input.profileId ?? input.botId ?? `bot-${threads.length + 1}`) } : {}),
             },
           );
           threads.unshift(thread);

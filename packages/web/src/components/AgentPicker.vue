@@ -4,6 +4,7 @@ import { Check, ChevronDown, Search } from "lucide-vue-next";
 import type { ThreadRemoteAgent } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import AgentIcon from "./AgentIcon.vue";
 
 export type AgentOption = ThreadRemoteAgent & {
   configured?: boolean;
@@ -57,6 +58,10 @@ const groups = computed(() => [
 ].filter((group) => group.agents.length > 0));
 const navigable = computed(() => groups.value.flatMap((group) => group.agents));
 const custom = computed(() => !!draft.value.trim() && !props.agents.some((agent) => agent.name === draft.value.trim()));
+const selectedAgent = computed(() => props.agents.find((agent) => agent.name === draft.value.trim()));
+/** The brand mark of the current value: a known Agent's driver, or whatever the reader
+ *  typed (an unknown driver falls back to the generic glyph). */
+const triggerDriver = computed(() => selectedAgent.value?.driver || draft.value.trim());
 
 function installedLabel(agent: AgentOption): string {
   const installed: unknown = agent.installed;
@@ -133,6 +138,7 @@ onBeforeUnmount(() => {
   <div class="relative min-w-0">
     <div class="relative">
       <Search v-if="dd.open" :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-muted" />
+      <AgentIcon v-else-if="triggerDriver" :driver="triggerDriver" :size="16" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
       <input
         :ref="(el) => (dd.trigger = el as HTMLElement | null)"
         :data-test="dataTest"
@@ -144,7 +150,7 @@ onBeforeUnmount(() => {
         :aria-label="t('agent')"
         :placeholder="t('agent')"
         class="h-9 w-full rounded-input border border-hairline bg-bg/60 pr-9 text-sm text-fg outline-none transition-colors placeholder:text-fg-muted hover:border-hairline-strong focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
-        :class="dd.open ? 'pl-8' : 'pl-3'"
+        :class="dd.open ? 'pl-8' : triggerDriver ? 'pl-9' : 'pl-3'"
         @focus="open"
         @click="open"
         @input="input"
@@ -187,6 +193,7 @@ onBeforeUnmount(() => {
           :class="agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg'"
           @mousedown.prevent="choose(agent.name)"
         >
+          <AgentIcon :driver="agent.driver || agent.name" :size="18" class="shrink-0" />
           <span class="min-w-0 flex-1">
             <span class="block truncate">{{ agent.name }}</span>
             <span class="block truncate font-mono text-xs text-fg-muted">{{ agent.driver }}</span>

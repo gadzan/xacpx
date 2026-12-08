@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { flushPromises, mount } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
 import ModelPicker from "../../components/ModelPicker.vue";
-import SelectMenu from "../../components/SelectMenu.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/transport";
 import {
@@ -14,6 +13,14 @@ import {
   makeThread,
   makeWorkspace,
 } from "./helpers";
+
+/** Open a `<SelectMenu>` and activate one of its rows, the way a reader does. */
+async function chooseOption(wrapper: VueWrapper, trigger: string, option: string, value: string): Promise<void> {
+  await wrapper.get(`[data-test="${trigger}"]`).trigger("click");
+  await flushPromises();
+  await wrapper.get(`[data-test="${option}"][data-value="${value}"]`).trigger("mousedown");
+  await flushPromises();
+}
 
 function setup(options: { group?: boolean } = {}) {
   const agentsByMachine: Record<string, Array<{ name: string; driver: string; workspaces?: string[] }>> = {
@@ -31,6 +38,12 @@ function setup(options: { group?: boolean } = {}) {
       workspaces: (input as { executionInstanceId?: string }).executionInstanceId === "i2"
         ? [makeWorkspace("rw1")]
         : [makeWorkspace("w1")],
+    }),
+    "threads.list": () => ({
+      items: [
+        makeThread({ id: "bot-a", kind: "direct", title: "Alpha", profileId: "bot-a" }),
+        makeThread({ id: "bot-b", kind: "direct", title: "Beta", profileId: "bot-b" }),
+      ],
     }),
     "runtime.models.get": () => ({
       models: [{ modelId: "m1", name: "One" }, { modelId: "m2", name: "Two" }],
@@ -73,7 +86,7 @@ describe("ThreadDialog", () => {
     const { fake, wrapper } = await mountDialog("session");
 
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
-    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
 
     await wrapper.get('[data-test="thread-dialog-title"]').setValue("Fresh session");
     await wrapper.get('[data-test="thread-dialog-model"]').setValue("m2");
@@ -128,7 +141,6 @@ describe("ThreadDialog", () => {
     await flushPromises();
 
     await wrapper.get('[data-test="thread-dialog-model"]').setValue("codex-picked");
-    await wrapper.get('[data-test="thread-dialog-effort"]').setValue("high");
     const agentInput = wrapper.get('[data-test="thread-dialog-agent"]');
     await agentInput.trigger("focus");
     await agentInput.setValue("claude");
@@ -136,7 +148,7 @@ describe("ThreadDialog", () => {
     await flushPromises();
 
     expect(wrapper.findComponent(ModelPicker).props("modelValue")).toBe("");
-    expect(wrapper.findComponent(SelectMenu).props("modelValue")).toBe("");
+    expect(wrapper.get('[data-test="thread-dialog-effort"]').attributes("data-selected")).toBe("");
     expect(wrapper.findComponent(ModelPicker).props("models")).toEqual([{ modelId: "claude-fast", name: "Claude fast" }]);
 
     slowModels.resolve({ models: [{ modelId: "codex-slow", name: "Codex slow" }] });
@@ -147,12 +159,12 @@ describe("ThreadDialog", () => {
   it("keeps remote agent and workspace selection isolated to the execution machine", async () => {
     const { fake, wrapper } = await mountDialog("session");
 
-    await wrapper.get('[data-test="thread-dialog-execution"]').setValue("i2");
+    await chooseOption(wrapper, "thread-dialog-execution", "machine-option", "i2");
     await flushPromises();
     await flushPromises();
 
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("remote-agent");
-    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("rw1");
+    expect(wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("rw1");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
@@ -170,16 +182,20 @@ describe("ThreadDialog", () => {
   it("stores direct persona fields through the settings seam", async () => {
     const { fake, wrapper } = await mountDialog("direct");
 
-    await wrapper.get('[data-test="thread-dialog-bot"]').setValue("bot-1");
     await wrapper.get('[data-test="thread-dialog-persona"]').setValue("Reviewer");
+    await wrapper.get('[data-test="thread-dialog-avatar-edit"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="avatar-preset-curious"]').trigger("click");
+    await wrapper.get('[data-test="thread-dialog-avatar-done"]').trigger("click");
     await wrapper.get('[data-test="thread-dialog-instructions"]').setValue("Be precise.");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
-    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toMatchObject({
+    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toEqual({
+      instanceId: "i1",
       kind: "direct",
-      botId: "bot-1",
+      agent: "codex",
+      workspace: "w1",
     });
     expect(fake.calls.find((call) => call.name === "threads.update")?.input).toEqual({
       instanceId: "i1",
@@ -195,15 +211,17 @@ describe("ThreadDialog", () => {
   it("adds group members and applies the collaboration policy", async () => {
     const { fake, wrapper } = await mountDialog("group");
 
-    await wrapper.get('[data-test="thread-dialog-group"]').setValue("group-1");
-    await wrapper.get('[data-test="thread-dialog-members"]').setValue("bot-a, bot-b");
-    await wrapper.get('[data-test="thread-dialog-routing"]').setValue("automatic");
+    await wrapper.get('[data-test="thread-dialog-member-bot-a"]').trigger("click");
+    await wrapper.get('[data-test="thread-dialog-member-bot-b"]').trigger("click");
+    await chooseOption(wrapper, "thread-dialog-routing", "routing-option", "automatic");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
-    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toMatchObject({
+    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toEqual({
+      instanceId: "i1",
       kind: "group",
-      groupId: "group-1",
+      agent: "codex",
+      workspace: "w1",
     });
     const additions = fake.calls.filter((call) => call.name === "participants.mutate");
     expect(additions.map((call) => call.input)).toEqual([
@@ -212,9 +230,9 @@ describe("ThreadDialog", () => {
     ]);
     expect(fake.calls.find((call) => call.name === "policies.update")?.input).toMatchObject({
       routing: "automatic",
-      collaboration: "roundtable",
+      collaboration: "dispatch",
       memory: "on",
-      isolation: "worktree",
+      isolation: "shared",
     });
   });
 
@@ -235,7 +253,7 @@ describe("ThreadDialog", () => {
     await flushPromises();
 
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
-    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
     expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
     expect((wrapper.get('[data-test="thread-dialog-submit"]').element as HTMLButtonElement).disabled).toBe(false);
   });
@@ -255,7 +273,7 @@ describe("ThreadDialog", () => {
     await flushPromises();
     await flushPromises();
 
-    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
     expect(wrapper.text()).toContain("remote agent discovery is unavailable");
   });
 });

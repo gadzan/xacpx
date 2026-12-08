@@ -39,6 +39,31 @@ describe("AgentPicker", () => {
     await input.trigger("blur");
     expect(wrapper.emitted("commit")).toBeUndefined();
   });
+
+  it("marks every Agent row, and the closed field, with that Agent's own logo", async () => {
+    const wrapper = mount(AgentPicker, {
+      props: {
+        modelValue: "codex",
+        agents: [
+          { name: "codex", driver: "codex", configured: true },
+          { name: "claude", driver: "claude", configured: true },
+        ],
+        locale: "en",
+      },
+    });
+    // Closed: the field carries the valuable mark, not a magnifier.
+    const closed = wrapper.get('[data-test="agent-picker"]').element.parentElement!;
+    const triggerMark = closed.querySelector('[data-test="agent-icon"]');
+    expect(triggerMark?.getAttribute("data-driver")).toBe("codex");
+    expect(closed.querySelector(".lucide-search")).toBeNull();
+
+    await wrapper.get('[data-test="agent-picker"]').trigger("focus");
+    await flushPromises();
+    // Open: the field swaps the mark for the search glyph, and each row has its own.
+    expect(closed.querySelector('[data-test="agent-icon"]')).toBeNull();
+    expect(wrapper.find('[data-test="agent-option-codex"]').get('[data-test="agent-icon"]').attributes("data-driver")).toBe("codex");
+    expect(wrapper.find('[data-test="agent-option-claude"]').get('[data-test="agent-icon"]').attributes("data-driver")).toBe("claude");
+  });
 });
 
 describe("ModelPicker", () => {
@@ -175,5 +200,23 @@ describe("SelectMenu", () => {
     expect(wrapper.find('[data-test="select-menu-search"]').exists()).toBe(true);
     await wrapper.get('[data-test="effort-option"][data-value="e3"]').trigger("mousedown");
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["e3"]);
+  });
+
+  it("localizes its empty state and its placeholder, and keeps the capped in-panel scroll", async () => {
+    const zh = mount(SelectMenu, {
+      props: { modelValue: "", groups: [], ariaLabel: "模型", locale: "zh" },
+    });
+    await zh.get("button").trigger("click");
+    await flushPromises();
+    expect(zh.get("button").text()).toContain("请选择…");
+    expect(zh.text()).toContain("没有匹配项");
+    const panel = zh.get('[data-dd-panel]');
+    expect(panel.classes()).toEqual(expect.arrayContaining(["max-h-80", "overflow-y-auto", "thin-scroll"]));
+    expect((panel.element as HTMLElement).style.maxHeight).toBe("320px");
+
+    const en = mount(SelectMenu, { props: { modelValue: "", groups: [], locale: "en" } });
+    await en.get("button").trigger("click");
+    await flushPromises();
+    expect(en.text()).toContain("No matches");
   });
 });

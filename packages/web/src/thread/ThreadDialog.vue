@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
-import { LoaderCircle, Search, X } from "lucide-vue-next";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { ArrowLeft, Check, Info, LoaderCircle, Search, Shuffle, Sparkles, X } from "lucide-vue-next";
 import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels } from "./store";
 import { useThreadStore } from "./store";
@@ -10,9 +10,13 @@ import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
 import ModelPicker from "../components/ModelPicker.vue";
 import SelectMenu, { type SelectGroup } from "../components/SelectMenu.vue";
+import BotAvatar from "../components/BotAvatar.vue";
 import BotAvatarEditor from "../components/BotAvatarEditor.vue";
-import { rememberThreadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
-import type { BotAvatarConfig } from "../lib/bot-avatar/types";
+import Tooltip from "../components/Tooltip.vue";
+import { rememberThreadAvatar, threadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
+import type { BotAvatarConfig, ExpressionId } from "../lib/bot-avatar/types";
+import { randomCharacterAvatar } from "../lib/bot-avatar/catalog";
+import { threadProfileId } from "../lib/bot-group-api";
 import { rpcUnavailable } from "../lib/attachments";
 import PluginSlot from "./PluginSlot.vue";
 import {
@@ -39,6 +43,17 @@ const emit = defineEmits<{
   created: [payload: { thread: Thread; scope: ThreadScope }];
 }>();
 
+/** The expressions a fresh Bot opens with: warm, readable faces, never the angry or
+ *  frightened ones a brand-new conversation should not start on. */
+const FRIENDLY_EXPRESSIONS: readonly ExpressionId[] = [
+  "neutre", "attentif", "curieux", "heureux", "fier", "timide", "surpris", "excite",
+];
+const PERSONA_EXAMPLE_KEYS = [
+  "personaExample1", "personaExample2", "personaExample3", "personaExample4", "personaExample5",
+] as const satisfies readonly ThreadTextKey[];
+/** One persona example every 3.5 s: long enough to read, short enough to notice. */
+const PERSONA_ROTATE_MS = 3500;
+
 const store: ThreadEngine = props.store ?? useThreadStore();
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const instanceId = ref(props.instanceId ?? "");
@@ -51,15 +66,23 @@ const workspaceId = ref("");
 const botId = ref("");
 const groupId = ref("");
 const memberIds = ref("");
+const selectedMembers = ref<string[]>([]);
+const memberSearch = ref("");
+const memberCandidates = ref<Array<{ thread: Thread; profileId: string }>>([]);
+const membersLoading = ref(false);
 const persona = ref("");
 const avatar = ref<BotAvatarConfig | undefined>();
 const avatarPreviewState = ref<BotAvatarState>("idle");
+const avatarView = ref(false);
 const instructions = ref("");
+const hostConfig = ref<{ hostMode?: string; defaultInstanceId?: string }>({});
+const personaFocused = ref(false);
+const personaExample = ref(0);
 const policy = reactive<Policy>({
   routing: "lead",
-  collaboration: "roundtable",
+  collaboration: "dispatch",
   memory: "on",
-  isolation: "worktree",
+  isolation: "shared",
 });
 const loading = ref(false);
 const loadingModels = ref(false);
@@ -85,6 +108,9 @@ let attachEpoch = 0;
 let suppressSelectionWatch = false;
 let modelProbeEpoch = 0;
 let refreshEpoch = 0;
+let memberEpoch = 0;
+let initializeEpoch = 0;
+let personaTimer: ReturnType<typeof setInterval> | undefined;
 
 const targetInstance = computed(() => instanceId.value || props.instanceId || "");
 const effectiveInstance = computed(() => executionInstanceId.value || targetInstance.value);
@@ -97,6 +123,61 @@ const machineOptions = computed(() => {
 const onlineMachines = computed(() =>
   new Set(store.data.remoteInstances.filter((instance) => instance.online).map((instance) => instance.instanceId)),
 );
+/** The daemon's own instance, and only when this host really runs in local mode: a
+ *  Relay workbench drives remote machines, so nothing there is "this computer". */
+const localInstanceId = computed(() => {
+  if (hostConfig.value.hostMode !== "local") return "";
+  return hostConfig.value.defaultInstanceId?.trim()
+    || targetInstance.value
+    || store.data.remoteInstances[0]?.instanceId
+    || "";
+});
+const machineLabel = (id: string) => `${displayInstanceName(store, id)}${id && id === localInstanceId.value ? t("localMachineTag") : ""}`;
+const machineGroups = computed<SelectGroup[]>(() => [{
+  options: machineOptions.value.map((id) => ({
+    value: id,
+    label: machineLabel(id),
+    testId: "machine-option",
+    disabled: !onlineMachines.value.has(id) && id !== targetInstance.value,
+  })),
+}]);
+const instanceGroups = computed<SelectGroup[]>(() => [{
+  options: machineOptions.value.map((id) => ({
+    value: id,
+    label: machineLabel(id),
+    testId: "instance-option",
+  })),
+}]);
+const workspaceGroups = computed<SelectGroup[]>(() => [{
+  options: workspaceOptions.value.map((tool) => ({ value: tool.id, label: tool.name, sub: tool.cwd, testId: "workspace-option" })),
+}]);
+const routingGroups = computed<SelectGroup[]>(() => [{
+  options: [
+    { value: "lead", label: t("routingLeadRecommended"), testId: "routing-option" },
+    { value: "automatic", label: t("routingAutomatic"), testId: "routing-option" },
+    { value: "manual", label: t("routingManual"), testId: "routing-option" },
+  ],
+}]);
+const collaborationGroups = computed<SelectGroup[]>(() => [{
+  options: [
+    { value: "none", label: t("collaborationNone"), testId: "collaboration-option" },
+    { value: "roundtable", label: t("collaborationRoundtable"), testId: "collaboration-option" },
+    { value: "dispatch", label: t("collaborationDispatch"), testId: "collaboration-option" },
+  ],
+}]);
+const memoryGroups = computed<SelectGroup[]>(() => [{
+  options: [
+    { value: "on", label: t("memoryOn"), testId: "memory-option" },
+    { value: "off", label: t("memoryOff"), testId: "memory-option" },
+  ],
+}]);
+const isolationGroups = computed<SelectGroup[]>(() => [{
+  options: [
+    { value: "shared", label: t("isolationShared"), testId: "isolation-option" },
+    { value: "dedicated", label: t("isolationDedicated"), testId: "isolation-option" },
+    { value: "worktree", label: t("isolationWorktree"), testId: "isolation-option" },
+  ],
+}]);
 const workspaces = computed(() => workspaceOptions.value);
 const models = computed<ThreadRuntimeModels>(() => modelOptions.value);
 const efforts = computed(() => effortOptions.value);
@@ -111,6 +192,25 @@ const effortGroups = computed<SelectGroup[]>(() => [{
 const isGroup = computed(() => props.kind === "group");
 const isDirect = computed(() => props.kind === "direct");
 const canAttachNative = computed(() => props.kind === "session");
+/** The instance is a property of the window that opened the dialog; a single-machine
+ *  host has nothing to choose, so the field becomes a label in the header instead. */
+const instanceLocked = computed(() => Boolean(props.instanceId));
+const showInstanceSelect = computed(() => !instanceLocked.value && machineOptions.value.length > 1);
+const showInstanceBadge = computed(() => !showInstanceSelect.value && Boolean(targetInstance.value));
+const nameLabel = computed(() => (isDirect.value ? t("botName") : isGroup.value ? t("groupName") : t("title")));
+const namePlaceholder = computed(() => (isDirect.value ? t("botNamePlaceholder") : isGroup.value ? t("groupNamePlaceholder") : t("titlePlaceholder")));
+const personaExamples = computed(() => PERSONA_EXAMPLE_KEYS.map((key) => t(key)));
+const personaPlaceholder = computed(() =>
+  persona.value ? "" : personaExamples.value[personaExample.value % personaExamples.value.length] ?? "",
+);
+const filteredMembers = computed(() => {
+  const needle = memberSearch.value.trim().toLowerCase();
+  if (!needle) return memberCandidates.value;
+  return memberCandidates.value.filter((entry) =>
+    (entry.thread.title || entry.profileId).toLowerCase().includes(needle)
+    || memberAgentLabel(entry.thread).toLowerCase().includes(needle));
+});
+const showMemberSearch = computed(() => memberCandidates.value.length > 5);
 const filteredNativeSessions = computed(() =>
   nativeSessions.value.filter((session) => nativeSessionMatches(session, nativeSearch.value)),
 );
@@ -140,7 +240,40 @@ const canCreate = computed(() =>
     : Boolean(targetInstance.value && agent.value.trim() && workspaceId.value.trim() && !submitting.value),
 );
 
+function filled(key: ThreadTextKey, value: string | number): string {
+  return t(key).replace("{count}", String(value)).replace("{size}", String(value));
+}
+
+function memberAgentLabel(thread: Thread): string {
+  return thread.executionDriver || thread.switchTarget?.agent || threadProfileId(thread) || "";
+}
+
+function stopPersonaRotation(): void {
+  if (personaTimer === undefined) return;
+  clearInterval(personaTimer);
+  personaTimer = undefined;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** Cycle the Persona examples while the field is empty, and stop the moment a reader
+ *  starts typing into it: text under a caret must never change on its own. */
+function startPersonaRotation(): void {
+  stopPersonaRotation();
+  personaExample.value = 0;
+  if (!isDirect.value || prefersReducedMotion()) return;
+  personaTimer = setInterval(() => {
+    if (persona.value.trim() || personaFocused.value) return;
+    personaExample.value = (personaExample.value + 1) % personaExamples.value.length;
+  }, PERSONA_ROTATE_MS);
+}
+
 function resetDraft(): void {
+  stopPersonaRotation();
   title.value = "";
   agent.value = "";
   model.value = "";
@@ -149,9 +282,15 @@ function resetDraft(): void {
   botId.value = "";
   groupId.value = "";
   memberIds.value = "";
+  selectedMembers.value = [];
+  memberSearch.value = "";
+  memberCandidates.value = [];
+  membersLoading.value = false;
+  memberEpoch++;
   persona.value = "";
-  avatar.value = undefined;
+  avatar.value = props.kind === "direct" ? randomCharacterAvatar(FRIENDLY_EXPRESSIONS) : undefined;
   avatarPreviewState.value = "idle";
+  avatarView.value = false;
   instructions.value = "";
   createdThread.value = null;
   modelOptions.value = [];
@@ -173,10 +312,74 @@ function resetDraft(): void {
   submitting.value = false;
   loadingModels.value = false;
   policy.routing = "lead";
-  policy.collaboration = "roundtable";
+  policy.collaboration = "dispatch";
   policy.memory = "on";
-  policy.isolation = "worktree";
+  policy.isolation = "shared";
   error.value = null;
+}
+
+function shuffleAvatar(): void {
+  avatar.value = randomCharacterAvatar(FRIENDLY_EXPRESSIONS);
+  avatarPreviewState.value = "idle";
+}
+
+function openAvatarView(): void {
+  avatarView.value = true;
+}
+
+function closeAvatarView(): void {
+  avatarView.value = false;
+}
+
+function groupCandidates(instance: string): Array<{ thread: Thread; profileId: string }> {
+  return store.threadsForKinds(instance, ["direct"])
+    .filter((thread) => thread.status !== "deleted")
+    .map((thread) => ({ thread, profileId: threadProfileId(thread) }))
+    .filter((entry): entry is { thread: Thread; profileId: string } => Boolean(entry.profileId));
+}
+
+async function loadMemberCandidates(): Promise<void> {
+  const epoch = ++memberEpoch;
+  const account = store.accountEpoch();
+  const instance = targetInstance.value;
+  if (!instance) {
+    memberCandidates.value = [];
+    membersLoading.value = false;
+    return;
+  }
+  const cached = groupCandidates(instance);
+  memberCandidates.value = cached;
+  if (cached.length) {
+    membersLoading.value = false;
+    return;
+  }
+  membersLoading.value = true;
+  try {
+    await store.loadThreads({ instanceId: instance, kind: "direct", limit: 100 }).catch(() => undefined);
+  } finally {
+    if (epoch === memberEpoch && account === store.accountEpoch()) {
+      memberCandidates.value = groupCandidates(instance);
+      membersLoading.value = false;
+    }
+  }
+}
+
+function toggleMember(profileId: string): void {
+  selectedMembers.value = selectedMembers.value.includes(profileId)
+    ? selectedMembers.value.filter((id) => id !== profileId)
+    : [...selectedMembers.value, profileId];
+  memberIds.value = selectedMembers.value.join(", ");
+}
+
+function onInstanceChange(next: string): void {
+  if (next === instanceId.value) return;
+  instanceId.value = next;
+  executionInstanceId.value = next;
+  selectedMembers.value = [];
+  memberIds.value = "";
+  memberSearch.value = "";
+  memberCandidates.value = [];
+  if (isGroup.value) void loadMemberCandidates();
 }
 
 async function loadModels(): Promise<void> {
@@ -396,32 +599,48 @@ async function attachNativeSession(): Promise<void> {
 }
 
 async function initialize(): Promise<void> {
+  const dialogEpoch = ++initializeEpoch;
   resetDraft();
   loading.value = true;
+  startPersonaRotation();
+  const host = await store.client.config?.().catch(() => undefined);
+  if (dialogEpoch !== initializeEpoch) return;
+  hostConfig.value = host ?? {};
   try {
     await store.loadRemoteInstances(true);
+    if (dialogEpoch !== initializeEpoch) return;
     if (!instanceId.value) instanceId.value = props.instanceId ?? store.data.remoteInstances[0]?.instanceId ?? "";
     executionInstanceId.value = instanceId.value;
     await refreshTarget(true);
+    if (dialogEpoch !== initializeEpoch) return;
+    if (isGroup.value) void loadMemberCandidates();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    loading.value = false;
+    if (dialogEpoch === initializeEpoch) loading.value = false;
   }
 }
 
 onMounted(() => { void ensureInstanceNames(store); });
+onBeforeUnmount(() => { stopPersonaRotation(); });
 
 watch(() => props.open, (open) => {
   if (open) void initialize();
   else {
+    initializeEpoch++;
     attachEpoch++;
     nativeEpoch++;
+    memberEpoch++;
+    stopPersonaRotation();
   }
 }, { immediate: true });
 
 watch(executionInstanceId, (value, previous) => {
   if (props.open && previous && value !== previous) void refreshTarget(false);
+});
+
+watch(targetInstance, () => {
+  if (props.open && isGroup.value) void loadMemberCandidates();
 });
 
 watch(workspaceId, () => {
@@ -542,7 +761,10 @@ function setDraft(patch: ThreadDraftPatch): void {
   if (patch.title !== undefined) title.value = patch.title;
   if (patch.botId !== undefined) botId.value = patch.botId;
   if (patch.groupId !== undefined) groupId.value = patch.groupId;
-  if (patch.memberIds !== undefined) memberIds.value = patch.memberIds;
+  if (patch.memberIds !== undefined) {
+    memberIds.value = patch.memberIds;
+    selectedMembers.value = parseMemberIds();
+  }
   if (patch.persona !== undefined) persona.value = patch.persona;
   if (patch.instructions !== undefined) instructions.value = patch.instructions;
   if (patch.avatar !== undefined) avatar.value = patch.avatar;
@@ -571,6 +793,10 @@ const overrideContext = computed(() => ({
     policy: { ...policy },
   },
   mode: mode.value,
+  avatarView: avatarView.value,
+  members: selectedMembers.value,
+  memberCandidates: memberCandidates.value.map((entry) => entry.profileId),
+  loadingMembers: membersLoading.value,
   canCreate: canCreate.value,
   loading: loading.value,
   submitting: submitting.value,
@@ -589,6 +815,10 @@ const overrideContext = computed(() => ({
   attachNativeSession,
   setMode: (next: typeof mode.value) => { mode.value = next; },
   setDraft,
+  shuffleAvatar,
+  openAvatarView,
+  closeAvatarView,
+  toggleMember,
 }));
 const overrideContextKey = computed(() => JSON.stringify({
   open: props.open,
@@ -601,6 +831,8 @@ const overrideContextKey = computed(() => JSON.stringify({
   workspaceId: workspaceId.value,
   title: title.value,
   mode: mode.value,
+  avatarView: avatarView.value,
+  members: selectedMembers.value,
   loading: loading.value,
   submitting: submitting.value,
   error: error.value,
@@ -616,211 +848,370 @@ const overrideContextKey = computed(() => JSON.stringify({
   <div v-if="open" class="thread-dialog-backdrop" data-test="thread-dialog" @click.self="close" @keydown.esc="close">
     <section class="thread-dialog" role="dialog" aria-modal="true" :aria-label="t('newThreadAria')">
       <header class="thread-dialog-header">
-        <div>
+        <div class="thread-dialog-heading">
           <p class="thread-dialog-eyebrow">{{ dialogEyebrow }}</p>
-          <h2 class="thread-dialog-title">{{ dialogTitle }}</h2>
+          <div class="thread-dialog-title-row">
+            <h2 class="thread-dialog-title">{{ dialogTitle }}</h2>
+            <span
+              v-if="showInstanceBadge"
+              class="thread-dialog-instance"
+              data-test="thread-dialog-instance-badge"
+              :data-instance-id="targetInstance"
+              :title="targetInstance"
+            >{{ machineLabel(targetInstance) }}</span>
+          </div>
         </div>
-        <button type="button" class="thread-dialog-close" data-test="thread-dialog-close" aria-label="Close" :disabled="submitting" @click="close">
+        <button type="button" class="thread-dialog-close" data-test="thread-dialog-close" :aria-label="t('cancel')" :disabled="submitting" @click="close">
           <X :size="18" />
         </button>
       </header>
 
-      <form class="thread-dialog-body" @submit.prevent="submit">
-        <p v-if="error" class="thread-dialog-error" role="alert">{{ error }}</p>
+      <form class="thread-dialog-form" @submit.prevent="submit">
+        <div class="thread-dialog-body thin-scroll">
+          <p v-if="error" class="thread-dialog-error" role="alert">{{ error }}</p>
 
-        <div v-if="canAttachNative" class="thread-dialog-modes" role="tablist" :aria-label="t('attachNativeTitle')">
-          <button
-            type="button"
-            role="tab"
-            data-test="thread-dialog-mode-create"
-            :aria-selected="mode === 'create'"
-            :class="{ 'is-active': mode === 'create' }"
-            :disabled="submitting"
-            @click="mode = 'create'"
-          >{{ t('createMode') }}</button>
-          <button
-            type="button"
-            role="tab"
-            data-test="thread-dialog-mode-attach"
-            :aria-selected="mode === 'attach'"
-            :class="{ 'is-active': mode === 'attach' }"
-            :disabled="submitting"
-            @click="mode = 'attach'"
-          >{{ t('attachMode') }}</button>
-        </div>
-
-        <label class="thread-field">
-          <span>{{ t('instance') }}</span>
-          <select v-model="instanceId" data-test="thread-dialog-instance" :disabled="Boolean(props.instanceId) || submitting" @change="executionInstanceId = instanceId">
-            <option v-for="id in machineOptions" :key="id" :value="id" :title="id">{{ displayInstanceName(store, id) }}</option>
-          </select>
-        </label>
-
-        <label class="thread-field">
-          <span>{{ t('executionMachine') }}</span>
-          <select v-model="executionInstanceId" data-test="thread-dialog-execution" :disabled="submitting">
-            <option v-for="id in machineOptions" :key="id" :value="id" :title="id" :disabled="!onlineMachines.has(id) && id !== targetInstance">
-              {{ displayInstanceName(store, id) }}
-            </option>
-          </select>
-        </label>
-
-        <div class="thread-field">
-          <span>{{ t('agent') }}</span>
-          <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
-        </div>
-
-        <label class="thread-field">
-          <span>{{ t('workspace') }}</span>
-          <select v-model="workspaceId" data-test="thread-dialog-workspace" :disabled="submitting">
-            <option value="" disabled>{{ t('selectWorkspace') }}</option>
-            <option v-for="workspace in workspaces" :key="workspace.id" :value="workspace.id">{{ workspace.name }} — {{ workspace.cwd }}</option>
-          </select>
-        </label>
-
-        <section v-if="mode === 'attach'" class="thread-native-sessions" data-test="thread-native-sessions">
-          <p class="thread-native-hint">{{ t('attachNativeHint') }}</p>
-          <label class="thread-native-search">
-            <Search :size="14" aria-hidden="true" />
-            <input
-              v-model="nativeSearch"
-              type="search"
-              data-test="thread-native-search"
-              :placeholder="t('attachNativeSearch')"
-              :aria-label="t('attachNativeSearch')"
-              :disabled="submitting"
+          <section v-if="avatarView" class="thread-avatar-view" data-test="thread-dialog-avatar-view">
+            <p class="thread-avatar-hint">{{ t('avatarEditorHint') }}</p>
+            <BotAvatarEditor
+              v-model="avatar"
+              :driver="agent"
+              :name="title"
+              :preview-state="avatarPreviewState"
+              @update:preview-state="avatarPreviewState = $event"
             />
-          </label>
-          <p v-if="nativeUnavailable" class="thread-native-note" data-test="thread-native-unavailable">
-            {{ t('attachNativeUnavailable') }}
-          </p>
-          <p v-else-if="nativeUnsupported" class="thread-native-note" data-test="thread-native-unsupported">
-            {{ t('attachNativeUnsupported') }}
-          </p>
-          <p v-else-if="nativeError" class="thread-native-note is-error" role="alert">{{ nativeError }}</p>
-          <p v-else-if="nativeLoading" class="thread-native-note" role="status">
-            <LoaderCircle :size="14" class="spinning" /> {{ t('attachNativeLoading') }}
-          </p>
-          <p v-else-if="!filteredNativeSessions.length" class="thread-native-note" data-test="thread-native-empty">
-            {{ t('attachNativeEmpty') }}
-          </p>
-          <ul v-else class="thread-native-list" data-test="thread-native-list">
-            <li v-for="session in filteredNativeSessions" :key="session.sessionId">
+          </section>
+
+          <template v-else>
+            <div v-if="canAttachNative" class="thread-dialog-modes" role="tablist" :aria-label="t('attachNativeTitle')">
               <button
                 type="button"
-                class="thread-native-item"
-                :class="{ 'is-selected': selectedNative === session.sessionId }"
-                :aria-pressed="selectedNative === session.sessionId"
+                role="tab"
+                data-test="thread-dialog-mode-create"
+                :aria-selected="mode === 'create'"
+                :class="{ 'is-active': mode === 'create' }"
                 :disabled="submitting"
-                :data-test="`thread-native-session-${session.sessionId}`"
-                @click="selectedNative = session.sessionId"
-              >
-                <span class="thread-native-item-title">{{ session.title || session.sessionId }}</span>
-                <span v-if="session.summary" class="thread-native-item-summary">{{ session.summary }}</span>
-                <span class="thread-native-item-meta">
-                  <span v-if="session.updatedAt">{{ formatNativeSessionTime(session.updatedAt, locale === 'zh' ? 'zh' : 'en') }}</span>
-                  <span v-if="session.cwd" :title="session.cwd">{{ session.cwd }}</span>
-                  <span v-if="session.attachedThreadId" class="thread-native-attached">{{ t('attachNativeAttached') }}</span>
-                </span>
-              </button>
-            </li>
-          </ul>
-          <button
-            v-if="nativeNextCursor && !nativeLoading"
-            type="button"
-            class="thread-native-more"
-            data-test="thread-native-more"
-            :disabled="submitting"
-            @click="loadNativeSessions(nativeNextCursor)"
-          >{{ t('loadMore') }}</button>
-        </section>
+                @click="mode = 'create'"
+              >{{ t('createMode') }}</button>
+              <button
+                type="button"
+                role="tab"
+                data-test="thread-dialog-mode-attach"
+                :aria-selected="mode === 'attach'"
+                :class="{ 'is-active': mode === 'attach' }"
+                :disabled="submitting"
+                @click="mode = 'attach'"
+              >{{ t('attachMode') }}</button>
+            </div>
 
-        <div class="thread-field-grid">
-          <div class="thread-field">
-            <span>{{ t('model') }}</span>
-            <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" :disabled="submitting" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
-          </div>
-          <div class="thread-field">
-            <span>{{ t('effort') }}</span>
-            <SelectMenu v-if="efforts.length" v-model="effort" :groups="effortGroups" :disabled="submitting" data-test="thread-dialog-effort" :aria-label="t('effort')" />
-            <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" :disabled="submitting" />
-          </div>
+            <section v-if="isDirect" class="thread-card thread-identity" data-test="thread-dialog-identity">
+              <div class="thread-identity-avatar">
+                <BotAvatar
+                  :avatar="avatar"
+                  :driver="agent"
+                  :name="title"
+                  :size="64"
+                  :state="avatarPreviewState"
+                  follow
+                  preview
+                />
+              </div>
+              <div class="thread-identity-body">
+                <label class="thread-field">
+                  <span class="thread-label">{{ t('botName') }}</span>
+                  <input v-model="title" data-test="thread-dialog-title" maxlength="500" :placeholder="namePlaceholder" :disabled="submitting" />
+                </label>
+                <div class="thread-identity-actions">
+                  <button type="button" class="thread-chip" data-test="thread-dialog-avatar-shuffle" :disabled="submitting" @click="shuffleAvatar">
+                    <Shuffle :size="14" /> {{ t('avatarShuffle') }}
+                  </button>
+                  <button type="button" class="thread-chip" data-test="thread-dialog-avatar-edit" :disabled="submitting" @click="openAvatarView">
+                    <Sparkles :size="14" /> {{ t('avatarEdit') }}
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section v-else class="thread-card">
+              <label class="thread-field">
+                <span class="thread-label">{{ nameLabel }}</span>
+                <input v-model="title" data-test="thread-dialog-title" maxlength="500" :placeholder="namePlaceholder" :disabled="submitting" />
+              </label>
+            </section>
+
+            <section class="thread-card thread-grid-2">
+              <div v-if="showInstanceSelect" class="thread-field">
+                <span class="thread-label">{{ t('instance') }}</span>
+                <SelectMenu
+                  :model-value="instanceId"
+                  :groups="instanceGroups"
+                  :disabled="submitting"
+                  data-test="thread-dialog-instance"
+                  :aria-label="t('instance')"
+                  :locale="locale"
+                  @update:model-value="onInstanceChange"
+                />
+              </div>
+
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('executionMachine') }}
+                  <Tooltip :text="t('executionMachineInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('executionMachineInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <SelectMenu
+                  v-model="executionInstanceId"
+                  :groups="machineGroups"
+                  :disabled="submitting"
+                  data-test="thread-dialog-execution"
+                  :aria-label="t('executionMachine')"
+                  :locale="locale"
+                />
+              </div>
+
+              <div class="thread-field">
+                <span class="thread-label">{{ t('agent') }}</span>
+                <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
+              </div>
+
+              <div class="thread-field">
+                <span class="thread-label">{{ t('workspace') }}</span>
+                <SelectMenu
+                  v-model="workspaceId"
+                  :groups="workspaceGroups"
+                  :placeholder="t('selectWorkspace')"
+                  :disabled="submitting"
+                  data-test="thread-dialog-workspace"
+                  :aria-label="t('workspace')"
+                  :locale="locale"
+                />
+              </div>
+
+              <div class="thread-field">
+                <span class="thread-label">{{ t('model') }}</span>
+                <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" :disabled="submitting" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
+              </div>
+              <div class="thread-field">
+                <span class="thread-label">{{ t('effort') }}</span>
+                <SelectMenu v-if="efforts.length" v-model="effort" :groups="effortGroups" :disabled="submitting" data-test="thread-dialog-effort" :aria-label="t('effort')" :locale="locale" />
+                <input v-else v-model="effort" data-test="thread-dialog-effort" :placeholder="t('defaultOption')" :disabled="submitting" />
+              </div>
+            </section>
+
+            <section v-if="mode === 'attach'" class="thread-native-sessions" data-test="thread-native-sessions">
+              <p class="thread-native-hint">{{ t('attachNativeHint') }}</p>
+              <label class="thread-native-search">
+                <Search :size="14" aria-hidden="true" />
+                <input
+                  v-model="nativeSearch"
+                  type="search"
+                  data-test="thread-native-search"
+                  :placeholder="t('attachNativeSearch')"
+                  :aria-label="t('attachNativeSearch')"
+                  :disabled="submitting"
+                />
+              </label>
+              <p v-if="nativeUnavailable" class="thread-native-note" data-test="thread-native-unavailable">
+                {{ t('attachNativeUnavailable') }}
+              </p>
+              <p v-else-if="nativeUnsupported" class="thread-native-note" data-test="thread-native-unsupported">
+                {{ t('attachNativeUnsupported') }}
+              </p>
+              <p v-else-if="nativeError" class="thread-native-note is-error" role="alert">{{ nativeError }}</p>
+              <p v-else-if="nativeLoading" class="thread-native-note" role="status">
+                <LoaderCircle :size="14" class="spinning" /> {{ t('attachNativeLoading') }}
+              </p>
+              <p v-else-if="!filteredNativeSessions.length" class="thread-native-note" data-test="thread-native-empty">
+                {{ t('attachNativeEmpty') }}
+              </p>
+              <ul v-else class="thread-native-list" data-test="thread-native-list">
+                <li v-for="session in filteredNativeSessions" :key="session.sessionId">
+                  <button
+                    type="button"
+                    class="thread-native-item"
+                    :class="{ 'is-selected': selectedNative === session.sessionId }"
+                    :aria-pressed="selectedNative === session.sessionId"
+                    :disabled="submitting"
+                    :data-test="`thread-native-session-${session.sessionId}`"
+                    @click="selectedNative = session.sessionId"
+                  >
+                    <span class="thread-native-item-title">{{ session.title || session.sessionId }}</span>
+                    <span v-if="session.summary" class="thread-native-item-summary">{{ session.summary }}</span>
+                    <span class="thread-native-item-meta">
+                      <span v-if="session.updatedAt">{{ formatNativeSessionTime(session.updatedAt, resolveThreadLocale(locale) === 'zh' ? 'zh' : 'en') }}</span>
+                      <span v-if="session.cwd" :title="session.cwd">{{ session.cwd }}</span>
+                      <span v-if="session.attachedThreadId" class="thread-native-attached">{{ t('attachNativeAttached') }}</span>
+                    </span>
+                  </button>
+                </li>
+              </ul>
+              <button
+                v-if="nativeNextCursor && !nativeLoading"
+                type="button"
+                class="thread-native-more"
+                data-test="thread-native-more"
+                :disabled="submitting"
+                @click="loadNativeSessions(nativeNextCursor)"
+              >{{ t('loadMore') }}</button>
+            </section>
+
+            <section v-if="isDirect" class="thread-card">
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('persona') }}
+                  <Tooltip :text="t('personaInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('personaInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <textarea
+                  v-model="persona"
+                  data-test="thread-dialog-persona"
+                  rows="4"
+                  :placeholder="personaPlaceholder"
+                  :aria-label="t('persona')"
+                  :disabled="submitting"
+                  @focus="personaFocused = true"
+                  @blur="personaFocused = false"
+                />
+              </div>
+            </section>
+
+            <section v-if="isDirect" class="thread-card">
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('instructions') }}
+                  <Tooltip :text="t('instructionsInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('instructionsInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <textarea
+                  v-model="instructions"
+                  data-test="thread-dialog-instructions"
+                  rows="5"
+                  :placeholder="t('instructionsPlaceholder')"
+                  :aria-label="t('instructions')"
+                  :disabled="submitting"
+                />
+              </div>
+            </section>
+
+            <section v-if="isGroup" class="thread-card" data-test="thread-dialog-members">
+              <div class="thread-members-head">
+                <span class="thread-label">{{ t('members') }}</span>
+                <span v-if="selectedMembers.length" class="thread-members-count" data-test="thread-dialog-members-count">
+                  {{ filled('membersSelected', selectedMembers.length) }}
+                </span>
+              </div>
+              <label v-if="showMemberSearch" class="thread-members-search">
+                <Search :size="14" aria-hidden="true" />
+                <input
+                  v-model="memberSearch"
+                  type="search"
+                  data-test="thread-dialog-members-search"
+                  :placeholder="t('membersSearch')"
+                  :aria-label="t('membersSearch')"
+                  :disabled="submitting"
+                />
+              </label>
+              <p v-if="membersLoading" class="thread-members-note" role="status">{{ t('membersLoading') }}</p>
+              <p v-else-if="!memberCandidates.length" class="thread-members-note" data-test="thread-dialog-members-empty">
+                {{ t('membersEmpty') }}
+              </p>
+              <p v-else-if="!filteredMembers.length" class="thread-members-note">{{ t('noMatches') }}</p>
+              <ul v-else class="thread-members-list">
+                <li v-for="entry in filteredMembers" :key="entry.profileId">
+                  <button
+                    type="button"
+                    class="thread-member"
+                    :class="{ 'is-selected': selectedMembers.includes(entry.profileId) }"
+                    :aria-pressed="selectedMembers.includes(entry.profileId)"
+                    :data-test="`thread-dialog-member-${entry.profileId}`"
+                    :disabled="submitting"
+                    @click="toggleMember(entry.profileId)"
+                  >
+                    <BotAvatar :avatar="threadAvatar(entry.thread)" :driver="entry.thread.executionDriver" :name="entry.thread.title" :size="28" static />
+                    <span class="thread-member-body">
+                      <span class="thread-member-name">{{ entry.thread.title || entry.profileId }}</span>
+                      <span class="thread-member-agent">{{ memberAgentLabel(entry.thread) }}</span>
+                    </span>
+                    <Check v-if="selectedMembers.includes(entry.profileId)" :size="15" class="thread-member-check" />
+                  </button>
+                </li>
+              </ul>
+              <p v-if="!selectedMembers.length && memberCandidates.length" class="thread-members-note">{{ t('membersNone') }}</p>
+            </section>
+
+            <section v-if="isGroup" class="thread-card thread-grid-2">
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('routing') }}
+                  <Tooltip :text="t('routingInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('routingInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <SelectMenu v-model="policy.routing" :groups="routingGroups" data-test="thread-dialog-routing" :aria-label="t('routing')" :locale="locale" />
+              </div>
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('collaboration') }}
+                  <Tooltip :text="t('collaborationInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('collaborationInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <SelectMenu v-model="policy.collaboration" :groups="collaborationGroups" data-test="thread-dialog-collaboration" :aria-label="t('collaboration')" :locale="locale" />
+              </div>
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('memory') }}
+                  <Tooltip :text="t('memoryInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('memoryInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <SelectMenu v-model="policy.memory" :groups="memoryGroups" data-test="thread-dialog-memory" :aria-label="t('memory')" :locale="locale" />
+              </div>
+              <div class="thread-field">
+                <span class="thread-label">
+                  {{ t('isolation') }}
+                  <Tooltip :text="t('isolationInfo')">
+                    <button type="button" class="thread-info" :aria-label="t('isolationInfo')" @click.prevent @mousedown.prevent>
+                      <Info :size="13" />
+                    </button>
+                  </Tooltip>
+                </span>
+                <SelectMenu v-model="policy.isolation" :groups="isolationGroups" data-test="thread-dialog-isolation" :aria-label="t('isolation')" :locale="locale" />
+              </div>
+            </section>
+          </template>
         </div>
 
-        <label class="thread-field">
-          <span>{{ t('title') }}</span>
-          <input v-model="title" data-test="thread-dialog-title" maxlength="500" placeholder="Optional title" :disabled="submitting" />
-        </label>
-
-        <template v-if="isDirect">
-          <label class="thread-field">
-            <span>{{ t('botProfile') }}</span>
-            <input v-model="botId" data-test="thread-dialog-bot" placeholder="Bot id (optional)" />
-          </label>
-          <label class="thread-field">
-            <span>{{ t('persona') }}</span>
-            <input v-model="persona" data-test="thread-dialog-persona" placeholder="Short persona" />
-          </label>
-          <div class="thread-field" data-test="thread-dialog-avatar">
-            <span>{{ t('avatar') }}</span>
-            <BotAvatarEditor v-model="avatar" :driver="agent" :name="title || botId" :preview-state="avatarPreviewState" @update:preview-state="avatarPreviewState = $event" />
-          </div>
-          <label class="thread-field">
-            <span>{{ t('instructions') }}</span>
-            <textarea v-model="instructions" data-test="thread-dialog-instructions" rows="3" placeholder="System instructions" />
-          </label>
-        </template>
-
-        <template v-if="isGroup">
-          <label class="thread-field">
-            <span>{{ t('groupProfile') }}</span>
-            <input v-model="groupId" data-test="thread-dialog-group" placeholder="Group id (optional)" />
-          </label>
-          <label class="thread-field">
-            <span>{{ t('members') }}</span>
-            <textarea v-model="memberIds" data-test="thread-dialog-members" rows="2" placeholder="Bot ids, separated by commas or spaces" />
-          </label>
-          <div class="thread-field-grid">
-            <label class="thread-field">
-              <span>{{ t('routing') }}</span>
-              <select v-model="policy.routing" data-test="thread-dialog-routing">
-                <option value="lead">{{ t('routingLead') }}</option>
-                <option value="automatic">{{ t('routingAutomatic') }}</option>
-                <option value="manual">{{ t('routingManual') }}</option>
-              </select>
-            </label>
-            <label class="thread-field">
-              <span>{{ t('collaboration') }}</span>
-              <select v-model="policy.collaboration" data-test="thread-dialog-collaboration">
-                <option value="none">{{ t('collaborationNone') }}</option>
-                <option value="roundtable">{{ t('collaborationRoundtable') }}</option>
-                <option value="dispatch">{{ t('collaborationDispatch') }}</option>
-              </select>
-            </label>
-            <label class="thread-field">
-              <span>{{ t('memory') }}</span>
-              <select v-model="policy.memory" data-test="thread-dialog-memory">
-                <option value="on">{{ t('memoryOn') }}</option>
-                <option value="off">{{ t('memoryOff') }}</option>
-              </select>
-            </label>
-            <label class="thread-field">
-              <span>{{ t('isolation') }}</span>
-              <select v-model="policy.isolation" data-test="thread-dialog-isolation">
-                <option value="shared">{{ t('isolationShared') }}</option>
-                <option value="dedicated">{{ t('isolationDedicated') }}</option>
-                <option value="worktree">{{ t('isolationWorktree') }}</option>
-              </select>
-            </label>
-          </div>
-        </template>
-
         <footer class="thread-dialog-footer">
-          <button type="button" class="thread-dialog-secondary" :disabled="submitting" @click="close">{{ t('cancel') }}</button>
-          <button type="submit" class="thread-dialog-primary" data-test="thread-dialog-submit" :disabled="!canCreate">
-            <LoaderCircle v-if="submitting || loading" :size="15" class="spinning" />
-            {{ mode === 'attach' ? t('attachNativeAction') : submitting ? t('creating') : t('create') }}
-          </button>
+          <template v-if="avatarView">
+            <button type="button" class="thread-dialog-secondary" data-test="thread-dialog-avatar-back" @click="closeAvatarView">
+              <ArrowLeft :size="15" /> {{ t('avatarBack') }}
+            </button>
+            <button type="button" class="thread-dialog-primary" data-test="thread-dialog-avatar-done" @click="closeAvatarView">
+              <Check :size="15" /> {{ t('avatarDone') }}
+            </button>
+          </template>
+          <template v-else>
+            <button type="button" class="thread-dialog-secondary" :disabled="submitting" @click="close">{{ t('cancel') }}</button>
+            <button type="submit" class="thread-dialog-primary" data-test="thread-dialog-submit" :disabled="!canCreate">
+              <LoaderCircle v-if="submitting || loading" :size="15" class="spinning" />
+              {{ mode === 'attach' ? t('attachNativeAction') : submitting ? t('creating') : t('create') }}
+            </button>
+          </template>
         </footer>
       </form>
     </section>
@@ -839,10 +1230,14 @@ const overrideContextKey = computed(() => JSON.stringify({
   background: color-mix(in srgb, var(--bg) 55%, transparent);
   backdrop-filter: blur(6px);
 }
+/* The dialog is a column: header and footer never scroll, only the body does, so the
+   scrollbar can never ride over the title or the primary button. */
 .thread-dialog {
-  width: min(42rem, 100%);
-  max-height: min(88vh, 56rem);
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: min(48rem, 100%);
+  max-height: min(90vh, 60rem);
   border: 1px solid var(--border);
   border-radius: 0.875rem;
   background: var(--surface);
@@ -850,15 +1245,16 @@ const overrideContextKey = computed(() => JSON.stringify({
 }
 .thread-dialog-header {
   display: flex;
+  flex-shrink: 0;
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
-  padding: 1rem 1.125rem;
+  padding: 0.875rem 1.125rem;
   border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
   background: var(--surface);
-  z-index: 1;
+}
+.thread-dialog-heading {
+  min-width: 0;
 }
 .thread-dialog-eyebrow {
   margin: 0 0 0.125rem;
@@ -867,12 +1263,34 @@ const overrideContextKey = computed(() => JSON.stringify({
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+.thread-dialog-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
 .thread-dialog-title {
   margin: 0;
   font-size: 1.125rem;
 }
+.thread-dialog-instance {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg-muted);
+  padding: 0.0625rem 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
 .thread-dialog-close {
   display: inline-grid;
+  flex-shrink: 0;
   place-items: center;
   width: 1.875rem;
   height: 1.875rem;
@@ -886,10 +1304,20 @@ const overrideContextKey = computed(() => JSON.stringify({
   background: var(--bg);
   color: var(--fg);
 }
+.thread-dialog-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 .thread-dialog-body {
   display: grid;
+  flex: 1;
+  align-content: start;
   gap: 0.75rem;
-  padding: 1rem 1.125rem 1.125rem;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.875rem 1.125rem 1rem;
 }
 .thread-dialog-modes {
   display: inline-flex;
@@ -919,6 +1347,249 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-dialog-modes button:disabled {
   opacity: 0.55;
   cursor: default;
+}
+.thread-card {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+  padding: 0.75rem;
+}
+.thread-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem 0.75rem;
+}
+.thread-identity {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.875rem;
+}
+.thread-identity-avatar {
+  display: grid;
+  place-items: center;
+  width: 4.5rem;
+  height: 4.5rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--bg);
+}
+.thread-identity-body {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.thread-identity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.thread-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg-muted);
+  padding: 0.25rem 0.625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.thread-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: rgb(var(--c-accent-text));
+}
+.thread-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.thread-avatar-view {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.thread-avatar-hint {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-field {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.thread-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.thread-info {
+  display: inline-grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: help;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.thread-info:hover,
+.thread-info:focus-visible {
+  background: var(--fill-hover);
+  color: var(--fg);
+}
+.thread-field input,
+.thread-field select,
+.thread-field textarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.4375rem 0.5rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.thread-field textarea {
+  min-height: 4.5rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+.thread-field input:focus,
+.thread-field select:focus,
+.thread-field textarea:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+.thread-members-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.thread-members-count {
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: rgb(var(--c-accent-text));
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.thread-members-search {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--fg-muted);
+  padding: 0 0.5rem;
+}
+.thread-members-search input {
+  border: 0;
+  background: transparent;
+  padding: 0.375rem 0;
+  outline: none;
+}
+.thread-members-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.375rem;
+  max-height: 15rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.thread-members-note {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.thread-member {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0.375rem 0.5rem;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.thread-member:hover {
+  border-color: var(--fg-muted);
+}
+.thread-member.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.thread-member:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.thread-member-body {
+  display: grid;
+  min-width: 0;
+  gap: 0.0625rem;
+}
+.thread-member-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.thread-member-agent {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.thread-member-check {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: rgb(var(--c-accent-text));
 }
 .thread-native-sessions {
   display: grid;
@@ -1058,51 +1729,13 @@ const overrideContextKey = computed(() => JSON.stringify({
   color: var(--danger);
   font-size: 0.8125rem;
 }
-.thread-field {
-  display: grid;
-  gap: 0.25rem;
-  min-width: 0;
-  color: var(--fg-muted);
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-}
-.thread-field input,
-.thread-field select,
-.thread-field textarea {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--bg);
-  color: var(--fg);
-  padding: 0.4375rem 0.5rem;
-  font: inherit;
-  font-size: 0.8125rem;
-  letter-spacing: normal;
-  text-transform: none;
-}
-.thread-field textarea {
-  resize: vertical;
-}
-.thread-field input:focus,
-.thread-field select:focus,
-.thread-field textarea:focus {
-  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  outline-offset: 1px;
-}
-.thread-field-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-}
 .thread-dialog-footer {
   display: flex;
+  flex-shrink: 0;
   justify-content: flex-end;
   gap: 0.5rem;
-  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+  padding: 0.75rem 1.125rem;
 }
 .thread-dialog-footer button {
   display: inline-flex;
@@ -1140,14 +1773,28 @@ const overrideContextKey = computed(() => JSON.stringify({
     align-items: end;
   }
   .thread-dialog {
+    width: 100%;
     max-height: 92vh;
     border-radius: 1rem 1rem 0 0;
   }
-  .thread-field-grid {
+  .thread-grid-2 {
     grid-template-columns: 1fr;
+  }
+  .thread-members-list {
+    grid-template-columns: 1fr;
+  }
+  .thread-identity {
+    gap: 0.75rem;
+  }
+  .thread-identity-avatar {
+    width: 3.5rem;
+    height: 3.5rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning { animation: none; }
+  .thread-chip,
+  .thread-info,
+  .thread-member { transition: none; }
 }
 </style>
