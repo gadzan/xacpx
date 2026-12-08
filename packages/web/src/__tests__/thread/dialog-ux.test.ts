@@ -55,7 +55,13 @@ function dialog(kind: Kind, options: DialogOptions = {}) {
     "runtime.models.get": () => ({ models: [] }),
     "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
     "threads.create": () => ({ thread: makeThread({ id: "t-new", kind }) }),
-    "threads.update": () => ({ thread: makeThread({ id: "t-new", kind, revision: 2 }) }),
+    "threads.get": () => ({ thread: makeThread({ id: "t-new", kind, revision: 3, workspaceId: "w-bot" }) }),
+    "threads.update": () => ({ thread: makeThread({ id: "t-new", kind, revision: 3, workspaceId: "w-bot" }) }),
+    "threads.switch.set": () => ({ thread: makeThread({ id: "t-new", kind, revision: 2, workspaceId: "w-bot" }) }),
+    "plugin.bots.allocateWorkspace": () => ({
+      workspace: { id: "w-bot", name: "bot-t-new", cwd: "/plugins/plugin-bot-lifecycle/workspaces/t-new" },
+      bot: { revision: 2, workspaceId: "w-bot" },
+    }),
     "participants.mutate": () => ({ member: makeMember("t-new") }),
     "policies.update": () => ({ policy: makePolicy(), revision: 1 }),
     ...options.handlers,
@@ -350,5 +356,161 @@ describe("Thread dialog group members and policy", () => {
     await settle();
     expect(wrapper.find('[data-test="thread-dialog-members-empty"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+  });
+});
+
+describe("Thread dialog dedicated Bot workspace", () => {
+  it("gives a new Bot its own workspace instead of asking for one", async () => {
+    const direct = dialog("direct", { instanceId: "i1" });
+    await settle();
+    expect(direct.wrapper.find('[data-test="thread-dialog-workspace"]').exists()).toBe(false);
+    const note = direct.wrapper.get('[data-test="thread-dialog-dedicated-workspace"]');
+    expect(note.text()).toContain("automatically");
+    expect(note.text()).toContain("nothing to pick");
+
+    const session = dialog("session", { instanceId: "i1" });
+    await settle();
+    expect(session.wrapper.find('[data-test="thread-dialog-workspace"]').exists()).toBe(true);
+    expect(session.wrapper.find('[data-test="thread-dialog-dedicated-workspace"]').exists()).toBe(false);
+
+    const group = dialog("group", { instanceId: "i1" });
+    await settle();
+    expect(group.wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
+    expect(group.wrapper.find('[data-test="thread-dialog-dedicated-workspace"]').exists()).toBe(false);
+  });
+
+  it("explains the automatic workspace in zh", async () => {
+    const zh = dialog("direct", { instanceId: "i1", locale: "zh" });
+    await settle();
+    const note = zh.wrapper.get('[data-test="thread-dialog-dedicated-workspace"]');
+    expect(note.text()).toContain("自动");
+    expect(note.text()).toContain("无需手动选择");
+  });
+
+  it("still requires a workspace for a session and a group", async () => {
+    const session = dialog("session", { instanceId: "i1", handlers: { "workspaces.list": () => ({ workspaces: [] }) } });
+    await settle();
+    expect(session.wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeDefined();
+
+    const group = dialog("group", { instanceId: "i1", handlers: { "workspaces.list": () => ({ workspaces: [] }) } });
+    await settle();
+    expect(group.wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeDefined();
+  });
+
+  it("creates a Bot with no registered workspace and allocates one", async () => {
+    const { fake, wrapper } = dialog("direct", {
+      instanceId: "i1",
+      handlers: { "workspaces.list": () => ({ workspaces: [] }) },
+    });
+    await settle();
+    expect(wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeUndefined();
+
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(fake.calls.find((call) => call.name === "threads.create")?.input).toEqual({
+      instanceId: "i1",
+      kind: "direct",
+      agent: "codex",
+    });
+    expect(fake.calls.find((call) => call.name === "plugin.bots.allocateWorkspace")?.input).toEqual({
+      instanceId: "i1",
+      threadId: "t-new",
+    });
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+    expect((wrapper.emitted("created")?.[0]?.[0] as { thread: { id: string; workspaceId?: string } }).thread)
+      .toMatchObject({ id: "t-new", workspaceId: "w-bot" });
+  });
+
+  it("does not fail a new Bot when the workspace list is unavailable", async () => {
+    const { wrapper } = dialog("direct", {
+      instanceId: "i1",
+      handlers: { "workspaces.list": () => { throw new ThreadRpcError("boom", 500); } },
+    });
+    await settle();
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("probes model choices on a registered workspace and switches on the allocated revision", async () => {
+    const { fake, wrapper } = dialog("direct", {
+      instanceId: "i1",
+      handlers: {
+        "runtime.models.get": () => ({ models: [{ modelId: "m1", name: "One" }] }),
+        "runtime.capabilities.get": () => ({ models: [{ modelId: "m1", name: "One" }], efforts: { high: {} }, commands: {} }),
+      },
+    });
+    await settle();
+    expect(fake.calls.find((call) => call.name === "runtime.models.get")?.input).toMatchObject({ workspace: "w1" });
+
+    await wrapper.get('[data-test="thread-dialog-model"]').setValue("m1");
+    await wrapper.get('[data-test="thread-dialog-effort"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(fake.calls.find((call) => call.name === "threads.switch.set")?.input).toEqual({
+      instanceId: "i1",
+      threadId: "t-new",
+      target: { agent: "codex", model: "m1", effort: "high" },
+      expectedRevision: 2,
+    });
+    const order = fake.calls.map((call) => call.name);
+    expect(order.indexOf("plugin.bots.allocateWorkspace")).toBeLessThan(order.indexOf("threads.switch.set"));
+    expect(order.indexOf("threads.switch.set")).toBeLessThan(order.indexOf("threads.update"));
+    expect(fake.calls.find((call) => call.name === "threads.update")?.input).toMatchObject({
+      instanceId: "i1",
+      threadId: "t-new",
+      settings: { avatar: expect.objectContaining({ kind: "character" }) },
+    });
+  });
+
+  it("keeps the Bot open on an allocation failure and retries the same Bot", async () => {
+    let attempts = 0;
+    const { fake, wrapper } = dialog("direct", {
+      instanceId: "i1",
+      handlers: {
+        "plugin.bots.allocateWorkspace": () => {
+          attempts += 1;
+          if (attempts === 1) throw new ThreadRpcError("allocate-workspace-failed", 500);
+          return {
+            workspace: { id: "w-bot", name: "bot-t-new", cwd: "/plugins/plugin-bot-lifecycle/workspaces/t-new" },
+            bot: { revision: 2, workspaceId: "w-bot" },
+          };
+        },
+      },
+    });
+    await settle();
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(true);
+    expect(wrapper.emitted("created")).toBeUndefined();
+    expect(fake.calls.some((call) => call.name === "threads.update")).toBe(false);
+
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(fake.calls.filter((call) => call.name === "threads.create")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.name === "plugin.bots.allocateWorkspace").map((call) => call.input)).toEqual([
+      { instanceId: "i1", threadId: "t-new" },
+      { instanceId: "i1", threadId: "t-new" },
+    ]);
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+    expect(wrapper.emitted("created")).toBeTruthy();
+  });
+
+  it("names the missing lifecycle plugin when the workspace capability is gone", async () => {
+    const { wrapper } = dialog("direct", {
+      instanceId: "i1",
+      handlers: { "plugin.bots.allocateWorkspace": () => { throw new ThreadRpcError("unknown-rpc", 400); } },
+    });
+    await settle();
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(wrapper.get('[data-test="thread-dialog-error"]').text()).toContain("lifecycle plugin");
+    expect(wrapper.emitted("created")).toBeUndefined();
   });
 });

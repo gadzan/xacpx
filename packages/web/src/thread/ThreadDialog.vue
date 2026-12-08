@@ -16,7 +16,7 @@ import Tooltip from "../components/Tooltip.vue";
 import { rememberThreadAvatar, threadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
 import type { BotAvatarConfig, ExpressionId } from "../lib/bot-avatar/types";
 import { randomCharacterAvatar } from "../lib/bot-avatar/catalog";
-import { threadProfileId } from "../lib/bot-group-api";
+import { allocateBotWorkspace, threadProfileId } from "../lib/bot-group-api";
 import { rpcUnavailable } from "../lib/attachments";
 import PluginSlot from "./PluginSlot.vue";
 import {
@@ -93,6 +93,12 @@ const workspaceOptions = ref<Array<{ id: string; name: string; cwd: string }>>([
 const modelOptions = ref<ThreadRuntimeModels>([]);
 const effortOptions = ref<string[]>([]);
 const createdThread = ref<Thread | null>(null);
+// A partially finished Bot stays half-done between retries; these track what has
+// already taken effect so a retry resumes instead of double-applying.
+const createdRevision = ref(1);
+const createdWorkspaceAllocated = ref(false);
+const createdModelEffortApplied = ref(false);
+const createdSettingsApplied = ref(false);
 const mode = ref<"create" | "attach">("create");
 const nativeSessions = ref<NativeSessionSummary[]>([]);
 const nativeSearch = ref("");
@@ -237,7 +243,12 @@ const dialogEyebrow = computed(() => props.kind === "direct" ? t("newBot") : t("
 const canCreate = computed(() =>
   mode.value === "attach"
     ? nativeActionAvailable.value
-    : Boolean(targetInstance.value && agent.value.trim() && workspaceId.value.trim() && !submitting.value),
+    : Boolean(
+      targetInstance.value && agent.value.trim()
+      // A new Bot brings its own private workspace; only Sessions and Groups pick one.
+      && (isDirect.value || workspaceId.value.trim())
+      && !submitting.value,
+    ),
 );
 
 function filled(key: ThreadTextKey, value: string | number): string {
@@ -293,6 +304,10 @@ function resetDraft(): void {
   avatarView.value = false;
   instructions.value = "";
   createdThread.value = null;
+  createdRevision.value = 1;
+  createdWorkspaceAllocated.value = false;
+  createdModelEffortApplied.value = false;
+  createdSettingsApplied.value = false;
   modelOptions.value = [];
   effortOptions.value = [];
   modelProbeEpoch++;
@@ -387,7 +402,10 @@ async function loadModels(): Promise<void> {
   const instance = targetInstance.value;
   const target = executionInstanceId.value || instance;
   const agentName = agent.value.trim();
-  const workspace = workspaceId.value.trim();
+  // A new Bot has no workspace picker; probe against any existing one just for
+  // model suggestions, and simply skip suggestions when none exists. Sessions
+  // and Groups probe against the chosen workspace.
+  const workspace = isDirect.value ? (workspaceOptions.value[0]?.id.trim() ?? "") : workspaceId.value.trim();
   if (!target || !agentName || !workspace) {
     modelOptions.value = [];
     effortOptions.value = [];
@@ -410,6 +428,12 @@ async function loadModels(): Promise<void> {
     }
   } catch (cause) {
     if (epoch !== modelProbeEpoch) return;
+    if (isDirect.value) {
+      // Model hints are optional for a new Bot; never block it or shout over them.
+      modelOptions.value = [];
+      effortOptions.value = [];
+      return;
+    }
     // A cold runtime without an active probe is expected before any session runs;
     // model selection is optional and must not block or alarm the creation form.
     if (!(cause instanceof ThreadRpcError && cause.code === "runtime-probe-unavailable")) {
@@ -461,7 +485,8 @@ async function refreshTarget(initial: boolean): Promise<void> {
     if (agentsResult.status === "rejected") {
       const cause = agentsResult.reason;
       error.value = cause instanceof Error ? cause.message : String(cause);
-    } else if (workspacesResult.status === "rejected") {
+    } else if (!isDirect.value && workspacesResult.status === "rejected") {
+      // A new Bot never touches existing workspaces; it creates its own.
       const cause = workspacesResult.reason;
       error.value = cause instanceof Error ? cause.message : String(cause);
     }
@@ -664,6 +689,91 @@ function parseMemberIds(): string[] {
   return [...new Set(memberIds.value.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
 }
 
+/** A new Bot always gets its own private workspace; nothing existing is chosen.
+ *  Everything before `emit("created")` runs in steps, and a retry after any
+ *  failure resumes at the first step that has not taken effect — the same Bot,
+ *  the same workspace, no orphan second copy, no `revision-conflict`. */
+async function submitBot(target: string): Promise<void> {
+  if (!createdThread.value) {
+    const created = await store.createThread({
+      instanceId: targetInstance.value,
+      kind: "direct",
+      ...(agent.value.trim() ? { agent: agent.value.trim() } : {}),
+      ...(title.value.trim() ? { title: title.value.trim() } : {}),
+      ...(botId.value.trim() ? { botId: botId.value.trim() } : {}),
+      ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
+    });
+    createdThread.value = created;
+    createdRevision.value = created.revision;
+    createdWorkspaceAllocated.value = false;
+    createdModelEffortApplied.value = false;
+    createdSettingsApplied.value = false;
+  }
+  const created = createdThread.value;
+  const scope: ThreadScope = { instanceId: targetInstance.value, threadId: created.id };
+
+  if (!createdWorkspaceAllocated.value) {
+    const allocated = await allocateBotWorkspace(store, { instanceId: targetInstance.value, threadId: created.id });
+    if (!allocated.ok) {
+      error.value = allocated.unavailable
+        ? t("botWorkspaceUnavailable")
+        : `${t("botWorkspaceFailed")} ${allocated.message}`.trim();
+      // Fail closed: keep the Bot for retry, show why, create nothing more.
+      return;
+    }
+    const data = allocated.data as {
+      workspace?: { id?: string };
+      bot?: { revision?: number; workspaceId?: string };
+    };
+    const bot = data.bot;
+    createdRevision.value = typeof bot?.revision === "number" ? bot.revision : createdRevision.value + 1;
+    createdWorkspaceAllocated.value = true;
+    const workspaceId = bot?.workspaceId ?? data.workspace?.id;
+    createdThread.value = {
+      ...created,
+      revision: createdRevision.value,
+      ...(workspaceId ? { workspaceId } : {}),
+    };
+  }
+
+  let emittedThread: Thread = createdThread.value;
+
+  if ((model.value.trim() || effort.value.trim()) && !createdModelEffortApplied.value) {
+    const updated = await store.switchSet(scope, {
+      agent: agent.value.trim(),
+      ...(model.value.trim() ? { model: model.value.trim() } : {}),
+      ...(effort.value.trim() ? { effort: effort.value.trim() } : {}),
+      ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
+    }, createdRevision.value);
+    createdRevision.value = updated.revision;
+    createdModelEffortApplied.value = true;
+    createdThread.value = { ...(createdThread.value ?? created), revision: createdRevision.value };
+    emittedThread = updated;
+  }
+
+  if ((persona.value || avatar.value || instructions.value) && !createdSettingsApplied.value) {
+    const updated = await store.updateThread(scope, {
+      settings: {
+        ...(persona.value ? { persona: persona.value } : {}),
+        ...(avatar.value ? { avatar: { ...avatar.value } } : { avatar: null }),
+        ...(instructions.value ? { instructions: instructions.value } : {}),
+      },
+    });
+    createdRevision.value = updated.revision;
+    createdSettingsApplied.value = true;
+    createdThread.value = { ...(createdThread.value ?? created), revision: createdRevision.value };
+    emittedThread = updated;
+    rememberThreadAvatar(updated.id, avatar.value, updated.revision);
+  }
+
+  // Emit the Bot as it actually stands: private workspace attached, latest revision.
+  const finalThread = await store.loadThread(scope).catch(() => null) ?? emittedThread;
+  createdThread.value = finalThread;
+  createdRevision.value = finalThread.revision;
+  emit("created", { thread: finalThread, scope });
+  emit("close");
+}
+
 async function submit(): Promise<void> {
   if (submitting.value) return;
   if (mode.value === "attach") {
@@ -676,13 +786,18 @@ async function submit(): Promise<void> {
   error.value = null;
   try {
     const target = executionInstanceId.value || targetInstance.value;
+
+    if (isDirect.value) {
+      await submitBot(target);
+      return;
+    }
+
     const thread = createdThread.value ?? await store.createThread({
       instanceId: targetInstance.value,
       kind: props.kind,
       ...(agent.value.trim() ? { agent: agent.value.trim() } : {}),
       ...(workspaceId.value.trim() ? { workspace: workspaceId.value.trim() } : {}),
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
-      ...(isDirect.value && botId.value.trim() ? { botId: botId.value.trim() } : {}),
       ...(isGroup.value && groupId.value.trim() ? { groupId: groupId.value.trim() } : {}),
       ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
     });
@@ -696,17 +811,6 @@ async function submit(): Promise<void> {
         ...(effort.value.trim() ? { effort: effort.value.trim() } : {}),
         ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
       }, thread.revision);
-    }
-
-    if (isDirect.value && (persona.value || avatar.value || instructions.value)) {
-      const updated = await store.updateThread(scope, {
-        settings: {
-          ...(persona.value ? { persona: persona.value } : {}),
-          ...(avatar.value ? { avatar: { ...avatar.value } } : { avatar: null }),
-          ...(instructions.value ? { instructions: instructions.value } : {}),
-        },
-      });
-      rememberThreadAvatar(updated.id, avatar.value, updated.revision);
     }
 
     if (isGroup.value) {
@@ -868,7 +972,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 
       <form class="thread-dialog-form" @submit.prevent="submit">
         <div class="thread-dialog-body thin-scroll">
-          <p v-if="error" class="thread-dialog-error" role="alert">{{ error }}</p>
+          <p v-if="error" class="thread-dialog-error" role="alert" data-test="thread-dialog-error">{{ error }}</p>
 
           <section v-if="avatarView" class="thread-avatar-view" data-test="thread-dialog-avatar-view">
             <p class="thread-avatar-hint">{{ t('avatarEditorHint') }}</p>
@@ -976,7 +1080,7 @@ const overrideContextKey = computed(() => JSON.stringify({
                 <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
               </div>
 
-              <div class="thread-field">
+              <div v-if="!isDirect" class="thread-field">
                 <span class="thread-label">{{ t('workspace') }}</span>
                 <SelectMenu
                   v-model="workspaceId"
@@ -987,6 +1091,10 @@ const overrideContextKey = computed(() => JSON.stringify({
                   :aria-label="t('workspace')"
                   :locale="locale"
                 />
+              </div>
+              <div v-else class="thread-field">
+                <span class="thread-label">{{ t('workspace') }}</span>
+                <p class="thread-dedicated-note" data-test="thread-dialog-dedicated-workspace">{{ t('dedicatedWorkspaceNote') }}</p>
               </div>
 
               <div class="thread-field">
@@ -1473,6 +1581,22 @@ const overrideContextKey = computed(() => JSON.stringify({
   min-height: 4.5rem;
   line-height: 1.5;
   resize: vertical;
+}
+.thread-dedicated-note {
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 2.25rem;
+  margin: 0;
+  border: 1px dashed var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg-muted);
+  padding: 0.4375rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.45;
 }
 .thread-field input:focus,
 .thread-field select:focus,

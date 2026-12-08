@@ -104,6 +104,33 @@ test("creates a session from the unified dialog", async ({ page, hub }) => {
   await expect(page.getByTestId("thread-row-t-new-3")).toBeAttached();
 });
 
+test("creates a Bot with its own dedicated workspace instead of picking one", async ({ page, hub }) => {
+  await boot(page);
+  await showSidebar(page);
+  await page.getByTestId("sidebar-tab-bots").click();
+  await page.getByTestId("thread-create-direct").first().click();
+  await expect(page.getByTestId("thread-dialog")).toBeVisible();
+
+  // A new Bot brings its own workspace; there is nothing to choose.
+  await expect(page.getByTestId("thread-dialog-workspace")).toHaveCount(0);
+  const note = page.getByTestId("thread-dialog-dedicated-workspace");
+  await expect(note).toBeVisible();
+  await expect(note).toContainText(/automatically|自动/);
+
+  await page.getByTestId("thread-dialog-title").fill("Release notes bot");
+  await expect(page.getByTestId("thread-dialog-submit")).toBeEnabled();
+  await page.getByTestId("thread-dialog-submit").click();
+
+  await expect.poll(() => hasCall(hub, "plugin.bots.allocateWorkspace")).toBe(true);
+  const created = hub.calls.find((call) => call.name === "threads.create")?.input;
+  expect(created).toMatchObject({ instanceId: "local", kind: "direct", title: "Release notes bot" });
+  expect(created).not.toHaveProperty("workspace");
+  expect(hub.calls.find((call) => call.name === "plugin.bots.allocateWorkspace")?.input).toMatchObject({
+    instanceId: "local",
+  });
+  await expect(page.getByTestId("thread-dialog")).toBeHidden();
+});
+
 test("creates a Group from the visual Bot picker with the recommended defaults", async ({ page, hub }) => {
   await boot(page);
   hub.handle("threads.create", { kind: "direct", title: "Docs Bot", profileId: "bot-docs", agent: "codex" });

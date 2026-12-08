@@ -229,15 +229,19 @@ export const test = base.extend<{ hub: MockHub }>({
           return { thread: find(input.threadId) };
         case "threads.create": {
           const kind = (input.kind as Kind | undefined) ?? "session";
+          // A Bot brings its own private workspace, allocated right after creation;
+          // Sessions and Groups keep picking a registered one.
           const workspace = typeof input.workspace === "string"
             ? input.workspace
-            : typeof input.workspaceId === "string" ? input.workspaceId : "w1";
+            : typeof input.workspaceId === "string"
+              ? input.workspaceId
+              : kind === "direct" ? undefined : "w1";
           const thread = makeThread(
             `t-new-${threads.length + 1}`,
             String(input.title ?? (kind === "group" ? "New group" : kind === "direct" ? "New bot" : "New session")),
             {
               kind,
-              workspaceId: workspace,
+              ...(workspace ? { workspaceId: workspace } : {}),
               executionInstanceId: typeof input.executionInstanceId === "string" ? input.executionInstanceId : LOCAL,
               executionDriver: typeof input.agent === "string" ? input.agent : "codex",
               switchTarget: { agent: typeof input.agent === "string" ? input.agent : "codex" },
@@ -251,6 +255,19 @@ export const test = base.extend<{ hub: MockHub }>({
             ? [makeEvent(thread, "lifecycle", { action: "thread.created" })]
             : []);
           return { thread };
+        }
+        case "plugin.bots.allocateWorkspace": {
+          const thread = find(input.threadId);
+          const workspaceId = `w-bot-${thread.id}`;
+          const path = `/plugins/plugin-bot-lifecycle/workspaces/${thread.id}`;
+          thread.workspaceId = workspaceId;
+          thread.settings = { ...(thread.settings ?? {}), botWorkspace: { workspaceId, path, managed: true } };
+          thread.revision += 1;
+          thread.updatedAt = NOW;
+          return {
+            workspace: { id: workspaceId, name: `bot-${thread.id}`, cwd: path, managed: true },
+            bot: { threadId: thread.id, revision: thread.revision, workspaceId },
+          };
         }
         case "threads.update": {
           const thread = find(input.threadId);

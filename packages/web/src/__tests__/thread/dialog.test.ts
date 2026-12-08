@@ -61,6 +61,11 @@ function setup(options: { group?: boolean } = {}) {
         executionInstanceId: (input as { executionInstanceId?: string }).executionInstanceId,
       }),
     }),
+    "threads.get": () => ({ thread: makeThread({ id: "new-thread", kind: "direct", revision: 3, workspaceId: "w-bot" }) }),
+    "plugin.bots.allocateWorkspace": () => ({
+      workspace: { id: "w-bot", name: "bot-new-thread", cwd: "/plugins/plugin-bot-lifecycle/workspaces/new-thread" },
+      bot: { revision: 2, workspaceId: "w-bot" },
+    }),
     "threads.switch.set": () => ({ thread: makeThread({ id: "new-thread", revision: 2 }) }),
     "threads.update": () => ({ thread: makeThread({ id: "new-thread", revision: 3 }) }),
     "participants.mutate": (input) => ({
@@ -191,11 +196,15 @@ describe("ThreadDialog", () => {
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
+    // A Bot never borrows an existing workspace; it gets its own.
     expect(fake.calls.find((call) => call.name === "threads.create")?.input).toEqual({
       instanceId: "i1",
       kind: "direct",
       agent: "codex",
-      workspace: "w1",
+    });
+    expect(fake.calls.find((call) => call.name === "plugin.bots.allocateWorkspace")?.input).toEqual({
+      instanceId: "i1",
+      threadId: "new-thread",
     });
     expect(fake.calls.find((call) => call.name === "threads.update")?.input).toEqual({
       instanceId: "i1",
@@ -206,6 +215,8 @@ describe("ThreadDialog", () => {
         instructions: "Be precise.",
       },
     });
+    expect((wrapper.emitted("created")?.[0]?.[0] as { thread: { revision: number; workspaceId?: string } }).thread)
+      .toMatchObject({ revision: 3, workspaceId: "w-bot" });
   });
 
   it("adds group members and applies the collaboration policy", async () => {
