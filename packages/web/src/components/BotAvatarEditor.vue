@@ -54,6 +54,11 @@ const presets = [
 const choiceClass = (selected: boolean) => selected
   ? "border border-accent bg-accent-soft text-accent-text"
   : "border border-hairline bg-bg/40 text-fg-muted hover:bg-fill-hover hover:text-fg";
+// A swatch is the colour itself, so the card behind it stays quiet: the selection reads
+// from the offset ring and the check, not from a second tinted panel.
+const swatchClass = (selected: boolean) => selected
+  ? "border border-hairline-strong bg-bg/60 text-fg"
+  : "border border-transparent text-fg-muted hover:bg-fill-hover hover:text-fg";
 const hasCharacter = computed(() => props.modelValue?.kind === "character");
 function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
   emit("update:modelValue", { ...selectedCharacter.value, ...change });
@@ -89,7 +94,7 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
         <div class="mt-3 flex items-end justify-center gap-5">
           <div v-for="size in [20, 28, 36]" :key="size" class="flex flex-col items-center gap-2">
             <BotAvatar :avatar="modelValue" :driver="driver" :name="name" :size="size" static />
-            <span class="text-xs tabular-nums text-fg-muted">{{ size }} px</span>
+            <span class="text-xs tabular-nums text-fg-muted">{{ t('bot.avatar.preview.px', { size }) }}</span>
           </div>
         </div>
       </div>
@@ -134,9 +139,12 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
         <div class="grid grid-cols-4 gap-2 sm:grid-cols-6">
           <button v-for="color in BOT_AVATAR_COLORS" :key="color" type="button" :data-test="`avatar-color-${color}`"
                   :aria-pressed="hasCharacter && selectedCharacter.color === color" class="flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-1 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
-                  :class="choiceClass(hasCharacter && selectedCharacter.color === color)" @click="updateCharacter({ color })">
-            <span class="grid h-6 w-6 place-items-center rounded-full ring-1 ring-black/20" :style="{ backgroundColor: AVATAR_PALETTE[color] }">
-              <Check v-if="hasCharacter && selectedCharacter.color === color" :size="14" class="rounded-full bg-surface text-fg" aria-hidden="true" />
+                  :class="swatchClass(hasCharacter && selectedCharacter.color === color)" @click="updateCharacter({ color })">
+            <span class="grid h-6 w-6 place-items-center rounded-full transition-transform duration-150 motion-reduce:transition-none"
+                  :class="hasCharacter && selectedCharacter.color === color ? 'scale-110 ring-2 ring-accent ring-offset-2 ring-offset-surface' : 'ring-1 ring-black/20'"
+                  :style="{ backgroundColor: AVATAR_PALETTE[color] }">
+              <Check v-if="hasCharacter && selectedCharacter.color === color" :size="14" :stroke-width="3" aria-hidden="true"
+                     :class="color === 'creme' ? 'text-[#111827]' : 'text-white drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.45)]'" />
             </span>
             <span class="w-full break-words text-center text-xs">{{ t(`bot.avatar.colors.${color}`) }}</span>
           </button>

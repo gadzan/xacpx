@@ -67,15 +67,16 @@ export function placeEye(value: number, mid: number): number {
   return mid * EYE_CENTER_PULL + (value - mid) * EYE_SPREAD;
 }
 
-/** Random character for a freshly created Bot; one draw per dialog open. */
-export function randomCharacterAvatar(): CharacterAvatarConfig {
+/** Random character for a freshly created Bot; one draw per dialog open. Callers that
+ *  only want warm faces (a brand-new Bot should never open angry) pass the subset. */
+export function randomCharacterAvatar(expressions: readonly ExpressionId[] = BOT_AVATAR_EXPRESSIONS): CharacterAvatarConfig {
   const pick = <T>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)]!;
   return {
     version: 1,
     kind: "character",
     shape: pick(BOT_AVATAR_SHAPES),
     color: pick(BOT_AVATAR_COLORS),
-    expression: pick(BOT_AVATAR_EXPRESSIONS),
+    expression: pick(expressions.length ? expressions : BOT_AVATAR_EXPRESSIONS),
     motion: "auto",
   };
 }

@@ -98,9 +98,11 @@ describe("WorkbenchShell", () => {
     await flushPromises();
 
     expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
-    expect((wrapper.get('[data-test="thread-dialog-instance"]').element as HTMLSelectElement).value).toBe("local");
+    // A single-machine host has nothing to choose: the instance is a label in the header.
+    expect(wrapper.find('[data-test="thread-dialog-instance"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-dialog-instance-badge"]').attributes("data-instance-id")).toBe("local");
     expect((wrapper.get('[data-test="thread-dialog-agent"]').element as HTMLInputElement).value).toBe("codex");
-    expect((wrapper.get('[data-test="thread-dialog-workspace"]').element as HTMLSelectElement).value).toBe("w1");
+    expect(wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
     expect(wrapper.get('[data-test="thread-dialog-submit"]').attributes("disabled")).toBeUndefined();
   });
 
@@ -272,7 +274,7 @@ describe("WorkbenchShell", () => {
     await wrapper.get('[data-test="workbench-new"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="thread-dialog"]').exists()).toBe(true);
-    expect(wrapper.get('[data-test="thread-dialog-instance"]').element as HTMLSelectElement).toHaveProperty("value", "i1");
+    expect(wrapper.get('[data-test="thread-dialog-instance-badge"]').attributes("data-instance-id")).toBe("i1");
   });
 
   it("keeps an open pane and create dialog stable across a realtime reconnect", async () => {

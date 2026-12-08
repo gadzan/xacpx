@@ -223,7 +223,7 @@ onBeforeUnmount(() => {
         role="option"
         data-test="model-picker-default"
         :aria-selected="modelValue === ''"
-        class="flex min-h-[32px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm hover:bg-fill-hover"
+        class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover"
         :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
         @mousedown.prevent
         @click="choose('')"
@@ -241,7 +241,7 @@ onBeforeUnmount(() => {
           data-test="model-option"
           :data-model-id="model.modelId"
           :aria-selected="model.modelId === modelValue"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm hover:bg-fill-hover"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover"
           :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
           @mousedown.prevent
           @click="choose(model.modelId)"
@@ -263,7 +263,7 @@ onBeforeUnmount(() => {
           data-test="model-suggestion"
           :data-model-id="candidate"
           :aria-selected="candidate === modelValue"
-          class="flex min-h-[32px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm hover:bg-fill-hover"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover"
           :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
           @mousedown.prevent
           @click="choose(candidate)"

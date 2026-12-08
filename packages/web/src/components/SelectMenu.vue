@@ -17,6 +17,7 @@ export interface SelectGroup {
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { Check, ChevronDown, Search } from "lucide-vue-next";
 import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
+import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 
 const props = withDefaults(defineProps<{
   modelValue: string;
@@ -29,7 +30,10 @@ const props = withDefaults(defineProps<{
   compact?: boolean;
   placement?: "bottom" | "bottom-end" | "top" | "top-end";
   searchable?: boolean;
+  locale?: ThreadLocale | string;
 }>(), { placement: "bottom", compact: false });
+
+const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
 const dd = useDropdown();
@@ -111,11 +115,11 @@ onBeforeUnmount(() => {
       :aria-haspopup="true"
       :aria-expanded="dd.open"
       :disabled="disabled"
-      class="flex w-full items-center justify-between gap-2 rounded-input border border-hairline bg-bg/60 px-3 text-left text-sm text-fg transition-colors hover:border-hairline-strong hover:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
+      class="flex w-full items-center justify-between gap-2 rounded-input border border-hairline bg-bg/60 px-3 text-left text-sm text-fg transition-colors hover:border-hairline-strong hover:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
       :class="compact ? 'h-7 min-w-0 max-w-full rounded-sm px-1.5 font-mono text-xs' : 'h-9'"
       @click="dd.toggle()"
     >
-      <span class="min-w-0 truncate" :class="selectedLabel ? '' : 'text-fg-muted'">{{ selectedLabel || placeholder || "Select…" }}</span>
+      <span class="min-w-0 truncate" :class="selectedLabel ? '' : 'text-fg-muted'">{{ selectedLabel || placeholder || t('selectPlaceholder') }}</span>
       <ChevronDown :size="compact ? 12 : 16" class="shrink-0 text-fg-muted transition-transform duration-150 motion-reduce:transition-none" :class="dd.open ? 'rotate-180' : ''" />
     </button>
 
@@ -152,7 +156,7 @@ onBeforeUnmount(() => {
           :data-value="option.value"
           :aria-selected="option.value === modelValue"
           :disabled="option.disabled"
-          class="flex min-h-[30px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           :class="option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover'"
           @mousedown.prevent="choose(option.value)"
         >
@@ -164,7 +168,7 @@ onBeforeUnmount(() => {
           <Check v-if="option.value === modelValue" :size="15" class="shrink-0 text-accent-text" />
         </button>
       </template>
-      <p v-if="!filteredGroups.length" class="px-2 py-3 text-sm text-fg-muted">No matches</p>
+      <p v-if="!filteredGroups.length" class="px-2 py-3 text-sm text-fg-muted">{{ t('noMatches') }}</p>
     </div>
   </div>
 </template>

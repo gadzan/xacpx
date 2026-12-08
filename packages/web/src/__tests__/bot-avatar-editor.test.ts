@@ -53,14 +53,48 @@ describe("Bot avatar appearance editor", () => {
     expect(wrapper.find("img").exists()).toBe(false);
     expect(wrapper.emitted("update:modelValue")).toBeUndefined();
   });
+
+  it("marks the chosen colour with an offset ring and a bare, contrast-aware check", async () => {
+    const wrapper = editor({ ...DEFAULT_AVATAR, color: "rouge" });
+    const rouge = wrapper.get('[data-test="avatar-color-rouge"]');
+    const swatch = rouge.get("span");
+    expect(swatch.classes()).toEqual(expect.arrayContaining(["ring-2", "ring-accent", "ring-offset-2", "ring-offset-surface", "scale-110"]));
+    const check = swatch.get("svg");
+    // No plate behind the tick, and a white tick with a shadow on any dark colour.
+    expect(check.classes()).toContain("text-white");
+    expect(check.classes().join(" ")).toContain("drop-shadow");
+    expect(check.classes()).not.toContain("bg-surface");
+    expect(check.classes()).not.toContain("rounded-full");
+
+    const cremeEditor = editor({ ...DEFAULT_AVATAR, color: "creme" });
+    const creme = cremeEditor.get('[data-test="avatar-color-creme"]').get("span").get("svg");
+    expect(creme.classes()).toContain("text-[#111827]");
+    expect(creme.classes().join(" ")).not.toContain("drop-shadow");
+  });
+
+  it("leaves every unselected swatch as a plain dot with a hairline", () => {
+    const wrapper = editor({ ...DEFAULT_AVATAR, color: "rouge" });
+    const bleu = wrapper.get('[data-test="avatar-color-bleu"]').get("span");
+    expect(bleu.classes()).toContain("ring-1");
+    expect(bleu.classes()).not.toContain("scale-110");
+    expect(bleu.find("svg").exists()).toBe(false);
+  });
 });
 
 describe("Thread Bot avatar draft", () => {
+  async function openAvatarEditor(wrapper: VueWrapper): Promise<void> {
+    await flushPromises();
+    await wrapper.get('[data-test="thread-dialog-avatar-edit"]').trigger("click");
+    await flushPromises();
+  }
+
   it("writes the chosen character config to settings.avatar on create", async () => {
     const { fake, wrapper } = dialog();
-    await flushPromises();
-    await wrapper.get('[data-test="thread-dialog-title"]').setValue("Reviewer");
+    await openAvatarEditor(wrapper);
+    await wrapper.get('[data-test="avatar-preset-classic"]').trigger("click");
     await wrapper.get('[data-test="avatar-color-rouge"]').trigger("click");
+    await wrapper.get('[data-test="thread-dialog-avatar-done"]').trigger("click");
+    await wrapper.get('[data-test="thread-dialog-title"]').setValue("Reviewer");
     await wrapper.get("form").trigger("submit.prevent");
     await flushPromises();
 
@@ -71,13 +105,26 @@ describe("Thread Bot avatar draft", () => {
     expect(wrapper.emitted("created")).toBeTruthy();
   });
 
-  it("keeps avatar edits local until save and sends null when the avatar is cleared", async () => {
+  it("saves the random default avatar a new Bot opens with", async () => {
     const { fake, wrapper } = dialog();
     await flushPromises();
-    await wrapper.get('[data-test="thread-dialog-persona"]').setValue("Careful reviewer");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+
+    const update = fake.calls.find((call) => call.name === "threads.update");
+    expect(update?.input).toMatchObject({
+      settings: { avatar: { version: 1, kind: "character", motion: "auto" } },
+    });
+  });
+
+  it("keeps avatar edits local until save and sends null when the avatar is cleared", async () => {
+    const { fake, wrapper } = dialog();
+    await openAvatarEditor(wrapper);
     await wrapper.get('[data-test="avatar-color-vert"]').trigger("click");
     expect(fake.calls.some((call) => call.name === "threads.update")).toBe(false);
     await wrapper.get('[data-test="avatar-reset"]').trigger("click");
+    await wrapper.get('[data-test="thread-dialog-avatar-back"]').trigger("click");
+    await wrapper.get('[data-test="thread-dialog-persona"]').setValue("Careful reviewer");
     await wrapper.get("form").trigger("submit.prevent");
     await flushPromises();
 

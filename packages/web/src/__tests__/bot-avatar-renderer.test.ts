@@ -219,6 +219,38 @@ describe("BotAvatar resources and safe rendering", () => {
     expect(wrapper.find("circle").exists()).toBe(true);
     expect(wrapper.find("circle").attributes("stroke")).toBe("rgb(var(--c-accent))");
   });
+  it("draws a working orbit arc that spins only when motion is allowed", async () => {
+    const live = avatar({ state: "working", size: 24 });
+    expect(live.get(".bot-avatar-work").classes()).toContain("is-live");
+    const arc = live.get(".bot-avatar-work-arc");
+    expect(arc.attributes("stroke-dasharray")).toBeTruthy();
+    expect(arc.attributes("stroke-linecap")).toBe("round");
+    // The ring stays visible at a 24 px sidebar row and stays slender in a 120 px preview.
+    expect(arc.attributes("stroke-width")).toBe("6.5");
+    expect(avatar({ state: "working", static: true, size: 120 }).get(".bot-avatar-work-arc").attributes("stroke-width")).toBe("3.2");
+
+    // Motion off, static thumbnails and reduced motion all keep the arc, but frozen.
+    expect(avatar({ state: "working", static: true }).get(".bot-avatar-work").classes()).not.toContain("is-live");
+    expect(avatar({ state: "working", avatar: { ...config, motion: "off" } }).get(".bot-avatar-work").classes()).not.toContain("is-live");
+    const reduced = avatar({ state: "working" });
+    changeMotion(true);
+    await nextTick();
+    expect(reduced.find(".bot-avatar-work").exists()).toBe(true);
+    expect(reduced.get(".bot-avatar-work").classes()).not.toContain("is-live");
+
+    for (const state of ["idle", "queued", "streaming", "waiting", "completed"] as const) {
+      expect(avatar({ state, static: true }).find(".bot-avatar-work").exists()).toBe(false);
+    }
+  });
+  it("keeps the working body and eyes on one transform so the bob never splits them", () => {
+    const wrapper = avatar({ state: "working", static: true });
+    const body = wrapper.find(".bot-avatar-body");
+    const moving = wrapper.findAll("g[transform^='translate(0']");
+    expect(moving).toHaveLength(1);
+    expect(moving[0]!.find(".bot-avatar-body").exists()).toBe(true);
+    expect(body.attributes("transform")).toBeUndefined();
+    expect(wrapper.findAll("rect").every((eye) => !!eye.attributes("transform"))).toBe(true);
+  });
   it("shows no badge for a cancelled bot and leaves every other state's badge unchanged", () => {
     const badges: Record<string, string | undefined> = {
       idle: undefined, queued: undefined, working: undefined, streaming: undefined, completed: undefined,

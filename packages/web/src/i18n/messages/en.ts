@@ -1081,6 +1081,7 @@ export default {
         states: "Preview task state",
         hint: "This preview does not change tasks or saved settings.",
         sizes: "Actual display sizes",
+        px: "{size} px",
       },
       motion: {
         title: "Enable animation",
