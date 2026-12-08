@@ -63,13 +63,13 @@ function place(): void {
   maxHeight.value = fit.maxHeight;
 }
 
-function open(): void {
+function open(resetQuery = true): void {
   if (focusIsReturn) {
     focusIsReturn = false;
     return;
   }
-  if (props.disabled) return;
-  query.value = "";
+  if (props.disabled || dd.open) return;
+  if (resetQuery) query.value = "";
   dd.openMenu();
   void nextTick(place);
 }
@@ -103,11 +103,19 @@ function toggleFromButton(): void {
   open();
 }
 
+function togglePanel(): void {
+  if (dd.open) {
+    dd.closeMenu();
+    return;
+  }
+  open();
+}
+
 function input(event: Event): void {
   draft.value = (event.target as HTMLInputElement).value;
   query.value = draft.value;
   emit("update:modelValue", draft.value);
-  if (!dd.open) open();
+  if (!dd.open) open(false);
 }
 
 function choose(value: string): void {
@@ -174,8 +182,8 @@ onBeforeUnmount(() => {
         :placeholder="loading ? t('probingModels') : t('defaultOption')"
         class="h-9 w-full rounded-input border border-hairline bg-bg/60 pr-16 text-sm text-fg outline-none transition-colors placeholder:text-fg-muted hover:border-hairline-strong focus:border-hairline-strong disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
         :class="dd.open ? 'pl-8' : 'pl-3'"
-        @focus="open"
-        @click="open"
+        @focus="open()"
+        @click="open()"
         @input="input"
         @keydown.space="selectHighlighted"
       />
@@ -201,7 +209,7 @@ onBeforeUnmount(() => {
         :disabled="disabled"
         @mousedown.prevent
         @keydown.space.prevent="toggleFromButton"
-        @click="dd.toggle()"
+        @click="togglePanel"
       >
         <ChevronDown :size="15" class="transition-transform duration-150 motion-reduce:transition-none" :class="dd.open ? 'rotate-180' : ''" />
       </button>
@@ -216,6 +224,20 @@ onBeforeUnmount(() => {
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
+      <div class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong">
+        <Search :size="14" class="shrink-0 text-fg-muted" />
+        <input
+          v-model="query"
+          type="search"
+          data-test="model-picker-search"
+          data-ring="container"
+          autocomplete="off"
+          :placeholder="t('filterOptions')"
+          :aria-label="t('filterOptions')"
+          class="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
+          @keydown.enter.prevent
+        />
+      </div>
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("probingModels") }}</p>
       <button
         v-if="showDefault"
