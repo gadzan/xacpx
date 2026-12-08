@@ -472,6 +472,23 @@ describe("ThreadComposer surface", () => {
     expect(wrapper.emitted("send")?.[0]?.[0]).toMatchObject({ text: "follow up" });
   });
 
+  it("renders the registered working glow only on the streaming Stop button", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("group"), streaming: true },
+    });
+    const stop = wrapper.get('[data-test="thread-composer-stop"]');
+    expect(stop.attributes("data-working-glow")).toBe("true");
+    expect(stop.find(".thread-composer-stop-beam").exists()).toBe(true);
+    expect(stop.find(".thread-composer-stop-beam-rim").exists()).toBe(true);
+    expect(stop.find(".thread-composer-stop-icon").exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-composer-send"]').find(".thread-composer-stop-beam").exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-composer-stop-all"]').find(".thread-composer-stop-beam").exists()).toBe(false);
+
+    await wrapper.setProps({ streaming: false });
+    expect(wrapper.find('[data-test="thread-composer-stop"]').exists()).toBe(false);
+    expect(wrapper.find(".thread-composer-stop-beam").exists()).toBe(false);
+  });
+
   it("mounts composer.above, toolbar, actions and below plugin slots", async () => {
     const { store } = setupStore();
     const host = setupHost(store, (ui) => {
@@ -492,6 +509,9 @@ describe("ThreadComposer surface", () => {
     for (const name of ["composer.above", "composer.toolbar", "composer.actions", "composer.below"]) {
       expect(wrapper.get(`[data-test="plugin-${name}"]`).text()).toBe(name);
     }
+    const pluginActions = wrapper.get('[data-test="plugin-composer.actions"]').element;
+    expect(pluginActions.closest(".thread-composer-plugin-actions")).not.toBeNull();
+    expect(wrapper.get('[data-test="thread-composer-send"]').element.closest(".thread-composer-plugin-actions")).toBeNull();
     host.dispose();
   });
 

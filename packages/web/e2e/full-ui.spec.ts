@@ -60,6 +60,44 @@ test("keeps focus off the accent halo for search and composer fields", async ({ 
   })).toEqual({ boxShadow: "none", outlineStyle: "none" });
 });
 
+test("carries the working glow only on Stop and honours reduced motion", async ({ page }) => {
+  await boot(page);
+  await openThread(page);
+  const send = page.getByTestId("thread-composer-send");
+  await expect(send).toHaveCSS("opacity", "0.4");
+
+  await page.getByTestId("thread-composer-text").fill("Run the beam");
+  await expect(send).toHaveCSS("opacity", "1");
+  const sendBox = await send.boundingBox();
+  expect(sendBox).not.toBeNull();
+  await page.mouse.move(sendBox!.x + sendBox!.width / 2, sendBox!.y + sendBox!.height / 2);
+  await page.mouse.down();
+  expect(await send.evaluate((element) => getComputedStyle(element).transform)).not.toBe("none");
+  await page.mouse.up();
+
+  const stop = page.getByTestId("thread-composer-stop");
+  await expect(stop).toBeVisible();
+  await expect(stop).toHaveAttribute("data-working-glow", "true");
+  await expect(send).toHaveCSS("opacity", "0.4");
+  const beam = stop.locator(".thread-composer-stop-beam");
+  await expect(beam).toHaveCount(1);
+  await expect(beam).toHaveCSS("opacity", "1");
+  const rim = stop.locator(".thread-composer-stop-beam-rim");
+  expect(await rim.evaluate((element) => getComputedStyle(element).animationName)).toContain("thread-composer-stop-beam-spin");
+  await expect(send.locator(".thread-composer-stop-beam")).toHaveCount(0);
+  await expect(page.getByTestId("thread-composer-stop-all").locator(".thread-composer-stop-beam")).toHaveCount(0);
+
+  await page.getByTestId("thread-composer-text").fill("Interrupt while working");
+  await expect(send).toHaveCSS("opacity", "1");
+  await expect(send).toBeEnabled();
+  await expect(stop).toBeVisible();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await rim.evaluate((element) => getComputedStyle(element).animationName)).toBe("none");
+  await expect(beam).toHaveCSS("opacity", "1");
+  await expect(stop).toBeVisible();
+});
+
 test("keeps the dense mobile composer and picker inside 390 and 320 px", async ({ page, hub }) => {
   test.skip(!isMobile(), "mobile layout");
   hub.enablePlugin("full-ui");
@@ -94,6 +132,11 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     await expect(page.getByTestId("thread-composer-attachments")).toBeVisible();
     await expect(page.getByTestId("thread-usage")).toBeAttached();
     await expect(page.getByTestId("plugin-composer-tool")).toBeAttached();
+    await expect(page.getByTestId("plugin-composer-action")).toBeAttached();
+    expect(await page.getByTestId("plugin-composer-action").evaluate((element) => Boolean(element.closest(".thread-composer-plugin-actions")))).toBe(true);
+    expect(await page.getByTestId("plugin-composer-action").evaluate((element) => element.getBoundingClientRect().width)).toBe(44);
+    expect(await page.getByTestId("thread-composer-send").evaluate((element) => Boolean(element.closest(".thread-composer-plugin-actions")))).toBe(false);
+    expect(await page.locator(".thread-composer-plugin-actions").evaluate((element) => element.clientWidth)).toBeGreaterThan(0);
     await expect(page.getByTestId("thread-switch-trigger")).toBeVisible();
 
     await page.getByTestId("thread-composer-send").click();
@@ -140,8 +183,11 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
     const actionsBox = await page.locator(".thread-composer-actions").boundingBox();
     expect(actionsBox).not.toBeNull();
-    expect(actionsBox!.height).toBeLessThanOrEqual(52);
-    const scrollers = [".thread-composer-controls", ".thread-composer-plugin-tools"];
+    expect(actionsBox!.height).toBeLessThanOrEqual(60);
+    const nativeActionsBox = await page.locator(".thread-composer-trailing-tools").boundingBox();
+    expect(nativeActionsBox).not.toBeNull();
+    expect(nativeActionsBox!.height).toBeLessThanOrEqual(33);
+    const scrollers = [".thread-composer-controls", ".thread-composer-plugin-tools", ".thread-composer-plugin-actions"];
     for (const selector of scrollers) {
       const scroller = page.locator(selector);
       const overflow = await scroller.evaluate((element) => element.scrollWidth - element.clientWidth);
