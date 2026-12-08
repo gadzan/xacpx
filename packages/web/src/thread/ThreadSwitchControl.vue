@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
@@ -24,6 +24,8 @@ const props = defineProps<{
 const emit = defineEmits<{ apply: [target: ThreadSwitchTarget] }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const root = ref<HTMLElement | null>(null);
+const trigger = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
 const loading = ref(false);
 const refreshing = ref(false);
@@ -135,7 +137,42 @@ async function loadAgents(): Promise<void> {
   await refreshRuntime();
 }
 
-onMounted(() => { void ensureInstanceNames(props.store); });
+function closePanel(options: { focusTrigger?: boolean } = {}): void {
+  if (!open.value) return;
+  open.value = false;
+  if (options.focusTrigger) trigger.value?.focus();
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!open.value) return;
+  const target = event.target;
+  if (!target) return;
+  if (target instanceof Node && root.value?.contains(target)) return;
+  if (target instanceof Element && target.closest("[data-dd-panel], [data-test='mobile-sheet'], .mobile-sheet-panel")) return;
+  closePanel();
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (!open.value || event.key !== "Escape" || event.defaultPrevented) return;
+  event.preventDefault();
+  closePanel({ focusTrigger: true });
+}
+
+onMounted(() => {
+  void ensureInstanceNames(props.store);
+  document.addEventListener("pointerdown", onPointerDown);
+  document.addEventListener("keydown", onKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onPointerDown);
+  document.removeEventListener("keydown", onKeydown);
+});
+
+watch(
+  () => [props.scope.instanceId, props.scope.threadId],
+  () => { closePanel(); },
+);
 
 async function openPanel(): Promise<void> {
   if (open.value) {
@@ -184,8 +221,9 @@ function apply(): void {
 </script>
 
 <template>
-  <div class="thread-switch">
+  <div ref="root" class="thread-switch">
     <button
+      ref="trigger"
       type="button"
       class="thread-switch-trigger"
       data-test="thread-switch-trigger"
