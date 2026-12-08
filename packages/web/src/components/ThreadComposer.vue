@@ -334,9 +334,12 @@ function historyDown(): void {
 }
 
 const isMobile = useIsMobile();
-const expanded = ref(isMobile.value ? false : readComposerExpanded());
-const storedHeight = isMobile.value ? null : readComposerHeight();
-const height = ref<number | null>(storedHeight ?? (expanded.value ? COMPOSER_EXPANDED_HEIGHT : null));
+const desktopExpanded = ref(readComposerExpanded());
+const desktopHeight = ref<number | null>(
+  readComposerHeight() ?? (desktopExpanded.value ? COMPOSER_EXPANDED_HEIGHT : null),
+);
+const expanded = ref(isMobile.value ? false : desktopExpanded.value);
+const height = ref<number | null>(isMobile.value ? null : desktopHeight.value);
 const autoHeight = ref(COMPOSER_MIN_HEIGHT);
 const animateHeight = ref(false);
 const dragging = ref(false);
@@ -371,7 +374,7 @@ function applyHeight(): void {
 function setHeight(next: number, persist = false): void {
   height.value = clampComposerHeight(next, typeof window === "undefined" ? undefined : window.innerHeight);
   autoHeight.value = height.value;
-  if (persist) writeComposerHeight(height.value);
+  if (persist && !isMobile.value) writeComposerHeight(height.value);
   void nextTick(applyHeight);
 }
 
@@ -391,14 +394,14 @@ function toggleExpanded(): void {
     expanded.value = true;
     setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_EXPANDED_HEIGHT), true);
   }
-  writeComposerExpanded(expanded.value);
+  if (!isMobile.value) writeComposerExpanded(expanded.value);
 }
 
 function adjustHeight(delta: number): void {
   setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_MIN_HEIGHT) + delta, true);
   if (delta > 0) {
     expanded.value = true;
-    writeComposerExpanded(true);
+    if (!isMobile.value) writeComposerExpanded(true);
   }
 }
 
@@ -429,6 +432,7 @@ function finishResize(): void {
   if (!dragging.value) return;
   dragging.value = false;
   stopResizeListeners();
+  if (isMobile.value) return;
   if (height.value !== null) writeComposerHeight(height.value);
   writeComposerExpanded(expanded.value);
 }
@@ -449,13 +453,37 @@ function onFocus(): void {
   focused.value = true;
 }
 
-function onBlur(): void {
+const COMPOSER_LAYER_SELECTOR = '[data-test="thread-switch-sheet"], .mobile-sheet-panel, .mobile-sheet-backdrop, [data-dd-panel]';
+
+function elementOf(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  return target instanceof Node ? target.parentElement : null;
+}
+
+function inComposerLayer(target: EventTarget | null): boolean {
+  return Boolean(elementOf(target)?.closest(COMPOSER_LAYER_SELECTOR));
+}
+
+function keepsFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false;
+  return Boolean(surface.value?.contains(target)) || inComposerLayer(target);
+}
+
+function onBlur(event: FocusEvent): void {
+  if (keepsFocus(event.relatedTarget)) return;
+  focused.value = false;
+}
+
+function onSurfaceFocusOut(event: FocusEvent): void {
+  if (keepsFocus(event.relatedTarget)) return;
   focused.value = false;
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
   const target = event.target as Node | null;
   if (!!surface.value && !!target && surface.value.contains(target)) return;
+  if (inComposerLayer(target)) return;
+  focused.value = false;
   engaged.value = false;
 }
 
@@ -517,6 +545,12 @@ const canSend = computed(() =>
   && !uploading.value
   && (text.value.trim().length > 0 || readyAttachments.value.length > 0),
 );
+watch([expanded, height], () => {
+  if (isMobile.value) return;
+  desktopExpanded.value = expanded.value;
+  desktopHeight.value = height.value;
+});
+
 const surfaceExpanded = computed(() =>
   !isMobile.value
   || expanded.value
@@ -532,11 +566,15 @@ const surfaceExpanded = computed(() =>
 const mobileResting = computed(() => isMobile.value && !surfaceExpanded.value);
 watch([surfaceExpanded, expanded, isMobile], () => applyHeight(), { flush: "post" });
 watch(isMobile, (mobile) => {
-  // A height or expanded card persisted on a desktop must not cap the phone's
-  // resting pill or auto-grown card.
-  if (!mobile) return;
-  expanded.value = false;
-  if (height.value !== null) height.value = null;
+  // Keep the desktop card preference aside while the phone's resting pill or
+  // auto-grown card is on screen, and restore it when the window widens again.
+  if (mobile) {
+    expanded.value = false;
+    height.value = null;
+    return;
+  }
+  expanded.value = desktopExpanded.value;
+  height.value = desktopHeight.value;
 });
 
 function rejectionMessage(reason: string): string {
@@ -980,6 +1018,8 @@ onBeforeUnmount(() => {
         data-test="composer-surface"
         class="thread-composer-surface border border-hairline bg-raised shadow-glass-composer transition-[border-radius,box-shadow] duration-200 ease-out focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
         @pointerdown="onSurfacePointerDown"
+        @focusin="onFocus"
+        @focusout="onSurfaceFocusOut"
         :class="[
           surfaceExpanded ? 'rounded-2xl' : 'rounded-3xl',
           mobileResting ? 'is-mobile-resting' : '',
@@ -1104,7 +1144,9 @@ onBeforeUnmount(() => {
           <div class="thread-composer-controls">
             <slot name="controls" />
           </div>
-          <PluginSlot name="composer.toolbar" :context="composerContext" />
+          <div class="thread-composer-plugin-tools">
+            <PluginSlot name="composer.toolbar" :context="composerContext" />
+          </div>
           <span class="thread-composer-spacer" />
           <div class="thread-composer-trailing-tools">
             <PluginSlot name="composer.actions" :context="composerContext" />
@@ -1199,7 +1241,8 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .thread-composer-leading-tools,
-.thread-composer-trailing-tools {
+.thread-composer-trailing-tools,
+.thread-composer-plugin-tools {
   display: contents;
 }
 .thread-composer-attach-mobile {
@@ -1465,7 +1508,7 @@ onBeforeUnmount(() => {
   }
   .thread-composer-surface.is-mobile-resting .thread-composer-controls,
   .thread-composer-surface.is-mobile-resting .thread-composer-spacer,
-  .thread-composer-surface.is-mobile-resting .thread-composer-actions > .plugin-slot {
+  .thread-composer-surface.is-mobile-resting .thread-composer-plugin-tools {
     display: none;
   }
   .thread-composer-surface.is-mobile-resting .thread-composer-attach-mobile {
@@ -1485,7 +1528,7 @@ onBeforeUnmount(() => {
     pointer-events: auto;
   }
   .thread-composer-actions {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 0.125rem;
     max-height: 12rem;
     padding: 0.125rem 0.375rem 0.375rem;
@@ -1505,6 +1548,33 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 0.125rem;
     min-width: 0;
+    max-width: 100%;
+  }
+  .thread-composer-leading-tools {
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+  .thread-composer-trailing-tools {
+    margin-left: auto;
+  }
+  .thread-composer-plugin-tools {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 0.125rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount),
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount > *) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  :deep(.thread-composer-plugin-tools button) {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .thread-composer-text {
     padding: 0.625rem 0.875rem 0.5rem;
@@ -1526,6 +1596,8 @@ onBeforeUnmount(() => {
   .thread-composer-controls {
     flex: 0 1 auto;
     min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
   .thread-composer-expand {
     display: none;

@@ -368,7 +368,17 @@ export const test = base.extend<{ hub: MockHub }>({
         case "runtime.models.get":
         case "runtime.capabilities.get":
           return {
-            models: [{ modelId: "fast", name: "Fast" }],
+            models: [
+              { modelId: "fast", name: "Fast" },
+              { modelId: "openai/gpt-5-codex", name: "GPT-5 Codex" },
+              { modelId: "openai/gpt-5", name: "GPT-5" },
+              { modelId: "anthropic/claude-sonnet", name: "Claude Sonnet" },
+              { modelId: "google/gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+              { modelId: "deepseek/deepseek-chat", name: "DeepSeek Chat" },
+              { modelId: "qwen/qwen3-coder", name: "Qwen3 Coder" },
+              { modelId: "xai/grok-4", name: "Grok 4" },
+              { modelId: "meta/llama-4", name: "Llama 4" },
+            ],
             efforts: {
               available: ["low", "medium", "high", "xhigh", "max", "ultra"],
               current: "low",
@@ -757,7 +767,7 @@ export const test = base.extend<{ hub: MockHub }>({
           return route.fulfill({
             status: 200,
             contentType: "application/javascript",
-            body: 'export function activate(ui) { ui.registerCommand({ id: "ship", label: "Ship release", description: "Deploy the current branch", keywords: ["deploy", "production"], category: "Release", shortcut: "Ctrl+Enter", run: () => ui.toast("Plugin command ran", { tone: "success" }) }); ui.override("inbox", (el) => { const box = document.createElement("aside"); box.dataset.test = "plugin-inbox"; box.textContent = "Plugin inbox"; el.append(box); }); }',
+            body: 'export function activate(ui) { ui.registerCommand({ id: "ship", label: "Ship release", description: "Deploy the current branch", keywords: ["deploy", "production"], category: "Release", shortcut: "Ctrl+Enter", run: () => ui.toast("Plugin command ran", { tone: "success" }) }); ui.override("inbox", (el) => { const box = document.createElement("aside"); box.dataset.test = "plugin-inbox"; box.textContent = "Plugin inbox"; el.append(box); }); ui.slot("composer.toolbar", (el) => { const button = document.createElement("button"); button.type = "button"; button.className = "plugin-composer-tool"; button.dataset.test = "plugin-composer-tool"; button.textContent = "Plugin tool"; el.append(button); }); ui.style(".plugin-composer-tool { height: 1.75rem; padding: 0 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: 0.75rem; }"); }',
           });
         }
         const bad = url.pathname.includes("/bad/");

@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import ThreadSwitchControl from "../../thread/ThreadSwitchControl.vue";
 import { createThreadEngine } from "../../thread/store";
-import { fakeClient, makeThread, makeRuntimeStatus } from "./helpers";
+import { deferred, fakeClient, makeThread, makeRuntimeStatus } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const mounted: VueWrapper[] = [];
 let lastFake: ReturnType<typeof fakeClient> | null = null;
 
-function mountControl(overrides: Record<string, unknown> = {}) {
+function mountControl(overrides: Record<string, unknown> = {}, handlers: Record<string, (input: unknown) => unknown> = {}) {
   const fake = fakeClient({
     "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true })] }),
     "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }),
@@ -19,6 +18,7 @@ function mountControl(overrides: Record<string, unknown> = {}) {
       efforts: { available: ["low", "high"], current: "low", known: true },
       commands: {},
     }),
+    ...handlers,
   });
   const wrapper = mount(ThreadSwitchControl, {
     attachTo: document.body,
@@ -210,6 +210,36 @@ describe("ThreadSwitchControl compact trigger", () => {
     await openPanel(wrapper);
     expect(wrapper.get('[data-test="thread-switch-trigger"]').text()).toContain("Fast");
   });
+
+  it("keeps the committed target on the trigger after a draft is cancelled", async () => {
+    window.innerWidth = 390;
+    const wrapper = mountControl();
+    const trigger = wrapper.get('[data-test="thread-switch-trigger"]');
+    await openPanel(wrapper);
+
+    (document.querySelector('[data-test="model-option"][data-model-id=""]') as HTMLButtonElement).click();
+    (document.querySelector('[data-test="thread-switch-effort"] [data-value="high"]') as HTMLButtonElement).click();
+    await settle();
+    await pressEscape();
+
+    expect(trigger.text()).toContain("Fast");
+    expect(trigger.text()).toContain("low");
+    expect(trigger.text()).not.toContain("high");
+    expect(trigger.text()).not.toContain("Default");
+  });
+
+  it("follows the parent target when props change", async () => {
+    const wrapper = mountControl();
+    const trigger = wrapper.get('[data-test="thread-switch-trigger"]');
+    await openPanel(wrapper);
+    await wrapper.setProps({ agent: "claude", model: "claude/opus", effort: "xhigh" });
+    await settle();
+
+    expect(trigger.get('[data-test="agent-icon"]').attributes("data-driver")).toBe("claude");
+    expect(trigger.text()).toContain("opus");
+    expect(trigger.text()).toContain("xhigh");
+    expect(trigger.attributes("title")).toContain("claude/opus");
+  });
 });
 
 describe("ThreadSwitchControl mobile picker", () => {
@@ -250,14 +280,142 @@ describe("ThreadSwitchControl mobile picker", () => {
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(document.querySelector('[data-test="model-option"]')).toBeNull();
-    expect(document.querySelector('[data-test="thread-switch-model"]')?.textContent).toContain("No matching models");
+    expect(document.querySelector('[data-test="thread-switch-custom-model"][data-model-id="zzz"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="thread-switch-model"]')?.textContent).not.toContain("No matching models");
   });
 
-  it("pins the search and apply action inside the scrolling sheet", () => {
-    const source = readFileSync(`${process.cwd()}/src/thread/ThreadSwitchControl.vue`, "utf8");
-    expect(source).toMatch(/\.thread-switch-mobile-search \{[\s\S]*?position: sticky;/);
-    expect(source).toMatch(/\.thread-switch-mobile-footer \{[\s\S]*?position: sticky;/);
-    expect(source).toContain("scrollbar-width: none;");
+  it("clears the previous target's models while a new agent probe is pending", async () => {
+    window.innerWidth = 390;
+    const slow = deferred<{
+      models: Array<{ modelId: string; name?: string }>;
+      efforts: { available: string[]; current: string; known: boolean };
+      commands: Record<string, unknown>;
+    }>();
+    const wrapper = mountControl({}, {
+      "runtime.capabilities.get": (input) => {
+        const agent = (input as { agent?: string }).agent;
+        if (agent === "claude") return slow.promise;
+        return {
+          models: [{ modelId: "fast", name: "Fast" }],
+          efforts: { available: ["low", "high"], current: "low", known: true },
+          commands: {},
+        };
+      },
+    });
+    await openPanel(wrapper);
+    expect(document.querySelector('[data-test="model-option"][data-model-id="fast"]')).not.toBeNull();
+
+    (document.querySelector('[data-test="thread-switch-agent"] [data-agent-name="claude"]') as HTMLButtonElement).click();
+    await nextTick();
+    await flushPromises();
+    expect(document.querySelector('[data-test="model-option"][data-model-id="fast"]')).toBeNull();
+    expect((document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).disabled).toBe(true);
+
+    slow.resolve({
+      models: [{ modelId: "slow", name: "Slow" }],
+      efforts: { available: ["low", "high"], current: "low", known: true },
+      commands: {},
+    });
+    await settle();
+    expect(document.querySelector('[data-test="model-option"][data-model-id="fast"]')).toBeNull();
+    expect(document.querySelector('[data-test="model-option"][data-model-id="slow"]')).not.toBeNull();
+
+    (document.querySelector('[data-test="model-option"][data-model-id="slow"]') as HTMLButtonElement).click();
+    await settle();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "slow" });
+  });
+
+  it("clears models when the machine changes and keeps the new machine on apply", async () => {
+    window.innerWidth = 390;
+    const slow = deferred<{
+      models: Array<{ modelId: string; name?: string }>;
+      efforts: { available: string[]; current: string; known: boolean };
+      commands: Record<string, unknown>;
+    }>();
+    const wrapper = mountControl({}, {
+      "remote.instances.list": () => ({
+        instances: [makeRuntimeStatus("i1", { online: true }), makeRuntimeStatus("i2", { online: true })],
+      }),
+      "runtime.capabilities.get": (input) => {
+        if ((input as { executionInstanceId?: string }).executionInstanceId === "i2") return slow.promise;
+        return {
+          models: [{ modelId: "fast", name: "Fast" }],
+          efforts: { available: ["low", "high"], current: "low", known: true },
+          commands: {},
+        };
+      },
+    });
+    await openPanel(wrapper);
+
+    (document.querySelector('[data-test="thread-switch-machine"] [data-machine-id="i2"]') as HTMLButtonElement).click();
+    await nextTick();
+    await flushPromises();
+    expect(document.querySelector('[data-test="model-option"][data-model-id="fast"]')).toBeNull();
+    expect((document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).disabled).toBe(true);
+
+    slow.resolve({
+      models: [{ modelId: "remote-model", name: "Remote model" }],
+      efforts: { available: ["low", "high"], current: "low", known: true },
+      commands: {},
+    });
+    await settle();
+    (document.querySelector('[data-test="model-option"][data-model-id="remote-model"]') as HTMLButtonElement).click();
+    await settle();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({
+      agent: "codex",
+      model: "remote-model",
+      executionInstanceId: "i2",
+    });
+  });
+
+  it("offers a typed custom model id when the catalog has no exact match", async () => {
+    window.innerWidth = 390;
+    const wrapper = mountControl();
+    await openPanel(wrapper);
+    const search = document.querySelector('[data-test="thread-switch-model-search"]') as HTMLInputElement;
+    search.value = "route/private-model";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const custom = document.querySelector('[data-test="thread-switch-custom-model"][data-model-id="route/private-model"]') as HTMLButtonElement;
+    expect(custom).not.toBeNull();
+    custom.click();
+    await settle();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "route/private-model", effort: "low" });
+  });
+
+  it("keeps the configured custom model visible without a search", async () => {
+    window.innerWidth = 390;
+    const wrapper = mountControl({ model: "route/private-model" });
+    await openPanel(wrapper);
+    expect(document.querySelector('[data-test="thread-switch-custom-model"][data-model-id="route/private-model"]')).not.toBeNull();
+    expect(wrapper.get('[data-test="thread-switch-trigger"]').text()).toContain("private-model");
+  });
+
+  it("keeps a manual effort input when capabilities expose no levels", async () => {
+    window.innerWidth = 390;
+    const wrapper = mountControl({}, {
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "fast", name: "Fast" }],
+        efforts: {},
+        commands: {},
+      }),
+    });
+    await openPanel(wrapper);
+    const effort = document.querySelector('[data-test="thread-switch-effort"]') as HTMLInputElement;
+    expect(effort.tagName).toBe("INPUT");
+    effort.value = "max";
+    effort.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "codex", model: "fast", effort: "max" });
   });
 
   it("refreshes capabilities from the sheet header", async () => {

@@ -318,12 +318,81 @@ describe("ThreadComposer surface", () => {
     }
   });
 
-  it("declares the 54px mobile pill, 30px radius, and folded tool row", () => {
-    const source = readFileSync(`${process.cwd()}/src/components/ThreadComposer.vue`, "utf8");
-    expect(source).toMatch(/\.thread-composer-surface \{[\s\S]*?border-radius: 30px;/);
-    expect(source).toContain("height: 3.25rem !important;");
-    expect(source).toMatch(/\.thread-composer-surface\.is-mobile-resting \.thread-composer-actions \{[\s\S]*?position: absolute;/);
-    expect(source).toMatch(/\.thread-composer-surface\.is-mobile-resting \.thread-composer-leading-tools > :not\(\[data-test="thread-composer-attach"\]\),/);
+  it("keeps the mobile card open for keyboard focus in the tool row and across a teleported layer", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+      slots: { controls: '<button data-test="switch-probe">switch</button>' },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      await textarea.trigger("focus");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      await textarea.trigger("blur", { relatedTarget: wrapper.get('[data-test="switch-probe"]').element });
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      const overlay = document.createElement("button");
+      overlay.className = "mobile-sheet-panel";
+      document.body.appendChild(overlay);
+      overlay.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      await surface.trigger("focusout", { relatedTarget: overlay });
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+      overlay.remove();
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("restores the desktop height and expanded card after crossing the mobile breakpoint", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
+      await nextTick();
+      expect(surface.classes()).toContain("rounded-2xl");
+      expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 700 });
+      window.dispatchEvent(new Event("resize"));
+      await nextTick();
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+      expect((textarea.element as HTMLTextAreaElement).style.height).not.toBe("220px");
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+      window.dispatchEvent(new Event("resize"));
+      await nextTick();
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+      expect(surface.classes()).toContain("rounded-2xl");
+      expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
   });
 
   it("keeps Send available while streaming once there is a draft", async () => {

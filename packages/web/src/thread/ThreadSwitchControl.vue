@@ -63,10 +63,10 @@ const machines = computed(() => {
 });
 
 const label = computed(() => {
-  const parts = [selectedAgent.value || props.agent];
-  if (selectedModel.value) parts.push(selectedModel.value);
-  if (selectedEffort.value) parts.push(selectedEffort.value);
-  return parts.join(" · ");
+  const parts = [props.agent];
+  if (props.model) parts.push(props.model);
+  if (props.effort) parts.push(props.effort);
+  return parts.filter(Boolean).join(" · ");
 });
 
 function modelShortName(modelId: string, name?: string): string {
@@ -76,16 +76,19 @@ function modelShortName(modelId: string, name?: string): string {
 }
 
 const selectedModelLabel = computed(() => {
-  if (!selectedModel.value) return "";
-  return modelShortName(selectedModel.value, models.value.find((model) => model.modelId === selectedModel.value)?.name);
+  const id = (props.model ?? "").trim();
+  if (!id) return "";
+  const targetMatches = machine.value === props.executionInstanceId && selectedAgent.value === props.agent;
+  return modelShortName(id, targetMatches ? models.value.find((model) => model.modelId === id)?.name : undefined);
 });
-const triggerDriver = computed(() =>
-  agents.value.find((agent) => agent.name === selectedAgent.value)?.driver
-  || selectedAgent.value
-  || props.agent,
-);
-const triggerLabel = computed(() => selectedModelLabel.value || selectedAgent.value || props.agent);
-const selectedEffortLabel = computed(() => selectedEffort.value);
+const triggerDriver = computed(() => {
+  const committedAgents = machine.value === props.executionInstanceId
+    ? agents.value
+    : props.store.data.remoteAgents[props.executionInstanceId] ?? [];
+  return committedAgents.find((agent) => agent.name === props.agent)?.driver || props.agent;
+});
+const triggerLabel = computed(() => selectedModelLabel.value || props.agent);
+const triggerEffort = computed(() => props.effort ?? "");
 const effortValues = computed(() => ["", ...efforts.value]);
 
 const mobileModels = computed(() => {
@@ -99,14 +102,28 @@ const mobileModels = computed(() => {
       label: modelShortName(model.modelId, model.name),
       detail: model.name && model.name.trim() !== model.modelId && model.modelId.includes("/") ? model.modelId : "",
     }));
-  const known = new Set(models.value.map((model) => model.modelId));
+  const known = new Set([...models.value.map((model) => model.modelId), ...modelCandidates.value]);
   const suggested = modelCandidates.value
-    .filter((candidate) => !known.has(candidate) && matches(candidate, candidate))
+    .filter((candidate) => !known.has(candidate))
+    .filter((candidate) => matches(candidate, candidate))
     .map((candidate) => ({ id: candidate, label: modelShortName(candidate), detail: candidate }));
-  return { detected, suggested };
+  return { detected, suggested, known };
+});
+const configuredCustomModel = computed(() => {
+  const id = selectedModel.value.trim();
+  if (!id || mobileModels.value.known.has(id)) return null;
+  return { id, label: modelShortName(id), detail: id };
+});
+const queryCustomModel = computed(() => {
+  const id = query.value.trim();
+  if (!id || id === selectedModel.value.trim() || mobileModels.value.known.has(id)) return null;
+  return { id, label: modelShortName(id), detail: id };
 });
 const mobileModelsEmpty = computed(() =>
-  mobileModels.value.detected.length === 0 && mobileModels.value.suggested.length === 0,
+  mobileModels.value.detected.length === 0
+  && mobileModels.value.suggested.length === 0
+  && !configuredCustomModel.value
+  && !queryCustomModel.value,
 );
 const showDefaultModel = computed(() => !needle.value || t("defaultOption").toLowerCase().includes(needle.value));
 
@@ -115,25 +132,26 @@ const changed = computed(() => machine.value !== props.executionInstanceId
   || selectedModel.value !== (props.model ?? "")
   || selectedEffort.value !== (props.effort ?? ""));
 
+function resetRuntimeFor(machineId = machine.value, agent = selectedAgent.value): void {
+  if (!agent || !props.thread?.workspaceId) {
+    models.value = [];
+    efforts.value = [];
+    return;
+  }
+  const cached = props.store.cachedCapabilitiesFor(machineId, agent);
+  models.value = cached?.models ?? [];
+  efforts.value = cached ? extractEffortOptions(cached.efforts) : [];
+}
+
 async function refreshRuntime(forceRefresh = false): Promise<void> {
   const current = ++revision;
   if (!selectedAgent.value || !props.thread?.workspaceId) {
-    // Nothing to probe; keep what's on screen when this is a live re-probe.
-    if (!forceRefresh) {
-      models.value = [];
-      efforts.value = [];
-    }
+    models.value = [];
+    efforts.value = [];
+    loading.value = false;
     return;
   }
-  if (!forceRefresh) {
-    // Reuse anything already known for this machine + agent while we sync.
-    const cached = props.store.cachedCapabilitiesFor(machine.value, selectedAgent.value);
-    if (cached) {
-      if (cached.models.length) models.value = cached.models;
-      const cachedEfforts = extractEffortOptions(cached.efforts);
-      if (cachedEfforts.length) efforts.value = cachedEfforts;
-    }
-  }
+  if (!forceRefresh) resetRuntimeFor();
   loading.value = true;
   if (forceRefresh) refreshing.value = true;
   error.value = "";
@@ -170,17 +188,18 @@ async function loadAgents(): Promise<void> {
     agents.value = list;
     if (!list.some((entry) => entry.name === selectedAgent.value)) {
       selectedAgent.value = list[0]?.name ?? "";
-      probedAgent.value = selectedAgent.value;
       selectedModel.value = "";
       selectedEffort.value = "";
     }
+    probedAgent.value = selectedAgent.value;
   } catch (cause) {
     if (current !== revision) return;
     selectedModel.value = "";
     selectedEffort.value = "";
+    resetRuntimeFor();
     error.value = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    if (current === revision) loading.value = false;
+    loading.value = false;
+    return;
   }
   await refreshRuntime();
 }
@@ -241,18 +260,22 @@ async function openPanel(): Promise<void> {
 }
 
 async function chooseMachine(value: string): Promise<void> {
+  if (value === machine.value) return;
   machine.value = value;
   selectedModel.value = "";
   selectedEffort.value = "";
+  resetRuntimeFor(value, selectedAgent.value);
   await loadAgents();
 }
 
 async function chooseAgent(value: string): Promise<void> {
+  if (value === selectedAgent.value) return;
   selectedAgent.value = value;
-  if (value === probedAgent.value) return;
-  probedAgent.value = value;
   selectedModel.value = "";
   selectedEffort.value = "";
+  resetRuntimeFor(machine.value, value);
+  if (value === probedAgent.value) return;
+  probedAgent.value = value;
   await refreshRuntime();
 }
 
@@ -270,6 +293,7 @@ function apply(): void {
 
 function selectModel(modelId: string): void {
   selectedModel.value = modelId;
+  query.value = "";
 }
 
 function selectEffort(value: string): void {
@@ -290,7 +314,7 @@ function selectEffort(value: string): void {
     >
       <AgentIcon :driver="triggerDriver" :size="14" class="thread-switch-icon" />
       <span class="thread-switch-model">{{ triggerLabel }}</span>
-      <span v-if="selectedEffortLabel" class="thread-switch-effort-badge">{{ selectedEffortLabel }}</span>
+      <span v-if="triggerEffort" class="thread-switch-effort-badge">{{ triggerEffort }}</span>
       <ChevronDown :size="14" class="thread-switch-chevron" />
     </button>
 
@@ -384,6 +408,21 @@ function selectEffort(value: string): void {
               <Check v-if="selectedModel === ''" :size="16" aria-hidden="true" />
             </button>
             <button
+              v-if="configuredCustomModel"
+              type="button"
+              data-test="thread-switch-custom-model"
+              :data-model-id="configuredCustomModel.id"
+              :aria-pressed="selectedModel === configuredCustomModel.id"
+              :class="{ 'is-selected': selectedModel === configuredCustomModel.id }"
+              @click="selectModel(configuredCustomModel.id)"
+            >
+              <span class="thread-switch-mobile-row-main">
+                <span class="thread-switch-mobile-row-title">{{ t('model') }} “{{ configuredCustomModel.id }}”</span>
+                <span class="thread-switch-mobile-row-detail">{{ t('customModelHint') }}</span>
+              </span>
+              <Check v-if="selectedModel === configuredCustomModel.id" :size="16" aria-hidden="true" />
+            </button>
+            <button
               v-for="row in mobileModels.detected"
               :key="row.id"
               type="button"
@@ -416,14 +455,29 @@ function selectEffort(value: string): void {
               </span>
               <Check v-if="selectedModel === row.id" :size="16" aria-hidden="true" />
             </button>
+            <button
+              v-if="queryCustomModel"
+              type="button"
+              data-test="thread-switch-custom-model"
+              :data-model-id="queryCustomModel.id"
+              :aria-pressed="selectedModel === queryCustomModel.id"
+              :class="{ 'is-selected': selectedModel === queryCustomModel.id }"
+              @click="selectModel(queryCustomModel.id)"
+            >
+              <span class="thread-switch-mobile-row-main">
+                <span class="thread-switch-mobile-row-title">{{ t('model') }} “{{ queryCustomModel.id }}”</span>
+                <span class="thread-switch-mobile-row-detail">{{ t('customModelHint') }}</span>
+              </span>
+              <Check v-if="selectedModel === queryCustomModel.id" :size="16" aria-hidden="true" />
+            </button>
             <p v-if="loading" class="thread-switch-mobile-muted">{{ t('probingModels') }}</p>
             <p v-else-if="mobileModelsEmpty" class="thread-switch-mobile-muted">{{ t('noModelMatches') }}</p>
           </div>
         </section>
 
-        <section v-if="efforts.length" class="thread-switch-mobile-section" data-test="thread-switch-effort">
+        <section class="thread-switch-mobile-section">
           <h3>{{ t('effort') }}</h3>
-          <div class="thread-switch-mobile-segments">
+          <div v-if="efforts.length" class="thread-switch-mobile-segments" data-test="thread-switch-effort">
             <button
               v-for="value in effortValues"
               :key="value || 'default'"
@@ -438,6 +492,15 @@ function selectEffort(value: string): void {
               {{ value || t('defaultOption') }}
             </button>
           </div>
+          <input
+            v-else
+            v-model="selectedEffort"
+            type="text"
+            class="thread-switch-mobile-effort-input"
+            data-test="thread-switch-effort"
+            :placeholder="t('defaultOption')"
+            :aria-label="t('effort')"
+          />
         </section>
 
         <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
@@ -630,9 +693,13 @@ function selectEffort(value: string): void {
   cursor: default;
 }
 @media (max-width: 1023px) {
+  .thread-switch {
+    min-width: 0;
+    max-width: 100%;
+  }
   .thread-switch-trigger {
     min-height: 2rem;
-    max-width: min(9rem, 38vw);
+    max-width: min(9rem, 38vw, 100%);
     padding: 0 0.3125rem;
   }
   .thread-switch-panel.is-sheet .thread-switch-field select,
@@ -828,6 +895,20 @@ function selectEffort(value: string): void {
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
+}
+.thread-switch-mobile-effort-input {
+  width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.75rem;
+  outline: none;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0 0.625rem;
+  font: inherit;
+}
+.thread-switch-mobile-effort-input:focus {
+  border-color: var(--hairline-strong);
 }
 .thread-switch-mobile-segments button.is-selected {
   border-color: var(--accent);
