@@ -317,15 +317,54 @@ test("installs marketplace and local plugins and starts the Agent-guided flow", 
   expect(String(prompt)).toContain("plugin_install_local");
 });
 
+test("opens the phone home as the full conversation list under one glass bar", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  const shell = page.getByTestId("workbench-shell");
+  const host = page.getByTestId("workbench-sidebar-host");
+
+  // Home is the list, not an empty landing behind a drawer.
+  await expect(shell).toHaveClass(/is-mobile-home/);
+  await expect(host).toHaveClass(/is-home/);
+  await expect(host).toHaveClass(/is-open/);
+  await expect(page.getByTestId("thread-row-t1")).toBeVisible();
+  await expect(page.getByTestId("empty-session-state")).toHaveCount(0);
+  await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
+  await expect(page.getByTestId("mobile-session-bar")).toHaveCount(1);
+  await expect(page.getByTestId("workbench-sidebar-backdrop")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+
+  // The row is a real 52px target and opening it gives the one floating glass bar.
+  const rowBox = await page.getByTestId("thread-row-t1").boundingBox();
+  expect(rowBox?.height ?? 0).toBeGreaterThanOrEqual(52);
+  await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
+  await expect(shell).not.toHaveClass(/is-mobile-home/);
+  await expect(page.getByTestId("mobile-back")).toBeVisible();
+  await expect(page.getByTestId("mobile-session-title")).toContainText("Ship the release");
+  await expect(page.getByTestId("mobile-session-title").getByTestId("agent-icon")).toHaveAttribute("data-driver", "codex");
+
+  await page.getByTestId("mobile-back").click();
+  await expect(page.getByTestId("thread-row-t1")).toBeVisible();
+  await expect(shell).toHaveClass(/is-mobile-home/);
+  await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
+});
+
 test("keeps the shell usable on a phone: drawer, create, theme and language", async ({ page }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
+  // Home already shows the list, so its quick actions carry no drawer entry.
   await openMobileActions(page);
-  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(page.getByTestId("workbench-sidebar-toggle")).toHaveCount(0);
   await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  await page.keyboard.press("Escape");
   await revealThread(page, "t2");
   await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
+  await openMobileActions(page);
+  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  await page.keyboard.press("Escape");
   await openMobileActions(page);
   await page.getByTestId("workbench-new").click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();

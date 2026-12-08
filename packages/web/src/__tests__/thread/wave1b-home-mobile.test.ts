@@ -7,8 +7,8 @@ import PluginSlot from "../../thread/PluginSlot.vue";
 import EmptySessionState from "../../components/EmptySessionState.vue";
 import ToastHost from "../../components/ToastHost.vue";
 import { createThreadEngine, RECENT_THREADS_KEY } from "../../thread/store";
-import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
-import { modalLayers, navigateBack } from "../../lib/mobile-back";
+import { PLUGIN_UI_HOST_KEY, PluginUIHost, type WebPluginManifest } from "../../thread/plugin-ui";
+import { backInFlight, modalLayers, navigateBack } from "../../lib/mobile-back";
 import {
   deferred,
   fakeClient,
@@ -203,6 +203,134 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
 
     await store.loadThread({ instanceId: "i1", threadId: "t1" });
     expect(store.data.recentThreads[0]).toMatchObject({ title: "Real title", driver: "codex" });
+  });
+
+  it("F1A: the mobile home is the conversation list itself, not an empty landing", async () => {
+    window.innerWidth = 800;
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await flushPromises();
+    await flushPromises();
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="thread-row-t1"]').exists()).toBe(true);
+    });
+    const host = wrapper.get('[data-test="workbench-sidebar-host"]');
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).toContain("is-mobile-home");
+    expect(host.classes()).toContain("is-home");
+    expect(host.classes()).toContain("is-open");
+    expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(false);
+    expect(wrapper.find('[data-plugin-slot="home.empty"]').exists()).toBe(false);
+    // The floating home bar keeps brand, connection and the `+` button.
+    expect(wrapper.get('[data-test="mobile-home-brand"]').text()).toContain("xacpx");
+    expect(wrapper.find('[data-test="mobile-back"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="workbench-new"]').classes()).toContain("mobile-new-fab");
+    expect(wrapper.find('[data-test="workbench-sidebar-backdrop"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    await flushPromises();
+    expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).not.toContain("is-mobile-home");
+    expect(wrapper.find('[data-test="mobile-back"]').exists()).toBe(true);
+  });
+
+  it("F1A: a plugin home.empty override still owns the mobile home", async () => {
+    window.innerWidth = 800;
+    const fake = shellFake();
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await flushPromises();
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(fake.calls.filter((call) => call.name === "plugins.list").length).toBeGreaterThan(0);
+    });
+    await flushPromises();
+
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    (host as unknown as {
+      loadModule: (url: string) => Promise<{ activate?: (ui: import("../../thread/plugin-ui").WorkbenchUI) => void | Promise<void> }>;
+    }).loadModule = async () => ({
+      activate(ui) {
+        ui.override("home.empty", (element) => {
+          element.dataset.test = "plugin-home";
+          element.textContent = "Plugin home";
+        });
+      },
+    });
+    const manifest: WebPluginManifest = {
+      id: "plugin-home",
+      name: "Plugin home",
+      version: "1.0.0",
+      enabled: true,
+      revision: 1,
+      webRevision: 1,
+      webAssetUrl: "/api/plugins/plugin-home/web/asset.js",
+      rpcs: [],
+    };
+    await host.sync([manifest]);
+    await flushPromises();
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="plugin-home"]').exists()).toBe(true);
+    });
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).not.toContain("is-mobile-home");
+    expect(wrapper.get('[data-test="workbench-sidebar-host"]').classes()).not.toContain("is-home");
+  });
+
+  it("F1A: an account with no conversations still gets the home.empty surface", async () => {
+    window.innerWidth = 800;
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": () => ({ items: [] }),
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await flushPromises();
+    await flushPromises();
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(true);
+    });
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).not.toContain("is-mobile-home");
+    expect(wrapper.find('[data-test="workbench-new"]').exists()).toBe(true);
+  });
+
+  it("F1A: the floating conversation bar carries the real agent glyph and glass controls", async () => {
+    window.innerWidth = 800;
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": () => ({
+        items: [makeThread({ id: "t1", title: "Ship", executionDriver: "codex" })],
+      }),
+      "threads.get": () => ({ thread: makeThread({ id: "t1", title: "Ship", executionDriver: "codex" }) }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+      "interactions.list": () => ({ interactions: [] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "t1" };
+    store.ensurePane(scope);
+    store.pane(scope)!.thread = makeThread({ id: "t1", title: "Ship", executionDriver: "codex" });
+    const wrapper = mount(WorkbenchShell, {
+      props: { store, initialPanes: [scope], autoLoad: false },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    const bar = wrapper.get('[data-test="mobile-session-bar"]');
+    expect(bar.classes()).not.toContain("is-home");
+    expect(bar.find('[data-test="mobile-back"]').classes()).toContain("glass-control");
+    expect(bar.find('[data-test="mobile-session-title"]').classes()).toContain("glass-control");
+    expect(bar.find('[data-test="mobile-more"]').classes()).toContain("glass-control");
+    expect(bar.find('[data-test="agent-icon"]').attributes("data-driver")).toBe("codex");
+    expect(bar.get('[data-test="mobile-session-title"]').text()).toContain("Ship");
+    expect(bar.get('[data-test="mobile-session-title"]').text()).toContain("Gadzan-LEGION");
+    wrapper.unmount();
   });
 
   it("F3: exposes home.empty and home.cards plugin regions", async () => {
@@ -592,7 +720,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     const fake = shellFake();
     const store = createThreadEngine(fake.client);
     const wrapper = mount(WorkbenchShell, {
-      props: { store, autoLoad: false },
+      props: { store, initialPanes: [{ instanceId: "i1", threadId: "t1" }], autoLoad: false },
       global: { plugins: [router] },
     });
     await flushPromises();
@@ -605,16 +733,24 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     await nextTick();
     await flushPromises();
     await vi.waitFor(() => {
-      expect(backTag()).toMatchObject({ layer: "modal", id: "command-palette", depth: 2 });
+      expect(backTag()).toMatchObject({ layer: "modal", id: "command-palette", depth: 3 });
     });
 
     await wrapper.get('[data-test="workbench-sidebar-backdrop"]').trigger("click");
     await vi.waitFor(() => {
-      expect(backTag()).toMatchObject({ layer: "modal", id: "command-palette", depth: 1 });
+      expect(backTag()).toMatchObject({ layer: "modal", id: "command-palette", depth: 2 });
     });
     expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
     expect(modalLayers.value.some((layer) => layer.id === "mobile-sidebar")).toBe(false);
     expect(modalLayers.value.some((layer) => layer.id === "command-palette")).toBe(true);
+    // Let the programmatic history traversal land before the next mount adopts
+    // the module-level layer stack, so its own entries are written from a clean cursor.
+    await vi.waitFor(() => {
+      expect(backInFlight.value).toBe(false);
+    }, { timeout: 3000 });
+    // Unmount before the shared modal stack resets, so a settled shell cannot
+    // start a second history traversal that leaks into the next mount.
+    wrapper.unmount();
   });
 
   it("F42: removing a lower layer leaves every layer above it alive", async () => {

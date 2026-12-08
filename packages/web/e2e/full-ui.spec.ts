@@ -30,6 +30,7 @@ test("keeps focus off the accent halo for search and composer fields", async ({ 
   await boot(page);
   await openThread(page);
 
+  await openMobileActions(page);
   await page.getByTestId("workbench-command-open").click();
   const palette = page.getByTestId("command-palette-input");
   await expect(palette).toBeVisible();
@@ -55,6 +56,7 @@ test("runs a plugin command and replaces/restores the inbox surface", async ({ p
   await boot(page);
   await openThread(page);
 
+  await openMobileActions(page);
   await page.getByTestId("workbench-command-open").click();
   await expect(page.getByTestId("command-palette")).toBeVisible();
   await page.getByTestId("command-palette-input").fill("deploy");

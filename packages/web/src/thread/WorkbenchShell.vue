@@ -50,6 +50,8 @@ import MobileConnStrip from "../components/MobileConnStrip.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
 import ToastHost from "../components/ToastHost.vue";
 import MobileSessionBar from "../components/MobileSessionBar.vue";
+import type { AvatarMember } from "../components/GroupAvatarStack.vue";
+import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
 import MobileSheet from "../components/MobileSheet.vue";
 import MobilePanePager from "../components/MobilePanePager.vue";
 import QuickSwitchSheet from "../components/QuickSwitchSheet.vue";
@@ -203,6 +205,8 @@ const manageInstanceId = ref<string | null>(null);
 const manageInitialTab = ref<"general" | "workspaces">("general");
 const quickSwitchOpen = ref(false);
 const panePagesOpen = ref(false);
+const sidebarInstant = ref(false);
+const sidebarRef = ref<{ refresh: () => Promise<void> } | null>(null);
 let touchStartX = 0;
 let touchStartY = 0;
 
@@ -210,6 +214,24 @@ const activeScope = computed(() => panes.value[focused.value] ?? null);
 const activeTitle = computed(() => {
   const scope = activeScope.value;
   return scope ? store.pane(scope)?.thread?.title ?? scope.threadId : "Workbench";
+});
+const activeThread = computed(() => activeScope.value ? store.pane(activeScope.value)?.thread ?? null : null);
+const activeDriver = computed(() => {
+  const thread = activeThread.value;
+  const scope = activeScope.value;
+  return thread && scope ? store.driverForThread(thread, scope.instanceId) : undefined;
+});
+const activeAvatar = computed(() => {
+  const thread = activeThread.value;
+  const scope = activeScope.value;
+  return thread && scope ? avatarForThread(thread, store.pane(scope)?.events ?? []) : undefined;
+});
+const activeMembers = computed<AvatarMember[]>(() => {
+  const thread = activeThread.value;
+  const scope = activeScope.value;
+  if (!thread || !scope) return [];
+  const pane = store.pane(scope);
+  return threadAvatarMembers(thread, pane?.members ?? [], pane?.events ?? []);
 });
 const hasPanes = computed(() => panes.value.length > 0);
 const mobileChrome = computed(() => isMobile.value && hasPanes.value && !tool.value && !pluginHost.activeView.value);
@@ -274,7 +296,45 @@ const activeDiffTab = computed(() => {
 });
 const centerFileVisible = computed(() => Boolean(activeFileTab.value || activeDiffTab.value));
 const centerStripVisible = computed(() => Boolean(activeScope.value || pluginHost.activeView.value || pluginHost.views.value.length));
-const sidebarVisible = computed(() => isMobile.value ? mobileSidebarOpen.value : !sidebarCollapsed.value);
+/** The mobile home is the conversation list itself. The floating glass bar owns
+ *  the top row; the list replaces the old empty landing that made people open a
+ *  drawer to see their sessions. A plugin that explicitly overrides
+ *  `home.empty` (or a really empty account, once the kind pages have loaded)
+ *  still owns that surface. */
+const SIDEBAR_KINDS: readonly ThreadKind[] = ["session", "direct", "group", "topic"];
+const sidebarThreadCount = computed(() => {
+  const ids = new Set(store.data.remoteInstances.map((instance) => instance.instanceId));
+  for (const list of Object.values(store.data.lists)) {
+    if (list.query.instanceId) ids.add(list.query.instanceId);
+  }
+  let count = 0;
+  for (const id of ids) count += store.threadsForKinds(id, SIDEBAR_KINDS).length;
+  return count;
+});
+const sidebarListsLoaded = computed(() => {
+  const ids = [...new Set(store.data.remoteInstances.map((instance) => instance.instanceId))];
+  if (!ids.length) return true;
+  return ids.every((id) => SIDEBAR_KINDS.every((kind) => store.threadListEpoch(id, kind) > 0));
+});
+const homeEmptyList = computed(() => sidebarListsLoaded.value && sidebarThreadCount.value === 0);
+const homeEmptyOverridden = computed(() => {
+  void pluginHost.revision.value;
+  return pluginHost.hasOverride("home.empty");
+});
+const workbenchViewOverridden = computed(() => {
+  void pluginHost.revision.value;
+  return pluginHost.hasOverride("workbench.view");
+});
+const mobileHomeIdle = computed(() => isMobile.value
+  && !hasPanes.value
+  && !tool.value
+  && !pluginHost.activeView.value
+  && !centerFileVisible.value);
+const mobileHomeList = computed(() => mobileHomeIdle.value
+  && !homeEmptyOverridden.value
+  && !workbenchViewOverridden.value
+  && !homeEmptyList.value);
+const sidebarVisible = computed(() => isMobile.value ? mobileHomeList.value || mobileSidebarOpen.value : !sidebarCollapsed.value);
 const safeMode = props.safeMode || (typeof window !== "undefined" && (
   new URLSearchParams(window.location.search).get("safe") === "1"
   || window.location.pathname === "/__rescue"
@@ -343,6 +403,16 @@ watch(isMobile, (mobile) => {
   if (!mobile) {
     mobileSidebarOpen.value = false;
     mobileActionsOpen.value = false;
+  }
+});
+// The home already shows the list; a returning home must not leave a drawer
+// overlay or its backdrop behind. Leaving home must also not animate the list
+// out to the side: the conversation replaces it, so the switch is instant.
+watch(mobileHomeList, (home, wasHome) => {
+  if (home) mobileSidebarOpen.value = false;
+  else if (wasHome) {
+    sidebarInstant.value = true;
+    void nextTick(() => { sidebarInstant.value = false; });
   }
 });
 
@@ -618,7 +688,7 @@ function onTouchEnd(event: TouchEvent): void {
 const overlayRemovers = new Map<string, () => void>();
 function syncOverlayLayers(): void {
   const desired = [
-    { id: "mobile-sidebar", active: mobileSidebarOpen.value, mobileOnly: true, close: () => { mobileSidebarOpen.value = false; } },
+    { id: "mobile-sidebar", active: mobileSidebarOpen.value && !mobileHomeList.value, mobileOnly: true, close: () => { mobileSidebarOpen.value = false; } },
     { id: "mobile-actions", active: mobileActionsOpen.value, mobileOnly: true, close: () => { mobileActionsOpen.value = false; } },
     { id: "plugins-panel", active: pluginsOpen.value, mobileOnly: false, close: () => { pluginsOpen.value = false; } },
     { id: "files-panel", active: filesOpen.value, mobileOnly: false, close: () => { filesOpen.value = false; } },
@@ -639,7 +709,7 @@ function syncOverlayLayers(): void {
     overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
   }
 }
-watch([isMobile, mobileSidebarOpen, mobileActionsOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
+watch([isMobile, mobileHomeList, mobileSidebarOpen, mobileActionsOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
 onBeforeUnmount(() => {
   for (const remove of overlayRemovers.values()) remove();
   overlayRemovers.clear();
@@ -843,7 +913,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
-  <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile }">
+  <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'is-mobile-home': mobileHomeList }">
     <div v-if="showWebShellRollback" class="workbench-web-shell-rollback" data-test="web-shell-rollback" role="alert">
       <div>
         <strong>{{ i18n.global.t('webShell.rollbackTitle') }}</strong>
@@ -867,16 +937,18 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div
-      v-if="isMobile && mobileSidebarOpen"
+      v-if="isMobile && mobileSidebarOpen && !mobileHomeList"
       class="workbench-backdrop"
       data-test="workbench-sidebar-backdrop"
       @click="mobileSidebarOpen = false"
     />
-    <div class="workbench-sidebar" :class="{ 'is-open': sidebarVisible, 'is-mobile': isMobile }" data-test="workbench-sidebar-host">
+    <div class="workbench-sidebar" :class="{ 'is-open': sidebarVisible, 'is-mobile': isMobile, 'is-home': mobileHomeList, 'is-instant': sidebarInstant }" data-test="workbench-sidebar-host">
       <ThreadSidebar
+        ref="sidebarRef"
         :store="store"
         :active-scope="activeScope"
         :locale="activeLocale"
+        :home="mobileHomeList"
         @open="openScope($event.scope, $event.split)"
         @create="openCreate($event.kind, $event.instanceId)"
         @removed="threadRemoved"
@@ -1029,6 +1101,10 @@ onBeforeUnmount(() => {
         :page-count="panes.length"
         :inbox-count="inbox.entries.value.length"
         :status="connection.status.value"
+        :kind="activeThread?.kind"
+        :driver="activeDriver"
+        :avatar="activeAvatar"
+        :members="activeMembers"
         :back-disabled="backInFlight"
         @back="navigateBack"
         @quick-switch="mobileActionsOpen = false; quickSwitchOpen = true"
@@ -1099,7 +1175,7 @@ onBeforeUnmount(() => {
           />
 
           <template v-else>
-            <PluginSlot v-if="!hasPanes && !tool" name="home.empty" :context="workbenchContext">
+            <PluginSlot v-if="!hasPanes && !tool && !mobileHomeList" name="home.empty" :context="workbenchContext">
               <EmptySessionState :store="store" :locale="activeLocale" @select-scope="openScope($event)" @create="createFromHome" />
             </PluginSlot>
 
@@ -1233,11 +1309,17 @@ onBeforeUnmount(() => {
       @close="mobileActionsOpen = false"
     >
       <div class="workbench-mobile-actions">
-        <button type="button" data-test="workbench-sidebar-toggle" @click="runMobileAction(() => { mobileSidebarOpen = true; })">
+        <button v-if="!mobileHomeList" type="button" data-test="workbench-sidebar-toggle" @click="runMobileAction(() => { mobileSidebarOpen = true; })">
           <PanelLeftOpen :size="18" /><span>{{ t('threads') }}</span>
         </button>
         <button v-if="defaultCreateKind && hasPanes" type="button" data-test="workbench-new" @click="runMobileAction(() => openCreate(defaultCreateKind ?? undefined))">
           <Plus :size="18" /><span>{{ t('newThread') }}</span>
+        </button>
+        <button v-if="hasPanes" type="button" data-test="workbench-command-open" @click="runMobileAction(() => { paletteOpen = true; })">
+          <Search :size="18" /><span>{{ activeLocale === 'zh' ? '快速跳转' : 'Quick jump' }}</span>
+        </button>
+        <button type="button" data-test="mobile-refresh" @click="runMobileAction(() => { void sidebarRef?.refresh(); })">
+          <RefreshCw :size="18" /><span>{{ activeLocale === 'zh' ? '刷新列表' : 'Refresh list' }}</span>
         </button>
         <button type="button" data-test="workbench-tasks-open" @click="runMobileAction(() => { tasksOpen = !tasksOpen; })">
           <CalendarClock :size="18" /><span>{{ activeLocale === 'zh' ? '定时任务' : 'Scheduled tasks' }}</span>
@@ -1628,24 +1710,24 @@ onBeforeUnmount(() => {
 .mobile-new-fab {
   position: fixed;
   right: 1rem;
-  bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
   z-index: 30;
-  display: inline-flex;
-  height: 2.75rem;
-  align-items: center;
-  gap: 0.375rem;
+  display: grid;
+  width: 3.4375rem;
+  height: 3.4375rem;
+  place-items: center;
   border: 0;
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
-  padding: 0 1rem 0 0.875rem;
-  box-shadow: var(--shadow-pop);
-  font-size: 0.8125rem;
-  font-weight: 650;
+  padding: 0;
+  box-shadow: var(--shadow-float);
   cursor: pointer;
-  transition: transform 120ms ease, background-color 120ms ease;
+  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease;
 }
-.mobile-new-fab:active { transform: scale(0.96); }
+.mobile-new-fab span { display: none; }
+.mobile-new-fab:active { transform: scale(0.94); }
+.mobile-new-fab:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .workbench-mobile-plugins {
   display: none;
   flex: none;
@@ -1831,6 +1913,39 @@ onBeforeUnmount(() => {
     transform: translateX(0);
     border-right-color: var(--hairline);
     box-shadow: 0 1rem 3rem color-mix(in srgb, var(--bg) 56%, transparent);
+  }
+  .workbench-sidebar.is-instant {
+    transition: none;
+  }
+  /* Mobile home: one floating glass row, then the list filling the screen.
+     The same ThreadSidebar instance is reused — it never turns into a drawer
+     plus a second copy with diverging search/tab state. */
+  .workbench-shell.is-mobile-home {
+    flex-direction: column;
+  }
+  .workbench-shell.is-mobile-home .workbench-main {
+    order: -1;
+    flex: none;
+    overflow: visible;
+    background: transparent;
+  }
+  .workbench-shell.is-mobile-home .workbench-body {
+    display: none;
+  }
+  .workbench-sidebar.is-home {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    order: 2;
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    transform: none;
+    transition: none;
+    border-right: 0;
+    box-shadow: none;
+    background: var(--bg);
+    padding-top: 0;
   }
   .workbench-main {
     margin: 0;
