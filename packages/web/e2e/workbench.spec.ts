@@ -151,7 +151,7 @@ test("creates a Group from the visual Bot picker with the recommended defaults",
 
   await expect.poll(() => hasCall(hub, "participants.mutate")).toBe(true);
   expect(hub.calls.find((call) => call.name === "participants.mutate")?.input).toMatchObject({ botId: "bot-docs" });
-  expect(hub.calls.find((call) => call.name === "policies.update")?.input).toMatchObject({
+  await expect.poll(() => hub.calls.find((call) => call.name === "policies.update")?.input).toMatchObject({
     routing: "lead",
     collaboration: "dispatch",
     memory: "on",
@@ -250,6 +250,10 @@ test("hot-loads, reloads, and uninstalls a Web UI plugin without residue", async
   await openThread(page, "t2");
   await expect(page.getByTestId("plugin-empty")).toHaveText("Plugin empty state");
 
+  if (isMobile()) {
+    await page.getByTestId("mobile-back").click();
+    await expect(page.getByTestId("mobile-session-bar")).toHaveClass(/is-home/);
+  }
   await openMobileActions(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugin-reload-web").click();
@@ -350,7 +354,7 @@ test("opens the phone home as the full conversation list under one glass bar", a
   await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
 });
 
-test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page }) => {
+test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page, hub }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
   await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
@@ -381,13 +385,30 @@ test("mobile bar floats with symmetric conversation chrome and thumb-sized rows"
 
   const mainInset = await page.locator(".workbench-main").evaluate((element) => parseFloat(getComputedStyle(element).paddingTop));
   expect(mainInset).toBe(0);
-  const headerInset = await page.locator(".thread-header").evaluate((element) => parseFloat(getComputedStyle(element).paddingTop));
-  expect(headerInset).toBeGreaterThanOrEqual(52);
+  await expect(page.getByTestId("thread-header")).toHaveCSS("height", "0px");
+  await expect(page.getByTestId("thread-header")).toHaveCSS("padding-top", "0px");
+  const timeline = page.getByTestId("thread-timeline");
+  const firstMessage = timeline.getByText("Release is staged.", { exact: true });
+  const barBottom = barBox!.y + barBox!.height;
+  expect((await timeline.boundingBox())!.y).toBe(0);
+  await expect(firstMessage).toBeVisible();
+  expect((await firstMessage.boundingBox())!.y).toBeGreaterThanOrEqual(barBottom);
 
-  // Conversation quick actions still expose moved search / inbox affordances.
-  await page.getByTestId("mobile-more").click();
-  await expect(page.getByTestId("workbench-command-open")).toBeVisible();
-  await expect(page.getByTestId("workbench-inbox-open")).toBeVisible();
+  for (let index = 1; index <= 30; index++) {
+    hub.emitThread("t1", "message", { text: `Scroll sample ${index}`, role: "assistant" });
+  }
+  await expect(timeline.getByText("Scroll sample 30", { exact: true })).toBeAttached();
+  await timeline.evaluate((el) => { el.scrollTop = 0; });
+  await expect.poll(async () => (await firstMessage.boundingBox())!.y).toBeGreaterThanOrEqual(barBottom);
+  await timeline.evaluate((el) => { el.scrollTop = 32; });
+  await expect.poll(() => timeline.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(async () => (await firstMessage.boundingBox())!.y).toBeLessThan(barBottom);
+
+  // The unified details sheet exposes the conversation's search and inbox affordances.
+  await openMobileActions(page);
+  const details = page.getByTestId("mobile-session-details-sheet");
+  await expect(details.getByTestId("workbench-command-open")).toBeVisible();
+  await expect(details.getByTestId("workbench-inbox-open")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.getByTestId("mobile-back").click();
@@ -477,15 +498,29 @@ test("keeps the shell usable on a phone: drawer, create, theme and language", as
   await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
   await openMobileActions(page);
   await page.getByTestId("workbench-sidebar-toggle").click();
-  await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  const sidebar = page.getByTestId("workbench-sidebar-host");
+  await expect(sidebar).toHaveClass(/is-open/);
   await page.keyboard.press("Escape");
+  await expect(sidebar).not.toHaveClass(/is-open/);
   await openMobileActions(page);
+  await page.getByTestId("mobile-session-details-sheet").getByTestId("workbench-new").click();
+  await expect(page.getByTestId("thread-dialog")).toBeVisible();
+  await expect(page.getByTestId("mobile-session-details-sheet")).toHaveCount(0);
+  await page.getByTestId("thread-dialog-close").click();
+  await expect(page.getByTestId("thread-dialog")).toBeHidden();
+  await page.getByTestId("mobile-back").click();
+  await expect(page.getByTestId("mobile-session-bar")).toHaveClass(/is-home/);
+
   await page.getByTestId("workbench-new").click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
   await page.getByTestId("thread-dialog-close").click();
+  await expect(page.getByTestId("thread-dialog")).toBeHidden();
   await openMobileActions(page);
+  const html = page.locator("html");
+  const wasDark = await html.evaluate((element) => element.classList.contains("dark"));
   await page.getByTestId("workbench-theme-toggle").click();
-  await expect(page.locator("html")).toHaveClass(/dark|light/);
+  await expect(html).toHaveCSS("color-scheme", wasDark ? "light" : "dark");
   await page.getByTestId("workbench-language-toggle").click();
-  await expect(page.getByTestId("workbench-new")).toContainText(/新建|New thread/);
+  await expect(html).toHaveAttribute("lang", "zh");
+  await expect(page.getByTestId("mobile-actions")).toHaveAccessibleName("快捷操作");
 });

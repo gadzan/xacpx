@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Gauge } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
@@ -20,6 +20,7 @@ import SubagentTraceDialog from "../components/SubagentTraceDialog.vue";
 import PendingSwitchStrip from "../components/PendingSwitchStrip.vue";
 import PeerChipGroup from "../components/PeerChipGroup.vue";
 import UsagePopover from "../components/UsagePopover.vue";
+import MobileSessionDetailsSheet, { type MobileConversationAction, type MobileWorkbenchAction } from "../components/MobileSessionDetailsSheet.vue";
 import { useThreadUsage } from "../components/usage-state";
 import PluginSlot from "./PluginSlot.vue";
 import { timelinePart } from "../lib/turn-parts";
@@ -43,8 +44,14 @@ const props = defineProps<{
   store?: ThreadEngine;
   autoLoad?: boolean;
   locale?: ThreadLocale | string;
+  mobileChrome?: boolean;
+  mobileDetailsOpen?: boolean;
+  inboxCount?: number;
+  canCreate?: boolean;
 }>();
 const emit = defineEmits<{
+  "close-mobile-details": [];
+  "mobile-workbench": [action: MobileWorkbenchAction];
   open: [scope: ThreadScope];
   removed: [scope: ThreadScope];
   split: [scope: ThreadScope];
@@ -70,6 +77,8 @@ const impactAction = ref<"clear" | "delete">("clear");
 const showSubagents = ref(false);
 const subagentTurnId = ref<string | null>(null);
 
+const transcript = ref<HTMLElement | null>(null);
+const mobilePrelude = shallowRef<HTMLElement | null>(null);
 const composer = ref<InstanceType<typeof ThreadComposer> | null>(null);
 const showUsage = ref(false);
 const usageAnchor = ref<{ top: number; left: number; width: number; height: number } | null>(null);
@@ -79,6 +88,7 @@ const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.loca
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
+const switchError = computed(() => pane.value?.switchError ?? pane.value?.error ?? null);
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
 const kind = computed(() => pane.value?.thread?.kind ?? "session");
 const adapter = computed(() => pluginHost?.adapterFor(kind.value) ?? adapterFor(kind.value));
@@ -222,6 +232,15 @@ async function refresh(): Promise<void> {
 }
 
 onMounted(() => {
+  // The active transcript owns scrolling. Add the mobile prelude before its first
+  // child so banners and panels share its inset, scroll, and keyboard reading order.
+  const scrollport = transcript.value?.querySelector(".thread-timeline");
+  if (scrollport) {
+    const target = document.createElement("div");
+    target.className = "thread-pane-mobile-prelude";
+    scrollport.prepend(target);
+    mobilePrelude.value = target;
+  }
   store.openPane(props.scope);
   unsubscribeEvents = store.subscribe((event) => {
     if (event.type !== "thread.event") return;
@@ -307,7 +326,7 @@ async function switchTo(target: ThreadSwitchTarget): Promise<void> {
   try {
     await store.switchSet(props.scope, target, pane.value?.thread?.revision);
   } catch {
-    // The engine keeps the switch error on the pane for the header to render.
+    // The engine stores the error for the pane's visible alert.
   }
 }
 
@@ -410,6 +429,35 @@ function togglePolicy(focus: "policy" | "roundtable"): void {
   showPolicy.value = showPolicy.value && sameSection ? false : true;
 }
 
+async function leaveMobileDetails(run: () => void): Promise<void> {
+  emit("close-mobile-details");
+  // Release the sheet's focus and scroll lock before the next panel mounts.
+  await nextTick();
+  run();
+}
+
+function openMobileConversationAction(action: MobileConversationAction): void {
+  void leaveMobileDetails(async () => {
+    switch (action) {
+      case "trace": openTrace(); return;
+      case "fork": openFork(); return;
+      case "clear": openImpact("clear"); return;
+      case "archive": void archive(pane.value?.thread?.status !== "archived"); return;
+      case "delete": openImpact("delete"); return;
+      case "members": showMembers.value = !showMembers.value; break;
+      case "policy": togglePolicy("policy"); break;
+      case "persona": togglePersona(); break;
+      case "worktree": showWorktree.value = !showWorktree.value; break;
+      case "roundtable": togglePolicy("roundtable"); break;
+    }
+    // Inline panels now live in the scrollport. Reveal the selected panel even
+    // when the reader opened the menu from the bottom of a long conversation.
+    await nextTick();
+    const panel = action === "roundtable" ? "policy" : action;
+    mobilePrelude.value?.querySelector(`[data-test="thread-${panel}-panel"]`)?.scrollIntoView({ block: "start" });
+  });
+}
+
 async function sendStarter(text: string): Promise<void> {
   await send({ text });
 }
@@ -423,8 +471,10 @@ function botRemoved(): void {
 </script>
 
 <template>
-  <article class="thread-pane" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
+  <article class="thread-pane" :class="{ 'has-mobile-chrome': mobileChrome }" data-test="thread-pane" :data-thread-key="pane?.key ?? ''">
+    <Teleport :to="mobilePrelude ?? undefined" :disabled="!mobileChrome || !mobilePrelude">
     <ThreadHeader
+      :mobile-chrome="mobileChrome"
       :scope="scope"
       :store="store"
       :thread="pane?.thread ?? null"
@@ -436,7 +486,7 @@ function botRemoved(): void {
       :description="currentGroupDescription"
       :bot-disabled="botDisabledState"
       :switch-pending="pane?.switchPending ?? null"
-      :switch-error="pane?.switchError ?? pane?.error ?? null"
+      :switch-error="switchError"
       :usage="usage"
       :usage-source="usageSource"
       @usage="toggleUsage"
@@ -456,6 +506,30 @@ function botRemoved(): void {
       :locale="locale"
     />
 
+    <MobileSessionDetailsSheet
+      v-if="mobileChrome && mobileDetailsOpen"
+      :store="store"
+      :scope="scope"
+      :thread="pane?.thread ?? null"
+      :adapter="adapter"
+      :driver="store.driverFor(scope)"
+      :avatar="pane?.thread ? avatarForThread(pane.thread, pane.events) : undefined"
+      :description="currentGroupDescription"
+      :members="avatarMembers"
+      :usage="usage"
+      :usage-source="usageSource"
+      :inbox-count="inboxCount ?? 0"
+      :can-create="canCreate"
+      :locale="locale"
+      @close="emit('close-mobile-details')"
+      @conversation="openMobileConversationAction"
+      @workbench="(action) => leaveMobileDetails(() => emit('mobile-workbench', action))"
+      @open="(target) => leaveMobileDetails(() => emit('open', target))"
+    />
+
+    <p v-if="mobileChrome && switchError" class="thread-pane-error mobile-switch-error" role="alert" data-test="thread-switch-error">
+      {{ switchError }}
+    </p>
     <PluginSlot name="pane.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <PluginSlot name="thread.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <aside v-if="forkOrigin" class="thread-pane-handoff" data-test="thread-fork-origin">
@@ -565,7 +639,8 @@ function botRemoved(): void {
       @starter="sendStarter"
     />
     <PluginSlot v-else-if="pane?.timelineLoaded && !pane.events.some((event) => event.kind === 'message')" name="pane.empty" :context="{ scope, thread: pane?.thread ?? undefined }" />
-    <div class="thread-pane-transcript">
+    </Teleport>
+    <div ref="transcript" class="thread-pane-transcript">
       <ThreadTimeline
         :events="pane?.events ?? []"
         :notices="pane?.commandReplies ?? []"
@@ -721,6 +796,19 @@ function botRemoved(): void {
   min-height: 0;
   height: 100%;
   background: var(--bg);
+}
+.thread-pane :deep(.thread-pane-mobile-prelude) {
+  display: contents;
+}
+.thread-pane.has-mobile-chrome :deep(.thread-timeline) {
+  padding-top: calc(var(--mobile-bar-inset, 0px) + 0.75rem);
+  scroll-padding-top: var(--mobile-bar-inset, 0px);
+}
+.thread-pane-error.mobile-switch-error {
+  position: sticky;
+  top: var(--mobile-bar-inset, 0px);
+  z-index: 1;
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
 }
 .thread-pane > * {
   flex: none;

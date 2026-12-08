@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
@@ -54,7 +54,7 @@ function setup() {
   return { fake, store: createThreadEngine(fake.client) };
 }
 
-async function mountShell(options: { slots?: Record<string, string> } = {}) {
+async function mountShell(options: { slots?: Record<string, string>; attachTo?: HTMLElement } = {}) {
   const { fake, store } = setup();
   const wrapper = mount(WorkbenchShell, {
     props: {
@@ -63,6 +63,7 @@ async function mountShell(options: { slots?: Record<string, string> } = {}) {
       autoLoad: false,
     },
     slots: options.slots,
+    attachTo: options.attachTo,
   });
   await flushPromises();
   await flushPromises();
@@ -301,19 +302,58 @@ describe("WorkbenchShell", () => {
     expect(wrapper.emitted("locale-change")?.at(-1)).toEqual(["zh"]);
   });
 
-  it("switches to one-pane tabs and a drawer on narrow screens", async () => {
+  it.each([
+    { action: "workbench-sidebar-toggle", focused: "thread-sidebar-search", close: "workbench-sidebar-backdrop" },
+    { action: "workbench-files-toggle", focused: "files-close", close: "files-close" },
+    { action: "workbench-tool-terminal", focused: "workbench-tool-terminal", close: "workbench-tool-terminal" },
+  ])("moves focus into $action and returns it to the mobile bar", async ({ action, focused, close }) => {
     window.innerWidth = 800;
-    const { wrapper } = await mountShell();
-    window.dispatchEvent(new Event("resize"));
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    onTestFinished(() => wrapper.unmount());
+    const more = '[data-test="mobile-more"]';
+    const initialTrigger = wrapper.get<HTMLButtonElement>(more);
+    initialTrigger.element.focus();
+    await initialTrigger.trigger("click");
     await flushPromises();
+    const details = document.querySelector('[data-test="mobile-session-details-sheet"]');
+    expect(details).not.toBeNull();
+    details!.querySelector<HTMLButtonElement>(`[data-test="${action}"]`)!.click();
+    await flushPromises();
+    expect(document.querySelector('[data-test="mobile-session-details-sheet"]')).toBeNull();
+    expect(document.activeElement).toBe(wrapper.get(`[data-test="${focused}"]`).element);
+    await wrapper.get(`[data-test="${close}"]`).trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get(more).element);
+  });
 
-    expect(wrapper.get('[data-test="workbench-sidebar-host"]').classes()).toContain("is-mobile");
-    expect(wrapper.get(".workbench-panes").classes()).toContain("is-mobile");
-    await wrapper.get('[data-test="mobile-more"]').trigger("click");
+  it("focuses the visible action in a Files drawer overridden by a plugin and restores the trigger", async () => {
+    window.innerWidth = 800;
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    onTestFinished(() => wrapper.unmount());
+    const host = (wrapper.getComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    (host as unknown as { loadModule: () => Promise<{ activate: (ui: WorkbenchUI) => void }> }).loadModule = async () => ({
+      activate(ui) {
+        ui.override("files.panel", (element) => {
+          element.innerHTML = `
+            <button disabled>Unavailable</button>
+            <div style="display: none"><button data-test="files-close">Hidden close</button></div>
+            <button data-test="plugin-files-action">Plugin files</button>`;
+        });
+      },
+    });
+    await host.sync([{
+      id: "plugin-files", name: "Plugin files", version: "1.0.0", enabled: true,
+      revision: 1, webRevision: 1, webAssetUrl: "/api/plugins/plugin-files/web/asset.js", rpcs: [],
+    }]);
+    const trigger = wrapper.get<HTMLButtonElement>('[data-test="mobile-more"]');
+    trigger.element.focus();
+    await trigger.trigger("click");
+    document.querySelector<HTMLButtonElement>('[data-test="mobile-session-details-sheet"] [data-test="workbench-files-toggle"]')!.click();
     await flushPromises();
-    (document.querySelector('[data-test="workbench-sidebar-toggle"]') as HTMLButtonElement).click();
-    await nextTick();
-    expect(wrapper.find('[data-test="workbench-sidebar-backdrop"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="plugin-files-action"]').element);
+    await wrapper.get('[data-test="workbench-files-backdrop"]').trigger("click");
+    expect(document.activeElement).toBe(trigger.element);
   });
 
   it("opens the unified create dialog with the active instance", async () => {
