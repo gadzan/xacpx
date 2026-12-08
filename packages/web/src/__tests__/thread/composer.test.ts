@@ -242,16 +242,212 @@ describe("ThreadComposer surface", () => {
     try {
       const surface = wrapper.get('[data-test="composer-surface"]');
       expect(surface.classes()).toContain("rounded-3xl");
+      expect(surface.classes()).toContain("is-mobile-resting");
       const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      textarea.element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       await textarea.trigger("focus");
       await nextTick();
       expect(surface.classes()).toContain("rounded-2xl");
+      expect(surface.classes()).not.toContain("is-mobile-resting");
       await textarea.trigger("blur");
       await nextTick();
       expect(surface.classes()).toContain("rounded-3xl");
       await textarea.setValue("a draft");
       await nextTick();
       expect(surface.classes()).toContain("rounded-2xl");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("keeps the mobile card open while a toolbar control takes the tap", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+      slots: { controls: '<button data-test="switch-probe">switch</button>' },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      expect(surface.classes()).toContain("is-mobile-resting");
+
+      // The resting send button must not reflow the pill under the pointer.
+      await wrapper.get('[data-test="thread-composer-send"]').trigger("pointerdown");
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+
+      await textarea.trigger("focus");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+      wrapper.get('[data-test="switch-probe"]').element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await textarea.trigger("blur");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("ignores a desktop card preference on the mobile resting pill", () => {
+    const originalWidth = window.innerWidth;
+    localStorage.setItem(COMPOSER_EXPANDED_KEY, "1");
+    localStorage.setItem(COMPOSER_HEIGHT_KEY, "260");
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      expect(surface.classes()).toContain("is-mobile-resting");
+      expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).style.height).not.toBe("260px");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("keeps the mobile card open for keyboard focus in the tool row and across a teleported layer", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+      slots: { controls: '<button data-test="switch-probe">switch</button>' },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      await textarea.trigger("focus");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      await textarea.trigger("blur", { relatedTarget: wrapper.get('[data-test="switch-probe"]').element });
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      const overlay = document.createElement("button");
+      overlay.className = "mobile-sheet-panel";
+      document.body.appendChild(overlay);
+      overlay.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      await surface.trigger("focusout", { relatedTarget: overlay });
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+      overlay.remove();
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("folds an empty card when keyboard focus leaves a pinned tool row", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+      slots: { controls: '<button data-test="switch-probe">switch</button>' },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      await wrapper.get('[data-test="thread-composer-text"]').trigger("focus");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      await wrapper.get('[data-test="switch-probe"]').trigger("pointerdown");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      await surface.trigger("focusout", { relatedTarget: outside });
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("keeps the resting pill while the attach button opens the file picker", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const { store } = setupStore();
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), scope, store, draftKey: "i1:t1" },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      expect(surface.classes()).toContain("is-mobile-resting");
+      const attach = wrapper.get('[data-test="thread-composer-attach"]');
+      const fileInput = wrapper.get('[data-test="thread-composer-file-input"]').element as HTMLInputElement;
+      const opened = vi.fn();
+      fileInput.addEventListener("click", opened);
+
+      const pointerDown = new Event("pointerdown", { bubbles: true, cancelable: true });
+      attach.element.dispatchEvent(pointerDown);
+      expect(pointerDown.defaultPrevented).toBe(true);
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+
+      await attach.trigger("click");
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(surface.classes()).toContain("is-mobile-resting");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("restores the desktop height and expanded card after crossing the mobile breakpoint", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
+      await nextTick();
+      expect(surface.classes()).toContain("rounded-2xl");
+      expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 700 });
+      window.dispatchEvent(new Event("resize"));
+      await nextTick();
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+      expect((textarea.element as HTMLTextAreaElement).style.height).not.toBe("220px");
+
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+      window.dispatchEvent(new Event("resize"));
+      await nextTick();
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+      expect(surface.classes()).toContain("rounded-2xl");
+      expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
     } finally {
       wrapper.unmount();
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });

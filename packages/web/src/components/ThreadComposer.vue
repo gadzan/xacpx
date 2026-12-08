@@ -8,6 +8,7 @@ import {
   Images,
   LoaderCircle,
   Paperclip,
+  Plus,
   Square,
 } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
@@ -332,15 +333,18 @@ function historyDown(): void {
   historyDraft.value = "";
 }
 
-const expanded = ref(readComposerExpanded());
-const storedHeight = readComposerHeight();
-const height = ref<number | null>(storedHeight ?? (expanded.value ? COMPOSER_EXPANDED_HEIGHT : null));
+const isMobile = useIsMobile();
+const desktopExpanded = ref(readComposerExpanded());
+const desktopHeight = ref<number | null>(
+  readComposerHeight() ?? (desktopExpanded.value ? COMPOSER_EXPANDED_HEIGHT : null),
+);
+const expanded = ref(isMobile.value ? false : desktopExpanded.value);
+const height = ref<number | null>(isMobile.value ? null : desktopHeight.value);
 const autoHeight = ref(COMPOSER_MIN_HEIGHT);
 const animateHeight = ref(false);
 const dragging = ref(false);
 const focused = ref(false);
 const engaged = ref(false);
-const isMobile = useIsMobile();
 const surface = ref<HTMLElement | null>(null);
 let dragStartY = 0;
 let dragStartHeight = 0;
@@ -370,7 +374,7 @@ function applyHeight(): void {
 function setHeight(next: number, persist = false): void {
   height.value = clampComposerHeight(next, typeof window === "undefined" ? undefined : window.innerHeight);
   autoHeight.value = height.value;
-  if (persist) writeComposerHeight(height.value);
+  if (persist && !isMobile.value) writeComposerHeight(height.value);
   void nextTick(applyHeight);
 }
 
@@ -390,14 +394,14 @@ function toggleExpanded(): void {
     expanded.value = true;
     setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_EXPANDED_HEIGHT), true);
   }
-  writeComposerExpanded(expanded.value);
+  if (!isMobile.value) writeComposerExpanded(expanded.value);
 }
 
 function adjustHeight(delta: number): void {
   setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_MIN_HEIGHT) + delta, true);
   if (delta > 0) {
     expanded.value = true;
-    writeComposerExpanded(true);
+    if (!isMobile.value) writeComposerExpanded(true);
   }
 }
 
@@ -428,6 +432,7 @@ function finishResize(): void {
   if (!dragging.value) return;
   dragging.value = false;
   stopResizeListeners();
+  if (isMobile.value) return;
   if (height.value !== null) writeComposerHeight(height.value);
   writeComposerExpanded(expanded.value);
 }
@@ -448,13 +453,59 @@ function onFocus(): void {
   focused.value = true;
 }
 
-function onBlur(): void {
+const COMPOSER_LAYER_SELECTOR = '[data-test="thread-switch-sheet"], .mobile-sheet-panel, .mobile-sheet-backdrop, [data-dd-panel]';
+
+function elementOf(target: EventTarget | null): Element | null {
+  if (target instanceof Element) return target;
+  return target instanceof Node ? target.parentElement : null;
+}
+
+function inComposerLayer(target: EventTarget | null): boolean {
+  return Boolean(elementOf(target)?.closest(COMPOSER_LAYER_SELECTOR));
+}
+
+function keepsFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false;
+  return Boolean(surface.value?.contains(target)) || inComposerLayer(target);
+}
+
+function onBlur(event: FocusEvent): void {
+  if (keepsFocus(event.relatedTarget)) return;
   focused.value = false;
+}
+
+function onSurfaceFocusOut(event: FocusEvent): void {
+  if (keepsFocus(event.relatedTarget)) return;
+  focused.value = false;
+  engaged.value = false;
+}
+
+function onAttachPointerDown(event: PointerEvent): void {
+  // A resting attach tap must reach the file chooser without the button taking
+  // focus and reflowing the pill before click.
+  if (mobileResting.value) event.preventDefault();
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
   const target = event.target as Node | null;
-  engaged.value = !!surface.value && !!target && surface.value.contains(target);
+  if (!!surface.value && !!target && surface.value.contains(target)) return;
+  if (inComposerLayer(target)) return;
+  focused.value = false;
+  engaged.value = false;
+}
+
+function onSurfacePointerDown(event: PointerEvent): void {
+  const element = event.target instanceof Element ? event.target : null;
+  // The resting pill's two end controls must not reflow under the pointer. Any
+  // other control (switch, usage, plugin tools) keeps the card open across the
+  // textarea blur that the tap causes.
+  const restingControl = mobileResting.value && element?.closest(
+    '[data-test="thread-composer-attach"], [data-test="thread-composer-send"]',
+  );
+  // The text field expands on focus and must fold again on blur, so its own
+  // pointerdown cannot pin the card. Toolbar controls do pin it across the blur.
+  const textField = element?.closest("textarea, input");
+  engaged.value = !restingControl && !textField;
 }
 
 const attachments = ref<StagedAttachment[]>([]);
@@ -501,6 +552,12 @@ const canSend = computed(() =>
   && !uploading.value
   && (text.value.trim().length > 0 || readyAttachments.value.length > 0),
 );
+watch([expanded, height], () => {
+  if (isMobile.value) return;
+  desktopExpanded.value = expanded.value;
+  desktopHeight.value = height.value;
+});
+
 const surfaceExpanded = computed(() =>
   !isMobile.value
   || expanded.value
@@ -513,7 +570,19 @@ const surfaceExpanded = computed(() =>
   || props.streaming === true
   || completionOpen.value,
 );
+const mobileResting = computed(() => isMobile.value && !surfaceExpanded.value);
 watch([surfaceExpanded, expanded, isMobile], () => applyHeight(), { flush: "post" });
+watch(isMobile, (mobile) => {
+  // Keep the desktop card preference aside while the phone's resting pill or
+  // auto-grown card is on screen, and restore it when the window widens again.
+  if (mobile) {
+    expanded.value = false;
+    height.value = null;
+    return;
+  }
+  expanded.value = desktopExpanded.value;
+  height.value = desktopHeight.value;
+});
 
 function rejectionMessage(reason: string): string {
   if (reason === "too-large") return t("attachmentTooLarge");
@@ -955,8 +1024,12 @@ onBeforeUnmount(() => {
         ref="surface"
         data-test="composer-surface"
         class="thread-composer-surface border border-hairline bg-raised shadow-glass-composer transition-[border-radius,box-shadow] duration-200 ease-out focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
+        @pointerdown="onSurfacePointerDown"
+        @focusin="onFocus"
+        @focusout="onSurfaceFocusOut"
         :class="[
           surfaceExpanded ? 'rounded-2xl' : 'rounded-3xl',
+          mobileResting ? 'is-mobile-resting' : '',
           disabled ? 'cursor-not-allowed opacity-60' : '',
           dragging ? 'is-resizing' : '',
           dragOver ? 'is-drop-target' : '',
@@ -1028,91 +1101,99 @@ onBeforeUnmount(() => {
           class="thread-composer-actions"
           :class="[surfaceExpanded ? 'is-expanded' : 'is-collapsed', controls ? 'has-controls' : '']"
         >
-          <button
-            v-if="canAttach"
-            type="button"
-            class="thread-composer-icon-button"
-            data-test="thread-composer-attach"
-            :aria-label="t('attachFiles')"
-            :title="t('attachFiles')"
-            :disabled="disabled || uploading"
-            @click="fileInput?.click()"
-          >
-            <Paperclip :size="16" />
-          </button>
-          <input
-            ref="fileInput"
-            type="file"
-            accept="image/*,audio/*"
-            multiple
-            class="thread-composer-file-input"
-            data-test="thread-composer-file-input"
-            @change="chooseFiles"
-          />
-          <button
-            v-if="sentAttachments.length"
-            type="button"
-            class="thread-composer-icon-button"
-            data-test="thread-composer-attachments"
-            :aria-label="t('attachmentsInThread')"
-            :title="t('attachmentsInThread')"
-            @click="viewerOpen = true"
-          >
-            <Images :size="16" />
-            <span class="thread-composer-count">{{ sentAttachments.length }}</span>
-          </button>
-          <button
-            type="button"
-            class="thread-composer-icon-button"
-            data-test="thread-composer-expand"
-            :aria-label="expanded ? t('collapseComposer') : t('expandComposer')"
-            :title="expanded ? t('collapseComposer') : t('expandComposer')"
-            @click="toggleExpanded"
-          >
-            <ChevronDown v-if="expanded" :size="16" />
-            <ChevronUp v-else :size="16" />
-          </button>
+          <div class="thread-composer-leading-tools">
+            <button
+              v-if="canAttach"
+              type="button"
+              class="thread-composer-icon-button thread-composer-attach"
+              data-test="thread-composer-attach"
+              :aria-label="t('attachFiles')"
+              :title="t('attachFiles')"
+              :disabled="disabled || uploading"
+              @pointerdown="onAttachPointerDown"
+              @click="fileInput?.click()"
+            >
+              <Paperclip :size="16" class="thread-composer-attach-desktop" />
+              <Plus :size="18" class="thread-composer-attach-mobile" />
+            </button>
+            <input
+              ref="fileInput"
+              type="file"
+              accept="image/*,audio/*"
+              multiple
+              class="thread-composer-file-input"
+              data-test="thread-composer-file-input"
+              @change="chooseFiles"
+            />
+            <button
+              v-if="sentAttachments.length"
+              type="button"
+              class="thread-composer-icon-button"
+              data-test="thread-composer-attachments"
+              :aria-label="t('attachmentsInThread')"
+              :title="t('attachmentsInThread')"
+              @click="viewerOpen = true"
+            >
+              <Images :size="16" />
+              <span class="thread-composer-count">{{ sentAttachments.length }}</span>
+            </button>
+            <button
+              type="button"
+              class="thread-composer-icon-button thread-composer-expand"
+              data-test="thread-composer-expand"
+              :aria-label="expanded ? t('collapseComposer') : t('expandComposer')"
+              :title="expanded ? t('collapseComposer') : t('expandComposer')"
+              @click="toggleExpanded"
+            >
+              <ChevronDown v-if="expanded" :size="16" />
+              <ChevronUp v-else :size="16" />
+            </button>
+          </div>
           <div class="thread-composer-controls">
             <slot name="controls" />
           </div>
-          <PluginSlot name="composer.toolbar" :context="composerContext" />
+          <div class="thread-composer-plugin-tools">
+            <PluginSlot name="composer.toolbar" :context="composerContext" />
+          </div>
           <span class="thread-composer-spacer" />
-          <PluginSlot name="composer.actions" :context="composerContext" />
-          <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
-          <button
-            v-if="streaming && adapter.capabilities.stopAll"
-            type="button"
-            class="thread-composer-stop-all"
-            data-test="thread-composer-stop-all"
-            :aria-label="t('stopAll')"
-            :title="t('stopAll')"
-            @click="emit('stopAll')"
-          >
-            <Square :size="8" fill="currentColor" />
-            {{ t('stopAll') }}
-          </button>
-          <button
-            v-if="streaming"
-            type="button"
-            class="thread-composer-stop"
-            data-test="thread-composer-stop"
-            :aria-label="t('stop')"
-            :title="t('stop')"
-            @click="emit('stop')"
-          >
-            <Square :size="10" fill="currentColor" />
-          </button>
-          <button
-            type="submit"
-            class="thread-composer-send"
-            data-test="thread-composer-send"
-            :class="{ 'can-send': canSend }"
-            :disabled="!canSend"
-            :aria-label="t('send')"
-            :title="t('send')"
-          >
-            <ArrowUp :size="14" :stroke-width="2.5" />
-          </button>
+          <div class="thread-composer-trailing-tools">
+            <PluginSlot name="composer.actions" :context="composerContext" />
+            <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
+            <button
+              v-if="streaming && adapter.capabilities.stopAll"
+              type="button"
+              class="thread-composer-stop-all"
+              data-test="thread-composer-stop-all"
+              :aria-label="t('stopAll')"
+              :title="t('stopAll')"
+              @click="emit('stopAll')"
+            >
+              <Square :size="8" fill="currentColor" />
+              <span class="thread-composer-stop-all-label">{{ t('stopAll') }}</span>
+            </button>
+            <button
+              v-if="streaming"
+              type="button"
+              class="thread-composer-stop"
+              data-test="thread-composer-stop"
+              :aria-label="t('stop')"
+              :title="t('stop')"
+              @click="emit('stop')"
+            >
+              <Square :size="10" fill="currentColor" />
+            </button>
+            <button
+              type="submit"
+              class="thread-composer-send"
+              data-test="thread-composer-send"
+              :class="{ 'can-send': canSend }"
+              :disabled="!canSend"
+              :aria-label="t('send')"
+              :title="t('send')"
+            >
+              <ArrowUp :size="14" :stroke-width="2.5" />
+            </button>
+          </div>
         </div>
       </div>
       <PluginSlot name="composer.below" :context="composerContext" />
@@ -1166,6 +1247,14 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+.thread-composer-leading-tools,
+.thread-composer-trailing-tools,
+.thread-composer-plugin-tools {
+  display: contents;
+}
+.thread-composer-attach-mobile {
+  display: none;
 }
 .thread-composer-resize {
   position: absolute;
@@ -1381,6 +1470,133 @@ onBeforeUnmount(() => {
   .thread-composer-inner {
     gap: 0.375rem;
   }
+  .thread-composer-surface {
+    border-radius: 30px;
+  }
+  .thread-composer-surface.rounded-2xl {
+    border-radius: 1.25rem;
+  }
+  .thread-composer-surface.is-mobile-resting {
+    min-height: 3.25rem;
+    overflow: hidden;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-text {
+    height: 3.25rem !important;
+    min-height: 3.25rem;
+    max-height: 3.25rem;
+    padding: 0 2.75rem;
+    line-height: 3.25rem;
+    overflow: hidden;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-resize {
+    display: none;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-actions {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    max-height: none;
+    align-items: center;
+    justify-content: space-between;
+    overflow: visible;
+    padding: 0 0.375rem;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: none;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-leading-tools,
+  .thread-composer-surface.is-mobile-resting .thread-composer-trailing-tools {
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-leading-tools > :not([data-test="thread-composer-attach"]),
+  .thread-composer-surface.is-mobile-resting .thread-composer-trailing-tools > :not([data-test="thread-composer-send"]) {
+    display: none;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-controls,
+  .thread-composer-surface.is-mobile-resting .thread-composer-spacer,
+  .thread-composer-surface.is-mobile-resting .thread-composer-plugin-tools {
+    display: none;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-attach-mobile {
+    display: block;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-attach-desktop {
+    display: none;
+  }
+  .thread-composer-attach-mobile {
+    display: block;
+  }
+  .thread-composer-attach-desktop {
+    display: none;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-attach,
+  .thread-composer-surface.is-mobile-resting .thread-composer-send {
+    pointer-events: auto;
+  }
+  .thread-composer-actions {
+    flex-wrap: nowrap;
+    gap: 0.125rem;
+    max-height: 12rem;
+    padding: 0.125rem 0.375rem 0.375rem;
+  }
+  .thread-composer-actions.is-expanded {
+    border-top: 1px solid var(--hairline);
+    margin-top: 0.25rem;
+    padding-top: 0.5rem;
+  }
+  .thread-composer-actions.is-collapsed.has-controls {
+    padding: 0.125rem 0.375rem 0.375rem;
+  }
+  .thread-composer-leading-tools,
+  .thread-composer-trailing-tools {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 0.125rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .thread-composer-trailing-tools {
+    margin-left: 0;
+  }
+  .thread-composer-spacer {
+    display: none;
+  }
+  .thread-composer-plugin-tools {
+    display: flex;
+    flex: 0 1 5rem;
+    align-items: center;
+    gap: 0.125rem;
+    min-width: 2rem;
+    max-width: 8rem;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .thread-composer-plugin-tools::-webkit-scrollbar,
+  .thread-composer-controls::-webkit-scrollbar {
+    display: none;
+  }
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount) {
+    display: flex;
+    flex: none;
+    min-width: 0;
+    align-items: center;
+  }
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount > *) {
+    flex: none;
+    max-width: 100%;
+  }
+  :deep(.thread-composer-plugin-tools button) {
+    flex: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .thread-composer-text {
     padding: 0.625rem 0.875rem 0.5rem;
     font-size: 1rem;
@@ -1393,17 +1609,25 @@ onBeforeUnmount(() => {
   }
   .thread-composer-stop-all {
     height: 2rem;
+    padding: 0 0.375rem;
   }
-  .thread-composer-actions {
-    max-height: 12rem;
-    padding: 0.125rem 0.375rem 0.375rem;
-  }
-  .thread-composer-actions.is-collapsed.has-controls {
-    padding: 0.125rem 0.375rem 0.375rem;
+  .thread-composer-stop-all-label {
+    display: none;
   }
   .thread-composer-controls {
-    flex: 0 1 auto;
-    min-width: 0;
+    flex: 1 1 5.5rem;
+    min-width: 5.5rem;
+    max-width: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  :deep(.thread-composer-controls > *) {
+    flex: none;
+  }
+  .thread-composer-expand {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
