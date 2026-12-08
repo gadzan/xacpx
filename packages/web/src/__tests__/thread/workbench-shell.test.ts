@@ -326,6 +326,36 @@ describe("WorkbenchShell", () => {
     expect(document.activeElement).toBe(wrapper.get(more).element);
   });
 
+  it("focuses the visible action in a Files drawer overridden by a plugin and restores the trigger", async () => {
+    window.innerWidth = 800;
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    onTestFinished(() => wrapper.unmount());
+    const host = (wrapper.getComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    (host as unknown as { loadModule: () => Promise<{ activate: (ui: WorkbenchUI) => void }> }).loadModule = async () => ({
+      activate(ui) {
+        ui.override("files.panel", (element) => {
+          element.innerHTML = `
+            <button disabled>Unavailable</button>
+            <div style="display: none"><button data-test="files-close">Hidden close</button></div>
+            <button data-test="plugin-files-action">Plugin files</button>`;
+        });
+      },
+    });
+    await host.sync([{
+      id: "plugin-files", name: "Plugin files", version: "1.0.0", enabled: true,
+      revision: 1, webRevision: 1, webAssetUrl: "/api/plugins/plugin-files/web/asset.js", rpcs: [],
+    }]);
+    const trigger = wrapper.get<HTMLButtonElement>('[data-test="mobile-more"]');
+    trigger.element.focus();
+    await trigger.trigger("click");
+    document.querySelector<HTMLButtonElement>('[data-test="mobile-session-details-sheet"] [data-test="workbench-files-toggle"]')!.click();
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get('[data-test="plugin-files-action"]').element);
+    await wrapper.get('[data-test="workbench-files-backdrop"]').trigger("click");
+    expect(document.activeElement).toBe(trigger.element);
+  });
+
   it("opens the unified create dialog with the active instance", async () => {
     const { wrapper } = await mountShell();
     await wrapper.get('[data-test="workbench-new"]').trigger("click");

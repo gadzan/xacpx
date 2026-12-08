@@ -741,18 +741,49 @@ function openTool(next: ToolKind): void {
   tool.value = tool.value === next ? null : next;
 }
 
-watch([detailsDrawer, detailsDrawerOpen, isMobile], ([drawer, open, mobile]) => {
+let drawerFocusObserver: MutationObserver | null = null;
+
+watch([detailsDrawer, detailsDrawerOpen, isMobile], async ([drawer, open, mobile]) => {
+  drawerFocusObserver?.disconnect();
+  drawerFocusObserver = null;
   if (!drawer) return;
   if (!open || !mobile) {
     detailsDrawer.value = null;
     if (mobile) shellRoot.value?.querySelector<HTMLElement>('[data-test="mobile-more"]')?.focus({ preventScroll: true });
     return;
   }
-  const target = drawer === "sessions" ? "thread-sidebar-search"
-    : drawer === "files" ? "files-close"
-    : `workbench-tool-${drawer}`;
-  shellRoot.value?.querySelector<HTMLElement>(`[data-test="${target}"]`)?.focus({ preventScroll: true });
+  // Finish the drawer render, then let PluginSlot's mounted nextTick render its replacement.
+  await nextTick();
+  await nextTick();
+  const panelId = drawer === "sessions" ? "workbench-sidebar-host" : drawer === "files" ? "workbench-files" : `workbench-tool-panel-${drawer}`;
+  const panel = shellRoot.value?.querySelector<HTMLElement>(`[data-test="${panelId}"]`);
+  if (!panel) return;
+  const preferred = drawer === "sessions" ? "thread-sidebar-search" : drawer === "files" ? "files-close" : `workbench-tool-${drawer}`;
+  const canFocus = (el: HTMLElement): boolean => {
+    if (el.matches(":disabled, [aria-disabled='true'], [tabindex='-1'], input[type='hidden']") || el.closest("[hidden], [inert], [aria-hidden='true']")) return false;
+    if (["hidden", "collapse"].includes(getComputedStyle(el).visibility)) return false;
+    for (let node: HTMLElement | null = el; node && node !== panel; node = node.parentElement) {
+      if (getComputedStyle(node).display === "none") return false;
+    }
+    return true;
+  };
+  const focusPanel = (): void => {
+    const native = panel.querySelector<HTMLElement>(`[data-test="${preferred}"]`);
+    const target = native && canFocus(native) ? native
+      : [...panel.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].find(canFocus) ?? panel;
+    target.focus({ preventScroll: true });
+  };
+  focusPanel();
+  // A plugin override (or its first data load) replaces the mounted DOM after the
+  // drawer opens; keep focus inside it instead of dropping back to the mobile bar.
+  drawerFocusObserver = new MutationObserver(() => {
+    if (!panel.isConnected) return;
+    if (panel.contains(document.activeElement)) return;
+    focusPanel();
+  });
+  drawerFocusObserver.observe(panel, { childList: true, subtree: true });
 }, { flush: "post" });
+onBeforeUnmount(() => drawerFocusObserver?.disconnect());
 
 function handleMobileWorkbenchAction(action: MobileWorkbenchAction): void {
   // Trace uses MobileSheet and owns its focus handoff; these shell drawers do not.
@@ -989,7 +1020,7 @@ onBeforeUnmount(() => {
       data-test="workbench-sidebar-backdrop"
       @click="mobileSidebarOpen = false"
     />
-    <div class="workbench-sidebar" :class="{ 'is-open': sidebarVisible, 'is-mobile': isMobile, 'is-home': mobileHomeList, 'is-instant': sidebarInstant }" data-test="workbench-sidebar-host">
+    <div class="workbench-sidebar" :class="{ 'is-open': sidebarVisible, 'is-mobile': isMobile, 'is-home': mobileHomeList, 'is-instant': sidebarInstant }" :tabindex="isMobile ? -1 : undefined" data-test="workbench-sidebar-host">
       <ThreadSidebar
         ref="sidebarRef"
         :store="store"
@@ -1008,7 +1039,7 @@ onBeforeUnmount(() => {
       data-test="workbench-files-backdrop"
       @click="filesOpen = false"
     />
-    <aside v-if="filesOpen" class="workbench-files" data-test="workbench-files">
+    <aside v-if="filesOpen" class="workbench-files" :tabindex="isMobile ? -1 : undefined" data-test="workbench-files">
       <FilesPanel
         :store="store"
         :scope="activeScope"
@@ -1273,7 +1304,7 @@ onBeforeUnmount(() => {
               </section>
             </div>
 
-            <section v-if="tool" class="workbench-tool-panel" :data-test="`workbench-tool-panel-${tool}`">
+            <section v-if="tool" class="workbench-tool-panel" :tabindex="isMobile ? -1 : undefined" :data-test="`workbench-tool-panel-${tool}`">
               <header class="workbench-tool-panel-header">
                 <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
                 <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
