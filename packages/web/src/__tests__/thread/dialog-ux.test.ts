@@ -53,7 +53,7 @@ function dialog(kind: Kind, options: DialogOptions = {}) {
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "threads.list": () => ({ items: direct }),
     "runtime.models.get": () => ({ models: [] }),
-    "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
+    "runtime.capabilities.get": () => ({ models: [], efforts: { available: [], current: "", known: false }, commands: {} }),
     "threads.create": () => ({ thread: makeThread({ id: "t-new", kind }) }),
     "threads.get": () => ({ thread: makeThread({ id: "t-new", kind, revision: 3, workspaceId: "w-bot" }) }),
     "threads.update": () => ({ thread: makeThread({ id: "t-new", kind, revision: 3, workspaceId: "w-bot" }) }),
@@ -437,7 +437,11 @@ describe("Thread dialog dedicated Bot workspace", () => {
       instanceId: "i1",
       handlers: {
         "runtime.models.get": () => ({ models: [{ modelId: "m1", name: "One" }] }),
-        "runtime.capabilities.get": () => ({ models: [{ modelId: "m1", name: "One" }], efforts: { high: {} }, commands: {} }),
+        "runtime.capabilities.get": () => ({
+          models: [{ modelId: "m1", name: "One" }],
+          efforts: { available: ["low", "medium", "high"], current: "medium", known: true },
+          commands: {},
+        }),
       },
     });
     await settle();
@@ -446,6 +450,9 @@ describe("Thread dialog dedicated Bot workspace", () => {
     await wrapper.get('[data-test="thread-dialog-model"]').setValue("m1");
     await wrapper.get('[data-test="thread-dialog-effort"]').trigger("click");
     await flushPromises();
+    expect(wrapper.findAll('[data-test="effort-option"]').map((option) => option.attributes("data-value"))).toEqual([
+      "low", "medium", "high",
+    ]);
     await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
     await wrapper.get("form").trigger("submit");
     await settle();

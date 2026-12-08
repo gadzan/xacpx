@@ -163,7 +163,11 @@ describe("BotEditPanel", () => {
     const { store, fake } = engineWith({
       "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true, installed: "yes" }] }),
       "runtime.models.get": () => ({ models: [{ modelId: "gpt-5", name: "GPT-5" }, { modelId: "gpt-6", name: "GPT-6" }] }),
-      "runtime.capabilities.get": () => ({ models: [], efforts: { high: "High" }, commands: {} }),
+      "runtime.capabilities.get": () => ({
+        models: [],
+        efforts: { available: ["low", "medium", "high"], current: "high", known: true },
+        commands: {},
+      }),
       "plugin.bots.update": () => ({ bot: { threadId: "t1" } }),
       "threads.switch.set": (input) => ({ thread: { ...thread, title: "Renamed", revision: 3, switchTarget: (input as { target: typeof thread.switchTarget }).target } }),
       "threads.get": () => ({ thread: { ...thread, title: "Renamed", revision: 2 } }),
@@ -176,6 +180,9 @@ describe("BotEditPanel", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-test="bot-edit-name"]').element).toHaveProperty("value", "Helper Bot");
+    expect(wrapper.findAll('[data-test="bot-edit-effort"] option').map((option) => (option.element as HTMLOptionElement).value)).toEqual([
+      "", "low", "medium", "high",
+    ]);
     await wrapper.get('[data-test="bot-edit-name"]').setValue("Renamed");
     await wrapper.get('[data-test="bot-edit-instructions"]').setValue("Review carefully");
     await wrapper.get('[data-test="bot-edit-starters"]').setValue("First\nSecond");

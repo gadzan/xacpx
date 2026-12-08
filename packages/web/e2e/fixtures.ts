@@ -359,7 +359,11 @@ export const test = base.extend<{ hub: MockHub }>({
         case "runtime.capabilities.get":
           return {
             models: [{ modelId: "fast", name: "Fast" }],
-            efforts: { low: {}, high: {} },
+            efforts: {
+              available: ["low", "medium", "high", "xhigh", "max", "ultra"],
+              current: "low",
+              known: true,
+            },
             commands: {},
           };
         case "runtime.health.get":

@@ -221,7 +221,11 @@ describe("ThreadSwitchControl", () => {
       "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }),
       "runtime.capabilities.get": () => ({
         models: [{ modelId: "fast", name: "Fast" }],
-        efforts: { low: {}, high: {} },
+        efforts: {
+          available: ["low", "medium", "high", "xhigh", "max", "ultra"],
+          current: "medium",
+          known: true,
+        },
         commands: {},
       }),
     });
@@ -245,6 +249,9 @@ describe("ThreadSwitchControl", () => {
     await flushPromises();
     await wrapper.get('[data-test="thread-switch-model"]').setValue("fast");
     await wrapper.get('[data-test="thread-switch-effort"]').trigger("click");
+    expect(wrapper.findAll('[data-test="effort-option"]').map((option) => option.attributes("data-value"))).toEqual([
+      "low", "medium", "high", "xhigh", "max", "ultra",
+    ]);
     await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
     await wrapper.get('[data-test="thread-switch-apply"]').trigger("click");
 
@@ -262,7 +269,7 @@ describe("ThreadSwitchControl", () => {
       "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
       "runtime.capabilities.get": () => ({
         models: [{ modelId: "fast", name: "Fast" }],
-        efforts: { low: {}, high: {} },
+        efforts: { available: ["low", "medium", "high"], current: "high", known: true },
         commands: {},
       }),
     });

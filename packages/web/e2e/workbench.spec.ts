@@ -175,6 +175,8 @@ test("switches machine, agent and model without disturbing the split pane", asyn
   await page.getByTestId("thread-switch-model").fill("fast");
   await page.locator('[data-test="model-option"][data-model-id="fast"]').click();
   await page.getByTestId("thread-switch-effort").click();
+  await expect.poll(async () => page.locator('[data-test="effort-option"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-value"))))
+    .toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
   await page.locator('[data-test="effort-option"][data-value="high"]').click();
   await page.getByTestId("thread-switch-apply").click();
 

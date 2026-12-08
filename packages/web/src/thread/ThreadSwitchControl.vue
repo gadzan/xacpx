@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
+import { extractEffortOptions } from "./capabilities";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
@@ -81,7 +82,7 @@ async function refreshRuntime(): Promise<void> {
     );
     if (current !== revision) return;
     models.value = capabilities.models;
-    efforts.value = Object.keys(capabilities.efforts).sort();
+    efforts.value = extractEffortOptions(capabilities.efforts);
   } catch (cause) {
     if (current !== revision) return;
     error.value = cause instanceof Error ? cause.message : String(cause);

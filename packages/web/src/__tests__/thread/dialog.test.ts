@@ -50,7 +50,11 @@ function setup(options: { group?: boolean } = {}) {
     }),
     "runtime.capabilities.get": () => ({
       models: [{ modelId: "m1", name: "One" }, { modelId: "m2", name: "Two" }],
-      efforts: { low: {}, high: {} },
+      efforts: {
+        available: ["low", "medium", "high", "xhigh", "max", "ultra"],
+        current: "low",
+        known: true,
+      },
       commands: {},
     }),
     "threads.create": (input) => ({
@@ -96,6 +100,9 @@ describe("ThreadDialog", () => {
     await wrapper.get('[data-test="thread-dialog-title"]').setValue("Fresh session");
     await wrapper.get('[data-test="thread-dialog-model"]').setValue("m2");
     await wrapper.get('[data-test="thread-dialog-effort"]').trigger("click");
+    expect(wrapper.findAll('[data-test="effort-option"]').map((option) => option.attributes("data-value"))).toEqual([
+      "low", "medium", "high", "xhigh", "max", "ultra",
+    ]);
     await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
@@ -137,7 +144,7 @@ describe("ThreadDialog", () => {
       },
       "runtime.capabilities.get": () => ({
         models: [{ modelId: "claude-fast", name: "Claude fast" }],
-        efforts: { high: {} },
+        efforts: { available: ["high"], current: "high", known: true },
         commands: {},
       }),
     });
