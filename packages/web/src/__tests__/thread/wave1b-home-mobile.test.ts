@@ -235,6 +235,67 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(wrapper.find('[data-test="mobile-back"]').exists()).toBe(true);
   });
 
+  it("F1A: slow first pages keep the list shell without flashing an empty home", async () => {
+    window.innerWidth = 800;
+    let releaseKinds!: () => void;
+    const kindsGate = new Promise<void>((resolve) => { releaseKinds = resolve; });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": async () => {
+        await kindsGate;
+        return { items: [] };
+      },
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await flushPromises();
+
+    // Discovery already answered; kind pages are still in flight. The real list
+    // shell stays up and no empty surface claims the account has no chats.
+    expect(wrapper.find('[data-test="thread-sidebar"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).toContain("is-mobile-home");
+
+    releaseKinds();
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(true);
+    });
+  });
+
+  it("F1A: rejected first pages keep list + retry, not a false empty home", async () => {
+    window.innerWidth = 800;
+    let rejectKinds = true;
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": () => rejectKinds
+        ? Promise.reject(new Error("threads unavailable"))
+        : Promise.resolve({ items: [] }),
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+
+    await vi.waitFor(() => {
+      expect(wrapper.find('.thread-sidebar-error').exists()).toBe(true);
+    }, { timeout: 5000 });
+    expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-sidebar"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).toContain("is-mobile-home");
+
+    // Retry remains reachable; on success an actually empty list shows home.empty.
+    rejectKinds = false;
+    const sidebar = wrapper.findComponent({ ref: "sidebarRef" });
+    await (sidebar.vm as unknown as { refresh: () => Promise<void> }).refresh();
+    await flushPromises();
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(true);
+    });
+  });
+
   it("F1A: a plugin home.empty override still owns the mobile home", async () => {
     window.innerWidth = 800;
     const fake = shellFake();

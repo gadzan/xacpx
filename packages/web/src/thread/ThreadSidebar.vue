@@ -517,12 +517,20 @@ async function refresh(): Promise<void> {
   try {
     await store.loadRemoteInstances(true);
     const kinds: ThreadKind[] = ["session", "direct", "group", "topic"];
-    await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
+    // Per-kind first-page failures must stay visible on the shell with retry,
+    // not silently count as an empty conversation list.
+    const kindResults = await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
       ...kinds.map((kind) => loadKindPage(instanceId, kind)),
+    ]));
+    await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
       store.loadInstanceWorkspaces(instanceId),
       store.loadInstanceInteractions(instanceId),
     ]));
     syncReadBaselines();
+    const rejected = kindResults.find((result) => result.status === "rejected") as PromiseRejectedResult | undefined;
+    if (rejected && !error.value) {
+      error.value = rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason);
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -1270,6 +1278,9 @@ defineExpose({ refresh });
 @media (max-width: 1023px) {
   .thread-sidebar-scroll {
     padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .workbench-sidebar.is-home .thread-sidebar {
+    padding-top: calc(3.25rem + env(safe-area-inset-top, 0px));
   }
   .thread-sidebar-search {
     min-height: 2.5rem;

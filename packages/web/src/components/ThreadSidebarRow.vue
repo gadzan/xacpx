@@ -425,28 +425,6 @@ const actionsKey = computed(() => [
 .thread-row.menu-open .thread-row-actions {
   display: flex;
 }
-@media (hover: none) {
-  .thread-row-actions { display: flex; }
-  /* A phone list row is a full-width target: 52px tall, a 44px menu button on
-     the trailing edge and a real safe scroll area behind the floating `+`. */
-  .thread-row { padding-right: 3rem; }
-  .thread-row-main {
-    min-height: 3.25rem;
-    gap: 0.5rem;
-    padding: 0.5rem;
-    font-size: 0.875rem;
-  }
-  .thread-row-default-action {
-    right: 0;
-    width: 2.75rem;
-    height: 2.75rem;
-    border-radius: 0.5rem;
-  }
-  .thread-row-menu-panel button {
-    min-height: 2.75rem;
-    font-size: 0.8125rem;
-  }
-}
 .thread-row-default-action {
   position: absolute;
   top: 50%;
@@ -505,6 +483,30 @@ const actionsKey = computed(() => [
 @keyframes thread-row-menu-in {
   from { opacity: 0; transform: translateY(-3px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+/* Mobile breakpoint, not hover capability: narrow windows on a mouse-driven
+   laptop still get thumb-sized targets, and touch laptops stay consistent. */
+@media (max-width: 1023px) {
+  .thread-row-actions { display: flex; }
+  /* A phone list row is a full-width target: 52px tall, a 44px menu button on
+     the trailing edge and a real safe scroll area behind the floating `+`. */
+  .thread-row { padding-right: 3rem; }
+  .thread-row-main {
+    min-height: 3.25rem;
+    gap: 0.5rem;
+    padding: 0.5rem;
+    font-size: 0.875rem;
+  }
+  .thread-row-default-action {
+    right: 0;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 0.5rem;
+  }
+  .thread-row-menu-panel button {
+    min-height: 2.75rem;
+    font-size: 0.8125rem;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-row-menu-panel { animation: none; }

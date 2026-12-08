@@ -10,9 +10,10 @@ import GroupAvatarStack, { type AvatarMember } from "./GroupAvatarStack.vue";
 import type { ConnectionStatus } from "./connection-state";
 
 /** The one floating glass row above a mobile conversation or the mobile home.
- *  Everything that floats over content is a `glass-control`: back, title capsule,
- *  search, inbox and more. The bar itself is transparent, with a feathered tint
- *  that fades into the page instead of drawing a solid band and a hard divider. */
+ *  Conversation keeps only back + title + `more`; search and inbox live inside
+ *  the `more` quick-actions sheet. Home keeps search + inbox + `more`.
+ *  The bar itself never blocks touches in empty spacing; controls re-enable
+ *  pointer events for themselves. */
 const props = withDefaults(defineProps<{
   title: string;
   subtitle: string;
@@ -39,89 +40,101 @@ const labels = computed(() => zh.value
 </script>
 
 <template>
-  <div class="mobile-session-bar" :class="{ 'is-home': home }" data-test="mobile-session-bar">
+  <div class="mobile-session-bar" :class="{ 'is-home': home, 'is-conversation': !home }" data-test="mobile-session-bar">
     <div class="mobile-session-bar-frost" aria-hidden="true" />
-    <div v-if="home" class="mobile-session-brand" data-test="mobile-home-brand">
-      <BrandLogo mark-only :size="20" />
-      <strong>xacpx</strong>
-      <ConnectionBadge :status="status" :locale="locale" />
-    </div>
-    <button
-      v-else
-      type="button"
-      class="glass-control mobile-session-circle"
-      data-test="mobile-back"
-      :aria-label="labels.back"
-      :disabled="backDisabled"
-      @click="emit('back')"
-    ><ArrowLeft :size="20" /></button>
-    <button
-      v-if="!home"
-      type="button"
-      class="glass-control mobile-session-title"
-      data-test="mobile-session-title"
-      :aria-label="labels.switch"
-      @click="emit('quick-switch')"
-    >
-      <span class="mobile-session-avatar ui-well">
-        <BotAvatar
-          v-if="kind === 'direct'"
-          :avatar="avatar"
-          :driver="driver"
-          :name="title"
-          :size="30"
-          static
-        />
-        <GroupAvatarStack
-          v-else-if="kind === 'group' || kind === 'topic'"
-          :bots="members ?? []"
-          :size="30"
-          :name="title"
-          :total-count="members?.length ?? 0"
-          :disabled-count="disabledMembers"
-          decorative
-        />
-        <AgentIcon v-else :driver="driver" :size="18" />
+
+    <template v-if="home">
+      <div class="mobile-session-brand" data-test="mobile-home-brand">
+        <BrandLogo mark-only :size="20" />
+        <strong>xacpx</strong>
+        <ConnectionBadge :status="status" :locale="locale" />
+      </div>
+      <button
+        type="button"
+        class="glass-control mobile-session-circle"
+        data-test="workbench-command-open"
+        :aria-label="labels.search"
+        @click="emit('search')"
+      ><Search :size="18" /></button>
+      <button
+        type="button"
+        class="glass-control mobile-session-circle mobile-session-inbox"
+        data-test="workbench-inbox-open"
+        :aria-label="labels.inbox"
+        @click="emit('inbox')"
+      >
+        <Inbox :size="18" />
+        <span v-if="inboxCount > 0" class="mobile-session-count" data-test="workbench-inbox-count">{{ inboxCount }}</span>
+      </button>
+      <button
+        type="button"
+        class="glass-control mobile-session-circle"
+        data-test="mobile-more"
+        :aria-label="labels.more"
+        @click="emit('more')"
+      ><MoreHorizontal :size="20" /></button>
+    </template>
+
+    <template v-else>
+      <button
+        type="button"
+        class="glass-control mobile-session-circle"
+        data-test="mobile-back"
+        :aria-label="labels.back"
+        :disabled="backDisabled"
+        @click="emit('back')"
+      ><ArrowLeft :size="20" /></button>
+      <button
+        type="button"
+        class="glass-control mobile-session-title"
+        data-test="mobile-session-title"
+        :aria-label="labels.switch"
+        @click="emit('quick-switch')"
+      >
+        <span class="mobile-session-avatar ui-well">
+          <BotAvatar
+            v-if="kind === 'direct'"
+            :avatar="avatar"
+            :driver="driver"
+            :name="title"
+            :size="30"
+            static
+          />
+          <GroupAvatarStack
+            v-else-if="kind === 'group' || kind === 'topic'"
+            :bots="members ?? []"
+            :size="30"
+            :name="title"
+            :total-count="members?.length ?? 0"
+            :disabled-count="disabledMembers"
+            decorative
+          />
+          <AgentIcon v-else :driver="driver" :size="18" />
+        </span>
+        <span class="mobile-session-copy">
+          <strong>{{ title }}</strong>
+          <small>{{ subtitle }}</small>
+        </span>
+        <ChevronDown :size="14" class="mobile-session-chevron" />
+      </button>
+      <span class="mobile-session-trailing">
+        <span v-if="pageLabel" class="mobile-session-page" data-test="mobile-session-page">{{ pageLabel }}</span>
+        <button
+          type="button"
+          class="glass-control mobile-session-circle"
+          data-test="mobile-more"
+          :aria-label="labels.more"
+          @click="emit('more')"
+        ><MoreHorizontal :size="20" /></button>
       </span>
-      <span class="mobile-session-copy">
-        <strong>{{ title }}</strong>
-        <small>{{ subtitle }}</small>
-      </span>
-      <ChevronDown :size="14" class="mobile-session-chevron" />
-    </button>
-    <button
-      v-if="home"
-      type="button"
-      class="glass-control mobile-session-circle"
-      data-test="workbench-command-open"
-      :aria-label="labels.search"
-      @click="emit('search')"
-    ><Search :size="18" /></button>
-    <button
-      type="button"
-      class="glass-control mobile-session-circle mobile-session-inbox"
-      data-test="workbench-inbox-open"
-      :aria-label="labels.inbox"
-      @click="emit('inbox')"
-    >
-      <Inbox :size="18" />
-      <span v-if="inboxCount > 0" class="mobile-session-count" data-test="workbench-inbox-count">{{ inboxCount }}</span>
-    </button>
-    <span v-if="!home && pageLabel" class="mobile-session-page" data-test="mobile-session-page">{{ pageLabel }}</span>
-    <button
-      type="button"
-      class="glass-control mobile-session-circle"
-      data-test="mobile-more"
-      :aria-label="labels.more"
-      @click="emit('more')"
-    ><MoreHorizontal :size="20" /></button>
+    </template>
   </div>
 </template>
 
 <style scoped>
 .mobile-session-bar {
   position: relative;
-  z-index: 2;
+  z-index: 30;
   display: flex;
   flex: none;
   height: calc(3.25rem + env(safe-area-inset-top, 0px));
@@ -130,6 +143,24 @@ const labels = computed(() => zh.value
   padding: env(safe-area-inset-top, 0px) 0.625rem 0;
   background: transparent;
   isolation: isolate;
+  /* Only real controls receive touches; blank spacing stays transparent to the
+     conversation or list sliding underneath. */
+  pointer-events: none;
+}
+.mobile-session-bar.is-conversation {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+}
+.mobile-session-bar.is-conversation .mobile-session-title { width: 100%; }
+@media (max-width: 1023px) {
+  /* Float over the scrolling list/conversation instead of reserving a solid
+     in-flow strip; consumers pad the content inset for readability. */
+  .mobile-session-bar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+  }
 }
 /* A feathered tint, not a band: the blur and the page tone finish inside the
    bar's own 52px, so the content below starts on the page instead of on a
@@ -160,6 +191,7 @@ const labels = computed(() => zh.value
   border-radius: 999px;
   color: var(--fg);
   cursor: pointer;
+  pointer-events: auto;
   transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), color 140ms ease;
 }
 .mobile-session-circle:active { transform: scale(0.94); }
@@ -201,6 +233,7 @@ const labels = computed(() => zh.value
   color: var(--fg);
   text-align: left;
   cursor: pointer;
+  pointer-events: auto;
 }
 .mobile-session-title:focus-visible {
   outline: 2px solid var(--accent);
@@ -233,6 +266,16 @@ const labels = computed(() => zh.value
 .mobile-session-copy strong { font-size: 0.8125rem; font-weight: 600; letter-spacing: -0.01em; }
 .mobile-session-copy small { color: var(--fg-muted); font-size: 0.6875rem; }
 .mobile-session-chevron { flex: none; color: var(--fg-muted); }
+.mobile-session-trailing {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
+  min-width: 2.75rem;
+  pointer-events: none;
+}
+.mobile-session-trailing > * { pointer-events: auto; }
 .mobile-session-page {
   flex: none;
   color: var(--fg-muted);

@@ -67,6 +67,7 @@ test("runs a plugin command and replaces/restores the inbox surface", async ({ p
   await expect(page.getByText("Plugin command ran")).toBeVisible();
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
 
+  await openMobileActions(page);
   await page.getByTestId("workbench-inbox-open").click();
   await expect(page.getByTestId("plugin-inbox")).toBeVisible();
   await expect(page.getByTestId("needs-you-inbox")).toHaveCount(0);

@@ -312,15 +312,16 @@ const sidebarThreadCount = computed(() => {
   return count;
 });
 const sidebarListsLoaded = computed(() => {
+  if (store.data.instancesStatus !== "success") return false;
   const ids = [...new Set(store.data.remoteInstances.map((instance) => instance.instanceId))];
-  if (!ids.length) return true;
-  return ids.every((id) => SIDEBAR_KINDS.every((kind) => store.threadListEpoch(id, kind) > 0));
+  return ids.every((id) => SIDEBAR_KINDS.every((kind) => store.threadListStatus(id, kind) === "success"));
 });
 const homeEmptyList = computed(() => sidebarListsLoaded.value && sidebarThreadCount.value === 0);
 const homeEmptyOverridden = computed(() => {
   void pluginHost.revision.value;
   return pluginHost.hasOverride("home.empty");
 });
+const homeEmptySurface = computed(() => homeEmptyList.value || homeEmptyOverridden.value);
 const workbenchViewOverridden = computed(() => {
   void pluginHost.revision.value;
   return pluginHost.hasOverride("workbench.view");
@@ -334,7 +335,9 @@ const mobileHomeList = computed(() => mobileHomeIdle.value
   && !homeEmptyOverridden.value
   && !workbenchViewOverridden.value
   && !homeEmptyList.value);
+const showHomeEmpty = computed(() => isMobile.value ? homeEmptySurface.value : !mobileHomeList.value);
 const sidebarVisible = computed(() => isMobile.value ? mobileHomeList.value || mobileSidebarOpen.value : !sidebarCollapsed.value);
+const mobileBarVisible = computed(() => isMobile.value && (mobileChrome.value || !hasPanes.value));
 const safeMode = props.safeMode || (typeof window !== "undefined" && (
   new URLSearchParams(window.location.search).get("safe") === "1"
   || window.location.pathname === "/__rescue"
@@ -913,7 +916,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
-  <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'is-mobile-home': mobileHomeList }">
+  <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'is-mobile-home': mobileHomeList, 'has-mobile-bar': mobileBarVisible }">
     <div v-if="showWebShellRollback" class="workbench-web-shell-rollback" data-test="web-shell-rollback" role="alert">
       <div>
         <strong>{{ i18n.global.t('webShell.rollbackTitle') }}</strong>
@@ -1175,7 +1178,7 @@ onBeforeUnmount(() => {
           />
 
           <template v-else>
-            <PluginSlot v-if="!hasPanes && !tool && !mobileHomeList" name="home.empty" :context="workbenchContext">
+            <PluginSlot v-if="!hasPanes && !tool && showHomeEmpty" name="home.empty" :context="workbenchContext">
               <EmptySessionState :store="store" :locale="activeLocale" @select-scope="openScope($event)" @create="createFromHome" />
             </PluginSlot>
 
@@ -1317,6 +1320,10 @@ onBeforeUnmount(() => {
         </button>
         <button v-if="hasPanes" type="button" data-test="workbench-command-open" @click="runMobileAction(() => { paletteOpen = true; })">
           <Search :size="18" /><span>{{ activeLocale === 'zh' ? '快速跳转' : 'Quick jump' }}</span>
+        </button>
+        <button v-if="hasPanes" type="button" class="workbench-counted" data-test="workbench-inbox-open" @click="runMobileAction(() => { inboxOpen = !inboxOpen; })">
+          <Inbox :size="18" /><span>{{ activeLocale === 'zh' ? '待你处理' : 'Needs you' }}</span>
+          <span v-if="inbox.entries.value.length" class="workbench-count" data-test="workbench-inbox-count">{{ inbox.entries.value.length }}</span>
         </button>
         <button type="button" data-test="mobile-refresh" @click="runMobileAction(() => { void sidebarRef?.refresh(); })">
           <RefreshCw :size="18" /><span>{{ activeLocale === 'zh' ? '刷新列表' : 'Refresh list' }}</span>
@@ -1922,6 +1929,12 @@ onBeforeUnmount(() => {
      plus a second copy with diverging search/tab state. */
   .workbench-shell.is-mobile-home {
     flex-direction: column;
+  }
+  /* Floating glass bar: reserve a readable inset for conversation/tool panes
+     (the mobile home pads its list itself) while letting scrolling content
+     slide beneath the transparent top row. */
+  .workbench-shell.has-mobile-bar:not(.is-mobile-home) .workbench-main {
+    padding-top: calc(3.25rem + env(safe-area-inset-top, 0px));
   }
   .workbench-shell.is-mobile-home .workbench-main {
     order: -1;

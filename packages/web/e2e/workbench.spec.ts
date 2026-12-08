@@ -350,6 +350,51 @@ test("opens the phone home as the full conversation list under one glass bar", a
   await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
 });
 
+test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
+
+  const bar = page.getByTestId("mobile-session-bar");
+  const barBox = await bar.boundingBox();
+  expect(barBox).not.toBeNull();
+  expect(await bar.evaluate((element) => getComputedStyle(element).position)).toBe("fixed");
+  expect(barBox!.y).toBe(0);
+  expect(barBox!.x).toBe(0);
+  expect(barBox!.width).toBe(page.viewportSize()!.width);
+  expect(await bar.locator("button").count()).toBe(3);
+  expect(await bar.getByTestId("workbench-command-open").count()).toBe(0);
+  expect(await bar.getByTestId("workbench-inbox-open").count()).toBe(0);
+  expect(await bar.getByTestId("workbench-sidebar-toggle").count()).toBe(0);
+
+  const backBox = await page.getByTestId("mobile-back").boundingBox();
+  const titleBox = await page.getByTestId("mobile-session-title").boundingBox();
+  const moreBox = await page.getByTestId("mobile-more").boundingBox();
+  expect(backBox!.width).toBeGreaterThanOrEqual(44);
+  expect(backBox!.height).toBeGreaterThanOrEqual(44);
+  expect(moreBox!.width).toBeGreaterThanOrEqual(44);
+  expect(moreBox!.height).toBeGreaterThanOrEqual(44);
+  const leftGap = titleBox!.x - barBox!.x;
+  const rightGap = barBox!.x + barBox!.width - (titleBox!.x + titleBox!.width);
+  expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(4);
+
+  const inset = await page.locator(".workbench-main").evaluate((element) => parseFloat(getComputedStyle(element).paddingTop));
+  expect(inset).toBeGreaterThanOrEqual(52);
+
+  // Conversation quick actions still expose moved search / inbox affordances.
+  await page.getByTestId("mobile-more").click();
+  await expect(page.getByTestId("workbench-command-open")).toBeVisible();
+  await expect(page.getByTestId("workbench-inbox-open")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("mobile-back").click();
+  const menu = page.getByTestId("thread-row-menu").first();
+  await expect(menu).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  expect(menuBox!.width).toBeGreaterThanOrEqual(44);
+  expect(menuBox!.height).toBeGreaterThanOrEqual(44);
+});
 test("keeps the shell usable on a phone: drawer, create, theme and language", async ({ page }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
