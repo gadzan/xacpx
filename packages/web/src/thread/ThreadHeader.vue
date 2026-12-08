@@ -67,7 +67,10 @@ const showTopics = computed(() => adapter.value.kind === "direct" || adapter.val
 // A plain Session is the default thing this workbench opens, so its kind label is noise.
 // Keep it only for a kind whose type the reader actually has to tell apart.
 const showKindLabel = computed(() => adapter.value.kind !== "session");
-const agentDriver = computed(() => (props.driver ?? "").trim());
+const agentDriver = computed(() => {
+  const explicit = (props.driver ?? "").trim();
+  return explicit || props.store.driverForThread(props.thread, props.scope.instanceId) || "";
+});
 const canDelete = computed(() => adapter.value.kind === "topic" || adapter.value.kind === "session");
 const { t: i18nT } = useI18n();
 const usagePercent = computed(() => props.usage ? `${Math.round(props.usage.percent)}%` : "");
@@ -233,7 +236,8 @@ const overrideContextKey = computed(() => [
           type="button"
           class="thread-header-button"
           data-test="thread-trace-open"
-          aria-label="Open trace"
+          :aria-label="t('traceDetail')"
+          :title="t('traceDetail')"
           @click="emit('trace')"
         ><Activity :size="16" /></button>
         <button

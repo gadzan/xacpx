@@ -58,6 +58,7 @@ const actions = {
   restore: () => emit("restore"),
 };
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
+const driver = computed(() => props.store.driverForThread(props.thread, props.instanceId));
 const showKindLabel = computed(() => props.thread.kind !== "session" || props.kindLabel !== t("kindSession"));
 const menuLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "更多操作" : "More actions");
 const vFocus: Directive<HTMLInputElement> = {
@@ -191,13 +192,13 @@ const actionsKey = computed(() => [
   >
     <button type="button" class="thread-row-main" @click="emit('open', false)">
       <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
-        <BotAvatar :avatar="avatar" :driver="store.driverFor({ instanceId, threadId: thread.id }) ?? thread.executionDriver" :name="thread.title || thread.profileId" :size="32" static />
+        <BotAvatar :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="32" static />
       </span>
       <span v-else-if="thread.kind === 'group' || thread.kind === 'topic'" class="thread-row-avatar">
         <GroupAvatarStack :bots="members ?? []" :size="32" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
       </span>
       <span v-else class="thread-row-avatar thread-row-session-glyph" aria-hidden="true">
-        <AgentIcon :driver="store.driverFor({ instanceId, threadId: thread.id }) ?? thread.executionDriver" :size="16" />
+        <AgentIcon :driver="driver" :size="16" />
       </span>
       <span v-if="showKindLabel" class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel }}</span>
       <input

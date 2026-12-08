@@ -157,9 +157,27 @@ describe("thread chrome", () => {
     await wrapper.get('[data-test="thread-archive"]').trigger("click");
     expect(wrapper.get('[data-test="thread-clear"]').text()).toBe("");
     expect(wrapper.get('[data-test="thread-clear"]').attributes("aria-label")).toBeTruthy();
+    expect(wrapper.get('[data-test="thread-trace-open"]').attributes("aria-label")).toBe("Run details");
+    expect(wrapper.get('[data-test="thread-trace-open"]').attributes("title")).toBe("Run details");
     expect(wrapper.emitted("clear")).toHaveLength(1);
     expect(wrapper.emitted("delete")).toHaveLength(1);
     expect(wrapper.emitted("archive")?.[0]).toEqual([true]);
+  });
+
+  it("resolves the brand icon from the thread when the pane passes no driver", () => {
+    const fake = fakeClient({});
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadHeader, {
+      props: {
+        scope,
+        store,
+        thread: makeThread({ id: "t1", title: "Minimal", switchTarget: { agent: "antigravity" } }),
+        adapter: KIND_ADAPTERS.session,
+        locale: "en",
+      },
+    });
+
+    expect(wrapper.get('[data-test="agent-icon"]').attributes("data-driver")).toBe("antigravity");
   });
 
   it("keeps the type label for a kind the reader has to tell apart", () => {

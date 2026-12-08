@@ -1206,3 +1206,50 @@ describe("thread store slash commands", () => {
     await pending;
   });
 });
+
+describe("thread store driver resolution", () => {
+  it("prefers executionDriver, then the chosen switch target or profile", () => {
+    const store = createThreadEngine(fakeClient({}).client);
+
+    expect(store.driverForThread(makeThread({
+      id: "t1",
+      executionDriver: "claude",
+      switchTarget: { agent: "codex" },
+    }))).toBe("claude");
+    expect(store.driverForThread(makeThread({ id: "t2", switchTarget: { agent: "omp" } }))).toBe("omp");
+    expect(store.driverForThread(makeThread({ id: "t3", profileId: "antigravity" }))).toBe("antigravity");
+    expect(store.driverForThread(null)).toBeUndefined();
+  });
+
+  it("maps a custom switch target through the remote agent's driver", async () => {
+    const fake = fakeClient({
+      "remote.agents.list": () => ({ agents: [{
+        name: "release-crew",
+        driver: "claude",
+        configured: true,
+        installed: "yes" as const,
+      }] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadRemoteAgents("i2");
+
+    const thread = makeThread({
+      id: "t1",
+      executionInstanceId: "i2",
+      switchTarget: { agent: "release-crew", executionInstanceId: "i2" },
+    });
+    expect(store.driverForThread(thread)).toBe("claude");
+    expect(store.driverForThread(thread, "i1")).toBe("claude");
+  });
+
+  it("driverFor reads a cached sidebar thread while its pane is closed", async () => {
+    const fake = fakeClient({
+      "threads.list": () => ({ items: [makeThread({ id: "t1", switchTarget: { agent: "codex" } })] }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThreads({ instanceId: "i1", kind: "session" });
+
+    expect(store.pane(scopeA)).toBeUndefined();
+    expect(store.driverFor(scopeA)).toBe("codex");
+  });
+});
