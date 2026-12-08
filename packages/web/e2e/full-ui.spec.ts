@@ -91,8 +91,8 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
 
     await page.getByTestId("thread-composer-text").fill("Stress the tool row");
     await expect(page.getByTestId("thread-composer-attachments")).toBeVisible();
-    await expect(page.getByTestId("thread-usage")).toBeVisible();
-    await expect(page.getByTestId("plugin-composer-tool")).toBeVisible();
+    await expect(page.getByTestId("thread-usage")).toBeAttached();
+    await expect(page.getByTestId("plugin-composer-tool")).toBeAttached();
     await expect(page.getByTestId("thread-switch-trigger")).toBeVisible();
 
     await page.getByTestId("thread-composer-send").click();
@@ -113,20 +113,46 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth + 1);
 
     const controls = [
-      "thread-composer-send",
-      "thread-composer-stop",
-      "thread-composer-stop-all",
+      "thread-composer-attach",
       "thread-composer-attachments",
-      "thread-usage",
       "thread-switch-trigger",
-      "plugin-composer-tool",
+      "thread-composer-stop-all",
+      "thread-composer-stop",
+      "thread-composer-send",
     ];
+    const centers: number[] = [];
     for (const testId of controls) {
-      const box = await page.getByTestId(testId).boundingBox();
+      const control = page.getByTestId(testId);
+      const box = await control.boundingBox();
       expect(box, testId).not.toBeNull();
       expect(box!.x, testId).toBeGreaterThanOrEqual(metrics.left - 1);
       expect(box!.x + box!.width, testId).toBeLessThanOrEqual(metrics.right + 1);
       expect(box!.y + box!.height, testId).toBeLessThanOrEqual(metrics.bottom + 1);
+      centers.push(box!.y + box!.height / 2);
+      const clickable = await control.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      });
+      expect(clickable, testId).toBe(true);
+    }
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+    const actionsBox = await page.locator(".thread-composer-actions").boundingBox();
+    expect(actionsBox).not.toBeNull();
+    expect(actionsBox!.height).toBeLessThanOrEqual(52);
+    const scrollers = [".thread-composer-controls", ".thread-composer-plugin-tools"];
+    for (const selector of scrollers) {
+      const scroller = page.locator(selector);
+      const overflow = await scroller.evaluate((element) => element.scrollWidth - element.clientWidth);
+      if (overflow > 1) {
+        expect(await scroller.evaluate((element) => {
+          element.scrollLeft = element.scrollWidth;
+          return element.scrollLeft;
+        })).toBeGreaterThan(0);
+        await scroller.evaluate((element) => {
+          element.scrollLeft = 0;
+        });
+      }
     }
 
     await page.getByTestId("thread-switch-trigger").click();
@@ -150,7 +176,7 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     expect(bodyBox).not.toBeNull();
     expect(searchBox).not.toBeNull();
     expect(applyBox).not.toBeNull();
-    expect(searchBox!.y).toBeGreaterThanOrEqual(bodyBox!.y - 4);
+    expect(searchBox!.y).toBeGreaterThanOrEqual(bodyBox!.y - 5);
     expect(searchBox!.y).toBeLessThanOrEqual(bodyBox!.y + 80);
     expect(applyBox!.y + applyBox!.height).toBeLessThanOrEqual(bodyBox!.y + bodyBox!.height + 1);
 
@@ -159,6 +185,39 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     await expect(page.getByTestId("thread-switch-trigger")).toBeFocused();
     await expect(surface).not.toHaveClass(/is-mobile-resting/);
   }
+});
+
+test("opens the real attach picker from the resting pill without expanding", async ({ page }) => {
+  test.skip(!isMobile(), "mobile layout");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await boot(page);
+  await openThread(page);
+
+  const surface = page.getByTestId("composer-surface");
+  await expect(surface).toHaveClass(/is-mobile-resting/);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("thread-composer-attach").click();
+  expect(await chooser).toBeTruthy();
+  await expect(surface).toHaveClass(/is-mobile-resting/);
+});
+
+test("keeps an empty composer open when Escape closes the model sheet", async ({ page }) => {
+  test.skip(!isMobile(), "mobile layout");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await boot(page);
+  await openThread(page);
+
+  const surface = page.getByTestId("composer-surface");
+  await page.getByTestId("thread-composer-text").focus();
+  await expect(surface).not.toHaveClass(/is-mobile-resting/);
+  await page.getByTestId("thread-switch-trigger").click();
+  await expect(page.getByTestId("thread-switch-sheet")).toBeVisible();
+  await expect(surface).not.toHaveClass(/is-mobile-resting/);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("thread-switch-sheet")).toHaveCount(0);
+  await expect(page.getByTestId("thread-switch-trigger")).toBeFocused();
+  await expect(surface).not.toHaveClass(/is-mobile-resting/);
 });
 
 test("runs a plugin command and replaces/restores the inbox surface", async ({ page, hub }) => {

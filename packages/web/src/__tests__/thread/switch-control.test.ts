@@ -194,6 +194,95 @@ describe("ThreadSwitchControl dismissal", () => {
   });
 });
 
+describe("ThreadSwitchControl desktop agent changes", () => {
+  it("probes a new agent chosen from the picker instead of returning early", async () => {
+    const slow = deferred<{
+      models: Array<{ modelId: string; name?: string }>;
+      efforts: { available: string[]; current: string; known: boolean };
+      commands: Record<string, unknown>;
+    }>();
+    const wrapper = mountControl({}, {
+      "runtime.capabilities.get": (input) => {
+        if ((input as { agent?: string }).agent === "claude") return slow.promise;
+        return {
+          models: [{ modelId: "fast", name: "Fast" }],
+          efforts: { available: ["low", "high"], current: "low", known: true },
+          commands: {},
+        };
+      },
+    });
+    await openPanel(wrapper);
+    const modelInput = wrapper.get('[data-test="thread-switch-model"]').element as HTMLInputElement;
+    expect(modelInput.value).toBe("fast");
+
+    await wrapper.get('[data-test="thread-switch-agent"]').trigger("focus");
+    await settle();
+    await wrapper.get('[data-test="agent-option-claude"]').trigger("mousedown");
+    await nextTick();
+    await flushPromises();
+
+    expect(lastFake!.calls.filter((call) => call.name === "runtime.capabilities.get")
+      .some((call) => (call.input as { agent?: string }).agent === "claude")).toBe(true);
+    expect(modelInput.value).toBe("");
+    expect((document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).disabled).toBe(true);
+
+    slow.resolve({
+      models: [{ modelId: "slow", name: "Slow" }],
+      efforts: { available: ["low", "high"], current: "low", known: true },
+      commands: {},
+    });
+    await settle();
+    expect(modelInput.value).toBe("");
+    expect(document.querySelector('[data-test="model-option"][data-model-id="fast"]')).toBeNull();
+
+    await wrapper.get('[data-test="thread-switch-model"]').trigger("click");
+    await settle();
+    expect(document.querySelector('[data-test="model-option"][data-model-id="slow"]')).not.toBeNull();
+    (document.querySelector('[data-test="model-option"][data-model-id="slow"]') as HTMLButtonElement).click();
+    await settle();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "slow" });
+  });
+
+  it("probes an agent typed into the picker and committed with Enter", async () => {
+    const slow = deferred<{
+      models: Array<{ modelId: string; name?: string }>;
+      efforts: { available: string[]; current: string; known: boolean };
+      commands: Record<string, unknown>;
+    }>();
+    const wrapper = mountControl({}, {
+      "runtime.capabilities.get": (input) => {
+        if ((input as { agent?: string }).agent === "claude") return slow.promise;
+        return {
+          models: [{ modelId: "fast", name: "Fast" }],
+          efforts: { available: ["low", "high"], current: "low", known: true },
+          commands: {},
+        };
+      },
+    });
+    await openPanel(wrapper);
+    const picker = wrapper.get('[data-test="thread-switch-agent"]');
+    await picker.setValue("claude");
+    await picker.trigger("keydown", { key: "Enter" });
+    await nextTick();
+    await flushPromises();
+
+    expect(lastFake!.calls.filter((call) => call.name === "runtime.capabilities.get")
+      .some((call) => (call.input as { agent?: string }).agent === "claude")).toBe(true);
+    expect((wrapper.get('[data-test="thread-switch-model"]').element as HTMLInputElement).value).toBe("");
+    expect((document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).disabled).toBe(true);
+
+    slow.resolve({
+      models: [{ modelId: "claude-slow", name: "Claude slow" }],
+      efforts: { available: ["low", "high"], current: "low", known: true },
+      commands: {},
+    });
+    await settle();
+    expect(document.querySelector('[data-test="model-option"][data-model-id="fast"]')).toBeNull();
+  });
+});
+
 describe("ThreadSwitchControl compact trigger", () => {
   it("shows the real Agent glyph, the model short name, and an effort badge", async () => {
     const wrapper = mountControl({ model: "openai/gpt-5-codex", effort: "high" });
@@ -370,6 +459,28 @@ describe("ThreadSwitchControl mobile picker", () => {
       model: "remote-model",
       executionInstanceId: "i2",
     });
+  });
+
+  it("keeps all candidates and highlights the configured candidate", async () => {
+    window.innerWidth = 390;
+    const wrapper = mountControl({ model: "candidate/one" }, {
+      "remote.agents.list": () => ({
+        agents: [{
+          name: "codex",
+          driver: "codex",
+          modelCandidates: ["candidate/one", "candidate/two"],
+        }],
+      }),
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
+    });
+    await openPanel(wrapper);
+
+    const first = document.querySelector('[data-test="model-option"][data-model-id="candidate/one"]');
+    const second = document.querySelector('[data-test="model-option"][data-model-id="candidate/two"]');
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-test="thread-switch-custom-model"][data-model-id="candidate/one"]')).toBeNull();
   });
 
   it("offers a typed custom model id when the catalog has no exact match", async () => {

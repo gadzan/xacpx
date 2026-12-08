@@ -477,6 +477,13 @@ function onBlur(event: FocusEvent): void {
 function onSurfaceFocusOut(event: FocusEvent): void {
   if (keepsFocus(event.relatedTarget)) return;
   focused.value = false;
+  engaged.value = false;
+}
+
+function onAttachPointerDown(event: PointerEvent): void {
+  // A resting attach tap must reach the file chooser without the button taking
+  // focus and reflowing the pill before click.
+  if (mobileResting.value) event.preventDefault();
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
@@ -1103,6 +1110,7 @@ onBeforeUnmount(() => {
               :aria-label="t('attachFiles')"
               :title="t('attachFiles')"
               :disabled="disabled || uploading"
+              @pointerdown="onAttachPointerDown"
               @click="fileInput?.click()"
             >
               <Paperclip :size="16" class="thread-composer-attach-desktop" />
@@ -1528,7 +1536,7 @@ onBeforeUnmount(() => {
     pointer-events: auto;
   }
   .thread-composer-actions {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 0.125rem;
     max-height: 12rem;
     padding: 0.125rem 0.375rem 0.375rem;
@@ -1550,27 +1558,40 @@ onBeforeUnmount(() => {
     min-width: 0;
     max-width: 100%;
   }
-  .thread-composer-leading-tools {
-    flex: 0 1 auto;
-    overflow: hidden;
-  }
   .thread-composer-trailing-tools {
-    margin-left: auto;
+    margin-left: 0;
+  }
+  .thread-composer-spacer {
+    display: none;
   }
   .thread-composer-plugin-tools {
     display: flex;
-    flex: 0 1 auto;
+    flex: 0 1 5rem;
     align-items: center;
     gap: 0.125rem;
-    min-width: 0;
-    max-width: 100%;
+    min-width: 2rem;
+    max-width: 8rem;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
   }
-  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount),
-  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount > *) {
+  .thread-composer-plugin-tools::-webkit-scrollbar,
+  .thread-composer-controls::-webkit-scrollbar {
+    display: none;
+  }
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount) {
+    display: flex;
+    flex: none;
     min-width: 0;
+    align-items: center;
+  }
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount > *) {
+    flex: none;
     max-width: 100%;
   }
   :deep(.thread-composer-plugin-tools button) {
+    flex: none;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1594,10 +1615,16 @@ onBeforeUnmount(() => {
     display: none;
   }
   .thread-composer-controls {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    overflow: hidden;
+    flex: 1 1 5.5rem;
+    min-width: 5.5rem;
+    max-width: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  :deep(.thread-composer-controls > *) {
+    flex: none;
   }
   .thread-composer-expand {
     display: none;

@@ -38,6 +38,7 @@ const error = ref("");
 const machine = ref(props.executionInstanceId);
 const selectedAgent = ref(props.agent);
 const probedAgent = ref(props.agent);
+const probedMachine = ref(props.executionInstanceId);
 const selectedModel = ref(props.model ?? "");
 const selectedEffort = ref(props.effort ?? "");
 const agents = ref<AgentOption[]>(props.store.data.remoteAgents[props.executionInstanceId] ?? []);
@@ -102,9 +103,11 @@ const mobileModels = computed(() => {
       label: modelShortName(model.modelId, model.name),
       detail: model.name && model.name.trim() !== model.modelId && model.modelId.includes("/") ? model.modelId : "",
     }));
-  const known = new Set([...models.value.map((model) => model.modelId), ...modelCandidates.value]);
+  const detectedIds = new Set(models.value.map((model) => model.modelId));
+  const candidateIds = new Set(modelCandidates.value);
+  const known = new Set([...detectedIds, ...candidateIds]);
   const suggested = modelCandidates.value
-    .filter((candidate) => !known.has(candidate))
+    .filter((candidate) => !detectedIds.has(candidate))
     .filter((candidate) => matches(candidate, candidate))
     .map((candidate) => ({ id: candidate, label: modelShortName(candidate), detail: candidate }));
   return { detected, suggested, known };
@@ -192,6 +195,7 @@ async function loadAgents(): Promise<void> {
       selectedEffort.value = "";
     }
     probedAgent.value = selectedAgent.value;
+    probedMachine.value = machine.value;
   } catch (cause) {
     if (current !== revision) return;
     selectedModel.value = "";
@@ -249,6 +253,7 @@ async function openPanel(): Promise<void> {
   machine.value = props.executionInstanceId;
   selectedAgent.value = props.agent;
   probedAgent.value = props.agent;
+  probedMachine.value = props.executionInstanceId;
   selectedModel.value = props.model ?? "";
   selectedEffort.value = props.effort ?? "";
   query.value = "";
@@ -269,13 +274,14 @@ async function chooseMachine(value: string): Promise<void> {
 }
 
 async function chooseAgent(value: string): Promise<void> {
-  if (value === selectedAgent.value) return;
+  const targetChanged = value !== probedAgent.value || machine.value !== probedMachine.value;
   selectedAgent.value = value;
+  if (!targetChanged) return;
   selectedModel.value = "";
   selectedEffort.value = "";
-  resetRuntimeFor(machine.value, value);
-  if (value === probedAgent.value) return;
   probedAgent.value = value;
+  probedMachine.value = machine.value;
+  resetRuntimeFor(machine.value, value);
   await refreshRuntime();
 }
 
