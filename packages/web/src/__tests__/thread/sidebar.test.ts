@@ -255,6 +255,18 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
   });
 
+  it("creates a session directly from the Sessions machine action", async () => {
+    const { wrapper } = await mountSidebar();
+
+    const create = wrapper.get('[data-test="thread-sidebar-new-i1"]');
+    expect(create.attributes("aria-label")).toBe("New session");
+    expect(create.attributes("title")).toBe("New session");
+    await create.trigger("click");
+
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "session" });
+    expect(wrapper.find('[data-test="thread-create-menu-i1"]').exists()).toBe(false);
+  });
+
   it("renders Bots, Groups and nested Topics with real avatars and quick create actions", async () => {
     const { wrapper } = await mountSidebar();
     await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
