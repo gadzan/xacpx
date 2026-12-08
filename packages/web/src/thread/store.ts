@@ -139,6 +139,8 @@ type ThreadPaneChannel =
   | "interactions"
   | "switch";
 
+export type ThreadLoadStatus = "idle" | "loading" | "success" | "failed";
+
 export interface ThreadListState {
   key: string;
   query: ThreadsListInput;
@@ -222,6 +224,12 @@ export interface ThreadStoreData {
   /** Panes whose ThreadPane is currently mounted, not every cached pane. */
   openScopes: Record<string, boolean>;
   lists: Record<string, ThreadListState>;
+  /** First-page fetch status per (instanceId, kind) list group. `listEpochs`
+   *  counts attempts for staleness; only `success` here means the page really
+   *  settled, which the mobile home needs before deciding anything is empty. */
+  listStatus: Record<string, ThreadLoadStatus>;
+  /** Explicit instance-discovery settlement; an empty list is only final on `success`. */
+  instancesStatus: ThreadLoadStatus;
   /** Monotonic refresh generation per (instanceId, kind) list group. */
   listEpochs: Record<string, number>;
   /** Machine-level pagination cursor per (instanceId, kind) list group. */
@@ -390,6 +398,8 @@ export function createThreadEngine(client: ThreadClient) {
     panes: shallowReactive<Record<string, ThreadPaneState>>({}),
     openScopes: shallowReactive<Record<string, boolean>>({}),
     lists: shallowReactive<Record<string, ThreadListState>>({}),
+    listStatus: shallowReactive<Record<string, ThreadLoadStatus>>({}),
+    instancesStatus: "idle",
     listEpochs: shallowReactive<Record<string, number>>({}),
     listCursors: shallowReactive<Record<string, string>>({}),
     threadSequences: shallowReactive<Record<string, number>>({}),
@@ -530,6 +540,10 @@ export function createThreadEngine(client: ThreadClient) {
 
   function threadListEpoch(instanceId: string | undefined, kind: ThreadKind | undefined): number {
     return data.listEpochs[threadListGroupKey(instanceId, kind)] ?? 0;
+  }
+
+  function threadListStatus(instanceId: string | undefined, kind: ThreadKind | undefined): ThreadLoadStatus {
+    return data.listStatus[threadListGroupKey(instanceId, kind)] ?? "idle";
   }
 
   function threadListCursor(instanceId: string | undefined, kind: ThreadKind | undefined): string | undefined {
@@ -784,6 +798,8 @@ export function createThreadEngine(client: ThreadClient) {
     data.threadSequences = {};
     data.listEpochs = {};
     data.listCursors = {};
+    data.listStatus = {};
+    data.instancesStatus = "idle";
     data.lists = {};
     interactionLoadEpochs.clear();
     interactionUpdateSeq.clear();
@@ -1035,7 +1051,12 @@ export function createThreadEngine(client: ThreadClient) {
     ensureSubscription();
     const group = threadListGroupKey(query.instanceId, query.kind);
     const cursor = query.cursor;
-    if (!cursor) data.listEpochs[group] = (data.listEpochs[group] ?? 0) + 1;
+    if (!cursor) {
+      data.listEpochs[group] = (data.listEpochs[group] ?? 0) + 1;
+      // A confirmed page stays confirmed while a background refresh is in flight:
+      // an empty home must not drop back to the loading list shell and return.
+      if (data.listStatus[group] !== "success") data.listStatus[group] = "loading";
+    }
     const epoch = data.listEpochs[group] ?? 0;
     const list = ensureList(query);
     const listEpoch = ++list.epoch;
@@ -1050,10 +1071,14 @@ export function createThreadEngine(client: ThreadClient) {
         list.nextCursor = page.nextCursor;
         if (page.nextCursor) data.listCursors[group] = page.nextCursor;
         else delete data.listCursors[group];
+        if (!cursor) data.listStatus[group] = "success";
       }
       return page;
     } catch (error) {
       if (data.listEpochs[group] === epoch && list.epoch === listEpoch && account === accountEpoch) list.error = errorMessage(error);
+      if (!cursor && data.listEpochs[group] === epoch && list.epoch === listEpoch && account === accountEpoch) {
+        data.listStatus[group] = "failed";
+      }
       throw error;
     } finally {
       if (data.listEpochs[group] === epoch && list.epoch === listEpoch) list.loading = false;
@@ -1663,61 +1688,71 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   async function loadRemoteInstances(includeOffline = false): Promise<RuntimeStatus[]> {
-    const config = await client.config?.().catch(() => undefined);
-    let instances: NamedRuntimeStatus[];
+    // Keep an already-confirmed snapshot usable while refreshing; `failed` and
+    // `idle` must first return to `loading`, but a background refresh must not
+    // flip `home.empty` back and forth before the new snapshot arrives.
+    if (data.instancesStatus !== "success") data.instancesStatus = "loading";
     try {
-      const result = await client.rpc["remote.instances.list"]({ includeOffline });
-      instances = result.instances as NamedRuntimeStatus[];
-    } catch (error) {
-      if (config?.hostMode !== "local") throw error;
-      instances = [];
-    }
-
-    // Relay discovery can omit names, and the local daemon is not a remote
-    // connector. `/api/instances` supplies friendly host names and seeds the
-    // local instance before the first realtime frame arrives.
-    const needsHostInstances = config?.hostMode === "local"
-      || instances.some((instance) => !runtimeInstanceName(instance));
-    const hostInstances = needsHostInstances
-      ? await client.instances?.().catch(() => undefined)
-      : undefined;
-
-    if (config?.hostMode === "local") {
-      const configuredId = config.defaultInstanceId?.trim();
-      let local = configuredId
-        ? instances.find((instance) => instance.instanceId === configuredId)
-        : undefined;
-      if (!local) {
-        const fallback = hostInstances?.instances.find((instance) => instance.id === configuredId)
-          ?? hostInstances?.instances[0];
-        const instanceId = configuredId || fallback?.id;
-        if (instanceId) {
-          local = {
-            instanceId,
-            online: fallback?.online !== false,
-            capabilities: [],
-          };
-        }
+      const config = await client.config?.().catch(() => undefined);
+      let instances: NamedRuntimeStatus[];
+      try {
+        const result = await client.rpc["remote.instances.list"]({ includeOffline });
+        instances = result.instances as NamedRuntimeStatus[];
+      } catch (error) {
+        if (config?.hostMode !== "local") throw error;
+        instances = [];
       }
-      if (local) instances = [local, ...instances.filter((instance) => instance.instanceId !== local!.instanceId)];
-    }
 
-    const instanceNames = { ...data.instanceNames };
-    const remoteNames = new Set<string>();
-    for (const instance of instances) {
-      const name = runtimeInstanceName(instance);
-      if (!name) continue;
-      instanceNames[instance.instanceId] = name;
-      remoteNames.add(instance.instanceId);
-    }
-    for (const instance of hostInstances?.instances ?? []) {
-      const name = instance.name?.trim();
-      if (name && !remoteNames.has(instance.id)) instanceNames[instance.id] = name;
-    }
+      // Relay discovery can omit names, and the local daemon is not a remote
+      // connector. `/api/instances` supplies friendly host names and seeds the
+      // local instance before the first realtime frame arrives.
+      const needsHostInstances = config?.hostMode === "local"
+        || instances.some((instance) => !runtimeInstanceName(instance));
+      const hostInstances = needsHostInstances
+        ? await client.instances?.().catch(() => undefined)
+        : undefined;
 
-    data.remoteInstances = instances;
-    data.instanceNames = instanceNames;
-    return instances;
+      if (config?.hostMode === "local") {
+        const configuredId = config.defaultInstanceId?.trim();
+        let local = configuredId
+          ? instances.find((instance) => instance.instanceId === configuredId)
+          : undefined;
+        if (!local) {
+          const fallback = hostInstances?.instances.find((instance) => instance.id === configuredId)
+            ?? hostInstances?.instances[0];
+          const instanceId = configuredId || fallback?.id;
+          if (instanceId) {
+            local = {
+              instanceId,
+              online: fallback?.online !== false,
+              capabilities: [],
+            };
+          }
+        }
+        if (local) instances = [local, ...instances.filter((instance) => instance.instanceId !== local!.instanceId)];
+      }
+
+      const instanceNames = { ...data.instanceNames };
+      const remoteNames = new Set<string>();
+      for (const instance of instances) {
+        const name = runtimeInstanceName(instance);
+        if (!name) continue;
+        instanceNames[instance.instanceId] = name;
+        remoteNames.add(instance.instanceId);
+      }
+      for (const instance of hostInstances?.instances ?? []) {
+        const name = instance.name?.trim();
+        if (name && !remoteNames.has(instance.id)) instanceNames[instance.id] = name;
+      }
+
+      data.remoteInstances = instances;
+      data.instanceNames = instanceNames;
+      data.instancesStatus = "success";
+      return instances;
+    } catch (error) {
+      data.instancesStatus = "failed";
+      throw error;
+    }
   }
 
   async function loadRemoteAgents(executionInstanceId: string): Promise<ThreadRemoteAgent[]> {
@@ -1954,6 +1989,7 @@ export function createThreadEngine(client: ThreadClient) {
     loadThread,
     loadThreads,
     threadListEpoch,
+    threadListStatus,
     threadListCursor,
     threadSequence,
     activeTurn,

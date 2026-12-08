@@ -33,6 +33,9 @@ const props = defineProps<{
   store?: ThreadEngine;
   activeScope?: ThreadScope | null;
   locale?: ThreadLocale | string;
+  /** The mobile full-screen home owns the top bar, so the sidebar drops its
+   *  own brand row instead of stacking a second header under the floating one. */
+  home?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -514,12 +517,20 @@ async function refresh(): Promise<void> {
   try {
     await store.loadRemoteInstances(true);
     const kinds: ThreadKind[] = ["session", "direct", "group", "topic"];
-    await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
+    // Per-kind first-page failures must stay visible on the shell with retry,
+    // not silently count as an empty conversation list.
+    const kindResults = await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
       ...kinds.map((kind) => loadKindPage(instanceId, kind)),
+    ]));
+    await Promise.allSettled(instanceIds.value.flatMap((instanceId) => [
       store.loadInstanceWorkspaces(instanceId),
       store.loadInstanceInteractions(instanceId),
     ]));
     syncReadBaselines();
+    const rejected = kindResults.find((result) => result.status === "rejected") as PromiseRejectedResult | undefined;
+    if (rejected && !error.value) {
+      error.value = rejected.reason instanceof Error ? rejected.reason.message : String(rejected.reason);
+    }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -612,12 +623,15 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("storage", onStorage);
 });
+// The mobile home bar keeps the refresh affordance in its quick actions because
+// the sidebar header (which normally carries it) is hidden there.
+defineExpose({ refresh });
 </script>
 
 <template>
   <aside class="thread-sidebar" data-test="thread-sidebar">
     <PluginSlot name="sidebar" :context="sidebarContext" :context-key="sidebarContextKey">
-    <header class="thread-sidebar-header">
+    <header v-if="!home" class="thread-sidebar-header">
       <div class="thread-sidebar-brand">
         <BrandLogo :size="18" />
         <span class="thread-sidebar-title">{{ t('threads') }}</span>
@@ -1096,6 +1110,8 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   padding: 0.125rem 0.375rem calc(1rem + env(safe-area-inset-bottom, 0px));
   scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 .thread-instance { margin-top: 0.375rem; }
 .thread-instance-header {
@@ -1257,6 +1273,51 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) { .thread-disabled-toggle svg { transition: none; } }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* Mobile home is the list itself: the floating `+` sits over the last row, so
+   leave both thumb-sized targets and room for the button plus the home bar. */
+@media (max-width: 1023px) {
+  .thread-sidebar-scroll {
+    padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  /* The home list is its own scrollport from the very top: search, tabs and
+     rows all slide under the fixed glass row instead of starting below it. */
+  .workbench-sidebar.is-home .thread-sidebar {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .workbench-sidebar.is-home .thread-sidebar-scroll {
+    flex: none;
+    min-height: auto;
+    overflow: visible;
+  }
+  .workbench-sidebar.is-home .thread-sidebar-search {
+    margin-top: calc(3.25rem + env(safe-area-inset-top, 0px) + 0.125rem);
+  }
+  .thread-sidebar-search {
+    min-height: 2.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+  .thread-sidebar-tabs {
+    margin-bottom: 0.5rem;
+  }
+  .thread-sidebar-tabs button {
+    min-height: 2.5rem;
+    padding: 0.5rem 0.5rem;
+    font-size: 0.8125rem;
+  }
+  .thread-instance-toggle {
+    min-height: 2.5rem;
+    font-size: 0.75rem;
+  }
+  .thread-session-group-toggle,
+  .thread-archive-toggle,
+  .thread-disabled-toggle {
+    min-height: 2.25rem;
+  }
+  .thread-load-more {
+    min-height: 2.5rem;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .thread-instance-chevron, .thread-sidebar-tabs button { transition: none; }
   .spinning { animation: none; }

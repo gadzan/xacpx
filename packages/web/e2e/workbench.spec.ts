@@ -317,15 +317,168 @@ test("installs marketplace and local plugins and starts the Agent-guided flow", 
   expect(String(prompt)).toContain("plugin_install_local");
 });
 
+test("opens the phone home as the full conversation list under one glass bar", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  const shell = page.getByTestId("workbench-shell");
+  const host = page.getByTestId("workbench-sidebar-host");
+
+  // Home is the list, not an empty landing behind a drawer.
+  await expect(shell).toHaveClass(/is-mobile-home/);
+  await expect(host).toHaveClass(/is-home/);
+  await expect(host).toHaveClass(/is-open/);
+  await expect(page.getByTestId("thread-row-t1")).toBeVisible();
+  await expect(page.getByTestId("empty-session-state")).toHaveCount(0);
+  await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
+  await expect(page.getByTestId("mobile-session-bar")).toHaveCount(1);
+  await expect(page.getByTestId("workbench-sidebar-backdrop")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+
+  // The row is a real 52px target and opening it gives the one floating glass bar.
+  const rowBox = await page.getByTestId("thread-row-t1").boundingBox();
+  expect(rowBox?.height ?? 0).toBeGreaterThanOrEqual(52);
+  await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
+  await expect(shell).not.toHaveClass(/is-mobile-home/);
+  await expect(page.getByTestId("mobile-back")).toBeVisible();
+  await expect(page.getByTestId("mobile-session-title")).toContainText("Ship the release");
+  await expect(page.getByTestId("mobile-session-title").getByTestId("agent-icon")).toHaveAttribute("data-driver", "codex");
+
+  await page.getByTestId("mobile-back").click();
+  await expect(page.getByTestId("thread-row-t1")).toBeVisible();
+  await expect(shell).toHaveClass(/is-mobile-home/);
+  await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
+});
+
+test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
+
+  const bar = page.getByTestId("mobile-session-bar");
+  const barBox = await bar.boundingBox();
+  expect(barBox).not.toBeNull();
+  expect(await bar.evaluate((element) => getComputedStyle(element).position)).toBe("fixed");
+  expect(barBox!.y).toBe(0);
+  expect(barBox!.x).toBe(0);
+  expect(barBox!.width).toBe(page.viewportSize()!.width);
+  expect(await bar.locator("button").count()).toBe(3);
+  expect(await bar.getByTestId("workbench-command-open").count()).toBe(0);
+  expect(await bar.getByTestId("workbench-inbox-open").count()).toBe(0);
+  expect(await bar.getByTestId("workbench-sidebar-toggle").count()).toBe(0);
+
+  const backBox = await page.getByTestId("mobile-back").boundingBox();
+  const titleBox = await page.getByTestId("mobile-session-title").boundingBox();
+  const moreBox = await page.getByTestId("mobile-more").boundingBox();
+  expect(backBox!.width).toBeGreaterThanOrEqual(44);
+  expect(backBox!.height).toBeGreaterThanOrEqual(44);
+  expect(moreBox!.width).toBeGreaterThanOrEqual(44);
+  expect(moreBox!.height).toBeGreaterThanOrEqual(44);
+  const leftGap = titleBox!.x - barBox!.x;
+  const rightGap = barBox!.x + barBox!.width - (titleBox!.x + titleBox!.width);
+  expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(4);
+
+  const mainInset = await page.locator(".workbench-main").evaluate((element) => parseFloat(getComputedStyle(element).paddingTop));
+  expect(mainInset).toBe(0);
+  const headerInset = await page.locator(".thread-header").evaluate((element) => parseFloat(getComputedStyle(element).paddingTop));
+  expect(headerInset).toBeGreaterThanOrEqual(52);
+
+  // Conversation quick actions still expose moved search / inbox affordances.
+  await page.getByTestId("mobile-more").click();
+  await expect(page.getByTestId("workbench-command-open")).toBeVisible();
+  await expect(page.getByTestId("workbench-inbox-open")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("mobile-back").click();
+  const menu = page.getByTestId("thread-row-menu").first();
+  await expect(menu).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  expect(menuBox!.width).toBeGreaterThanOrEqual(44);
+  expect(menuBox!.height).toBeGreaterThanOrEqual(44);
+});
+test("scrolls the phone home under the floating glass bar", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  const bar = page.getByTestId("mobile-session-bar");
+  const sidebar = page.getByTestId("thread-sidebar");
+  const barBox = await bar.boundingBox();
+  expect(await sidebar.evaluate((element) => getComputedStyle(element).overflowY)).toBe("auto");
+  expect((await sidebar.boundingBox())!.y).toBe(0);
+
+  // A short fixture list cannot scroll; clone rows so the real scrollport
+  // proves content can pass behind the fixed glass row.
+  await sidebar.evaluate((element) => {
+    const row = element.querySelector('[data-test="thread-row-t1"]');
+    if (!row?.parentElement) throw new Error("missing row");
+    for (let index = 0; index < 30; index += 1) {
+      const clone = row.cloneNode(true) as HTMLElement;
+      clone.removeAttribute("data-test");
+      row.parentElement.insertBefore(clone, row.nextSibling);
+    }
+  });
+  const rowOffset = await sidebar.evaluate((element) => {
+    const row = element.querySelector('[data-test="thread-row-t1"]')!;
+    return row.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop;
+  });
+  await sidebar.evaluate((element, offset) => { element.scrollTop = offset - 20; }, rowOffset);
+  await expect.poll(() => sidebar.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  const rowBox = await page.getByTestId("thread-row-t1").boundingBox();
+  expect(rowBox!.y).toBeGreaterThan(0);
+  expect(rowBox!.y).toBeLessThan(barBox!.y + barBox!.height);
+});
+
+test("keeps the split title capsule symmetric with a compact page label", async ({ page }) => {
+  test.skip(!isMobile(), "phone-specific layout");
+  await boot(page);
+  await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
+  await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
+
+  await showSidebar(page);
+  await revealThread(page, "t2");
+  const secondRow = page.getByTestId("thread-row-t2");
+  await secondRow.getByTestId("thread-row-menu").click();
+  await secondRow.getByTestId("thread-row-menu-panel").getByTestId("thread-split").click();
+  await expect(page.locator(".workbench-panes")).toHaveClass(/has-pages/);
+
+  const host = page.getByTestId("workbench-sidebar-host");
+  if ((await host.getAttribute("class"))?.includes("is-open")) await page.keyboard.press("Escape");
+  await expect(page.getByTestId("mobile-session-title").getByTestId("mobile-session-page")).toContainText("/ 2");
+
+  const barBox = await page.getByTestId("mobile-session-bar").boundingBox();
+  const titleBox = await page.getByTestId("mobile-session-title").boundingBox();
+  expect(titleBox).not.toBeNull();
+  const leftGap = titleBox!.x - barBox!.x;
+  const rightGap = barBox!.x + barBox!.width - (titleBox!.x + titleBox!.width);
+  expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(2);
+});
+
+test.describe("wide touch screens", () => {
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+
+  test("keeps the row menu visible without hover", async ({ page }) => {
+    await boot(page);
+    const actions = page.getByTestId("thread-row-t1").locator(".thread-row-actions");
+    await expect(actions).toHaveCSS("display", "flex");
+    await expect(page.getByTestId("thread-row-t1").getByTestId("thread-row-menu")).toBeVisible();
+  });
+});
+
 test("keeps the shell usable on a phone: drawer, create, theme and language", async ({ page }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
+  // Home already shows the list, so its quick actions carry no drawer entry.
   await openMobileActions(page);
-  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(page.getByTestId("workbench-sidebar-toggle")).toHaveCount(0);
   await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  await page.keyboard.press("Escape");
   await revealThread(page, "t2");
   await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
+  await openMobileActions(page);
+  await page.getByTestId("workbench-sidebar-toggle").click();
+  await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
+  await page.keyboard.press("Escape");
   await openMobileActions(page);
   await page.getByTestId("workbench-new").click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
