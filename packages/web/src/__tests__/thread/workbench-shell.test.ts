@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 
@@ -26,7 +27,7 @@ vi.mock("../../lib/pwa-update", async () => {
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import PluginSlot from "../../thread/PluginSlot.vue";
 import ToastHost from "../../components/ToastHost.vue";
-import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import { createThreadEngine } from "../../thread/store";
 import { centerTabsFor, closeCenterTab, openCenterFile, setCenterTabDirty } from "../../lib/center-tabs";
 import { settleConfirm } from "../../lib/use-confirm";
@@ -80,6 +81,45 @@ afterEach(() => {
 });
 
 describe("WorkbenchShell", () => {
+  it("mounts a plugin topbar.center on mobile and hides the strip when empty", async () => {
+    window.innerWidth = 800;
+    const { wrapper } = await mountShell();
+    const strip = wrapper.get(".workbench-mobile-plugins");
+    expect(strip.find('[data-plugin-slot="topbar.center"] .plugin-slot-extensions').text()).toBe("");
+
+    const source = readFileSync(`${process.cwd()}/src/thread/WorkbenchShell.vue`, "utf8");
+    expect(source).toContain("display: none;");
+    expect(source).toContain(":has(.plugin-slot-extensions:not(:empty))");
+
+    const host = (wrapper.findComponent(PluginSlot).vm.$ as unknown as { provides: Record<symbol, unknown> })
+      .provides[PLUGIN_UI_HOST_KEY] as PluginUIHost;
+    (host as unknown as {
+      loadModule: (url: string) => Promise<{ activate?: (ui: WorkbenchUI) => void | Promise<void> }>;
+    }).loadModule = async () => ({
+      activate(ui) {
+        ui.slot("topbar.center", (element) => {
+          element.dataset.test = "plugin-mobile-center";
+          element.textContent = "Mobile center";
+        });
+      },
+    });
+    const manifest: WebPluginManifest = {
+      id: "mobile-center",
+      name: "Mobile center",
+      version: "1.0.0",
+      enabled: true,
+      revision: 1,
+      webRevision: 1,
+      webAssetUrl: "/api/plugins/mobile-center/web/asset.js",
+      rpcs: [],
+    };
+    await host.sync([manifest]);
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="plugin-mobile-center"]').text()).toBe("Mobile center");
+    wrapper.unmount();
+  });
+
   it("opens a usable new-thread dialog from a local host fallback", async () => {
     const fake = fakeClient({
       "remote.instances.list": () => ({ instances: [] }),

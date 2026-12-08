@@ -19,7 +19,9 @@ import CompletionMenu from "./CompletionMenu.vue";
 import QueueStrip from "./QueueStrip.vue";
 import ComposerAttachments from "./ComposerAttachments.vue";
 import AttachmentViewer from "./AttachmentViewer.vue";
-import type { ThreadEngine, ThreadScope } from "../thread/store";
+import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "../thread/store";
+import type { UsageSnapshot } from "../lib/turn-parts";
+import type { UsageSource } from "./usage-state";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
 import {
   applyCompletion,
@@ -75,6 +77,9 @@ const props = defineProps<{
   members?: readonly CompletionMember[];
   queue?: readonly WorkItem[];
   events?: readonly ThreadEvent[];
+  usage?: UsageSnapshot | null;
+  usageSource?: UsageSource;
+  switchTarget?: ThreadSwitchTarget | null;
   /** Test/embed override; the workbench host registry is used by default. */
   completionRegistry?: CompletionRegistry;
 }>();
@@ -84,6 +89,8 @@ const emit = defineEmits<{
   stop: [];
   stopAll: [];
   commandsNeeded: [];
+  openUsage: [];
+  switch: [target: ThreadSwitchTarget];
 }>();
 
 const text = ref("");
@@ -849,11 +856,16 @@ const composerOverrideContext = computed(() => ({
   text: text.value,
   canSend: canSend.value,
   attachments: readyAttachments.value,
+  usage: props.usage ?? null,
+  usageSource: props.usageSource ?? "none",
+  switchTarget: props.switchTarget ?? null,
   actions: {
     ...composerActions,
     stop: () => emit("stop"),
     stopAll: () => emit("stopAll"),
     commandsNeeded: () => emit("commandsNeeded"),
+    openUsage: () => emit("openUsage"),
+    switch: (target: ThreadSwitchTarget) => emit("switch", target),
   },
 }));
 const composerOverrideContextKey = computed(() => JSON.stringify({
@@ -867,6 +879,29 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
   attachments: readyAttachments.value.map((attachment) => attachment.id),
   expanded: expanded.value,
   queue: props.queue?.length ?? 0,
+  usage: props.usage ? [
+    props.usage.contextTokens,
+    props.usage.contextWindow,
+    props.usage.percent,
+    props.usage.inputTokens,
+    props.usage.outputTokens,
+    props.usage.cachedReadTokens,
+    props.usage.cachedWriteTokens,
+    props.usage.thoughtTokens,
+    props.usage.totalTokens,
+    props.usage.cost?.amount,
+    props.usage.cost?.currency,
+    props.usage.turnId,
+    props.usage.eventSeq,
+    props.usage.at,
+  ] : null,
+  usageSource: props.usageSource ?? "none",
+  switchTarget: props.switchTarget ? [
+    props.switchTarget.agent,
+    props.switchTarget.model,
+    props.switchTarget.effort,
+    props.switchTarget.executionInstanceId,
+  ] : null,
 }));
 
 onMounted(() => {

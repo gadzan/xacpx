@@ -1039,6 +1039,7 @@ onBeforeUnmount(() => {
       <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" />
       <div v-if="isMobile" class="workbench-mobile-plugins">
         <PluginSlot name="topbar.left" :context="workbenchContext" />
+        <PluginSlot name="topbar.center" :context="workbenchContext" />
         <PluginSlot name="topbar.right" :context="workbenchContext" />
       </div>
       <MobilePanePager
@@ -1646,14 +1647,16 @@ onBeforeUnmount(() => {
 }
 .mobile-new-fab:active { transform: scale(0.96); }
 .workbench-mobile-plugins {
-  display: flex;
+  display: none;
   flex: none;
   align-items: center;
   justify-content: flex-end;
   gap: 0.25rem;
   min-height: 0;
 }
-.workbench-mobile-plugins:empty { display: none; }
+.workbench-mobile-plugins:has(.plugin-slot-extensions:not(:empty)) {
+  display: flex;
+}
 .workbench-body {
   position: relative;
   display: flex;
