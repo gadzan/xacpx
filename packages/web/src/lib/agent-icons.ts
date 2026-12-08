@@ -19,8 +19,13 @@ import kiro from "@lobehub/icons-static-svg/icons/kiro-color.svg?raw";
 import qoder from "@lobehub/icons-static-svg/icons/qoder-color.svg?raw";
 
 import trae from "@lobehub/icons-static-svg/icons/trae-color.svg?raw";
+import antigravity from "@lobehub/icons-static-svg/icons/antigravity-color.svg?raw";
 // omp (Oh My Pi) has no @lobehub glyph — its gradient "pi mark" ships as a local asset.
 import omp from "../../assets/omp-mark.svg?raw";
+// pi, mux and fast-agent have no @lobehub glyphs — local marks in packages/web/assets.
+import pi from "../../assets/pi-mark.svg?raw";
+import mux from "../../assets/mux-mark.svg?raw";
+import fastAgent from "../../assets/fast-agent-mark.svg?raw";
 
 /** ViewBox `[minX, minY, width, height]` parsed from the root <svg>, or 24×24 default. */
 function viewBoxOf(svg: string): readonly [number, number, number, number] {
@@ -113,6 +118,13 @@ const GLYPH_FIT: Readonly<Record<string, { readonly scale: number; readonly cx: 
   qoder: { scale: 0.6, cx: 12.0418, cy: 12.3113 },
   trae: { scale: 0.6, cx: 12.5858, cy: 11.639 },
   omp: { scale: 0.872727, cx: 31.6111, cy: 28.9444 },
+  // Measured from the strip-only render on a transparent canvas, same method as
+  // the rest. antigravity already ships centred ink inside a full-bleed viewBox;
+  // pi / mux / fast-agent are local marks drawn ink-centred.
+  antigravity: { scale: 0.6, cx: 12.0387, cy: 11.4177 },
+  pi: { scale: 0.847059, cx: 11.87, cy: 10.6256 },
+  mux: { scale: 0.8, cx: 11.524, cy: 11.9745 },
+  "fast-agent": { scale: 0.757895, cx: 11.2463, cy: 10.542 },
 };
 
 const ICONS: Record<string, string> = {
@@ -131,6 +143,10 @@ const ICONS: Record<string, string> = {
   qoder,
   trae,
   omp,
+  antigravity,
+  pi,
+  mux,
+  "fast-agent": fastAgent,
 };
 for (const driver of Object.keys(ICONS)) {
   let svg = stripBackgroundTile(ICONS[driver]!);
