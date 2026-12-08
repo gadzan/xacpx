@@ -242,6 +242,34 @@ describe("Wave 2A timeline cards", () => {
     expect(document.querySelector('[data-plugin-slot="thread.usage"]')?.textContent).toContain("usage extension");
     host.dispose();
   });
+  it("keeps the thread.usage plugin slot inside the mobile usage sheet", async () => {
+    const { host } = pluginHost((ui) => {
+      ui.slot("thread.usage", (el) => { el.textContent = "mobile usage extension"; });
+    });
+    await host.refresh();
+    const originalWidth = window.innerWidth;
+    window.innerWidth = 700;
+    const fake = fakeClient({ "plugin.usage.get": () => ({ usage: null }) });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scope).thread = makeThread({ id: "t1" });
+    store.pane(scope)!.events = [trace(1, { type: "prompt.usage", used: 10, size: 100 })];
+    const pane = mount(ThreadPane, {
+      props: { scope, store, autoLoad: false },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    try {
+      await flushPromises();
+      await pane.get('[data-test="thread-usage"]').trigger("click");
+      await nextTick();
+      expect(document.querySelector('[data-test="usage-sheet"]')).not.toBeNull();
+      expect(document.querySelector('[data-plugin-slot="thread.usage"]')?.textContent).toContain("mobile usage extension");
+    } finally {
+      pane.unmount();
+      window.innerWidth = originalWidth;
+      document.body.replaceChildren();
+      host.dispose();
+    }
+  });
 });
 
 describe("Wave 2A member, usage and switch surfaces", () => {

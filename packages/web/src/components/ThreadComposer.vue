@@ -13,6 +13,9 @@ import {
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadKindAdapter } from "../thread/kind-adapters";
 import type { ThreadCommandSummary, ThreadComposerPayload, ThreadMentionDraft } from "../thread/types";
+import type { ThreadSwitchTarget } from "../thread/store";
+import type { UsageSource } from "./usage-state";
+import type { UsageSnapshot } from "../lib/turn-parts";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 import PluginSlot from "../thread/PluginSlot.vue";
 import CompletionMenu from "./CompletionMenu.vue";
@@ -75,6 +78,11 @@ const props = defineProps<{
   members?: readonly CompletionMember[];
   queue?: readonly WorkItem[];
   events?: readonly ThreadEvent[];
+  /** Read-only switch/usage state exposed to composer plugins. */
+  usage?: UsageSnapshot | null;
+  usageSource?: UsageSource;
+  switchTarget?: ThreadSwitchTarget | null;
+  switchPending?: ThreadSwitchTarget | null;
   /** Test/embed override; the workbench host registry is used by default. */
   completionRegistry?: CompletionRegistry;
 }>();
@@ -841,6 +849,11 @@ const composerContext = computed(() => ({
   draftKey: props.draftKey,
   disabled: props.disabled ?? false,
   streaming: props.streaming ?? false,
+  controls: props.controls ?? false,
+  usage: props.usage ?? null,
+  usageSource: props.usageSource ?? "none",
+  switchTarget: props.switchTarget ?? null,
+  switchPending: props.switchPending ?? null,
   actions: composerActions,
 }));
 
@@ -867,6 +880,10 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
   attachments: readyAttachments.value.map((attachment) => attachment.id),
   expanded: expanded.value,
   queue: props.queue?.length ?? 0,
+  usagePercent: props.usage?.percent ?? null,
+  usageSource: props.usageSource ?? "none",
+  switchTarget: props.switchTarget ?? null,
+  switchPending: props.switchPending ?? null,
 }));
 
 onMounted(() => {

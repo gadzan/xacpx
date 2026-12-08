@@ -302,19 +302,27 @@ describe("ThreadComposer surface", () => {
   it("lets a plugin replace the whole composer", async () => {
     const { store } = setupStore();
     const host = setupHost(store, (ui) => {
-      ui.override("composer", (el) => {
+      ui.override("composer", (el, ctx) => {
         el.dataset.test = "plugin-composer";
-        el.textContent = "Plugin composer";
+        const usage = ctx.usage as { percent?: number } | null;
+        const switchTarget = ctx.switchTarget as { agent?: string } | null;
+        el.textContent = `Plugin composer usage=${usage?.percent ?? "none"} switch=${switchTarget?.agent ?? "none"}`;
       });
     });
     await host.sync([manifest()]);
     const wrapper = mount(ThreadComposer, {
-      props: { adapter: adapterFor("session"), store },
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        usage: { contextTokens: 40, contextWindow: 100, percent: 40 },
+        usageSource: "rpc",
+        switchTarget: { agent: "codex", model: "gpt-5", effort: "high" },
+      },
       global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
     });
     await flushPromises();
 
-    expect(wrapper.get('[data-test="plugin-composer"]').text()).toBe("Plugin composer");
+    expect(wrapper.get('[data-test="plugin-composer"]').text()).toContain("usage=40 switch=codex");
     expect(wrapper.find('[data-test="thread-composer"]').exists()).toBe(false);
     host.dispose();
   });
