@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Check, ChevronDown, Search } from "lucide-vue-next";
 import type { ThreadRemoteAgent } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
@@ -34,6 +34,7 @@ let dirty = false;
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+let focusIsReturn = false;
 
 watch(() => props.modelValue, (value) => {
   if (value === draft.value) return;
@@ -77,10 +78,20 @@ function place(): void {
 }
 
 function open(): void {
-  if (props.disabled) return;
+  if (focusIsReturn) {
+    focusIsReturn = false;
+    return;
+  }
+  if (props.disabled || dd.open) return;
   query.value = "";
   dd.openMenu();
   void nextTick(place);
+}
+
+function guardEscapeFocus(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !dd.open) return;
+  focusIsReturn = true;
+  queueMicrotask(() => { focusIsReturn = false; });
 }
 
 function input(event: Event): void {
@@ -128,7 +139,11 @@ watch(() => dd.open, (open) => {
   window.addEventListener("resize", place);
 });
 watch(navigable, (agents) => dd.setNav(agents.length, selectIndex), { immediate: true });
+onMounted(() => {
+  window.addEventListener("keydown", guardEscapeFocus, true);
+});
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", guardEscapeFocus, true);
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
 });
