@@ -60,6 +60,57 @@ test("keeps focus off the accent halo for search and composer fields", async ({ 
   })).toEqual({ boxShadow: "none", outlineStyle: "none" });
 });
 
+test("carries the working glow only on Stop and honours reduced motion", async ({ page }) => {
+  await boot(page);
+  await openThread(page);
+  const send = page.getByTestId("thread-composer-send");
+  await expect(send).toHaveCSS("opacity", "0.4");
+
+  await page.getByTestId("thread-composer-text").fill("Run the beam");
+  await expect(send).toHaveCSS("opacity", "1");
+  const sendBox = await send.boundingBox();
+  expect(sendBox).not.toBeNull();
+  await page.mouse.move(sendBox!.x + sendBox!.width / 2, sendBox!.y + sendBox!.height / 2);
+  await page.mouse.down();
+  expect(await send.evaluate((element) => getComputedStyle(element).transform)).not.toBe("none");
+  await page.mouse.up();
+
+  const stop = page.getByTestId("thread-composer-stop");
+  await expect(stop).toBeVisible();
+  await expect(stop).toHaveAttribute("data-working-glow", "true");
+  await expect(send).toHaveCSS("opacity", "0.4");
+  const beam = stop.locator(".thread-composer-stop-beam");
+  await expect(beam).toHaveCount(1);
+  await expect(beam).toHaveCSS("opacity", "1");
+  const rim = stop.locator(".thread-composer-stop-beam-rim");
+  expect(await rim.evaluate((element) => getComputedStyle(element).animationName)).toContain("thread-composer-stop-beam-spin");
+  await expect(send.locator(".thread-composer-stop-beam")).toHaveCount(0);
+  await expect(page.getByTestId("thread-composer-stop-all").locator(".thread-composer-stop-beam")).toHaveCount(0);
+
+  await page.getByTestId("thread-composer-text").fill("Interrupt while working");
+  await expect(send).toHaveCSS("opacity", "1");
+  await expect(send).toBeEnabled();
+  await expect(stop).toBeVisible();
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await rim.evaluate((element) => getComputedStyle(element).animationName)).toBe("none");
+  await expect(beam).toHaveCSS("opacity", "1");
+  await expect(stop).toBeVisible();
+});
+
+test("leaves no width for empty composer plugin slots", async ({ page }) => {
+  test.skip(!isMobile(), "mobile layout");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await boot(page);
+  await openThread(page);
+  await page.getByTestId("thread-composer-text").fill("Draft");
+  await expect(page.locator(".thread-composer-actions")).toBeVisible();
+
+  for (const selector of [".thread-composer-plugin-tools", ".thread-composer-plugin-actions"]) {
+    expect(await page.locator(selector).evaluate((element) => element.getBoundingClientRect().width)).toBe(0);
+  }
+});
+
 test("keeps the dense mobile composer and picker inside 390 and 320 px", async ({ page, hub }) => {
   test.skip(!isMobile(), "mobile layout");
   hub.enablePlugin("full-ui");
@@ -94,11 +145,25 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     await expect(page.getByTestId("thread-composer-attachments")).toBeVisible();
     await expect(page.getByTestId("thread-usage")).toBeAttached();
     await expect(page.getByTestId("plugin-composer-tool")).toBeAttached();
+    await expect(page.getByTestId("plugin-composer-action")).toBeAttached();
+    expect(await page.getByTestId("plugin-composer-action").evaluate((element) => Boolean(element.closest(".thread-composer-plugin-actions")))).toBe(true);
+    expect(await page.getByTestId("plugin-composer-action").evaluate((element) => element.getBoundingClientRect().width)).toBe(44);
+    expect(await page.getByTestId("thread-composer-send").evaluate((element) => Boolean(element.closest(".thread-composer-plugin-actions")))).toBe(false);
+    expect(await page.locator(".thread-composer-plugin-actions").evaluate((element) => element.clientWidth)).toBeGreaterThan(0);
     await expect(page.getByTestId("thread-switch-trigger")).toBeVisible();
 
     await page.getByTestId("thread-composer-send").click();
     await expect(page.getByTestId("thread-composer-stop")).toBeVisible();
     await expect(page.getByTestId("thread-composer-stop-all")).toBeVisible();
+
+    await page.getByTestId("thread-composer-file-input").setInputFiles({
+      name: "slow.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("image"),
+    });
+    await expect(page.getByTestId("thread-composer-attach")).toBeDisabled();
+    await expect(page.getByTestId("thread-composer-attach-spinner")).toBeVisible();
+    await expect(page.locator(".thread-composer-spinner")).toBeHidden();
 
     const surface = page.getByTestId("composer-surface");
     const surfaceBox = await surface.boundingBox();
@@ -140,21 +205,46 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
     const actionsBox = await page.locator(".thread-composer-actions").boundingBox();
     expect(actionsBox).not.toBeNull();
-    expect(actionsBox!.height).toBeLessThanOrEqual(52);
-    const scrollers = [".thread-composer-controls", ".thread-composer-plugin-tools"];
-    for (const selector of scrollers) {
-      const scroller = page.locator(selector);
-      const overflow = await scroller.evaluate((element) => element.scrollWidth - element.clientWidth);
-      if (overflow > 1) {
-        expect(await scroller.evaluate((element) => {
-          element.scrollLeft = element.scrollWidth;
-          return element.scrollLeft;
-        })).toBeGreaterThan(0);
-        await scroller.evaluate((element) => {
-          element.scrollLeft = 0;
-        });
-      }
+    expect(actionsBox!.height).toBeLessThanOrEqual(60);
+    const nativeActionsBox = await page.locator(".thread-composer-trailing-tools").boundingBox();
+    expect(nativeActionsBox).not.toBeNull();
+    expect(nativeActionsBox!.height).toBeLessThanOrEqual(33);
+    const sendRect = await page.getByTestId("thread-composer-send").boundingBox();
+    expect(sendRect).not.toBeNull();
+    expect(sendRect!.x + sendRect!.width).toBeLessThanOrEqual(metrics.right + 0.5);
+
+    const middle = page.locator(".thread-composer-middle");
+    const middleOverflow = await middle.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(middleOverflow).toBeGreaterThan(0);
+    expect(await page.getByTestId("plugin-composer-tool").evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
+    expect(await page.getByTestId("plugin-composer-action").evaluate((element) => element.getBoundingClientRect().width)).toBe(44);
+    for (const testId of ["plugin-composer-tool", "plugin-composer-action"]) {
+      const plugin = page.getByTestId(testId);
+      expect(await plugin.evaluate((element) => Boolean(element.closest(".thread-composer-middle")))).toBe(true);
+      await plugin.scrollIntoViewIfNeeded();
+      const box = await plugin.boundingBox();
+      expect(box, testId).not.toBeNull();
+      expect(box!.x, testId).toBeGreaterThanOrEqual(metrics.left - 1);
+      expect(box!.x + box!.width, testId).toBeLessThanOrEqual(metrics.right + 1);
+      expect(await plugin.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      }), testId).toBe(true);
     }
+    await middle.evaluate((element) => { element.scrollLeft = 0; });
+    for (const testId of ["thread-composer-stop", "thread-composer-send"]) {
+      const control = page.getByTestId(testId);
+      expect(await control.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      }), testId).toBe(true);
+    }
+
+    hub.releaseUploads();
+    await expect(page.getByTestId("thread-composer-attach")).toBeEnabled();
+    await expect(page.getByTestId("thread-composer-attach-spinner")).toHaveCount(0);
 
     await page.getByTestId("thread-switch-trigger").click();
     await expect(page.getByTestId("thread-switch-sheet")).toBeVisible();

@@ -84,6 +84,8 @@ export interface MockHub {
   setInteraction(threadId: string, kind: Interaction["kind"], prompt: string): void;
   /** Publish the persisted PTY sessions the terminal viewer plugin can attach to. */
   setTerminalSessions(sessions: MockTerminalSession[]): void;
+  /** Resolve attachments uploads held open by the mock so the test can inspect the busy state. */
+  releaseUploads(): void;
 }
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -197,6 +199,7 @@ export const test = base.extend<{ hub: MockHub }>({
     }];
     let settingsRevision = 1;
     let readme = "# xacpx\n\nLocal-first workbench.\n";
+    const uploadWaiters: Array<() => void> = [];
     const fileTree = (path = "") => ({
       workspaceId: "xacpx",
       root: "/repo/xacpx",
@@ -267,6 +270,19 @@ export const test = base.extend<{ hub: MockHub }>({
             : []);
           return { thread };
         }
+        case "plugin.attachments.upload":
+          return new Promise((resolve) => {
+            uploadWaiters.push(() => resolve({
+              id: "att-slow",
+              filename: String(input.filename ?? "slow.png"),
+              mimeType: String(input.mimeType ?? "image/png"),
+              size: 5,
+              sizeBytes: 5,
+              kind: "image",
+              createdAt: NOW,
+              filePath: "/managed/slow.png",
+            }));
+          });
         case "plugin.bots.allocateWorkspace": {
           const thread = find(input.threadId);
           const workspaceId = `w-bot-${thread.id}`;
@@ -671,6 +687,9 @@ export const test = base.extend<{ hub: MockHub }>({
       calls,
       assetRequests: [],
       handle: respond,
+      releaseUploads() {
+        for (const release of uploadWaiters.splice(0)) release();
+      },
       setTerminalSessions(sessions) {
         terminalSessions = sessions;
         viewers.clear();
@@ -768,7 +787,7 @@ export const test = base.extend<{ hub: MockHub }>({
           return route.fulfill({
             status: 200,
             contentType: "application/javascript",
-            body: 'export function activate(ui) { ui.registerCommand({ id: "ship", label: "Ship release", description: "Deploy the current branch", keywords: ["deploy", "production"], category: "Release", shortcut: "Ctrl+Enter", run: () => ui.toast("Plugin command ran", { tone: "success" }) }); ui.override("inbox", (el) => { const box = document.createElement("aside"); box.dataset.test = "plugin-inbox"; box.textContent = "Plugin inbox"; el.append(box); }); ui.slot("composer.toolbar", (el) => { const button = document.createElement("button"); button.type = "button"; button.className = "plugin-composer-tool"; button.dataset.test = "plugin-composer-tool"; button.textContent = "Plugin tool"; el.append(button); }); ui.style(".plugin-composer-tool { height: 1.75rem; padding: 0 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: 0.75rem; }"); }',
+            body: 'export function activate(ui) { ui.registerCommand({ id: "ship", label: "Ship release", description: "Deploy the current branch", keywords: ["deploy", "production"], category: "Release", shortcut: "Ctrl+Enter", run: () => ui.toast("Plugin command ran", { tone: "success" }) }); ui.override("inbox", (el) => { const box = document.createElement("aside"); box.dataset.test = "plugin-inbox"; box.textContent = "Plugin inbox"; el.append(box); }); ui.slot("composer.toolbar", (el) => { const button = document.createElement("button"); button.type = "button"; button.className = "plugin-composer-tool"; button.dataset.test = "plugin-composer-tool"; button.textContent = "Plugin tool"; el.append(button); }); ui.slot("composer.actions", (el) => { const button = document.createElement("button"); button.type = "button"; button.className = "plugin-composer-action"; button.dataset.test = "plugin-composer-action"; button.textContent = "Act"; el.append(button); }); ui.style(".plugin-composer-tool { height: 1.75rem; padding: 0 0.5rem; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: 0.75rem; } .plugin-composer-action { width: 44px; height: 44px; flex: none; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: inherit; font: inherit; font-size: 0.75rem; }"); }',
           });
         }
         const bad = url.pathname.includes("/bad/");
@@ -792,10 +811,11 @@ export const test = base.extend<{ hub: MockHub }>({
       const input = body.input ?? {};
       hub.calls.push({ name, input });
       try {
+        const data = await hub.handle(name, input);
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ ok: true, data: hub.handle(name, input) }),
+          body: JSON.stringify({ ok: true, data }),
         });
       } catch (error) {
         return route.fulfill({

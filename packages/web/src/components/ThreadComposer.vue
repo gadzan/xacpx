@@ -1110,9 +1110,11 @@ onBeforeUnmount(() => {
               :aria-label="t('attachFiles')"
               :title="t('attachFiles')"
               :disabled="disabled || uploading"
+              :class="{ 'is-uploading': uploading }"
               @pointerdown="onAttachPointerDown"
               @click="fileInput?.click()"
             >
+              <LoaderCircle v-if="uploading" :size="16" class="thread-composer-attach-spinner" data-test="thread-composer-attach-spinner" aria-hidden="true" />
               <Paperclip :size="16" class="thread-composer-attach-desktop" />
               <Plus :size="18" class="thread-composer-attach-mobile" />
             </button>
@@ -1149,15 +1151,19 @@ onBeforeUnmount(() => {
               <ChevronUp v-else :size="16" />
             </button>
           </div>
-          <div class="thread-composer-controls">
-            <slot name="controls" />
+          <div class="thread-composer-middle">
+            <div class="thread-composer-controls">
+              <slot name="controls" />
+            </div>
+            <div class="thread-composer-plugin-tools">
+              <PluginSlot name="composer.toolbar" :context="composerContext" />
+            </div>
+            <span class="thread-composer-spacer" />
+            <div class="thread-composer-plugin-actions">
+              <PluginSlot name="composer.actions" :context="composerContext" />
+            </div>
           </div>
-          <div class="thread-composer-plugin-tools">
-            <PluginSlot name="composer.toolbar" :context="composerContext" />
-          </div>
-          <span class="thread-composer-spacer" />
           <div class="thread-composer-trailing-tools">
-            <PluginSlot name="composer.actions" :context="composerContext" />
             <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
             <button
               v-if="streaming && adapter.capabilities.stopAll"
@@ -1176,11 +1182,22 @@ onBeforeUnmount(() => {
               type="button"
               class="thread-composer-stop"
               data-test="thread-composer-stop"
+              data-working-glow="true"
               :aria-label="t('stop')"
               :title="t('stop')"
               @click="emit('stop')"
             >
-              <Square :size="10" fill="currentColor" />
+              <span class="thread-composer-stop-beam" aria-hidden="true">
+                <span class="thread-composer-stop-beam-glow">
+                  <span class="thread-composer-stop-beam-counter" />
+                </span>
+                <span class="thread-composer-stop-beam-rim">
+                  <span class="thread-composer-stop-beam-counter" />
+                  <span class="thread-composer-stop-beam-highlight" />
+                </span>
+                <span class="thread-composer-stop-beam-bloom" />
+              </span>
+              <Square class="thread-composer-stop-icon" :size="10" fill="currentColor" />
             </button>
             <button
               type="submit"
@@ -1351,6 +1368,12 @@ onBeforeUnmount(() => {
 .thread-composer-spacer {
   flex: 1 1 auto;
 }
+.thread-composer-plugin-actions {
+  display: contents;
+}
+.thread-composer-middle {
+  display: contents;
+}
 .thread-composer-icon-button {
   position: relative;
   display: inline-grid;
@@ -1396,6 +1419,11 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
   animation: composer-spin 900ms linear infinite;
 }
+.thread-composer-attach-spinner {
+  display: none;
+  flex: none;
+  animation: composer-spin 900ms linear infinite;
+}
 .thread-composer-stop-all {
   display: inline-flex;
   align-items: center;
@@ -1429,20 +1457,196 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   padding: 0;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    opacity var(--dur-fast) var(--ease),
+    transform 150ms ease;
 }
 .thread-composer-stop {
-  background: color-mix(in srgb, var(--danger) 15%, transparent);
-  color: var(--danger);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--fg);
+  color: var(--surface);
 }
 .thread-composer-stop:hover {
-  background: color-mix(in srgb, var(--danger) 25%, transparent);
+  background: color-mix(in srgb, var(--fg) 88%, var(--surface));
+}
+.thread-composer-stop-icon {
+  position: relative;
+  z-index: 1;
+}
+/* Registered working glow (Cindy composer.md / SendButton v5). It only exists on
+   the streaming Stop button; every layer is clipped to the 30px circular target. */
+.thread-composer-stop-beam {
+  --beam-green: #32c850;
+  --beam-teal: #1eb9aa;
+  --beam-orange: #ff7828;
+  --beam-violet: #6446ff;
+  --beam-pink: #f032b4;
+  --beam-purple: #b428f0;
+  --beam-blue: #288cff;
+  --beam-red: #ff3264;
+  --beam-light: #ffffff;
+  --beam-stroke: 0.46;
+  --beam-inner: 0.24;
+  --beam-bloom: 0.38;
+  --beam-saturate: 1.2;
+  --beam-highlight: conic-gradient(
+    from 0deg,
+    transparent 0% 54%,
+    color-mix(in srgb, var(--beam-light) 10%, transparent) 57%,
+    color-mix(in srgb, var(--beam-light) 30%, transparent) 60%,
+    color-mix(in srgb, var(--beam-light) 60%, transparent) 63%,
+    color-mix(in srgb, var(--beam-light) 75%, transparent) 66%,
+    color-mix(in srgb, var(--beam-light) 60%, transparent) 69%,
+    color-mix(in srgb, var(--beam-light) 30%, transparent) 72%,
+    color-mix(in srgb, var(--beam-light) 10%, transparent) 75%,
+    transparent 78% 100%
+  );
+  --beam-bloom-fill: conic-gradient(
+    from 0deg,
+    transparent 0% 58%,
+    color-mix(in srgb, var(--beam-light) 3%, transparent) 62%,
+    color-mix(in srgb, var(--beam-light) 8%, transparent) 65%,
+    color-mix(in srgb, var(--beam-light) 20%, transparent) 67%,
+    color-mix(in srgb, var(--beam-light) 45%, transparent) 69%,
+    color-mix(in srgb, var(--beam-light) 85%, transparent) 70% 70.5%,
+    color-mix(in srgb, var(--beam-light) 45%, transparent) 71.5%,
+    color-mix(in srgb, var(--beam-light) 20%, transparent) 73%,
+    color-mix(in srgb, var(--beam-light) 8%, transparent) 75%,
+    color-mix(in srgb, var(--beam-light) 3%, transparent) 78%,
+    transparent 82%
+  );
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 1;
+}
+:global(html.dark .thread-composer-stop-beam) {
+  --beam-light: #000000;
+  --beam-stroke: 0.12;
+  --beam-inner: 0.3;
+  --beam-bloom: 0.16;
+  --beam-saturate: 1.8;
+}
+.thread-composer-stop-beam-glow,
+.thread-composer-stop-beam-rim,
+.thread-composer-stop-beam-bloom,
+.thread-composer-stop-beam-counter,
+.thread-composer-stop-beam-highlight {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.thread-composer-stop-beam-glow {
+  opacity: var(--beam-inner);
+  filter: brightness(1.3) saturate(var(--beam-saturate));
+  mask-image: conic-gradient(
+    from 0deg,
+    transparent 0% 22%,
+    color-mix(in srgb, black 12%, transparent) 28%,
+    color-mix(in srgb, black 40%, transparent) 36%,
+    black 46% 82%,
+    color-mix(in srgb, black 40%, transparent) 88%,
+    color-mix(in srgb, black 12%, transparent) 94%,
+    transparent 97% 100%
+  );
+}
+.thread-composer-stop-beam-glow > .thread-composer-stop-beam-counter {
+  background:
+    radial-gradient(ellipse 9px 18px at 2% 68%, color-mix(in srgb, var(--beam-green) 50%, transparent), transparent),
+    radial-gradient(ellipse 4px 8px at 2% 68%, color-mix(in srgb, var(--beam-teal) 45%, transparent), transparent),
+    radial-gradient(ellipse 59px 9px at 72% -3%, color-mix(in srgb, var(--beam-orange) 35%, transparent), transparent),
+    radial-gradient(ellipse 42px 7px at 74% 100%, color-mix(in srgb, var(--beam-violet) 35%, transparent), transparent),
+    radial-gradient(ellipse 10px 17px at 100% 27%, color-mix(in srgb, var(--beam-pink) 30%, transparent), transparent),
+    radial-gradient(ellipse 10px 18px at 100% 27%, color-mix(in srgb, var(--beam-purple) 40%, transparent), transparent),
+    radial-gradient(ellipse 5px 10px at 100% 27%, color-mix(in srgb, var(--beam-blue) 30%, transparent), transparent),
+    radial-gradient(ellipse 11px 12px at 100% 27%, color-mix(in srgb, var(--beam-red) 30%, transparent), transparent);
+}
+.thread-composer-stop-beam-rim {
+  padding: 1px;
+  opacity: var(--beam-stroke);
+  filter: brightness(1.3) saturate(var(--beam-saturate));
+  mask:
+    conic-gradient(
+      from 0deg,
+      transparent 0% 30%,
+      color-mix(in srgb, black 10%, transparent) 36%,
+      color-mix(in srgb, black 35%, transparent) 44%,
+      black 52% 80%,
+      color-mix(in srgb, black 35%, transparent) 86%,
+      color-mix(in srgb, black 10%, transparent) 92%,
+      transparent 95% 100%
+    ),
+    linear-gradient(black 0 0) content-box,
+    linear-gradient(black 0 0);
+  mask-composite: intersect, exclude;
+}
+.thread-composer-stop-beam-rim > .thread-composer-stop-beam-counter {
+  background:
+    radial-gradient(ellipse 9px 18px at 2% 68%, var(--beam-green), transparent),
+    radial-gradient(ellipse 4px 8px at 2% 68%, var(--beam-teal), transparent),
+    radial-gradient(ellipse 59px 9px at 72% -3%, var(--beam-orange), transparent),
+    radial-gradient(ellipse 42px 7px at 74% 100%, var(--beam-violet), transparent),
+    radial-gradient(ellipse 10px 17px at 100% 27%, var(--beam-pink), transparent),
+    radial-gradient(ellipse 10px 18px at 100% 27%, var(--beam-purple), transparent),
+    radial-gradient(ellipse 5px 10px at 100% 27%, var(--beam-blue), transparent),
+    radial-gradient(ellipse 11px 12px at 100% 27%, var(--beam-red), transparent);
+}
+.thread-composer-stop-beam-highlight {
+  background: var(--beam-highlight);
+}
+.thread-composer-stop-beam-bloom {
+  padding: 1px;
+  background: var(--beam-bloom-fill);
+  mask:
+    linear-gradient(black 0 0) content-box,
+    linear-gradient(black 0 0);
+  mask-composite: exclude;
+  filter: blur(8px) brightness(1.3) saturate(var(--beam-saturate));
+  opacity: var(--beam-bloom);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .thread-composer-stop-beam {
+    animation: thread-composer-stop-beam-in 240ms var(--ease) both;
+  }
+  .thread-composer-stop-beam-glow,
+  .thread-composer-stop-beam-rim,
+  .thread-composer-stop-beam-bloom {
+    animation: thread-composer-stop-beam-spin 5s linear infinite;
+    will-change: transform;
+  }
+  .thread-composer-stop-beam-counter {
+    animation: thread-composer-stop-beam-counter 5s linear infinite;
+    will-change: transform;
+  }
+}
+@keyframes thread-composer-stop-beam-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes thread-composer-stop-beam-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes thread-composer-stop-beam-counter {
+  to {
+    transform: rotate(-360deg);
+  }
 }
 .thread-composer-send {
+  opacity: 0.4;
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   color: var(--fg-muted);
 }
 .thread-composer-send.can-send {
+  opacity: 1;
   background: var(--accent);
   color: var(--on-accent);
 }
@@ -1514,9 +1718,11 @@ onBeforeUnmount(() => {
   .thread-composer-surface.is-mobile-resting .thread-composer-trailing-tools > :not([data-test="thread-composer-send"]) {
     display: none;
   }
+  .thread-composer-surface.is-mobile-resting .thread-composer-middle,
   .thread-composer-surface.is-mobile-resting .thread-composer-controls,
   .thread-composer-surface.is-mobile-resting .thread-composer-spacer,
-  .thread-composer-surface.is-mobile-resting .thread-composer-plugin-tools {
+  .thread-composer-surface.is-mobile-resting .thread-composer-plugin-tools,
+  .thread-composer-surface.is-mobile-resting .thread-composer-plugin-actions {
     display: none;
   }
   .thread-composer-surface.is-mobile-resting .thread-composer-attach-mobile {
@@ -1527,6 +1733,15 @@ onBeforeUnmount(() => {
   }
   .thread-composer-attach-mobile {
     display: block;
+  }
+  .thread-composer-attach-spinner {
+    display: block;
+  }
+  .thread-composer-spinner {
+    display: none;
+  }
+  .thread-composer-attach.is-uploading .thread-composer-attach-mobile {
+    display: none;
   }
   .thread-composer-attach-desktop {
     display: none;
@@ -1564,33 +1779,48 @@ onBeforeUnmount(() => {
   .thread-composer-spacer {
     display: none;
   }
-  .thread-composer-plugin-tools {
+  .thread-composer-middle {
     display: flex;
-    flex: 0 1 5rem;
+    flex: 1 1 0;
     align-items: center;
     gap: 0.125rem;
-    min-width: 2rem;
-    max-width: 8rem;
+    min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     overscroll-behavior-x: contain;
   }
-  .thread-composer-plugin-tools::-webkit-scrollbar,
-  .thread-composer-controls::-webkit-scrollbar {
+  .thread-composer-middle::-webkit-scrollbar {
     display: none;
   }
-  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount) {
+  .thread-composer-middle > * {
+    flex: 0 0 auto;
+  }
+  .thread-composer-controls,
+  .thread-composer-plugin-tools,
+  .thread-composer-plugin-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 0.125rem;
+    min-width: 0;
+    max-width: none;
+    overflow: visible;
+  }
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount),
+  :deep(.thread-composer-plugin-actions .xacpx-plugin-mount) {
     display: flex;
     flex: none;
     min-width: 0;
     align-items: center;
   }
-  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount > *) {
+  :deep(.thread-composer-plugin-tools .xacpx-plugin-mount > *),
+  :deep(.thread-composer-plugin-actions .xacpx-plugin-mount > *) {
     flex: none;
     max-width: 100%;
   }
-  :deep(.thread-composer-plugin-tools button) {
+  :deep(.thread-composer-plugin-tools button),
+  :deep(.thread-composer-plugin-actions button) {
     flex: none;
     max-width: 100%;
     overflow: hidden;
@@ -1614,15 +1844,6 @@ onBeforeUnmount(() => {
   .thread-composer-stop-all-label {
     display: none;
   }
-  .thread-composer-controls {
-    flex: 1 1 5.5rem;
-    min-width: 5.5rem;
-    max-width: none;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    overscroll-behavior-x: contain;
-  }
   :deep(.thread-composer-controls > *) {
     flex: none;
   }
@@ -1641,7 +1862,16 @@ onBeforeUnmount(() => {
   .thread-composer-send {
     transition: none;
   }
+  .thread-composer-stop-beam,
+  .thread-composer-stop-beam-glow,
+  .thread-composer-stop-beam-rim,
+  .thread-composer-stop-beam-bloom,
+  .thread-composer-stop-beam-counter {
+    animation: none;
+    will-change: auto;
+  }
   .thread-composer-spinner { animation: none; }
+  .thread-composer-attach-spinner { animation: none; }
 }
 @keyframes composer-spin {
   to { transform: rotate(360deg); }
