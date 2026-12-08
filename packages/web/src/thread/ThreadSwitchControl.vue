@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, ChevronDown } from "lucide-vue-next";
+import { Check, Brain, ChevronDown } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
 import { extractEffortOptions } from "./capabilities";
@@ -9,8 +9,10 @@ import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
 import ModelPicker from "../components/ModelPicker.vue";
 import SelectMenu, { type SelectGroup } from "../components/SelectMenu.vue";
+import MobileSheet from "../components/MobileSheet.vue";
+import { useIsMobile } from "../lib/use-dropdown";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   store: ThreadEngine;
   scope: ThreadScope;
   thread: Thread | null;
@@ -19,11 +21,13 @@ const props = defineProps<{
   model?: string;
   effort?: string;
   locale?: ThreadLocale | string;
-}>();
+  placement?: "up" | "down";
+}>(), { placement: "up" });
 
 const emit = defineEmits<{ apply: [target: ThreadSwitchTarget] }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const isMobile = useIsMobile();
 const root = ref<HTMLElement | null>(null);
 const trigger = ref<HTMLButtonElement | null>(null);
 const open = ref(false);
@@ -148,7 +152,7 @@ function onPointerDown(event: PointerEvent): void {
   const target = event.target;
   if (!target) return;
   if (target instanceof Node && root.value?.contains(target)) return;
-  if (target instanceof Element && target.closest("[data-dd-panel], [data-test='mobile-sheet'], .mobile-sheet-panel")) return;
+  if (target instanceof Element && target.closest("[data-dd-panel], .mobile-sheet-panel")) return;
   closePanel();
 }
 
@@ -230,11 +234,66 @@ function apply(): void {
       :aria-expanded="open"
       @click="openPanel"
     >
+      <Brain :size="14" class="thread-switch-icon" aria-hidden="true" />
       <span>{{ label }}</span>
       <ChevronDown :size="14" />
     </button>
 
-    <div v-if="open" class="thread-switch-panel" data-test="thread-switch-panel">
+    <MobileSheet
+      v-if="open && isMobile"
+      :title="t('switchTarget')"
+      test-id="thread-switch-sheet"
+      :locale="locale"
+      @close="closePanel()"
+    >
+      <div class="thread-switch-panel is-sheet" data-test="thread-switch-panel">
+        <label class="thread-switch-field">
+          <span>{{ t('executionMachine') }}</span>
+          <select
+            data-test="thread-switch-machine"
+            :value="machine"
+            :disabled="loading"
+            @change="chooseMachine(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="id in machines" :key="id" :value="id" :title="id">{{ displayInstanceName(props.store, id) }}</option>
+          </select>
+        </label>
+
+        <div class="thread-switch-field">
+          <span>{{ t('agent') }}</span>
+          <AgentPicker :model-value="selectedAgent" :agents="agents" :loading="loading" data-test="thread-switch-agent" :locale="locale" @update:model-value="selectedAgent = $event" @select="chooseAgent" @commit="chooseAgent" />
+        </div>
+
+        <div class="thread-switch-field">
+          <span>{{ t('model') }}</span>
+          <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" :refreshing="refreshing" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime(true)" />
+        </div>
+
+        <div class="thread-switch-field">
+          <span>{{ t('effort') }}</span>
+          <SelectMenu v-if="efforts.length" v-model="selectedEffort" :groups="effortGroups" data-test="thread-switch-effort" :aria-label="t('effort')" />
+          <input v-else v-model="selectedEffort" data-test="thread-switch-effort" :placeholder="t('defaultOption')" />
+        </div>
+
+        <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
+        <button
+          type="button"
+          class="thread-switch-apply"
+          data-test="thread-switch-apply"
+          :disabled="loading || !selectedAgent || !changed"
+          @click="apply"
+        >
+          <Check :size="14" /> {{ t('switchApply') }}
+        </button>
+      </div>
+    </MobileSheet>
+
+    <div
+      v-else-if="open"
+      class="thread-switch-panel"
+      :class="placement === 'up' ? 'is-up' : 'is-down'"
+      data-test="thread-switch-panel"
+    >
       <label class="thread-switch-field">
         <span>{{ t('executionMachine') }}</span>
         <select
@@ -283,41 +342,69 @@ function apply(): void {
 }
 .thread-switch-trigger {
   display: inline-flex;
+  min-width: 0;
   align-items: center;
-  gap: 0.25rem;
-  min-height: 2rem;
-  max-width: 16rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  max-width: 14rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.5rem;
+  padding: 0 0.375rem;
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.thread-switch-icon {
+  flex: none;
+  color: var(--accent);
 }
 .thread-switch-trigger span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .thread-switch-trigger:hover {
   color: var(--fg);
-  border-color: var(--accent);
+  background: var(--fill-hover);
 }
 .thread-switch-panel {
   position: absolute;
   z-index: 20;
-  top: calc(100% + 0.375rem);
-  right: 0;
-  width: min(20rem, 82vw);
   display: grid;
+  width: min(20rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
   gap: 0.5rem;
+  overflow: visible;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-menu);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
   padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--surface);
-  box-shadow: 0 16px 40px rgb(0 0 0 / 22%);
+}
+.thread-switch-panel.is-up {
+  top: auto;
+  bottom: calc(100% + 0.5rem);
+  left: 0;
+  right: auto;
+}
+.thread-switch-panel.is-down {
+  top: calc(100% + 0.5rem);
+  bottom: auto;
+  left: 0;
+  right: auto;
+}
+.thread-switch-panel.is-sheet {
+  position: static;
+  width: 100%;
+  max-height: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0 0.25rem;
 }
 .thread-switch-field {
   display: grid;
@@ -327,8 +414,8 @@ function apply(): void {
 }
 .thread-switch-field select {
   min-height: 2rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
   background: var(--bg);
   color: var(--fg);
   padding: 0 0.375rem;
@@ -346,14 +433,29 @@ function apply(): void {
   gap: 0.25rem;
   min-height: 2rem;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: 999px;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   font: inherit;
   cursor: pointer;
 }
 .thread-switch-apply:disabled {
   opacity: 0.5;
   cursor: default;
+}
+@media (max-width: 1023px) {
+  .thread-switch-trigger {
+    min-height: 2rem;
+    max-width: min(10rem, 42vw);
+  }
+  .thread-switch-panel.is-sheet .thread-switch-field select,
+  .thread-switch-panel.is-sheet .thread-switch-field input {
+    min-height: 2.75rem;
+  }
+  .thread-switch-panel.is-sheet .thread-switch-apply {
+    width: 100%;
+    min-height: 2.75rem;
+    margin-top: 0.25rem;
+  }
 }
 </style>

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Gauge } from "lucide-vue-next";
+import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import ThreadHeader from "./ThreadHeader.vue";
+import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "../components/ThreadComposer.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
@@ -73,6 +76,7 @@ const usageAnchor = ref<{ top: number; left: number; width: number; height: numb
 const usageTrigger = ref<HTMLElement | null>(null);
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
 const commands = computed<ThreadCommandSummary[]>(() => store.commandsFor(props.scope.instanceId));
@@ -132,6 +136,22 @@ const { usage, source: usageSource } = useThreadUsage(
   computed(() => activeTurn.value?.id),
 );
 const switchTarget = computed(() => pane.value?.thread?.switchTarget ?? null);
+const targetAgent = computed(() => switchTarget.value?.agent ?? pane.value?.thread?.executionDriver ?? "");
+const targetMachine = computed(() => pane.value?.thread?.executionInstanceId ?? props.scope.instanceId);
+const canSwitchTarget = computed(() => Boolean(
+  pane.value?.thread
+  && adapter.value.capabilities.switchTarget
+  && targetAgent.value,
+));
+const composerControlsVisible = computed(() => canSwitchTarget.value || Boolean(usage.value));
+const usagePercent = computed(() => usage.value ? `${Math.round(usage.value.percent)}%` : "");
+const usageTone = computed(() => {
+  const percent = usage.value?.percent ?? 0;
+  return percent >= 90 ? "danger" : percent >= 75 ? "warn" : "accent";
+});
+const usageLabel = computed(() => usage.value
+  ? i18nT("chat.contextUsage", { used: usage.value.contextTokens.toLocaleString(), size: usage.value.contextWindow.toLocaleString() })
+  : i18nT("chat.usage.contextWindow"));
 const pendingSwitchTarget = computed<ThreadSwitchTarget | null>(() => {
   if (pane.value?.switchPending) return pane.value.switchPending;
   const target = switchTarget.value;
@@ -474,6 +494,7 @@ function botRemoved(): void {
       :source="usageSource"
       :anchor="usageAnchor"
       :trigger="usageTrigger"
+      :locale="locale"
       @dismiss="showUsage = false"
     />
     <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
@@ -590,11 +611,44 @@ function botRemoved(): void {
       :members="composerMembers"
       :queue="pane?.queue ?? []"
       :events="pane?.events ?? []"
+      :controls="composerControlsVisible"
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"
       @commands-needed="store.loadCommands(scope.instanceId)"
-    />
+    >
+      <template #controls>
+        <ThreadSwitchControl
+          v-if="canSwitchTarget && pane?.thread"
+          :store="store"
+          :scope="scope"
+          :thread="pane.thread"
+          :agent="targetAgent"
+          :execution-instance-id="targetMachine"
+          :model="pane.thread.switchTarget?.model"
+          :effort="pane.thread.switchTarget?.effort"
+          :locale="locale"
+          @apply="switchTo"
+        />
+        <button
+          v-if="usage"
+          type="button"
+          class="thread-pane-usage"
+          data-test="thread-usage"
+          :data-tone="usageTone"
+          :data-source="usageSource ?? 'none'"
+          :aria-label="usageLabel"
+          :title="usageLabel"
+          @click="toggleUsage"
+        >
+          <Gauge :size="14" />
+          <span class="thread-pane-usage-track" aria-hidden="true">
+            <span :style="{ width: `${Math.min(100, usage.percent)}%` }" />
+          </span>
+          <span v-if="usagePercent" data-test="thread-usage-percent">{{ usagePercent }}</span>
+        </button>
+      </template>
+    </ThreadComposer
 
     <BotRemovalDialog
       v-if="showRemoval && pane?.thread"
@@ -671,6 +725,53 @@ function botRemoved(): void {
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
+}
+.thread-pane-usage {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0 0.375rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.thread-pane-usage:hover {
+  background: var(--fill-hover);
+  color: var(--fg);
+}
+.thread-pane-usage[data-tone="accent"] { color: var(--accent); }
+.thread-pane-usage[data-tone="warn"] { color: var(--warning); }
+.thread-pane-usage[data-tone="danger"] { color: var(--danger); }
+.thread-pane-usage-track {
+  flex: none;
+  width: 2rem;
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fill-track);
+}
+.thread-pane-usage-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+  transition: width 160ms ease-out;
+}
+@media (max-width: 1023px) {
+  .thread-pane-usage {
+    min-height: 2rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-pane-usage-track span { transition: none; }
 }
 .thread-pane-error {
   margin: 0;

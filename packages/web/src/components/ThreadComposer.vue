@@ -61,6 +61,7 @@ import { useIsMobile } from "../lib/use-dropdown";
 const props = defineProps<{
   adapter: ThreadKindAdapter;
   disabled?: boolean;
+  controls?: boolean;
   streaming?: boolean;
   placeholder?: string;
   /** Stable `instanceId:threadId`; when absent the draft lives in memory only. */
@@ -990,7 +991,7 @@ onBeforeUnmount(() => {
 
         <div
           class="thread-composer-actions"
-          :class="surfaceExpanded ? 'is-expanded' : 'is-collapsed'"
+          :class="[surfaceExpanded ? 'is-expanded' : 'is-collapsed', controls ? 'has-controls' : '']"
         >
           <button
             v-if="canAttach"
@@ -1036,6 +1037,9 @@ onBeforeUnmount(() => {
             <ChevronDown v-if="expanded" :size="16" />
             <ChevronUp v-else :size="16" />
           </button>
+          <div class="thread-composer-controls">
+            <slot name="controls" />
+          </div>
           <PluginSlot name="composer.toolbar" :context="composerContext" />
           <span class="thread-composer-spacer" />
           <PluginSlot name="composer.actions" :context="composerContext" />
@@ -1206,6 +1210,20 @@ onBeforeUnmount(() => {
   visibility: hidden;
   pointer-events: none;
 }
+.thread-composer-actions.is-collapsed.has-controls {
+  max-height: 12rem;
+  overflow: visible;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.thread-composer-controls {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 0.125rem;
+}
 .thread-composer-spacer {
   flex: 1 1 auto;
 }
@@ -1344,6 +1362,13 @@ onBeforeUnmount(() => {
   .thread-composer-actions {
     max-height: 12rem;
     padding: 0.125rem 0.375rem 0.375rem;
+  }
+  .thread-composer-actions.is-collapsed.has-controls {
+    padding: 0.125rem 0.375rem 0.375rem;
+  }
+  .thread-composer-controls {
+    flex: 0 1 auto;
+    min-width: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

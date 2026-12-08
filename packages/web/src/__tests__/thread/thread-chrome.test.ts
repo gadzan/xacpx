@@ -86,10 +86,14 @@ describe("thread chrome", () => {
 
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
 
-    // The header already shows title, agent, model and effort: no second copy under it.
+    // The header already shows title and agent: no second copy under it.
     expect(wrapper.find('[data-test="session-model-banner"]').exists()).toBe(false);
     expect(wrapper.find("[data-plugin-slot='pane.banner']").exists()).toBe(true);
     expect(wrapper.find("[data-plugin-slot='thread.banner']").exists()).toBe(true);
+    // Model / agent switching sits with the composer it applies to, not in the header.
+    expect(wrapper.find('.thread-header [data-test="thread-switch-trigger"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-composer"] [data-test="thread-switch-trigger"]').element).toBeTruthy();
+    expect(wrapper.find('.thread-header [data-test="thread-usage"]').exists()).toBe(false);
   });
 
   it("still renders plugin content in the pane and thread banner slots", async () => {
@@ -176,9 +180,11 @@ describe("thread chrome", () => {
       },
     });
 
-    // No loud SESSION badge and no duplicated driver chip: the switch control carries both.
+    // No loud SESSION badge and no duplicated driver chip.
     expect(wrapper.get('[data-test="thread-kind"]').isVisible()).toBe(false);
     expect(wrapper.find('[data-test="thread-driver"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-switch-trigger"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-usage"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="thread-title"]').text()).toBe("Minimal");
     // The agent is identifiable at a glance instead of as a text chip.
     expect(wrapper.get('[data-test="agent-icon"]').attributes("data-driver")).toBe("codex");
