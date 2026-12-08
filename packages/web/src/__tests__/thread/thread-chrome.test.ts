@@ -255,6 +255,46 @@ describe("thread chrome", () => {
     expect(source).toContain("flex-wrap: nowrap");
   });
 
+  it("keeps the header override context backwards compatible after the composer migration", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const host = {
+      revision: ref(0),
+      hasOverride: () => true,
+      adapterFor: () => undefined,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      render: (_kind: string, _name: string, element: HTMLElement, context: Record<string, unknown>) => {
+        seen.push(context);
+        element.innerHTML = `<span data-test="plugin-thread-header">Plugin header</span>`;
+        return () => {};
+      },
+    } as unknown as PluginUIHost;
+    const fake = fakeClient({ "plugin.topics.list": () => ({ topics: [] }) });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadHeader, {
+      props: {
+        scope,
+        store,
+        thread: makeThread({ id: "t1", title: "Minimal", switchTarget: { agent: "codex", model: "gpt-5" } }),
+        adapter: KIND_ADAPTERS.session,
+        usage: { contextTokens: 40, contextWindow: 100, percent: 40 },
+        usageSource: "rpc",
+        switchPending: { agent: "claude" },
+        locale: "en",
+      },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+
+    const context = seen.at(-1)!;
+    expect((context.usage as { percent: number }).percent).toBe(40);
+    expect(context.usageSource).toBe("rpc");
+    expect((context.switchPending as { agent: string }).agent).toBe("claude");
+    expect(typeof context.switchTarget).toBe("function");
+    expect(typeof context.cancelSwitch).toBe("function");
+    expect(typeof context.openUsage).toBe("function");
+    expect(wrapper.find('[data-test="plugin-thread-header"]').exists()).toBe(true);
+  });
+
   it("keeps the header, action and topic slots working", async () => {
     const fake = fakeClient({ "plugin.topics.list": () => ({ topics: [] }) });
     const store = createThreadEngine(fake.client);
