@@ -1110,9 +1110,11 @@ onBeforeUnmount(() => {
               :aria-label="t('attachFiles')"
               :title="t('attachFiles')"
               :disabled="disabled || uploading"
+              :class="{ 'is-uploading': uploading }"
               @pointerdown="onAttachPointerDown"
               @click="fileInput?.click()"
             >
+              <LoaderCircle v-if="uploading" :size="16" class="thread-composer-attach-spinner" data-test="thread-composer-attach-spinner" aria-hidden="true" />
               <Paperclip :size="16" class="thread-composer-attach-desktop" />
               <Plus :size="18" class="thread-composer-attach-mobile" />
             </button>
@@ -1149,15 +1151,17 @@ onBeforeUnmount(() => {
               <ChevronUp v-else :size="16" />
             </button>
           </div>
-          <div class="thread-composer-controls">
-            <slot name="controls" />
-          </div>
-          <div class="thread-composer-plugin-tools">
-            <PluginSlot name="composer.toolbar" :context="composerContext" />
-          </div>
-          <span class="thread-composer-spacer" />
-          <div class="thread-composer-plugin-actions">
-            <PluginSlot name="composer.actions" :context="composerContext" />
+          <div class="thread-composer-middle">
+            <div class="thread-composer-controls">
+              <slot name="controls" />
+            </div>
+            <div class="thread-composer-plugin-tools">
+              <PluginSlot name="composer.toolbar" :context="composerContext" />
+            </div>
+            <span class="thread-composer-spacer" />
+            <div class="thread-composer-plugin-actions">
+              <PluginSlot name="composer.actions" :context="composerContext" />
+            </div>
           </div>
           <div class="thread-composer-trailing-tools">
             <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
@@ -1367,6 +1371,9 @@ onBeforeUnmount(() => {
 .thread-composer-plugin-actions {
   display: contents;
 }
+.thread-composer-middle {
+  display: contents;
+}
 .thread-composer-icon-button {
   position: relative;
   display: inline-grid;
@@ -1410,6 +1417,11 @@ onBeforeUnmount(() => {
 .thread-composer-spinner {
   flex: none;
   color: var(--fg-muted);
+  animation: composer-spin 900ms linear infinite;
+}
+.thread-composer-attach-spinner {
+  display: none;
+  flex: none;
   animation: composer-spin 900ms linear infinite;
 }
 .thread-composer-stop-all {
@@ -1706,6 +1718,7 @@ onBeforeUnmount(() => {
   .thread-composer-surface.is-mobile-resting .thread-composer-trailing-tools > :not([data-test="thread-composer-send"]) {
     display: none;
   }
+  .thread-composer-surface.is-mobile-resting .thread-composer-middle,
   .thread-composer-surface.is-mobile-resting .thread-composer-controls,
   .thread-composer-surface.is-mobile-resting .thread-composer-spacer,
   .thread-composer-surface.is-mobile-resting .thread-composer-plugin-tools,
@@ -1720,6 +1733,15 @@ onBeforeUnmount(() => {
   }
   .thread-composer-attach-mobile {
     display: block;
+  }
+  .thread-composer-attach-spinner {
+    display: block;
+  }
+  .thread-composer-spinner {
+    display: none;
+  }
+  .thread-composer-attach.is-uploading .thread-composer-attach-mobile {
+    display: none;
   }
   .thread-composer-attach-desktop {
     display: none;
@@ -1757,38 +1779,33 @@ onBeforeUnmount(() => {
   .thread-composer-spacer {
     display: none;
   }
-  .thread-composer-plugin-tools {
+  .thread-composer-middle {
     display: flex;
-    flex: 0 1 5rem;
+    flex: 1 1 0;
     align-items: center;
     gap: 0.125rem;
     min-width: 0;
-    max-width: 8rem;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
     overscroll-behavior-x: contain;
   }
+  .thread-composer-middle::-webkit-scrollbar {
+    display: none;
+  }
+  .thread-composer-middle > * {
+    flex: 0 0 auto;
+  }
+  .thread-composer-controls,
+  .thread-composer-plugin-tools,
   .thread-composer-plugin-actions {
     display: flex;
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     align-items: center;
     gap: 0.125rem;
     min-width: 0;
-    max-width: 8rem;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    overscroll-behavior-x: contain;
-  }
-  :global(.thread-composer-plugin-actions:has(.xacpx-plugin-mount)) {
-    flex-basis: 2.75rem;
-    min-width: 1.75rem;
-  }
-  .thread-composer-plugin-tools::-webkit-scrollbar,
-  .thread-composer-plugin-actions::-webkit-scrollbar,
-  .thread-composer-controls::-webkit-scrollbar {
-    display: none;
+    max-width: none;
+    overflow: visible;
   }
   :deep(.thread-composer-plugin-tools .xacpx-plugin-mount),
   :deep(.thread-composer-plugin-actions .xacpx-plugin-mount) {
@@ -1827,15 +1844,6 @@ onBeforeUnmount(() => {
   .thread-composer-stop-all-label {
     display: none;
   }
-  .thread-composer-controls {
-    flex: 1 1 5.5rem;
-    min-width: 5.5rem;
-    max-width: none;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    overscroll-behavior-x: contain;
-  }
   :deep(.thread-composer-controls > *) {
     flex: none;
   }
@@ -1863,6 +1871,7 @@ onBeforeUnmount(() => {
     will-change: auto;
   }
   .thread-composer-spinner { animation: none; }
+  .thread-composer-attach-spinner { animation: none; }
 }
 @keyframes composer-spin {
   to { transform: rotate(360deg); }

@@ -83,6 +83,8 @@ export interface MockHub {
   setInteraction(threadId: string, kind: Interaction["kind"], prompt: string): void;
   /** Publish the persisted PTY sessions the terminal viewer plugin can attach to. */
   setTerminalSessions(sessions: MockTerminalSession[]): void;
+  /** Resolve attachments uploads held open by the mock so the test can inspect the busy state. */
+  releaseUploads(): void;
 }
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -196,6 +198,7 @@ export const test = base.extend<{ hub: MockHub }>({
     }];
     let settingsRevision = 1;
     let readme = "# xacpx\n\nLocal-first workbench.\n";
+    const uploadWaiters: Array<() => void> = [];
     const fileTree = (path = "") => ({
       workspaceId: "xacpx",
       root: "/repo/xacpx",
@@ -266,6 +269,19 @@ export const test = base.extend<{ hub: MockHub }>({
             : []);
           return { thread };
         }
+        case "plugin.attachments.upload":
+          return new Promise((resolve) => {
+            uploadWaiters.push(() => resolve({
+              id: "att-slow",
+              filename: String(input.filename ?? "slow.png"),
+              mimeType: String(input.mimeType ?? "image/png"),
+              size: 5,
+              sizeBytes: 5,
+              kind: "image",
+              createdAt: NOW,
+              filePath: "/managed/slow.png",
+            }));
+          });
         case "plugin.bots.allocateWorkspace": {
           const thread = find(input.threadId);
           const workspaceId = `w-bot-${thread.id}`;
@@ -670,6 +686,9 @@ export const test = base.extend<{ hub: MockHub }>({
       calls,
       assetRequests: [],
       handle: respond,
+      releaseUploads() {
+        for (const release of uploadWaiters.splice(0)) release();
+      },
       setTerminalSessions(sessions) {
         terminalSessions = sessions;
         viewers.clear();
@@ -791,10 +810,11 @@ export const test = base.extend<{ hub: MockHub }>({
       const input = body.input ?? {};
       hub.calls.push({ name, input });
       try {
+        const data = await hub.handle(name, input);
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ ok: true, data: hub.handle(name, input) }),
+          body: JSON.stringify({ ok: true, data }),
         });
       } catch (error) {
         return route.fulfill({

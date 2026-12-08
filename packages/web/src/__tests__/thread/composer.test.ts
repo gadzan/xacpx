@@ -511,7 +511,11 @@ describe("ThreadComposer surface", () => {
     }
     const pluginActions = wrapper.get('[data-test="plugin-composer.actions"]').element;
     expect(pluginActions.closest(".thread-composer-plugin-actions")).not.toBeNull();
-    expect(wrapper.get('[data-test="thread-composer-send"]').element.closest(".thread-composer-plugin-actions")).toBeNull();
+    const middle = wrapper.get(".thread-composer-middle").element;
+    expect(middle.contains(pluginActions)).toBe(true);
+    expect(middle.contains(wrapper.get('[data-test="plugin-composer.toolbar"]').element)).toBe(true);
+    expect(middle.contains(wrapper.get(".thread-composer-controls").element)).toBe(true);
+    expect(middle.contains(wrapper.get('[data-test="thread-composer-send"]').element)).toBe(false);
     host.dispose();
   });
 

@@ -98,6 +98,19 @@ test("carries the working glow only on Stop and honours reduced motion", async (
   await expect(stop).toBeVisible();
 });
 
+test("leaves no width for empty composer plugin slots", async ({ page }) => {
+  test.skip(!isMobile(), "mobile layout");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await boot(page);
+  await openThread(page);
+  await page.getByTestId("thread-composer-text").fill("Draft");
+  await expect(page.locator(".thread-composer-actions")).toBeVisible();
+
+  for (const selector of [".thread-composer-plugin-tools", ".thread-composer-plugin-actions"]) {
+    expect(await page.locator(selector).evaluate((element) => element.getBoundingClientRect().width)).toBe(0);
+  }
+});
+
 test("keeps the dense mobile composer and picker inside 390 and 320 px", async ({ page, hub }) => {
   test.skip(!isMobile(), "mobile layout");
   hub.enablePlugin("full-ui");
@@ -143,6 +156,15 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     await expect(page.getByTestId("thread-composer-stop")).toBeVisible();
     await expect(page.getByTestId("thread-composer-stop-all")).toBeVisible();
 
+    await page.getByTestId("thread-composer-file-input").setInputFiles({
+      name: "slow.png",
+      mimeType: "image/png",
+      buffer: Buffer.from("image"),
+    });
+    await expect(page.getByTestId("thread-composer-attach")).toBeDisabled();
+    await expect(page.getByTestId("thread-composer-attach-spinner")).toBeVisible();
+    await expect(page.locator(".thread-composer-spinner")).toBeHidden();
+
     const surface = page.getByTestId("composer-surface");
     const surfaceBox = await surface.boundingBox();
     expect(surfaceBox).not.toBeNull();
@@ -187,20 +209,42 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     const nativeActionsBox = await page.locator(".thread-composer-trailing-tools").boundingBox();
     expect(nativeActionsBox).not.toBeNull();
     expect(nativeActionsBox!.height).toBeLessThanOrEqual(33);
-    const scrollers = [".thread-composer-controls", ".thread-composer-plugin-tools", ".thread-composer-plugin-actions"];
-    for (const selector of scrollers) {
-      const scroller = page.locator(selector);
-      const overflow = await scroller.evaluate((element) => element.scrollWidth - element.clientWidth);
-      if (overflow > 1) {
-        expect(await scroller.evaluate((element) => {
-          element.scrollLeft = element.scrollWidth;
-          return element.scrollLeft;
-        })).toBeGreaterThan(0);
-        await scroller.evaluate((element) => {
-          element.scrollLeft = 0;
-        });
-      }
+    const sendRect = await page.getByTestId("thread-composer-send").boundingBox();
+    expect(sendRect).not.toBeNull();
+    expect(sendRect!.x + sendRect!.width).toBeLessThanOrEqual(metrics.right + 0.5);
+
+    const middle = page.locator(".thread-composer-middle");
+    const middleOverflow = await middle.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(middleOverflow).toBeGreaterThan(0);
+    expect(await page.getByTestId("plugin-composer-tool").evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(44);
+    expect(await page.getByTestId("plugin-composer-action").evaluate((element) => element.getBoundingClientRect().width)).toBe(44);
+    for (const testId of ["plugin-composer-tool", "plugin-composer-action"]) {
+      const plugin = page.getByTestId(testId);
+      expect(await plugin.evaluate((element) => Boolean(element.closest(".thread-composer-middle")))).toBe(true);
+      await plugin.scrollIntoViewIfNeeded();
+      const box = await plugin.boundingBox();
+      expect(box, testId).not.toBeNull();
+      expect(box!.x, testId).toBeGreaterThanOrEqual(metrics.left - 1);
+      expect(box!.x + box!.width, testId).toBeLessThanOrEqual(metrics.right + 1);
+      expect(await plugin.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      }), testId).toBe(true);
     }
+    await middle.evaluate((element) => { element.scrollLeft = 0; });
+    for (const testId of ["thread-composer-stop", "thread-composer-send"]) {
+      const control = page.getByTestId(testId);
+      expect(await control.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return Boolean(hit && (hit === element || element.contains(hit)));
+      }), testId).toBe(true);
+    }
+
+    hub.releaseUploads();
+    await expect(page.getByTestId("thread-composer-attach")).toBeEnabled();
+    await expect(page.getByTestId("thread-composer-attach-spinner")).toHaveCount(0);
 
     await page.getByTestId("thread-switch-trigger").click();
     await expect(page.getByTestId("thread-switch-sheet")).toBeVisible();
