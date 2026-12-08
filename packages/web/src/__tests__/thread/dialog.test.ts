@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import ThreadDialog from "../../thread/ThreadDialog.vue";
 import ModelPicker from "../../components/ModelPicker.vue";
+import AgentPicker from "../../components/AgentPicker.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/transport";
 import {
@@ -293,5 +294,25 @@ describe("ThreadDialog", () => {
 
     expect(wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
     expect(wrapper.text()).toContain("remote agent discovery is unavailable");
+  });
+
+  it("model refresh re-probes with refresh: true; agent switch does not accidentally refresh", async () => {
+    const { fake, wrapper } = await mountDialog("session");
+
+    // Baseline probes (open / agent switch) never force refresh.
+    const agentPicker = wrapper.findComponent(AgentPicker);
+    agentPicker.vm.$emit("select", "codex");
+    await flushPromises();
+    const baseline = fake.calls.filter((call) => call.name === "runtime.models.get");
+    expect(baseline.length).toBeGreaterThan(0);
+    for (const call of baseline) expect((call.input as { refresh?: boolean }).refresh).not.toBe(true);
+
+    const before = baseline.length;
+    await wrapper.get('[data-test="model-picker-refresh"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const refreshed = fake.calls.filter((call) => call.name === "runtime.models.get").slice(before);
+    expect(refreshed.at(-1)?.input).toMatchObject({ refresh: true });
   });
 });

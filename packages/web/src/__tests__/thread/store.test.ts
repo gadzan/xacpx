@@ -1156,4 +1156,53 @@ describe("thread store slash commands", () => {
     const store = createThreadEngine(fake.client);
     expect(await store.execCommand(scopeA, "/help")).toEqual({ handled: false });
   });
+
+  it("runtime model caches are per (executionInstanceId, agent); refresh flag only sent when requested", async () => {
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1", workspaceId: "w1" }) }),
+      "runtime.models.get": (input) => ({ models: [{ modelId: `${(input as { agent: string }).agent}-m` }] }),
+      "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+
+    await store.loadModels(scopeA, { agent: "codex", workspace: "w1" });
+    const normal = fake.calls.filter((entry) => entry.name === "runtime.models.get").at(-1);
+    expect(normal?.input).not.toHaveProperty("refresh");
+    expect(store.cachedModelsFor("i1", "codex")?.[0]?.modelId).toBe("codex-m");
+    expect(store.cachedModelsFor("i1", "claude")).toBeUndefined();
+    expect(store.cachedCapabilitiesFor("i1", "codex")).toBeUndefined();
+
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    expect(store.cachedCapabilitiesFor("i1", "codex")).toMatchObject({ commands: {} });
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get").at(-1)?.input).not.toHaveProperty("refresh");
+
+    await store.loadModels(scopeA, { agent: "codex", workspace: "w1", refresh: true });
+    expect(fake.calls.filter((entry) => entry.name === "runtime.models.get").at(-1)?.input).toMatchObject({ refresh: true });
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1", refresh: true });
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get").at(-1)?.input).toMatchObject({ refresh: true });
+  });
+
+  it("a refreshing loadCapabilities does not first blank runtime.capabilities", async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: makeThread({ id: "t1", workspaceId: "w1" }) }),
+      "runtime.capabilities.get": () => {
+        calls += 1;
+        return calls === 1 ? { models: [{ modelId: "m1" }], efforts: {}, commands: {} } : gate.then(() => ({ models: [], efforts: {}, commands: {} }));
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    await store.loadThread(scopeA);
+    await store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1" });
+    const runtime = store.data.runtimes.i1!;
+    const before = runtime.capabilities;
+
+    const pending = store.loadCapabilities(scopeA, { agent: "codex", workspace: "w1", refresh: true });
+    expect(runtime.capabilities).toEqual(before); // never reset to undefined on refresh
+    release();
+    await pending;
+  });
 });

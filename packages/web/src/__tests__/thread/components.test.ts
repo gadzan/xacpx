@@ -296,6 +296,46 @@ describe("ThreadSwitchControl", () => {
     expect((wrapper.get('[data-test="thread-switch-model"]').element as HTMLInputElement).value).toBe("fast");
     expect(wrapper.get('[data-test="thread-switch-effort"]').attributes("data-selected")).toBe("high");
   });
+
+  it("model-picker refresh forces re-probe with refresh: true; normal probes omit it; lists are kept", async () => {
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true })] }),
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+      "runtime.capabilities.get": () => ({
+        models: [{ modelId: "fast", name: "Fast" }],
+        efforts: { available: ["low", "high"], current: "low", known: true },
+        commands: {},
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadSwitchControl, {
+      props: {
+        store,
+        scope: { instanceId: "i1", threadId: "t1" },
+        thread: makeThread({ id: "t1", workspaceId: "w1", executionDriver: "codex" }),
+        agent: "codex",
+        executionInstanceId: "i1",
+      },
+    });
+
+    await wrapper.get('[data-test="thread-switch-trigger"]').trigger("click");
+    await flushPromises();
+
+    const normalCalls = fake.calls.filter((entry) => entry.name === "runtime.capabilities.get");
+    expect(normalCalls.length).toBeGreaterThan(0);
+    for (const call of normalCalls) expect((call.input as { refresh?: boolean }).refresh).not.toBe(true);
+
+    // Existing lists remain while refresh runs.
+    await wrapper.get('[data-test="thread-switch-model"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="model-option"][data-model-id="fast"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="model-picker-refresh"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="model-option"][data-model-id="fast"]').exists()).toBe(true);
+    expect(fake.calls.filter((entry) => entry.name === "runtime.capabilities.get").at(-1)?.input).toMatchObject({ refresh: true });
+    await flushPromises();
+  });
 });
 
 describe("ThreadPane", () => {

@@ -45,6 +45,7 @@ const effort = ref("");
 const avatarPreviewState = ref<BotAvatarState>("idle");
 const busy = ref(false);
 const loadingRuntime = ref(false);
+const refreshingModels = ref(false);
 const error = ref("");
 const notice = ref("");
 const workspaceLabel = ref("");
@@ -107,6 +108,25 @@ async function loadRuntime(): Promise<void> {
     ]);
   } finally {
     if (current === epoch && !disposed) loadingRuntime.value = false;
+  }
+}
+
+/** Live re-probe for this Bot's current agent + workspace, keeping what is
+ *  already on screen while it runs. */
+async function refreshModels(): Promise<void> {
+  if (!agent.value || !props.thread.workspaceId) return;
+  refreshingModels.value = true;
+  error.value = "";
+  const workspace = props.thread.workspaceId;
+  try {
+    await Promise.all([
+      props.store.loadModels(props.scope, { agent: agent.value, workspace, refresh: true }),
+      props.store.loadCapabilities(props.scope, { agent: agent.value, workspace, refresh: true }),
+    ]);
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    refreshingModels.value = false;
   }
 }
 
@@ -322,9 +342,11 @@ async function allocateWorkspace(): Promise<void> {
               v-model="model"
               :models="models"
               :loading="modelsLoading"
+              :refreshing="refreshingModels"
               :disabled="!agent"
               data-test="bot-edit-model"
               :locale="locale ?? i18nLocale"
+              @refresh="refreshModels"
             />
           </div>
           <label v-if="efforts.length" class="bot-edit-field">
