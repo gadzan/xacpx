@@ -1035,14 +1035,16 @@ var runtimeInput = {
     instanceId: idSchema,
     executionInstanceId: idSchema.optional(),
     agent: idSchema,
-    workspace: idSchema
+    workspace: idSchema,
+    refresh: s.boolean().optional()
   }),
   "capabilities.get": s.object({
     instanceId: idSchema,
     executionInstanceId: idSchema.optional(),
     agent: idSchema,
     workspace: idSchema,
-    botId: idSchema.optional()
+    botId: idSchema.optional(),
+    refresh: s.boolean().optional()
   }),
   "health.get": s.object({ instanceId: idSchema })
 };

@@ -382,6 +382,8 @@ export interface AgentCapabilityProbeRequest {
   agentProcessEnv?: Record<string, string>;
   /** Optional remote execution target for capability inspection. */
   executionInstanceId?: string;
+  /** Force a live inspection even when a non-empty catalog cache exists. */
+  refresh?: boolean;
   identity?: AgentCapabilityProbeIdentity;
 }
 

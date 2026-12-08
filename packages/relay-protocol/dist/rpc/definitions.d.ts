@@ -580,6 +580,7 @@ export declare const CORE_RPCS: {
         instanceId: string;
     } & {
         executionInstanceId?: string | undefined;
+        refresh?: boolean | undefined;
     }>, Schema<{
         models: ({
             modelId: string;
@@ -596,6 +597,7 @@ export declare const CORE_RPCS: {
     } & {
         botId?: string | undefined;
         executionInstanceId?: string | undefined;
+        refresh?: boolean | undefined;
     }>, Schema<{
         models: ({
             modelId: string;

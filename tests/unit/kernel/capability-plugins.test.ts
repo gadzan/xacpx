@@ -6,9 +6,11 @@ import { expect, test } from "bun:test";
 import { RpcError } from "@ganglion/xacpx-relay-protocol";
 
 import type { EngineListInput } from "../../../src/bridge/engine/runtime-engine-contract.js";
+import type { AppConfig } from "../../../src/config/types.js";
 import type { Context } from "../../../src/kernel/context.js";
 import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
+import type { AgentCapabilityProbeRequest } from "../../../src/transport/types.js";
 
 const INSTANCE = "local-uuid";
 
@@ -123,6 +125,62 @@ test("capability blocks are official plugin-host entries with persistent data an
     })).resolves.toMatchObject({ id: uploaded.id });
   } finally {
     await second.stop();
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
+    }
+  }
+});
+
+test("runtime model and capability RPCs forward refresh to the cold probe", async () => {
+  const root = mkdtempSync(join(tmpdir(), "xacpx-capability-refresh-"));
+  const probes: AgentCapabilityProbeRequest[] = [];
+  const boot = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: root,
+    dbPath: join(root, "xacpx.sqlite"),
+    config: {
+      transport: { type: "acpx-bridge", permissionMode: "approve-all", nonInteractivePermissions: "deny" },
+      channel: { type: "weixin", replyMode: "stream" },
+      channels: [],
+      plugins: [],
+      agents: { codex: { driver: "codex" } },
+      workspaces: {},
+      orchestration: {},
+    } as unknown as AppConfig,
+    workspaces: [{ name: "home", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    capabilityProbe: async (input) => {
+      probes.push(input);
+      return {
+        ok: true,
+        models: [{ modelId: "gpt-refresh", name: "Refresh" }],
+        efforts: ["high"],
+        currentEffort: "high",
+        effortKnown: true,
+      };
+    },
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+  });
+  try {
+    await expect(boot.rpc.dispatch("runtime.models.get", {
+      instanceId: INSTANCE, agent: "codex", workspace: "home", refresh: true,
+    })).resolves.toMatchObject({
+      models: [{ modelId: "gpt-refresh", source: "probe" }],
+    });
+    await expect(boot.rpc.dispatch("runtime.capabilities.get", {
+      instanceId: INSTANCE, agent: "codex", workspace: "home", refresh: true,
+    })).resolves.toMatchObject({
+      models: [{ modelId: "gpt-refresh", source: "probe" }],
+      efforts: { available: ["high"], current: "high", known: true },
+    });
+    expect(probes).toHaveLength(2);
+    expect(probes.map((probe) => probe.refresh)).toEqual([true, true]);
+    expect(probes.map((probe) => probe.cwd)).toEqual([root, root]);
+  } finally {
+    await boot.stop();
     for (let attempt = 0; attempt < 20; attempt += 1) {
       try { rmSync(root, { recursive: true, force: true }); break; } catch { await Bun.sleep(25); }
     }

@@ -242,6 +242,7 @@ export class RuntimeTransport implements SessionTransport {
       ...(input.rawCommand ? { rawCommand: input.rawCommand } : {}),
       ...(input.agentArgv ? { agentArgv: [...input.agentArgv] } : {}),
       ...(input.agentProcessEnv ? { agentProcessEnv: { ...input.agentProcessEnv } } : {}),
+      ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
     });
   }
 
