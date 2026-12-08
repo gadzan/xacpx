@@ -387,6 +387,29 @@ function isRunning(instanceId: string, thread: Thread): boolean {
   return store.activeTurn({ instanceId, threadId: thread.id }) !== undefined;
 }
 
+/**
+ * Undispatched input: the thread is idle, but its queue still holds work.
+ * Queue state only exists for panes the workbench has opened, so cold sidebar
+ * rows stay quiet instead of guessing.
+ */
+function hasQueuedTurn(instanceId: string, thread: Thread): boolean {
+  const queue = store.pane({ instanceId, threadId: thread.id })?.queue ?? [];
+  if (!queue.length || queue.some((item) => item.state === "running")) return false;
+  return queue.some((item) => item.state === "queued" || item.state === "blocked");
+}
+
+/** Rows a folded group keeps visible: work in flight, a reply waiting on you,
+ *  or history you have not read yet. Everything else folds away. */
+function attentionThreads(instanceId: string, group: SessionGroup): Thread[] {
+  return group.active.filter((thread) => isRunning(instanceId, thread)
+    || needsYouCount(instanceId, thread) > 0
+    || unreadCount(instanceId, thread) > 0);
+}
+
+function groupRows(instanceId: string, group: SessionGroup): Thread[] {
+  return isGroupExpanded(`${instanceId}:${group.key}`) ? group.active : attentionThreads(instanceId, group);
+}
+
 function activityStartedAt(instanceId: string, thread: Thread): string | undefined {
   return store.activeTurn({ instanceId, threadId: thread.id })?.startedAt;
 }
@@ -743,10 +766,13 @@ defineExpose({ refresh });
                 </button>
                 </PluginSlot>
 
-                <template v-if="isGroupExpanded(`${instanceId}:${group.key}`)">
-                  <ul class="thread-list">
+                <ul
+                  class="thread-list"
+                  :data-group-key="group.key"
+                  :data-test="isGroupExpanded(`${instanceId}:${group.key}`) ? undefined : 'collapsed-attention'"
+                >
                     <ThreadSidebarRow
-                      v-for="thread in group.active"
+                      v-for="thread in groupRows(instanceId, group)"
                       :key="thread.id"
                       :instance-id="instanceId"
                       :thread="thread"
@@ -759,6 +785,7 @@ defineExpose({ refresh });
                       :unread="unreadCount(instanceId, thread)"
                       :needs-you="needsYouCount(instanceId, thread)"
                       :running="isRunning(instanceId, thread)"
+                      :queued="hasQueuedTurn(instanceId, thread)"
                       :started-at="activityStartedAt(instanceId, thread)"
                       :renaming="renamingKey === threadKey(instanceId, thread)"
                       :rename-draft="renameDraft"
@@ -776,6 +803,7 @@ defineExpose({ refresh });
                     />
                   </ul>
 
+                  <template v-if="isGroupExpanded(`${instanceId}:${group.key}`)">
                   <div v-if="group.archived.length" class="thread-archive-group">
                     <button
                       type="button"
@@ -805,6 +833,7 @@ defineExpose({ refresh });
                         :unread="unreadCount(instanceId, thread)"
                         :needs-you="needsYouCount(instanceId, thread)"
                         :running="isRunning(instanceId, thread)"
+                        :queued="hasQueuedTurn(instanceId, thread)"
                         :started-at="activityStartedAt(instanceId, thread)"
                         :renaming="renamingKey === threadKey(instanceId, thread)"
                         :rename-draft="renameDraft"
@@ -872,6 +901,7 @@ defineExpose({ refresh });
                   :unread="unreadCount(instanceId, entry.thread)"
                   :needs-you="needsYouCount(instanceId, entry.thread)"
                   :running="isRunning(instanceId, entry.thread)"
+                  :queued="hasQueuedTurn(instanceId, entry.thread)"
                   :started-at="activityStartedAt(instanceId, entry.thread)"
                   :renaming="renamingKey === threadKey(instanceId, entry.thread)"
                   :rename-draft="renameDraft"
