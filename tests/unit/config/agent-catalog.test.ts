@@ -7,14 +7,18 @@ import { isLocalAgentBinDriver } from "../../../src/config/local-agent-bin";
 import { resolveRuntimeAgentCommand } from "../../../src/config/resolve-agent-command";
 import type { AppConfig } from "../../../src/config/types";
 
-function cfg(agents: Record<string, { driver: string }>): AppConfig {
+function cfg(agents: Record<string, { driver: string; command?: string; argv?: string[] }>): AppConfig {
   return { agents, workspaces: {} } as unknown as AppConfig;
 }
 
-const registry = createAgentRegistry();
+const registry = createAgentRegistry({ onPath: () => false });
 function catalog(
   config: AppConfig,
-  options: { probe?: (binary: string) => boolean; registry?: typeof registry | null } = {},
+  options: {
+    probe?: (binary: string) => boolean;
+    registry?: typeof registry | null;
+    platform?: NodeJS.Platform;
+  } = {},
 ) {
   return listAgentCatalog(config, { registry, ...options });
 }
@@ -223,11 +227,53 @@ test("antigravity, devin, fast-agent, fx and junie are command-free usable templ
   expect(registry.resolve("junie")).toEqual(["junie", "--acp=true"]);
 });
 
-test("antigravity probes its platform launch binary and fast-agent is builtin via uvx", () => {
-  // acpx launches antigravity through `agy_acp_server.par` (`.exe` on win32).
+test("antigravity is installed when agy or the platform legacy runtime is on PATH", () => {
+  const agyRegistry = createAgentRegistry({ platform: "win32", onPath: (bin) => bin === "agy" });
+  const agy = catalog(cfg({}), {
+    registry: agyRegistry,
+    platform: "win32",
+    probe: (bin) => bin === "agy",
+  });
+  expect(agy.find((e) => e.driver === "antigravity")!.installed).toBe("yes");
+
+  const legacyRegistry = createAgentRegistry({ platform: "win32", onPath: (bin) => bin === "agy_acp_server.exe" });
+  const legacy = catalog(cfg({}), {
+    registry: legacyRegistry,
+    platform: "win32",
+    probe: (bin) => bin === "agy_acp_server.exe",
+  });
+  expect(legacy.find((e) => e.driver === "antigravity")!.installed).toBe("yes");
+
+  const legacyPar = catalog(cfg({}), {
+    registry: createAgentRegistry({ platform: "darwin", onPath: () => false }),
+    platform: "darwin",
+    probe: (bin) => bin === "agy_acp_server.par",
+  });
+  expect(legacyPar.find((e) => e.driver === "antigravity")!.installed).toBe("yes");
+
   const seen: string[] = [];
-  catalog(cfg({}), { probe: (bin) => { seen.push(bin); return false; } });
-  expect(seen).toContain(process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par");
+  const both = catalog(cfg({}), {
+    platform: "win32",
+    probe: (bin) => { seen.push(bin); return true; },
+  });
+  expect(both.find((e) => e.driver === "antigravity")!.installed).toBe("yes");
+  expect(seen.filter((bin) => bin.includes("agy"))).toEqual(["agy"]);
+
+  const none = catalog(cfg({}), { platform: "win32", probe: () => false });
+  expect(none.find((e) => e.driver === "antigravity")!.installed).toBe("unknown");
+
+  const explicit = catalog(
+    cfg({ antigravity: { driver: "antigravity", command: "agy" } }),
+    { platform: "win32", probe: (bin) => bin === "agy_acp_server.exe" },
+  );
+  expect(explicit.find((e) => e.driver === "antigravity")!.installed).toBe("unknown");
+
+  const explicitCustom = catalog(
+    cfg({ antigravity: { driver: "antigravity", command: "custom-agy --acp" } }),
+    { platform: "win32", probe: (bin) => bin === "custom-agy" },
+  );
+  expect(explicitCustom.find((e) => e.driver === "antigravity")!.installed).toBe("yes");
+
   const cat = catalog(cfg({}), { probe: () => false });
   expect(cat.find((e) => e.driver === "fast-agent")!.installed).toBe("builtin");
   for (const [driver, binary] of [

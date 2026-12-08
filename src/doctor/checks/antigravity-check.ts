@@ -3,11 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isExecutableOnPath } from "../../config/local-agent-bin";
 import type { AppConfig } from "../../config/types";
+import { antigravityLegacyBinary } from "../../acp/antigravity";
 import type { DoctorCheckResult } from "../doctor-types";
-const RUNTIME_BINARY_BY_PLATFORM: Record<string, string> = {
-  win32: "agy_acp_server.exe",
-  default: "agy_acp_server.par",
-};
+const PRIMARY_BINARY = "agy";
 const SETTINGS_RELATIVE_PATH = join("antigravity-acp", "settings.json");
 const UNATTENDED_AUTH_TYPES: Record<string, true> = {
   "oauth-personal": true,
@@ -51,15 +49,18 @@ export async function checkAntigravity(options: AntigravityCheckOptions): Promis
     };
   }
   const platform = options.platform ?? process.platform;
-  const binary = RUNTIME_BINARY_BY_PLATFORM[platform] ?? RUNTIME_BINARY_BY_PLATFORM.default!;
+  const legacyBinary = antigravityLegacyBinary(platform);
   const onPath = options.onPath ?? ((name: string) => isExecutableOnPath(name));
   const readSettings = options.readSettings ?? defaultReadSettings;
   const problems: string[] = [];
   const suggestions: string[] = [];
-  if (!onPath(binary)) {
-    problems.push(`ACP runtime executable not found on PATH: ${binary}`);
+  const runtime = onPath(PRIMARY_BINARY)
+    ? `${PRIMARY_BINARY} acp`
+    : onPath(legacyBinary) ? legacyBinary : undefined;
+  if (runtime === undefined) {
+    problems.push(`ACP runtime executable not found on PATH: ${PRIMARY_BINARY} or ${legacyBinary}`);
     suggestions.push(
-      `download the Antigravity ACP runtime for ${platform} from the official ACP registry and put ${binary} on PATH (it is a separate download from the Antigravity IDE/CLI; xacpx does not fetch it)`,
+      `install the Antigravity CLI so ${PRIMARY_BINARY} acp is on PATH, or download the legacy standalone ACP runtime ${legacyBinary} from the official ACP registry and put it on PATH (xacpx does not fetch either)`,
     );
   }
   const home = options.env?.GEMINI_HOME ?? process.env.GEMINI_HOME ?? options.home ?? homedir();
@@ -79,8 +80,8 @@ export async function checkAntigravity(options: AntigravityCheckOptions): Promis
       id,
       label,
       severity: "pass",
-      summary: `ACP runtime on PATH (${binary}) and signed in as ${authType}`,
-      details: [`runtime: ${binary}`, `auth profile: ${settingsPath}`],
+      summary: `ACP runtime on PATH (${runtime}) and signed in as ${authType}`,
+      details: [`runtime: ${runtime}`, `auth profile: ${settingsPath}`],
     };
   }
   return {

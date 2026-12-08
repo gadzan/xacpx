@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 
 import { checkAntigravity } from "../../../src/doctor/checks/antigravity-check";
 import type { AppConfig } from "../../../src/config/types";
@@ -45,8 +46,53 @@ test("passes when the runtime is on PATH and the profile is signed in unattended
     options({ settings: JSON.stringify({ auth: { type: "oauth-personal" } }) }),
   );
   expect(result.severity).toBe("pass");
-  expect(result.summary).toContain("agy_acp_server.par");
+  expect(result.summary).toContain("agy acp");
   expect(result.summary).toContain("oauth-personal");
+  expect(result.details).toContain("runtime: agy acp");
+});
+
+test("only the new agy CLI is enough for the runtime check", async () => {
+  const result = await checkAntigravity(
+    options({
+      onPath: (binary) => binary === "agy",
+      settings: JSON.stringify({ auth: { type: "oauth-personal" } }),
+    }),
+  );
+  expect(result.severity).toBe("pass");
+  expect(result.details).toContain("runtime: agy acp");
+});
+
+test("falls back to the legacy standalone runtime on each platform", async () => {
+  const darwin = await checkAntigravity(
+    options({
+      onPath: (binary) => binary === "agy_acp_server.par",
+      settings: JSON.stringify({ auth: { type: "oauth-personal" } }),
+    }),
+  );
+  expect(darwin.severity).toBe("pass");
+  expect(darwin.details).toContain("runtime: agy_acp_server.par");
+
+  const windows = await checkAntigravity({
+    ...options({
+      onPath: (binary) => binary === "agy_acp_server.exe",
+      settings: JSON.stringify({ auth: { type: "oauth-personal" } }),
+    }),
+    platform: "win32",
+  });
+  expect(windows.severity).toBe("pass");
+  expect(windows.details).toContain("runtime: agy_acp_server.exe");
+});
+
+test("prefers agy acp when both runtimes are installed", async () => {
+  const seen: string[] = [];
+  const result = await checkAntigravity(
+    options({
+      onPath: (binary) => { seen.push(binary); return true; },
+      settings: JSON.stringify({ auth: { type: "oauth-personal" } }),
+    }),
+  );
+  expect(seen).toEqual(["agy"]);
+  expect(result.details).toContain("runtime: agy acp");
 });
 
 test("a missing runtime binary is reported with the download guidance", async () => {
@@ -54,22 +100,24 @@ test("a missing runtime binary is reported with the download guidance", async ()
     options({ onPath: () => false, settings: JSON.stringify({ auth: { type: "oauth-personal" } }) }),
   );
   expect(result.severity).toBe("fail");
-  expect(result.details).toEqual(["ACP runtime executable not found on PATH: agy_acp_server.par"]);
+  expect(result.details).toEqual(["ACP runtime executable not found on PATH: agy or agy_acp_server.par"]);
   expect(result.suggestions?.join(" ")).toContain("official ACP registry");
+  expect(result.suggestions?.join(" ")).toContain("agy acp");
 });
 
-test("POSIX probes the .par, not the .exe", async () => {
+test("POSIX falls back to the .par, not the .exe", async () => {
   const seen: string[] = [];
-  await checkAntigravity(
+  const result = await checkAntigravity(
     options({
       onPath: (binary) => {
         seen.push(binary);
-        return true;
+        return binary === "agy_acp_server.par";
       },
       settings: JSON.stringify({ auth: { type: "oauth-personal" } }),
     }),
   );
-  expect(seen).toEqual(["agy_acp_server.par"]);
+  expect(seen).toEqual(["agy", "agy_acp_server.par"]);
+  expect(result.details).toContain("runtime: agy_acp_server.par");
 });
 
 test("a missing or unreadable profile is reported with the sign-in guidance", async () => {
@@ -111,8 +159,8 @@ test("the profile root is GEMINI_HOME, not HOME", async () => {
     env: { GEMINI_HOME: "/custom/gemini" },
     home: "/should/not/be/used",
   });
-  expect(readPath).toBe("/custom/gemini/antigravity-acp/settings.json");
-  expect(result.details).toContain("auth profile: /custom/gemini/antigravity-acp/settings.json");
+  expect(readPath).toBe(join("/custom/gemini", "antigravity-acp", "settings.json"));
+  expect(result.details).toContain(`auth profile: ${join("/custom/gemini", "antigravity-acp", "settings.json")}`);
 });
 
 // The production caller passes ONLY `{ config }` — no `env`, no `home`. A check
@@ -133,7 +181,7 @@ test("honours GEMINI_HOME from the process environment with no env option", asyn
         return JSON.stringify({ auth: { type: "oauth-personal" } });
       },
     });
-    expect(readPath).toBe("/process/gemini/antigravity-acp/settings.json");
+    expect(readPath).toBe(join("/process/gemini", "antigravity-acp", "settings.json"));
     expect(result.severity).toBe("pass");
   } finally {
     if (previous === undefined) delete process.env.GEMINI_HOME;
@@ -157,7 +205,7 @@ test("an explicit env overrides the process environment", async () => {
         return null;
       },
     });
-    expect(readPath).toBe("/explicit/gemini/antigravity-acp/settings.json");
+    expect(readPath).toBe(join("/explicit/gemini", "antigravity-acp", "settings.json"));
   } finally {
     if (previous === undefined) delete process.env.GEMINI_HOME;
     else process.env.GEMINI_HOME = previous;
