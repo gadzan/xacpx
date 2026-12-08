@@ -157,6 +157,7 @@ onBeforeUnmount(() => {
             ref="input"
             v-model="query"
             data-test="command-palette-input"
+            data-ring="container"
             :placeholder="locale?.startsWith('zh') ? '搜索所有机器上的会话与命令…' : 'Search threads and commands across every machine…'"
             @input="active = 0; clampActive()"
           />

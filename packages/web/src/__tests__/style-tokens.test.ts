@@ -50,3 +50,44 @@ describe("workbench CSS design tokens", () => {
     expect(styleCss).toMatch(/:root,\s*\.dark\s*\{[\s\S]*--accent:\s*rgb\(var\(--c-accent\)\);/);
   });
 });
+
+describe("form field focus treatment", () => {
+  const readSource = (relativePath: string) => readFileSync(join(SRC_ROOT, relativePath), "utf8");
+  const styleCss = readSource("style.css");
+
+  it("never forces the accent halo on form fields", () => {
+    expect(styleCss).not.toMatch(/box-shadow:\s*0 0 0 2px rgb\(var\(--c-accent\)\)\s*!important/);
+  });
+
+  it("clears native and global focus frames on text fields and textareas", () => {
+    expect(styleCss).toMatch(
+      /input:not\(\[type="checkbox"\]\)[\s\S]*?:focus-visible\s*\{[^}]*outline:\s*none;[^}]*box-shadow:\s*none;/,
+    );
+    expect(styleCss).toMatch(/textarea:not\(\[data-ring="container"\]\):focus-visible\s*\{[^}]*outline:\s*none;[^}]*box-shadow:\s*none;/);
+    expect(styleCss).toMatch(/input\[data-ring="container"\]:focus-visible[\s\S]*?\{[^}]*outline:\s*none;[^}]*box-shadow:\s*none;/);
+  });
+
+  it("marks embedded search fields as container-ringed", () => {
+    for (const file of [
+      "components/CommandPalette.vue",
+      "components/ThreadComposer.vue",
+      "components/FilesPanel.vue",
+      "components/SelectMenu.vue",
+      "components/ThreadSidebarRow.vue",
+      "components/MobileSplitSheets.vue",
+      "components/QuickSwitchSheet.vue",
+    ]) {
+      expect(readSource(file), file).toContain('data-ring="container"');
+    }
+  });
+
+  it("keeps core pickers and containers off accent focus frames", () => {
+    for (const file of ["components/AgentPicker.vue", "components/ModelPicker.vue", "views/LoginView.vue"]) {
+      const source = readSource(file);
+      expect(source, file).not.toContain("focus:border-accent");
+      expect(source, file).not.toContain("focus:ring-2");
+    }
+    expect(readSource("components/ThreadComposer.vue")).not.toMatch(/thread-composer-input-frame:focus-within\s*\{[^}]*accent/);
+    expect(readSource("components/FilesPanel.vue")).not.toMatch(/files-search-box:focus-within\s*\{[^}]*accent/);
+  });
+});

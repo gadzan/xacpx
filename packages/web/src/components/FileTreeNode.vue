@@ -190,6 +190,7 @@ defineExpose({ beginRename, closeMenu });
           v-model="inlineName"
           class="files-tree-inline"
           data-test="inline-name"
+          data-ring="container"
           @click.stop
           @keydown.enter.prevent="submitInline"
           @keydown.esc.prevent="cancelInline"
@@ -225,6 +226,7 @@ defineExpose({ beginRename, closeMenu });
           v-model="inlineName"
           class="files-tree-inline"
           data-test="inline-create"
+          data-ring="container"
           :style="{ marginLeft: `${(depth + 1) * 12 + 22}px` }"
           :placeholder="inline === 'dir' ? t('files.menu.newFolder') : t('files.menu.newFile')"
           @keydown.enter.prevent="submitInline"
@@ -399,13 +401,17 @@ defineExpose({ beginRename, closeMenu });
   flex: 1;
   height: 24px;
   padding: 0 6px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--hairline-strong);
   border-radius: 5px;
   outline: none;
   background: var(--raised);
   color: var(--fg);
   font: 12px var(--font-mono);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.files-tree-inline:focus,
+.files-tree-inline:focus-visible {
+  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+  box-shadow: none;
 }
 .files-tree-create {
   padding: 3px 4px 3px 0;

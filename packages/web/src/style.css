@@ -443,22 +443,36 @@ a:focus-visible, button:focus-visible,
   border-radius: 6px;
 }
 
-/* Form-field focus: 2px solid accent ring (redesign PR2 §3.3 — inputs no longer
-   carry a static border, so border-color alone would be invisible). Authoritative
-   override so per-component `focus-visible:ring-*` utilities can't thin or tint it.
-   Solid accent keeps the indicator ≥3:1 against bg/raised (WCAG 1.4.11 / 2.4.7).
-   Matches the composer's focus-within:ring-2 ring-accent. Buttons/links still use
-   the branded double-ring rule above.
-   Opt-out: fields marked data-ring="container" sit transparently inside a card
-   that draws its own focus-within ring (composer, command palette), so they
-   must not paint a second, square ring inside the rounded container.
-   Invalid fields (aria-invalid="true") opt out too: they paint their own
-   `focus-visible:ring-2 focus-visible:ring-danger` so focus keeps the error color. */
-input:not([data-ring="container"]):not([aria-invalid="true"]):focus-visible,
-textarea:not([data-ring="container"]):not([aria-invalid="true"]):focus-visible,
-select:not([data-ring="container"]):not([aria-invalid="true"]):focus-visible {
+/* Text fields draw no frame of their own: an editable box should look like
+   paper, not a control with a blue halo. Bordered fields get a quiet neutral
+   edge instead, and containers (composer, command palette, search boxes) draw
+   the only visible focus feedback for the fields embedded inside them.
+   Checkboxes, radios, buttons, and ranges keep their component treatment. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="range"]):not([data-ring="container"]):focus,
+input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="range"]):not([data-ring="container"]):focus-visible,
+textarea:not([data-ring="container"]):focus,
+textarea:not([data-ring="container"]):focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgb(var(--c-accent)) !important;
+  box-shadow: none;
+  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+}
+
+/* Embedded fields sit transparently inside a container that owns the focus
+   feedback, so they must not paint another frame inside it. */
+input[data-ring="container"]:focus,
+input[data-ring="container"]:focus-visible,
+textarea[data-ring="container"]:focus,
+textarea[data-ring="container"]:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Selects keep a quiet one-pixel indicator instead of the old accent halo. */
+select:focus,
+select:focus-visible {
+  outline: 1px solid var(--hairline-strong);
+  outline-offset: 1px;
+  box-shadow: none;
 }
 
 /* Live run-dot: a soft emerald halo that breathes. The old 5px spread read as a

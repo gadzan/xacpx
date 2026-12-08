@@ -678,8 +678,8 @@ onMounted(() => { void loadPlugins(); });
   font: 11px var(--font-mono);
 }
 .git-create input:focus {
-  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+  box-shadow: none;
 }
 .git-create-row {
   display: flex;

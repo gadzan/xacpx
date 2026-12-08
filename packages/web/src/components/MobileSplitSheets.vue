@@ -63,7 +63,7 @@ function pick(scope: ThreadScope): void {
 
     <section class="split-add">
       <h3>{{ zh ? "添加分页" : "Add page" }}</h3>
-      <label class="split-search"><Search :size="15" /><input v-model="query" type="search" data-test="mobile-split-add-search" :placeholder="zh ? '搜索会话或机器…' : 'Search conversations or machines…'" /></label>
+      <label class="split-search"><Search :size="15" /><input v-model="query" type="search" data-test="mobile-split-add-search" data-ring="container" :placeholder="zh ? '搜索会话或机器…' : 'Search conversations or machines…'" /></label>
       <button v-for="row in filtered" :key="scopeKey(row.scope)" type="button" data-test="mobile-split-add-pick" @click="pick(row.scope)">
         <AgentIcon :driver="row.driver" :title="row.title" :size="16" />
         <span><strong>{{ row.title }}</strong><small>{{ row.instanceName }}</small></span>
@@ -87,7 +87,8 @@ function pick(scope: ThreadScope): void {
 .split-current { flex: none !important; color: var(--accent); font-size: 0.625rem; font-weight: 700; text-transform: uppercase; }
 .split-close { display: grid; width: 2.75rem; height: 2.75rem; flex: none; place-items: center; border: 0; border-radius: 0.5rem; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .split-close:hover { color: var(--danger); }
-.split-search { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin: 0.25rem 0 0.375rem; padding: 0 0.625rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg-muted); }
+.split-search { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin: 0.25rem 0 0.375rem; padding: 0 0.625rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg-muted); transition: border-color var(--dur-base) var(--ease); }
+.split-search:focus-within { border-color: color-mix(in srgb, var(--fg) 30%, var(--border)); }
 .split-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; }
 .split-add > button { display: flex; align-items: center; gap: 0.625rem; width: 100%; min-height: 3rem; padding: 0.5rem; border: 0; border-radius: 0.5rem; background: transparent; color: var(--fg); text-align: left; font: inherit; cursor: pointer; }
 .split-add > button:hover { background: var(--bg); }

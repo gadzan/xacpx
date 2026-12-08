@@ -66,6 +66,11 @@ export const editorTheme: Extension = EditorView.theme({
     borderRadius: "5px",
     padding: "3px 6px",
   },
+  ".cm-panel.cm-search input[type=text]:focus, .cm-panel.cm-search input[type=text]:focus-visible": {
+    outline: "none",
+    boxShadow: "none",
+    borderColor: "color-mix(in srgb, var(--fg) 32%, var(--border))",
+  },
   ".cm-panel.cm-search button": {
     backgroundColor: "var(--raised)",
     color: "var(--fg)",

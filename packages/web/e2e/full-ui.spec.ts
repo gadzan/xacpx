@@ -25,6 +25,30 @@ async function openThread(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
 }
 
+test("keeps focus off the accent halo for search and composer fields", async ({ page }) => {
+  await boot(page);
+  await openThread(page);
+
+  await page.getByTestId("workbench-command-open").click();
+  const palette = page.getByTestId("command-palette-input");
+  await expect(palette).toBeVisible();
+  await palette.focus();
+  expect(await palette.getAttribute("data-ring")).toBe("container");
+  expect(await palette.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { boxShadow: style.boxShadow, outlineStyle: style.outlineStyle };
+  })).toEqual({ boxShadow: "none", outlineStyle: "none" });
+  await page.keyboard.press("Escape");
+
+  const composer = page.getByTestId("thread-composer-text");
+  await composer.focus();
+  expect(await composer.getAttribute("data-ring")).toBe("container");
+  expect(await composer.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { boxShadow: style.boxShadow, outlineStyle: style.outlineStyle };
+  })).toEqual({ boxShadow: "none", outlineStyle: "none" });
+});
+
 test("runs a plugin command and replaces/restores the inbox surface", async ({ page, hub }) => {
   hub.enablePlugin("full-ui");
   await boot(page);

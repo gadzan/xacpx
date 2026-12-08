@@ -117,6 +117,7 @@ const actionsKey = computed(() => [
         :value="renameDraft"
         class="thread-rename"
         data-test="thread-rename-input"
+        data-ring="container"
         @click.stop
         @input="emit('renameUpdate', ($event.target as HTMLInputElement).value)"
         @keydown.enter.prevent="emit('renameCommit')"
@@ -261,13 +262,19 @@ const actionsKey = computed(() => [
 .thread-rename {
   min-width: 0;
   width: 100%;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--hairline-strong);
   border-radius: 0.25rem;
+  outline: none;
   background: var(--bg);
   color: var(--fg);
   padding: 0.125rem 0.25rem;
   font: inherit;
   font-size: 0.8125rem;
+}
+.thread-rename:focus,
+.thread-rename:focus-visible {
+  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+  box-shadow: none;
 }
 .thread-row-actions {
   display: none;
