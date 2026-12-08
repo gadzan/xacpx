@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, Brain, ChevronDown } from "lucide-vue-next";
+import { Check, ChevronDown, Monitor, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
 import { extractEffortOptions } from "./capabilities";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
+import AgentIcon from "../components/AgentIcon.vue";
 import ModelPicker from "../components/ModelPicker.vue";
 import SelectMenu, { type SelectGroup } from "../components/SelectMenu.vue";
 import MobileSheet from "../components/MobileSheet.vue";
@@ -39,9 +40,11 @@ const selectedAgent = ref(props.agent);
 const probedAgent = ref(props.agent);
 const selectedModel = ref(props.model ?? "");
 const selectedEffort = ref(props.effort ?? "");
-const agents = ref<AgentOption[]>([]);
+const agents = ref<AgentOption[]>(props.store.data.remoteAgents[props.executionInstanceId] ?? []);
 const models = ref<Array<{ modelId: string; name?: string }>>([]);
 const efforts = ref<string[]>([]);
+const query = ref("");
+const needle = computed(() => query.value.trim().toLowerCase());
 const modelCandidates = computed(() => agents.value.find((agent) => agent.name === selectedAgent.value)?.modelCandidates ?? []);
 const effortGroups = computed<SelectGroup[]>(() => [{
   options: [
@@ -65,6 +68,47 @@ const label = computed(() => {
   if (selectedEffort.value) parts.push(selectedEffort.value);
   return parts.join(" · ");
 });
+
+function modelShortName(modelId: string, name?: string): string {
+  const id = modelId.trim();
+  const named = name?.trim();
+  return named && named !== id ? named : id.slice(id.lastIndexOf("/") + 1) || id;
+}
+
+const selectedModelLabel = computed(() => {
+  if (!selectedModel.value) return "";
+  return modelShortName(selectedModel.value, models.value.find((model) => model.modelId === selectedModel.value)?.name);
+});
+const triggerDriver = computed(() =>
+  agents.value.find((agent) => agent.name === selectedAgent.value)?.driver
+  || selectedAgent.value
+  || props.agent,
+);
+const triggerLabel = computed(() => selectedModelLabel.value || selectedAgent.value || props.agent);
+const selectedEffortLabel = computed(() => selectedEffort.value);
+const effortValues = computed(() => ["", ...efforts.value]);
+
+const mobileModels = computed(() => {
+  const matches = (id: string, name?: string) => !needle.value
+    || id.toLowerCase().includes(needle.value)
+    || (name ?? "").toLowerCase().includes(needle.value);
+  const detected = models.value
+    .filter((model) => matches(model.modelId, model.name))
+    .map((model) => ({
+      id: model.modelId,
+      label: modelShortName(model.modelId, model.name),
+      detail: model.name && model.name.trim() !== model.modelId && model.modelId.includes("/") ? model.modelId : "",
+    }));
+  const known = new Set(models.value.map((model) => model.modelId));
+  const suggested = modelCandidates.value
+    .filter((candidate) => !known.has(candidate) && matches(candidate, candidate))
+    .map((candidate) => ({ id: candidate, label: modelShortName(candidate), detail: candidate }));
+  return { detected, suggested };
+});
+const mobileModelsEmpty = computed(() =>
+  mobileModels.value.detected.length === 0 && mobileModels.value.suggested.length === 0,
+);
+const showDefaultModel = computed(() => !needle.value || t("defaultOption").toLowerCase().includes(needle.value));
 
 const changed = computed(() => machine.value !== props.executionInstanceId
   || selectedAgent.value !== props.agent
@@ -188,6 +232,7 @@ async function openPanel(): Promise<void> {
   probedAgent.value = props.agent;
   selectedModel.value = props.model ?? "";
   selectedEffort.value = props.effort ?? "";
+  query.value = "";
   open.value = true;
   if (!props.store.data.remoteInstances.length) {
     await props.store.loadRemoteInstances(true).catch(() => {});
@@ -222,6 +267,14 @@ function apply(): void {
   });
   open.value = false;
 }
+
+function selectModel(modelId: string): void {
+  selectedModel.value = modelId;
+}
+
+function selectEffort(value: string): void {
+  selectedEffort.value = value;
+}
 </script>
 
 <template>
@@ -232,11 +285,13 @@ function apply(): void {
       class="thread-switch-trigger"
       data-test="thread-switch-trigger"
       :aria-expanded="open"
+      :title="label"
       @click="openPanel"
     >
-      <Brain :size="14" class="thread-switch-icon" aria-hidden="true" />
-      <span>{{ label }}</span>
-      <ChevronDown :size="14" />
+      <AgentIcon :driver="triggerDriver" :size="14" class="thread-switch-icon" />
+      <span class="thread-switch-model">{{ triggerLabel }}</span>
+      <span v-if="selectedEffortLabel" class="thread-switch-effort-badge">{{ selectedEffortLabel }}</span>
+      <ChevronDown :size="14" class="thread-switch-chevron" />
     </button>
 
     <MobileSheet
@@ -246,45 +301,157 @@ function apply(): void {
       :locale="locale"
       @close="closePanel()"
     >
-      <div class="thread-switch-panel is-sheet" data-test="thread-switch-panel">
-        <label class="thread-switch-field">
-          <span>{{ t('executionMachine') }}</span>
-          <select
-            data-test="thread-switch-machine"
-            :value="machine"
-            :disabled="loading"
-            @change="chooseMachine(($event.target as HTMLSelectElement).value)"
+      <div class="thread-switch-panel is-sheet thread-switch-mobile-picker" data-test="thread-switch-panel">
+        <div class="thread-switch-mobile-search">
+          <Search :size="16" class="thread-switch-mobile-search-icon" aria-hidden="true" />
+          <input
+            v-model="query"
+            type="search"
+            data-test="thread-switch-model-search"
+            data-sheet-initial-focus
+            autocomplete="off"
+            :placeholder="t('filterOptions')"
+            :aria-label="t('filterOptions')"
+          />
+          <button
+            type="button"
+            data-test="model-picker-refresh"
+            :aria-label="t('refreshModels')"
+            :title="t('refreshModels')"
+            :disabled="loading || refreshing"
+            @click="refreshRuntime(true)"
           >
-            <option v-for="id in machines" :key="id" :value="id" :title="id">{{ displayInstanceName(props.store, id) }}</option>
-          </select>
-        </label>
-
-        <div class="thread-switch-field">
-          <span>{{ t('agent') }}</span>
-          <AgentPicker :model-value="selectedAgent" :agents="agents" :loading="loading" data-test="thread-switch-agent" :locale="locale" @update:model-value="selectedAgent = $event" @select="chooseAgent" @commit="chooseAgent" />
+            <RefreshCw :size="15" :class="refreshing ? 'is-spinning' : ''" />
+          </button>
         </div>
 
-        <div class="thread-switch-field">
-          <span>{{ t('model') }}</span>
-          <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" :refreshing="refreshing" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime(true)" />
-        </div>
+        <section v-if="machines.length" class="thread-switch-mobile-section" data-test="thread-switch-machine">
+          <h3>{{ t('executionMachine') }}</h3>
+          <div class="thread-switch-mobile-pills">
+            <button
+              v-for="id in machines"
+              :key="id"
+              type="button"
+              :data-machine-id="id"
+              :aria-pressed="machine === id"
+              :class="{ 'is-selected': machine === id }"
+              :disabled="loading"
+              @click="chooseMachine(id)"
+            >
+              <Monitor :size="14" aria-hidden="true" />
+              <span>{{ displayInstanceName(props.store, id) }}</span>
+              <Check v-if="machine === id" :size="14" aria-hidden="true" />
+            </button>
+          </div>
+        </section>
 
-        <div class="thread-switch-field">
-          <span>{{ t('effort') }}</span>
-          <SelectMenu v-if="efforts.length" v-model="selectedEffort" :groups="effortGroups" data-test="thread-switch-effort" :aria-label="t('effort')" />
-          <input v-else v-model="selectedEffort" data-test="thread-switch-effort" :placeholder="t('defaultOption')" />
-        </div>
+        <section class="thread-switch-mobile-section" data-test="thread-switch-agent">
+          <h3>{{ t('agent') }}</h3>
+          <div class="thread-switch-mobile-pills thread-switch-mobile-agents">
+            <button
+              v-for="agent in agents"
+              :key="agent.name"
+              type="button"
+              :data-agent-name="agent.name"
+              :aria-pressed="selectedAgent === agent.name"
+              :class="{ 'is-selected': selectedAgent === agent.name }"
+              :disabled="loading"
+              @click="chooseAgent(agent.name)"
+            >
+              <AgentIcon :driver="agent.driver" :size="16" />
+              <span>{{ agent.name }}</span>
+              <Check v-if="selectedAgent === agent.name" :size="14" aria-hidden="true" />
+            </button>
+            <span v-if="!agents.length && loading" class="thread-switch-mobile-muted">{{ t('probingModels') }}</span>
+          </div>
+        </section>
+
+        <section class="thread-switch-mobile-section" data-test="thread-switch-model">
+          <h3>{{ t('model') }}</h3>
+          <div class="thread-switch-mobile-list">
+            <button
+              v-if="showDefaultModel"
+              type="button"
+              data-test="model-option"
+              :data-model-id="''"
+              :aria-pressed="selectedModel === ''"
+              :class="{ 'is-selected': selectedModel === '' }"
+              @click="selectModel('')"
+            >
+              <span class="thread-switch-mobile-row-main">
+                <span class="thread-switch-mobile-row-title">{{ t('defaultOption') }}</span>
+              </span>
+              <Check v-if="selectedModel === ''" :size="16" aria-hidden="true" />
+            </button>
+            <button
+              v-for="row in mobileModels.detected"
+              :key="row.id"
+              type="button"
+              data-test="model-option"
+              :data-model-id="row.id"
+              :aria-pressed="selectedModel === row.id"
+              :class="{ 'is-selected': selectedModel === row.id }"
+              @click="selectModel(row.id)"
+            >
+              <span class="thread-switch-mobile-row-main">
+                <span class="thread-switch-mobile-row-title">{{ row.label }}</span>
+                <span v-if="row.detail" class="thread-switch-mobile-row-detail">{{ row.detail }}</span>
+              </span>
+              <Check v-if="selectedModel === row.id" :size="16" aria-hidden="true" />
+            </button>
+            <p v-if="mobileModels.suggested.length" class="thread-switch-mobile-caption">{{ t('modelCandidates') }}</p>
+            <button
+              v-for="row in mobileModels.suggested"
+              :key="row.id"
+              type="button"
+              data-test="model-option"
+              :data-model-id="row.id"
+              :aria-pressed="selectedModel === row.id"
+              :class="{ 'is-selected': selectedModel === row.id }"
+              @click="selectModel(row.id)"
+            >
+              <span class="thread-switch-mobile-row-main">
+                <span class="thread-switch-mobile-row-title">{{ row.label }}</span>
+                <span class="thread-switch-mobile-row-detail">{{ row.detail }}</span>
+              </span>
+              <Check v-if="selectedModel === row.id" :size="16" aria-hidden="true" />
+            </button>
+            <p v-if="loading" class="thread-switch-mobile-muted">{{ t('probingModels') }}</p>
+            <p v-else-if="mobileModelsEmpty" class="thread-switch-mobile-muted">{{ t('noModelMatches') }}</p>
+          </div>
+        </section>
+
+        <section v-if="efforts.length" class="thread-switch-mobile-section" data-test="thread-switch-effort">
+          <h3>{{ t('effort') }}</h3>
+          <div class="thread-switch-mobile-segments">
+            <button
+              v-for="value in effortValues"
+              :key="value || 'default'"
+              type="button"
+              data-test="effort-option"
+              :data-value="value"
+              :data-selected="selectedEffort === value ? value : undefined"
+              :aria-pressed="selectedEffort === value"
+              :class="{ 'is-selected': selectedEffort === value }"
+              @click="selectEffort(value)"
+            >
+              {{ value || t('defaultOption') }}
+            </button>
+          </div>
+        </section>
 
         <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
-        <button
-          type="button"
-          class="thread-switch-apply"
-          data-test="thread-switch-apply"
-          :disabled="loading || !selectedAgent || !changed"
-          @click="apply"
-        >
-          <Check :size="14" /> {{ t('switchApply') }}
-        </button>
+        <div class="thread-switch-mobile-footer">
+          <button
+            type="button"
+            class="thread-switch-apply"
+            data-test="thread-switch-apply"
+            :disabled="loading || !selectedAgent || !changed"
+            @click="apply"
+          >
+            <Check :size="14" /> {{ t('switchApply') }}
+          </button>
+        </div>
       </div>
     </MobileSheet>
 
@@ -359,13 +526,32 @@ function apply(): void {
 }
 .thread-switch-icon {
   flex: none;
-  color: var(--accent);
 }
-.thread-switch-trigger span {
+.thread-switch-model {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+}
+.thread-switch-effort-badge {
+  flex: none;
+  max-width: 4.25rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fill-track);
+  color: var(--fg-muted);
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.625rem;
+  font-weight: 650;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.thread-switch-chevron {
+  flex: none;
+  color: var(--fg-muted);
 }
 .thread-switch-trigger:hover {
   color: var(--fg);
@@ -446,7 +632,8 @@ function apply(): void {
 @media (max-width: 1023px) {
   .thread-switch-trigger {
     min-height: 2rem;
-    max-width: min(10rem, 42vw);
+    max-width: min(9rem, 38vw);
+    padding: 0 0.3125rem;
   }
   .thread-switch-panel.is-sheet .thread-switch-field select,
   .thread-switch-panel.is-sheet .thread-switch-field input {
@@ -457,5 +644,213 @@ function apply(): void {
     min-height: 2.75rem;
     margin-top: 0.25rem;
   }
+}
+
+.thread-switch-mobile-picker {
+  display: grid;
+  gap: 0.875rem;
+  padding: 0 0.25rem 0.25rem;
+  color: var(--fg);
+  font-size: 0.8125rem;
+}
+.thread-switch-mobile-search {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0 -0.25rem;
+  padding: 0.375rem 0.25rem 0.5rem;
+  background: linear-gradient(var(--surface) 82%, transparent);
+}
+.thread-switch-mobile-search-icon {
+  flex: none;
+  color: var(--fg-muted);
+}
+.thread-switch-mobile-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.75rem;
+  outline: none;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0 0.625rem;
+  font: inherit;
+}
+.thread-switch-mobile-search input:focus {
+  border-color: var(--hairline-strong);
+}
+.thread-switch-mobile-search button {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--hairline);
+  border-radius: 0.75rem;
+  background: var(--bg);
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-switch-mobile-search button:disabled {
+  opacity: 0.45;
+}
+.thread-switch-mobile-search button:hover:not(:disabled) {
+  color: var(--fg);
+}
+.thread-switch-mobile-search .is-spinning {
+  animation: thread-switch-spin 900ms linear infinite;
+}
+.thread-switch-mobile-section {
+  display: grid;
+  min-width: 0;
+  gap: 0.375rem;
+}
+.thread-switch-mobile-section h3 {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.thread-switch-mobile-pills,
+.thread-switch-mobile-segments {
+  display: flex;
+  min-width: 0;
+  gap: 0.375rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.thread-switch-mobile-pills::-webkit-scrollbar,
+.thread-switch-mobile-segments::-webkit-scrollbar {
+  display: none;
+}
+.thread-switch-mobile-pills button {
+  display: inline-flex;
+  min-height: 2.25rem;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0 0.625rem;
+  font: inherit;
+  cursor: pointer;
+}
+.thread-switch-mobile-pills button.is-selected {
+  border-color: var(--hairline-strong);
+  background: var(--fill-strong);
+}
+.thread-switch-mobile-pills button:disabled {
+  opacity: 0.55;
+}
+.thread-switch-mobile-agents button {
+  max-width: 11rem;
+}
+.thread-switch-mobile-agents button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-switch-mobile-list {
+  display: grid;
+  min-width: 0;
+  gap: 0.125rem;
+}
+.thread-switch-mobile-list > button {
+  display: flex;
+  width: 100%;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: 0.625rem;
+  background: transparent;
+  color: var(--fg);
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.thread-switch-mobile-list > button:hover {
+  background: var(--fill-hover);
+}
+.thread-switch-mobile-list > button.is-selected {
+  background: var(--fill-strong);
+  font-weight: 600;
+}
+.thread-switch-mobile-row-main {
+  display: grid;
+  min-width: 0;
+  gap: 0.0625rem;
+}
+.thread-switch-mobile-row-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-switch-mobile-row-detail {
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-switch-mobile-caption {
+  margin: 0.375rem 0 0;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+.thread-switch-mobile-muted {
+  margin: 0.25rem 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-switch-mobile-segments button {
+  min-height: 2.25rem;
+  flex: none;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.thread-switch-mobile-segments button.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  color: var(--fg);
+  font-weight: 600;
+}
+.thread-switch-mobile-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 -0.25rem;
+  padding: 0.5rem 0.25rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(transparent, var(--surface) 22%);
+}
+.thread-switch-mobile-footer .thread-switch-apply {
+  width: 100%;
+  min-height: 2.75rem;
+}
+@keyframes thread-switch-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-switch-mobile-search .is-spinning { animation: none; }
 }
 </style>

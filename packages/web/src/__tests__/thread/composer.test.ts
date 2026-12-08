@@ -242,10 +242,13 @@ describe("ThreadComposer surface", () => {
     try {
       const surface = wrapper.get('[data-test="composer-surface"]');
       expect(surface.classes()).toContain("rounded-3xl");
+      expect(surface.classes()).toContain("is-mobile-resting");
       const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      textarea.element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       await textarea.trigger("focus");
       await nextTick();
       expect(surface.classes()).toContain("rounded-2xl");
+      expect(surface.classes()).not.toContain("is-mobile-resting");
       await textarea.trigger("blur");
       await nextTick();
       expect(surface.classes()).toContain("rounded-3xl");
@@ -257,6 +260,70 @@ describe("ThreadComposer surface", () => {
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
       window.dispatchEvent(new Event("resize"));
     }
+  });
+
+  it("keeps the mobile card open while a toolbar control takes the tap", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+      slots: { controls: '<button data-test="switch-probe">switch</button>' },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      expect(surface.classes()).toContain("is-mobile-resting");
+
+      // The resting send button must not reflow the pill under the pointer.
+      await wrapper.get('[data-test="thread-composer-send"]').trigger("pointerdown");
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+
+      await textarea.trigger("focus");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+      wrapper.get('[data-test="switch-probe"]').element.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await textarea.trigger("blur");
+      await nextTick();
+      expect(surface.classes()).not.toContain("is-mobile-resting");
+
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      await nextTick();
+      expect(surface.classes()).toContain("is-mobile-resting");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("ignores a desktop card preference on the mobile resting pill", () => {
+    const originalWidth = window.innerWidth;
+    localStorage.setItem(COMPOSER_EXPANDED_KEY, "1");
+    localStorage.setItem(COMPOSER_HEIGHT_KEY, "260");
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      expect(surface.classes()).toContain("is-mobile-resting");
+      expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).style.height).not.toBe("260px");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("declares the 54px mobile pill, 30px radius, and folded tool row", () => {
+    const source = readFileSync(`${process.cwd()}/src/components/ThreadComposer.vue`, "utf8");
+    expect(source).toMatch(/\.thread-composer-surface \{[\s\S]*?border-radius: 30px;/);
+    expect(source).toContain("height: 3.25rem !important;");
+    expect(source).toMatch(/\.thread-composer-surface\.is-mobile-resting \.thread-composer-actions \{[\s\S]*?position: absolute;/);
+    expect(source).toMatch(/\.thread-composer-surface\.is-mobile-resting \.thread-composer-leading-tools > :not\(\[data-test="thread-composer-attach"\]\),/);
   });
 
   it("keeps Send available while streaming once there is a draft", async () => {
