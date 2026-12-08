@@ -474,15 +474,18 @@ describe("ThreadComposer queue strip", () => {
           threadId: "t1",
           turnId: "turn-q",
           kind: "member-turn",
+          memberId: "m1",
           state: "queued",
           dependsOn: [],
           attempt: 0,
           revision: 1,
         }],
+        members: [{ id: "m1", name: "Reviewer" }],
         events: [makeEvent("t1", 1, { turnId: "turn-q", payload: { text: "Queued prompt", role: "user" } })],
       },
     });
     expect(wrapper.get('[data-test="queue-strip"]').text()).toContain("Queued prompt");
+    expect(wrapper.get('[data-test="queue-strip"]').get('.queue-member').text()).toBe("Reviewer");
     await wrapper.get('[data-test="queue-strip"]').get('[data-test="queue-cancel"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "turns.queue.cancel")?.input).toMatchObject({

@@ -901,6 +901,7 @@ onBeforeUnmount(() => {
         v-if="queue?.length"
         :items="queue"
         :events="events ?? []"
+        :members="members"
         :locale="locale === 'zh' ? 'zh' : 'en'"
         @cancel="cancelQueued"
       />

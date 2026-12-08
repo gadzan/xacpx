@@ -156,6 +156,7 @@ const overrideContextKey = computed(() => [
       </div>
 
       <div class="thread-header-actions">
+        <div class="thread-header-controls">
         <ThreadSwitchControl
           v-if="adapter.capabilities.switchTarget && targetAgent"
           :store="store"
@@ -188,6 +189,8 @@ const overrideContextKey = computed(() => [
           <Gauge :size="15" />
           <span v-if="usagePercent" data-test="thread-usage-percent">{{ usagePercent }}</span>
         </button>
+        </div>
+        <div class="thread-header-tools">
         <button
           v-if="adapter.capabilities.persona"
           type="button"
@@ -271,6 +274,7 @@ const overrideContextKey = computed(() => [
           @click="emit('archive', !archived)"
         ><Archive :size="16" /></button>
         <PluginSlot name="pane.header.actions" :context="{ scope, thread: thread ?? undefined }" />
+        </div>
       </div>
     </div>
 
@@ -290,9 +294,9 @@ const overrideContextKey = computed(() => [
 
 <style scoped>
 .thread-header {
-  border-bottom: 1px solid var(--border);
-  padding: 0.5rem 0.875rem;
-  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+  padding: 0.4375rem 0.875rem;
+  background: transparent;
 }
 .thread-header-main {
   display: flex;
@@ -320,7 +324,7 @@ const overrideContextKey = computed(() => [
   min-width: 0;
 }
 .thread-header-avatar {
-  --avatar-ring: rgb(var(--c-surface));
+  --avatar-ring: var(--raised);
 }
 .thread-header-kind {
   border-radius: 999px;
@@ -359,6 +363,10 @@ const overrideContextKey = computed(() => [
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+.thread-header-controls,
+.thread-header-tools {
+  display: contents;
+}
 .thread-header-button {
   display: inline-flex;
   align-items: center;
@@ -377,7 +385,7 @@ const overrideContextKey = computed(() => [
 }
 .thread-header-button:hover {
   color: var(--fg);
-  background: var(--surface-2);
+  background: var(--fill-hover);
 }
 .thread-header-button:focus-visible {
   outline: 2px solid var(--accent);
@@ -407,13 +415,77 @@ const overrideContextKey = computed(() => [
 .thread-header-usage[data-source="trace"] {
   color: var(--fg-muted);
 }
-@media (max-width: 640px) {
+@media (max-width: 1023px) {
+  .thread-header {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.375rem 0.75rem;
+  }
   .thread-header-main {
-    align-items: flex-start;
-    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: center;
+    flex-direction: row;
+  }
+  /* MobileSessionBar already owns the title in this range. Keep the heading
+     in the DOM for a11y and text-based E2E assertions, but remove the row. */
+  .thread-header-title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .thread-header-description {
+    display: none;
   }
   .thread-header-actions {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
     justify-content: flex-start;
+  }
+  .thread-header-controls {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+    align-items: center;
+    gap: 0.125rem;
+  }
+  .thread-header-controls :deep(.thread-switch-trigger) {
+    max-width: min(10rem, 42vw);
+  }
+  .thread-header-tools {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .thread-header-tools::-webkit-scrollbar {
+    display: none;
+  }
+  .thread-header-topics {
+    flex: 0 0 auto;
+    max-width: min(9rem, 38%);
+    min-width: 0;
+    margin-top: 0;
+  }
+  .thread-header-topics :deep(.topic-switcher-trigger) {
+    max-width: 100%;
+  }
+  .thread-header-button {
+    min-width: 2rem;
+    min-height: 2rem;
   }
 }
 </style>

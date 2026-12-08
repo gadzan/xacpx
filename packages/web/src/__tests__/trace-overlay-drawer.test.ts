@@ -1,5 +1,6 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import TraceOverlayDrawer from "../components/TraceOverlayDrawer.vue";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient, makeInteraction, makeThread, makeTurn } from "./thread/helpers";
@@ -52,6 +53,26 @@ function mountDrawer(handlers: Parameters<typeof fakeClient>[0], thread = makeTh
 
 function query<T extends Element = HTMLElement>(selector: string): T | null {
   return document.body.querySelector<T>(selector);
+}
+
+function threadEvent(seq: number, kind: "trace" | "lifecycle"): RealtimeEvent {
+  return {
+    type: "thread.event",
+    instanceId: "i1",
+    threadId: "t1",
+    seq,
+    event: {
+      id: `event-${seq}`,
+      threadId: "t1",
+      seq,
+      kind,
+      turnId: "turn-1",
+      payload: kind === "trace"
+        ? { stream: { type: "prompt.segment", text: "working" } }
+        : { action: "turn.started" },
+      createdAt: "2026-12-04T00:00:00.000Z",
+    },
+  };
 }
 
 describe("TraceOverlayDrawer", () => {
@@ -256,5 +277,65 @@ describe("TraceOverlayDrawer", () => {
     });
     await flushPromises();
     expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBeGreaterThan(before);
+  });
+
+  it("coalesces a streaming trace burst into one leading and one trailing reload", async () => {
+    vi.useFakeTimers();
+    const { fake, wrapper } = mountDrawer({ "plugin.trace.runDetail": () => detail() });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const before = fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length;
+
+      for (let seq = 1; seq <= 12; seq += 1) fake.emit(threadEvent(seq, "trace"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBe(before + 1);
+
+      await vi.advanceTimersByTimeAsync(249);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBe(before + 1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBe(before + 2);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes lifecycle events immediately", async () => {
+    const { fake, wrapper } = mountDrawer({ "plugin.trace.runDetail": () => detail() });
+    await flushPromises();
+    const before = fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length;
+
+    fake.emit(threadEvent(1, "lifecycle"));
+    await flushPromises();
+
+    expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBe(before + 1);
+    wrapper.unmount();
+  });
+
+  it("drops a pending trailing reload when the drawer closes", async () => {
+    vi.useFakeTimers();
+    const { fake, wrapper } = mountDrawer({ "plugin.trace.runDetail": () => detail() });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      fake.emit(threadEvent(1, "trace"));
+      fake.emit(threadEvent(2, "trace"));
+      await vi.advanceTimersByTimeAsync(0);
+      const leading = fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length;
+
+      await wrapper.setProps({ open: false });
+      await wrapper.setProps({ open: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const reopened = fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length;
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBe(reopened);
+      expect(reopened).toBeGreaterThan(leading);
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
   });
 });
