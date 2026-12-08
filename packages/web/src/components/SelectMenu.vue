@@ -132,13 +132,14 @@ onBeforeUnmount(() => {
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
-      <div v-if="showSearch" class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2">
+      <div v-if="showSearch" class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong">
         <Search :size="14" class="shrink-0 text-fg-muted" />
         <input
           ref="search"
           v-model="query"
           type="search"
           data-test="select-menu-search"
+          data-ring="container"
           :aria-label="ariaLabel"
           :placeholder="ariaLabel"
           autocomplete="off"

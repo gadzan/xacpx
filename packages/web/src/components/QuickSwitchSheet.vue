@@ -54,7 +54,7 @@ function pick(scope: ThreadScope): void {
   <MobileSheet :title="zh ? '快速切换' : 'Quick switch'" test-id="quick-switch-sheet" :locale="locale" @close="emit('close')">
     <label class="quick-search">
       <Search :size="16" aria-hidden="true" />
-      <input v-model="query" type="search" data-test="quick-switch-search" :placeholder="zh ? '搜索会话、类型或机器…' : 'Search conversations, kind or machine…'" />
+      <input v-model="query" type="search" data-test="quick-switch-search" data-ring="container" :placeholder="zh ? '搜索会话、类型或机器…' : 'Search conversations, kind or machine…'" />
     </label>
 
     <section v-if="filteredRecent.length" class="quick-section">
@@ -79,7 +79,8 @@ function pick(scope: ThreadScope): void {
 </template>
 
 <style scoped>
-.quick-search { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin: 0.25rem 0.375rem 0.5rem; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); color: var(--fg-muted); }
+.quick-search { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin: 0.25rem 0.375rem 0.5rem; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); color: var(--fg-muted); transition: border-color var(--dur-base) var(--ease); }
+.quick-search:focus-within { border-color: color-mix(in srgb, var(--fg) 30%, var(--border)); }
 .quick-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; }
 .quick-section + .quick-section { margin-top: 0.5rem; }
 .quick-section h3 { margin: 0; padding: 0.5rem 0.75rem 0.25rem; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }

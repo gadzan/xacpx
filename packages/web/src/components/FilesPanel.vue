@@ -472,6 +472,7 @@ onBeforeUnmount(() => {
             <input
               v-model="searchInput"
               data-test="files-search"
+              data-ring="container"
               :placeholder="searchPlaceholder"
               @input="queueSearch"
               @keydown.esc="clearSearch"
@@ -565,6 +566,7 @@ onBeforeUnmount(() => {
               ref="rootInput"
               v-model="rootName"
               data-test="files-root-name"
+              data-ring="container"
               :placeholder="rootInline === 'dir' ? t('files.menu.newFolder') : t('files.menu.newFile')"
               @keydown.enter.prevent="submitRootCreate"
               @keydown.esc.prevent="cancelRootCreate"
@@ -755,13 +757,17 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 26px;
   padding: 0 7px;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--hairline-strong);
   border-radius: 5px;
   outline: none;
   background: var(--raised);
   color: var(--fg);
   font: 11px var(--font-mono);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.files-root-inline input:focus,
+.files-root-inline input:focus-visible {
+  border-color: color-mix(in srgb, var(--fg) 32%, var(--border));
+  box-shadow: none;
 }
 .files-search {
   flex: none;
@@ -780,8 +786,8 @@ onBeforeUnmount(() => {
   transition: border-color var(--dur-base) var(--ease), box-shadow var(--dur-base) var(--ease);
 }
 .files-search-box:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: color-mix(in srgb, var(--fg) 30%, var(--border));
+  box-shadow: none;
 }
 .files-search-box input {
   flex: 1;

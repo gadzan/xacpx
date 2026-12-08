@@ -870,6 +870,7 @@ onBeforeUnmount(() => {
         v-model="text"
         class="thread-composer-text"
         data-test="thread-composer-text"
+        data-ring="container"
         :placeholder="placeholder"
         :disabled="disabled"
         :style="{ height: `${height}px` }"
@@ -1004,8 +1005,8 @@ onBeforeUnmount(() => {
   transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 .thread-composer-input-frame:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  border-color: color-mix(in srgb, var(--fg) 30%, var(--border));
+  box-shadow: none;
 }
 .thread-composer-resize {
   display: grid;
@@ -1038,6 +1039,7 @@ onBeforeUnmount(() => {
 }
 .thread-composer-text:focus {
   outline: none;
+  box-shadow: none;
 }
 .thread-composer-text:disabled {
   opacity: 0.6;

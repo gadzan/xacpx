@@ -132,7 +132,7 @@ async function copyCommand() {
             aria-describedby="login-hint"
             autocomplete="off"
             :disabled="pending"
-            class="w-full rounded-input bg-bg py-2.5 pl-3 pr-11 font-mono text-sm tracking-[0.05em] text-fg ring-1 ring-hairline placeholder:font-sans placeholder:tracking-normal placeholder:text-fg-muted transition-shadow focus:outline-none focus:ring-2 focus:ring-accent disabled:opacity-50"
+            class="w-full rounded-input border border-hairline bg-bg py-2.5 pl-3 pr-11 font-mono text-sm tracking-[0.05em] text-fg placeholder:font-sans placeholder:tracking-normal placeholder:text-fg-muted transition-colors focus:border-hairline-strong focus:outline-none disabled:opacity-50"
           />
           <button
             type="button"
