@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Bot, FolderPlus, Power, Trash2, X } from "lucide-vue-next";
 import type { Thread, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
+import { extractEffortOptions } from "../thread/capabilities";
 import { threadSettings, rememberThreadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { avatarForThread } from "../lib/bot-avatar-state";
@@ -61,10 +62,7 @@ const agentOptions = computed(() => agents.value.map((entry) => ({
   name: entry.name,
   driver: entry.driver,
 })));
-const efforts = computed(() => {
-  const record = props.store.capabilitiesFor(props.scope)?.efforts;
-  return record ? Object.keys(record).filter((key) => record[key] !== false) : [];
-});
+const efforts = computed(() => extractEffortOptions(props.store.capabilitiesFor(props.scope)?.efforts));
 const existingPrompts = computed(() => botStarterPrompts(props.thread, props.events ?? []));
 
 function syncDraft(): void {

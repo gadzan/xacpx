@@ -5,6 +5,7 @@ import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol"
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels } from "./store";
 import { useThreadStore } from "./store";
 import { ThreadRpcError } from "./transport";
+import { extractEffortOptions } from "./capabilities";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
 import AgentPicker, { type AgentOption } from "../components/AgentPicker.vue";
@@ -422,7 +423,7 @@ async function loadModels(): Promise<void> {
     try {
       const capabilities = await store.loadExecutionCapabilities(instance, target, agentName, workspace);
       if (epoch !== modelProbeEpoch) return;
-      effortOptions.value = Object.keys(capabilities.efforts ?? {});
+      effortOptions.value = extractEffortOptions(capabilities.efforts);
     } catch {
       // Keep the last known effort list when a refresh probe is unavailable.
     }
