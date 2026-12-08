@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { GitFork } from "lucide-vue-next";
+import { Check, Copy, GitFork, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -58,6 +58,9 @@ interface TimelineRow {
   parts?: TurnPartView[];
   card?: TimelineCardMatch;
   context: TimelineCardContext;
+  /** What the native fallback draws when no plugin card claims this event. */
+  display?: "message" | "parts" | "switch" | "summary" | "failure";
+  own?: boolean;
 }
 
 function memberForEvent(event: ThreadEvent): AvatarMember | undefined {
@@ -77,16 +80,40 @@ function messageSpeaker(event: ThreadEvent): string | undefined {
   const value = payload(event).speaker ?? payload(event).author;
   return typeof value === "string" && value ? value : undefined;
 }
-function messageOwn(event: ThreadEvent): boolean { return payload(event).role === "user" || payload(event).own === true; }
-function eventSummary(event: ThreadEvent): string {
+function messageOwn(event: ThreadEvent): boolean {
   const value = payload(event);
-  const label = value.title ?? value.summary ?? value.label ?? value.action;
-  return typeof label === "string" && label ? label : event.kind;
+  if (value.own === true || value.role === "user") return true;
+  if ((event as { actor?: unknown }).actor === "human") return true;
+  // `turns.send` persists the human message without a role, member or speaker:
+  // `{ kind: "message", payload: { text, metadata } }`.
+  if (event.kind !== "message") return false;
+  if (event.memberId !== undefined || value.memberId !== undefined || value.speaker !== undefined || value.author !== undefined) return false;
+  return !["assistant", "agent", "bot", "system"].includes(typeof value.role === "string" ? value.role : "");
 }
-function eventSource(event: ThreadEvent): string {
+function explicitTitle(event: ThreadEvent): string | undefined {
   const value = payload(event);
-  const source = value.agent ?? value.source ?? value.from;
-  return typeof source === "string" ? source : "thread";
+  const label = value.title ?? value.summary;
+  return typeof label === "string" && label ? label : undefined;
+}
+function eventSummary(event: ThreadEvent): string { return explicitTitle(event) ?? event.kind; }
+function isFailureEvent(event: ThreadEvent): boolean {
+  const value = payload(event);
+  return value.action === "turn.failed"
+    || value.status === "failed"
+    || value.turnStatus === "failed"
+    || (value.error !== undefined && value.error !== null && value.error !== false && value.error !== "");
+}
+function failureText(event: ThreadEvent): string {
+  const value = payload(event);
+  const error = value.error;
+  if (typeof error === "string" && error) return error;
+  if (typeof error === "object" && error !== null && typeof (error as { message?: unknown }).message === "string") {
+    return (error as { message: string }).message;
+  }
+  for (const candidate of [value.reason, value.message, value.summary, value.title]) {
+    if (typeof candidate === "string" && candidate) return candidate;
+  }
+  return event.kind;
 }
 function detail(event: ThreadEvent): string {
   try { return JSON.stringify(event.payload, null, 2); } catch { return String(event.payload); }
@@ -115,12 +142,11 @@ function switchFrom(event: ThreadEvent): ThreadSwitchTarget | null {
 }
 function instanceName(instanceId: string): string { return props.instanceName?.(instanceId) ?? instanceId; }
 
-const STRUCTURED_TRACE_TYPES = new Set([
+const DISPLAY_TRACE_TYPES = new Set([
   "prompt.segment",
   "prompt.thought",
   "prompt.tool_event",
   "prompt.plan",
-  "prompt.usage",
   "agent_message",
   "agent.message",
 ]);
@@ -142,20 +168,31 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
   const rows: TimelineRow[] = [];
   let group: ThreadEvent[] = [];
   let groupKey = "";
+  // A Thread is born with its initial model selection already set. That
+  // `switch.set` is configuration, not a mid-conversation handoff, so only a
+  // switch after real dialogue earns a divider.
+  let hasConversation = false;
   const flush = (): void => {
     if (group.length === 0) return;
     const last = group[group.length - 1]!;
     const streamType = timelinePart(last).streamType;
     const streamActive = last.id === props.events.at(-1)?.id
       && (streamType === "prompt.segment" || streamType === "prompt.thought");
-    rows.push({
-      key: `trace:${groupKey}:${group[0]!.id}`,
-      kind: "trace",
-      event: last,
-      events: group,
-      parts: turnPartsFromEvents(group, streamActive),
-      context: contextFor(last),
-    });
+    const parts = turnPartsFromEvents(group, streamActive)
+      .filter((part) => part.type !== "usage" && part.type !== "unknown");
+    if (parts.length > 0) {
+      rows.push({
+        key: `trace:${groupKey}:${group[0]!.id}`,
+        kind: "trace",
+        event: last,
+        events: group,
+        parts,
+        context: contextFor(last),
+        display: "parts",
+        own: false,
+      });
+      hasConversation = true;
+    }
     group = [];
     groupKey = "";
   };
@@ -165,17 +202,58 @@ function rowsFor(events: readonly ThreadEvent[]): TimelineRow[] {
     if (card) {
       flush();
       rows.push({ key: `plugin:${event.id}:${card.id}`, kind: event.kind, event, card, context });
+      if (event.kind === "message" || DISPLAY_TRACE_TYPES.has(context.streamType ?? "")) hasConversation = true;
       continue;
     }
-    if (event.kind === "trace" && STRUCTURED_TRACE_TYPES.has(context.streamType ?? "")) {
-      const key = `${event.turnId ?? "turn"}:${event.memberId ?? ""}:${event.workItemId ?? ""}`;
-      if (group.length > 0 && key !== groupKey) flush();
-      if (group.length === 0) groupKey = key;
-      group.push(event);
+    if (event.kind === "message") {
+      flush();
+      const own = messageOwn(event);
+      rows.push({ key: `event:${event.id}`, kind: "message", event, context, display: "message", own });
+      hasConversation = true;
       continue;
     }
-    flush();
-    rows.push({ key: `event:${event.id}`, kind: event.kind, event, context });
+    if (event.kind === "switch") {
+      flush();
+      const target = switchTarget(event);
+      if (hasConversation && target) {
+        rows.push({ key: `event:${event.id}`, kind: "switch", event, context, display: "switch", own: false });
+      }
+      continue;
+    }
+    if (isFailureEvent(event)) {
+      flush();
+      rows.push({ key: `event:${event.id}`, kind: event.kind, event, context, display: "failure", own: false });
+      hasConversation = true;
+      continue;
+    }
+    if (event.kind === "lifecycle" || event.kind === "route"
+      || event.kind.startsWith("thread.") || event.kind.startsWith("turn.")
+      || event.kind.startsWith("participant.") || event.kind.startsWith("bot.")) {
+      continue;
+    }
+    if (event.kind === "trace") {
+      const streamType = context.streamType ?? "";
+      if (DISPLAY_TRACE_TYPES.has(streamType)) {
+        const key = `${event.turnId ?? "turn"}:${event.memberId ?? ""}:${event.workItemId ?? ""}`;
+        if (group.length > 0 && key !== groupKey) flush();
+        if (group.length === 0) groupKey = key;
+        group.push(event);
+        continue;
+      }
+      const title = explicitTitle(event);
+      if (title) {
+        flush();
+        rows.push({ key: `event:${event.id}`, kind: "trace", event, context, display: "summary", own: false });
+        hasConversation = true;
+      }
+      continue;
+    }
+    const title = explicitTitle(event);
+    if (title) {
+      flush();
+      rows.push({ key: `event:${event.id}`, kind: event.kind, event, context, display: "summary", own: false });
+      hasConversation = true;
+    }
   }
   flush();
   return rows;
@@ -192,6 +270,36 @@ function failPlugin(eventId: string): void {
   failedPluginCards.value = next;
 }
 watch(() => pluginHost?.revision.value, () => { failedPluginCards.value = new Set(); });
+
+const copiedKey = ref<string | null>(null);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+function copyText(row: TimelineRow): string {
+  if (!row.parts) return messageText(row.event);
+  return row.parts.flatMap((part) => part.type === "markdown"
+    ? [part.text]
+    : part.type === "agent-message" ? [part.message.text] : []).join("\n\n");
+}
+function timeLabel(event: ThreadEvent): string {
+  const date = new Date(event.createdAt);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(resolveThreadLocale(props.locale) === "zh" ? "zh-CN" : "en-US", {
+    hour: "2-digit", minute: "2-digit", hour12: false,
+  }).format(date);
+}
+function dateTime(event: ThreadEvent): string | undefined {
+  const date = new Date(event.createdAt);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+function copyRow(row: TimelineRow): void {
+  const text = copyText(row);
+  if (!text) return;
+  const done = (): void => {
+    copiedKey.value = row.key;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copiedKey.value = null; copyTimer = null; }, 1600);
+  };
+  void navigator.clipboard?.writeText(text).then(done).catch(() => undefined);
+}
 
 function distanceFromBottom(element: HTMLElement): number {
   return element.scrollHeight - element.clientHeight - element.scrollTop;
@@ -302,6 +410,7 @@ watch(
 onMounted(restorePosition);
 onBeforeUnmount(() => {
   if (saveTimer) clearTimeout(saveTimer);
+  if (copyTimer) clearTimeout(copyTimer);
   savePosition();
 });
 </script>
@@ -322,11 +431,11 @@ onBeforeUnmount(() => {
       <div v-if="loading && events.length === 0" class="thread-timeline-empty" data-test="thread-timeline-loading">
         {{ t('loading') }}
       </div>
-      <div v-else-if="events.length === 0 && !notices?.length" class="thread-timeline-empty" data-test="thread-timeline-empty">
+      <div v-else-if="rows.length === 0 && !notices?.length" class="thread-timeline-empty" data-test="thread-timeline-empty">
         {{ t('noMessages') }}
       </div>
 
-      <ol v-else class="thread-timeline-list">
+      <ol v-if="rows.length > 0" class="thread-timeline-list">
         <li v-for="row in rows" :key="row.key" :data-event-id="row.event.id" :data-event-seq="row.event.seq">
           <PluginTimelineCard
             v-if="row.card"
@@ -336,55 +445,83 @@ onBeforeUnmount(() => {
             @fallback="failPlugin(row.event.id)"
           />
           <PluginSlot v-else :name="row.kind" message :context="row.context">
-            <TurnParts v-if="row.parts" :parts="row.parts" />
-            <template v-else-if="row.event.kind === 'message'">
-              <TranscriptRow
-                :row-id="row.event.id"
-                :driver="driver ?? undefined"
-                :speaker="messageOwn(row.event) ? undefined : messageSpeaker(row.event)"
-                :own="messageOwn(row.event)"
-                :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
+            <TranscriptRow
+              v-if="row.display === 'message' || row.display === 'parts'"
+              :data-test="row.own ? 'timeline-user-message' : 'timeline-agent-reply'"
+              :row-id="row.event.id"
+              :driver="driverForEvent(row.event)"
+              :speaker="row.own ? undefined : nameForEvent(row.event)"
+              :own="row.own === true"
+              :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
+            >
+              <template v-if="!row.own && adapter.kind !== 'session'" #avatar>
+                <BotAvatar :avatar="avatarForEvent(row.event)" :driver="driverForEvent(row.event)" :name="nameForEvent(row.event)" :size="28" static />
+              </template>
+              <div
+                v-if="row.own"
+                class="min-w-0 max-w-full rounded-2xl rounded-br-[4px] border border-accent/20 bg-accent-soft px-3.5 py-2 text-sm leading-relaxed text-fg shadow-press"
+                data-test="timeline-user-bubble"
               >
-                <template #avatar>
-                  <BotAvatar :avatar="avatarForEvent(row.event)" :driver="driverForEvent(row.event)" :name="nameForEvent(row.event)" :size="28" static />
-                </template>
                 <StreamMarkdown :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
-              </TranscriptRow>
-            </template>
+              </div>
+              <TurnParts v-else-if="row.parts" :parts="row.parts" />
+              <StreamMarkdown v-else :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
+              <template #meta>
+                <div class="timeline-meta flex min-h-[22px] items-center gap-1.5 pt-0.5 text-fg-muted" data-test="timeline-meta">
+                  <time
+                    data-test="timeline-meta-time"
+                    class="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums"
+                    :datetime="dateTime(row.event)"
+                  >{{ timeLabel(row.event) }}</time>
+                  <PluginSlot
+                    v-for="event in row.events ?? [row.event]"
+                    :key="`actions:${event.id}`"
+                    name="timeline.message-actions"
+                    :context="row.events ? contextFor(event) : row.context"
+                  />
+                  <div class="timeline-meta-actions flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 motion-reduce:transition-none">
+                    <button
+                      type="button"
+                      class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      data-test="timeline-fork"
+                      :title="t('forkFromHere')"
+                      :aria-label="t('forkFromHere')"
+                      @click="emit('fork', { eventId: row.event.id, seq: row.event.seq })"
+                    ><GitFork :size="13" /></button>
+                    <button
+                      v-if="copyText(row)"
+                      type="button"
+                      class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      data-test="timeline-copy"
+                      :title="t('copySelection')"
+                      :aria-label="t('copySelection')"
+                      @click="copyRow(row)"
+                    ><Check v-if="copiedKey === row.key" :size="13" /><Copy v-else :size="13" /></button>
+                  </div>
+                </div>
+              </template>
+            </TranscriptRow>
             <AgentSwitchDivider
-              v-else-if="row.event.kind === 'switch' && switchTarget(row.event)"
+              v-else-if="row.display === 'switch' && switchTarget(row.event)"
               :to="switchTarget(row.event)!"
               :from="switchFrom(row.event)"
               :owner-instance-id="scope?.instanceId"
               :instance-name="instanceName"
               compact
             />
-            <details v-else class="thread-event" data-test="thread-event">
+            <div v-else-if="row.display === 'failure'" class="thread-event-failure" data-test="thread-event-failed" role="alert">
+              <TriangleAlert :size="15" class="shrink-0" aria-hidden="true" />
+              <span>{{ failureText(row.event) }}</span>
+            </div>
+            <details v-else-if="row.display === 'summary'" class="thread-event" data-test="thread-event">
               <summary class="thread-event-summary">
                 <span class="thread-event-kind">{{ row.event.kind }}</span>
                 <span class="thread-event-title">{{ eventSummary(row.event) }}</span>
-                <span class="thread-event-source">{{ eventSource(row.event) }}</span>
                 <span class="thread-event-seq">#{{ row.event.seq }}</span>
               </summary>
               <pre class="thread-event-payload">{{ detail(row.event) }}</pre>
             </details>
           </PluginSlot>
-          <PluginSlot
-            v-for="event in row.events ?? [row.event]"
-            :key="`actions:${event.id}`"
-            name="timeline.message-actions"
-            :context="row.events ? contextFor(event) : row.context"
-          />
-          <div v-if="row.kind === 'message'" class="timeline-row-actions">
-            <button
-              type="button"
-              class="timeline-fork-action"
-              data-test="timeline-fork"
-              :title="t('forkFromHere')"
-              :aria-label="t('forkFromHere')"
-              @click="emit('fork', { eventId: row.event.id, seq: row.event.seq })"
-            ><GitFork :size="13" /></button>
-          </div>
         </li>
       </ol>
 
@@ -415,7 +552,9 @@ onBeforeUnmount(() => {
 }
 .thread-timeline-list {
   list-style: none;
-  margin: 0;
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
   padding: 0;
   display: grid;
   gap: 0.75rem;
@@ -437,7 +576,9 @@ onBeforeUnmount(() => {
 }
 .thread-command-notices {
   list-style: none;
-  margin: 0;
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
   padding: 0;
   display: grid;
   gap: 0.5rem;
@@ -482,27 +623,19 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-event-source {
-  margin-left: auto;
-}
-.timeline-row-actions {
+.thread-event-failure {
   display: flex;
-  justify-content: flex-end;
-  margin-top: -0.375rem;
+  align-items: flex-start;
+  gap: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  padding: 0.5rem 0.75rem;
+  color: var(--danger);
+  font-size: 0.8125rem;
+  line-height: 1.5;
 }
-.timeline-fork-action {
-  display: grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--fg-muted);
-  opacity: 0.55;
-  cursor: pointer;
-}
-.timeline-fork-action:hover { background: var(--fill-hover); color: var(--accent); opacity: 1; }
+.timeline-meta-action { cursor: pointer; }
 .thread-event-payload {
   margin: 0.5rem 0 0;
   max-height: 16rem;
