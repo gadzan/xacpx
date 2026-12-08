@@ -43,7 +43,7 @@ async function settle(): Promise<void> {
 async function openPanel(wrapper: VueWrapper): Promise<void> {
   await wrapper.get('[data-test="thread-switch-trigger"]').trigger("click");
   await settle();
-  expect(wrapper.find('[data-test="thread-switch-panel"]').exists()).toBe(true);
+  expect(document.querySelector('[data-test="thread-switch-panel"]')).not.toBeNull();
 }
 
 async function pressEscape(): Promise<void> {
@@ -60,6 +60,7 @@ async function pointerDown(target: EventTarget): Promise<void> {
 afterEach(() => {
   while (mounted.length) mounted.pop()?.unmount();
   document.body.replaceChildren();
+  window.innerWidth = 1280;
 });
 
 describe("ThreadSwitchControl dismissal", () => {
@@ -158,6 +159,21 @@ describe("ThreadSwitchControl dismissal", () => {
     (document.activeElement ?? document).dispatchEvent(event);
     await settle();
     expect(wrapper.find('[data-test="thread-switch-panel"]').exists()).toBe(true);
+  });
+
+  it("opens a native bottom sheet on mobile and keeps the same fields", async () => {
+    window.innerWidth = 700;
+    const wrapper = mountControl();
+    await openPanel(wrapper);
+
+    expect(document.querySelector('[data-test="thread-switch-sheet"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="thread-switch-panel"]')?.classList.contains("is-sheet")).toBe(true);
+    expect(document.querySelector('[data-test="thread-switch-machine"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="thread-switch-agent"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="thread-switch-model"]')).not.toBeNull();
+    (document.querySelector('[data-test="thread-switch-apply"]') as HTMLButtonElement).click();
+    await settle();
+    expect(wrapper.emitted("apply")).toBeUndefined();
   });
 
   it("closes when the session id or instance id changes", async () => {

@@ -360,6 +360,28 @@ describe("Wave 2A member, usage and switch surfaces", () => {
     trigger.remove();
   });
 
+  it("renders the usage breakdown in a native sheet on mobile", async () => {
+    const originalWidth = window.innerWidth;
+    window.innerWidth = 700;
+    const wrapper = mount(UsagePopover, {
+      props: { usage: { contextTokens: 40, contextWindow: 100, percent: 40, cost: { amount: 0.25, currency: "USD" } } },
+      attachTo: document.body,
+    });
+    try {
+      await nextTick();
+      expect(document.querySelector('[data-test="usage-sheet"]')).not.toBeNull();
+      expect(document.querySelector('[data-test="usage-context"]')?.textContent).toContain("40 / 100");
+      expect(document.querySelector('[data-test="usage-popover"]')?.textContent).toContain("0.25");
+      (document.querySelector('[data-test="sheet-close"]') as HTMLButtonElement).click();
+      await nextTick();
+      expect(wrapper.emitted("dismiss")).toHaveLength(1);
+    } finally {
+      wrapper.unmount();
+      window.innerWidth = originalWidth;
+      document.body.replaceChildren();
+    }
+  });
+
   it("renders pending switch, model banner and timeline switch divider", async () => {
     const pending = mount(PendingSwitchStrip, {
       props: { target: { agent: "codex", model: "gpt-5", effort: "high" }, revision: 7 },

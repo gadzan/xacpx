@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, inject } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, GitBranch, GitFork, Gauge, MessagesSquare, RotateCcw, Shield, Sparkles, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, GitBranch, GitFork, MessagesSquare, RotateCcw, Shield, Sparkles, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import ThreadSwitchControl from "./ThreadSwitchControl.vue";
+
 import PluginSlot from "./PluginSlot.vue";
 import TopicSwitcher from "../components/TopicSwitcher.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
@@ -73,10 +73,6 @@ const agentDriver = computed(() => {
 });
 const canDelete = computed(() => adapter.value.kind === "topic" || adapter.value.kind === "session");
 const { t: i18nT } = useI18n();
-const usagePercent = computed(() => props.usage ? `${Math.round(props.usage.percent)}%` : "");
-const usageLabel = computed(() => props.usage
-  ? i18nT("chat.contextUsage", { used: props.usage.contextTokens.toLocaleString(), size: props.usage.contextWindow.toLocaleString() })
-  : i18nT("chat.usage.contextWindow"));
 
 const overrideContext = computed(() => ({
   scope: props.scope,
@@ -156,40 +152,6 @@ const overrideContextKey = computed(() => [
       </div>
 
       <div class="thread-header-actions">
-        <div class="thread-header-controls">
-        <ThreadSwitchControl
-          v-if="adapter.capabilities.switchTarget && targetAgent"
-          :store="store"
-          :scope="scope"
-          :thread="thread"
-          :agent="targetAgent"
-          :execution-instance-id="targetMachine"
-          :model="thread?.switchTarget?.model"
-          :effort="thread?.switchTarget?.effort"
-          :locale="locale"
-          @apply="emit('switch', $event)"
-        />
-        <button
-          v-if="switchPending"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-switch-cancel"
-          @click="emit('cancelSwitch', thread?.revision ?? 0)"
-        >{{ t('cancelSwitch') }}</button>
-        <button
-          v-if="usage"
-          type="button"
-          class="thread-header-button thread-header-usage"
-          data-test="thread-usage"
-          :aria-label="usageLabel"
-          :title="usageLabel"
-          :data-source="usageSource ?? 'none'"
-          @click="emit('usage')"
-        >
-          <Gauge :size="15" />
-          <span v-if="usagePercent" data-test="thread-usage-percent">{{ usagePercent }}</span>
-        </button>
-        </div>
         <div class="thread-header-tools">
         <button
           v-if="adapter.capabilities.persona"
@@ -363,7 +325,6 @@ const overrideContextKey = computed(() => [
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-.thread-header-controls,
 .thread-header-tools {
   display: contents;
 }
@@ -408,13 +369,6 @@ const overrideContextKey = computed(() => [
   color: var(--danger);
   font-size: 0.75rem;
 }
-.thread-header-usage {
-  gap: 0.25rem;
-  font-variant-numeric: tabular-nums;
-}
-.thread-header-usage[data-source="trace"] {
-  color: var(--fg-muted);
-}
 @media (max-width: 1023px) {
   .thread-header {
     display: flex;
@@ -449,16 +403,6 @@ const overrideContextKey = computed(() => [
     min-width: 0;
     flex-wrap: nowrap;
     justify-content: flex-start;
-  }
-  .thread-header-controls {
-    display: flex;
-    flex: 0 1 auto;
-    min-width: 0;
-    align-items: center;
-    gap: 0.125rem;
-  }
-  .thread-header-controls :deep(.thread-switch-trigger) {
-    max-width: min(10rem, 42vw);
   }
   .thread-header-tools {
     display: flex;
