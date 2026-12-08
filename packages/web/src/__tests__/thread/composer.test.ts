@@ -9,7 +9,7 @@ import { createThreadEngine } from "../../thread/store";
 import { CompletionRegistry } from "../../lib/completion-registry";
 import { MAX_ATTACHMENT_BYTES, type ManagedAttachment, type ReadManagedAttachment } from "../../lib/attachments";
 import { COMPOSER_EXPANDED_KEY, COMPOSER_HEIGHT_KEY, COMPOSER_MIN_HEIGHT } from "../../lib/composer-prefs";
-import { PLUGIN_UI_HOST_KEY, PluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
+import { PLUGIN_UI_HOST_KEY, PluginUIHost, type PluginRenderContext, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import { ThreadRpcError } from "../../thread/transport";
 import { fakeClient, deferred, makeEvent, makeThread } from "./helpers";
 
@@ -316,6 +316,54 @@ describe("ThreadComposer surface", () => {
 
     expect(wrapper.get('[data-test="plugin-composer"]').text()).toBe("Plugin composer");
     expect(wrapper.find('[data-test="thread-composer"]').exists()).toBe(false);
+    host.dispose();
+  });
+
+  it("exposes usage and switch target to a whole-composer override", async () => {
+    const { store } = setupStore();
+    let context: PluginRenderContext | undefined;
+    const host = setupHost(store, (ui) => {
+      ui.override("composer", (el, ctx) => {
+        context = ctx;
+        el.dataset.test = "plugin-composer-context";
+        el.textContent = "Plugin composer";
+      });
+    });
+    await host.sync([manifest()]);
+    const usage = {
+      contextTokens: 4_100,
+      contextWindow: 10_000,
+      percent: 41,
+      inputTokens: 1_200,
+      outputTokens: 340,
+    };
+    const switchTarget = { agent: "codex", model: "gpt-5" };
+    const wrapper = mount(ThreadComposer, {
+      props: {
+        adapter: adapterFor("session"),
+        store,
+        usage,
+        usageSource: "rpc",
+        switchTarget,
+      },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+
+    expect(context?.usage).toMatchObject(usage);
+    expect(context?.usageSource).toBe("rpc");
+    expect(context?.switchTarget).toMatchObject(switchTarget);
+    const actions = context?.actions as Record<string, (...args: unknown[]) => void>;
+    actions.openUsage();
+    expect(wrapper.emitted("openUsage")).toHaveLength(1);
+    actions.switch(switchTarget);
+    expect(wrapper.emitted("switch")?.at(-1)).toEqual([switchTarget]);
+
+    await wrapper.setProps({ usage: { ...usage, percent: 63 } });
+    await flushPromises();
+    expect((context?.usage as { percent?: number } | undefined)?.percent).toBe(63);
+
+    wrapper.unmount();
     host.dispose();
   });
 });

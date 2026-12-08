@@ -604,6 +604,9 @@ function botRemoved(): void {
       :thread="pane?.thread ?? undefined"
       :draft-key="`${scope.instanceId}:${scope.threadId}`"
       :locale="locale"
+      :usage="usage"
+      :usage-source="usageSource"
+      :switch-target="switchTarget"
       :disabled="!pane?.thread || botDisabledState"
       :placeholder="kind === 'direct' ? t('directComposerPlaceholder') : undefined"
       :streaming="!!activeTurn"
@@ -615,6 +618,8 @@ function botRemoved(): void {
       @send="send"
       @stop="stopAll"
       @stop-all="stopAll"
+      @open-usage="toggleUsage"
+      @switch="switchTo"
       @commands-needed="store.loadCommands(scope.instanceId)"
     >
       <template #controls>
