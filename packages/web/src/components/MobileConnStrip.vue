@@ -29,20 +29,20 @@ const label = computed(() => {
   padding: 0.25rem 0.75rem;
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, var(--hairline));
   font-size: 0.75rem;
 }
-@media (max-width: 720px) {
+@media (max-width: 1023px) {
   .mobile-connection-strip { display: flex; }
 }
 .mobile-connection-strip.is-offline {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
-  border-bottom-color: color-mix(in srgb, var(--danger) 22%, var(--border));
+  border-bottom-color: color-mix(in srgb, var(--danger) 22%, var(--hairline));
 }
 .mobile-connection-strip.is-connecting {
   color: var(--fg-muted);
   background: color-mix(in srgb, var(--fg-muted) 8%, var(--surface));
-  border-bottom-color: var(--border);
+  border-bottom-color: var(--hairline);
 }
 </style>

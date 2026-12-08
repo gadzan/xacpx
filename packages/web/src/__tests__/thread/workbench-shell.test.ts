@@ -269,7 +269,10 @@ describe("WorkbenchShell", () => {
 
     expect(wrapper.get('[data-test="workbench-sidebar-host"]').classes()).toContain("is-mobile");
     expect(wrapper.get(".workbench-panes").classes()).toContain("is-mobile");
-    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    await wrapper.get('[data-test="mobile-more"]').trigger("click");
+    await flushPromises();
+    (document.querySelector('[data-test="workbench-sidebar-toggle"]') as HTMLButtonElement).click();
+    await nextTick();
     expect(wrapper.find('[data-test="workbench-sidebar-backdrop"]').exists()).toBe(true);
   });
 

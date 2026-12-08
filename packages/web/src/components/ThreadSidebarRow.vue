@@ -303,11 +303,15 @@ const actionsKey = computed(() => [
   display: flex;
   align-items: center;
   gap: 0.25rem;
-  border-radius: 0.5rem;
+  border-radius: 10px;
   padding: 0.125rem 1.75rem 0.125rem 0.125rem;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
-.thread-row:hover { background: var(--bg); }
-.thread-row.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.thread-row:hover { background: var(--fill-hover); }
+.thread-row.active {
+  background: var(--raised);
+  box-shadow: var(--shadow-select);
+}
 .thread-row.archived .thread-row-title { color: var(--fg-muted); }
 .thread-row.disabled .thread-row-title { color: var(--fg-muted); }
 .thread-row-disabled { border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg-muted); padding: 0.0625rem 0.3125rem; font-size: 0.5625rem; font-weight: 600; }
@@ -319,8 +323,8 @@ const actionsKey = computed(() => [
   top: 50%;
   width: 0.3rem;
   height: 0.3rem;
-  border-left: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--hairline-strong);
+  border-bottom: 1px solid var(--hairline-strong);
   transform: translateY(-50%) rotate(-45deg);
 }
 .thread-row-avatar {
@@ -329,26 +333,27 @@ const actionsKey = computed(() => [
   place-items: center;
   width: 2rem;
   height: 2rem;
-  --avatar-ring: rgb(var(--c-surface));
+  --avatar-ring: rgb(var(--c-bg));
 }
-.thread-row:hover .thread-row-avatar { --avatar-ring: rgb(var(--c-bg)); }
-.thread-row.active .thread-row-avatar { --avatar-ring: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.thread-row:hover .thread-row-avatar { --avatar-ring: rgb(var(--c-surface-2)); }
+.thread-row.active .thread-row-avatar { --avatar-ring: rgb(var(--c-raised)); }
 .thread-row-session-glyph {
   border-radius: 0.5rem;
   background: var(--surface);
   color: var(--fg-muted);
 }
+.thread-row.active .thread-row-session-glyph { background: var(--surface-2); color: var(--fg); }
 .thread-row-main {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: 0.4375rem;
   min-width: 0;
   flex: 1;
   border: 0;
   background: transparent;
   color: var(--fg);
-  padding: 0.375rem;
+  padding: 0.4375rem 0.4375rem;
   font: inherit;
   font-size: 0.8125rem;
   text-align: left;
@@ -356,11 +361,11 @@ const actionsKey = computed(() => [
 }
 .thread-kind {
   flex: none;
-  border-radius: 0.25rem;
-  background: var(--surface);
+  border-radius: 999px;
+  background: var(--surface-2);
   color: var(--fg-muted);
-  padding: 0.0625rem 0.25rem;
-  font-size: 0.625rem;
+  padding: 0.0625rem 0.3125rem;
+  font-size: 0.5625rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -397,11 +402,11 @@ const actionsKey = computed(() => [
   min-width: 0;
   width: 100%;
   border: 1px solid var(--hairline-strong);
-  border-radius: 0.25rem;
+  border-radius: 0.375rem;
   outline: none;
   background: var(--bg);
   color: var(--fg);
-  padding: 0.125rem 0.25rem;
+  padding: 0.125rem 0.375rem;
   font: inherit;
   font-size: 0.8125rem;
 }

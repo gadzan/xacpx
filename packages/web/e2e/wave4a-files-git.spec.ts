@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, openMobileActions } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 function isMobile(): boolean {
@@ -15,6 +15,7 @@ async function openThread(page: Page): Promise<void> {
   if (isMobile()) {
     const sidebar = page.getByTestId("workbench-sidebar-host");
     if (!((await sidebar.getAttribute("class")) ?? "").includes("is-open")) {
+      await openMobileActions(page);
       await page.getByTestId("workbench-sidebar-toggle").click();
     }
   }
@@ -25,6 +26,7 @@ test("browses the workspace, edits a file, and reads Git changes", async ({ page
   test.skip(isMobile(), "the desktop rail stays open beside the file viewer");
   await boot(page);
   await openThread(page);
+  await openMobileActions(page);
   await page.getByTestId("workbench-files-toggle").click();
   await expect(page.getByTestId("files-panel")).toBeVisible();
   await expect(page.getByTestId("tree-row").filter({ hasText: "README.md" })).toBeVisible();

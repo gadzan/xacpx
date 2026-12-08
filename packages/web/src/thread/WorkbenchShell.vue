@@ -185,6 +185,7 @@ const isMobile = useIsMobile();
 const focused = ref(0);
 const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
+const mobileActionsOpen = ref(false);
 const pluginsOpen = ref(false);
 const filesOpen = ref(false);
 const tool = ref<ToolKind | null>(null);
@@ -339,7 +340,10 @@ let unsubscribeReconnect: (() => void) | undefined;
 watch(activeScope, (scope) => emit("active-scope", scope), { immediate: true });
 
 watch(isMobile, (mobile) => {
-  if (!mobile) mobileSidebarOpen.value = false;
+  if (!mobile) {
+    mobileSidebarOpen.value = false;
+    mobileActionsOpen.value = false;
+  }
 });
 
 function sameScope(left: ThreadScope, right: ThreadScope): boolean {
@@ -615,6 +619,7 @@ const overlayRemovers = new Map<string, () => void>();
 function syncOverlayLayers(): void {
   const desired = [
     { id: "mobile-sidebar", active: mobileSidebarOpen.value, mobileOnly: true, close: () => { mobileSidebarOpen.value = false; } },
+    { id: "mobile-actions", active: mobileActionsOpen.value, mobileOnly: true, close: () => { mobileActionsOpen.value = false; } },
     { id: "plugins-panel", active: pluginsOpen.value, mobileOnly: false, close: () => { pluginsOpen.value = false; } },
     { id: "files-panel", active: filesOpen.value, mobileOnly: false, close: () => { filesOpen.value = false; } },
     { id: "command-palette", active: paletteOpen.value, mobileOnly: false, close: () => { paletteOpen.value = false; } },
@@ -634,14 +639,20 @@ function syncOverlayLayers(): void {
     overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
   }
 }
-watch([isMobile, mobileSidebarOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
+watch([isMobile, mobileSidebarOpen, mobileActionsOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
 onBeforeUnmount(() => {
   for (const remove of overlayRemovers.values()) remove();
   overlayRemovers.clear();
 });
 
 function openTool(next: ToolKind): void {
+  mobileActionsOpen.value = false;
   tool.value = tool.value === next ? null : next;
+}
+
+function runMobileAction(action: () => void): void {
+  mobileActionsOpen.value = false;
+  action();
 }
 
 function openPaletteScope(scope: ThreadScope): void {
@@ -892,8 +903,8 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="workbench-main">
-      <MobileConnStrip :status="connection.status.value" :locale="activeLocale" />
-      <header class="workbench-toolbar">
+      <MobileConnStrip v-if="!isMobile" :status="connection.status.value" :locale="activeLocale" />
+      <header v-if="!isMobile" class="workbench-toolbar">
         <div class="workbench-toolbar-group">
           <button
             type="button"
@@ -1009,17 +1020,27 @@ onBeforeUnmount(() => {
       </header>
 
       <MobileSessionBar
-        v-if="mobileChrome"
+        v-if="isMobile && (mobileChrome || !hasPanes)"
         :title="activeTitle"
         :subtitle="activeSubtitle"
+        :home="!hasPanes"
         :locale="activeLocale"
         :page-index="focused"
         :page-count="panes.length"
+        :inbox-count="inbox.entries.value.length"
+        :status="connection.status.value"
         :back-disabled="backInFlight"
         @back="navigateBack"
-        @quick-switch="quickSwitchOpen = true"
-        @more="mobileSidebarOpen = true"
+        @quick-switch="mobileActionsOpen = false; quickSwitchOpen = true"
+        @search="paletteOpen = true"
+        @inbox="mobileActionsOpen = false; inboxOpen = !inboxOpen"
+        @more="mobileActionsOpen = true"
       />
+      <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" />
+      <div v-if="isMobile" class="workbench-mobile-plugins">
+        <PluginSlot name="topbar.left" :context="workbenchContext" />
+        <PluginSlot name="topbar.right" :context="workbenchContext" />
+      </div>
       <MobilePanePager
         v-if="mobileChrome && panes.length > 1"
         :page-index="focused"
@@ -1029,11 +1050,21 @@ onBeforeUnmount(() => {
         @next="focus(focused + 1)"
         @pages="panePagesOpen = true"
       />
+      <button
+        v-if="isMobile && !hasPanes && defaultCreateKind"
+        type="button"
+        class="mobile-new-fab"
+        data-test="workbench-new"
+        :aria-label="t('newThread')"
+        @click="openCreate(defaultCreateKind)"
+      >
+        <Plus :size="19" /><span>{{ t('newThread') }}</span>
+      </button>
 
       <PluginSlot name="workbench.view" :context="workbenchContext">
         <div class="workbench-body">
           <PluginSlot
-            v-if="centerStripVisible && !tool"
+            v-if="centerStripVisible && !tool && (!isMobile || centerTabItems.length > 1)"
             name="center.tabs"
             replace
             :context="workbenchContext"
@@ -1106,7 +1137,7 @@ onBeforeUnmount(() => {
             <section v-if="tool" class="workbench-tool-panel" :data-test="`workbench-tool-panel-${tool}`">
               <header class="workbench-tool-panel-header">
                 <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
-                <button type="button" class="workbench-icon" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
+                <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
               </header>
               <div class="workbench-tool-panel-body">
                 <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
@@ -1132,7 +1163,7 @@ onBeforeUnmount(() => {
     </main>
 
     <aside v-if="pluginsOpen" class="workbench-plugins" data-test="workbench-plugins">
-      <button type="button" class="workbench-plugins-close" :aria-label="t('closePlugins')" @click="pluginsOpen = false">
+      <button type="button" class="workbench-plugins-close" :data-test="isMobile ? 'workbench-plugins-toggle' : undefined" :aria-label="t('closePlugins')" @click="pluginsOpen = false">
         <X :size="16" />
       </button>
       <PluginSlot name="drawer.right" :context="workbenchContext" />
@@ -1193,6 +1224,50 @@ onBeforeUnmount(() => {
     <ScheduledTasksPanel v-if="tasksOpen" :store="store" :locale="activeLocale" :instance-id="activeScope?.instanceId" @close="tasksOpen = false" />
     <ManageInstanceDialog v-if="manageInstanceId" :store="store" :instance-id="manageInstanceId" :locale="activeLocale" :initial-tab="manageInitialTab" :relay-managed="canManageInstances" @close="manageInstanceId = null" @changed="instanceChanged" @removed="instanceRemoved" />
     <QuickSwitchSheet v-if="quickSwitchOpen" :store="store" :locale="activeLocale" :active-scope="activeScope" @close="quickSwitchOpen = false" @select-scope="openScope($event); quickSwitchOpen = false" />
+    <MobileSheet
+      v-if="isMobile && mobileActionsOpen"
+      :title="activeLocale === 'zh' ? '快捷操作' : 'Quick actions'"
+      test-id="mobile-actions"
+      :locale="activeLocale"
+      @close="mobileActionsOpen = false"
+    >
+      <div class="workbench-mobile-actions">
+        <button type="button" data-test="workbench-sidebar-toggle" @click="runMobileAction(() => { mobileSidebarOpen = true; })">
+          <PanelLeftOpen :size="18" /><span>{{ t('threads') }}</span>
+        </button>
+        <button v-if="defaultCreateKind && hasPanes" type="button" data-test="workbench-new" @click="runMobileAction(() => openCreate(defaultCreateKind ?? undefined))">
+          <Plus :size="18" /><span>{{ t('newThread') }}</span>
+        </button>
+        <button type="button" data-test="workbench-tasks-open" @click="runMobileAction(() => { tasksOpen = !tasksOpen; })">
+          <CalendarClock :size="18" /><span>{{ activeLocale === 'zh' ? '定时任务' : 'Scheduled tasks' }}</span>
+        </button>
+        <button type="button" data-test="workbench-manage-instance" @click="runMobileAction(openManageInstance)">
+          <ServerCog :size="18" /><span>{{ activeLocale === 'zh' ? '管理实例' : 'Manage instance' }}</span>
+        </button>
+        <button v-if="activeScope" type="button" data-test="workbench-files-toggle" @click="runMobileAction(() => { filesOpen = !filesOpen; })">
+          <FolderTree :size="18" /><span>{{ filesOpen ? t('hideFiles') : t('showFiles') }}</span>
+        </button>
+        <button v-if="activeScope || $slots.terminal" type="button" data-test="workbench-tool-terminal" @click="runMobileAction(() => openTool('terminal'))">
+          <TerminalSquare :size="18" /><span>{{ t('toggleTerminal') }}</span>
+        </button>
+        <button v-if="activeScope || $slots.desktop" type="button" data-test="workbench-tool-desktop" @click="runMobileAction(() => openTool('desktop'))">
+          <Blocks :size="18" /><span>{{ t('toggleDesktop') }}</span>
+        </button>
+        <button type="button" data-test="workbench-plugins-toggle" @click="runMobileAction(() => { pluginsOpen = !pluginsOpen; })">
+          <Blocks :size="18" /><span>{{ t('togglePlugins') }}</span>
+        </button>
+        <button type="button" data-test="workbench-theme-toggle" @click="toggleTheme">
+          <Sun v-if="dark" :size="18" /><Moon v-else :size="18" /><span>{{ t('switchTheme') }}</span>
+        </button>
+        <button type="button" data-test="workbench-language-toggle" @click="toggleLocale">
+          <Languages :size="18" /><span>{{ t('switchLanguage') }}</span>
+        </button>
+        <a data-test="workbench-settings" href="/settings" @click="mobileActionsOpen = false">
+          <Settings :size="18" /><span>{{ t('settings') }}</span>
+        </a>
+      </div>
+    </MobileSheet>
+
     <MobileSplitSheets
       :open="panePagesOpen"
       :store="store"
@@ -1329,7 +1404,7 @@ onBeforeUnmount(() => {
 .workbench-web-shell-rollback-actions button:hover {
   border-color: var(--fg-muted);
 }
-@media (max-width: 720px) {
+@media (max-width: 1023px) {
   .workbench-web-shell-rollback {
     align-items: stretch;
     flex-direction: column;
@@ -1340,7 +1415,7 @@ onBeforeUnmount(() => {
   }
 }
 .workbench-sidebar {
-  width: 18rem;
+  width: 14.5rem;
   flex: none;
   min-height: 0;
   overflow: hidden;
@@ -1353,13 +1428,16 @@ onBeforeUnmount(() => {
   position: fixed;
   inset: 0;
   z-index: 30;
-  background: color-mix(in srgb, var(--bg) 50%, transparent);
+  background: color-mix(in srgb, var(--bg) 48%, transparent);
+  backdrop-filter: blur(2px);
+  animation: workbench-fade-in var(--dur-overlay-in, 160ms) var(--ease, ease-out);
 }
 .workbench-files-backdrop {
   position: fixed;
   inset: 0;
   z-index: 33;
   background: color-mix(in srgb, var(--bg) 55%, transparent);
+  backdrop-filter: blur(3px);
   animation: workbench-fade-in var(--dur-overlay-in) var(--ease);
 }
 .workbench-files {
@@ -1369,7 +1447,8 @@ onBeforeUnmount(() => {
   flex: none;
   width: min(20rem, 34vw);
   min-height: 0;
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--hairline);
+  background: var(--surface);
   animation: workbench-files-in var(--dur-base) var(--ease);
 }
 @keyframes workbench-files-in {
@@ -1380,13 +1459,15 @@ onBeforeUnmount(() => {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@media (max-width: 720px) {
+@media (max-width: 1023px) {
   .workbench-files {
     position: fixed;
     inset: 0;
     width: 100vw;
     height: 100dvh;
     border-right: 0;
+    background: var(--surface);
+    padding-top: env(safe-area-inset-top, 0px);
     animation: none;
   }
 }
@@ -1402,43 +1483,55 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   min-height: 0;
+  margin: 0.5rem 0.5rem 0.5rem 0;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: var(--shadow-card);
+}
+.workbench-shell.sidebar-collapsed .workbench-main {
+  margin-left: 0.5rem;
 }
 .workbench-toolbar {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.375rem;
   min-height: 2.75rem;
-  padding: 0 0.5rem;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  padding: 0 0.375rem 0 0.5rem;
+  border-bottom: 1px solid var(--hairline);
+  background: transparent;
 }
 .workbench-toolbar-group {
   display: flex;
+  min-width: 0;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.125rem;
 }
 .workbench-title {
-  max-width: 22rem;
+  max-width: 14rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 .workbench-pane-tabs {
   display: flex;
-  gap: 0.125rem;
+  gap: 0.1875rem;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
 .workbench-pane-tab {
   border: 0;
-  border-radius: 0.375rem;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.3125rem 0.5rem;
+  padding: 0.3125rem 0.5625rem;
   font: inherit;
   font-size: 0.75rem;
   max-width: 10rem;
@@ -1446,16 +1539,19 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
+.workbench-pane-tab:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-pane-tab.active {
-  background: var(--bg);
+  background: var(--raised);
+  box-shadow: var(--shadow-select);
   color: var(--fg);
 }
 .workbench-icon {
   display: inline-grid;
   place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 1.875rem;
+  height: 1.875rem;
   flex: none;
   border: 0;
   border-radius: 0.5rem;
@@ -1463,13 +1559,12 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
   cursor: pointer;
   text-decoration: none;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.workbench-icon:hover,
-.workbench-icon.active {
-  background: var(--bg);
-  color: var(--fg);
-}
+.workbench-icon:hover { background: var(--fill-hover); color: var(--fg); }
+.workbench-icon.active { background: var(--accent-soft); color: var(--accent); }
 .workbench-icon.danger:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
 }
 .workbench-counted { position: relative; }
@@ -1500,57 +1595,72 @@ onBeforeUnmount(() => {
 .workbench-pwa-update:hover {
   color: var(--fg);
 }
-@media (max-width: 720px) {
+@media (max-width: 1023px) {
   .workbench-pwa-update {
-    width: 1.75rem;
+    width: 1.875rem;
     padding: 0;
   }
   .workbench-pwa-update-label {
     display: none;
   }
 }
-@media (max-width: 720px) {
-  .workbench-toolbar {
-    flex-wrap: wrap;
-    row-gap: 0.125rem;
-    padding-block: 0.25rem;
-  }
-  .workbench-toolbar > .workbench-toolbar-group:last-child {
-    flex: 1 0 100%;
-    min-width: 0;
-    justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .workbench-toolbar > .workbench-toolbar-group:last-child::-webkit-scrollbar {
-    display: none;
-  }
-  .workbench-title {
-    display: none;
-  }
-}
 .workbench-new {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  border: 1px solid var(--border);
+  gap: 0.3125rem;
+  min-height: 1.875rem;
+  border: 0;
   border-radius: 0.5rem;
-  background: var(--surface);
-  color: var(--fg);
-  padding: 0.3125rem 0.5rem;
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 0 0.625rem;
   font: inherit;
   font-size: 0.75rem;
+  font-weight: 600;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .workbench-new:hover {
-  background: var(--bg);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
 }
+.mobile-new-fab {
+  position: fixed;
+  right: 1rem;
+  bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  z-index: 30;
+  display: inline-flex;
+  height: 2.75rem;
+  align-items: center;
+  gap: 0.375rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 0 1rem 0 0.875rem;
+  box-shadow: var(--shadow-pop);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+.mobile-new-fab:active { transform: scale(0.96); }
+.workbench-mobile-plugins {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  min-height: 0;
+}
+.workbench-mobile-plugins:empty { display: none; }
 .workbench-body {
   position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
   flex-direction: column;
+  background: var(--raised);
 }
 .workbench-panes {
   display: flex;
@@ -1558,21 +1668,25 @@ onBeforeUnmount(() => {
   min-height: 0;
   min-width: 0;
   gap: 1px;
-  background: var(--border);
+  background: var(--hairline);
 }
 .workbench-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  background: var(--bg);
-  outline: 0 solid transparent;
-  transition: outline-color 150ms ease;
+  background: var(--raised);
 }
-.workbench-pane.focused {
-  outline: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  outline-offset: -2px;
+.workbench-panes.has-pages .workbench-pane.focused::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 2px;
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  pointer-events: none;
 }
 .workbench-pane.dragging {
   opacity: 0.6;
@@ -1582,8 +1696,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 0.375rem;
   min-height: 2rem;
-  padding: 0 0.375rem;
-  border-bottom: 1px solid var(--border);
+  padding: 0 0.3125rem 0 0.5rem;
+  border-bottom: 1px solid var(--hairline);
   background: var(--surface);
 }
 .workbench-drag {
@@ -1607,7 +1721,7 @@ onBeforeUnmount(() => {
   flex: none;
   width: min(24rem, 38vw);
   min-height: 0;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--hairline);
   background: var(--surface);
 }
 .workbench-plugins-close {
@@ -1617,28 +1731,30 @@ onBeforeUnmount(() => {
   z-index: 1;
   display: inline-grid;
   place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.75rem;
+  height: 1.75rem;
   border: 0;
-  border-radius: 0.375rem;
-  background: var(--surface);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
   color: var(--fg-muted);
   cursor: pointer;
 }
+.workbench-plugins-close:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-tool-panel {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--raised);
 }
 .workbench-tool-panel-header {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
-  min-height: 2rem;
-  padding: 0 0.5rem;
+  min-height: calc(2.75rem + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 0.5rem 0;
+  border-bottom: 1px solid var(--hairline);
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
@@ -1654,8 +1770,8 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   z-index: 44;
-  padding: 0.375rem 0.75rem;
-  border-bottom: 1px solid var(--border);
+  padding: calc(0.375rem + env(safe-area-inset-top, 0px)) 0.75rem 0.375rem;
+  border-bottom: 1px solid var(--hairline);
   background: color-mix(in srgb, var(--warning) 12%, var(--surface));
   color: var(--fg);
   font-size: 0.75rem;
@@ -1700,15 +1816,33 @@ onBeforeUnmount(() => {
     position: fixed;
     inset: 0 auto 0 0;
     z-index: 40;
-    width: min(20rem, 86vw);
+    width: min(17rem, 86vw);
     transform: translateX(-100%);
     transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
-    box-shadow: 1rem 0 3rem color-mix(in srgb, var(--bg) 55%, transparent);
+    background: var(--surface);
+    border-right: 1px solid transparent;
+    box-shadow: none;
+    padding-top: env(safe-area-inset-top, 0px);
   }
   .workbench-sidebar.is-open {
     transform: translateX(0);
+    border-right-color: var(--hairline);
+    box-shadow: 0 1rem 3rem color-mix(in srgb, var(--bg) 56%, transparent);
+  }
+  .workbench-main {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--bg);
+  }
+  .workbench-shell.sidebar-collapsed .workbench-main {
+    margin-left: 0;
   }
   .workbench-panes.is-mobile .workbench-pane {
+    display: none;
+  }
+  .workbench-panes.is-mobile .workbench-pane.focused::after {
     display: none;
   }
   .workbench-panes.is-mobile .workbench-pane.focused {
@@ -1725,17 +1859,66 @@ onBeforeUnmount(() => {
   }
   .workbench-plugins {
     position: fixed;
-    inset: 0 0 0 auto;
+    inset: 0;
     z-index: 45;
-    width: min(26rem, 92vw);
+    width: 100vw;
+    border-left: 0;
+    background: var(--raised);
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .workbench-plugins-close {
+    top: calc(0.5rem + env(safe-area-inset-top, 0px));
+    width: 2.25rem;
+    height: 2.25rem;
   }
   .workbench-tool-panel {
     height: auto;
   }
+  .workbench-mobile-plugins {
+    padding: 0.125rem 0.5rem;
+    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+  }
 }
+.workbench-mobile-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.375rem;
+  padding: 0.25rem 0 0.75rem;
+}
+.workbench-mobile-actions button,
+.workbench-mobile-actions a {
+  display: flex;
+  min-width: 0;
+  min-height: 4.25rem;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--surface-2);
+  color: var(--fg);
+  padding: 0.5rem 0.25rem;
+  font: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.2;
+  text-decoration: none;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.workbench-mobile-actions button:hover,
+.workbench-mobile-actions a:hover { background: var(--fill-hover); }
+.workbench-mobile-actions button svg,
+.workbench-mobile-actions a svg { flex: none; color: var(--fg-muted); }
+.workbench-mobile-actions button span,
+.workbench-mobile-actions a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   .workbench-sidebar,
-  .workbench-pane {
+  .workbench-pane,
+  .workbench-mobile-actions button,
+  .workbench-mobile-actions a {
     transition: none;
   }
 }

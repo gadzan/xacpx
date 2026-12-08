@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, openMobileActions } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 async function boot(page: Page): Promise<void> {
@@ -11,6 +11,7 @@ async function openThread(page: Page): Promise<void> {
   if (test.info().project.name.includes("mobile")) {
     const sidebar = page.getByTestId("workbench-sidebar-host");
     if (!(await sidebar.getAttribute("class"))?.includes("is-open")) {
+      await openMobileActions(page);
       await page.getByTestId("workbench-sidebar-toggle").click();
     }
   }

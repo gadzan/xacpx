@@ -1,4 +1,4 @@
-import { test, expect, type MockHub } from "./fixtures";
+import { test, expect, openMobileActions, type MockHub } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 function isMobile(): boolean {
@@ -15,6 +15,7 @@ async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
   if ((await sidebar.getAttribute("class"))?.includes("is-open")) return;
+  await openMobileActions(page);
   await page.getByTestId("workbench-sidebar-toggle").click();
   await expect(sidebar).toHaveClass(/is-open/);
 }
