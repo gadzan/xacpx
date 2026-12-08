@@ -7,7 +7,8 @@ import { adapterFor } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
 import { CompletionRegistry } from "../../lib/completion-registry";
 import { MAX_ATTACHMENT_BYTES, type ManagedAttachment, type ReadManagedAttachment } from "../../lib/attachments";
-import { COMPOSER_EXPANDED_KEY, COMPOSER_HEIGHT_KEY } from "../../lib/composer-prefs";
+import { COMPOSER_EXPANDED_KEY, COMPOSER_HEIGHT_KEY, COMPOSER_MIN_HEIGHT } from "../../lib/composer-prefs";
+import { PLUGIN_UI_HOST_KEY, PluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import { ThreadRpcError } from "../../thread/transport";
 import { fakeClient, deferred, makeEvent, makeThread } from "./helpers";
 
@@ -24,6 +25,28 @@ function setupStore(handlers: Record<string, (input: unknown) => unknown> = {}) 
   });
   const store = createThreadEngine(fake.client);
   return { fake, store };
+}
+
+function manifest(): WebPluginManifest {
+  return {
+    id: "composer-plugin",
+    name: "Composer plugin",
+    version: "1.0.0",
+    enabled: true,
+    revision: 1,
+    webRevision: 1,
+    webAssetUrl: "/api/plugins/composer-plugin/web/asset.js",
+    rpcs: [],
+  };
+}
+
+function setupHost(store: ReturnType<typeof setupStore>["store"], activate: (ui: WorkbenchUI) => void): PluginUIHost {
+  return new PluginUIHost({
+    store,
+    safeMode: false,
+    getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+    loadModule: async () => ({ activate }),
+  });
 }
 
 function makeFile(name: string, type: string, content = "hello"): File {
@@ -198,6 +221,94 @@ describe("ThreadComposer completions", () => {
   });
 });
 
+describe("ThreadComposer surface", () => {
+  it("folds to a pill on mobile until focus or content expands it", async () => {
+    const originalWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 700 });
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    try {
+      const surface = wrapper.get('[data-test="composer-surface"]');
+      expect(surface.classes()).toContain("rounded-3xl");
+      const textarea = wrapper.get('[data-test="thread-composer-text"]');
+      await textarea.trigger("focus");
+      await nextTick();
+      expect(surface.classes()).toContain("rounded-2xl");
+      await textarea.trigger("blur");
+      await nextTick();
+      expect(surface.classes()).toContain("rounded-3xl");
+      await textarea.setValue("a draft");
+      await nextTick();
+      expect(surface.classes()).toContain("rounded-2xl");
+    } finally {
+      wrapper.unmount();
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("keeps Send available while streaming once there is a draft", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("group"), streaming: true },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    const send = wrapper.get('[data-test="thread-composer-send"]');
+    expect(wrapper.find('[data-test="thread-composer-stop"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-composer-stop-all"]').exists()).toBe(true);
+    expect(send.attributes("disabled")).toBeDefined();
+
+    await textarea.setValue("follow up");
+    await nextTick();
+    expect(send.attributes("disabled")).toBeUndefined();
+    await wrapper.get("form").trigger("submit");
+    expect(wrapper.emitted("send")?.[0]?.[0]).toMatchObject({ text: "follow up" });
+  });
+
+  it("mounts composer.above, toolbar, actions and below plugin slots", async () => {
+    const { store } = setupStore();
+    const host = setupHost(store, (ui) => {
+      for (const name of ["composer.above", "composer.toolbar", "composer.actions", "composer.below"]) {
+        ui.slot(name, (el) => {
+          el.dataset.test = `plugin-${name}`;
+          el.textContent = name;
+        });
+      }
+    });
+    await host.sync([manifest()]);
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+
+    for (const name of ["composer.above", "composer.toolbar", "composer.actions", "composer.below"]) {
+      expect(wrapper.get(`[data-test="plugin-${name}"]`).text()).toBe(name);
+    }
+    host.dispose();
+  });
+
+  it("lets a plugin replace the whole composer", async () => {
+    const { store } = setupStore();
+    const host = setupHost(store, (ui) => {
+      ui.override("composer", (el) => {
+        el.dataset.test = "plugin-composer";
+        el.textContent = "Plugin composer";
+      });
+    });
+    await host.sync([manifest()]);
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session"), store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="plugin-composer"]').text()).toBe("Plugin composer");
+    expect(wrapper.find('[data-test="thread-composer"]').exists()).toBe(false);
+    host.dispose();
+  });
+});
+
 describe("ThreadComposer prompt history", () => {
   it("walks sent prompts while preserving the unsent draft", async () => {
     const { store } = setupStore();
@@ -269,18 +380,35 @@ describe("ThreadComposer prompt history", () => {
     expect(wrapper.find('[data-test="thread-composer-attach"]').exists()).toBe(false);
   });
 
-  it("toggles and persists the expanded composer height", async () => {
+  it("starts compact, then expands and collapses with persisted state", async () => {
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session") },
     });
     const textarea = wrapper.get('[data-test="thread-composer-text"]');
-    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("104px");
+    const compactHeight = Number.parseFloat((textarea.element as HTMLTextAreaElement).style.height);
+    expect(compactHeight).toBeGreaterThan(0);
+    expect(compactHeight).toBeLessThan(COMPOSER_MIN_HEIGHT);
     await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
     expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
     expect(localStorage.getItem(COMPOSER_EXPANDED_KEY)).toBe("1");
     await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
-    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("104px");
+    expect(Number.parseFloat((textarea.element as HTMLTextAreaElement).style.height)).toBe(compactHeight);
     expect(localStorage.getItem(COMPOSER_EXPANDED_KEY)).toBe("0");
+    expect(localStorage.getItem(COMPOSER_HEIGHT_KEY)).toBeNull();
+  });
+
+  it("grows with content up to the natural height cap", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    Object.defineProperty(textarea.element, "scrollHeight", {
+      configurable: true,
+      get: () => 260,
+    });
+    await textarea.setValue(Array.from({ length: 12 }, (_, index) => `line ${index}`).join("\n"));
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("200px");
   });
 
   it("drags the resize handle and persists the new height", async () => {
@@ -288,13 +416,15 @@ describe("ThreadComposer prompt history", () => {
       props: { adapter: adapterFor("session") },
     });
     const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    const startHeight = Number.parseFloat((textarea.element as HTMLTextAreaElement).style.height);
     await wrapper.get('[data-test="composer-resize"]').trigger("pointerdown", { clientY: 300, pointerId: 1 });
     window.dispatchEvent(new MouseEvent("pointermove", { clientY: 220 }));
     window.dispatchEvent(new MouseEvent("pointerup"));
     await nextTick();
 
-    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("184px");
-    expect(localStorage.getItem(COMPOSER_HEIGHT_KEY)).toBe("184");
+    const resizedHeight = Math.round(startHeight + 80);
+    expect((textarea.element as HTMLTextAreaElement).style.height).toBe(`${resizedHeight}px`);
+    expect(localStorage.getItem(COMPOSER_HEIGHT_KEY)).toBe(String(resizedHeight));
     expect(localStorage.getItem(COMPOSER_EXPANDED_KEY)).toBe("1");
   });
 

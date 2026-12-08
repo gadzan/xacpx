@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  ArrowUp,
   ChevronDown,
   ChevronUp,
   GripHorizontal,
   Images,
   LoaderCircle,
   Paperclip,
+  Square,
 } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadKindAdapter } from "../thread/kind-adapters";
@@ -39,8 +41,10 @@ import {
   type StagedAttachment,
 } from "../lib/attachments";
 import {
-  COMPOSER_DEFAULT_HEIGHT,
   COMPOSER_EXPANDED_HEIGHT,
+  COMPOSER_HEIGHT_KEY,
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
   clampComposerHeight,
   readComposerExpanded,
   readComposerHeight,
@@ -52,6 +56,7 @@ import {
   readComposerHistory,
   writeComposerHistory,
 } from "../lib/composer-history";
+import { useIsMobile } from "../lib/use-dropdown";
 
 const props = defineProps<{
   adapter: ThreadKindAdapter;
@@ -320,24 +325,68 @@ function historyDown(): void {
 }
 
 const expanded = ref(readComposerExpanded());
-const height = ref(clampComposerHeight(readComposerHeight() ?? COMPOSER_DEFAULT_HEIGHT));
+const storedHeight = readComposerHeight();
+const height = ref<number | null>(storedHeight ?? (expanded.value ? COMPOSER_EXPANDED_HEIGHT : null));
+const autoHeight = ref(COMPOSER_MIN_HEIGHT);
+const animateHeight = ref(false);
 const dragging = ref(false);
+const focused = ref(false);
+const engaged = ref(false);
+const isMobile = useIsMobile();
+const surface = ref<HTMLElement | null>(null);
 let dragStartY = 0;
 let dragStartHeight = 0;
 
+function applyHeight(): void {
+  const element = textarea.value;
+  if (!element) return;
+  if (height.value !== null) {
+    element.style.height = `${height.value}px`;
+    autoHeight.value = height.value;
+    return;
+  }
+  const style = getComputedStyle(element);
+  // jsdom reports no line-height and a 0 scrollHeight, so every term has a fallback.
+  const line = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.4 || 22;
+  const box = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+  const previous = element.style.height;
+  element.style.height = "auto";
+  const content = Math.min(element.scrollHeight || 0, 200);
+  element.style.height = previous;
+  const floor = line * (surfaceExpanded.value ? 2 : 1) + box;
+  const next = Math.max(content, floor);
+  autoHeight.value = next;
+  element.style.height = `${next}px`;
+}
+
 function setHeight(next: number, persist = false): void {
   height.value = clampComposerHeight(next, typeof window === "undefined" ? undefined : window.innerHeight);
+  autoHeight.value = height.value;
   if (persist) writeComposerHeight(height.value);
+  void nextTick(applyHeight);
+}
+
+function clearHeight(): void {
+  height.value = null;
+  if (typeof localStorage !== "undefined") {
+    try { localStorage.removeItem(COMPOSER_HEIGHT_KEY); } catch { /* storage may be blocked */ }
+  }
+  void nextTick(applyHeight);
 }
 
 function toggleExpanded(): void {
-  expanded.value = !expanded.value;
-  setHeight(expanded.value ? Math.max(height.value, COMPOSER_EXPANDED_HEIGHT) : COMPOSER_DEFAULT_HEIGHT, true);
+  if (expanded.value) {
+    expanded.value = false;
+    clearHeight();
+  } else {
+    expanded.value = true;
+    setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_EXPANDED_HEIGHT), true);
+  }
   writeComposerExpanded(expanded.value);
 }
 
 function adjustHeight(delta: number): void {
-  setHeight(height.value + delta, true);
+  setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_MIN_HEIGHT) + delta, true);
   if (delta > 0) {
     expanded.value = true;
     writeComposerExpanded(true);
@@ -348,7 +397,7 @@ function startResize(event: PointerEvent): void {
   if (props.disabled) return;
   dragging.value = true;
   dragStartY = event.clientY;
-  dragStartHeight = height.value;
+  dragStartHeight = height.value ?? autoHeight.value;
   (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
   window.addEventListener("pointermove", resizeMove);
   window.addEventListener("pointerup", finishResize);
@@ -364,14 +413,14 @@ function stopResizeListeners(): void {
 function resizeMove(event: PointerEvent): void {
   if (!dragging.value) return;
   setHeight(dragStartHeight - (event.clientY - dragStartY));
-  expanded.value = height.value > COMPOSER_DEFAULT_HEIGHT + 24;
+  expanded.value = true;
 }
 
 function finishResize(): void {
   if (!dragging.value) return;
   dragging.value = false;
   stopResizeListeners();
-  writeComposerHeight(height.value);
+  if (height.value !== null) writeComposerHeight(height.value);
   writeComposerExpanded(expanded.value);
 }
 
@@ -383,7 +432,21 @@ function onResizeKey(event: KeyboardEvent): void {
 }
 
 function onViewportResize(): void {
-  setHeight(height.value, false);
+  if (height.value === null) applyHeight();
+  else setHeight(height.value, false);
+}
+
+function onFocus(): void {
+  focused.value = true;
+}
+
+function onBlur(): void {
+  focused.value = false;
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+  const target = event.target as Node | null;
+  engaged.value = !!surface.value && !!target && surface.value.contains(target);
 }
 
 const attachments = ref<StagedAttachment[]>([]);
@@ -430,6 +493,19 @@ const canSend = computed(() =>
   && !uploading.value
   && (text.value.trim().length > 0 || readyAttachments.value.length > 0),
 );
+const surfaceExpanded = computed(() =>
+  !isMobile.value
+  || expanded.value
+  || focused.value
+  || engaged.value
+  || dragging.value
+  || dragOver.value
+  || text.value.length > 0
+  || attachments.value.length > 0
+  || props.streaming === true
+  || completionOpen.value,
+);
+watch([surfaceExpanded, expanded, isMobile], () => applyHeight(), { flush: "post" });
 
 function rejectionMessage(reason: string): string {
   if (reason === "too-large") return t("attachmentTooLarge");
@@ -683,6 +759,7 @@ function readDraft(): string {
 watch(text, (value) => {
   if (!applyingHistory) resetHistoryTraversal();
   scheduleCompletion();
+  void nextTick(applyHeight);
   const key = draftStorageKey();
   if (!key) return;
   try {
@@ -792,11 +869,15 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
 }));
 
 onMounted(() => {
+  applyHeight();
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
+  requestAnimationFrame(() => { animateHeight.value = true; });
   window.addEventListener("resize", onViewportResize);
   scheduleCompletion();
 });
 
 onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
   window.removeEventListener("resize", onViewportResize);
   stopResizeListeners();
   clearAttachments();
@@ -814,150 +895,188 @@ onBeforeUnmount(() => {
     @dragleave="dragOver = false"
     @drop="onDrop"
   >
-    <PluginSlot name="composer.above" :context="composerContext" />
-    <QueueStrip
-      v-if="queue?.length"
-      :items="queue"
-      :events="events ?? []"
-      :locale="locale === 'zh' ? 'zh' : 'en'"
-      @cancel="cancelQueued"
-    />
-    <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">
-      {{ queueError }}
-    </p>
-
-    <ComposerAttachments
-      :attachments="attachments"
-      :disabled="disabled"
-      :labels="{ remove: t('removeAttachment'), uploading: t('attachmentUploading') }"
-      @remove="removeAttachment"
-    />
-    <p v-if="attachmentError" class="thread-composer-error" role="alert" data-test="composer-attachment-error">
-      {{ attachmentError }}
-    </p>
-    <p v-else-if="attachmentsUnavailable" class="thread-composer-note" data-test="composer-attachments-unavailable">
-      {{ t('attachmentsUnavailable') }}
-    </p>
-
-    <div class="thread-composer-input-frame">
-      <CompletionMenu
-        :open="completionOpen"
-        :items="completion?.items ?? []"
-        :active-index="activeCompletion"
-        :title="t('commands')"
-        option-id-prefix="thread-composer-completion"
-        test-id="thread-completion-menu"
-        @select="chooseCompletion"
-        @hover="activeCompletion = $event"
+    <div class="thread-composer-inner">
+      <PluginSlot name="composer.above" :context="composerContext" />
+      <QueueStrip
+        v-if="queue?.length"
+        :items="queue"
+        :events="events ?? []"
+        :locale="locale === 'zh' ? 'zh' : 'en'"
+        @cancel="cancelQueued"
       />
+      <p v-if="queueError" class="thread-composer-error" role="alert" data-test="composer-queue-error">
+        {{ queueError }}
+      </p>
+      <p v-if="attachmentError" class="thread-composer-error" role="alert" data-test="composer-attachment-error">
+        {{ attachmentError }}
+      </p>
+      <p v-else-if="attachmentsUnavailable" class="thread-composer-note" data-test="composer-attachments-unavailable">
+        {{ t('attachmentsUnavailable') }}
+      </p>
+
       <div
-        class="thread-composer-resize"
-        role="separator"
-        aria-orientation="horizontal"
-        :aria-label="t('resizeComposer')"
-        :aria-valuenow="Math.round(height)"
-        :aria-valuemin="86"
-        :aria-valuemax="520"
-        tabindex="0"
-        data-test="composer-resize"
-        @pointerdown.prevent="startResize"
-        @keydown="onResizeKey"
+        ref="surface"
+        data-test="composer-surface"
+        class="thread-composer-surface bg-bg/55 shadow-glass-composer transition-[background-color,border-radius,box-shadow] duration-200 ease-out focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-white/[0.045] dark:focus-within:bg-white/[0.07] motion-reduce:transition-none"
+        :class="[
+          surfaceExpanded ? 'rounded-2xl' : 'rounded-3xl',
+          disabled ? 'cursor-not-allowed opacity-60' : '',
+          dragging ? 'is-resizing' : '',
+          dragOver ? 'is-drop-target' : '',
+        ]"
+        :aria-disabled="disabled ? 'true' : undefined"
       >
-        <GripHorizontal :size="14" aria-hidden="true" />
-      </div>
-      <textarea
-        ref="textarea"
-        v-model="text"
-        class="thread-composer-text"
-        data-test="thread-composer-text"
-        data-ring="container"
-        :placeholder="placeholder"
-        :disabled="disabled"
-        :style="{ height: `${height}px` }"
-        :aria-expanded="completionOpen"
-        :aria-controls="completionOpen ? 'thread-completion-menu' : undefined"
-        aria-haspopup="listbox"
-        :aria-activedescendant="completionOpen ? `thread-composer-completion-${activeCompletion}` : undefined"
-        role="combobox"
-        aria-autocomplete="list"
-        @input="onTextInput"
-        @click="onCaretMove"
-        @keyup="onCaretMove"
-        @keydown="onKeydown"
-        @paste="onPaste"
-      />
-      <div class="thread-composer-actions">
-        <button
-          v-if="canAttach"
-          type="button"
-          class="thread-composer-icon-button"
-          data-test="thread-composer-attach"
-          :aria-label="t('attachFiles')"
-          :title="t('attachFiles')"
-          :disabled="disabled || uploading"
-          @click="fileInput?.click()"
-        >
-          <Paperclip :size="16" />
-        </button>
-        <input
-          ref="fileInput"
-          type="file"
-          accept="image/*,audio/*"
-          multiple
-          class="thread-composer-file-input"
-          data-test="thread-composer-file-input"
-          @change="chooseFiles"
+        <CompletionMenu
+          :open="completionOpen"
+          :items="completion?.items ?? []"
+          :active-index="activeCompletion"
+          :title="t('commands')"
+          option-id-prefix="thread-composer-completion"
+          test-id="thread-completion-menu"
+          @select="chooseCompletion"
+          @hover="activeCompletion = $event"
         />
-        <button
-          v-if="sentAttachments.length"
-          type="button"
-          class="thread-composer-icon-button"
-          data-test="thread-composer-attachments"
-          :aria-label="t('attachmentsInThread')"
-          :title="t('attachmentsInThread')"
-          @click="viewerOpen = true"
+        <div
+          class="thread-composer-resize"
+          role="separator"
+          aria-orientation="horizontal"
+          :aria-label="t('resizeComposer')"
+          :aria-valuenow="Math.round(height ?? autoHeight)"
+          :aria-valuemin="0"
+          :aria-valuemax="COMPOSER_MAX_HEIGHT"
+          tabindex="0"
+          data-test="composer-resize"
+          @pointerdown.prevent="startResize"
+          @keydown="onResizeKey"
         >
-          <Images :size="16" />
-          <span class="thread-composer-count">{{ sentAttachments.length }}</span>
-        </button>
-        <button
-          type="button"
-          class="thread-composer-icon-button"
-          data-test="thread-composer-expand"
-          :aria-label="expanded ? t('collapseComposer') : t('expandComposer')"
-          :title="expanded ? t('collapseComposer') : t('expandComposer')"
-          @click="toggleExpanded"
+          <GripHorizontal :size="12" aria-hidden="true" />
+        </div>
+
+        <div v-if="attachments.length" class="thread-composer-attachment-shelf">
+          <ComposerAttachments
+            :attachments="attachments"
+            :disabled="disabled"
+            :labels="{ remove: t('removeAttachment'), uploading: t('attachmentUploading') }"
+            @remove="removeAttachment"
+          />
+        </div>
+
+        <textarea
+          ref="textarea"
+          v-model="text"
+          rows="1"
+          class="thread-composer-text"
+          data-test="thread-composer-text"
+          data-ring="container"
+          :class="{ 'is-animating': animateHeight && !dragging }"
+          :placeholder="placeholder"
+          :disabled="disabled"
+          :style="height !== null ? { height: `${height}px` } : undefined"
+          :aria-expanded="completionOpen"
+          :aria-controls="completionOpen ? 'thread-completion-menu' : undefined"
+          aria-haspopup="listbox"
+          :aria-activedescendant="completionOpen ? `thread-composer-completion-${activeCompletion}` : undefined"
+          role="combobox"
+          aria-autocomplete="list"
+          @input="onTextInput"
+          @click="onCaretMove"
+          @keyup="onCaretMove"
+          @keydown="onKeydown"
+          @paste="onPaste"
+          @focus="onFocus"
+          @blur="onBlur"
+        />
+
+        <div
+          class="thread-composer-actions"
+          :class="surfaceExpanded ? 'is-expanded' : 'is-collapsed'"
         >
-          <ChevronDown v-if="expanded" :size="16" />
-          <ChevronUp v-else :size="16" />
-        </button>
-        <PluginSlot name="composer.toolbar" :context="composerContext" />
-        <span class="thread-composer-spacer" />
-        <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
-        <PluginSlot name="composer.actions" :context="composerContext" />
-        <button
-          v-if="streaming"
-          type="button"
-          class="thread-composer-secondary"
-          data-test="thread-composer-stop"
-          @click="emit('stop')"
-        >{{ t('stop') }}</button>
-        <button
-          v-if="streaming && adapter.capabilities.stopAll"
-          type="button"
-          class="thread-composer-secondary"
-          data-test="thread-composer-stop-all"
-          @click="emit('stopAll')"
-        >{{ t('stopAll') }}</button>
-        <button
-          type="submit"
-          class="thread-composer-send"
-          data-test="thread-composer-send"
-          :disabled="!canSend"
-        >{{ t('send') }}</button>
+          <button
+            v-if="canAttach"
+            type="button"
+            class="thread-composer-icon-button"
+            data-test="thread-composer-attach"
+            :aria-label="t('attachFiles')"
+            :title="t('attachFiles')"
+            :disabled="disabled || uploading"
+            @click="fileInput?.click()"
+          >
+            <Paperclip :size="16" />
+          </button>
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/*,audio/*"
+            multiple
+            class="thread-composer-file-input"
+            data-test="thread-composer-file-input"
+            @change="chooseFiles"
+          />
+          <button
+            v-if="sentAttachments.length"
+            type="button"
+            class="thread-composer-icon-button"
+            data-test="thread-composer-attachments"
+            :aria-label="t('attachmentsInThread')"
+            :title="t('attachmentsInThread')"
+            @click="viewerOpen = true"
+          >
+            <Images :size="16" />
+            <span class="thread-composer-count">{{ sentAttachments.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="thread-composer-icon-button"
+            data-test="thread-composer-expand"
+            :aria-label="expanded ? t('collapseComposer') : t('expandComposer')"
+            :title="expanded ? t('collapseComposer') : t('expandComposer')"
+            @click="toggleExpanded"
+          >
+            <ChevronDown v-if="expanded" :size="16" />
+            <ChevronUp v-else :size="16" />
+          </button>
+          <PluginSlot name="composer.toolbar" :context="composerContext" />
+          <span class="thread-composer-spacer" />
+          <PluginSlot name="composer.actions" :context="composerContext" />
+          <LoaderCircle v-if="uploading" :size="15" class="thread-composer-spinner" aria-hidden="true" />
+          <button
+            v-if="streaming && adapter.capabilities.stopAll"
+            type="button"
+            class="thread-composer-stop-all"
+            data-test="thread-composer-stop-all"
+            :aria-label="t('stopAll')"
+            :title="t('stopAll')"
+            @click="emit('stopAll')"
+          >
+            <Square :size="8" fill="currentColor" />
+            {{ t('stopAll') }}
+          </button>
+          <button
+            v-if="streaming"
+            type="button"
+            class="thread-composer-stop"
+            data-test="thread-composer-stop"
+            :aria-label="t('stop')"
+            :title="t('stop')"
+            @click="emit('stop')"
+          >
+            <Square :size="10" fill="currentColor" />
+          </button>
+          <button
+            type="submit"
+            class="thread-composer-send"
+            data-test="thread-composer-send"
+            :class="{ 'can-send': canSend }"
+            :disabled="!canSend"
+            :aria-label="t('send')"
+            :title="t('send')"
+          >
+            <ArrowUp :size="14" :stroke-width="2.5" />
+          </button>
+        </div>
       </div>
+      <PluginSlot name="composer.below" :context="composerContext" />
     </div>
-    <PluginSlot name="composer.below" :context="composerContext" />
     <AttachmentViewer
       v-if="scope && store"
       :key="attachmentIdentity"
@@ -972,18 +1091,24 @@ onBeforeUnmount(() => {
   </PluginSlot>
 </template>
 
+
 <style scoped>
 .thread-composer {
   position: relative;
+  display: block;
+  padding: 0.5rem 1rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+.thread-composer-inner {
   display: grid;
   gap: 0.5rem;
-  border-top: 1px solid var(--border);
-  padding: 0.75rem;
-  background: var(--surface);
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
 }
-.thread-composer.is-dragging .thread-composer-input-frame {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+.thread-composer.is-dragging .thread-composer-surface,
+.thread-composer-surface.is-drop-target {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-composer);
+  background: var(--raised);
 }
 .thread-composer-error,
 .thread-composer-note {
@@ -996,61 +1121,87 @@ onBeforeUnmount(() => {
 .thread-composer-note {
   color: var(--fg-muted);
 }
-.thread-composer-input-frame {
+.thread-composer-surface {
   position: relative;
-  display: grid;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--bg);
-  transition: border-color 120ms ease, box-shadow 120ms ease;
-}
-.thread-composer-input-frame:focus-within {
-  border-color: color-mix(in srgb, var(--fg) 30%, var(--border));
-  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 .thread-composer-resize {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 3;
   display: grid;
   place-items: center;
-  height: 0.625rem;
-  border-radius: 0.75rem 0.75rem 0 0;
-  color: transparent;
+  width: 2.75rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  color: var(--fg-muted);
+  opacity: 0.14;
   cursor: ns-resize;
   touch-action: none;
+  transform: translateX(-50%);
+  transition: opacity 140ms ease, background-color 140ms ease;
 }
-.thread-composer-input-frame:hover .thread-composer-resize,
+.thread-composer-surface:hover .thread-composer-resize,
+.thread-composer-surface.is-resizing .thread-composer-resize,
 .thread-composer-resize:focus-visible {
-  color: var(--fg-muted);
+  opacity: 0.9;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
 }
 .thread-composer-resize:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+.thread-composer-attachment-shelf {
+  padding: 0.5rem 0.625rem 0;
 }
 .thread-composer-text {
+  display: block;
   width: 100%;
-  min-height: 4.75rem;
-  max-height: 60vh;
   resize: none;
   border: 0;
+  outline: none;
   background: transparent;
   color: var(--fg);
-  padding: 0 0.75rem;
+  padding: 0.625rem 0.875rem 0.25rem;
   font: inherit;
+  font-size: 0.875rem;
   line-height: 1.45;
+  overflow-y: auto;
 }
-.thread-composer-text:focus {
+.thread-composer-text:focus,
+.thread-composer-text:focus-visible {
   outline: none;
   box-shadow: none;
 }
+.thread-composer-text.is-animating {
+  transition: height 200ms ease-out;
+}
 .thread-composer-text:disabled {
   opacity: 0.6;
+  cursor: not-allowed;
 }
 .thread-composer-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.375rem;
-  border-top: 1px solid var(--border);
+  gap: 0.25rem;
+  max-height: 10rem;
+  padding: 0.125rem 0.5rem 0.5rem;
+  opacity: 1;
+  visibility: visible;
+  transition: max-height 200ms ease-out, opacity 200ms ease-out, padding 200ms ease-out, visibility 200ms ease-out;
+}
+.thread-composer-actions.is-collapsed {
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .thread-composer-spacer {
   flex: 1 1 auto;
@@ -1059,13 +1210,15 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: 999px;
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .thread-composer-icon-button:hover {
   background: var(--fill-hover);
@@ -1077,8 +1230,8 @@ onBeforeUnmount(() => {
 }
 .thread-composer-count {
   position: absolute;
-  top: 0.0625rem;
-  right: 0.0625rem;
+  top: -0.0625rem;
+  right: -0.0625rem;
   min-width: 0.875rem;
   height: 0.875rem;
   border-radius: 999px;
@@ -1093,59 +1246,115 @@ onBeforeUnmount(() => {
 .thread-composer-file-input {
   display: none;
 }
-.thread-composer-secondary,
-.thread-composer-send {
+.thread-composer-spinner {
+  flex: none;
+  color: var(--fg-muted);
+  animation: composer-spin 900ms linear infinite;
+}
+.thread-composer-stop-all {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
-  min-height: 2rem;
-  border-radius: 0.5rem;
-  padding: 0.375rem 0.75rem;
+  height: 1.75rem;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--danger) 24%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  color: var(--danger);
+  padding: 0 0.5rem;
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
-.thread-composer-secondary {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg-muted);
+.thread-composer-stop-all:hover {
+  border-color: color-mix(in srgb, var(--danger) 38%, transparent);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
 }
-.thread-composer-secondary:hover {
-  color: var(--fg);
+.thread-composer-stop,
+.thread-composer-send {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+.thread-composer-stop {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+.thread-composer-stop:hover {
+  background: color-mix(in srgb, var(--danger) 25%, transparent);
 }
 .thread-composer-send {
-  border: 0;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--fg-muted);
+}
+.thread-composer-send.can-send {
   background: var(--accent);
   color: var(--on-accent);
 }
+.thread-composer-send.can-send:hover {
+  background: var(--accent-hover);
+}
+.thread-composer-send:active:not(:disabled),
+.thread-composer-stop:active {
+  transform: scale(0.94);
+}
 .thread-composer-send:disabled {
-  opacity: 0.45;
   cursor: not-allowed;
 }
-.thread-composer-spinner {
-  color: var(--fg-muted);
-  animation: composer-spin 900ms linear infinite;
+.thread-composer-stop:focus-visible,
+.thread-composer-send:focus-visible,
+.thread-composer-stop-all:focus-visible,
+.thread-composer-icon-button:focus-visible {
+  outline: 1px solid var(--hairline-strong);
+  outline-offset: 2px;
 }
-@media (max-width: 600px) {
+@media (max-width: 1023px) {
   .thread-composer {
-    padding: 0.5rem;
+    padding: 0.375rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .thread-composer-inner {
+    gap: 0.375rem;
+  }
+  .thread-composer-text {
+    padding: 0.625rem 0.875rem 0.5rem;
+    font-size: 1rem;
+  }
+  .thread-composer-icon-button,
+  .thread-composer-stop,
+  .thread-composer-send {
+    width: 2rem;
+    height: 2rem;
+  }
+  .thread-composer-stop-all {
+    height: 2rem;
   }
   .thread-composer-actions {
-    gap: 0.25rem;
-  }
-  .thread-composer-icon-button {
-    width: 2.25rem;
-    height: 2.25rem;
-  }
-  .thread-composer-secondary,
-  .thread-composer-send {
-    min-height: 2.25rem;
+    max-height: 12rem;
+    padding: 0.125rem 0.375rem 0.375rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .thread-composer-input-frame,
-  .thread-composer-spinner { transition: none; animation: none; }
+  .thread-composer-surface,
+  .thread-composer-actions,
+  .thread-composer-text,
+  .thread-composer-resize,
+  .thread-composer-icon-button,
+  .thread-composer-stop-all,
+  .thread-composer-stop,
+  .thread-composer-send {
+    transition: none;
+  }
+  .thread-composer-spinner { animation: none; }
 }
 @keyframes composer-spin {
   to { transform: rotate(360deg); }
