@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import TranscriptRow from "../../components/TranscriptRow.vue";
 import ThreadTimeline from "../../thread/ThreadTimeline.vue";
 import { makeEvent } from "./helpers";
 
@@ -68,6 +69,49 @@ describe("clean Thread timeline", () => {
     });
 
     expect(wrapper.get('[data-test="timeline-agent-switch"]').text()).toContain("claude");
+  });
+
+  it("opens trace from replies with turn ids and keeps own timestamps anchored", async () => {
+    const wrapper = mount(ThreadTimeline, {
+      props: {
+        events: [
+          makeEvent("t1", 1, { id: "user-1", turnId: "turn-1", payload: { text: "hi", role: "user" } }),
+          makeEvent("t1", 2, { id: "reply-1", turnId: "turn-1", payload: { text: "Done.", role: "assistant" } }),
+        ],
+        kind: "session",
+      },
+    });
+
+    const reply = wrapper.get("[data-test='timeline-agent-reply']");
+    await reply.get("[data-test='timeline-trace']").trigger("click");
+    expect(wrapper.emitted("trace")?.at(-1)).toEqual(["turn-1"]);
+    expect(reply.find("[data-test='timeline-trace']").attributes("aria-label")).toBe("Trace");
+    expect(reply.find("[data-test='timeline-trace']").attributes("title")).toBe("Trace");
+    expect(wrapper.get("[data-test='timeline-user-message']").find("[data-test='timeline-trace']").exists()).toBe(false);
+    expect(wrapper.get("[data-test='timeline-user-message']").get(".timeline-meta").classes()).toContain("flex-row-reverse");
+  });
+
+  it("omits trace on replies without a turn id", () => {
+    const wrapper = mount(ThreadTimeline, {
+      props: {
+        events: [makeEvent("t1", 1, { payload: { text: "Done.", role: "assistant" } })],
+        kind: "session",
+      },
+    });
+    expect(wrapper.find("[data-test='timeline-trace']").exists()).toBe(false);
+  });
+
+  it("lets named non-session speakers open their run", async () => {
+    const wrapper = mount(ThreadTimeline, {
+      props: {
+        events: [makeEvent("t1", 1, { turnId: "turn-1", payload: { text: "Done.", role: "assistant", speaker: "Reviewer" } })],
+        kind: "group",
+      },
+    });
+    const row = wrapper.findComponent(TranscriptRow);
+    expect(row.props("speakerClickable")).toBe(true);
+    await row.get("[data-test='transcript-speaker']").trigger("click");
+    expect(wrapper.emitted("trace")?.at(-1)).toEqual(["turn-1"]);
   });
 
   it("shows a failed turn as a concise alert instead of a debug payload", () => {

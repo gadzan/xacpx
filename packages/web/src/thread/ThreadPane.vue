@@ -332,7 +332,16 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
 }
 
 function openTrace(turnId?: string): void {
-  traceTurnId.value = turnId ?? activeTurn.value?.id ?? null;
+  if (turnId) {
+    traceTurnId.value = turnId;
+    showTrace.value = true;
+    return;
+  }
+  if (showTrace.value && traceTurnId.value === null) {
+    showTrace.value = false;
+    return;
+  }
+  traceTurnId.value = null;
   showTrace.value = true;
 }
 
@@ -551,6 +560,7 @@ function botRemoved(): void {
         :locale="locale"
         @load-older="store.loadOlder(scope)"
         @fork="openFork($event)"
+        @trace="openTrace($event)"
       />
     </div>
 

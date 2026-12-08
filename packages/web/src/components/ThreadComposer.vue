@@ -917,7 +917,7 @@ onBeforeUnmount(() => {
       <div
         ref="surface"
         data-test="composer-surface"
-        class="thread-composer-surface bg-bg/55 shadow-glass-composer transition-[background-color,border-radius,box-shadow] duration-200 ease-out focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-white/[0.045] dark:focus-within:bg-white/[0.07] motion-reduce:transition-none"
+        class="thread-composer-surface border border-hairline bg-raised shadow-glass-composer transition-[border-radius,box-shadow] duration-200 ease-out focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
         :class="[
           surfaceExpanded ? 'rounded-2xl' : 'rounded-3xl',
           disabled ? 'cursor-not-allowed opacity-60' : '',
@@ -1138,13 +1138,13 @@ onBeforeUnmount(() => {
   height: 0.5rem;
   border-radius: 999px;
   color: var(--fg-muted);
-  opacity: 0.14;
+  opacity: 0;
   cursor: ns-resize;
   touch-action: none;
   transform: translateX(-50%);
   transition: opacity 140ms ease, background-color 140ms ease;
 }
-.thread-composer-surface:hover .thread-composer-resize,
+.thread-composer-resize:hover,
 .thread-composer-surface.is-resizing .thread-composer-resize,
 .thread-composer-resize:focus-visible {
   opacity: 0.9;
@@ -1165,6 +1165,8 @@ onBeforeUnmount(() => {
   outline: none;
   background: transparent;
   color: var(--fg);
+  cursor: text;
+  caret-color: var(--fg);
   padding: 0.625rem 0.875rem 0.25rem;
   font: inherit;
   font-size: 0.875rem;

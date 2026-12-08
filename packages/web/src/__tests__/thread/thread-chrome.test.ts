@@ -26,6 +26,8 @@ vi.mock("../../lib/pwa-update", async () => {
 
 import ThreadHeader from "../../thread/ThreadHeader.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
+import ThreadTimeline from "../../thread/ThreadTimeline.vue";
+import TraceOverlayDrawer from "../../components/TraceOverlayDrawer.vue";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../../thread/plugin-ui";
@@ -129,6 +131,34 @@ describe("thread chrome", () => {
     // jsdom caches computed styles, so read the v-show inline display instead of isVisible().
     expect(wrapper.findAll(".workbench-pane-bar").every((bar) => (bar.element as HTMLElement).style.display !== "none")).toBe(true);
     expect(wrapper.findAll('[data-test="workbench-pane-close-0"], [data-test="workbench-pane-close-1"]')).toHaveLength(2);
+  });
+
+  it("toggles default trace, reopens it, and switches to a reply's turn", async () => {
+    const scope = { instanceId: "i1", threadId: "t1" };
+    const fake = fakeClient({
+      "turns.runs.list": () => ({ items: [], hasMore: false }),
+    });
+    const store = createThreadEngine(fake.client);
+    const pane = store.openPane(scope);
+    pane.thread = makeThread({ id: "t1", title: "Trace test" });
+    const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
+    await flushPromises();
+    const drawer = wrapper.findComponent(TraceOverlayDrawer);
+    const headerTrace = wrapper.get('[data-test="thread-trace-open"]');
+
+    await headerTrace.trigger("click");
+    expect(drawer.props("open")).toBe(true);
+    expect(drawer.props("turnId")).toBeNull();
+    await headerTrace.trigger("click");
+    expect(drawer.props("open")).toBe(false);
+    await headerTrace.trigger("click");
+    expect(drawer.props("open")).toBe(true);
+    expect(drawer.props("turnId")).toBeNull();
+
+    wrapper.findComponent(ThreadTimeline).vm.$emit("trace", "turn-1");
+    await nextTick();
+    expect(drawer.props("open")).toBe(true);
+    expect(drawer.props("turnId")).toBe("turn-1");
   });
 
   it("keeps a plain Session header quiet but keeps every action and its events", async () => {

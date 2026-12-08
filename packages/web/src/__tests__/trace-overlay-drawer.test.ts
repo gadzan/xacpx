@@ -175,4 +175,86 @@ describe("TraceOverlayDrawer", () => {
     await flushPromises();
     expect(query("[data-test='conversation-run-detail']")).toBeNull();
   });
+
+  it("uses the shared mobile breakpoint at narrow and split-pane widths", async () => {
+    const originalWidth = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 750 });
+      window.dispatchEvent(new Event("resize"));
+      mountDrawer({ "plugin.trace.runDetail": () => detail() });
+      await flushPromises();
+
+      const panel = query("[data-test='trace-overlay-drawer']");
+      expect(panel).not.toBeNull();
+      expect(panel?.classList.contains("is-desktop")).toBe(false);
+      expect(query("[data-test='sheet-backdrop']")).not.toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
+      window.dispatchEvent(new Event("resize"));
+    }
+  });
+
+  it("clears stale state and reloads runs whenever reopening", async () => {
+    const { fake, wrapper } = mountDrawer({
+      "turns.runs.list": () => ({ items: [makeTurn("t1", { id: "turn-1", state: "terminal" })], hasMore: false }),
+      "plugin.trace.runDetail": () => detail(),
+    }, makeThread({ id: "t1", kind: "session" }), null);
+    await flushPromises();
+    expect(query("[data-test='conversation-run-detail']")).not.toBeNull();
+    const runsBefore = fake.calls.filter((call) => call.name === "turns.runs.list").length;
+
+    await wrapper.setProps({ open: false });
+    await flushPromises();
+    expect(query("[data-test='trace-overlay-drawer']")).toBeNull();
+    await wrapper.setProps({ open: true });
+    await flushPromises();
+
+    expect(fake.calls.filter((call) => call.name === "turns.runs.list").length).toBe(runsBefore + 1);
+    expect(query("[data-test='conversation-run-detail']")).not.toBeNull();
+  });
+
+  it("re-resolves the latest run when a specific turn selection is cleared while open", async () => {
+    const { fake, wrapper } = mountDrawer({
+      "turns.runs.list": () => ({ items: [makeTurn("t1", { id: "turn-latest", state: "terminal" })], hasMore: false }),
+      "plugin.trace.runDetail": () => detail(),
+    });
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "turns.runs.list")).toBe(false);
+
+    await wrapper.setProps({ turnId: null });
+    await flushPromises();
+
+    expect(fake.calls.filter((call) => call.name === "turns.runs.list")).toHaveLength(1);
+    expect(fake.calls.at(-1)?.input).toMatchObject({ turnId: "turn-latest" });
+  });
+
+  it("uses a newly supplied turn id when reopening and receives live thread updates", async () => {
+    const { fake, wrapper } = mountDrawer({ "plugin.trace.runDetail": () => detail() });
+    await flushPromises();
+
+    await wrapper.setProps({ open: false });
+    await flushPromises();
+    await wrapper.setProps({ open: true, turnId: "turn-2" });
+    await flushPromises();
+    expect(fake.calls.at(-1)?.input).toMatchObject({ turnId: "turn-2" });
+
+    const before = fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length;
+    fake.emit({
+      type: "thread.event",
+      instanceId: "i1",
+      threadId: "t1",
+      seq: 1,
+      event: {
+        id: "event-1",
+        threadId: "t1",
+        seq: 1,
+        kind: "trace",
+        turnId: "turn-2",
+        payload: { stream: { type: "prompt.segment", text: "working" } },
+        createdAt: "2026-12-04T00:00:00.000Z",
+      },
+    });
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "plugin.trace.runDetail").length).toBeGreaterThan(before);
+  });
 });

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Activity, Bot, LoaderCircle, RefreshCw } from "lucide-vue-next";
-import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import type { RealtimeEvent, Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { pluginApiUnavailable, traceRunDetail, type TraceRunDetail } from "../lib/topic-worktree-trace-api";
 import MobileSheet from "./MobileSheet.vue";
 import PluginSlot from "../thread/PluginSlot.vue";
 import ConversationRunDetailContent from "./ConversationRunDetailContent.vue";
 import GroupRunDetailContent from "./GroupRunDetailContent.vue";
+import { useIsMobile } from "../lib/use-dropdown";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 
 const props = defineProps<{
@@ -32,16 +33,13 @@ const loading = ref(false);
 const unavailable = ref(false);
 const error = ref<string | null>(null);
 const stopping = ref(false);
-const isMobile = ref(false);
+const isMobile = useIsMobile();
 let epoch = 0;
+let unsubscribeEvents: (() => void) | null = null;
 
 const isGroup = computed(() => props.thread?.kind === "group" || props.thread?.kind === "topic");
 const kindLabel = computed(() => props.thread?.kind ?? "session");
 const localeCode = computed(() => resolveThreadLocale(props.locale));
-
-function updateViewport(): void {
-  isMobile.value = typeof window !== "undefined" && window.innerWidth <= 640;
-}
 
 async function load(): Promise<void> {
   const current = ++epoch;
@@ -107,10 +105,16 @@ function openSubagents(): void {
   if (turnId) emit("subagents", turnId);
 }
 
+function onTraceEvent(event: RealtimeEvent): void {
+  if (!props.open || event.type !== "thread.event") return;
+  if (event.instanceId !== props.scope.instanceId || event.threadId !== props.scope.threadId) return;
+  void load();
+}
+
 watch(
   [() => props.open, () => props.scope.instanceId, () => props.scope.threadId, () => props.turnId, () => props.store.recentNamespace()],
-  () => {
-    if (!props.open) {
+  ([isOpen, instanceId, threadId, turnId, recentNamespace], previous) => {
+    if (!isOpen) {
       epoch += 1;
       detail.value = null;
       resolvedTurnId.value = null;
@@ -120,16 +124,24 @@ watch(
       stopping.value = false;
       return;
     }
-    updateViewport();
+    const wasOpen = previous?.[0] ?? false;
+    const sourceChanged = wasOpen && (
+      previous[1] !== instanceId
+      || previous[2] !== threadId
+      || previous[4] !== recentNamespace
+    );
+    if (!wasOpen || sourceChanged || (previous?.[3] && !turnId)) resolvedTurnId.value = null;
     void load();
   },
   { immediate: true },
 );
 onMounted(() => {
-  updateViewport();
-  window.addEventListener("resize", updateViewport);
+  unsubscribeEvents = props.store.subscribe(onTraceEvent);
 });
-onBeforeUnmount(() => window.removeEventListener("resize", updateViewport));
+onBeforeUnmount(() => {
+  unsubscribeEvents?.();
+  unsubscribeEvents = null;
+});
 </script>
 
 <template>
