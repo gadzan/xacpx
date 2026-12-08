@@ -80,14 +80,46 @@ describe("Thread kind component wiring", () => {
 
     expect(wrapper.get('[data-test="thread-kind-unknown-thread"]').text()).toBe("Thread");
 
-    await wrapper.get('[data-test="thread-sidebar-new-i1"]').trigger("click");
+    expect(wrapper.find('[data-test="thread-sidebar-new-i1"]').exists()).toBe(false);
+    await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
     expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("New bot");
     expect(wrapper.find('[data-test="thread-create-session"]').exists()).toBe(false);
 
     await host.sync([]);
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("Bot");
-    expect(wrapper.get('[data-test="thread-create-session"]').text()).toBe("Session");
+    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("New Bot");
+    await wrapper.get('[data-test="sidebar-tab-sessions"]').trigger("click");
+    expect(wrapper.find('[data-test="thread-sidebar-new-i1"]').exists()).toBe(true);
+    host.dispose();
+  });
+
+  it("hides Bot and Group creation buttons disabled by the registry and restores them after hot disable", async () => {
+    const host = setupHost((ui) => {
+      ui.registerThreadKind({ kind: "direct", adapter: directAdapter, create: false, priority: 5 });
+      ui.registerThreadKind({ kind: "group", adapter: groupAdapter, create: false, priority: 5 });
+    });
+    await host.refresh();
+
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "threads.list": () => ({ items: [] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadSidebar, {
+      props: { store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+
+    await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-create-group"]').exists()).toBe(false);
+
+    await host.sync([]);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-create-group"]').exists()).toBe(true);
     host.dispose();
   });
 

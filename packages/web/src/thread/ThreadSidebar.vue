@@ -45,6 +45,9 @@ const SIDEBAR_KINDS: ThreadKind[] = ["session", "direct", "group", "topic"];
 const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const createKinds = computed(() => pluginHost?.creatableKinds.value ?? defaultCreatableKinds());
+const sessionCreateEntry = computed(() => createKinds.value.find((entry) => entry.kind === "session"));
+const directCreateEntry = computed(() => createKinds.value.find((entry) => entry.kind === "direct"));
+const groupCreateEntry = computed(() => createKinds.value.find((entry) => entry.kind === "group"));
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const search = ref("");
 const navMode = ref<NavMode>("sessions");
@@ -58,7 +61,6 @@ const restoringKey = ref<string | null>(null);
 const renamingKey = ref<string | null>(null);
 const renameDraft = ref("");
 const deleteKey = ref<string | null>(null);
-const createMenuFor = ref<string | null>(null);
 const contextFor = ref<{ instanceId: string; threadId: string } | null>(null);
 const loading = ref(false);
 const loadingMore = ref<Record<string, boolean>>({});
@@ -493,7 +495,6 @@ function removalFinished(): void {
 }
 
 function chooseCreate(instanceId: string, kind: ThreadKind): void {
-  createMenuFor.value = null;
   emit("create", { instanceId, kind });
 }
 
@@ -600,8 +601,8 @@ function kindLabel(kind: ThreadKind): string {
   return pluginHost?.adapterFor(kind).fallbackTitle ?? adapterFor(kind).fallbackTitle;
 }
 
-function createLabel(item: { kind: ThreadKind; label: string; pluginId: string }): string {
-  return item.pluginId === "builtin" ? kindLabel(item.kind) : item.label;
+function createActionLabel(entry: { label: string; pluginId: string } | undefined, builtin: ThreadTextKey): string {
+  return entry && entry.pluginId !== "builtin" ? entry.label : t(builtin);
 }
 
 watch(activeKey, () => {
@@ -708,16 +709,14 @@ onBeforeUnmount(() => {
                 <span class="thread-instance-count">{{ visibleThreads(instanceId).filter((thread) => isSessionKind(thread.kind)).length }}</span>
               </button>
               <button
+                v-if="sessionCreateEntry"
                 type="button"
                 class="thread-sidebar-icon"
                 :data-test="`thread-sidebar-new-${instanceId}`"
-                :aria-label="t('newThreadAria')"
-                @click="createMenuFor = createMenuFor === instanceId ? null : instanceId"
+                :aria-label="createActionLabel(sessionCreateEntry, 'newSession')"
+                :title="createActionLabel(sessionCreateEntry, 'newSession')"
+                @click="chooseCreate(instanceId, 'session')"
               ><Plus :size="15" /></button>
-            </div>
-
-            <div v-if="createMenuFor === instanceId" class="thread-create-menu" :data-test="`thread-create-menu-${instanceId}`">
-              <button v-for="item in createKinds" :key="item.kind" type="button" :data-test="`thread-create-${item.kind}`" @click="chooseCreate(instanceId, item.kind)">{{ createLabel(item) }}</button>
             </div>
 
             <template v-if="isExpanded(instanceId)">
@@ -876,8 +875,8 @@ onBeforeUnmount(() => {
                 <span class="thread-instance-count">{{ visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length }}</span>
               </button>
               <div class="thread-sidebar-quick-create">
-                <button type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ t('newBot') }}</button>
-                <button type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ t('newGroup') }}</button>
+                <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
+                <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
               </div>
             </div>
 
@@ -1183,27 +1182,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .thread-sidebar-quick-create button:hover { color: var(--fg); background: var(--bg); }
-.thread-create-menu {
-  display: grid;
-  gap: 0.125rem;
-  margin: 0.25rem 0.375rem;
-  padding: 0.25rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--bg);
-}
-.thread-create-menu button {
-  text-align: left;
-  border: 0;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--fg);
-  padding: 0.3125rem 0.5rem;
-  font: inherit;
-  font-size: 0.8125rem;
-  cursor: pointer;
-}
-.thread-create-menu button:hover { background: var(--surface); }
 .thread-session-group { margin: 0.125rem 0 0.375rem; }
 .thread-session-group-toggle {
   display: flex;
