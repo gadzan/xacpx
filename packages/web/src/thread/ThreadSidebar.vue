@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Archive, ChevronRight, FolderTree, Pin, PinOff, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { Archive, ChevronRight, FolderTree, Plus, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -61,7 +61,6 @@ const restoringKey = ref<string | null>(null);
 const renamingKey = ref<string | null>(null);
 const renameDraft = ref("");
 const deleteKey = ref<string | null>(null);
-const contextFor = ref<{ instanceId: string; threadId: string } | null>(null);
 const loading = ref(false);
 const loadingMore = ref<Record<string, boolean>>({});
 const error = ref<string | null>(null);
@@ -423,7 +422,6 @@ function togglePin(instanceId: string, thread: Thread): void {
     : [...new Set([...stored, key])];
   pinned.value = next;
   savePinnedThreads(next);
-  contextFor.value = null;
 }
 
 function isActive(instanceId: string, thread: Thread): boolean {
@@ -496,26 +494,6 @@ function removalFinished(): void {
 
 function chooseCreate(instanceId: string, kind: ThreadKind): void {
   emit("create", { instanceId, kind });
-}
-
-function openContext(event: MouseEvent, instanceId: string, thread: Thread): void {
-  contextFor.value = { instanceId, threadId: thread.id };
-  void event;
-}
-
-function closeContext(): void {
-  contextFor.value = null;
-}
-
-function isContext(instanceId: string, thread: Thread): boolean {
-  return contextFor.value?.instanceId === instanceId && contextFor.value.threadId === thread.id;
-}
-
-function toggleContextPin(): void {
-  if (!contextFor.value) return;
-  const { instanceId, threadId } = contextFor.value;
-  const thread = store.threadsForKinds(instanceId, SIDEBAR_KINDS).find((entry) => entry.id === threadId);
-  if (thread) togglePin(instanceId, thread);
 }
 
 async function loadKindPage(instanceId: string, kind: ThreadKind, cursor?: string): Promise<boolean> {
@@ -626,13 +604,11 @@ function onStorage(event: StorageEvent): void {
 }
 
 onMounted(() => {
-  document.addEventListener("click", closeContext);
   window.addEventListener("storage", onStorage);
   void ensureInstanceNames(store);
   void refresh();
 });
 onBeforeUnmount(() => {
-  document.removeEventListener("click", closeContext);
   window.removeEventListener("storage", onStorage);
 });
 </script>
@@ -779,19 +755,9 @@ onBeforeUnmount(() => {
                       @rename-cancel="renamingKey = null"
                       @archive="toggleArchive(instanceId, thread)"
                       @delete="confirmDelete(instanceId, thread)"
+                      @delete-cancel="deleteKey = null"
                       @pin="togglePin(instanceId, thread)"
-                      @context="openContext($event, instanceId, thread)"
-                    >
-                      <template #context>
-                        <div v-if="isContext(instanceId, thread)" class="thread-row-context" data-test="thread-context-menu" @click.stop>
-                          <button type="button" data-test="thread-context-pin" @click.stop="toggleContextPin">
-                            <PinOff v-if="isPinned(instanceId, thread)" :size="13" />
-                            <Pin v-else :size="13" />
-                            {{ t(isPinned(instanceId, thread) ? 'unpinThread' : 'pinThread') }}
-                          </button>
-                        </div>
-                      </template>
-                    </ThreadSidebarRow>
+                    />
                   </ul>
 
                   <div v-if="group.archived.length" class="thread-archive-group">
@@ -835,19 +801,9 @@ onBeforeUnmount(() => {
                         @rename-cancel="renamingKey = null"
                         @archive="toggleArchive(instanceId, thread)"
                         @delete="confirmDelete(instanceId, thread)"
+                        @delete-cancel="deleteKey = null"
                         @pin="togglePin(instanceId, thread)"
-                        @context="openContext($event, instanceId, thread)"
-                      >
-                        <template #context>
-                          <div v-if="isContext(instanceId, thread)" class="thread-row-context" data-test="thread-context-menu" @click.stop>
-                            <button type="button" data-test="thread-context-pin" @click.stop="toggleContextPin">
-                              <PinOff v-if="isPinned(instanceId, thread)" :size="13" />
-                              <Pin v-else :size="13" />
-                              {{ t(isPinned(instanceId, thread) ? 'unpinThread' : 'pinThread') }}
-                            </button>
-                          </div>
-                        </template>
-                      </ThreadSidebarRow>
+                      />
                     </ul>
                   </div>
                 </template>
@@ -914,19 +870,9 @@ onBeforeUnmount(() => {
                   @rename-cancel="renamingKey = null"
                   @archive="toggleArchive(instanceId, entry.thread)"
                   @delete="confirmDelete(instanceId, entry.thread)"
+                  @delete-cancel="deleteKey = null"
                   @pin="togglePin(instanceId, entry.thread)"
-                  @context="openContext($event, instanceId, entry.thread)"
-                >
-                  <template #context>
-                    <div v-if="isContext(instanceId, entry.thread)" class="thread-row-context" data-test="thread-context-menu" @click.stop>
-                      <button type="button" data-test="thread-context-pin" @click.stop="toggleContextPin">
-                        <PinOff v-if="isPinned(instanceId, entry.thread)" :size="13" />
-                        <Pin v-else :size="13" />
-                        {{ t(isPinned(instanceId, entry.thread) ? 'unpinThread' : 'pinThread') }}
-                      </button>
-                    </div>
-                  </template>
-                </ThreadSidebarRow>
+                />
               </ul>
               <div v-if="disabledRootCount(instanceId)" class="thread-disabled-bots" data-test="disabled-bots">
                 <button
@@ -1278,33 +1224,6 @@ onBeforeUnmount(() => {
 .thread-disabled-toggle svg { transition: transform 140ms ease; }
 .thread-disabled-list { opacity: 0.82; }
 @media (prefers-reduced-motion: reduce) { .thread-disabled-toggle svg { transition: none; } }
-.thread-row-context {
-  position: absolute;
-  z-index: 30;
-  right: 0.25rem;
-  top: calc(100% - 0.125rem);
-  min-width: 8rem;
-  padding: 0.25rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--surface);
-  box-shadow: 0 12px 30px rgb(0 0 0 / 18%);
-}
-.thread-row-context button {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  width: 100%;
-  border: 0;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--fg);
-  padding: 0.375rem 0.5rem;
-  font: inherit;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-.thread-row-context button:hover { background: var(--bg); }
 .spinning { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

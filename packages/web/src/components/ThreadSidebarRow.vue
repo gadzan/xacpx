@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { Archive, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, ref, watch, type Directive } from "vue";
+import { Archive, MoreHorizontal, Pencil, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 import PluginSlot from "../thread/PluginSlot.vue";
+import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
 import GroupAvatarStack, { type AvatarMember } from "./GroupAvatarStack.vue";
 import LiveTurnRow from "./LiveTurnRow.vue";
@@ -39,9 +40,9 @@ const emit = defineEmits<{
   renameCancel: [];
   archive: [];
   delete: [];
+  deleteCancel: [];
   pin: [];
   restore: [];
-  context: [event: MouseEvent];
 }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
@@ -55,9 +56,16 @@ const actions = {
   archive: () => emit("archive"),
   delete: () => emit("delete"),
   restore: () => emit("restore"),
-  context: (event: MouseEvent) => emit("context", event),
 };
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
+const showKindLabel = computed(() => props.thread.kind !== "session" || props.kindLabel !== t("kindSession"));
+const menuLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "更多操作" : "More actions");
+const vFocus: Directive<HTMLInputElement> = {
+  mounted(el) {
+    el.focus();
+    el.select();
+  },
+};
 const slotContext = computed(() => ({
   scope: { instanceId: props.instanceId, threadId: props.thread.id },
   instanceId: props.instanceId,
@@ -73,6 +81,90 @@ const slotContext = computed(() => ({
   actions,
 }));
 const badgeKey = computed(() => `badges:${props.pinned}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
+const menuOpen = ref(false);
+const menuTrigger = ref<HTMLButtonElement | null>(null);
+const menuPanel = ref<HTMLElement | null>(null);
+const menuPosition = ref({ top: "0.5rem", left: "0.5rem" });
+
+function closeMenu(focusTrigger = false): void {
+  if (!menuOpen.value) return;
+  menuOpen.value = false;
+  if (props.deleteConfirm) emit("deleteCancel");
+  if (focusTrigger) void nextTick(() => menuTrigger.value?.focus());
+}
+
+function placeMenu(): void {
+  const trigger = menuTrigger.value;
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const width = menuPanel.value?.offsetWidth || 176;
+  const height = menuPanel.value?.offsetHeight || 0;
+  const margin = 8;
+  const gap = 4;
+  const viewportWidth = window.innerWidth || 0;
+  const viewportHeight = window.innerHeight || 0;
+  let left = rect.right - width;
+  if (viewportWidth) left = Math.min(Math.max(margin, left), viewportWidth - width - margin);
+  let top = rect.bottom + gap;
+  if (viewportHeight && height && top + height > viewportHeight - margin) {
+    top = Math.max(margin, rect.top - height - gap);
+  }
+  menuPosition.value = { top: `${top}px`, left: `${left}px` };
+}
+
+function openMenu(): void {
+  menuOpen.value = true;
+  void nextTick(placeMenu);
+}
+
+function toggleMenu(): void {
+  if (menuOpen.value) closeMenu();
+  else openMenu();
+}
+
+function onMenuKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !menuOpen.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeMenu(true);
+}
+
+function onMenuScroll(): void {
+  closeMenu();
+}
+
+watch(menuOpen, (open) => {
+  if (open) {
+    document.addEventListener("keydown", onMenuKeydown, true);
+    window.addEventListener("resize", placeMenu);
+    window.addEventListener("scroll", onMenuScroll, true);
+    return;
+  }
+  document.removeEventListener("keydown", onMenuKeydown, true);
+  window.removeEventListener("resize", placeMenu);
+  window.removeEventListener("scroll", onMenuScroll, true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onMenuKeydown, true);
+  window.removeEventListener("resize", placeMenu);
+  window.removeEventListener("scroll", onMenuScroll, true);
+});
+
+function onMenuAction(event: MouseEvent): void {
+  if ((event.target as Element | null)?.closest("button")) closeMenu();
+}
+
+function startAction(action: () => void): void {
+  closeMenu();
+  action();
+}
+
+function requestDelete(): void {
+  const pending = props.deleteConfirm;
+  emit("delete");
+  if (pending || props.thread.kind === "direct" || props.thread.kind === "group") closeMenu();
+}
+
 const actionsKey = computed(() => [
   "actions",
   props.pinned,
@@ -92,10 +184,10 @@ const actionsKey = computed(() => [
 <template>
   <li
     class="thread-row"
-    :class="{ active, archived: thread.status === 'archived', pinned, disabled, 'thread-row-nested': depth }"
+    :class="{ active, archived: thread.status === 'archived', pinned, disabled, 'thread-row-nested': depth, 'menu-open': menuOpen }"
     :data-test="`thread-row-${thread.id}`"
     :data-depth="depth ?? 0"
-    @contextmenu.prevent="emit('context', $event)"
+    @contextmenu.prevent.stop="openMenu"
   >
     <button type="button" class="thread-row-main" @click="emit('open', false)">
       <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
@@ -105,15 +197,12 @@ const actionsKey = computed(() => [
         <GroupAvatarStack :bots="members ?? []" :size="32" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
       </span>
       <span v-else class="thread-row-avatar thread-row-session-glyph" aria-hidden="true">
-        <SplitSquareHorizontal :size="15" />
+        <AgentIcon :driver="store.driverFor({ instanceId, threadId: thread.id }) ?? thread.executionDriver" :size="16" />
       </span>
-      <span class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel }}</span>
-      <span v-if="!renaming" class="thread-row-title" :title="thread.title || thread.id">
-        {{ thread.title || thread.id }}
-      </span>
-      <span v-if="disabled" class="thread-row-disabled" data-test="thread-disabled-label">{{ t('disabled') }}</span>
+      <span v-if="showKindLabel" class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel }}</span>
       <input
-        v-else
+        v-if="renaming"
+        v-focus
         :value="renameDraft"
         class="thread-rename"
         data-test="thread-rename-input"
@@ -124,6 +213,10 @@ const actionsKey = computed(() => [
         @keydown.esc.prevent="emit('renameCancel')"
         @blur="emit('renameCommit')"
       />
+      <span v-else class="thread-row-title" :title="thread.title || thread.id">
+        {{ thread.title || thread.id }}
+      </span>
+      <span v-if="disabled && !renaming" class="thread-row-disabled" data-test="thread-disabled-label">{{ t('disabled') }}</span>
     </button>
     <div class="thread-row-badges">
       <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext">
@@ -135,31 +228,71 @@ const actionsKey = computed(() => [
     </div>
     <div class="thread-row-actions">
       <PluginSlot :key="actionsKey" :context-key="actionsKey" name="sidebar.row.actions" :context="slotContext">
-        <button v-if="disabled && thread.kind !== 'topic'" type="button" :data-test="`thread-restore-${thread.id}`" :aria-label="t('enable')" @click.stop="emit('restore')"><Power :size="13" /></button>
-        <template v-else>
-        <button type="button" :data-test="`thread-pin-${thread.id}`" :aria-label="t(pinned ? 'unpinThread' : 'pinThread')" @click.stop="emit('pin')">
-          <PinOff v-if="pinned" :size="13" />
-          <Pin v-else :size="13" />
-        </button>
-        <button type="button" data-test="thread-rename" :aria-label="t('renameThread')" @click.stop="emit('rename')">{{ t('rename') }}</button>
-        <button type="button" data-test="thread-split" :aria-label="t('openInSplit')" @click.stop="emit('open', true)">
-          <SplitSquareHorizontal :size="14" />
-        </button>
-        <button type="button" data-test="thread-archive" :aria-label="t(thread.status === 'archived' ? 'unarchiveThread' : 'archiveThread')" @click.stop="emit('archive')">
-          <Archive :size="14" />
-        </button>
-        <button
-          type="button"
-          class="danger"
-          data-test="thread-delete"
-          :aria-label="t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread')"
-          @click.stop="emit('delete')"
-        ><Trash2 :size="14" /></button>
+        <template v-if="disabled && thread.kind !== 'topic'">
+          <button
+            type="button"
+            class="thread-row-default-action"
+            :data-test="`thread-restore-${thread.id}`"
+            :aria-label="t('enable')"
+            @click.stop="emit('restore')"
+          ><Power :size="13" /></button>
+          <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
         </template>
-        <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
+        <template v-else>
+          <button
+            ref="menuTrigger"
+            type="button"
+            class="thread-row-default-action"
+            data-test="thread-row-menu"
+            :aria-label="menuLabel"
+            :title="menuLabel"
+            aria-haspopup="menu"
+            :aria-expanded="menuOpen"
+            @click.stop="toggleMenu"
+          ><MoreHorizontal :size="14" /></button>
+          <div
+            v-if="menuOpen"
+            ref="menuPanel"
+            class="thread-row-menu-panel"
+            data-test="thread-row-menu-panel"
+            role="menu"
+            :aria-label="menuLabel"
+            :style="{ top: menuPosition.top, left: menuPosition.left }"
+            @click.stop="onMenuAction"
+          >
+            <button type="button" role="menuitem" :data-test="`thread-pin-${thread.id}`" @click.stop="startAction(() => emit('pin'))">
+              <PinOff v-if="pinned" :size="13" />
+              <Pin v-else :size="13" />
+              {{ t(pinned ? 'unpinThread' : 'pinThread') }}
+            </button>
+            <button type="button" role="menuitem" data-test="thread-rename" @click.stop="startAction(() => emit('rename'))">
+              <Pencil :size="13" />
+              {{ t('rename') }}
+            </button>
+            <button type="button" role="menuitem" data-test="thread-split" @click.stop="startAction(() => emit('open', true))">
+              <SplitSquareHorizontal :size="13" />
+              {{ t('openInSplit') }}
+            </button>
+            <button type="button" role="menuitem" data-test="thread-archive" @click.stop="startAction(() => emit('archive'))">
+              <Archive :size="13" />
+              {{ t(thread.status === 'archived' ? 'unarchiveThread' : 'archiveThread') }}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="danger"
+              data-test="thread-delete"
+              @click.stop="requestDelete"
+            >
+              <Trash2 :size="13" />
+              {{ t(deleteConfirm ? 'confirmDeleteThread' : 'deleteThread') }}
+            </button>
+            <PluginSlot name="sidebar.thread-actions" :context="{ scope: { instanceId, threadId: thread.id }, thread }" />
+          </div>
+          <div v-if="menuOpen" class="thread-row-menu-backdrop" data-test="thread-row-menu-backdrop" @click.stop="closeMenu()" @contextmenu.prevent.stop />
+        </template>
       </PluginSlot>
     </div>
-    <slot name="context" />
   </li>
 </template>
 
@@ -170,7 +303,7 @@ const actionsKey = computed(() => [
   align-items: center;
   gap: 0.25rem;
   border-radius: 0.5rem;
-  padding: 0.125rem;
+  padding: 0.125rem 1.75rem 0.125rem 0.125rem;
 }
 .thread-row:hover { background: var(--bg); }
 .thread-row.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
@@ -282,26 +415,73 @@ const actionsKey = computed(() => [
   gap: 0.0625rem;
 }
 .thread-row:hover .thread-row-actions,
-.thread-row:focus-within .thread-row-actions {
+.thread-row:focus-within .thread-row-actions,
+.thread-row.menu-open .thread-row-actions {
   display: flex;
 }
 @media (hover: none) {
   .thread-row-actions { display: flex; }
 }
-.thread-row-actions button {
+.thread-row-default-action {
+  position: absolute;
+  top: 50%;
+  right: 0.25rem;
   display: inline-grid;
   place-items: center;
-  min-width: 1.5rem;
+  width: 1.5rem;
   height: 1.5rem;
   border: 0;
   border-radius: 0.25rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.1875rem;
+  padding: 0;
   font: inherit;
   font-size: 0.625rem;
   cursor: pointer;
+  transform: translateY(-50%);
 }
-.thread-row-actions button:hover { color: var(--fg); background: var(--surface); }
-.thread-row-actions button.danger:hover { color: var(--danger); }
+.thread-row-default-action:hover { color: var(--fg); background: var(--surface); }
+.thread-row-menu-panel {
+  position: fixed;
+  z-index: 41;
+  display: grid;
+  width: 11rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  animation: thread-row-menu-in var(--dur-overlay-in) var(--ease);
+}
+.thread-row-menu-panel button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 1.75rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+.thread-row-menu-panel button:hover { background: var(--bg); }
+.thread-row-menu-panel button.danger { color: var(--danger); }
+.thread-row-menu-panel button.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.thread-row-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+@keyframes thread-row-menu-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-row-menu-panel { animation: none; }
+}
 </style>

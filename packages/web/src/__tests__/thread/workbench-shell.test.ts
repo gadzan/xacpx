@@ -149,6 +149,8 @@ describe("WorkbenchShell", () => {
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(1);
 
     await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
+    await nextTick();
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
     await flushPromises();
     expect(wrapper.findAll(".workbench-pane")).toHaveLength(2);
@@ -165,6 +167,8 @@ describe("WorkbenchShell", () => {
   it("reorders panes by dragging and keeps focus on the moved pane", async () => {
     const { wrapper } = await mountShell();
     await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
+    await nextTick();
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
     await flushPromises();
 
@@ -393,6 +397,8 @@ describe("WorkbenchShell", () => {
     const { wrapper } = await mountShell();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t1" });
     await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-row-menu"]').trigger("click");
+    await nextTick();
     await wrapper.get('[data-test="thread-row-t2"] [data-test="thread-split"]').trigger("click");
     await flushPromises();
     expect(wrapper.emitted("active-scope")?.at(-1)?.[0]).toEqual({ instanceId: "i1", threadId: "t2" });
