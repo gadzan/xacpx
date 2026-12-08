@@ -177,6 +177,43 @@ describe("Wave 2A timeline cards", () => {
     host.dispose();
   });
 
+  it("lets a plugin card claim an internal lifecycle event instead of hiding it", async () => {
+    const { host } = pluginHost((ui) => {
+      ui.registerTimelineCard({
+        id: "thread-born",
+        priority: 5,
+        match: (event) => event.kind === "lifecycle" && (event.payload as { action?: string }).action === "thread.created",
+        render: (el) => { el.textContent = "Thread created by plugin"; },
+      });
+    });
+    await host.refresh();
+    const event = makeEvent("t1", 1, { kind: "lifecycle", payload: { action: "thread.created" } });
+    const wrapper = mount(ThreadTimeline, {
+      props: { events: [event], kind: "session" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-test="plugin-timeline-card"]').text()).toContain("Thread created by plugin");
+    expect(wrapper.find('[data-test="thread-event"]').exists()).toBe(false);
+    host.dispose();
+  });
+
+  it("keeps timeline.message-actions inside the transcript meta row", async () => {
+    const { host } = pluginHost((ui) => {
+      ui.slot("timeline.message-actions", (el) => { el.textContent = "plugin action"; });
+    });
+    await host.refresh();
+    const wrapper = mount(ThreadTimeline, {
+      props: { events: [makeEvent("t1", 1)], kind: "session" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    await flushPromises();
+    const meta = wrapper.get('[data-test="timeline-meta"]');
+    expect(meta.find('[data-plugin-slot="timeline.message-actions"]').exists()).toBe(true);
+    expect(meta.text()).toContain("plugin action");
+    host.dispose();
+  });
+
   it("exposes timeline.footer and thread.banner extension regions", async () => {
     const { host } = pluginHost((ui) => {
       ui.slot("timeline.footer", (el) => { el.textContent = "footer extension"; });
@@ -340,11 +377,29 @@ describe("Wave 2A member, usage and switch surfaces", () => {
 
     const timeline = mount(ThreadTimeline, {
       props: {
-        events: [makeEvent("t1", 1, { kind: "switch", payload: { target: { agent: "claude", model: "sonnet", effort: "high" } } })],
+        events: [
+          makeEvent("t1", 1, { payload: { text: "hello", role: "assistant" } }),
+          makeEvent("t1", 2, { kind: "switch", payload: { target: { agent: "claude", model: "sonnet", effort: "high" } } }),
+        ],
         kind: "session",
       },
     });
     expect(timeline.get('[data-test="agent-switch-to"]').text()).toContain("claude · sonnet · high");
+  });
+
+  it("hides the initial model switch until dialogue has started", () => {
+    const timeline = mount(ThreadTimeline, {
+      props: {
+        events: [
+          makeEvent("t1", 1, { kind: "lifecycle", payload: { action: "thread.created" } }),
+          makeEvent("t1", 2, { kind: "switch", payload: { target: { agent: "codex", model: "gpt-5" } } }),
+        ],
+        kind: "session",
+      },
+    });
+    expect(timeline.find('[data-test="timeline-agent-switch"]').exists()).toBe(false);
+    expect(timeline.find('[data-test="thread-event"]').exists()).toBe(false);
+    expect(timeline.find('[data-test="thread-timeline-empty"]').exists()).toBe(true);
   });
 
   it("keeps a persisted switch pending until a turn starts under it", async () => {
