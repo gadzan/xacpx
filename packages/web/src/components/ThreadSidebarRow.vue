@@ -508,6 +508,14 @@ const actionsKey = computed(() => [
     font-size: 0.8125rem;
   }
 }
+@media (hover: none) {
+  /* Wide touch screens have no hover to reveal the row menu, so keep the
+     trailing action visible; size rules remain breakpoint-owned below. */
+  .thread-row-actions {
+    display: flex;
+    opacity: 1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .thread-row-menu-panel { animation: none; }
 }

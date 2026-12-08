@@ -115,10 +115,10 @@ const labels = computed(() => zh.value
           <strong>{{ title }}</strong>
           <small>{{ subtitle }}</small>
         </span>
+        <span v-if="pageLabel" class="mobile-session-page" data-test="mobile-session-page">{{ pageLabel }}</span>
         <ChevronDown :size="14" class="mobile-session-chevron" />
       </button>
       <span class="mobile-session-trailing">
-        <span v-if="pageLabel" class="mobile-session-page" data-test="mobile-session-page">{{ pageLabel }}</span>
         <button
           type="button"
           class="glass-control mobile-session-circle"
@@ -149,7 +149,7 @@ const labels = computed(() => zh.value
 }
 .mobile-session-bar.is-conversation {
   display: grid;
-  grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
 }
 .mobile-session-bar.is-conversation .mobile-session-title { width: 100%; }
 @media (max-width: 1023px) {
@@ -269,10 +269,11 @@ const labels = computed(() => zh.value
 .mobile-session-trailing {
   display: flex;
   flex: none;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.375rem;
+  width: 2.75rem;
   min-width: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
   pointer-events: none;
 }
 .mobile-session-trailing > * { pointer-events: auto; }

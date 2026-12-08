@@ -1053,7 +1053,9 @@ export function createThreadEngine(client: ThreadClient) {
     const cursor = query.cursor;
     if (!cursor) {
       data.listEpochs[group] = (data.listEpochs[group] ?? 0) + 1;
-      data.listStatus[group] = "loading";
+      // A confirmed page stays confirmed while a background refresh is in flight:
+      // an empty home must not drop back to the loading list shell and return.
+      if (data.listStatus[group] !== "success") data.listStatus[group] = "loading";
     }
     const epoch = data.listEpochs[group] ?? 0;
     const list = ensureList(query);

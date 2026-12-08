@@ -296,6 +296,45 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     });
   });
 
+  it("F1A: a confirmed empty home stays put while a refresh is pending", async () => {
+    window.innerWidth = 800;
+    let releaseKinds!: () => void;
+    const kindsGate = new Promise<void>((resolve) => { releaseKinds = resolve; });
+    let kindCalls = 0;
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "Gadzan-LEGION" })] }),
+      "threads.list": async () => {
+        kindCalls += 1;
+        if (kindCalls > 4) await kindsGate;
+        return { items: [] };
+      },
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugins.list": () => ({ plugins: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(WorkbenchShell, { props: { store, autoLoad: false } });
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(true);
+    });
+
+    const sidebar = wrapper.findComponent({ ref: "sidebarRef" });
+    const refreshing = (sidebar.vm as unknown as { refresh: () => Promise<void> }).refresh();
+    await vi.waitFor(() => {
+      expect(kindCalls).toBeGreaterThan(4);
+    });
+
+    // The second first-page fetch is in flight, but the already confirmed empty
+    // account keeps home.empty instead of flashing the list shell.
+    expect(store.threadListStatus("i1", "session")).toBe("success");
+    expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="workbench-shell"]').classes()).not.toContain("is-mobile-home");
+
+    releaseKinds();
+    await refreshing;
+    await flushPromises();
+    expect(wrapper.find('[data-test="empty-session-state"]').exists()).toBe(true);
+  });
+
   it("F1A: a plugin home.empty override still owns the mobile home", async () => {
     window.innerWidth = 800;
     const fake = shellFake();

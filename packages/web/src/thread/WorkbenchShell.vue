@@ -1930,11 +1930,11 @@ onBeforeUnmount(() => {
   .workbench-shell.is-mobile-home {
     flex-direction: column;
   }
-  /* Floating glass bar: reserve a readable inset for conversation/tool panes
-     (the mobile home pads its list itself) while letting scrolling content
-     slide beneath the transparent top row. */
-  .workbench-shell.has-mobile-bar:not(.is-mobile-home) .workbench-main {
-    padding-top: calc(3.25rem + env(safe-area-inset-top, 0px));
+  /* Floating glass bar: the conversation canvas starts at the very top so its
+     real scrollport runs behind the bar; the inner header keeps the first row
+     readable instead of hiding controls under the glass. */
+  .workbench-shell.has-mobile-bar:not(.is-mobile-home) :deep(.thread-header) {
+    padding-top: calc(3.25rem + env(safe-area-inset-top, 0px) + 0.375rem);
   }
   .workbench-shell.is-mobile-home .workbench-main {
     order: -1;

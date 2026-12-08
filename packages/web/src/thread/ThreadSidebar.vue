@@ -1279,8 +1279,19 @@ defineExpose({ refresh });
   .thread-sidebar-scroll {
     padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   }
+  /* The home list is its own scrollport from the very top: search, tabs and
+     rows all slide under the fixed glass row instead of starting below it. */
   .workbench-sidebar.is-home .thread-sidebar {
-    padding-top: calc(3.25rem + env(safe-area-inset-top, 0px));
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .workbench-sidebar.is-home .thread-sidebar-scroll {
+    flex: none;
+    min-height: auto;
+    overflow: visible;
+  }
+  .workbench-sidebar.is-home .thread-sidebar-search {
+    margin-top: calc(3.25rem + env(safe-area-inset-top, 0px) + 0.125rem);
   }
   .thread-sidebar-search {
     min-height: 2.5rem;
