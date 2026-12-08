@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import ThreadComposer from "../../components/ThreadComposer.vue";
@@ -222,6 +223,16 @@ describe("ThreadComposer completions", () => {
 });
 
 describe("ThreadComposer surface", () => {
+  it("declares a visible native caret, an opaque card, and a transparent resting resize handle", () => {
+    const source = readFileSync(`${process.cwd()}/src/components/ThreadComposer.vue`, "utf8");
+    expect(source).toMatch(/\.thread-composer-text\s*\{[\s\S]*?cursor:\s*text;/);
+    expect(source).toMatch(/\.thread-composer-text\s*\{[\s\S]*?caret-color:\s*var\(--fg\);/);
+    expect(source).toContain("class=\"thread-composer-surface border border-hairline bg-raised");
+    expect(source).not.toContain("bg-bg/55");
+    expect(source).not.toContain("dark:bg-white/[0.045]");
+    expect(source).toMatch(/\.thread-composer-resize\s*\{[\s\S]*?opacity:\s*0;/);
+  });
+
   it("folds to a pill on mobile until focus or content expands it", async () => {
     const originalWidth = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 700 });

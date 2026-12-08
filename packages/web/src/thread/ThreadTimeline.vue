@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, Copy, GitFork, TriangleAlert } from "lucide-vue-next";
+import { Activity, Check, Copy, GitFork, TriangleAlert } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import TranscriptRow from "../components/TranscriptRow.vue";
 import StreamMarkdown from "../components/StreamMarkdown.vue";
@@ -36,7 +36,11 @@ const props = defineProps<{
   instanceName?: (instanceId: string) => string;
 }>();
 
-const emit = defineEmits<{ loadOlder: []; fork: [boundary: { eventId: string; seq: number }] }>();
+const emit = defineEmits<{
+  loadOlder: [];
+  fork: [boundary: { eventId: string; seq: number }];
+  trace: [turnId: string];
+}>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
@@ -451,8 +455,10 @@ onBeforeUnmount(() => {
               :row-id="row.event.id"
               :driver="driverForEvent(row.event)"
               :speaker="row.own ? undefined : nameForEvent(row.event)"
+              :speaker-clickable="adapter.kind !== 'session' && !row.own && !!row.event.turnId"
               :own="row.own === true"
               :hide-identity-on-mobile="adapter.kind === 'session' || adapter.kind === 'direct'"
+              @speaker-click="emit('trace', row.event.turnId!)"
             >
               <template v-if="!row.own && adapter.kind !== 'session'" #avatar>
                 <BotAvatar :avatar="avatarForEvent(row.event)" :driver="driverForEvent(row.event)" :name="nameForEvent(row.event)" :size="28" static />
@@ -467,7 +473,11 @@ onBeforeUnmount(() => {
               <TurnParts v-else-if="row.parts" :parts="row.parts" />
               <StreamMarkdown v-else :text="messageText(row.event)" :streaming="streaming(row.event, events.indexOf(row.event))" />
               <template #meta>
-                <div class="timeline-meta flex min-h-[22px] items-center gap-1.5 pt-0.5 text-fg-muted" data-test="timeline-meta">
+                <div
+                  class="timeline-meta flex min-h-[22px] items-center gap-1.5 pt-0.5 text-fg-muted"
+                  :class="row.own ? 'flex-row-reverse' : ''"
+                  data-test="timeline-meta"
+                >
                   <time
                     data-test="timeline-meta-time"
                     class="shrink-0 whitespace-nowrap font-mono text-xs tabular-nums"
@@ -480,6 +490,15 @@ onBeforeUnmount(() => {
                     :context="row.events ? contextFor(event) : row.context"
                   />
                   <div class="timeline-meta-actions flex shrink-0 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 motion-reduce:transition-none">
+                    <button
+                      v-if="!row.own && row.event.turnId"
+                      type="button"
+                      class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      data-test="timeline-trace"
+                      :title="t('trace')"
+                      :aria-label="t('trace')"
+                      @click="emit('trace', row.event.turnId!)"
+                    ><Activity :size="13" /></button>
                     <button
                       type="button"
                       class="timeline-meta-action grid h-6 w-6 place-items-center rounded-md border-0 bg-transparent text-fg-muted hover:bg-fill-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
