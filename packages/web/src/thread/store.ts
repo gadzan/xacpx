@@ -381,6 +381,8 @@ export interface ThreadRuntimeOptions {
   agent?: string;
   workspace?: string;
   botId?: string;
+  /** Bypass caches and re-probe live; otherwise reuse cached results when available. */
+  refresh?: boolean;
 }
 
 export function createThreadEngine(client: ThreadClient) {
@@ -407,6 +409,23 @@ export function createThreadEngine(client: ThreadClient) {
   });
 
   const commandLoads = new Map<string, Promise<ThreadCommandSummary[]>>();
+
+  /** In-memory per-(executionInstanceId, agent) caches; mirrors whatever any
+   *  probe on this machine returned for that agent. The backend keeps its own
+   *  persisted per-agent cache; `refresh: true` re-probes live. */
+  const modelsByAgent = new Map<string, ThreadRuntimeModels>();
+  const capabilitiesByAgent = new Map<string, ThreadRuntimeCapabilities>();
+  function agentCacheKey(executionInstanceId: string, agent: string): string {
+    return `${executionInstanceId}\u0000${agent}`;
+  }
+  /** Last known model list for this machine + agent, if any was fetched. */
+  function cachedModelsFor(executionInstanceId: string, agent: string): ThreadRuntimeModels | undefined {
+    return modelsByAgent.get(agentCacheKey(executionInstanceId, agent));
+  }
+  /** Last known capabilities (models + efforts + …) for this machine + agent. */
+  function cachedCapabilitiesFor(executionInstanceId: string, agent: string): ThreadRuntimeCapabilities | undefined {
+    return capabilitiesByAgent.get(agentCacheKey(executionInstanceId, agent));
+  }
   const interactionLoadEpochs = new Map<string, number>();
   const interactionUpdateSeq = new Map<string, number>();
   const interactionUpdates = new Map<string, Array<{ seq: number; interaction: Interaction }>>();
@@ -1539,13 +1558,23 @@ export function createThreadEngine(client: ThreadClient) {
     runtime.modelsLoading = true;
     runtime.error = null;
     try {
-      const result = await client.rpc["runtime.models.get"]({
+      if (options.refresh !== true) {
+        const cached = modelsByAgent.get(agentCacheKey(executionInstanceId, agent));
+        if (cached?.length) runtime.models = cached;
+      }
+      // `refresh: true` forces a live re-probe; otherwise reuse whatever cache
+      // (memory or persisted backend) already holds. Nothing already shown is
+      // cleared while the request runs.
+      const payload: CoreRpcInput<"runtime.models.get"> & { refresh?: boolean } = {
         instanceId: scope.instanceId,
         ...(executionInstanceId === scope.instanceId ? {} : { executionInstanceId }),
         agent,
         workspace,
-      });
+        ...(options.refresh === true ? { refresh: true } : {}),
+      };
+      const result = await client.rpc["runtime.models.get"](payload);
       if (runtime.modelsEpoch === epoch) runtime.models = result.models;
+      modelsByAgent.set(agentCacheKey(executionInstanceId, agent), result.models);
       return result.models;
     } catch (error) {
       if (runtime.modelsEpoch === epoch) runtime.error = errorMessage(error);
@@ -1565,7 +1594,7 @@ export function createThreadEngine(client: ThreadClient) {
     const agent = options.agent ?? p.thread?.switchTarget?.agent ?? p.thread?.executionDriver;
     const workspace = options.workspace ?? p.thread?.workspaceId;
     if (!agent || !workspace) {
-      runtime.capabilities = undefined;
+      if (options.refresh !== true) runtime.capabilities = undefined;
       runtime.error = "runtime target is unavailable";
       return undefined;
     }
@@ -1573,18 +1602,23 @@ export function createThreadEngine(client: ThreadClient) {
     // A different Thread may share this execution instance. Drop the previous
     // command/skill projection while the probe runs so stale commands cannot
     // bleed into the new target if the probe returns an older response.
-    runtime.capabilities = undefined;
+    // A `refresh` of the same agent/machine keeps the current lists visible
+    // while the live re-probe runs instead of blanking them.
+    if (options.refresh !== true) runtime.capabilities = capabilitiesByAgent.get(agentCacheKey(executionInstanceId, agent));
     runtime.capabilitiesLoading = true;
     runtime.error = null;
     try {
-      const result = await client.rpc["runtime.capabilities.get"]({
+      const payload: CoreRpcInput<"runtime.capabilities.get"> & { refresh?: boolean } = {
         instanceId: scope.instanceId,
         ...(executionInstanceId === scope.instanceId ? {} : { executionInstanceId }),
         agent,
         workspace,
         ...(options.botId === undefined ? {} : { botId: options.botId }),
-      });
+        ...(options.refresh === true ? { refresh: true } : {}),
+      };
+      const result = await client.rpc["runtime.capabilities.get"](payload);
       if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
+      capabilitiesByAgent.set(agentCacheKey(executionInstanceId, agent), result);
       return result;
     } catch (error) {
       if (runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
@@ -1724,19 +1758,23 @@ export function createThreadEngine(client: ThreadClient) {
     executionInstanceId: string,
     agent: string,
     workspace: string,
+    options: { refresh?: boolean } = {},
   ): Promise<ThreadRuntimeModels> {
     const runtime = ensureRuntime(executionInstanceId);
     const epoch = ++runtime.modelsEpoch;
     runtime.modelsLoading = true;
     runtime.error = null;
     try {
-      const result = await client.rpc["runtime.models.get"]({
+      const payload: CoreRpcInput<"runtime.models.get"> & { refresh?: boolean } = {
         instanceId,
         ...(executionInstanceId === instanceId ? {} : { executionInstanceId }),
         agent,
         workspace,
-      });
+        ...(options.refresh === true ? { refresh: true } : {}),
+      };
+      const result = await client.rpc["runtime.models.get"](payload);
       if (runtime.modelsEpoch === epoch) runtime.models = result.models;
+      modelsByAgent.set(agentCacheKey(executionInstanceId, agent), result.models);
       return result.models;
     } catch (error) {
       if (runtime.modelsEpoch === epoch) runtime.error = errorMessage(error);
@@ -1752,20 +1790,24 @@ export function createThreadEngine(client: ThreadClient) {
     agent: string,
     workspace: string,
     botId?: string,
+    options: { refresh?: boolean } = {},
   ): Promise<ThreadRuntimeCapabilities> {
     const runtime = ensureRuntime(executionInstanceId);
     const epoch = ++runtime.capabilitiesEpoch;
     runtime.capabilitiesLoading = true;
     runtime.error = null;
     try {
-      const result = await client.rpc["runtime.capabilities.get"]({
+      const payload: CoreRpcInput<"runtime.capabilities.get"> & { refresh?: boolean } = {
         instanceId,
         ...(executionInstanceId === instanceId ? {} : { executionInstanceId }),
         agent,
         workspace,
         ...(botId === undefined ? {} : { botId }),
-      });
+        ...(options.refresh === true ? { refresh: true } : {}),
+      };
+      const result = await client.rpc["runtime.capabilities.get"](payload);
       if (runtime.capabilitiesEpoch === epoch) runtime.capabilities = result;
+      capabilitiesByAgent.set(agentCacheKey(executionInstanceId, agent), result);
       return result;
     } catch (error) {
       if (runtime.capabilitiesEpoch === epoch) runtime.error = errorMessage(error);
@@ -1930,6 +1972,8 @@ export function createThreadEngine(client: ThreadClient) {
     updatePolicy,
     loadModels,
     loadCapabilities,
+    cachedModelsFor,
+    cachedCapabilitiesFor,
     loadHealth,
     loadExecutionModels,
     loadExecutionCapabilities,

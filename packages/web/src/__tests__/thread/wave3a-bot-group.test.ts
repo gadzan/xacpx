@@ -28,6 +28,7 @@ import {
   deferred,
   fakeClient,
   makeEvent,
+  makeRuntimeStatus,
   makeMember,
   makePolicy,
   makeThread,
@@ -285,6 +286,58 @@ describe("BotEditPanel", () => {
       disabled: true,
     });
     expect(wrapper.emitted("disabled-changed")?.at(-1)).toEqual([true]);
+  });
+  it("re-probes model + effort choices live on refresh, keeping what is on screen", async () => {
+    const thread = botThread({ workspaceId: "w1", title: "Helper Bot", executionDriver: "codex" });
+    const scope = { instanceId: "i1", threadId: thread.id };
+    let modelCalls = 0;
+    let capabilityCalls = 0;
+    const fake = fakeClient({
+      "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }] }),
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1")] }),
+      "runtime.models.get": () => {
+        modelCalls += 1;
+        return { models: [{ modelId: "gpt-6", name: "GPT-6" }] };
+      },
+      "runtime.capabilities.get": () => {
+        capabilityCalls += 1;
+        return { models: [{ modelId: "gpt-6" }], efforts: { available: ["low", "high"], current: "low", known: true }, commands: {} };
+      },
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scope);
+    store.pane(scope)!.thread = thread;
+
+    const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread } }));
+    await flushPromises();
+    await flushPromises();
+
+    const beforeModels = fake.calls.filter((call) => call.name === "runtime.models.get");
+    const beforeCaps = fake.calls.filter((call) => call.name === "runtime.capabilities.get");
+    expect(modelCalls).toBeGreaterThan(0);
+    expect(capabilityCalls).toBeGreaterThan(0);
+    for (const call of [...beforeModels, ...beforeCaps]) expect((call.input as { refresh?: boolean }).refresh).not.toBe(true);
+
+    await wrapper.get('[data-test="bot-edit-model"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="model-option"][data-model-id="gpt-6"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="model-picker-refresh"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    expect(fake.calls.filter((call) => call.name === "runtime.models.get").at(-1)?.input).toMatchObject({
+      agent: "codex",
+      workspace: "w1",
+      refresh: true,
+    });
+    expect(fake.calls.filter((call) => call.name === "runtime.capabilities.get").at(-1)?.input).toMatchObject({
+      agent: "codex",
+      workspace: "w1",
+      refresh: true,
+    });
+    expect(wrapper.find('[data-test="model-option"][data-model-id="gpt-6"]').exists()).toBe(true);
   });
 });
 

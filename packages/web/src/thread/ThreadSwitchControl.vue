@@ -26,6 +26,7 @@ const emit = defineEmits<{ apply: [target: ThreadSwitchTarget] }>();
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const open = ref(false);
 const loading = ref(false);
+const refreshing = ref(false);
 const error = ref("");
 const machine = ref(props.executionInstanceId);
 const selectedAgent = ref(props.agent);
@@ -64,14 +65,27 @@ const changed = computed(() => machine.value !== props.executionInstanceId
   || selectedModel.value !== (props.model ?? "")
   || selectedEffort.value !== (props.effort ?? ""));
 
-async function refreshRuntime(): Promise<void> {
+async function refreshRuntime(forceRefresh = false): Promise<void> {
   const current = ++revision;
   if (!selectedAgent.value || !props.thread?.workspaceId) {
-    models.value = [];
-    efforts.value = [];
+    // Nothing to probe; keep what's on screen when this is a live re-probe.
+    if (!forceRefresh) {
+      models.value = [];
+      efforts.value = [];
+    }
     return;
   }
+  if (!forceRefresh) {
+    // Reuse anything already known for this machine + agent while we sync.
+    const cached = props.store.cachedCapabilitiesFor(machine.value, selectedAgent.value);
+    if (cached) {
+      if (cached.models.length) models.value = cached.models;
+      const cachedEfforts = extractEffortOptions(cached.efforts);
+      if (cachedEfforts.length) efforts.value = cachedEfforts;
+    }
+  }
   loading.value = true;
+  if (forceRefresh) refreshing.value = true;
   error.value = "";
   try {
     const capabilities = await props.store.loadExecutionCapabilities(
@@ -79,6 +93,8 @@ async function refreshRuntime(): Promise<void> {
       machine.value,
       selectedAgent.value,
       props.thread.workspaceId,
+      undefined,
+      forceRefresh ? { refresh: true } : undefined,
     );
     if (current !== revision) return;
     models.value = capabilities.models;
@@ -87,7 +103,10 @@ async function refreshRuntime(): Promise<void> {
     if (current !== revision) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    if (current === revision) loading.value = false;
+    if (current === revision) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
@@ -197,7 +216,7 @@ function apply(): void {
 
       <div class="thread-switch-field">
         <span>{{ t('model') }}</span>
-        <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime" />
+        <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" :refreshing="refreshing" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime(true)" />
       </div>
 
       <div class="thread-switch-field">

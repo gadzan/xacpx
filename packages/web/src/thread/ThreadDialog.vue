@@ -87,6 +87,7 @@ const policy = reactive<Policy>({
 });
 const loading = ref(false);
 const loadingModels = ref(false);
+const refreshingModels = ref(false);
 const submitting = ref(false);
 const error = ref<string | null>(null);
 const agentOptions = ref<AgentOption[]>([]);
@@ -327,6 +328,7 @@ function resetDraft(): void {
   selectedNative.value = null;
   submitting.value = false;
   loadingModels.value = false;
+  refreshingModels.value = false;
   policy.routing = "lead";
   policy.collaboration = "dispatch";
   policy.memory = "on";
@@ -398,7 +400,7 @@ function onInstanceChange(next: string): void {
   if (isGroup.value) void loadMemberCandidates();
 }
 
-async function loadModels(): Promise<void> {
+async function loadModels(forceRefresh = false): Promise<void> {
   const epoch = ++modelProbeEpoch;
   const instance = targetInstance.value;
   const target = executionInstanceId.value || instance;
@@ -408,20 +410,48 @@ async function loadModels(): Promise<void> {
   // and Groups probe against the chosen workspace.
   const workspace = isDirect.value ? (workspaceOptions.value[0]?.id.trim() ?? "") : workspaceId.value.trim();
   if (!target || !agentName || !workspace) {
-    modelOptions.value = [];
-    effortOptions.value = [];
-    model.value = "";
-    effort.value = "";
+    if (!forceRefresh) {
+      modelOptions.value = [];
+      effortOptions.value = [];
+      model.value = "";
+      effort.value = "";
+    }
     loadingModels.value = false;
+    refreshingModels.value = false;
     return;
   }
+  if (!forceRefresh) {
+    // Reuse anything already known for this machine + agent while the sync runs
+    // (and in case nothing new comes back); don't flash an empty list.
+    const cachedModels = store.cachedModelsFor(target, agentName);
+    if (cachedModels?.length) modelOptions.value = cachedModels;
+    const cachedCapabilities = store.cachedCapabilitiesFor(target, agentName);
+    if (cachedCapabilities) {
+      const cachedEfforts = extractEffortOptions(cachedCapabilities.efforts);
+      if (cachedEfforts.length) effortOptions.value = cachedEfforts;
+    }
+  }
   loadingModels.value = true;
+  if (forceRefresh) refreshingModels.value = true;
   try {
-    const loadedModels = await store.loadExecutionModels(instance, target, agentName, workspace);
+    const loadedModels = await store.loadExecutionModels(
+      instance,
+      target,
+      agentName,
+      workspace,
+      forceRefresh ? { refresh: true } : undefined,
+    );
     if (epoch !== modelProbeEpoch) return;
     modelOptions.value = loadedModels;
     try {
-      const capabilities = await store.loadExecutionCapabilities(instance, target, agentName, workspace);
+      const capabilities = await store.loadExecutionCapabilities(
+        instance,
+        target,
+        agentName,
+        workspace,
+        undefined,
+        forceRefresh ? { refresh: true } : undefined,
+      );
       if (epoch !== modelProbeEpoch) return;
       effortOptions.value = extractEffortOptions(capabilities.efforts);
     } catch {
@@ -430,9 +460,7 @@ async function loadModels(): Promise<void> {
   } catch (cause) {
     if (epoch !== modelProbeEpoch) return;
     if (isDirect.value) {
-      // Model hints are optional for a new Bot; never block it or shout over them.
-      modelOptions.value = [];
-      effortOptions.value = [];
+      // Model hints are optional for a new Bot; keep what we have, never block it.
       return;
     }
     // A cold runtime without an active probe is expected before any session runs;
@@ -441,7 +469,10 @@ async function loadModels(): Promise<void> {
       error.value = cause instanceof Error ? cause.message : String(cause);
     }
   } finally {
-    if (epoch === modelProbeEpoch) loadingModels.value = false;
+    if (epoch === modelProbeEpoch) {
+      loadingModels.value = false;
+      refreshingModels.value = false;
+    }
   }
 }
 
@@ -1078,7 +1109,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 
               <div class="thread-field">
                 <span class="thread-label">{{ t('agent') }}</span>
-                <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="loadModels" @commit="loadModels" />
+                <AgentPicker v-model="agent" :agents="agentOptions" :loading="loading" :disabled="submitting" data-test="thread-dialog-agent" :locale="locale" @select="() => loadModels(false)" @commit="() => loadModels(false)" />
               </div>
 
               <div v-if="!isDirect" class="thread-field">
@@ -1100,7 +1131,7 @@ const overrideContextKey = computed(() => JSON.stringify({
 
               <div class="thread-field">
                 <span class="thread-label">{{ t('model') }}</span>
-                <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" :disabled="submitting" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels" />
+                <ModelPicker v-model="model" :models="models" :candidates="modelCandidates" :loading="loadingModels" :refreshing="refreshingModels" :disabled="submitting" data-test="thread-dialog-model" :locale="locale" @refresh="loadModels(true)" />
               </div>
               <div class="thread-field">
                 <span class="thread-label">{{ t('effort') }}</span>
