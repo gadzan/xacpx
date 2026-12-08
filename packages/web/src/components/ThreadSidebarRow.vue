@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type Directive } from "vue";
-import { Archive, MoreHorizontal, Pencil, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
+import { Archive, CircleDashed, LoaderCircle, MoreHorizontal, Pencil, Pin, PinOff, Power, SplitSquareHorizontal, Trash2 } from "lucide-vue-next";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
@@ -24,6 +24,8 @@ const props = defineProps<{
   unread: number;
   needsYou: number;
   running: boolean;
+  /** A turn sits in the dispatch queue without a running attempt yet. */
+  queued?: boolean;
   startedAt?: string;
   renaming: boolean;
   renameDraft: string;
@@ -61,6 +63,21 @@ const disabledMembers = computed(() => (props.members ?? []).filter((member) => 
 const driver = computed(() => props.store.driverForThread(props.thread, props.instanceId));
 const showKindLabel = computed(() => props.thread.kind !== "session" || props.kindLabel !== t("kindSession"));
 const menuLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "更多操作" : "More actions");
+/**
+ * One trailing status slot, highest signal wins (same order as Cindy's
+ * sidebar right-status indicator): work in flight, then something waiting on
+ * the user, then queued input, then unread history. A row never stacks two
+ * signals, so its geometry cannot change when a second one arrives.
+ */
+const status = computed<"running" | "needs" | "queued" | "unread" | null>(() => {
+  if (props.running) return "running";
+  if (props.needsYou > 0) return "needs";
+  if (props.queued) return "queued";
+  if (props.unread > 0) return "unread";
+  return null;
+});
+const queuedLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "排队中" : "Queued");
+const needsYouLabel = computed(() => `${t("needsYou")}: ${props.needsYou}`);
 const vFocus: Directive<HTMLInputElement> = {
   mounted(el) {
     el.focus();
@@ -77,11 +94,13 @@ const slotContext = computed(() => ({
   unread: props.unread,
   needsYou: props.needsYou,
   running: props.running,
+  queued: props.queued ?? false,
+  status: status.value,
   startedAt: props.startedAt,
   disabled: props.disabled ?? false,
   actions,
 }));
-const badgeKey = computed(() => `badges:${props.pinned}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
+const badgeKey = computed(() => `badges:${props.pinned}:${status.value}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
 const menuOpen = ref(false);
 const menuTrigger = ref<HTMLButtonElement | null>(null);
 const menuPanel = ref<HTMLElement | null>(null);
@@ -219,12 +238,37 @@ const actionsKey = computed(() => [
       </span>
       <span v-if="disabled && !renaming" class="thread-row-disabled" data-test="thread-disabled-label">{{ t('disabled') }}</span>
     </button>
-    <div class="thread-row-badges">
+    <div class="thread-row-badges" data-test="thread-row-badges">
       <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext">
         <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
-        <span v-if="unread > 0" class="thread-row-badge thread-row-unread" :title="t('unreadEvents')" :aria-label="`${t('unreadEvents')}: ${unread}`" data-test="unread-badge">{{ unread }}</span>
-        <span v-if="needsYou > 0" class="thread-row-badge thread-row-needs-you" :title="`${t('needsYou')}: ${needsYou}`" data-test="needs-you-badge">{{ t('needsYou') }}</span>
-        <LiveTurnRow v-if="running" :started-at="startedAt" :label="t('running')" />
+        <span v-if="status === 'running'" class="thread-row-spinner" role="img" :aria-label="t('running')" :title="t('running')" data-test="thread-status-running">
+          <LoaderCircle :size="12" :stroke-width="1.75" aria-hidden="true" />
+        </span>
+        <LiveTurnRow v-if="status === 'running'" :started-at="startedAt" :label="t('running')" />
+        <span
+          v-else-if="status === 'needs'"
+          class="thread-row-status-dot thread-row-status-needs"
+          role="img"
+          :aria-label="needsYouLabel"
+          :title="needsYouLabel"
+          data-test="needs-you-badge"
+        />
+        <span
+          v-else-if="status === 'queued'"
+          class="thread-row-status-icon"
+          role="img"
+          :aria-label="queuedLabel"
+          :title="queuedLabel"
+          data-test="thread-status-queued"
+        ><CircleDashed :size="13" :stroke-width="1.75" aria-hidden="true" /></span>
+        <span
+          v-else-if="status === 'unread'"
+          class="thread-row-badge thread-row-unread"
+          role="img"
+          :title="`${t('unreadEvents')}: ${unread}`"
+          :aria-label="`${t('unreadEvents')}: ${unread}`"
+          data-test="unread-badge"
+        >{{ unread }}</span>
       </PluginSlot>
     </div>
     <div class="thread-row-actions">
@@ -303,14 +347,18 @@ const actionsKey = computed(() => [
   display: flex;
   align-items: center;
   gap: 0.25rem;
+  border: 0;
   border-radius: 10px;
   padding: 0.125rem 1.75rem 0.125rem 0.125rem;
   transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .thread-row:hover { background: var(--fill-hover); }
+/* Selection paints inside the row: an inset ring plus the shared raised
+   surface, never a real border, so selecting or clearing a row keeps every
+   pixel of its height and its neighbours' offset identical. */
 .thread-row.active {
   background: var(--raised);
-  box-shadow: var(--shadow-select);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
 }
 .thread-row.archived .thread-row-title { color: var(--fg-muted); }
 .thread-row.disabled .thread-row-title { color: var(--fg-muted); }
@@ -359,6 +407,12 @@ const actionsKey = computed(() => [
   text-align: left;
   cursor: pointer;
 }
+/* Keyboard focus paints inside the row for the same reason selection does:
+   the outer global ring would spill into the neighbouring row's pixels. */
+.thread-row-main:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
 .thread-kind {
   flex: none;
   border-radius: 999px;
@@ -380,23 +434,51 @@ const actionsKey = computed(() => [
   flex: none;
   align-items: center;
   gap: 0.25rem;
+  min-height: 1rem;
 }
 .thread-row-pin { flex: none; color: var(--accent); }
-.thread-row-badge {
+/* One 1rem slot for every trailing signal: the row's height never depends on
+   which status is showing, and nothing pushes the `⋯` trigger around. */
+.thread-row-spinner,
+.thread-row-status-icon {
+  display: inline-grid;
   flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  color: var(--fg-muted);
+}
+.thread-row-spinner svg { animation: thread-row-spin 1s linear infinite; }
+/* Running keeps its own pulse dot out of the chip: the ring above already
+   says "in flight", two moving marks in one row is noise. */
+.thread-row :deep(.live-turn-pulse) { display: none; }
+/* Semantic colours stay semantic on the selected row; they are not the row's
+   foreground and must not invert with it. */
+.thread-row.active .thread-row-spinner,
+.thread-row.active .thread-row-status-icon { color: var(--fg); }
+.thread-row-status-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin: 0 0.25rem;
   border-radius: 999px;
-  padding: 0.0625rem 0.3125rem;
+  background: var(--warning);
+}
+.thread-row-badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  padding: 0 0.25rem;
   font-size: 0.625rem;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1;
 }
 .thread-row-unread {
   background: var(--accent-soft);
   color: var(--accent);
-}
-.thread-row-needs-you {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
 }
 .thread-rename {
   min-width: 0;
@@ -480,6 +562,9 @@ const actionsKey = computed(() => [
   inset: 0;
   z-index: 40;
 }
+@keyframes thread-row-spin {
+  to { transform: rotate(360deg); }
+}
 @keyframes thread-row-menu-in {
   from { opacity: 0; transform: translateY(-3px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -518,5 +603,6 @@ const actionsKey = computed(() => [
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-row-menu-panel { animation: none; }
+  .thread-row-spinner svg { animation: none; }
 }
 </style>

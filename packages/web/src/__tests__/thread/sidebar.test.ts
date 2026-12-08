@@ -402,7 +402,7 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(false);
   });
 
-  it("shows unread, Needs You and live elapsed badges from realtime state without opening rows", async () => {
+  it("shows one trailing status per row from realtime state without opening rows", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-04T00:02:05.000Z"));
     const clearSpy = vi.spyOn(window, "clearInterval");
@@ -426,10 +426,13 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     });
     await nextTick();
 
+    // Running outranks the six unread events and the pending approval in the
+    // row's single trailing slot; nothing else stacks beside it.
     const row = wrapper.get('[data-test="thread-row-session-old"]');
-    expect(row.get('[data-test="unread-badge"]').text()).toBe("6");
-    expect(row.get('[data-test="needs-you-badge"]').text()).toBe("Needs You");
+    expect(row.get('[data-test="thread-status-running"]').attributes("aria-label")).toBe("Running");
     expect(row.get('[data-test="live-turn-row"]').text()).toBe("1m 05s");
+    expect(row.find('[data-test="unread-badge"]').exists()).toBe(false);
+    expect(row.find('[data-test="needs-you-badge"]').exists()).toBe(false);
     expect(store.activeTurn(scope)?.startedAt).toBe("2026-12-04T00:01:00.000Z");
     expect(store.pane(scope)).toBeUndefined();
 
@@ -446,6 +449,9 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     });
     await nextTick();
     expect(row.find('[data-test="live-turn-row"]').exists()).toBe(false);
+    // The approval is still waiting, so it takes the slot over the unread count.
+    expect(row.get('[data-test="needs-you-badge"]').attributes("aria-label")).toBe("Needs You: 1");
+    expect(row.find('[data-test="unread-badge"]').exists()).toBe(false);
     expect(store.activeTurn(scope)).toBeUndefined();
 
     wrapper.unmount();
@@ -701,7 +707,7 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     await wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1:codex"]').trigger("click");
     await flushPromises();
     await nextTick();
-    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="plugin-group-toggle"][data-group-key="w1:codex"]').text()).toBe("group:false");
 
     await wrapper.get('[data-test="plugin-mode"]').trigger("click");
