@@ -1,13 +1,14 @@
 <script lang="ts">
-export type MobileWorkbenchAction = "files" | "terminal" | "desktop" | "sessions" | "search" | "inbox" | "split";
+export type MobileWorkbenchAction = "files" | "terminal" | "desktop" | "sessions" | "search" | "inbox" | "split" | "create";
 export type MobileConversationAction = "trace" | "members" | "policy" | "persona" | "worktree" | "roundtable" | "fork" | "clear" | "archive" | "delete";
 </script>
 
 <script setup lang="ts">
-import { computed, type Component } from "vue";
+import { computed, watch, type Component } from "vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import { Activity, Archive, ArchiveRestore, ChevronRight, Columns2, FolderTree, GitBranch, GitFork, Inbox, List, MessagesSquare, Monitor, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, ChevronRight, Columns2, FolderTree, GitBranch, GitFork, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
+import { threadProfileId } from "../lib/bot-group-api";
 import type { UsageSnapshot } from "../lib/turn-parts";
 import type { ThreadKindAdapter } from "../thread/kind-adapters";
 import { displayInstanceName } from "../thread/instance-name";
@@ -34,6 +35,7 @@ const props = defineProps<{
   usage: UsageSnapshot | null;
   usageSource: UsageSource;
   inboxCount: number;
+  canCreate?: boolean;
   locale?: string;
 }>();
 const emit = defineEmits<{
@@ -56,7 +58,26 @@ const model = computed(() => {
     ? props.store.cachedModelsFor(machine.value, agent.value)?.find((entry) => entry.modelId === id)?.name || id
     : id;
 });
-const kind = computed(() => props.adapter.kind);
+const kind = computed(() => props.thread?.kind ?? props.adapter.kind);
+const kindLabel = computed(() => {
+  const names = zh.value
+    ? { session: "会话", direct: "私聊", group: "群组", topic: "话题" }
+    : { session: "Session", direct: "Direct", group: "Group", topic: "Topic" };
+  return names[kind.value] ?? kind.value;
+});
+const memberNames = computed(() => {
+  if (!props.members.length) return [];
+  const profiles = new Map(props.store.pane(props.scope)?.members.map((member) => [member.id, member.profileId]));
+  const bots = props.store.threadsForKinds(props.scope.instanceId, ["direct"]);
+  return props.members.filter((member) => !member.retired).map((member) => {
+    const id = profiles.get(member.id);
+    return (id && bots.find((bot) => threadProfileId(bot) === id)?.title) || member.name || member.id;
+  });
+});
+const workspacePath = computed(() => props.store.workspacesFor(props.scope).find((workspace) => workspace.id === props.thread?.workspaceId)?.cwd);
+watch([machine, () => props.thread?.workspaceId], ([, workspaceId]) => {
+  if (workspaceId && !workspacePath.value) void props.store.loadWorkspaces(props.scope).catch(() => {});
+}, { immediate: true });
 const archived = computed(() => props.thread?.status === "archived");
 const context = computed(() => ({ scope: props.scope, thread: props.thread ?? undefined }));
 
@@ -83,7 +104,8 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
       { testId: "workbench-command-open", label: zh.value ? "快速跳转" : "Quick jump", icon: Search, run: workbench("search") },
       { testId: "workbench-inbox-open", label: zh.value ? "待你处理" : "Needs you", icon: Inbox, run: workbench("inbox"), badge: props.inboxCount },
       { testId: "mobile-session-split", label: t("openInSplit"), icon: Columns2, run: workbench("split") },
-    ] },
+      { testId: "workbench-new", label: t("newThread"), icon: Plus, run: workbench("create"), show: props.canCreate === true },
+    ].filter((row) => row.show !== false) },
     { id: "conversation", label: zh.value ? "会话" : "Conversation", rows: [
       { testId: "thread-members", label: t("participants"), icon: Users, run: conversation("members"), show: capabilities.participants },
       { testId: "thread-policy", label: t("policy"), icon: Shield, run: conversation("policy"), show: capabilities.policies },
@@ -113,9 +135,19 @@ function openScope(scope: ThreadScope): void {
           <AgentIcon v-else :driver="driver" :size="32" />
           <div class="details-identity-text">
             <h3>{{ title }}</h3>
-            <p>{{ [displayInstanceName(store, machine), agent, model ?? (zh ? '默认模型' : 'Default model')].filter(Boolean).join(' · ') }}</p>
+            <p data-test="mobile-session-kind">{{ [kindLabel, displayInstanceName(store, machine), agent, model ?? (agent && (zh ? '默认模型' : 'Default model'))].filter(Boolean).join(' · ') }}</p>
           </div>
         </div>
+        <dl v-if="workspacePath || memberNames.length" class="details-metadata">
+          <div v-if="workspacePath">
+            <dt>{{ zh ? '工作区' : 'Workspace' }}</dt>
+            <dd data-test="mobile-session-workspace">{{ workspacePath }}</dd>
+          </div>
+          <div v-if="memberNames.length">
+            <dt>{{ zh ? `${memberNames.length} 位成员` : `${memberNames.length} ${memberNames.length === 1 ? 'member' : 'members'}` }}</dt>
+            <dd data-test="mobile-session-members">{{ memberNames.join(zh ? '、' : ', ') }}</dd>
+          </div>
+        </dl>
         <p v-if="description" class="details-description" data-test="thread-group-description">{{ description }}</p>
         <!-- UsageBody already hosts thread.usage; keep the slot alive even before usage arrives. -->
         <UsageBody v-if="usage" class="details-usage" :usage="usage" :source="usageSource" show-title />
@@ -158,6 +190,9 @@ function openScope(scope: ThreadScope): void {
 .details-identity h3 { margin: 0; font-size: 1rem; line-height: 1.3; }
 .details-identity p, .details-description { margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.8125rem; }
 .details-description { margin-top: 0.75rem; overflow-wrap: anywhere; }
+.details-metadata { display: grid; gap: 0.5rem; margin: 0.75rem 0 0; font-size: 0.8125rem; }
+.details-metadata dt { color: var(--fg-muted); }
+.details-metadata dd { margin: 0; overflow-wrap: anywhere; }
 .details-usage { border-top: 1px solid var(--hairline); margin-top: 0.75rem; padding-top: 0.75rem; }
 .details-group-title { margin: 0 0.75rem 0.375rem; color: var(--fg-muted); font-size: 0.8125rem; font-weight: 600; }
 .details-action {

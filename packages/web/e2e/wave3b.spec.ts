@@ -179,9 +179,12 @@ test("keeps one mobile conversation bar and fits usage and both action groups in
   await expect(bar).toBeVisible();
   await expect(page.getByTestId("thread-header")).toBeHidden();
   await expect(page.getByTestId("thread-title")).toHaveText("Ship the release");
-  const timelineBox = await page.getByTestId("thread-timeline").boundingBox();
+  const timeline = page.getByTestId("thread-timeline");
+  const firstMessage = timeline.getByText("Release is staged.", { exact: true });
+  expect((await timeline.boundingBox())!.y).toBe(0);
+  await expect(firstMessage).toBeVisible();
   const barBox = await bar.boundingBox();
-  expect(timelineBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height - 1);
+  expect((await firstMessage.boundingBox())!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height);
 
   const sheet = await conversationActions(page);
   await expect(page.getByTestId("mobile-actions")).toHaveCount(0);
@@ -190,7 +193,9 @@ test("keeps one mobile conversation bar and fits usage and both action groups in
   await expect(usage.getByText("Context window")).toBeVisible();
   await expect(usage.getByTestId("usage-percent")).toHaveText("40%");
   await expect(usage.getByTestId("usage-cost")).toBeVisible();
-  await expect(sheet.getByTestId("mobile-session-open").getByRole("button")).toHaveCount(8);
+  await expect(usage.getByTestId("mobile-session-kind")).toContainText("Session");
+  await expect(usage.getByTestId("mobile-session-workspace")).toHaveText("/repo/xacpx");
+  await expect(sheet.getByTestId("mobile-session-open").getByRole("button")).toHaveCount(9);
   await expect(sheet.getByTestId("mobile-session-conversation").getByTestId("thread-delete")).toBeVisible();
   const overflow = await sheet.evaluate((el) => {
     const body = el.querySelector(".mobile-sheet-body")!;
@@ -222,11 +227,19 @@ test("opens run detail and the subagent tree, and previews delete impact", async
   await expect(page.getByTestId("impact-unavailable")).toBeVisible();
   await page.getByTestId("impact-cancel").click();
 
+  if (mobile()) await page.getByTestId("mobile-more").focus();
   await (await conversationActions(page)).getByTestId("thread-trace-open").click();
-  await expect(page.getByTestId("trace-overlay-drawer")).toBeVisible();
+  const trace = page.getByTestId("trace-overlay-drawer");
+  await expect(trace).toBeVisible();
+  if (mobile()) await expect(trace.getByTestId("sheet-close")).toBeFocused();
   await expect(page.getByTestId("conversation-run-detail")).toContainText("Read file");
   await page.getByTestId("trace-subagents-open").click();
   await expect(page.getByTestId("subagent-step-card")).toContainText("Scout");
   await page.getByTestId("subagent-trace-close").click();
   await expect(page.getByTestId("subagent-trace-dialog")).toBeHidden();
+  if (mobile()) {
+    await trace.getByTestId("sheet-close").click();
+    await expect(trace).toBeHidden();
+    await expect(page.getByTestId("mobile-more")).toBeFocused();
+  }
 });

@@ -44,7 +44,9 @@ function hasCall(hub: MockHub, name: string): boolean {
   return hub.calls.some((call) => call.name === name);
 }
 
-test("shows the Group description, visual members, round progress and editable policy", async ({ page }) => {
+test("shows the Group description, visual members, round progress and editable policy", async ({ page, hub }) => {
+  hub.handle("threads.create", { kind: "direct", title: "Ada", profileId: "codex", agent: "codex", instanceId: "local" });
+  hub.handle("threads.create", { kind: "direct", title: "Lin", profileId: "claude", agent: "claude", instanceId: "local" });
   await boot(page);
   await revealThread(page, "t2");
   await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
@@ -55,14 +57,30 @@ test("shows the Group description, visual members, round progress and editable p
 
   const actions = await conversationActions(page);
   await expect(actions.getByTestId("thread-group-description")).toHaveText("Review the diff before it ships");
+  if (isMobile()) {
+    const summary = actions.getByTestId("mobile-session-usage-card");
+    await expect(summary.getByTestId("mobile-session-kind")).toContainText("Group");
+    await expect(summary.getByTestId("mobile-session-members")).toHaveText("Ada, Lin");
+    await expect(summary).toContainText("2 members");
+  }
   await actions.getByTestId("thread-members").click();
   await expect(page.getByTestId("thread-members-panel")).toBeVisible();
-  await expect(page.getByTestId("group-member-member-ada")).toContainText("codex");
-  await expect(page.getByTestId("group-member-member-lin")).toBeVisible();
+  await expect(page.getByTestId("group-member-member-ada")).toContainText("Ada");
+  await expect(page.getByTestId("group-member-member-lin")).toContainText("Lin");
   await page.getByTestId("group-member-close").click();
 
+  if (isMobile()) {
+    for (let index = 1; index <= 30; index++) {
+      hub.emitThread("t2", "message", { text: `Group scroll sample ${index}`, role: "assistant" });
+    }
+    const transcript = page.getByTestId("thread-timeline");
+    await expect(transcript.getByText("Group scroll sample 30", { exact: true })).toBeAttached();
+    await transcript.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  }
   await (await conversationActions(page)).getByTestId("thread-policy").click();
-  await expect(page.getByTestId("thread-policy-panel")).toBeVisible();
+  const policy = page.getByTestId("thread-policy-panel");
+  await expect(policy).toBeVisible();
+  if (isMobile()) await expect(policy).toBeInViewport();
   await expect(page.getByTestId("group-policy-description")).toHaveValue("Review the diff before it ships");
   await expect(page.getByTestId("group-policy-roundtable-toggle")).toBeChecked();
   await expect(page.getByTestId("group-policy-rounds")).toHaveValue("2");

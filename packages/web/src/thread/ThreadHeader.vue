@@ -265,6 +265,7 @@ const overrideContextKey = computed(() => [
   background: transparent;
 }
 .thread-header.thread-header-anchor {
+  position: absolute;
   height: 0;
   padding: 0;
   border: 0;

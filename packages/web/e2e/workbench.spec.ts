@@ -354,7 +354,7 @@ test("opens the phone home as the full conversation list under one glass bar", a
   await expect(page.getByTestId("mobile-home-brand")).toBeVisible();
 });
 
-test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page }) => {
+test("mobile bar floats with symmetric conversation chrome and thumb-sized rows", async ({ page, hub }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
   await page.getByTestId("thread-row-t1").locator(".thread-row-main").click();
@@ -387,8 +387,22 @@ test("mobile bar floats with symmetric conversation chrome and thumb-sized rows"
   expect(mainInset).toBe(0);
   await expect(page.getByTestId("thread-header")).toHaveCSS("height", "0px");
   await expect(page.getByTestId("thread-header")).toHaveCSS("padding-top", "0px");
-  const timelineBox = await page.getByTestId("thread-timeline").boundingBox();
-  expect(timelineBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height - 1);
+  const timeline = page.getByTestId("thread-timeline");
+  const firstMessage = timeline.getByText("Release is staged.", { exact: true });
+  const barBottom = barBox!.y + barBox!.height;
+  expect((await timeline.boundingBox())!.y).toBe(0);
+  await expect(firstMessage).toBeVisible();
+  expect((await firstMessage.boundingBox())!.y).toBeGreaterThanOrEqual(barBottom);
+
+  for (let index = 1; index <= 30; index++) {
+    hub.emitThread("t1", "message", { text: `Scroll sample ${index}`, role: "assistant" });
+  }
+  await expect(timeline.getByText("Scroll sample 30", { exact: true })).toBeAttached();
+  await timeline.evaluate((el) => { el.scrollTop = 0; });
+  await expect.poll(async () => (await firstMessage.boundingBox())!.y).toBeGreaterThanOrEqual(barBottom);
+  await timeline.evaluate((el) => { el.scrollTop = 32; });
+  await expect.poll(() => timeline.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(async () => (await firstMessage.boundingBox())!.y).toBeLessThan(barBottom);
 
   // The unified details sheet exposes the conversation's search and inbox affordances.
   await openMobileActions(page);
@@ -488,6 +502,12 @@ test("keeps the shell usable on a phone: drawer, create, theme and language", as
   await expect(sidebar).toHaveClass(/is-open/);
   await page.keyboard.press("Escape");
   await expect(sidebar).not.toHaveClass(/is-open/);
+  await openMobileActions(page);
+  await page.getByTestId("mobile-session-details-sheet").getByTestId("workbench-new").click();
+  await expect(page.getByTestId("thread-dialog")).toBeVisible();
+  await expect(page.getByTestId("mobile-session-details-sheet")).toHaveCount(0);
+  await page.getByTestId("thread-dialog-close").click();
+  await expect(page.getByTestId("thread-dialog")).toBeHidden();
   await page.getByTestId("mobile-back").click();
   await expect(page.getByTestId("mobile-session-bar")).toHaveClass(/is-home/);
 

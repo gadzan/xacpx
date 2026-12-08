@@ -190,6 +190,16 @@ const sidebarCollapsed = ref(false);
 const mobileSidebarOpen = ref(false);
 const mobileActionsOpen = ref(false);
 const mobileDetailsOpen = ref(false);
+const shellRoot = ref<HTMLElement | null>(null);
+const detailsDrawer = ref<"sessions" | "files" | ToolKind | null>(null);
+const detailsDrawerOpen = computed(() => {
+  switch (detailsDrawer.value) {
+    case "sessions": return mobileSidebarOpen.value;
+    case "files": return filesOpen.value;
+    case "terminal": case "desktop": return tool.value === detailsDrawer.value;
+    default: return false;
+  }
+});
 const pluginsOpen = ref(false);
 const filesOpen = ref(false);
 const tool = ref<ToolKind | null>(null);
@@ -731,14 +741,29 @@ function openTool(next: ToolKind): void {
   tool.value = tool.value === next ? null : next;
 }
 
+watch([detailsDrawer, detailsDrawerOpen, isMobile], ([drawer, open, mobile]) => {
+  if (!drawer) return;
+  if (!open || !mobile) {
+    detailsDrawer.value = null;
+    if (mobile) shellRoot.value?.querySelector<HTMLElement>('[data-test="mobile-more"]')?.focus({ preventScroll: true });
+    return;
+  }
+  const target = drawer === "sessions" ? "thread-sidebar-search"
+    : drawer === "files" ? "files-close"
+    : `workbench-tool-${drawer}`;
+  shellRoot.value?.querySelector<HTMLElement>(`[data-test="${target}"]`)?.focus({ preventScroll: true });
+}, { flush: "post" });
+
 function handleMobileWorkbenchAction(action: MobileWorkbenchAction): void {
+  // Trace uses MobileSheet and owns its focus handoff; these shell drawers do not.
   switch (action) {
-    case "files": filesOpen.value = !filesOpen.value; break;
-    case "terminal": case "desktop": openTool(action); break;
-    case "sessions": mobileSidebarOpen.value = true; break;
+    case "files": detailsDrawer.value = action; filesOpen.value = !filesOpen.value; break;
+    case "terminal": case "desktop": detailsDrawer.value = action; openTool(action); break;
+    case "sessions": detailsDrawer.value = action; mobileSidebarOpen.value = true; break;
     case "search": paletteOpen.value = true; break;
     case "inbox": inboxOpen.value = !inboxOpen.value; break;
     case "split": panePagesOpen.value = true; break;
+    case "create": openCreate(); break;
   }
 }
 
@@ -935,7 +960,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
   </div>
-  <div v-else class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'is-mobile-home': mobileHomeList, 'has-mobile-bar': mobileBarVisible }">
+  <div v-else ref="shellRoot" class="workbench-shell" data-test="workbench-shell" :class="{ 'sidebar-collapsed': sidebarCollapsed && !isMobile, 'is-mobile-home': mobileHomeList, 'has-mobile-bar': mobileBarVisible }">
     <div v-if="showWebShellRollback" class="workbench-web-shell-rollback" data-test="web-shell-rollback" role="alert">
       <div>
         <strong>{{ i18n.global.t('webShell.rollbackTitle') }}</strong>
@@ -1237,6 +1262,7 @@ onBeforeUnmount(() => {
                   :mobile-chrome="mobileChrome"
                   :mobile-details-open="index === focused && mobileDetailsOpen"
                   :inbox-count="inbox.entries.value.length"
+                  :can-create="Boolean(defaultCreateKind)"
                   @close-mobile-details="mobileDetailsOpen = false"
                   @mobile-workbench="handleMobileWorkbenchAction"
                   @open="openScope($event)"

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
@@ -54,7 +54,7 @@ function setup() {
   return { fake, store: createThreadEngine(fake.client) };
 }
 
-async function mountShell(options: { slots?: Record<string, string> } = {}) {
+async function mountShell(options: { slots?: Record<string, string>; attachTo?: HTMLElement } = {}) {
   const { fake, store } = setup();
   const wrapper = mount(WorkbenchShell, {
     props: {
@@ -63,6 +63,7 @@ async function mountShell(options: { slots?: Record<string, string> } = {}) {
       autoLoad: false,
     },
     slots: options.slots,
+    attachTo: options.attachTo,
   });
   await flushPromises();
   await flushPromises();
@@ -301,23 +302,28 @@ describe("WorkbenchShell", () => {
     expect(wrapper.emitted("locale-change")?.at(-1)).toEqual(["zh"]);
   });
 
-  it("switches to one-pane tabs and a drawer on narrow screens", async () => {
+  it.each([
+    { action: "workbench-sidebar-toggle", focused: "thread-sidebar-search", close: "workbench-sidebar-backdrop" },
+    { action: "workbench-files-toggle", focused: "files-close", close: "files-close" },
+    { action: "workbench-tool-terminal", focused: "workbench-tool-terminal", close: "workbench-tool-terminal" },
+  ])("moves focus into $action and returns it to the mobile bar", async ({ action, focused, close }) => {
     window.innerWidth = 800;
-    const { wrapper } = await mountShell();
-    window.dispatchEvent(new Event("resize"));
-    await flushPromises();
-
-    expect(wrapper.get('[data-test="workbench-sidebar-host"]').classes()).toContain("is-mobile");
-    expect(wrapper.get(".workbench-panes").classes()).toContain("is-mobile");
-    await wrapper.get('[data-test="mobile-more"]').trigger("click");
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    onTestFinished(() => wrapper.unmount());
+    const more = '[data-test="mobile-more"]';
+    const initialTrigger = wrapper.get<HTMLButtonElement>(more);
+    initialTrigger.element.focus();
+    await initialTrigger.trigger("click");
     await flushPromises();
     const details = document.querySelector('[data-test="mobile-session-details-sheet"]');
     expect(details).not.toBeNull();
-    (details!.querySelector('[data-test="workbench-sidebar-toggle"]') as HTMLButtonElement).click();
-    await nextTick();
-    await nextTick();
+    details!.querySelector<HTMLButtonElement>(`[data-test="${action}"]`)!.click();
+    await flushPromises();
     expect(document.querySelector('[data-test="mobile-session-details-sheet"]')).toBeNull();
-    expect(wrapper.find('[data-test="workbench-sidebar-backdrop"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(wrapper.get(`[data-test="${focused}"]`).element);
+    await wrapper.get(`[data-test="${close}"]`).trigger("click");
+    await flushPromises();
+    expect(document.activeElement).toBe(wrapper.get(more).element);
   });
 
   it("opens the unified create dialog with the active instance", async () => {
