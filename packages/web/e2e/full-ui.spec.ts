@@ -176,7 +176,7 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     expect(bodyBox).not.toBeNull();
     expect(searchBox).not.toBeNull();
     expect(applyBox).not.toBeNull();
-    expect(searchBox!.y).toBeGreaterThanOrEqual(bodyBox!.y - 5);
+    expect(Math.abs(searchBox!.y - bodyBox!.y)).toBeLessThanOrEqual(16);
     expect(searchBox!.y).toBeLessThanOrEqual(bodyBox!.y + 80);
     expect(applyBox!.y + applyBox!.height).toBeLessThanOrEqual(bodyBox!.y + bodyBox!.height + 1);
 
