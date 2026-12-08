@@ -56,7 +56,7 @@ const items = computed<RenderItem[]>(() => {
 </template>
 
 <style scoped>
-.turn-parts { display: grid; gap: .5rem; min-width: 0; }
+.turn-parts { display: grid; gap: .5rem; min-width: 0; user-select: text; -webkit-user-select: text; }
 .turn-markdown { font-size: .875rem; line-height: 1.6; }
 .turn-unknown { border: 1px dashed var(--hairline-strong); border-radius: var(--r-item); padding: .375rem .5rem; color: var(--fg-muted); font-size: .75rem; }
 .turn-unknown pre { margin: .25rem 0 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: .6875rem; }
