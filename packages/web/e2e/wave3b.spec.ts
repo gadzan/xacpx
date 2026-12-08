@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, openMobileActions } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 const NOW = "2026-12-04T00:00:00.000Z";
@@ -123,6 +123,7 @@ async function openThread(page: Page, id: string): Promise<void> {
   if (mobile()) {
     const sidebar = page.getByTestId("workbench-sidebar-host");
     if (!(await sidebar.getAttribute("class"))?.includes("is-open")) {
+      await openMobileActions(page);
       await page.getByTestId("workbench-sidebar-toggle").click();
       await expect(sidebar).toHaveClass(/is-open/);
     }

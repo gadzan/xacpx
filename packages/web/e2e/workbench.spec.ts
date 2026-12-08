@@ -1,4 +1,4 @@
-import { test, expect, type MockHub } from "./fixtures";
+import { test, expect, openMobileActions, type MockHub } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 function isMobile(): boolean {
@@ -15,6 +15,7 @@ async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
   if ((await sidebar.getAttribute("class"))?.includes("is-open")) return;
+  await openMobileActions(page);
   await page.getByTestId("workbench-sidebar-toggle").click();
   await expect(sidebar).toHaveClass(/is-open/);
 }
@@ -210,6 +211,7 @@ test("answers a permission with the canonical ACP decision", async ({ page, hub 
 test("opens the real terminal surface", async ({ page, hub }) => {
   await boot(page);
   await openThread(page, "t1");
+  await openMobileActions(page);
   await page.getByTestId("workbench-tool-terminal").click();
   await expect(page.getByTestId("workbench-tool-panel-terminal")).toBeVisible();
   await expect.poll(() => hasCall(hub, "terminal.open")).toBe(true);
@@ -219,6 +221,7 @@ test("opens the real terminal surface", async ({ page, hub }) => {
 test("opens the real desktop surface and requests a stream", async ({ page, hub }) => {
   await boot(page);
   await openThread(page, "t1");
+  await openMobileActions(page);
   await page.getByTestId("workbench-tool-desktop").click();
   await expect(page.getByTestId("workbench-tool-panel-desktop")).toBeVisible();
   await expect(page.getByTestId("thread-desktop")).toBeVisible();
@@ -227,6 +230,7 @@ test("opens the real desktop surface and requests a stream", async ({ page, hub 
 
 test("toggles a plugin from the workbench drawer", async ({ page, hub }) => {
   await boot(page);
+  await openMobileActions(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await expect(page.getByTestId("plugin-card-echo")).toBeVisible();
   await page.getByTestId("plugin-toggle-echo").click();
@@ -246,6 +250,7 @@ test("hot-loads, reloads, and uninstalls a Web UI plugin without residue", async
   await openThread(page, "t2");
   await expect(page.getByTestId("plugin-empty")).toHaveText("Plugin empty state");
 
+  await openMobileActions(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugin-reload-web").click();
   await expect(page.getByTestId("plugin-topbar")).toHaveText("Plugin v2");
@@ -291,6 +296,7 @@ test("enters safe mode from an in-page query change and survives query cleanup",
 
 test("installs marketplace and local plugins and starts the Agent-guided flow", async ({ page, hub }) => {
   await boot(page);
+  await openMobileActions(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugins-tab-market").click();
   await page.getByTestId("market-install-official").click();
@@ -314,14 +320,17 @@ test("installs marketplace and local plugins and starts the Agent-guided flow", 
 test("keeps the shell usable on a phone: drawer, create, theme and language", async ({ page }) => {
   test.skip(!isMobile(), "phone-specific layout");
   await boot(page);
+  await openMobileActions(page);
   await page.getByTestId("workbench-sidebar-toggle").click();
   await expect(page.getByTestId("workbench-sidebar-host")).toHaveClass(/is-open/);
   await revealThread(page, "t2");
   await page.getByTestId("thread-row-t2").locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText("Review the diff");
+  await openMobileActions(page);
   await page.getByTestId("workbench-new").click();
   await expect(page.getByTestId("thread-dialog")).toBeVisible();
   await page.getByTestId("thread-dialog-close").click();
+  await openMobileActions(page);
   await page.getByTestId("workbench-theme-toggle").click();
   await expect(page.locator("html")).toHaveClass(/dark|light/);
   await page.getByTestId("workbench-language-toggle").click();

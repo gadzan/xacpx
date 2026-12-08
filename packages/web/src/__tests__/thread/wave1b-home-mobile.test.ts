@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { flushPromises, mount } from "@vue/test-utils";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
@@ -60,6 +60,17 @@ function backTag(): { layer: string; id: string; depth: number } | null {
   return tag && typeof tag === "object" && "layer" in tag
     ? tag as { layer: string; id: string; depth: number }
     : null;
+}
+
+async function clickMobileAction(wrapper: VueWrapper, testId: string): Promise<void> {
+  await wrapper.get('[data-test="mobile-more"]').trigger("click");
+  await nextTick();
+  await flushPromises();
+  const action = document.querySelector(`[data-test="${testId}"]`) as HTMLElement | null;
+  if (!action) throw new Error(`missing mobile action ${testId}`);
+  action.click();
+  await nextTick();
+  await flushPromises();
 }
 
 async function systemBack(): Promise<void> {
@@ -461,7 +472,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(document.querySelector('[data-test="quick-switch-sheet"]')).toBeNull();
     expect(modalLayers.value.some((layer) => layer.id === "quick-switch-sheet")).toBe(false);
 
-    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    await clickMobileAction(wrapper, "workbench-sidebar-toggle");
     expect(modalLayers.value.some((layer) => layer.id === "mobile-sidebar")).toBe(true);
     navigateBack();
     await nextTick();
@@ -587,7 +598,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     await flushPromises();
     await flushPromises();
 
-    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    await clickMobileAction(wrapper, "workbench-sidebar-toggle");
     await nextTick();
     await flushPromises();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
@@ -629,7 +640,7 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
       return () => { el.replaceChildren(); };
     });
 
-    await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
+    await clickMobileAction(wrapper, "workbench-sidebar-toggle");
     await nextTick();
     await flushPromises();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
@@ -709,7 +720,9 @@ describe("Wave 1B home, toasts and mobile navigation", () => {
     expect(drawer?.classList.contains("workbench-extension-drawer")).toBe(true);
     expect(drawer).toBe(mobileDrawer);
     expect((document.querySelector('[data-test="drawer-draft"]') as HTMLInputElement).value).toBe("unsaved-draft");
-    expect(host.render).toHaveBeenCalledTimes(1);
+    const drawerRenders = (host.render as unknown as { mock: { calls: [string, ...unknown[]][] } }).mock.calls
+      .filter(([channel]) => channel === "drawer");
+    expect(drawerRenders).toHaveLength(1);
   });
 
   it("F42: browser back closes one mobile layer at a time and never leaves the page", async () => {

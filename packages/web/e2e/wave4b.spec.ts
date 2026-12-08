@@ -1,4 +1,4 @@
-import { test, expect, type MockHub } from "./fixtures";
+import { test, expect, openMobileActions, type MockHub } from "./fixtures";
 import type { Page } from "@playwright/test";
 
 function isMobile(): boolean {
@@ -15,6 +15,7 @@ async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
   if ((await sidebar.getAttribute("class"))?.includes("is-open")) return;
+  await openMobileActions(page);
   await page.getByTestId("workbench-sidebar-toggle").click();
   await expect(sidebar).toHaveClass(/is-open/);
 }
@@ -48,6 +49,7 @@ test("reattaches a persisted terminal session and replays its buffer", async ({ 
   }]);
   await boot(page);
   await openThread(page, "t1");
+  await openMobileActions(page);
   await page.getByTestId("workbench-tool-terminal").click();
   await expect(page.getByTestId("workbench-tool-panel-terminal")).toBeVisible();
 
@@ -74,6 +76,7 @@ test("reattaches a persisted terminal session and replays its buffer", async ({ 
 test("drives the terminal from the touch keybar", async ({ page, hub }) => {
   await boot(page);
   await openThread(page, "t1");
+  await openMobileActions(page);
   await page.getByTestId("workbench-tool-terminal").click();
   await expect(page.getByTestId("thread-terminal").getByText("Connected")).toBeVisible({ timeout: 20_000 });
 
@@ -88,6 +91,7 @@ test("drives the terminal from the touch keybar", async ({ page, hub }) => {
 
 test("browses directories and administers agents and features for an instance", async ({ page, hub }) => {
   await boot(page);
+  await openMobileActions(page);
   await page.getByTestId("workbench-manage-instance").click();
   await expect(page.getByTestId("manage-instance-dialog")).toBeVisible();
 
@@ -128,6 +132,7 @@ test("browses directories and administers agents and features for an instance", 
 test("keeps desktop smooth mode and macOS account credentials available", async ({ page, hub }) => {
   await boot(page);
   await openThread(page, "t1");
+  await openMobileActions(page);
   await page.getByTestId("workbench-tool-desktop").click();
   await expect(page.getByTestId("thread-desktop")).toBeVisible();
   await expect.poll(() => hasCall(hub, "desktop.open")).toBe(true);

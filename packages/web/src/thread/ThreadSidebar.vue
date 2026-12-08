@@ -13,6 +13,7 @@ import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
 import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
 import { loadPinnedThreads, loadReadSequences, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
+import BrandLogo from "../components/BrandLogo.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import GroupRemovalDialog from "../components/GroupRemovalDialog.vue";
@@ -617,9 +618,9 @@ onBeforeUnmount(() => {
   <aside class="thread-sidebar" data-test="thread-sidebar">
     <PluginSlot name="sidebar" :context="sidebarContext" :context-key="sidebarContextKey">
     <header class="thread-sidebar-header">
-      <div>
-        <p class="thread-sidebar-eyebrow">{{ t('sidebarEyebrow') }}</p>
-        <h2 class="thread-sidebar-title">{{ t('threads') }}</h2>
+      <div class="thread-sidebar-brand">
+        <BrandLogo :size="18" />
+        <span class="thread-sidebar-title">{{ t('threads') }}</span>
       </div>
       <button
         type="button"
@@ -628,7 +629,7 @@ onBeforeUnmount(() => {
         :aria-label="t('refreshThreads')"
         :disabled="loading"
         @click="refresh"
-      ><RefreshCw :size="16" :class="{ spinning: loading }" /></button>
+      ><RefreshCw :size="15" :class="{ spinning: loading }" /></button>
     </header>
 
     <PluginSlot name="sidebar.top" :context="{ scope: activeScope ?? undefined }" />
@@ -638,6 +639,7 @@ onBeforeUnmount(() => {
         <input
           v-model="search"
           data-test="thread-sidebar-search"
+          data-ring="container"
           type="search"
           :placeholder="t('searchThreads')"
           :aria-label="t('searchThreads')"
@@ -952,15 +954,21 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: 0;
   height: 100%;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
+  background: transparent;
 }
 .thread-sidebar-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.875rem 0.875rem 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.375rem 0.375rem 0.75rem;
+}
+.thread-sidebar-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.4375rem;
 }
 .thread-sidebar-eyebrow {
   margin: 0;
@@ -970,8 +978,15 @@ onBeforeUnmount(() => {
   letter-spacing: 0.08em;
 }
 .thread-sidebar-title {
-  margin: 0;
-  font-size: 1.125rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 .thread-sidebar-icon {
   display: inline-grid;
@@ -983,19 +998,25 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.thread-sidebar-icon:hover { background: var(--bg); color: var(--fg); }
+.thread-sidebar-icon:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-sidebar-icon:disabled { cursor: wait; opacity: 0.6; }
 .thread-sidebar-search {
   display: flex;
   align-items: center;
   gap: 0.375rem;
-  margin: 0 0.875rem 0.5rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  margin: 0.125rem 0.5rem 0.375rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
   color: var(--fg-muted);
-  background: var(--bg);
+  background: var(--surface-2);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+.thread-sidebar-search:focus-within {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
 }
 .thread-sidebar-search input {
   min-width: 0;
@@ -1010,12 +1031,12 @@ onBeforeUnmount(() => {
 .thread-sidebar-tabs {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  gap: 0.25rem;
-  margin: 0 0.875rem 0.5rem;
+  gap: 0.125rem;
+  margin: 0 0.5rem 0.5rem;
   padding: 0.1875rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--bg);
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
 }
 .thread-sidebar-tabs button {
   display: flex;
@@ -1024,14 +1045,14 @@ onBeforeUnmount(() => {
   gap: 0.375rem;
   min-width: 0;
   border: 0;
-  border-radius: 0.375rem;
+  border-radius: 999px;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.375rem 0.25rem;
+  padding: 0.375rem 0.375rem;
   font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
 .thread-sidebar-tabs button > span:first-child {
   overflow: hidden;
@@ -1039,16 +1060,16 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .thread-sidebar-tabs button.active {
-  background: var(--surface);
+  background: var(--raised);
   color: var(--fg);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  box-shadow: var(--shadow-select);
 }
 .thread-sidebar-tab-count,
 .thread-instance-count {
   flex: none;
   min-width: 1.1rem;
   border-radius: 999px;
-  background: var(--surface);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
   color: var(--fg-muted);
   padding: 0 0.3rem;
   font-size: 0.625rem;
@@ -1060,7 +1081,7 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 .thread-sidebar-error {
-  margin: 0.25rem 0.875rem;
+  margin: 0.25rem 0.625rem;
   color: var(--danger);
   font-size: 0.75rem;
 }
@@ -1068,19 +1089,21 @@ onBeforeUnmount(() => {
 .thread-instance-empty {
   color: var(--fg-muted);
   font-size: 0.75rem;
-  padding: 0.5rem 0.875rem;
+  padding: 0.5rem 0.75rem;
 }
 .thread-sidebar-scroll {
   min-height: 0;
   overflow-y: auto;
-  padding: 0.25rem 0.5rem 1rem;
+  padding: 0.125rem 0.375rem calc(1rem + env(safe-area-inset-bottom, 0px));
+  scrollbar-width: thin;
 }
-.thread-instance { margin-top: 0.5rem; }
+.thread-instance { margin-top: 0.375rem; }
 .thread-instance-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.25rem;
+  gap: 0.125rem;
+  padding: 0 0.125rem;
 }
 .thread-instance-toggle {
   display: flex;
@@ -1089,15 +1112,18 @@ onBeforeUnmount(() => {
   min-width: 0;
   flex: 1;
   border: 0;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.25rem 0.375rem;
+  padding: 0.3125rem 0.375rem;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.thread-instance-chevron { flex: none; transition: transform 150ms ease; }
+.thread-instance-toggle:hover { background: var(--fill-hover); color: var(--fg); }
+.thread-instance-chevron { flex: none; transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .thread-instance-chevron.open { transform: rotate(90deg); }
 .thread-instance-dot {
   width: 0.4375rem;
@@ -1105,7 +1131,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: var(--fg-muted);
 }
-.thread-instance-dot.online { background: var(--success); }
+.thread-instance-dot.online { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent); }
 .thread-instance-name {
   min-width: 0;
   overflow: hidden;
@@ -1115,20 +1141,21 @@ onBeforeUnmount(() => {
 .thread-sidebar-quick-create {
   display: flex;
   align-items: center;
-  gap: 0.125rem;
+  gap: 0.1875rem;
 }
 .thread-sidebar-quick-create button {
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
   color: var(--fg-muted);
-  padding: 0.1875rem 0.3125rem;
+  padding: 0.25rem 0.4375rem;
   font: inherit;
   font-size: 0.625rem;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.thread-sidebar-quick-create button:hover { color: var(--fg); background: var(--bg); }
-.thread-session-group { margin: 0.125rem 0 0.375rem; }
+.thread-sidebar-quick-create button:hover { color: var(--fg); background: var(--fill-hover); }
+.thread-session-group { margin: 0.0625rem 0 0.3125rem; }
 .thread-session-group-toggle {
   display: flex;
   align-items: center;
@@ -1136,15 +1163,16 @@ onBeforeUnmount(() => {
   width: 100%;
   min-width: 0;
   border: 0;
-  border-radius: 0.375rem;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.3125rem 0.375rem;
+  padding: 0.3125rem 0.4375rem;
   font: inherit;
   font-size: 0.6875rem;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.thread-session-group-toggle:hover { background: var(--bg); color: var(--fg); }
+.thread-session-group-toggle:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-session-group-label {
   display: flex;
   align-items: baseline;
@@ -1167,41 +1195,43 @@ onBeforeUnmount(() => {
   font-family: var(--font-mono, monospace);
   font-size: 0.625rem;
 }
-.thread-archive-group { margin-left: 0.75rem; }
+.thread-archive-group { margin-left: 0.625rem; }
 .thread-archive-toggle {
   display: flex;
   align-items: center;
   gap: 0.375rem;
   width: 100%;
   border: 0;
-  border-radius: 0.375rem;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.3125rem 0.375rem;
+  padding: 0.3125rem 0.4375rem;
   font: inherit;
   font-size: 0.6875rem;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.thread-archive-toggle:hover { background: var(--bg); color: var(--fg); }
+.thread-archive-toggle:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-list { list-style: none; margin: 0; padding: 0; }
 .thread-load-more {
   display: block;
-  width: calc(100% - 0.75rem);
-  margin: 0.25rem 0.375rem;
-  border: 1px dashed var(--border);
-  border-radius: 0.375rem;
+  width: calc(100% - 0.5rem);
+  margin: 0.25rem 0.25rem;
+  border: 1px solid var(--hairline);
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
   padding: 0.3125rem;
   font: inherit;
   font-size: 0.6875rem;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.thread-load-more:hover { color: var(--fg); background: var(--bg); }
+.thread-load-more:hover { color: var(--fg); background: var(--fill-hover); border-color: var(--hairline-strong); }
 .thread-load-more:disabled { cursor: wait; opacity: 0.6; }
 .thread-disabled-bots {
   margin-top: 0.375rem;
-  border-top: 1px dashed var(--border);
+  border-top: 1px solid var(--hairline);
   padding-top: 0.3125rem;
 }
 .thread-disabled-toggle {
@@ -1210,16 +1240,17 @@ onBeforeUnmount(() => {
   gap: 0.25rem;
   width: 100%;
   border: 0;
-  border-radius: 0.375rem;
+  border-radius: 0.5rem;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0.3125rem 0.375rem;
+  padding: 0.3125rem 0.4375rem;
   font: inherit;
   font-size: 0.6875rem;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
-.thread-disabled-toggle:hover { background: var(--bg); color: var(--fg); }
+.thread-disabled-toggle:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-disabled-toggle .rotated { transform: rotate(90deg); }
 .thread-disabled-toggle svg { transition: transform 140ms ease; }
 .thread-disabled-list { opacity: 0.82; }
