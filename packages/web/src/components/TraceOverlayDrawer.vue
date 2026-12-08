@@ -36,6 +36,9 @@ const stopping = ref(false);
 const isMobile = useIsMobile();
 let epoch = 0;
 let unsubscribeEvents: (() => void) | null = null;
+let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+let reloadTrailing = false;
+const TRACE_RELOAD_THROTTLE_MS = 250;
 
 const isGroup = computed(() => props.thread?.kind === "group" || props.thread?.kind === "topic");
 const kindLabel = computed(() => props.thread?.kind ?? "session");
@@ -105,16 +108,45 @@ function openSubagents(): void {
   if (turnId) emit("subagents", turnId);
 }
 
+function clearReloadTimer(): void {
+  if (reloadTimer) clearTimeout(reloadTimer);
+  reloadTimer = null;
+  reloadTrailing = false;
+}
+
+/** Leading + trailing throttle: the first event in a window reloads right
+ *  away, then a burst collapses into at most one follow-up reload. */
+function scheduleReload(immediate: boolean): void {
+  if (!props.open) return;
+  if (immediate) {
+    void load();
+    return;
+  }
+  if (!reloadTimer) {
+    void load();
+    reloadTrailing = false;
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      if (!reloadTrailing) return;
+      reloadTrailing = false;
+      if (props.open) void load();
+    }, TRACE_RELOAD_THROTTLE_MS);
+    return;
+  }
+  reloadTrailing = true;
+}
+
 function onTraceEvent(event: RealtimeEvent): void {
   if (!props.open || event.type !== "thread.event") return;
   if (event.instanceId !== props.scope.instanceId || event.threadId !== props.scope.threadId) return;
-  void load();
+  scheduleReload(event.event.kind === "lifecycle");
 }
 
 watch(
   [() => props.open, () => props.scope.instanceId, () => props.scope.threadId, () => props.turnId, () => props.store.recentNamespace()],
   ([isOpen, instanceId, threadId, turnId, recentNamespace], previous) => {
     if (!isOpen) {
+      clearReloadTimer();
       epoch += 1;
       detail.value = null;
       resolvedTurnId.value = null;
@@ -130,7 +162,10 @@ watch(
       || previous[2] !== threadId
       || previous[4] !== recentNamespace
     );
-    if (!wasOpen || sourceChanged || (previous?.[3] && !turnId)) resolvedTurnId.value = null;
+    if (!wasOpen || sourceChanged || (previous?.[3] && !turnId)) {
+      clearReloadTimer();
+      resolvedTurnId.value = null;
+    }
     void load();
   },
   { immediate: true },
@@ -139,6 +174,7 @@ onMounted(() => {
   unsubscribeEvents = props.store.subscribe(onTraceEvent);
 });
 onBeforeUnmount(() => {
+  clearReloadTimer();
   unsubscribeEvents?.();
   unsubscribeEvents = null;
 });

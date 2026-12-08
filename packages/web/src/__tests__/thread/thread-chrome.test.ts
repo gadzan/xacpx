@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick, ref } from "vue";
 
@@ -235,6 +236,17 @@ describe("thread chrome", () => {
     expect(wrapper.get('[data-test="thread-roundtable"]').text()).toBe("");
     expect(wrapper.get('[data-test="thread-roundtable"]').attributes("aria-label")).toBe("Roundtable");
     expect(wrapper.get('[data-test="thread-policy"]').attributes("aria-label")).toBe("Policy");
+  });
+
+  it("keeps a single compact header row on the shared mobile breakpoint", () => {
+    const source = readFileSync(`${process.cwd()}/src/thread/ThreadHeader.vue`, "utf8");
+
+    expect(source).not.toContain("@media (max-width: 640px)");
+    expect(source).toContain("@media (max-width: 1023px)");
+    expect(source).toContain("clip: rect(0, 0, 0, 0)");
+    expect(source).toContain("border-bottom: 1px solid var(--hairline)");
+    expect(source).toContain("background: var(--fill-hover)");
+    expect(source).toContain("flex-wrap: nowrap");
   });
 
   it("keeps the header, action and topic slots working", async () => {
