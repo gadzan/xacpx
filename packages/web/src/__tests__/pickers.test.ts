@@ -140,6 +140,22 @@ describe("ModelPicker", () => {
     expect(wrapper.find('[data-dd-panel]').exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it("always bounds dropdown height with overflow scrolling for long model lists", async () => {
+    const models = Array.from({ length: 40 }, (_, index) => ({ modelId: `model-${index}`, name: `Model ${index}` }));
+    const wrapper = mount(ModelPicker, {
+      props: { modelValue: "", models, locale: "en" },
+      attachTo: document.body,
+    });
+    await wrapper.get('[data-test="model-picker"]').trigger("click");
+    await flushPromises();
+    const panel = wrapper.get('[data-dd-panel]');
+    expect(panel.classes()).toContain("max-h-80");
+    expect(panel.classes()).toContain("overflow-y-auto");
+    expect(panel.classes()).toContain("overscroll-contain");
+    expect((panel.element as HTMLElement).style.maxHeight).toBe("320px");
+    wrapper.unmount();
+  });
 });
 
 describe("SelectMenu", () => {

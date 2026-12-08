@@ -133,12 +133,17 @@ watch(navigable, (values) => {
   if (dd.highlight >= values.length) dd.highlight = values.length ? values.length - 1 : -1;
 }, { immediate: true });
 
+function onScroll(event: Event): void {
+  if (event.target instanceof Element && event.target.closest("[data-dd-panel]")) return;
+  place();
+}
+
 watch(() => dd.open, (open) => {
-  window.removeEventListener("scroll", place, true);
+  window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
   if (!open) return;
   void nextTick(place);
-  window.addEventListener("scroll", place, true);
+  window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", place);
 });
 onMounted(() => {
@@ -148,7 +153,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", guardEscapeFocus, true);
   window.removeEventListener("keydown", guardSpaceToggle, true);
-  window.removeEventListener("scroll", place, true);
+  window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
 });
 </script>
@@ -207,9 +212,9 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="t('model')"
-      class="thin-scroll absolute z-40 min-w-full overflow-y-auto rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 min-w-full overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
-      :style="maxHeight === null ? undefined : { maxHeight: `${maxHeight}px` }"
+      :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("probingModels") }}</p>
       <button
