@@ -34,7 +34,12 @@ function dialog() {
     "runtime.models.get": () => ({ models: [] }),
     "runtime.capabilities.get": () => ({ models: [], efforts: {}, commands: {} }),
     "threads.create": () => ({ thread: makeThread({ id: "t1", kind: "direct", title: "Reviewer", profileId: "codex", workspaceId: "w1" }) }),
-    "threads.update": () => ({ thread: makeThread({ id: "t1", kind: "direct", title: "Reviewer", profileId: "codex", workspaceId: "w1", revision: 2 }) }),
+    "plugin.bots.allocateWorkspace": () => ({
+      workspace: { id: "w2", name: "bot-t1", cwd: "/plugins/plugin-bot-lifecycle/workspaces/t1" },
+      bot: { revision: 2, workspaceId: "w2" },
+    }),
+    "threads.get": () => ({ thread: makeThread({ id: "t1", kind: "direct", title: "Reviewer", profileId: "codex", workspaceId: "w2", revision: 3 }) }),
+    "threads.update": () => ({ thread: makeThread({ id: "t1", kind: "direct", title: "Reviewer", profileId: "codex", workspaceId: "w2", revision: 3 }) }),
   });
   const store = createThreadEngine(fake.client);
   const wrapper = track(mount(ThreadDialog, {
