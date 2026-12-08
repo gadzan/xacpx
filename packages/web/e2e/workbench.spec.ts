@@ -165,7 +165,8 @@ test("switches machine, agent and model without disturbing the split pane", asyn
   await revealThread(page, "t2");
   const secondRow = page.getByTestId("thread-row-t2");
   await secondRow.hover();
-  await secondRow.getByTestId("thread-split").click();
+  await secondRow.getByTestId("thread-row-menu").click();
+  await secondRow.getByTestId("thread-row-menu-panel").getByTestId("thread-split").click();
   await expect(page.getByTestId("workbench-pane-1")).toBeVisible();
 
   await page.getByTestId("workbench-pane-0").getByTestId("thread-switch-trigger").click();

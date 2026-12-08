@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { flushPromises, mount, type DOMWrapper, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import type { Interaction } from "@ganglion/xacpx-relay-protocol";
 import ThreadSidebar from "../../thread/ThreadSidebar.vue";
@@ -162,6 +162,13 @@ async function mountSidebar(options: { activeScope?: { instanceId: string; threa
   return { store, fake, wrapper };
 }
 
+async function openRowMenu(wrapper: VueWrapper | DOMWrapper<Element>, threadId: string): Promise<DOMWrapper<Element>> {
+  const row = wrapper.get(`[data-test="thread-row-${threadId}"]`);
+  await row.get('[data-test="thread-row-menu"]').trigger("click");
+  await nextTick();
+  return row as DOMWrapper<Element>;
+}
+
 describe("ThreadSidebar navigation", () => {
   it("separates Sessions from Bots and Groups, shows counts, and follows the active kind", async () => {
     const { wrapper } = await mountSidebar({ activeScope: { instanceId: "i1", threadId: "session-old" } });
@@ -185,6 +192,73 @@ describe("ThreadSidebar navigation", () => {
     await nextTick();
     expect(wrapper.get('[data-test="sidebar-tab-bots"]').classes()).toContain("active");
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').classes()).toContain("active");
+  });
+
+  it("keeps every idle row free of a rename field and shows the session Agent icon without a redundant kind tag", async () => {
+    const { wrapper } = await mountSidebar();
+
+    for (const id of ["session-old", "session-new", "session-docs"]) {
+      const row = wrapper.get(`[data-test="thread-row-${id}"]`);
+      expect(row.find('[data-test="thread-rename-input"]').exists()).toBe(false);
+      expect(row.find(`[data-test="thread-kind-${id}"]`).exists()).toBe(false);
+      expect(row.find('[data-test="agent-icon"]').exists()).toBe(true);
+    }
+    expect(wrapper.get('[data-test="thread-row-session-old"]').get('[data-test="agent-icon"]').attributes("data-driver")).toBe("codex");
+    const sessionRow = wrapper.get('[data-test="thread-row-session-old"]');
+    expect(sessionRow.findAll('[data-test="thread-row-menu"]')).toHaveLength(1);
+    expect(sessionRow.find('[data-test="thread-pin-session-old"]').exists()).toBe(false);
+    expect(sessionRow.find('[data-test="thread-split"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
+    for (const id of ["direct-thread", "group-thread", "topic-thread"]) {
+      expect(wrapper.get(`[data-test="thread-row-${id}"]`).find('[data-test="thread-rename-input"]').exists()).toBe(false);
+    }
+    expect(wrapper.find('[data-test="thread-kind-group-thread"]').exists()).toBe(true);
+  });
+
+  it("opens rename from the row menu and closes it on outside click or Escape", async () => {
+    const { wrapper } = await mountSidebar();
+    const row = await openRowMenu(wrapper, "session-old");
+
+    expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(true);
+    expect(row.find('[data-test="thread-rename-input"]').exists()).toBe(false);
+    expect(row.get('[data-test="thread-row-menu"]').attributes("aria-expanded")).toBe("true");
+
+    await row.get('[data-test="thread-rename"]').trigger("click");
+    await nextTick();
+    const input = row.get('[data-test="thread-rename-input"]');
+    expect((input.element as HTMLInputElement).value).toBe("Older session");
+    expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(false);
+
+    await input.trigger("keydown", { key: "Escape" });
+    expect(row.find('[data-test="thread-rename-input"]').exists()).toBe(false);
+
+    const reopened = await openRowMenu(wrapper, "session-new");
+    await reopened.get('[data-test="thread-row-menu-backdrop"]').trigger("click");
+    expect(reopened.find('[data-test="thread-row-menu-panel"]').exists()).toBe(false);
+
+    const escaped = await openRowMenu(wrapper, "session-new");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(escaped.find('[data-test="thread-row-menu-panel"]').exists()).toBe(false);
+  });
+
+  it("keeps the menu open for a second delete confirmation and cancels it when dismissed", async () => {
+    const { fake, wrapper } = await mountSidebar();
+    const row = await openRowMenu(wrapper, "session-old");
+
+    await row.get('[data-test="thread-delete"]').trigger("click");
+    await nextTick();
+    expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(true);
+    expect(row.get('[data-test="thread-delete"]').text()).toContain("Confirm delete thread");
+    expect(fake.calls.filter((call) => call.name === "threads.delete")).toHaveLength(0);
+
+    await row.get('[data-test="thread-row-menu-backdrop"]').trigger("click");
+    await nextTick();
+    expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(false);
+
+    await openRowMenu(wrapper, "session-old");
+    expect(wrapper.get('[data-test="thread-delete"]').text()).toContain("Delete thread");
   });
 
   it("groups sessions by machine, workspace and Agent, with independent archive and pagination controls", async () => {
@@ -285,6 +359,7 @@ describe("ThreadSidebar navigation", () => {
     const botOrder = () => wrapper.findAll('[data-test="thread-row-direct-thread"], [data-test="thread-row-group-thread"]')
       .map((row) => row.attributes("data-test"));
     expect(botOrder()).toEqual(["thread-row-direct-thread", "thread-row-group-thread"]);
+    await openRowMenu(wrapper, "group-thread");
     await wrapper.get('[data-test="thread-pin-group-thread"]').trigger("click");
     expect(botOrder()).toEqual(["thread-row-group-thread", "thread-row-direct-thread"]);
 
@@ -301,6 +376,7 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
       .map((row) => row.attributes("data-test"));
     expect(rowOrder()).toEqual(["thread-row-session-new", "thread-row-session-old"]);
 
+    await openRowMenu(first.wrapper, "session-old");
     await first.wrapper.get('[data-test="thread-pin-session-old"]').trigger("click");
     expect(rowOrder()).toEqual(["thread-row-session-old", "thread-row-session-new"]);
     expect(loadPinnedThreads()).toContain("i1:session-old");
@@ -314,13 +390,15 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     expect(restored).toEqual(["thread-row-session-old", "thread-row-session-new"]);
   });
 
-  it("pins from the row context menu as well as the inline control", async () => {
+  it("pins from the row menu as well as the right-click menu", async () => {
     const { wrapper } = await mountSidebar();
-    await wrapper.get('[data-test="thread-row-session-old"]').trigger("contextmenu");
-    expect(wrapper.find('[data-test="thread-context-menu"]').exists()).toBe(true);
-    await wrapper.get('[data-test="thread-context-pin"]').trigger("click");
+    const row = wrapper.get('[data-test="thread-row-session-old"]');
+    await row.trigger("contextmenu");
+    await nextTick();
+    expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(true);
+    await row.get('[data-test="thread-pin-session-old"]').trigger("click");
     expect(wrapper.find('[data-test="thread-row-session-old"] [data-test="thread-pinned"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-context-menu"]').exists()).toBe(false);
+    expect(row.find('[data-test="thread-row-menu-panel"]').exists()).toBe(false);
   });
 
   it("shows unread, Needs You and live elapsed badges from realtime state without opening rows", async () => {
@@ -417,6 +495,8 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     expect(local.classes()).toContain("active");
     expect(remote.classes()).not.toContain("active");
 
+    await local.get('[data-test="thread-row-menu"]').trigger("click");
+    await nextTick();
     await local.get('[data-test="thread-pin-shared"]').trigger("click");
     expect(wrapper.get('[data-instance-id="i1"] [data-test="thread-row-shared"]').find('[data-test="thread-pinned"]').exists()).toBe(true);
     expect(wrapper.get('[data-instance-id="i2"] [data-test="thread-row-shared"]').find('[data-test="thread-pinned"]').exists()).toBe(false);
@@ -628,6 +708,36 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:bots:unread:0");
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
 
+    host.dispose();
+  });
+
+  it("keeps plugin thread actions inside the row menu", async () => {
+    const { store } = setup();
+    const host = new PluginUIHost({
+      store,
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async () => ({
+        activate(ui) {
+          ui.slot("sidebar.thread-actions", (el) => {
+            el.dataset.test = "plugin-thread-action";
+            el.textContent = "Plugin thread action";
+          });
+        },
+      }),
+    });
+    await host.sync([manifest()]);
+    const wrapper = mount(ThreadSidebar, {
+      props: { store },
+      global: { provide: { [PLUGIN_UI_HOST_KEY]: host } },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    await flushPromises();
+
+    const row = await openRowMenu(wrapper, "session-old");
+    const action = row.get('[data-test="plugin-thread-action"]');
+    expect(action.element.closest('[data-test="thread-row-menu-panel"]')).not.toBeNull();
     host.dispose();
   });
 });
