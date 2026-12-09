@@ -246,6 +246,16 @@ const activeMembers = computed<AvatarMember[]>(() => {
   return threadAvatarMembers(thread, pane?.members ?? [], pane?.events ?? []);
 });
 const hasPanes = computed(() => panes.value.length > 0);
+
+/** The bar and pager share one meaning: an open interaction outranks a running
+ *  turn, because the conversation is blocked on the reader. */
+function paneActivity(scope: ThreadScope): "idle" | "running" | "pending" {
+  if (store.pendingApprovalCount(scope) > 0) return "pending";
+  const turn = store.activeTurn(scope);
+  return turn && turn.state !== "terminal" ? "running" : "idle";
+}
+const activeActivity = computed(() => activeScope.value ? paneActivity(activeScope.value) : "idle");
+const paneStatuses = computed(() => panes.value.map(paneActivity));
 const mobileChrome = computed(() => isMobile.value && hasPanes.value && !tool.value && !pluginHost.activeView.value);
 const visibleScope = computed(() => tool.value || pluginHost.activeView.value || centerFileVisible.value ? null : activeScope.value);
 const activeSubtitle = computed(() => {
@@ -254,6 +264,12 @@ const activeSubtitle = computed(() => {
   const thread = store.pane(scope)?.thread;
   return [store.instanceNameFor(scope.instanceId), thread?.executionDriver ?? thread?.kind].filter(Boolean).join(" · ");
 });
+function retryConnection(): void {
+  // Real, non-destructive recovery: refetch mounted panes, lists and instance
+  // snapshots on the current session. Never reload the page and lose drafts.
+  void store.resync();
+}
+
 const centerKey = computed(() => activeScope.value ? centerSessionKey(activeScope.value.instanceId, activeScope.value.threadId) : "");
 const activeCenterId = computed(() => {
   void centerTabRevision();
@@ -1179,6 +1195,7 @@ onBeforeUnmount(() => {
         :page-count="panes.length"
         :inbox-count="inbox.entries.value.length"
         :status="connection.status.value"
+        :activity="activeActivity"
         :kind="activeThread?.kind"
         :driver="activeDriver"
         :avatar="activeAvatar"
@@ -1190,7 +1207,7 @@ onBeforeUnmount(() => {
         @inbox="mobileActionsOpen = false; inboxOpen = !inboxOpen"
         @more="hasPanes ? (mobileDetailsOpen = true) : (mobileActionsOpen = true)"
       />
-      <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" />
+      <MobileConnStrip v-if="isMobile && mobileChrome" :status="connection.status.value" :locale="activeLocale" :retry="retryConnection" />
       <div v-if="isMobile" class="workbench-mobile-plugins">
         <PluginSlot name="topbar.left" :context="workbenchContext" />
         <PluginSlot name="topbar.center" :context="workbenchContext" />
@@ -1200,6 +1217,7 @@ onBeforeUnmount(() => {
         v-if="mobileChrome && panes.length > 1"
         :page-index="focused"
         :page-count="panes.length"
+        :statuses="paneStatuses"
         :locale="activeLocale"
         @previous="focus(focused - 1)"
         @next="focus(focused + 1)"

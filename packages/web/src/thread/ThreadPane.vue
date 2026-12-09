@@ -168,25 +168,34 @@ const usageDashOffset = computed(() => {
 });
 
 const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];
-function parsePermissionMode(value: unknown): ThreadPermissionMode {
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function parsePermissionMode(value: unknown): ThreadPermissionMode | undefined {
   return typeof value === "string" && PERMISSION_MODES.includes(value as ThreadPermissionMode)
     ? (value as ThreadPermissionMode)
-    : "bypassPermissions";
+    : undefined;
 }
+
+/** Thread overrides are authoritative; an older policy snapshot may also carry one. */
+function explicitPermissionMode(thread: unknown): ThreadPermissionMode | undefined {
+  const settings = recordOf(recordOf(thread)?.settings);
+  const policySettings = recordOf(recordOf(recordOf(thread)?.policy)?.settings);
+  return parsePermissionMode(settings?.permissionMode) ?? parsePermissionMode(policySettings?.permissionMode);
+}
+
 const permissionPending = ref<ThreadPermissionMode | null>(null);
 let permissionEpoch = 0;
-const threadPermissionMode = computed<ThreadPermissionMode>(() => {
-  if (permissionPending.value) return permissionPending.value;
-  const settings = pane.value?.thread?.settings;
-  return parsePermissionMode(
-    settings && typeof settings === "object" && !Array.isArray(settings)
-      ? (settings as Record<string, unknown>).permissionMode
-      : undefined,
-  );
-});
+const threadPermissionMode = computed<ThreadPermissionMode>(() => permissionPending.value
+  ?? explicitPermissionMode(pane.value?.thread)
+  ?? "default");
+const permissionInherited = computed(() => !permissionPending.value && !explicitPermissionMode(pane.value?.thread));
+
 async function updatePermissionMode(next: ThreadPermissionMode): Promise<void> {
   const thread = pane.value?.thread;
-  if (!thread || next === threadPermissionMode.value) return;
+  if (!thread || (!permissionInherited.value && next === threadPermissionMode.value)) return;
   const epoch = ++permissionEpoch;
   const scope = { ...props.scope };
   permissionPending.value = next;
@@ -429,8 +438,8 @@ async function respond(answer: string | Record<string, JsonValue>): Promise<void
     const message = error instanceof Error ? error.message : String(error);
     if (openInteraction.value?.id === interaction.id) {
       interactionForm.value?.fail(message, interaction.id);
+      composerError.value = message;
     }
-    composerError.value = message;
   }
 }
 
@@ -446,8 +455,8 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     if (openInteraction.value?.id === interaction.id) {
       interactionForm.value?.fail(message, interaction.id);
+      composerError.value = message;
     }
-    composerError.value = message;
   }
 }
 
@@ -779,6 +788,7 @@ function botRemoved(): void {
         <PermissionSelector
           v-if="pane?.thread && kind !== 'group'"
           :model-value="threadPermissionMode"
+          :inherited="permissionInherited"
           :disabled="!pane?.thread || botDisabledState"
           :busy="permissionPending !== null"
           :locale="locale"
