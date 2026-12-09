@@ -8,6 +8,7 @@ import BotAvatar from "../components/BotAvatar.vue";
 import TurnParts from "../components/TurnParts.vue";
 import AgentSwitchDivider from "../components/AgentSwitchDivider.vue";
 import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
+import SelectionQuoteButton from "../components/SelectionQuoteButton.vue";
 import PluginTimelineCard from "../components/PluginTimelineCard.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
@@ -40,6 +41,7 @@ const emit = defineEmits<{
   loadOlder: [];
   fork: [boundary: { eventId: string; seq: number }];
   trace: [turnId: string];
+  quote: [text: string];
 }>();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.kind) ?? adapterFor(props.kind));
@@ -379,6 +381,14 @@ function onScroll(): void {
   if (bottom) unread.value = 0;
   scheduleSave();
 }
+function onTimelineKeydown(event: KeyboardEvent): void {
+  if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.key !== "End" || event.defaultPrevented) return;
+  const active = document.activeElement as HTMLElement | null;
+  const editing = Boolean(active?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"));
+  if (editing || active?.isContentEditable) return;
+  event.preventDefault();
+  jumpLatest();
+}
 function onLoadOlder(): void {
   const element = scrollEl.value;
   olderAnchor = element ? { height: element.scrollHeight, top: element.scrollTop } : null;
@@ -455,8 +465,12 @@ watch(
     restorePosition();
   },
 );
-onMounted(restorePosition);
+onMounted(() => {
+  restorePosition();
+  document.addEventListener("keydown", onTimelineKeydown);
+});
 onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onTimelineKeydown);
   if (saveTimer) clearTimeout(saveTimer);
   if (copyTimer) clearTimeout(copyTimer);
   savePosition();
@@ -614,6 +628,7 @@ onBeforeUnmount(() => {
       <PluginSlot name="timeline.after" :context="{ scope, thread, threadId: events[0]?.threadId }" />
       <PluginSlot name="timeline.footer" :context="{ scope, thread, threadId: events[0]?.threadId }" />
     </section>
+    <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
     <TranscriptJumpLatest :visible="!atBottom || unread > 0" :unread="unread" @jump="jumpLatest" />
   </div>
 </template>
