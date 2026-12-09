@@ -109,6 +109,9 @@ describe("ShortcutCheatSheetDialog", () => {
     expect(rows.some((row) => row.includes("命令补全") && row.includes("/"))).toBe(true);
     expect(rows.some((row) => row.includes("提及成员") && row.includes("@"))).toBe(true);
     expect(rows.some((row) => row.includes("在文件中查找") && row.includes("⌘+F"))).toBe(true);
+    const findRow = wrapper.get('[data-shortcut="find-conversation"]');
+    expect(findRow.text()).toContain("在当前会话中查找");
+    expect(findRow.text()).toContain("⌘+F");
 
     // Ctrl+End is the source's actual binding; it must never become a ⌘ chord on Mac.
     expect(rows.join(" ")).not.toContain("⌘+End");
@@ -128,6 +131,9 @@ describe("ShortcutCheatSheetDialog", () => {
     expect(wrapper.text()).toContain("Conversation & input");
     expect(wrapper.text()).toContain("Viewers & tools");
     expect(wrapper.text()).toContain("Quick jump");
+    const findRow = wrapper.get('[data-shortcut="find-conversation"]');
+    expect(findRow.text()).toContain("Find in conversation");
+    expect(findRow.text()).toContain("Ctrl+F");
     expect(wrapper.findAll('[data-test="shortcut-cheatsheet-kbd"]').map((key) => key.text())).toContain("Ctrl");
     expect(wrapper.text()).not.toContain("⌘");
 
@@ -189,10 +195,23 @@ describe("ShortcutCheatSheetDialog", () => {
   it("keeps the mobile sheet and reduced-motion rules in the component itself", () => {
     const source = readFileSync(`${process.cwd()}/src/components/ShortcutCheatSheetDialog.vue`, "utf8");
     expect(source).toContain("@media (max-width: 640px)");
+    expect(source).toContain("@media (pointer: coarse)");
     expect(source).toContain("grid-template-columns: minmax(0, 1fr);");
     expect(source).toContain("min-height: 44px;");
     expect(source).toContain("overflow-x: hidden;");
-    expect(source).toContain("@media (prefers-reduced-motion: reduce)");
+
+    const reduceIndex = source.indexOf("@media (prefers-reduced-motion: reduce)");
+    const mobileIndex = source.indexOf("@media (max-width: 640px)");
+    const coarseIndex = source.indexOf("@media (pointer: coarse)");
+    const fadeIndex = source.indexOf("@keyframes shortcut-fade");
+    const riseIndex = source.indexOf("@keyframes shortcut-rise");
+    expect(reduceIndex).toBeGreaterThan(mobileIndex);
+    expect(reduceIndex).toBeGreaterThan(coarseIndex);
+    expect(reduceIndex).toBeGreaterThan(fadeIndex);
+    expect(reduceIndex).toBeGreaterThan(riseIndex);
+    expect(source.slice(coarseIndex, reduceIndex)).toContain(".shortcut-close");
+    expect(source.slice(coarseIndex, reduceIndex)).toContain("min-height: 44px;");
+    expect(source.indexOf("@media", reduceIndex + 1)).toBe(-1);
     expect(source).toContain(".shortcut-backdrop,\n  .shortcut-dialog {\n    animation: none;");
   });
 });
@@ -312,6 +331,38 @@ describe("WorkbenchShell shortcut gateway", () => {
     expect(blockedHelp.defaultPrevented).toBe(false);
     expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(false);
     removeLayer();
+    wrapper.unmount();
+  });
+
+  it("does not stack ? over an open command palette", async () => {
+    const { wrapper } = await mountShell();
+    pressWindowKey({ key: "k", ctrlKey: true });
+
+    // Both keys land in the same task, before the palette layer flushes into
+    // modalLayers: paletteOpen alone must keep the question mark from stacking
+    // the cheat sheet over the palette while focus is not in a field yet.
+    const question = pressWindowKey({ key: "?", shiftKey: true });
+    expect(question.defaultPrevented).toBe(false);
+    await flushPromises();
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("yields Ctrl+K while a stricter modal layer is on top, then resumes after it closes", async () => {
+    const { wrapper } = await mountShell();
+    const removeLayer = pushModal({ id: "strict-confirm", close: () => {} });
+
+    const blocked = pressWindowKey({ key: "k", ctrlKey: true });
+    expect(blocked.defaultPrevented).toBe(false);
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(false);
+
+    removeLayer();
+    const allowed = pressWindowKey({ key: "k", ctrlKey: true });
+    expect(allowed.defaultPrevented).toBe(true);
+    await flushPromises();
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
     wrapper.unmount();
   });
 

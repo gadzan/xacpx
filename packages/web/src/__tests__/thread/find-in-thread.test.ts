@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
@@ -138,10 +139,23 @@ describe("find in thread", () => {
     expect(rootBar).not.toBeNull();
     const field = input(rootBar);
     expect(document.activeElement).toBe(field);
-    expect(field.selectionStart).toBe(0);
-    expect(field.selectionEnd).toBe(0);
     expect(field.getAttribute("placeholder")).toBe("Find in conversation");
     expect(need(rootBar, '[data-test="find-in-thread-close"]').getAttribute("aria-label")).toBe("Close find");
+
+    type("alpha");
+    await rendered();
+    expect(field.value).toBe("alpha");
+    expect(count(document.body)).toBe("1 / 1");
+
+    field.blur();
+    const refocus = ctrlF(document);
+    expect(refocus.defaultPrevented).toBe(true);
+    await rendered();
+    const selected = input(bar(document.body)!);
+    expect(document.activeElement).toBe(selected);
+    expect(selected.value.length).toBeGreaterThan(0);
+    expect(selected.selectionStart).toBe(0);
+    expect(selected.selectionEnd).toBe(selected.value.length);
 
     need<HTMLButtonElement>(rootBar, '[data-test="find-in-thread-close"]').click();
     await rendered();
@@ -448,5 +462,13 @@ describe("find in thread", () => {
     expect(input(rootBar).getAttribute("placeholder")).toBe("在对话中查找");
     expect(need(rootBar, '[data-test="find-in-thread-close"]').getAttribute("aria-label")).toBe("关闭查找");
     expect(need(rootBar, '[data-test="find-in-thread-next"]').getAttribute("aria-label")).toBe("下一个匹配");
+  });
+
+  it("uses the defined accent-text channel in the search and switch surfaces", () => {
+    for (const file of ["FindInThreadBar.vue", "PendingSwitchStrip.vue", "SessionModelBanner.vue"]) {
+      const source = readFileSync(`${process.cwd()}/src/components/${file}`, "utf8");
+      expect(source).toContain("rgb(var(--c-accent-text))");
+      expect(source).not.toContain("var(--accent-text)");
+    }
   });
 });

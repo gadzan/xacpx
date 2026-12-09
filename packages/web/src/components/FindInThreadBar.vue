@@ -212,7 +212,7 @@ onMounted(focusInput);
 }
 
 .find-in-thread-count[data-tone="matches"] {
-  color: var(--accent-text);
+  color: rgb(var(--c-accent-text));
 }
 
 .find-in-thread-count[data-tone="danger"] {

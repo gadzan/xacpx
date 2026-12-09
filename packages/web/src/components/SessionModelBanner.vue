@@ -33,6 +33,6 @@ const agentLabel = computed(() => props.agent || props.driver || t("session.this
 .session-model-pill { display: inline-flex; min-width: 0; max-width: min(100%, 20rem); align-items: center; gap: .25rem; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: var(--fill-track); padding: .1875rem .5rem; }
 .session-model-pill > svg { flex: none; }
 .session-model-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-model-pill.is-model { background: var(--accent-soft); color: var(--accent-text); }
+.session-model-pill.is-model { background: var(--accent-soft); color: rgb(var(--c-accent-text)); }
 @media (max-width: 767px) { .session-model-banner { padding-inline: .5rem; } }
 </style>
