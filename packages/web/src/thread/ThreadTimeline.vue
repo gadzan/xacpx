@@ -9,6 +9,7 @@ import TurnParts from "../components/TurnParts.vue";
 import AgentSwitchDivider from "../components/AgentSwitchDivider.vue";
 import TranscriptJumpLatest from "../components/TranscriptJumpLatest.vue";
 import SelectionQuoteButton from "../components/SelectionQuoteButton.vue";
+import FindInThreadBar from "../components/FindInThreadBar.vue";
 import PluginTimelineCard from "../components/PluginTimelineCard.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import { avatarForThread } from "../lib/bot-avatar-state";
@@ -17,6 +18,7 @@ import { readTranscriptScroll, writeTranscriptScroll, transcriptScrollKey } from
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost, type TimelineCardContext, type TimelineCardMatch } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
+import { modalLayers } from "../lib/mobile-back";
 import type { ThreadCommandNotice } from "./types";
 import type { ThreadScope, ThreadSwitchTarget } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
@@ -58,6 +60,12 @@ let previousEvents: ThreadEvent[] = [...props.events];
 let olderAnchor: { height: number; top: number } | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let restoreToken = 0;
+const findOpen = ref(false);
+const findQuery = ref("");
+const findActive = ref(0);
+const findBarShell = ref<HTMLElement | null>(null);
+let findReturnFocus: HTMLElement | null = null;
+let findScrollTimer: ReturnType<typeof setTimeout> | null = null;
 
 interface TimelineRow {
   key: string;
@@ -314,6 +322,46 @@ const rows = computed(() => {
   return rowsFor(props.events);
 });
 
+function searchableRowText(row: TimelineRow): string {
+  if (row.display === "message") return messageText(row.event);
+  if (row.display === "merged") {
+    return (row.events ?? []).filter(isRenderedMessage).map(messageText).join("\n");
+  }
+  return "";
+}
+
+interface FindMatch {
+  rowIndex: number;
+  rowKey: string;
+}
+
+/** Counted against the loaded conversation only; every occurrence is a hit, and
+ *  hits inside the same message share that row's highlight. */
+const findMatches = computed<FindMatch[]>(() => {
+  const query = findQuery.value.trim().toLowerCase();
+  if (!query) return [];
+  const matches: FindMatch[] = [];
+  rows.value.forEach((row, rowIndex) => {
+    const text = searchableRowText(row);
+    if (!text) return;
+    const haystack = text.toLowerCase();
+    let from = 0;
+    while (from <= haystack.length - query.length) {
+      const at = haystack.indexOf(query, from);
+      if (at < 0) break;
+      matches.push({ rowIndex, rowKey: row.key });
+      from = at + query.length;
+    }
+  });
+  return matches;
+});
+const findActiveIndex = computed(() => findMatches.value.length
+  ? Math.max(0, Math.min(findActive.value, findMatches.value.length - 1))
+  : 0);
+const findActiveMatch = computed(() => findMatches.value[findActiveIndex.value]);
+const findMatchedRowKeys = computed(() => new Set(findMatches.value.map((match) => match.rowKey)));
+const findActiveRowKey = computed(() => findActiveMatch.value?.rowKey ?? null);
+
 function failPlugin(eventId: string): void {
   const next = new Set(failedPluginCards.value);
   next.add(eventId);
@@ -400,17 +448,134 @@ function hasBlockingDialog(element: HTMLElement, eventTarget: Node | null, activ
   );
 }
 
+function scrollToFindMatch(): void {
+  if (!findOpen.value) return;  const match = findActiveMatch.value;
+  const list = scrollEl.value?.querySelector<HTMLElement>(".thread-timeline-list");
+  const row = list?.children.item(match?.rowIndex ?? -1) as HTMLElement | null;
+  if (!row) return;
+  const reduced = typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  row.scrollIntoView?.({ block: "center", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
+  scheduleSave();
+}
+
+function scheduleFindScroll(): void {
+  if (findScrollTimer) clearTimeout(findScrollTimer);
+  findScrollTimer = setTimeout(() => {
+    findScrollTimer = null;
+    scrollToFindMatch();
+  }, 120);
+}
+
+function updateFindQuery(value: string): void {
+  findQuery.value = value;
+  findActive.value = 0;
+  scheduleFindScroll();
+}
+
+function moveFind(direction: 1 | -1): void {
+  const total = findMatches.value.length;
+  if (total === 0) return;
+  if (findScrollTimer) {
+    clearTimeout(findScrollTimer);
+    findScrollTimer = null;
+  }
+  findActive.value = (findActiveIndex.value + direction + total) % total;
+  void nextTick(scrollToFindMatch);
+}
+
+function focusFindInput(): void {
+  const input = findBarShell.value?.querySelector<HTMLInputElement>('[data-test="find-in-thread-input"]');
+  if (!input) return;
+  input.focus({ preventScroll: true });
+  input.select();
+}
+
+function onFindFocusIn(event: FocusEvent): void {
+  if (!findOpen.value || !(event.target instanceof Node)) return;
+  if (findBarShell.value?.contains(event.target) || scrollEl.value?.contains(event.target)) return;
+  closeFind(false);
+}
+
+function openFind(): void {
+  if (!findOpen.value) {
+    findReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    findOpen.value = true;
+    document.addEventListener("keydown", onFindEscape, true);
+    document.addEventListener("focusin", onFindFocusIn, true);
+  }
+  void nextTick(focusFindInput);
+}
+
+function closeFind(restoreFocus = true): void {
+  if (!findOpen.value) return;
+  findOpen.value = false;
+  findQuery.value = "";
+  findActive.value = 0;
+  if (findScrollTimer) {
+    clearTimeout(findScrollTimer);
+    findScrollTimer = null;
+  }
+  document.removeEventListener("keydown", onFindEscape, true);
+  document.removeEventListener("focusin", onFindFocusIn, true);
+  const previous = findReturnFocus;
+  findReturnFocus = null;
+  if (restoreFocus && previous) {
+    void nextTick(() => {
+      if (previous.isConnected) previous.focus({ preventScroll: true });
+    });
+  }
+}
+
+function onFindEscape(event: KeyboardEvent): void {
+  if (!findOpen.value || event.key !== "Escape" || event.defaultPrevented
+    || event.isComposing || event.keyCode === 229) return;
+  if (modalLayers.value.length > 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  closeFind(true);
+}
+
+/** Ctrl/Cmd+F owns a text field only when it belongs to this find bar. Editors,
+ *  terminals, form fields and other panes keep the browser/editor shortcut. */
+function editingSurface(element: Element | null, active: HTMLElement | null, ownedSurfaces = false): boolean {
+  const common = "input, textarea, select, [role='textbox'], [contenteditable]:not([contenteditable='false'])";
+  return Boolean(element?.closest(common)
+    || active?.closest(common)
+    || active?.isContentEditable
+    || (ownedSurfaces && (element?.closest(".cm-editor, .xterm, .file-viewer")
+      || active?.closest(".cm-editor, .xterm, .file-viewer"))));
+}
+
 function onTimelineKeydown(event: KeyboardEvent): void {
-  if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.key !== "End" || event.defaultPrevented || event.isComposing) return;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  const findShortcut = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
+    && event.key.toLowerCase() === "f";
+  const endShortcut = event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey
+    && event.key === "End";
+  if (!findShortcut && !endShortcut) return;
+
   const element = scrollEl.value;
   if (!element || !isVisible(element)) return;
 
   const target = event.target instanceof Node ? event.target : null;
   const targetElement = event.target instanceof Element ? event.target : target?.parentElement ?? null;
   const active = document.activeElement as HTMLElement | null;
-  const editingTarget = targetElement ?? active;
-  const editing = Boolean(editingTarget?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") || active?.isContentEditable);
-  if (editing) return;
+  const insideFindBar = Boolean(targetElement?.closest(".find-in-thread-bar"));
+
+  if (findShortcut) {
+    if (modalLayers.value.length > 0) return;
+    if (findOpen.value && insideFindBar) {
+      event.preventDefault();
+      void nextTick(focusFindInput);
+      return;
+    }
+    if (editingSurface(targetElement ?? active, active, true)) return;
+  } else if (editingSurface(targetElement ?? active, active)) {
+    // Ctrl+End keeps its older editing guard: typed fields and editors own it.
+    return;
+  }
 
   const targetInside = Boolean(target && element.contains(target));
   const ownPane = element.closest(".thread-pane");
@@ -427,6 +592,12 @@ function onTimelineKeydown(event: KeyboardEvent): void {
   if (hasBlockingDialog(element, target, active)) return;
 
   event.preventDefault();
+  if (findShortcut) {
+    // FileViewer also listens on window; this pane owns the key while focus is here.
+    event.stopPropagation();
+    openFind();
+    return;
+  }
   jumpLatest();
 }
 function onLoadOlder(): void {
@@ -485,8 +656,13 @@ watch(
   { flush: "post" },
 );
 watch(
+  () => modalLayers.value.length,
+  (count) => { if (count > 0) closeFind(false); },
+);
+watch(
   () => [props.scope?.instanceId, props.scope?.threadId],
   (_next, previous) => {
+    closeFind(false);
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -510,9 +686,13 @@ onMounted(() => {
   document.addEventListener("keydown", onTimelineKeydown);
 });
 onBeforeUnmount(() => {
+  closeFind(false);
+  document.removeEventListener("keydown", onFindEscape, true);
+  document.removeEventListener("focusin", onFindFocusIn, true);
   document.removeEventListener("keydown", onTimelineKeydown);
   if (saveTimer) clearTimeout(saveTimer);
   if (copyTimer) clearTimeout(copyTimer);
+  if (findScrollTimer) clearTimeout(findScrollTimer);
   savePosition();
 });
 </script>
@@ -520,6 +700,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="thread-timeline-shell">
     <section ref="scrollEl" class="thread-timeline" data-test="thread-timeline" aria-live="polite" @scroll="onScroll">
+      <div v-if="findOpen" class="find-in-thread-spacer" aria-hidden="true" />
       <PluginSlot name="timeline.before" :context="{ scope, thread, threadId: events[0]?.threadId }" />
       <button
         v-if="hasMore || loadingOlder"
@@ -538,7 +719,15 @@ onBeforeUnmount(() => {
       </div>
 
       <ol v-if="rows.length > 0" class="thread-timeline-list">
-        <li v-for="row in rows" :key="row.key" :data-event-id="row.event.id" :data-event-seq="row.event.seq">
+        <li
+          v-for="row in rows"
+          :key="row.key"
+          :data-event-id="row.event.id"
+          :data-event-seq="row.event.seq"
+          :data-find-match="findMatchedRowKeys.has(row.key) ? 'true' : undefined"
+          :data-find-active="findActiveRowKey === row.key ? 'true' : undefined"
+          :class="{ 'find-match': findMatchedRowKeys.has(row.key), 'find-active': findActiveRowKey === row.key }"
+        >
           <PluginTimelineCard
             v-if="row.card"
             :host="pluginHost!"
@@ -668,6 +857,18 @@ onBeforeUnmount(() => {
       <PluginSlot name="timeline.after" :context="{ scope, thread, threadId: events[0]?.threadId }" />
       <PluginSlot name="timeline.footer" :context="{ scope, thread, threadId: events[0]?.threadId }" />
     </section>
+    <div v-if="findOpen" ref="findBarShell" class="find-in-thread-slot">
+      <FindInThreadBar
+        :query="findQuery"
+        :match-count="findMatches.length"
+        :active-index="findActiveIndex"
+        :locale="locale"
+        @update:query="updateFindQuery"
+        @previous="moveFind(-1)"
+        @next="moveFind(1)"
+        @close="closeFind(true)"
+      />
+    </div>
     <SelectionQuoteButton :container="scrollEl" :locale="locale" @quote="emit('quote', $event)" />
     <TranscriptJumpLatest :visible="!atBottom || unread > 0" :unread="unread" @jump="jumpLatest" />
   </div>
@@ -675,6 +876,23 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .thread-timeline-shell { position: relative; display: flex; flex: 1 1 auto; min-height: 0; height: 100%; flex-direction: column; }
+.find-in-thread-slot { display: contents; }
+.find-in-thread-spacer { display: none; }
+@media (max-width: 640px) {
+  .find-in-thread-spacer {
+    display: block;
+    height: 3rem;
+    pointer-events: none;
+    animation: find-in-thread-spacer-in 180ms var(--ease, ease-out);
+  }
+}
+@keyframes find-in-thread-spacer-in {
+  from { height: 0; }
+  to { height: 3rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-in-thread-spacer { animation: none; }
+}
 .thread-timeline {
   flex: 1 1 auto;
   min-height: 0;
@@ -694,6 +912,20 @@ onBeforeUnmount(() => {
   padding: 0;
   display: grid;
   gap: 0.75rem;
+}
+.thread-timeline-list > li {
+  border-radius: 0.75rem;
+  transition: background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.thread-timeline-list > li.find-match {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 38%, transparent);
+}
+.thread-timeline-list > li.find-active {
+  background: color-mix(in srgb, var(--warning) 5%, transparent);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--warning) 60%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-timeline-list > li { transition: none; }
 }
 .thread-timeline-older {
   justify-self: center;
