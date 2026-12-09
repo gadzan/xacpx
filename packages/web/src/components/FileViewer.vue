@@ -2,6 +2,8 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
+  Check,
+  Copy,
   Download,
   FileDiff,
   FileText,
@@ -74,7 +76,7 @@ const emit = defineEmits<{
   downloaded: [path: string];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const root = ref<HTMLElement | null>(null);
 const editor = ref<InstanceType<typeof CodeEditor> | null>(null);
@@ -92,6 +94,18 @@ const metadata = ref<FilesTreeEntry | null>(null);
 const workspaceRoot = ref("");
 const diffResult = ref<DiffResult | null>(null);
 const downloadedBusy = ref(false);
+const copied = ref(false);
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+let loadEpoch = 0;
+let saveEpoch = 0;
+let disposed = false;
+
+const isZh = computed(() => (props.locale ?? locale.value).toLowerCase().startsWith("zh"));
+const copyLabel = computed(() => t("files.menu.copyPath"));
+const copiedLabel = computed(() => isZh.value ? "已复制" : "Copied");
+const copyFailedLabel = computed(() => isZh.value ? "无法复制路径。" : "Couldn't copy the path.");
+const pathSegments = computed(() => title.value.split(/[\\/]+/).filter(Boolean));
+const saveStatus = computed(() => saving.value ? t("files.saving") : dirty.value ? t("files.unsaved") : "");
 
 const workspace = computed<WorkspaceTarget | null>(() => props.scope ? workspaceTargetFor(props.store, props.scope) : null);
 const isDiff = computed(() => Boolean(props.diffPath));
@@ -108,7 +122,6 @@ const lineCount = computed(() => content.value ? content.value.split("\n").lengt
 const parsedDiff = computed<ParsedDiff | null>(() => diffResult.value ? parseUnifiedDiff(diffResult.value.diff) : null);
 const diffLabel = computed(() => props.diffPath ? props.diffPath : "");
 const title = computed(() => props.path ?? props.diffPath ?? "");
-
 const context = computed(() => ({
   scope: props.scope ?? undefined,
   thread: props.scope ? props.store.pane(props.scope)?.thread : undefined,
@@ -139,9 +152,9 @@ function errorLabel(code: string, fallback: string): string {
   return known[code] ?? fallback ?? code;
 }
 
-let loadEpoch = 0;
-
 function resetView(): void {
+  saveEpoch += 1;
+  saving.value = false;
   loading.value = false;
   error.value = "";
   errorCode.value = "";
@@ -168,10 +181,7 @@ function restoreDraft(sessionKey: string): string | undefined {
   return tabId.value ? centerDraftFor(sessionKey, tabId.value) : undefined;
 }
 
-async function loadMetadata(): Promise<void> {
-  const target = workspace.value;
-  const path = props.path;
-  if (!target || !path) return;
+async function loadMetadata(epoch: number, target: WorkspaceTarget, path: string): Promise<void> {
   try {
     const result = await props.store.rpc<FilesTreeResult>("plugin.files.tree", {
       instanceId: target.instanceId,
@@ -180,9 +190,11 @@ async function loadMetadata(): Promise<void> {
       depth: 1,
       includeHidden: true,
     });
+    if (disposed || epoch !== loadEpoch) return;
     workspaceRoot.value = result.root;
     metadata.value = result.entries.find((entry) => entry.relativePath === path) ?? null;
   } catch {
+    if (disposed || epoch !== loadEpoch) return;
     // Metadata is optional: Core files.read still gives the content and revision.
     metadata.value = null;
   }
@@ -191,7 +203,9 @@ async function loadMetadata(): Promise<void> {
 async function load(): Promise<void> {
   const epoch = ++loadEpoch;
   const target = workspace.value;
+  const path = props.path;
   resetView();
+  if (disposed) return;
   if (!target) {
     errorCode.value = "unknown-workspace";
     error.value = t("files.noWorkspaceBody");
@@ -206,19 +220,19 @@ async function load(): Promise<void> {
         path: props.diffPath,
         staged: props.staged === true,
       });
-      if (epoch !== loadEpoch) return;
+      if (disposed || epoch !== loadEpoch) return;
       diffResult.value = result;
       return;
     }
-    if (!props.path) return;
-    await loadMetadata();
-    if (epoch !== loadEpoch) return;
-    const absolute = absoluteWorkspacePath(workspaceRoot.value || target.cwd, props.path);
+    if (!path) return;
+    await loadMetadata(epoch, target, path);
+    if (disposed || epoch !== loadEpoch) return;
+    const absolute = absoluteWorkspacePath(workspaceRoot.value || target.cwd, path);
     const result = await props.store.rpc<ReadResult>("files.read", {
       instanceId: target.instanceId,
       path: absolute,
     });
-    if (epoch !== loadEpoch) return;
+    if (disposed || epoch !== loadEpoch || props.path !== path) return;
     content.value = result.content;
     savedContent.value = result.content;
     revision.value = result.revision;
@@ -229,22 +243,26 @@ async function load(): Promise<void> {
       editing.value = true;
     }
   } catch (caught) {
-    if (epoch !== loadEpoch) return;
+    if (disposed || epoch !== loadEpoch) return;
     errorCode.value = rpcCode(caught);
     error.value = errorLabel(errorCode.value, rpcMessage(caught));
   } finally {
-    if (epoch === loadEpoch) loading.value = false;
+    if (!disposed && epoch === loadEpoch) loading.value = false;
   }
 }
 
 async function save(overwrite = false): Promise<void> {
   const target = workspace.value;
-  if (!target || !props.path || !editing.value || saving.value) return;
+  const path = props.path;
+  if (!target || !path || !editing.value || saving.value) return;
   if (content.value.length > 1_000_000) {
     errorCode.value = "file-too-large";
     error.value = errorLabel("file-too-large", "");
     return;
   }
+  const saveId = ++saveEpoch;
+  const epoch = loadEpoch;
+  const sentContent = content.value;
   saving.value = true;
   error.value = "";
   errorCode.value = "";
@@ -253,22 +271,24 @@ async function save(overwrite = false): Promise<void> {
     const result = await props.store.rpc<WriteResult>("files.write", {
       instanceId: target.instanceId,
       path: absolutePath.value,
-      content: content.value,
+      content: sentContent,
       ...(overwrite || revision.value === undefined ? {} : { expectedRevision: revision.value }),
     });
-    savedContent.value = content.value;
+    if (disposed || saveId !== saveEpoch || epoch !== loadEpoch || props.path !== path) return;
+    savedContent.value = sentContent;
     revision.value = result.revision;
-    editing.value = false;
+    editing.value = content.value !== sentContent;
     conflict.value = false;
-    if (tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
-    emit("saved", props.path);
+    if (!editing.value && tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
+    emit("saved", path);
   } catch (caught) {
+    if (disposed || saveId !== saveEpoch || epoch !== loadEpoch || props.path !== path) return;
     const code = rpcCode(caught);
     errorCode.value = code;
     error.value = errorLabel(code, rpcMessage(caught));
     conflict.value = code === "stale-write";
   } finally {
-    saving.value = false;
+    if (!disposed && saveId === saveEpoch) saving.value = false;
   }
 }
 
@@ -283,6 +303,7 @@ async function overwrite(): Promise<void> {
 }
 
 async function reload(): Promise<void> {
+  if (saving.value) return;
   if (dirty.value) {
     const ok = await confirm({
       title: t("files.reloadTitle"),
@@ -297,7 +318,7 @@ async function reload(): Promise<void> {
 }
 
 function startEditing(): void {
-  if (!canEdit.value) return;
+  if (!canEdit.value || saving.value) return;
   conflict.value = false;
   error.value = "";
   errorCode.value = "";
@@ -305,29 +326,77 @@ function startEditing(): void {
 }
 
 function cancelEditing(): void {
+  if (saving.value) return;
   content.value = savedContent.value;
   editing.value = false;
   conflict.value = false;
   if (tabId.value) clearCenterDraft(props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "", tabId.value);
 }
 
+function fallbackCopyPath(value: string): boolean {
+  const field = document.createElement("textarea");
+  field.value = value;
+  field.setAttribute("readonly", "");
+  field.dataset.copyFallback = "true";
+  field.style.position = "fixed";
+  field.style.top = "0";
+  field.style.left = "-9999px";
+  field.style.opacity = "0";
+  document.body.appendChild(field);
+  field.select();
+  field.setSelectionRange(0, value.length);
+  let copiedNow = false;
+  try { copiedNow = typeof document.execCommand === "function" && document.execCommand("copy"); } catch { /* clipboard rejected the copy */ }
+  field.remove();
+  return copiedNow;
+}
+
+async function copyPath(): Promise<void> {
+  const value = absolutePath.value || title.value;
+  if (!value) return;
+  let copiedNow = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      copiedNow = true;
+    }
+  } catch { /* fall back to the document copy command */ }
+  if (!copiedNow) copiedNow = fallbackCopyPath(value);
+  if (disposed) return;
+  if (!copiedNow) {
+    errorCode.value = "copy-failed";
+    error.value = copyFailedLabel.value;
+    return;
+  }
+  copied.value = true;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => {
+    copiedTimer = undefined;
+    if (!disposed) copied.value = false;
+  }, 1600);
+}
+
 async function downloadFile(): Promise<void> {
   const target = workspace.value;
-  if (!target || !props.path || downloadedBusy.value) return;
+  const path = props.path;
+  if (!target || !path || downloadedBusy.value) return;
+  const epoch = loadEpoch;
   downloadedBusy.value = true;
   try {
     const result = await props.store.rpc<FilesDownloadResult>("plugin.files.download", {
       instanceId: target.instanceId,
       workspaceId: target.workspace,
-      path: props.path,
+      path,
     });
     downloadBase64File(result);
-    emit("downloaded", props.path);
+    if (disposed || epoch !== loadEpoch || props.path !== path) return;
+    emit("downloaded", path);
   } catch (caught) {
+    if (disposed || epoch !== loadEpoch || props.path !== path) return;
     errorCode.value = rpcCode(caught);
     error.value = errorLabel(errorCode.value, rpcMessage(caught));
   } finally {
-    downloadedBusy.value = false;
+    if (!disposed) downloadedBusy.value = false;
   }
 }
 
@@ -367,6 +436,11 @@ watch(content, () => { if (dirty.value) persistDraft(); }, { flush: "sync" });
 
 onMounted(() => window.addEventListener("keydown", onKeydown));
 onBeforeUnmount(() => {
+  disposed = true;
+  loadEpoch += 1;
+  saveEpoch += 1;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = undefined;
   const sessionKey = props.scope ? `${props.scope.instanceId}::${props.scope.threadId}` : "";
   const tabStillOpen = Boolean(tabId.value) && centerTabsFor(sessionKey).some((tab) => tab.id === tabId.value);
   if (tabStillOpen) persistDraft();
@@ -382,14 +456,43 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
     <header class="file-viewer-head">
       <FileDiff v-if="isDiff" :size="14" class="file-viewer-icon diff" />
       <FileText v-else :size="14" class="file-viewer-icon" />
-      <span class="file-viewer-path" :title="title">{{ title }}</span>
+      <nav class="file-viewer-path" data-test="file-viewer-path" :title="title" :aria-label="title">
+        <span
+          v-for="(segment, index) in pathSegments"
+          :key="`${segment}-${index}`"
+          class="file-viewer-path-part"
+          :class="{ last: index === pathSegments.length - 1 }"
+        >
+          <span class="file-viewer-path-segment" :class="{ name: index === pathSegments.length - 1 }">{{ segment }}</span>
+          <span v-if="index < pathSegments.length - 1" class="file-viewer-path-sep" aria-hidden="true">/</span>
+        </span>
+      </nav>
       <span v-if="sizeLabel" class="file-viewer-meta">{{ sizeLabel }}</span>
       <span v-if="lineCount && !isDiff" class="file-viewer-meta">{{ lineCount }}</span>
       <span v-if="binary" class="file-viewer-chip">{{ t("files.binary") }}</span>
       <span v-if="diffResult?.truncated" class="file-viewer-chip warn">{{ t("files.diffTruncated") }}</span>
+      <span
+        v-if="saveStatus"
+        class="file-viewer-status"
+        :class="{ saving }"
+        :data-test="saving ? 'file-viewer-saving' : 'file-viewer-unsaved'"
+        aria-live="polite"
+      >{{ saveStatus }}</span>
       <span v-if="dirty" class="file-viewer-dirty" data-test="file-viewer-dirty" :aria-label="t('files.unsaved')" />
       <div class="file-viewer-actions">
         <PluginSlot name="editor.toolbar" :context="context" />
+        <button
+          type="button"
+          class="file-viewer-btn file-viewer-copy"
+          data-test="file-viewer-copy-path"
+          :disabled="!title"
+          :title="copied ? copiedLabel : copyLabel"
+          :aria-label="copied ? copiedLabel : copyLabel"
+          @click="copyPath"
+        >
+          <Check v-if="copied" :size="14" /><Copy v-else :size="14" />
+          <span v-if="copied" class="file-viewer-copy-label" data-test="file-viewer-copied">{{ copiedLabel }}</span>
+        </button>
         <button
           v-if="!isDiff && !binary"
           type="button"
@@ -412,10 +515,11 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
             class="file-viewer-btn primary"
             data-test="file-viewer-save"
             :disabled="saving || !dirty"
-            :title="t('files.save')"
+            :aria-busy="saving"
+            :title="saving ? t('files.saving') : t('files.save')"
             @click="save()"
-          ><Loader2 v-if="saving" :size="14" class="spin" /><Save v-else :size="14" />{{ t("files.save") }}</button>
-          <button type="button" class="file-viewer-btn" data-test="file-viewer-cancel" @click="cancelEditing">{{ t("files.cancel") }}</button>
+          ><Loader2 v-if="saving" :size="14" class="spin" /><Save v-else :size="14" /><span>{{ saving ? t("files.saving") : t("files.save") }}</span></button>
+          <button type="button" class="file-viewer-btn" data-test="file-viewer-cancel" :disabled="saving" @click="cancelEditing">{{ t("files.cancel") }}</button>
         </template>
         <button
           v-if="!isDiff && (binary || !editing)"
@@ -478,7 +582,7 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
           ref="editor"
           v-model="content"
           :filename="path"
-          :editable="editing"
+          :editable="editing && !saving"
           :line="line"
           :line-rev="lineRev"
           @save="save()"
@@ -516,12 +620,41 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
   color: var(--warning);
 }
 .file-viewer-path {
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font: 11px var(--font-mono);
+}
+.file-viewer-path-part {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.file-viewer-path-part.last {
+  flex: none;
+  max-width: 100%;
+}
+.file-viewer-path-segment {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--fg-muted);
+}
+.file-viewer-path-segment.name {
   color: var(--fg);
-  font: 11px var(--font-mono);
+  font-weight: 600;
+}
+.file-viewer-path-sep {
+  flex: none;
+  margin: 0 1px;
+  color: var(--fg-muted);
+  opacity: .45;
 }
 .file-viewer-meta {
   flex: none;
@@ -549,6 +682,25 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.file-viewer-status {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.file-viewer-status.saving {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.file-viewer-copy-label {
+  font-size: 9px;
+}
+.file-viewer-copy {
+  min-width: 26px;
 }
 .file-viewer-actions {
   display: flex;
@@ -724,12 +876,28 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
 @keyframes file-spin {
   to { transform: rotate(360deg); }
 }
+@media (max-width: 1023px) {
+  .file-viewer {
+    padding-top: var(--mobile-bar-inset, 0px);
+  }
+}
 @media (max-width: 720px) {
   .file-viewer-head {
     flex-wrap: wrap;
     row-gap: 2px;
     min-height: 42px;
     padding-block: 4px;
+  }
+  .file-viewer-path {
+    flex: 1 1 calc(100% - 22px);
+    max-width: 100%;
+    flex-wrap: wrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .file-viewer-path-segment {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .file-viewer-actions {
     width: 100%;
@@ -739,6 +907,46 @@ defineExpose({ openSearch, save, reload, get codeEditor() { return editor.value;
   }
   .file-viewer-btn {
     min-height: 30px;
+  }
+}
+@media (max-width: 639px) {
+  .file-viewer-head {
+    min-height: 48px;
+    padding: 5px 8px;
+  }
+  .file-viewer-path {
+    flex: 1 1 calc(100% - 22px);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .file-viewer-status {
+    min-height: 18px;
+  }
+  .file-viewer-btn {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+  .file-viewer-copy {
+    min-width: 44px;
+  }
+  .file-viewer-actions {
+    gap: 1px;
+  }
+  .file-viewer-error {
+    flex-wrap: wrap;
+    margin: 7px 8px 0;
+  }
+  .file-viewer-error button {
+    height: 44px;
+    padding-inline: 10px;
+  }
+  .file-viewer-error button.file-viewer-error-close {
+    width: 44px;
+  }
+  .file-viewer-primary {
+    min-height: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
