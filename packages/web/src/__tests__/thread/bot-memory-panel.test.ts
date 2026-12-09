@@ -8,7 +8,10 @@ const original: BotMemoryDetail = { filename: "user_alpha.md", type: "user", tit
 const revised: BotMemoryDetail = { ...original, title: "Latest", body: "Latest body", updatedAt: "2026-01-02T00:00:00.000Z" };
 function makeApi() {
   return {
-    list: vi.fn(async () => ({ threadId: "bot-1", enabled: true, aboutMe: "", entries: [{ filename: original.filename, type: original.type, title: original.title, preview: original.body, updatedAt: original.updatedAt }] })),
+    list: vi.fn(async () => ({ threadId: "bot-1", enabled: true, aboutMe: "", entries: [
+      { filename: original.filename, type: original.type, title: original.title, preview: original.body, updatedAt: original.updatedAt },
+      ...(["feedback", "project", "reference"] as const).map((type) => ({ filename: `${type}_example.md`, type, title: type, preview: type, updatedAt: original.updatedAt })),
+    ] })),
     read: vi.fn(async () => original),
     create: vi.fn(async (input) => ({ ...original, ...input })),
     update: vi.fn(async (input) => ({ ...original, ...input, updatedAt: "2026-01-03T00:00:00.000Z" })),
@@ -28,6 +31,7 @@ describe("BotMemoryPanel", () => {
     const wrapper = render(api);
     await flushPromises();
     expect(wrapper.find('[data-test="memory-group-user"]').exists()).toBe(true);
+    for (const type of ["feedback", "project", "reference"]) expect(wrapper.find(`[data-test="memory-group-${type}"]`).exists()).toBe(true);
     await wrapper.get('[data-test="memory-enabled"]').setValue(false);
     expect(api.setConfig).toHaveBeenCalledWith({ enabled: false });
     await wrapper.get('[data-test="memory-search"]').setValue("alpha");
