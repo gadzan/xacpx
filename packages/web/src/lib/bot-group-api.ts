@@ -130,8 +130,6 @@ export interface BotUpdateInput {
   model?: string;
   effort?: string;
   starterPrompts?: string[];
-  /** Public registered workspaces this Bot may reference on demand. */
-  linkedWorkspaces?: string[];
 }
 
 export function updateBot(caller: PluginRpcCaller, input: BotUpdateInput): Promise<PluginApiResult<{ bot: unknown }>> {

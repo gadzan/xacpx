@@ -27,13 +27,32 @@ function botThread(overrides: Partial<Thread> = {}): Thread {
   });
 }
 
+const BOT_UPDATE_ALLOWED_KEYS = new Set([
+  "instanceId",
+  "threadId",
+  "name",
+  "avatar",
+  "persona",
+  "instructions",
+  "agent",
+  "model",
+  "effort",
+  "starterPrompts",
+]);
+
 function panel(handlers: Record<string, (input: unknown) => unknown>, thread = botThread()) {
   const fake = fakeClient({
     "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true }] }),
     "runtime.models.get": () => ({ models: [{ modelId: "gpt-5", name: "GPT-5" }] }),
     "runtime.capabilities.get": () => ({ models: [], efforts: { available: ["low", "high"], current: "low", known: true }, commands: {} }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
-    "plugin.bots.update": () => ({ bot: {} }),
+    "plugin.bots.update": (input) => {
+      for (const key of Object.keys((input ?? {}) as Record<string, unknown>)) {
+        if (!BOT_UPDATE_ALLOWED_KEYS.has(key)) throw new Error(`unknown key: ${key}`);
+      }
+      return { bot: {} };
+    },
+    "threads.update": () => ({ thread }),
     "threads.get": () => ({ thread }),
     ...handlers,
   });
@@ -218,10 +237,46 @@ describe("Bot settings centre", () => {
 
     await wrapper.get('[data-test="bot-linked-project-w1"]').trigger("change");
     await flushPromises();
-    expect(fake.calls.filter((call) => call.name === "plugin.bots.update").at(-1)?.input).toMatchObject({
-      linkedWorkspaces: ["w2", "w1"],
+    const botUpdate = fake.calls.filter((call) => call.name === "plugin.bots.update").at(-1)?.input as Record<string, unknown>;
+    expect(botUpdate).toBeTruthy();
+    expect("linkedWorkspaces" in botUpdate).toBe(false);
+    expect(fake.calls.filter((call) => call.name === "threads.update").at(-1)?.input).toMatchObject({
+      threadId: "t1",
+      settings: { linkedWorkspaces: ["w2", "w1"] },
     });
     expect(fake.calls.some((call) => call.name === "workspaces.remove")).toBe(false);
+  });
+
+  it("flushes an unsaved draft only to the leaving Bot when switching scopes or unmounting", async () => {
+    const botA = botThread({ id: "t1", title: "Bot A" });
+    const botB = botThread({ id: "t2", title: "Bot B", profileId: "pf-2" });
+    const { fake, store, wrapper } = panel({
+      "threads.get": (input) => ({ thread: (input as { threadId?: string }).threadId === "t2" ? botB : botA }),
+    }, botA);
+    store.ensurePane({ instanceId: "i1", threadId: "t2" });
+    store.pane({ instanceId: "i1", threadId: "t2" })!.thread = botB;
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-settings-nav-profile"]').trigger("click");
+    await flushPromises();
+    // Edit Bot A's name without waiting for the debounce timer, then immediately switch to Bot B.
+    await wrapper.get('[data-test="bot-edit-name"]').setValue("Bot A Renamed");
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "t2" }, thread: botB });
+    await flushPromises();
+
+    const updates = fake.calls.filter((call) => call.name === "plugin.bots.update");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.input).toMatchObject({ threadId: "t1", name: "Bot A Renamed" });
+    expect(updates.some((call) => (call.input as { threadId?: string }).threadId === "t2")).toBe(false);
+
+    // Edit Bot B and unmount immediately; flush must target t2, never cross-write.
+    await wrapper.get('[data-test="bot-settings-nav-profile"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="bot-edit-name"]').setValue("Bot B Renamed");
+    wrapper.unmount();
+    await flushPromises();
+    const afterUnmount = fake.calls.filter((call) => call.name === "plugin.bots.update");
+    expect(afterUnmount.at(-1)?.input).toMatchObject({ threadId: "t2", name: "Bot B Renamed" });
   });
 
   it("keeps the core fallback, disable and remove contracts intact", async () => {

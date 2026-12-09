@@ -94,6 +94,9 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let inFlight: Promise<void> | null = null;
 let composing = false;
 let baselineKey = "";
+let savedLinkedKey = "[]";
+let draftScope: ThreadScope = { instanceId: props.scope.instanceId, threadId: props.scope.threadId };
+let draftEpoch = 0;
 const savedName = ref("");
 let runtimeEpoch = 0;
 let disposed = false;
@@ -139,6 +142,8 @@ function clearSaveTimer(): void {
 
 function syncDraft(): void {
   clearSaveTimer();
+  draftEpoch += 1;
+  draftScope = { instanceId: props.scope.instanceId, threadId: props.scope.threadId };
   composing = false;
   const settings = threadSettings(props.thread, props.events ?? []);
   name.value = props.thread.title ?? "";
@@ -166,6 +171,7 @@ function syncDraft(): void {
       && (settings.workspace as { managed?: unknown }).managed === true);
   const initial = payload();
   savedName.value = initial.name;
+  savedLinkedKey = JSON.stringify(initial.linkedWorkspaces);
   baselineKey = JSON.stringify(initial);
   saveStatus.value = "idle";
   saveError.value = "";
@@ -228,7 +234,7 @@ function scheduleSave(delay: number): void {
   }, delay);
 }
 
-async function syncSwitchTarget(thread: Thread, next: SettingsPayload): Promise<Thread> {
+async function syncSwitchTarget(thread: Thread, next: SettingsPayload, targetScope: ThreadScope): Promise<Thread> {
   const currentAgent = thread.switchTarget?.agent ?? thread.executionDriver;
   const nextAgent = next.agent || currentAgent || "";
   if (!nextAgent) return thread;
@@ -237,7 +243,7 @@ async function syncSwitchTarget(thread: Thread, next: SettingsPayload): Promise<
     || next.effort !== thread.switchTarget?.effort;
   if (!changed) return thread;
   const executionInstanceId = thread.switchTarget?.executionInstanceId ?? thread.executionInstanceId;
-  return props.store.switchSet(props.scope, {
+  return props.store.switchSet(targetScope, {
     agent: nextAgent,
     ...(next.model ? { model: next.model } : {}),
     ...(next.effort ? { effort: next.effort } : {}),
@@ -245,10 +251,17 @@ async function syncSwitchTarget(thread: Thread, next: SettingsPayload): Promise<
   }, thread.revision);
 }
 
-async function persist(next: SettingsPayload): Promise<Thread> {
+async function persist(
+  next: SettingsPayload,
+  targetScope: ThreadScope,
+  linkedChanged: boolean,
+  updateNotice = true,
+): Promise<Thread> {
+  // `plugin.bots.update` validates a strict schema without `linkedWorkspaces`, so linked
+  // public projects are merged via core `threads.update` whenever they change.
   const result = await updateBot(props.store, {
-    instanceId: props.scope.instanceId,
-    threadId: props.scope.threadId,
+    instanceId: targetScope.instanceId,
+    threadId: targetScope.threadId,
     name: next.name,
     avatar: next.avatar,
     persona: next.persona,
@@ -257,14 +270,13 @@ async function persist(next: SettingsPayload): Promise<Thread> {
     model: next.model,
     effort: next.effort,
     starterPrompts: next.starterPrompts,
-    linkedWorkspaces: next.linkedWorkspaces,
   });
   if (!result.ok && !result.unavailable) throw new Error(result.message);
   let thread: Thread;
   if (!result.ok) {
     // Core fallback: settings merge on the Thread, then the documented switch RPC
     // for the next turn's agent/model/effort.
-    const updated = await props.store.updateThread(props.scope, {
+    const updated = await props.store.updateThread(targetScope, {
       title: next.name,
       settings: {
         persona: next.persona,
@@ -274,13 +286,18 @@ async function persist(next: SettingsPayload): Promise<Thread> {
         linkedWorkspaces: next.linkedWorkspaces,
       },
     });
-    thread = await syncSwitchTarget(updated, next);
-    notice.value = t("bot.fields.coreFallbackNotice");
+    thread = await syncSwitchTarget(updated, next, targetScope);
+    if (updateNotice) notice.value = t("bot.fields.coreFallbackNotice");
   } else {
-    // The lifecycle plugin writes the Bot profile; the Thread switchTarget still
-    // decides which agent/model the next turn runs.
-    thread = await syncSwitchTarget(await props.store.loadThread(props.scope), next);
-    notice.value = "";
+    // The lifecycle plugin writes the Bot profile; linkedWorkspaces merges into core
+    // Thread settings, and switchTarget decides which agent/model the next turn runs.
+    const baseThread = linkedChanged
+      ? await props.store.updateThread(targetScope, {
+        settings: { linkedWorkspaces: next.linkedWorkspaces },
+      })
+      : await props.store.loadThread(targetScope);
+    thread = await syncSwitchTarget(baseThread, next, targetScope);
+    if (updateNotice) notice.value = "";
   }
   rememberThreadAvatar(thread.id, next.avatar ?? undefined, thread.revision);
   return thread;
@@ -294,27 +311,35 @@ function isDirty(): boolean {
 async function flush(): Promise<void> {
   clearSaveTimer();
   if (composing) return;
+  const epoch = draftEpoch;
+  const targetScope: ThreadScope = { ...draftScope };
   while (true) {
+    if (epoch !== draftEpoch) return;
     if (inFlight) {
       await inFlight;
-      if (saveStatus.value === "error") return;
+      if (epoch !== draftEpoch || saveStatus.value === "error") return;
       continue;
     }
-    if (composing) return;
+    if (composing || epoch !== draftEpoch) return;
     const next = payload();
     if (!next.name) return;
     const key = JSON.stringify(next);
     if (key === baselineKey) return;
+    const nextLinkedKey = JSON.stringify(next.linkedWorkspaces);
+    const linkedChanged = nextLinkedKey !== savedLinkedKey;
     const run = async (): Promise<void> => {
       saveStatus.value = "saving";
       saveError.value = "";
       try {
-        const thread = await persist(next);
+        const thread = await persist(next, targetScope, linkedChanged, true);
+        if (epoch !== draftEpoch || disposed) return;
         baselineKey = key;
         savedName.value = next.name;
+        savedLinkedKey = nextLinkedKey;
         saveStatus.value = "saved";
         emit("saved", thread);
       } catch (cause) {
+        if (epoch !== draftEpoch || disposed) return;
         clearSaveTimer();
         saveStatus.value = "error";
         const message = cause instanceof Error ? cause.message : String(cause);
@@ -325,8 +350,26 @@ async function flush(): Promise<void> {
       inFlight = null;
     });
     await inFlight;
-    if (saveStatus.value === "error") return;
+    if (epoch !== draftEpoch || saveStatus.value === "error") return;
   }
+}
+
+/** Save any dirty draft belonging to the Bot we are leaving, bound strictly to its own scope. */
+function flushLeavingDraft(): void {
+  clearSaveTimer();
+  if (composing) return;
+  const leavingScope: ThreadScope = { ...draftScope };
+  const leavingDraft = payload();
+  if (!leavingDraft.name) return;
+  const leavingKey = JSON.stringify(leavingDraft);
+  if (leavingKey === baselineKey) return;
+  const leavingLinkedChanged = JSON.stringify(leavingDraft.linkedWorkspaces) !== savedLinkedKey;
+  const prev = inFlight;
+  const run = (async () => {
+    if (prev) await prev.catch(() => undefined);
+    await persist(leavingDraft, leavingScope, leavingLinkedChanged, false);
+  })().catch(() => undefined);
+  void run;
 }
 
 async function canLeave(): Promise<boolean> {
@@ -423,12 +466,13 @@ onMounted(() => {
   void loadRuntime();
 });
 onBeforeUnmount(() => {
-  if (!composing) void flush();
+  flushLeavingDraft();
   disposed = true;
   runtimeEpoch += 1;
+  draftEpoch += 1;
 });
-watch(() => [props.scope.instanceId, props.scope.threadId], async () => {
-  if (!(await canLeave())) return;
+watch(() => [props.scope.instanceId, props.scope.threadId], () => {
+  flushLeavingDraft();
   page.value = "home";
   syncDraft();
   void loadRuntime();
