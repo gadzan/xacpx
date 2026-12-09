@@ -310,6 +310,13 @@ export function botStarterPrompts(thread: Thread, events: readonly ThreadEvent[]
   return prompts;
 }
 
+/** Workspace ids this Bot may reference. Dedicated Bot workspaces are never linked projects. */
+export function botLinkedWorkspaces(thread: Thread, events: readonly ThreadEvent[] = []): string[] {
+  const raw = settingsOf(thread, events).linkedWorkspaces;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "").map((entry) => entry.trim()))];
+}
+
 export function groupDescription(thread: Thread, events: readonly ThreadEvent[] = []): string {
   const value = settingsOf(thread, events).description;
   return typeof value === "string" ? value : "";

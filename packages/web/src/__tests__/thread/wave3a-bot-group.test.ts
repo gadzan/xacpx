@@ -180,20 +180,35 @@ describe("BotEditPanel", () => {
     const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread } }));
     await flushPromises();
 
+    await wrapper.get('[data-test="bot-settings-nav-profile"]').trigger("click");
+    await flushPromises();
     expect(wrapper.get('[data-test="bot-edit-name"]').element).toHaveProperty("value", "Helper Bot");
+    await wrapper.get('[data-test="bot-edit-name"]').setValue("Renamed");
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-settings-nav-personality"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="bot-edit-instructions"]').setValue("Review carefully");
+    await wrapper.findAll('[data-test="bot-starter-item"]')[0]!.setValue("First");
+    await wrapper.get('[data-test="bot-starter-new"]').setValue("Second");
+    await wrapper.get('[data-test="bot-starter-add"]').trigger("click");
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-settings-nav-model"]').trigger("click");
+    await flushPromises();
     expect(wrapper.findAll('[data-test="bot-edit-effort"] option').map((option) => (option.element as HTMLOptionElement).value)).toEqual([
       "", "low", "medium", "high",
     ]);
-    await wrapper.get('[data-test="bot-edit-name"]').setValue("Renamed");
-    await wrapper.get('[data-test="bot-edit-instructions"]').setValue("Review carefully");
-    await wrapper.get('[data-test="bot-edit-starters"]').setValue("First\nSecond");
     await wrapper.get('[data-test="bot-edit-model"]').trigger("focus");
     await flushPromises();
     await wrapper.get('[data-test="model-option"][data-model-id="gpt-6"]').trigger("click");
-    await wrapper.get("form").trigger("submit");
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
     await flushPromises();
 
-    expect(fake.calls.find((call) => call.name === "plugin.bots.update")?.input).toMatchObject({
+    const updates = fake.calls.filter((call) => call.name === "plugin.bots.update");
+    expect(updates.at(-1)?.input).toMatchObject({
       instanceId: "i1",
       threadId: "t1",
       name: "Renamed",
@@ -201,7 +216,7 @@ describe("BotEditPanel", () => {
       starterPrompts: ["First", "Second"],
       agent: "codex",
     });
-    expect(fake.calls.find((call) => call.name === "plugin.bots.update")?.routing).toEqual({ instanceId: "i1" });
+    expect(updates.at(-1)?.routing).toEqual({ instanceId: "i1" });
     expect(fake.calls.find((call) => call.name === "threads.switch.set")?.input).toMatchObject({
       instanceId: "i1",
       threadId: "t1",
@@ -226,8 +241,10 @@ describe("BotEditPanel", () => {
 
     const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread } }));
     await flushPromises();
+    await wrapper.get('[data-test="bot-settings-nav-profile"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="bot-edit-name"]').setValue("Core saved");
-    await wrapper.get("form").trigger("submit");
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
     await flushPromises();
 
     const fallback = fake.calls.find((call) => call.name === "threads.update")?.input as {
@@ -235,7 +252,7 @@ describe("BotEditPanel", () => {
       settings?: Record<string, unknown>;
     };
     expect(fallback.title).toBe("Core saved");
-    expect(fallback.settings).toMatchObject({ persona: "", instructions: "", starterPrompts: [] });
+    expect(fallback.settings).toMatchObject({ persona: "", instructions: "", starterPrompts: [], linkedWorkspaces: [] });
     expect(wrapper.get('[data-test="bot-edit-notice"]').text()).toContain("core Thread settings");
   });
 
@@ -253,6 +270,8 @@ describe("BotEditPanel", () => {
     store.ensurePane(scope);
     store.pane(scope)!.thread = thread;
     const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread } }));
+    await flushPromises();
+    await wrapper.get('[data-test="bot-settings-nav-workspace"]').trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-test="bot-edit-workspace"]').text()).toContain("bots/helper");
     expect(wrapper.find('[data-test="bot-edit-workspace"] button').exists()).toBe(false);
@@ -274,10 +293,14 @@ describe("BotEditPanel", () => {
 
     const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread } }));
     await flushPromises();
+    await wrapper.get('[data-test="bot-settings-nav-workspace"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="bot-edit-workspace"] button').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "plugin.bots.allocateWorkspace")?.input).toMatchObject({ instanceId: "i1", threadId: "t1" });
 
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="bot-edit-disable"]').trigger("click");
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "plugin.bots.setDisabled")?.input).toEqual({
@@ -319,6 +342,8 @@ describe("BotEditPanel", () => {
     expect(capabilityCalls).toBeGreaterThan(0);
     for (const call of [...beforeModels, ...beforeCaps]) expect((call.input as { refresh?: boolean }).refresh).not.toBe(true);
 
+    await wrapper.get('[data-test="bot-settings-nav-model"]').trigger("click");
+    await flushPromises();
     await wrapper.get('[data-test="bot-edit-model"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="model-option"][data-model-id="gpt-6"]').exists()).toBe(true);

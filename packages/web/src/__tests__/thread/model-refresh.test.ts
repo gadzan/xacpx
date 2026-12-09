@@ -366,6 +366,8 @@ describe("BotEditPanel model refresh", () => {
     expect(capabilityCalls).toBeGreaterThan(0);
     for (const call of [...modelsBefore, ...capsBefore]) expect((call.input as { refresh?: boolean }).refresh).not.toBe(true);
 
+    await wrapper.get('[data-test="bot-settings-nav-model"]').trigger("click");
+    await settle();
     await wrapper.get('[data-test="bot-edit-model"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="model-option"][data-model-id="m1"]').exists()).toBe(true);
