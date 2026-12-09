@@ -53,6 +53,7 @@ export function useModalA11y(
       return;
     }
     if (e.key !== "Tab") return;
+    if (modalLayers.value[modalLayers.value.length - 1]?.close !== close) return; // a nested dialog on top owns Tab trapping
     const els = focusables();
     if (els.length === 0) return;
     const first = els[0]!, last = els[els.length - 1]!;
