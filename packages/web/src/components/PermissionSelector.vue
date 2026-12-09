@@ -106,7 +106,7 @@ function closeMenu(options: { focusTrigger?: boolean } = {}): void {
 }
 
 function toggleMenu(): void {
-  if (props.disabled) return;
+  if (props.disabled || props.busy) return;
   if (open.value) {
     closeMenu();
     return;
@@ -115,7 +115,7 @@ function toggleMenu(): void {
 }
 
 function selectMode(mode: ThreadPermissionMode): void {
-  if (props.disabled) return;
+  if (props.disabled || props.busy) return;
   if (mode !== props.modelValue) emit("update:modelValue", mode);
   closeMenu({ focusTrigger: true });
 }
@@ -197,8 +197,8 @@ onBeforeUnmount(() => {
       :class="{ 'is-open': open, 'is-busy': busy }"
       data-test="composer-permission-trigger"
       :data-permission-mode="current.id"
-      :disabled="disabled"
-      :aria-expanded="open && !disabled"
+      :disabled="disabled || busy"
+      :aria-expanded="open && !disabled && !busy"
       aria-haspopup="listbox"
       :aria-label="`${listAriaLabel}: ${labelOf(current)}`"
       :title="triggerTitle"

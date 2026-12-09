@@ -27,7 +27,7 @@ export function resolveThreadPermissionOverride(
   if (mode === "acceptEdits") {
     return {
       permissionMode: "approve-reads",
-      permissionPolicy: { autoApprove: ["read", "search", "edit", "write", "delete", "move"] },
+      permissionPolicy: { autoApprove: ["read", "search", "edit", "write"] },
     };
   }
   if (mode === "plan") {
