@@ -96,7 +96,10 @@ async function flush(): Promise<boolean> {
           : await props.api.create({ type: type.value, title: nextTitle, body: nextBody });
         saved.value = entry;
         emit("changed");
-        if (!valid.value && dirty()) break;
+        if (!valid.value && dirty()) {
+          state.value = !title.value.trim() || !body.value.trim() ? l.value.required : l.value.tooLong;
+          return false;
+        }
       }
       state.value = l.value.saved;
       return true;

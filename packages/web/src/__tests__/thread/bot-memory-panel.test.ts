@@ -120,4 +120,26 @@ describe("BotMemoryPanel", () => {
     if (choice === "mine") expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Mine", expectedUpdatedAt: revised.updatedAt }));
     else expect((wrapper.get('[data-test="memory-title"]').element as HTMLInputElement).value).toBe("Latest");
   });
+
+  it("keeps the editor open when an in-flight save is followed by invalid text", async () => {
+    vi.useFakeTimers();
+    const api = makeApi();
+    let finishUpdate!: (entry: BotMemoryDetail) => void;
+    api.update.mockImplementationOnce(() => new Promise((resolve) => { finishUpdate = resolve; }));
+    const wrapper = render(api);
+    await flushPromises();
+    await wrapper.get('[data-test="memory-card"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="memory-edit"]').trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="memory-title"]').setValue("Changed");
+    await vi.advanceTimersByTimeAsync(800);
+    await wrapper.get('[data-test="memory-title"]').setValue("");
+    const back = (wrapper.vm as unknown as { handleBack: () => Promise<boolean> }).handleBack();
+    finishUpdate({ ...original, title: "Changed", updatedAt: revised.updatedAt });
+    await back;
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-memory-editor"]').exists()).toBe(true);
+    expect(wrapper.get('[role="status"]').text()).toContain("请填写");
+  });
 });
