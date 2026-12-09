@@ -9,6 +9,7 @@ const props = defineProps<{
   locale?: ThreadLocale | string;
   stopping?: boolean;
   canStop?: boolean;
+  respondingIds?: ReadonlySet<string>;
 }>();
 
 const emit = defineEmits<{
@@ -61,6 +62,7 @@ const completedMembers = computed(() => props.detail.members.filter((member) => 
       :locale="locale"
       :stopping="stopping"
       :can-stop="canStop"
+      :responding-ids="respondingIds"
       hide-rounds-header
       @stop="emit('stop', $event)"
       @respond="(id, answer) => emit('respond', id, answer)"

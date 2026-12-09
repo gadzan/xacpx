@@ -1,9 +1,12 @@
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import type { TraceRunDetail, TraceToolStep } from "../../lib/topic-worktree-trace-api";
 import ConversationRunDetailContent from "../../components/ConversationRunDetailContent.vue";
 import GroupRunDetailContent from "../../components/GroupRunDetailContent.vue";
 import GroupTraceTimeline from "../../components/GroupTraceTimeline.vue";
+import TraceOverlayDrawer from "../../components/TraceOverlayDrawer.vue";
+import { createThreadEngine } from "../../thread/store";
+import { fakeClient, makeThread } from "./helpers";
 
 function step(overrides: Partial<TraceToolStep> & Pick<TraceToolStep, "toolCallId">): TraceToolStep {
   return {
@@ -265,5 +268,118 @@ describe("run trace anchors", () => {
     ]) {
       expect(wrapper.find(anchor).exists(), anchor).toBe(true);
     }
+  });
+
+  it("localizes routing, paused, blocked statuses and observer role in Chinese", () => {
+    const wrapper = mount(ConversationRunDetailContent, {
+      props: {
+        detail: detail({
+          turn: {
+            id: "turn-2",
+            threadId: "thread-1",
+            status: "routing",
+            createdAt: "2026-12-09T00:00:00.000Z",
+            updatedAt: "2026-12-09T00:00:02.000Z",
+          },
+          members: [
+            {
+              workItemId: "wi-obs",
+              memberId: "m-obs",
+              name: "Watcher",
+              role: "observer",
+              round: 1,
+              status: "blocked",
+              attempts: [],
+            },
+            {
+              workItemId: "wi-paused",
+              memberId: "m-paused",
+              name: "Helper",
+              role: "member",
+              round: 1,
+              status: "paused",
+              attempts: [],
+            },
+          ],
+        }),
+        locale: "zh-CN",
+      },
+      global: { stubs: { ToolDetail: true } },
+    });
+
+    expect(wrapper.get("[data-state='routing']").text()).toContain("路由中");
+    expect(wrapper.get("[data-state='blocked']").text()).toContain("已阻塞");
+    expect(wrapper.get("[data-state='paused']").text()).toContain("已暂停");
+    expect(wrapper.get("[data-test='run-members']").text()).toContain("观察者");
+  });
+
+  it("binds TraceOverlayDrawer interaction locks to the real RPC lifecycle, preserves draft on failure, and unlocks for retry", async () => {
+    let failFirst = true;
+    let pending: TraceRunDetail["pendingInteractions"] = [
+      { id: "q-live", kind: "question", prompt: "Which branch?", createdAt: "2026-12-09T00:00:01.000Z" },
+    ];
+    let resolveRespond: (() => void) | null = null;
+    const fake = fakeClient({
+      "plugin.trace.runDetail": () => ({ detail: detail({ pendingInteractions: [...pending] }) }),
+      "interactions.respond": async () => {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error("network down");
+        }
+        await new Promise<void>((resolve) => { resolveRespond = resolve; });
+        pending = [];
+        return {
+          interaction: {
+            id: "q-live",
+            instanceId: "i1",
+            threadId: "thread-1",
+            kind: "question",
+            status: "answered",
+            prompt: "Which branch?",
+            createdAt: "2026-12-09T00:00:01.000Z",
+          },
+        };
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const scope = { instanceId: "i1", threadId: "thread-1" };
+    const thread = makeThread({ id: "thread-1", kind: "direct", title: "Bot" });
+
+    const wrapper = mount(TraceOverlayDrawer, {
+      attachTo: document.body,
+      props: { open: true, store, scope, thread, turnId: "turn-1", locale: "zh" },
+      global: { stubs: { ToolDetail: true } },
+    });
+    await flushPromises();
+
+    // First submit fails: draft is preserved, button unlocks, and error is shown
+    const input = document.body.querySelector<HTMLInputElement>("[data-test='run-answer-q-live']")!;
+    input.value = "release/v2";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushPromises();
+    const form = input.closest("form")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
+
+    expect(document.body.querySelector("[data-test='trace-error']")?.textContent).toContain("network down");
+    expect(document.body.querySelector<HTMLInputElement>("[data-test='run-answer-q-live']")?.value).toBe("release/v2");
+    expect(document.body.querySelector<HTMLButtonElement>("[data-test='run-respond-q-live']")?.disabled).toBe(false);
+
+    // Retry succeeds: stays locked while in-flight, then clears on reload
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(document.body.querySelector<HTMLButtonElement>("[data-test='run-respond-q-live']")?.disabled).toBe(true);
+    expect(document.body.querySelector("[data-test='run-respond-q-live']")?.textContent).toContain("发送中");
+
+    // Duplicate submit while in-flight is ignored
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const respondCalls = fake.calls.filter((call) => call.name === "interactions.respond");
+    expect(respondCalls).toHaveLength(2);
+
+    resolveRespond!();
+    await flushPromises();
+    expect(document.body.querySelector("[data-test='run-interaction-q-live']")).toBeNull();
+    wrapper.unmount();
+    document.body.innerHTML = "";
   });
 });

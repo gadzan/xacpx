@@ -13,6 +13,7 @@ const props = defineProps<{
   stopping?: boolean;
   canStop?: boolean;
   hideRoundsHeader?: boolean;
+  respondingIds?: ReadonlySet<string>;
 }>();
 
 const emit = defineEmits<{
@@ -33,17 +34,25 @@ const members = computed(() => props.detail.members);
 const leadMemberId = computed(() => members.value.find((member) => member.role === "lead")?.memberId);
 const running = computed(() => props.detail.turn.status === "running" || props.detail.turn.status === "accepted" || props.detail.turn.status === "waiting-human");
 
+function isResponding(interactionId: string): boolean {
+  return props.respondingIds ? props.respondingIds.has(interactionId) : submittedInteractions.value.has(interactionId);
+}
+
 function submit(interactionId: string): void {
   const answer = (answers.value[interactionId] ?? "").trim();
-  if (!answer || submittedInteractions.value.has(interactionId)) return;
-  submittedInteractions.value = new Set([...submittedInteractions.value, interactionId]);
+  if (!answer || isResponding(interactionId)) return;
+  if (!props.respondingIds) {
+    submittedInteractions.value = new Set([...submittedInteractions.value, interactionId]);
+    answers.value[interactionId] = "";
+  }
   emit("respond", interactionId, answer);
-  answers.value[interactionId] = "";
 }
 
 function permission(interactionId: string, answer: string): void {
-  if (submittedInteractions.value.has(interactionId)) return;
-  submittedInteractions.value = new Set([...submittedInteractions.value, interactionId]);
+  if (isResponding(interactionId)) return;
+  if (!props.respondingIds) {
+    submittedInteractions.value = new Set([...submittedInteractions.value, interactionId]);
+  }
   emit("respond", interactionId, answer);
 }
 
@@ -60,7 +69,10 @@ function onAnswerKeydown(event: KeyboardEvent, interactionId: string): void {
 
 const STATUS_LABELS: Record<string, [English: string, Chinese: string]> = {
   accepted: ["Accepted", "已受理"],
+  routing: ["Routing", "路由中"],
   running: ["Running", "运行中"],
+  paused: ["Paused", "已暂停"],
+  blocked: ["Blocked", "已阻塞"],
   "waiting-human": ["Waiting for you", "等待你处理"],
   completed: ["Completed", "已完成"],
   failed: ["Failed", "失败"],
@@ -98,14 +110,27 @@ function statusGlyph(status: string) {
 function roleLabel(role: string): string {
   if (role === "lead") return zh.value ? "主持" : "Lead";
   if (role === "member") return zh.value ? "成员" : "Member";
+  if (role === "observer") return zh.value ? "观察者" : "Observer";
   return role;
 }
 
-watch(() => [props.detail.turn.id, ...props.detail.pendingInteractions.map((interaction) => interaction.id)] as const, (next, previous) => {
-  if (next[0] !== previous?.[0]) answers.value = {};
-  submittedInteractions.value = new Set();
-  composingAnswer.value = "";
-});
+watch(
+  () => `${props.detail.turn.id}|${props.detail.pendingInteractions.map((interaction) => interaction.id).join(",")}`,
+  (nextKey, previousKey) => {
+    const nextTurn = nextKey.split("|", 1)[0];
+    const prevTurn = previousKey?.split("|", 1)[0];
+    if (nextTurn !== prevTurn) {
+      answers.value = {};
+    } else {
+      const liveIds = new Set(props.detail.pendingInteractions.map((interaction) => interaction.id));
+      for (const key of Object.keys(answers.value)) {
+        if (!liveIds.has(key)) delete answers.value[key];
+      }
+    }
+    submittedInteractions.value = new Set();
+    composingAnswer.value = "";
+  },
+);
 </script>
 
 <template>
@@ -170,22 +195,22 @@ watch(() => [props.detail.turn.id, ...props.detail.pendingInteractions.map((inte
       <div v-for="interaction in detail.pendingInteractions" :key="interaction.id" class="run-pending-item" :data-test="`run-interaction-${interaction.id}`">
         <p>{{ interaction.prompt }}</p>
         <div v-if="interaction.kind === 'permission' || interaction.kind === 'approval'" class="run-permission-actions">
-          <button type="button" class="run-action" :data-test="`run-approve-${interaction.id}`" :disabled="submittedInteractions.has(interaction.id) || stopping" @click="permission(interaction.id, 'allow_once')">{{ t("traceApprove") }}</button>
-          <button type="button" class="run-action is-danger" :data-test="`run-reject-${interaction.id}`" :disabled="submittedInteractions.has(interaction.id) || stopping" @click="permission(interaction.id, 'reject_once')">{{ t("traceReject") }}</button>
+          <button type="button" class="run-action" :data-test="`run-approve-${interaction.id}`" :disabled="isResponding(interaction.id) || stopping" @click="permission(interaction.id, 'allow_once')">{{ t("traceApprove") }}</button>
+          <button type="button" class="run-action is-danger" :data-test="`run-reject-${interaction.id}`" :disabled="isResponding(interaction.id) || stopping" @click="permission(interaction.id, 'reject_once')">{{ t("traceReject") }}</button>
         </div>
         <form v-else class="run-answer" @submit.prevent="submit(interaction.id)">
           <input
             v-model="answers[interaction.id]"
             :data-test="`run-answer-${interaction.id}`"
             :aria-label="t('traceRespond')"
-            :disabled="stopping || submittedInteractions.has(interaction.id)"
+            :disabled="stopping || isResponding(interaction.id)"
             @compositionstart="composingAnswer = interaction.id"
             @compositionend="composingAnswer = ''"
             @keydown="onAnswerKeydown($event, interaction.id)"
           />
-          <button type="submit" class="run-action" :data-test="`run-respond-${interaction.id}`" :disabled="!answers[interaction.id]?.trim() || submittedInteractions.has(interaction.id) || stopping">
-            <LoaderCircle v-if="submittedInteractions.has(interaction.id)" :size="12" />
-            {{ submittedInteractions.has(interaction.id) ? (zh ? "已发送" : "Sent") : t("traceRespond") }}
+          <button type="submit" class="run-action" :data-test="`run-respond-${interaction.id}`" :disabled="!answers[interaction.id]?.trim() || isResponding(interaction.id) || stopping">
+            <LoaderCircle v-if="isResponding(interaction.id)" :size="12" class="spinning" />
+            {{ isResponding(interaction.id) ? (props.respondingIds ? (zh ? "发送中…" : "Sending…") : (zh ? "已发送" : "Sent")) : t("traceRespond") }}
           </button>
         </form>
       </div>
