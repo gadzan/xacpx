@@ -15,6 +15,7 @@ import ManageInstanceDialog from "../../components/ManageInstanceDialog.vue";
 import WorkspacesManager from "../../components/WorkspacesManager.vue";
 import { useConnectionState } from "../../components/connection-state";
 import { useNeedsYou } from "../../components/needs-you";
+import { settleConfirm } from "../../lib/use-confirm";
 import {
   deferred,
   fakeClient,
@@ -183,6 +184,7 @@ describe("Wave 1 tools", () => {
     await wrapper.get('[data-test="scheduled-create-toggle"]').trigger("click");
     await wrapper.get('[data-test="scheduled-thread"]').setValue("t1");
     await wrapper.get('[data-test="scheduled-text"]').setValue("New task");
+    await wrapper.get('[data-test="scheduled-trigger"]').setValue("once");
     await wrapper.get('[data-test="scheduled-once"]').setValue("2026-12-08T10:00");
     await wrapper.get('[data-test="scheduled-composer"]').trigger("submit");
     await flushPromises();
@@ -190,6 +192,7 @@ describe("Wave 1 tools", () => {
     expect(fake.calls.find((call) => call.name === "plugin.scheduler.create")?.routing).toEqual({ instanceId: "i1" });
 
     await wrapper.get('[data-test="scheduled-delete"]').trigger("click");
+    settleConfirm(true);
     await flushPromises();
     expect(fake.calls.find((call) => call.name === "plugin.scheduler.delete")?.input).toEqual({ id: "job-1" });
   });
@@ -337,6 +340,7 @@ describe("Wave 1 tools", () => {
     select.dispatchEvent(new Event("change"));
     const staleDelete = wrapper.get('[data-test="scheduled-delete"]');
     await staleDelete.trigger("click");
+    settleConfirm(true);
     await flushPromises();
 
     expect(fake.calls.find((call) => call.name === "plugin.scheduler.delete")?.routing).toEqual({ instanceId: "a" });
