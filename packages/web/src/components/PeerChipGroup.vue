@@ -24,6 +24,10 @@ const visible = computed(() => props.members.filter((member) => member.retired !
 const hidden = computed(() => props.members.length - visible.value.length + (props.disabledCount ?? 0));
 const running = computed(() => new Set(props.runningIds ?? []));
 const online = computed(() => props.onlineIds ? new Set(props.onlineIds) : null);
+const allNames = computed(() => props.members.map((member) => name(member)).filter(Boolean).join(" · "));
+const hiddenNames = computed(() => props.members
+  .filter((member) => !visible.value.includes(member))
+  .map((member) => name(member)));
 let pressTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressedMemberId: string | null = null;
 
@@ -74,10 +78,28 @@ function statusLabel(member: AvatarMember): string {
         : (zh.value ? "在线" : "Online");
   return `${name(member)} · ${role} · ${activity}`;
 }
+
+function memberTitle(member: AvatarMember): string {
+  return `${statusLabel(member)} · ${t('group.memberActions', { name: name(member) })}`;
+}
+
+const hiddenTitle = computed(() => {
+  if (hidden.value <= 0) return "";
+  const names = hiddenNames.value.join(" · ");
+  const count = zh.value ? `还有 ${hidden.value} 位` : `${hidden.value} more`;
+  return names ? `${count} · ${names}` : count;
+});
 </script>
 
 <template>
-  <div v-if="members.length" class="peer-chip-group" data-test="peer-chip-group" aria-live="polite" aria-relevant="text">
+  <div
+    v-if="members.length"
+    class="peer-chip-group"
+    data-test="peer-chip-group"
+    :title="allNames"
+    aria-live="polite"
+    aria-relevant="text"
+  >
     <button
       v-for="member in visible"
       :key="member.id"
@@ -87,7 +109,7 @@ function statusLabel(member: AvatarMember): string {
       :data-state="state(member)"
       :aria-label="statusLabel(member)"
       :aria-disabled="member.enabled === false"
-      :title="t('group.memberActions', { name: name(member) })"
+      :title="memberTitle(member)"
       @click="mention(member)"
       @pointerdown="startPress(member)"
       @pointerup="cancelPress"
@@ -100,7 +122,14 @@ function statusLabel(member: AvatarMember): string {
       <Crown v-if="member.id === leadId" :size="10" class="peer-chip-lead" aria-hidden="true" />
       <span class="peer-chip-dot" :class="state(member)" aria-hidden="true" />
     </button>
-    <span v-if="hidden > 0" class="peer-chip-more" data-test="peer-chip-more">+{{ hidden }}</span>
+    <span
+      v-if="hidden > 0"
+      class="peer-chip-more"
+      data-test="peer-chip-more"
+      role="note"
+      :title="hiddenTitle"
+      :aria-label="hiddenTitle"
+    >+{{ hidden }}</span>
     <span class="peer-chip-arrows" aria-hidden="true">
       <ArrowRight :size="10" /><ArrowLeft :size="10" />
     </span>
@@ -111,6 +140,7 @@ function statusLabel(member: AvatarMember): string {
 .peer-chip-group { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: .25rem; }
 .peer-chip { display: inline-flex; min-width: 0; max-width: min(100%, 10rem); align-items: center; gap: .3rem; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: rgb(var(--c-bg) / .6); padding: .125rem .4rem .125rem .2rem; color: var(--fg-muted); font: inherit; font-size: .6875rem; cursor: pointer; transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease); }
 .peer-chip:hover { background: var(--fill-hover); color: var(--fg); }
+.peer-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .peer-chip[data-state="running"] { border-color: color-mix(in srgb, var(--accent) 28%, var(--hairline)); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); color: var(--accent); }
 .peer-chip[data-state="offline"], .peer-chip[data-state="disabled"] { opacity: .62; }
 .peer-chip[data-state="disabled"] { cursor: default; }
@@ -120,7 +150,7 @@ function statusLabel(member: AvatarMember): string {
 .peer-chip-dot.running { background: var(--accent); animation: peer-pulse 1.6s ease-in-out infinite; }
 .peer-chip-dot.offline { background: var(--fg-muted); opacity: .45; }
 .peer-chip-dot.disabled { background: var(--fg-muted); opacity: .35; }
-.peer-chip-more { border-radius: var(--r-pill); background: var(--fill-track); padding: .125rem .4rem; color: var(--fg-muted); font-size: .6875rem; }
+.peer-chip-more { border: 1px solid var(--hairline); border-radius: var(--r-pill); background: var(--fill-track); padding: .125rem .4rem; color: var(--fg-muted); font-size: .6875rem; white-space: nowrap; }
 .peer-chip-arrows { display: inline-flex; margin-left: .125rem; color: var(--fg-muted); opacity: .5; }
 @keyframes peer-pulse { 50% { opacity: .35; } }
 @media (pointer: coarse) { .peer-chip { min-height: 2.75rem; padding-inline: .5rem; } }
