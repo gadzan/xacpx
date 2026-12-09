@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Brain, ChevronRight } from "lucide-vue-next";
+import { Brain, Check, ChevronRight } from "lucide-vue-next";
 
 const props = withDefaults(defineProps<{
   reasoning: string;
@@ -10,7 +10,8 @@ const props = withDefaults(defineProps<{
   expanded?: boolean;
 }>(), { defaultOpen: false, streaming: false, expanded: undefined });
 const emit = defineEmits<{ toggle: [] }>();
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const zh = computed(() => String(locale.value).toLowerCase().startsWith("zh"));
 const localOpen = ref(props.defaultOpen);
 const open = computed(() => props.expanded ?? localOpen.value);
 
@@ -51,7 +52,7 @@ function toggle(): void {
 </script>
 
 <template>
-  <div class="text-xs">
+  <div class="text-xs" :data-state="streaming ? 'streaming' : 'done'">
     <button
       type="button"
       data-test="reasoning-toggle"
@@ -62,11 +63,17 @@ function toggle(): void {
       <Brain :size="13" class="shrink-0 transition-colors" :class="streaming ? 'text-accent' : 'text-fg-muted group-hover:text-fg'" />
       <span class="shrink-0 font-medium transition-colors" :class="streaming ? 'shimmer-text text-accent-text' : ''">{{ streaming ? t("reasoning.reasoningStreaming") : t("reasoning.reasoning") }}</span>
       <span v-if="streaming" data-test="reasoning-shimmer" class="inline-block h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent motion-reduce:animate-none" aria-hidden="true" />
-      <span v-if="durationLabel" class="ml-auto shrink-0 font-mono text-[11px] tabular-nums opacity-70">{{ durationLabel }}</span>
-      <ChevronRight :size="12" class="work-chevron shrink-0 opacity-60" :class="[{ 'is-open': open }, durationLabel ? '' : 'ml-auto']" />
+      <span class="ml-auto inline-flex min-w-0 shrink-0 items-center gap-1.5">
+        <span v-if="durationLabel" class="font-mono text-[11px] tabular-nums opacity-70">{{ durationLabel }}</span>
+        <span v-if="!streaming" data-test="reasoning-done" class="reasoning-done inline-flex items-center gap-0.5 rounded-full bg-run/10 px-1.5 py-0.5 text-[10px] font-medium text-run" :aria-label="zh ? '思考已完成' : 'Reasoning complete'">
+          <Check :size="10" aria-hidden="true" />
+          <span>{{ zh ? "已完成" : "Done" }}</span>
+        </span>
+        <ChevronRight :size="12" class="work-chevron shrink-0 opacity-60" :class="{ 'is-open': open }" />
+      </span>
     </button>
     <Transition name="work-fold">
-      <p v-if="open" data-test="reasoning-body" class="work-body my-1 whitespace-pre-wrap border-l-2 border-hairline py-0.5 pl-3 text-ui leading-relaxed text-fg-muted">
+      <p v-if="open" data-test="reasoning-body" class="work-body work-body-text my-1 border-l-2 border-hairline py-0.5 pl-3 text-ui leading-relaxed text-fg-muted">
         {{ reasoning }}
       </p>
     </Transition>
@@ -79,6 +86,15 @@ function toggle(): void {
 }
 .work-chevron.is-open {
   transform: rotate(90deg);
+}
+.work-body-text {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.reasoning-done {
+  white-space: nowrap;
 }
 .work-fold-enter-active,
 .work-fold-leave-active {
