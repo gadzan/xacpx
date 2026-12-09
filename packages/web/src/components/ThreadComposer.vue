@@ -727,7 +727,27 @@ function insertMention(handle: string): void {
   });
 }
 
-defineExpose({ insertMention });
+/** Append a Markdown quote block to the current draft and keep the caret at
+ *  the end. Selection quoting uses this; nothing else changes. */
+function insertQuote(quote: string): void {
+  if (!quote) return;
+  const current = text.value;
+  const separator = current.length === 0
+    ? ""
+    : current.endsWith("\n\n")
+      ? ""
+      : current.endsWith("\n")
+        ? "\n"
+        : "\n\n";
+  text.value = `${current}${separator}${quote}`;
+  void nextTick(() => {
+    textarea.value?.focus();
+    const end = text.value.length;
+    textarea.value?.setSelectionRange(end, end);
+  });
+}
+
+defineExpose({ insertMention, insertQuote });
 
 function isSubmitKey(event: KeyboardEvent): boolean {
   return event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
