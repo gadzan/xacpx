@@ -36,7 +36,7 @@ import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupMemberPanel from "../components/GroupMemberPanel.vue";
-import GroupPolicyPanel from "../components/GroupPolicyPanel.vue";
+import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
 import RoundStrip from "../components/RoundStrip.vue";
 
 const props = defineProps<{
@@ -62,12 +62,10 @@ const store: ThreadEngine = props.store ?? useThreadStore();
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const composerError = ref<string | null>(null);
 const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(null);
-const showMembers = ref(false);
-const showPolicy = ref(false);
+const groupSettingsView = ref<"members" | "policy" | "roundtable" | null>(null);
 const showPersona = ref(false);
 const showWorktree = ref(false);
 const showTrace = ref(false);
-const policyFocus = ref<"policy" | "roundtable">("policy");
 const showRemoval = ref(false);
 const traceTurnId = ref<string | null>(null);
 const showFork = ref(false);
@@ -214,7 +212,7 @@ function mentionMember(member: AvatarMember): void {
   composer.value?.insertMention(handle);
 }
 function inspectMember(): void {
-  showMembers.value = true;
+  groupSettingsView.value = "members";
 }
 
 async function refresh(): Promise<void> {
@@ -259,8 +257,7 @@ watch(
   () => [props.scope.instanceId, props.scope.threadId],
   (_next, previous) => {
     if (previous) store.closePane({ instanceId: previous[0]!, threadId: previous[1]! });
-    showMembers.value = false;
-    showPolicy.value = false;
+    groupSettingsView.value = null;
     showPersona.value = false;
     showWorktree.value = false;
     showRemoval.value = false;
@@ -424,9 +421,7 @@ function togglePersona(): void {
 }
 
 function togglePolicy(focus: "policy" | "roundtable"): void {
-  const sameSection = policyFocus.value === focus;
-  policyFocus.value = focus;
-  showPolicy.value = showPolicy.value && sameSection ? false : true;
+  groupSettingsView.value = groupSettingsView.value === focus ? null : focus;
 }
 
 async function leaveMobileDetails(run: () => void): Promise<void> {
@@ -444,17 +439,12 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "clear": openImpact("clear"); return;
       case "archive": void archive(pane.value?.thread?.status !== "archived"); return;
       case "delete": openImpact("delete"); return;
-      case "members": showMembers.value = !showMembers.value; break;
-      case "policy": togglePolicy("policy"); break;
+      case "members": groupSettingsView.value = groupSettingsView.value === "members" ? null : "members"; return;
+      case "policy": togglePolicy("policy"); return;
       case "persona": togglePersona(); return;
       case "worktree": showWorktree.value = !showWorktree.value; break;
-      case "roundtable": togglePolicy("roundtable"); break;
+      case "roundtable": togglePolicy("roundtable"); return;
     }
-    // Inline panels now live in the scrollport. Reveal the selected panel even
-    // when the reader opened the menu from the bottom of a long conversation.
-    await nextTick();
-    const panel = action === "roundtable" ? "policy" : action;
-    mobilePrelude.value?.querySelector(`[data-test="thread-${panel}-panel"]`)?.scrollIntoView({ block: "start" });
   });
 }
 
@@ -497,7 +487,7 @@ function botRemoved(): void {
       @clear="openImpact('clear')"
       @delete="openImpact('delete')"
       @open="emit('open', $event)"
-      @members="showMembers = !showMembers"
+      @members="groupSettingsView = groupSettingsView === 'members' ? null : 'members'"
       @policy="togglePolicy('policy')"
       @persona="togglePersona"
       @worktree="showWorktree = !showWorktree"
@@ -584,28 +574,27 @@ function botRemoved(): void {
       </PluginSlot>
     </aside>
 
-    <GroupMemberPanel
-      v-if="showMembers && pane?.thread && (kind === 'group' || kind === 'topic')"
-      :scope="scope"
-      :store="store"
-      :thread="pane.thread"
-      :events="pane.events"
-      :locale="locale"
-      @close="showMembers = false"
-    />
-
-    <GroupPolicyPanel
-      v-if="showPolicy && pane?.thread && kind === 'group'"
+    <GroupSettingsDrawer
+      v-if="groupSettingsView && pane?.thread && kind === 'group'"
       :scope="scope"
       :store="store"
       :thread="pane.thread"
       :policy="pane.policy ?? null"
       :events="pane.events"
       :locale="locale"
-      :focus="policyFocus"
-      @close="showPolicy = false"
+      :view="groupSettingsView"
+      @close="groupSettingsView = null"
     />
-    <aside v-else-if="showPolicy && pane?.thread" class="thread-pane-panel" data-test="thread-policy-panel">
+    <GroupMemberPanel
+      v-else-if="groupSettingsView === 'members' && pane?.thread && kind === 'topic'"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :events="pane.events"
+      :locale="locale"
+      @close="groupSettingsView = null"
+    />
+    <aside v-else-if="(groupSettingsView === 'policy' || groupSettingsView === 'roundtable') && pane?.thread" class="thread-pane-panel" data-test="thread-policy-panel">
       <h2>{{ t('policy') }}</h2>
       <p v-if="!pane.policy" class="thread-pane-muted">No policy loaded.</p>
       <dl v-else>
@@ -614,7 +603,7 @@ function botRemoved(): void {
         <dt>{{ t('memory') }}</dt><dd>{{ pane.policy.memory }}</dd>
         <dt>{{ t('isolation') }}</dt><dd>{{ pane.policy.isolation }}</dd>
       </dl>
-      <button type="button" class="thread-persona-save" @click="showPolicy = false">{{ t('cancel') }}</button>
+      <button type="button" class="thread-persona-save" @click="groupSettingsView = null">{{ t('cancel') }}</button>
     </aside>
 
     <BotEmptyState
@@ -629,6 +618,7 @@ function botRemoved(): void {
     />
     <PluginSlot v-else-if="pane?.timelineLoaded && !pane.events.some((event) => event.kind === 'message')" name="pane.empty" :context="{ scope, thread: pane?.thread ?? undefined }" />
     </Teleport>
+
     <div ref="transcript" class="thread-pane-transcript">
       <ThreadTimeline
         :events="pane?.events ?? []"

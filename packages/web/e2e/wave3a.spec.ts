@@ -64,10 +64,37 @@ test("shows the Group description, visual members, round progress and editable p
     await expect(summary).toContainText("2 members");
   }
   await actions.getByTestId("thread-members").click();
+  const drawer = page.getByTestId("group-settings-drawer");
+  await expect(drawer).toBeVisible();
   await expect(page.getByTestId("thread-members-panel")).toBeVisible();
   await expect(page.getByTestId("group-member-member-ada")).toContainText("Ada");
   await expect(page.getByTestId("group-member-member-lin")).toContainText("Lin");
+  await page.waitForTimeout(250);
+  const geometry = await drawer.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      left: rect.left,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      overflow: element.scrollWidth > element.clientWidth,
+    };
+  });
+  expect(geometry.overflow).toBe(false);
+  expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth + 1);
+  if (geometry.viewportWidth >= 640) {
+    expect(geometry.width).toBeLessThanOrEqual(Math.round(geometry.viewportWidth * 0.92) + 1);
+    expect(geometry.left).toBeGreaterThanOrEqual(geometry.viewportWidth * 0.35);
+    expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight + 1);
+    await expect(page.getByTestId("group-settings-drawer-grabber")).toBeHidden();
+  } else {
+    expect(geometry.bottom).toBeGreaterThanOrEqual(geometry.viewportHeight - 9);
+    await expect(page.getByTestId("group-settings-drawer-grabber")).toBeVisible();
+  }
   await page.getByTestId("group-member-close").click();
+  await expect(drawer).toBeHidden();
 
   if (isMobile()) {
     for (let index = 1; index <= 30; index++) {
@@ -78,12 +105,18 @@ test("shows the Group description, visual members, round progress and editable p
     await transcript.evaluate((el) => { el.scrollTop = el.scrollHeight; });
   }
   await (await conversationActions(page)).getByTestId("thread-policy").click();
+  await expect(page.getByTestId("group-settings-drawer")).toBeVisible();
   const policy = page.getByTestId("thread-policy-panel");
   await expect(policy).toBeVisible();
   if (isMobile()) await expect(policy).toBeInViewport();
   await expect(page.getByTestId("group-policy-description")).toHaveValue("Review the diff before it ships");
   await expect(page.getByTestId("group-policy-roundtable-toggle")).toBeChecked();
   await expect(page.getByTestId("group-policy-rounds")).toHaveValue("2");
+  await expect(page.getByTestId("group-settings-drawer")).toBeVisible();
+  const policyOverflow = await page.getByTestId("group-settings-drawer").evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(policyOverflow).toBe(0);
+  await page.getByTestId("group-policy-close").click();
+  await expect(page.getByTestId("group-settings-drawer")).toBeHidden();
 });
 
 test("starts from a Bot starter prompt and opens its edit panel", async ({ page, hub }) => {
