@@ -90,11 +90,40 @@ function readNodeText(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
   if (!(node instanceof HTMLElement)) return "";
   if (node.tagName === "BR") return "\n";
+  // An image-only reply still carries meaning: keep its alt text, and its source when
+  // it is a real link rather than an inline data blob.
+  if (node.tagName === "IMG") {
+    const alt = node.getAttribute("alt")?.trim() ?? "";
+    const src = node.getAttribute("src") ?? "";
+    if (src && !src.startsWith("data:")) return alt ? `![${alt}](${src})` : `![](${src})`;
+    return alt;
+  }
+  // A rendered table has no textual separators, so cells would otherwise collide into
+  // one run of characters. Tab-separated cells, one line per row, paste back as a table.
+  if (node.tagName === "TABLE") {
+    const rows = [...node.querySelectorAll("tr")]
+      .map((row) => [...row.children].map((cell) => readNodeText(cell).replace(/\s+/g, " ").trim()).join("\t"))
+      .filter((row) => row.length > 0);
+    return `\n${rows.join("\n")}\n`;
+  }
+  // List items lose their markers in textContent: three steps would paste as three
+  // unattributed lines. Numbered lists keep their numbers, plain lists keep a dash.
+  if (node.tagName === "OL" || node.tagName === "UL") {
+    const items = [...node.children].filter((child) => child.tagName === "LI");
+    if (items.length) {
+      const start = Number(node.getAttribute("start") ?? "1");
+      const first = Number.isFinite(start) ? start : 1;
+      const bullets = items
+        .map((item, index) => `${node.tagName === "OL" ? `${first + index}.` : "-"} ${readNodeText(item).replace(/\s+/g, " ").trim()}`)
+        .join("\n");
+      return `\n${bullets}\n`;
+    }
+  }
   const children = [...node.childNodes].map(readNodeText).join("");
   // Block boundaries carry the reading order into plain text. Code keeps its
   // own newlines inside <pre>; this only supplies the missing paragraph/list
   // breaks that textContent would otherwise glue together.
-  const block = /^(P|DIV|LI|UL|OL|PRE|BLOCKQUOTE|TABLE|TR|H[1-6]|HR)$/.test(node.tagName);
+  const block = /^(P|DIV|LI|PRE|BLOCKQUOTE|TR|H[1-6]|HR)$/.test(node.tagName);
   return block ? `\n${children}\n` : children;
 }
 
@@ -166,8 +195,11 @@ async function writeClipboard(text: string): Promise<boolean> {
 }
 
 async function copyMessage(text: string): Promise<void> {
+  // Nothing copyable in this row (tool chrome only): staying silent is honest, where a
+  // "Copy failed" would blame the clipboard for content that was never there.
+  if (!text) return;
   const token = ++copyToken;
-  const copied = text ? await writeClipboard(text) : false;
+  const copied = await writeClipboard(text);
   if (token !== copyToken) return;
   showCopyState(copied ? "copied" : "failed");
 }

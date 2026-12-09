@@ -24,6 +24,16 @@ const outputSize = computed(() => {
   if (typeof value === "string") return value.length;
   try { return JSON.stringify(value)?.length ?? 0; } catch { return 0; }
 });
+/** A tool call's arguments can dwarf its output (`files.write` of a whole file), so the
+ *  collapse decision is about the whole rendered block, not just the reply. */
+const detailSize = computed(() => {
+  const input = props.step.rawInput;
+  if (input === undefined || input === null) return outputSize.value;
+  const inputSize = typeof input === "string" ? input.length : (() => {
+    try { return JSON.stringify(input)?.length ?? 0; } catch { return 0; }
+  })();
+  return Math.max(outputSize.value, inputSize);
+});
 const hasDetailOutput = computed(() => {
   const value = props.step.rawOutput ?? props.step.content;
   if (value === undefined || value === null) return false;
@@ -37,7 +47,7 @@ const outputLines = computed(() => {
   if (Array.isArray(value)) return value.length;
   return 1;
 });
-const outputNeedsCollapse = computed(() => outputSize.value > 1_600 || outputLines.value > 22);
+const outputNeedsCollapse = computed(() => detailSize.value > 1_600 || outputLines.value > 22);
 const showErrorBanner = computed(() => {
   if (props.step.status !== "error" || !props.step.error?.trim()) return false;
   return !detailOutput.value.includes(props.step.error.trim());
@@ -126,14 +136,19 @@ function toggleOutput(): void { outputExpanded.value = !outputExpanded.value; }
 .tool-step-skeleton.is-wide { width: 67%; }
 .tool-step-skeleton.is-mid { width: 50%; }
 .tool-step-skeleton.is-short { width: 60%; }
-.tool-step-error { display: flex; min-width: 0; align-items: flex-start; gap: 0.375rem; border-radius: var(--r-item); background: rgb(var(--c-danger) / 0.1); padding: 0.375rem 0.5rem; color: var(--danger-text); font: 500 0.6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.tool-step-error { display: flex; min-width: 0; align-items: flex-start; gap: 0.375rem; border-radius: var(--r-item); background: rgb(var(--c-danger) / 0.1); padding: 0.375rem 0.5rem; color: rgb(var(--c-danger-text)); font: 500 0.6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .tool-step-icon { flex: none; margin-top: 0.125rem; }
 .tool-step-error span { min-width: 0; overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
 .tool-step-terminal-only { margin: 0; padding: 0.25rem 0; color: var(--fg-muted); font-size: 0.75rem; }
 .tool-step-content { min-width: 0; max-width: 100%; }
-.tool-step-content :deep(.tool-detail-code) { transition: max-height 220ms var(--ease); }
-.tool-step-content.is-output-collapsible :deep(.tool-detail-code) { max-height: 9.5rem; }
-.tool-step-content.is-output-expanded :deep(.tool-detail-code) { max-height: 56rem; }
+.tool-step-content :deep(.tool-detail-code),
+.tool-step-content :deep(.tool-detail-markdown) { transition: max-height 220ms var(--ease); }
+.tool-step-content.is-output-collapsible :deep(.tool-detail-code),
+.tool-step-content.is-output-collapsible :deep(.tool-detail-markdown) { max-height: 9.5rem; overflow: auto; }
+/* Expanded means the whole block: no hard cap, so nothing is truncated at 56rem. The
+ * blocks keep `overflow: auto`, which only has work left for horizontal overflow. */
+.tool-step-content.is-output-expanded :deep(.tool-detail-code),
+.tool-step-content.is-output-expanded :deep(.tool-detail-markdown) { max-height: none; }
 .tool-step-output-toggle { display: inline-flex; min-height: 2rem; align-items: center; justify-content: center; gap: 0.25rem; border: 1px solid var(--border); border-radius: var(--r-item); background: var(--surface); color: var(--fg-muted); padding: 0 0.625rem; font: inherit; font-size: 0.6875rem; cursor: pointer; }
 .tool-step-output-toggle:hover { color: var(--fg); }
 .tool-step-output-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -141,6 +156,7 @@ function toggleOutput(): void { outputExpanded.value = !outputExpanded.value; }
   .tool-step-output-toggle { min-height: 2.75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tool-step-content :deep(.tool-detail-code) { transition: none; }
+  .tool-step-content :deep(.tool-detail-code),
+  .tool-step-content :deep(.tool-detail-markdown) { transition: none; }
 }
 </style>

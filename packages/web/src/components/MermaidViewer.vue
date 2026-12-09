@@ -69,16 +69,34 @@ useModalA11y(dialogEl, () => emit("close"));
 
 let detach: (() => void) | null = null;
 
+/** Theme-independent signature of a rendered diagram: mermaid keeps the role and the
+ *  label text stable, while a theme change only rewrites colours (style/fill/stroke).
+ *  That lets the source survive a re-render even when the exact markup has moved on. */
+function svgSignature(svg: Element | null): string {
+  if (!svg) return "";
+  const role = svg.getAttribute("aria-roledescription") ?? "";
+  const viewBox = svg.getAttribute("viewBox") ?? "";
+  const text = (svg.textContent ?? "").replace(/\s+/g, " ").trim();
+  return `${role}|${viewBox}|${text}`;
+}
+
 /** Recover the diagram source from the message block this SVG was expanded from: the host
- *  hands over markup only, and `pre.mermaid-block[data-mermaid]` keeps the exact source. */
+ *  hands over markup only, and `pre.mermaid-block[data-mermaid]` keeps the exact source.
+ *  Match on the exact markup first, then on the theme-independent signature so a theme
+ *  switch (which re-renders the block) does not orphan the viewer from its source. */
 function recoverSource(): string {
   if (props.source) return props.source;
   if (!props.svg) return "";
+  const wanted = svgSignature(new DOMParser().parseFromString(props.svg, "text/html").querySelector("svg"));
+  let signatureMatch = "";
   for (const block of Array.from(document.querySelectorAll<HTMLElement>("pre.mermaid-block[data-mermaid]"))) {
     const svg = block.querySelector("svg");
     if (svg && svg.outerHTML === props.svg) return decodeMermaidSource(block.getAttribute("data-mermaid") ?? "");
+    if (!signatureMatch && wanted && svgSignature(svg) === wanted) {
+      signatureMatch = decodeMermaidSource(block.getAttribute("data-mermaid") ?? "");
+    }
   }
-  return "";
+  return signatureMatch;
 }
 
 /** Size the svg to its intrinsic box and fit it inside the stage; false when nothing is measurable. */
@@ -118,8 +136,14 @@ async function renderFromSource(): Promise<void> {
   const probe = document.createElement("pre");
   probe.className = "mermaid-block mv-probe";
   probe.setAttribute("data-mermaid", encodeMermaidSource(source));
+  // A hand-built node gets no Vue scope id, so scoped CSS can never hide it: inline the
+  // hiding styles, otherwise the probe's rendered copy flashes over the overlay.
+  probe.style.cssText = "position:fixed;left:-10000px;top:0;width:60rem;visibility:hidden;pointer-events:none;";
   holder.appendChild(probe);
-  host.appendChild(holder);
+  // The document root, not the overlay: mermaid's label-contrast pass needs live computed
+  // styles, and the overlay's children are Vue-managed — a bare DOM node appended there
+  // is dropped on the next re-render (which the render itself causes).
+  document.body.appendChild(holder);
   try {
     await hydrateMermaidBlocks(holder, useThemeStore().mode, () => disposed || current !== renderEpoch);
     if (disposed || current !== renderEpoch) return;
@@ -257,6 +281,9 @@ async function copySource(): Promise<void> {
   }
   copied.value = ok;
   copyFailed.value = !ok;
+  // The await above can outlive the viewer; arming a timer then would leave an orphan
+  // that only fires after the component is gone.
+  if (disposed) return;
   if (copyTimer) clearTimeout(copyTimer);
   copyTimer = setTimeout(clearCopyFeedback, 1600);
 }
@@ -377,14 +404,6 @@ function onStageClick(e: MouseEvent): void {
 }
 .mv-content :deep(svg) {
   display: block;
-}
-.mv-probe {
-  position: absolute;
-  top: 0;
-  left: -10000px;
-  width: 60rem;
-  visibility: hidden;
-  pointer-events: none;
 }
 .mv-note {
   position: absolute;
