@@ -15,7 +15,7 @@ export interface SelectGroup {
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { Check, ChevronDown, Search } from "lucide-vue-next";
+import { Check, ChevronDown, Search, SearchX } from "lucide-vue-next";
 import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 
@@ -40,18 +40,22 @@ const dd = useDropdown();
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const alignRight = ref(false);
+const composing = ref(false);
+const optionElements = ref<Record<string, HTMLElement | null>>({});
 const search = ref<HTMLInputElement | null>(null);
 
 const rows = computed(() => props.groups.flatMap((group) => group.options));
+const needle = computed(() => query.value.trim().toLowerCase());
 const filteredGroups = computed(() => {
-  const needle = query.value.trim().toLowerCase();
-  if (!needle) return props.groups;
+  const needleValue = needle.value;
+  if (!needleValue) return props.groups;
   return props.groups.map((group) => ({
     ...group,
     options: group.options.filter((option) =>
-      option.label.toLowerCase().includes(needle)
-      || option.value.toLowerCase().includes(needle)
-      || option.sub?.toLowerCase().includes(needle)),
+      option.label.toLowerCase().includes(needleValue)
+      || option.value.toLowerCase().includes(needleValue)
+      || option.sub?.toLowerCase().includes(needleValue)),
   })).filter((group) => group.options.length > 0);
 });
 const navigable = computed(() => filteredGroups.value.flatMap((group) => group.options).filter((option) => !option.disabled));
@@ -62,6 +66,26 @@ function place(): void {
   const fit = measureDropdownPlacement(dd.trigger, props.placement);
   upward.value = fit.upward;
   maxHeight.value = fit.maxHeight;
+  const rect = dd.trigger?.getBoundingClientRect();
+  alignRight.value = !!rect && rect.left + Math.min(384, window.innerWidth - 16) > window.innerWidth - 8;
+}
+
+function startComposition(): void {
+  composing.value = true;
+  dd.setNav(0, selectIndex);
+}
+
+function endComposition(): void {
+  composing.value = false;
+  dd.setNav(navigable.value.length, selectIndex);
+}
+
+function setOptionRef(value: string, el: unknown): void {
+  optionElements.value[value] = el instanceof HTMLElement ? el : null;
+}
+
+function optionTitle(option: SelectOption): string {
+  return option.sub ? `${option.label} — ${option.sub}` : option.label;
 }
 
 function choose(value: string): void {
@@ -83,9 +107,12 @@ watch(() => dd.open, async (open) => {
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
   if (!open) {
+    composing.value = false;
     query.value = "";
+    dd.setNav(navigable.value.length, selectIndex);
     return;
   }
+  composing.value = false;
   query.value = "";
   await nextTick(place);
   if (showSearch.value) search.value?.focus();
@@ -96,7 +123,17 @@ watch(() => dd.open, async (open) => {
   window.addEventListener("resize", place);
 });
 
-watch(navigable, (options) => dd.setNav(options.length, selectIndex), { immediate: true });
+watch(navigable, (options) => {
+  dd.setNav(composing.value ? 0 : options.length, selectIndex);
+}, { immediate: true });
+
+watch(needle, () => { dd.highlight = -1; });
+
+watch(() => dd.highlight, (index) => {
+  const option = navigable.value[index];
+  if (!option) return;
+  optionElements.value[option.value]?.scrollIntoView?.({ block: "nearest" });
+}, { flush: "post" });
 onBeforeUnmount(() => {
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
@@ -114,9 +151,10 @@ onBeforeUnmount(() => {
       :aria-label="ariaLabel"
       :aria-haspopup="true"
       :aria-expanded="dd.open"
+      :title="selectedLabel || placeholder || t('selectPlaceholder')"
       :disabled="disabled"
       class="flex w-full items-center justify-between gap-2 rounded-input border border-hairline bg-bg/60 px-3 text-left text-sm text-fg transition-colors hover:border-hairline-strong hover:bg-fill-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
-      :class="compact ? 'h-7 min-w-0 max-w-full rounded-sm px-1.5 font-mono text-xs' : 'h-9'"
+      :class="compact ? 'h-7 min-w-0 max-w-full rounded-sm px-1.5 font-mono text-xs' : 'h-9 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'"
       @click="dd.toggle()"
     >
       <span class="min-w-0 truncate" :class="selectedLabel ? '' : 'text-fg-muted'">{{ selectedLabel || placeholder || t('selectPlaceholder') }}</span>
@@ -128,11 +166,11 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="thin-scroll absolute z-40 max-h-80 min-w-full overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
-      :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
-      :style="{ maxHeight: `${maxHeight ?? 320}px` }"
+      class="thin-scroll absolute z-40 max-h-80 min-w-full w-max overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1', alignRight ? 'right-0' : 'left-0']"
+      :style="{ maxHeight: `${maxHeight ?? 320}px`, maxWidth: 'min(24rem, calc(100vw - 1rem))' }"
     >
-      <div v-if="showSearch" class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong">
+      <div v-if="showSearch" class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong max-lg:h-11">
         <Search :size="14" class="shrink-0 text-fg-muted" />
         <input
           ref="search"
@@ -144,32 +182,49 @@ onBeforeUnmount(() => {
           :placeholder="ariaLabel"
           autocomplete="off"
           class="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
+          @compositionstart="startComposition"
+          @compositionend="endComposition"
         />
       </div>
       <template v-for="(group, groupIndex) in filteredGroups" :key="group.label ?? groupIndex">
-        <p v-if="group.label" class="px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">{{ group.label }}</p>
+        <p v-if="group.label" class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+          <span>{{ group.label }}</span>
+          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ group.options.length }}</span>
+        </p>
         <button
           v-for="option in group.options"
           :key="option.value"
+          :ref="(el) => setOptionRef(option.value, el)"
           type="button"
           role="option"
           :data-test="option.testId"
           :data-value="option.value"
+          :title="optionTitle(option)"
           :aria-selected="option.value === modelValue"
           :disabled="option.disabled"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover'"
           @mousedown.prevent="choose(option.value)"
         >
           <span class="min-w-0 flex-1">
-            <span class="block truncate">{{ option.label }}</span>
+            <span class="block truncate" :title="option.label">{{ option.label }}</span>
             <span v-if="option.sub" class="block truncate font-mono text-xs text-fg-muted" :title="option.sub">{{ option.sub }}</span>
           </span>
-          <span v-if="option.hint" class="shrink-0 text-xs text-fg-muted">{{ option.hint }}</span>
-          <Check v-if="option.value === modelValue" :size="15" class="shrink-0 text-accent-text" />
+          <span v-if="option.hint" class="shrink-0 text-xs text-fg-muted" :title="option.hint">{{ option.hint }}</span>
+          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+            <Check v-if="option.value === modelValue" :size="15" class="text-accent-text" />
+          </span>
         </button>
       </template>
-      <p v-if="!filteredGroups.length" class="px-2 py-3 text-sm text-fg-muted">{{ t('noMatches') }}</p>
+      <div
+        v-if="!filteredGroups.length"
+        data-test="select-menu-empty"
+        role="status"
+        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+      >
+        <SearchX :size="18" class="text-fg-subtle" />
+        <p class="m-0 text-sm font-medium text-fg">{{ t('noMatches') }}</p>
+      </div>
     </div>
   </div>
 </template>
