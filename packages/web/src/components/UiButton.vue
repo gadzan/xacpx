@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { LoaderCircle } from "lucide-vue-next";
 
 // One button for the whole board: four variants, two visual sizes, and a hit
 // area that grows to 44px on coarse pointers (the visual height stays 28/32).
@@ -15,6 +16,8 @@ const props = withDefaults(defineProps<{
   variant?: "primary" | "secondary" | "ghost" | "danger" | "danger-ghost";
   size?: "sm" | "md";
   disabled?: boolean;
+  /** Keep the control inert and show a small progress spinner without changing its label. */
+  busy?: boolean;
   type?: "button" | "submit" | "reset";
   /** Stretch to the row and grow to touch height below lg. */
   mobileBlock?: boolean;
@@ -22,6 +25,7 @@ const props = withDefaults(defineProps<{
   variant: "primary",
   size: "md",
   disabled: false,
+  busy: false,
   type: "button",
   mobileBlock: false,
 });
@@ -56,14 +60,29 @@ defineExpose({ el });
   <button
     ref="el"
     :type="type"
-    :disabled="disabled"
-    class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-btn font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-ui active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed [@media(pointer:coarse)]:min-h-11"
+    :disabled="disabled || busy"
+    :aria-busy="busy ? true : undefined"
+    :data-busy="busy ? true : undefined"
+    class="ui-button inline-flex shrink-0 items-center justify-center gap-1.5 rounded-btn font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-ui active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 disabled:cursor-not-allowed [@media(pointer:coarse)]:min-h-11"
     :class="[
       VARIANTS[variant],
       SIZES[size],
       mobileBlock ? 'h-11 flex-1 lg:h-8 lg:flex-none' : '',
+      props.busy ? 'cursor-progress' : '',
     ]"
   >
+    <LoaderCircle v-if="busy" :size="14" class="ui-button-spinner animate-spin motion-reduce:animate-none" aria-hidden="true" />
     <slot />
   </button>
 </template>
+
+<style scoped>
+/* Outline, not box-shadow: filled buttons carry their own shadow and would
+   overwrite Tailwind's composed ring shadow. The offset keeps the ring legible
+   on every fill without changing the control's footprint. */
+.ui-button:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+/* Busy is a disabled state with progress still legible; the static spinner and
+   a slightly stronger opacity keep it from reading as an ordinary disabled row. */
+.ui-button[data-busy] { opacity: 0.72; }
+.ui-button[data-busy] .ui-button-spinner { opacity: 1; }
+</style>
