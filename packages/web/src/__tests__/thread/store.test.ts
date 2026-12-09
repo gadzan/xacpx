@@ -1066,6 +1066,25 @@ describe("thread store actions", () => {
     expect(store.data.workspaces.i1?.map((workspace) => workspace.id)).toEqual(["w2"]);
   });
 
+  it("keeps a dedicated workspace out of the public cache but resolves it for its owning Bot", async () => {
+    const dedicated = makeWorkspace("bot-private", { name: "bot-private", cwd: "/private", kind: "dedicated" });
+    const fake = fakeClient({
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1"), dedicated] }),
+    });
+    const store = createThreadEngine(fake.client);
+    expect(await store.loadInstanceWorkspaces("i1")).toEqual([makeWorkspace("w1")]);
+    expect(store.data.workspaces.i1?.map((workspace) => workspace.id)).toEqual(["w1"]);
+
+    const scope = { instanceId: "i1", threadId: "bot" };
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({
+      id: "bot",
+      kind: "direct",
+      settings: { botWorkspace: { managed: true, workspaceId: "bot-private", name: "bot-private", path: "/private" } },
+    });
+    expect(store.workspacesFor(scope)).toEqual([makeWorkspace("w1"), dedicated]);
+  });
+
   it("unsubscribes and clears every pane on dispose", () => {
     const fake = fakeClient({});
     const store = createThreadEngine(fake.client);

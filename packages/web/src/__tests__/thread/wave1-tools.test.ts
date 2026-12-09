@@ -345,7 +345,10 @@ describe("Wave 1 tools", () => {
   });
 
   it("F5: creates, filters, renames, and removes workspaces", async () => {
-    let workspaces = [makeWorkspace("w1")];
+    let workspaces = [
+      makeWorkspace("w1"),
+      makeWorkspace("bot-private", { name: "bot-private", cwd: "/repo/private", kind: "dedicated" }),
+    ];
     const fake = fakeClient({
       "workspaces.list": () => ({ workspaces }),
       "workspaces.mutate": (input) => {
@@ -367,6 +370,7 @@ describe("Wave 1 tools", () => {
     const wrapper = mount(WorkspacesManager, { props: { store, instanceId: "i1" } });
     await flushPromises();
     expect(wrapper.findAll('[data-test="workspace-row"]')).toHaveLength(1);
+    expect(wrapper.text()).not.toContain("bot-private");
 
     await wrapper.get('[data-test="workspace-filter"]').setValue("repo");
     expect(wrapper.findAll('[data-test="workspace-row"]')).toHaveLength(1);

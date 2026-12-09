@@ -112,7 +112,9 @@ test("bot workspace allocation clones shared profiles and refuses to delete anot
 
     const workspaces = (await instance.rpc.dispatch("workspaces.list", {
       instanceId: INSTANCE,
-    }) as { workspaces: Array<{ id: string; name: string; cwd: string }> }).workspaces;
+    }) as { workspaces: Array<{ id: string; name: string; cwd: string; kind: string }> }).workspaces;
+    expect(workspaces.map((entry) => entry.id)).not.toContain(firstWorkspace.workspace.id);
+    expect(workspaces.map((entry) => entry.id)).not.toContain(secondWorkspace.workspace.id);
     const home = workspaces.find((entry) => entry.name === "home")!;
     const managedRoot = join(root, "plugin-data", "plugin-bot-lifecycle", "workspaces");
     await instance.rpc.dispatch("threads.update", {
@@ -131,7 +133,7 @@ test("bot workspace allocation clones shared profiles and refuses to delete anot
       settings: {
         botWorkspace: {
           managed: true, path: firstWorkspace.workspace.cwd,
-          workspaceId: workspaces.find((entry) => entry.cwd === firstWorkspace.workspace.cwd)!.id,
+          workspaceId: firstWorkspace.workspace.id,
         },
       },
     });

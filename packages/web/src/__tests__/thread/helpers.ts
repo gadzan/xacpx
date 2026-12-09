@@ -94,7 +94,7 @@ export function makePolicy(overrides: Partial<Policy> = {}): Policy {
   };
 }
 
-export function makeWorkspace(id = "w1"): Workspace {
+export function makeWorkspace(id = "w1", overrides: Partial<Workspace> = {}): Workspace {
   return {
     id,
     name: "repo",
@@ -104,6 +104,7 @@ export function makeWorkspace(id = "w1"): Workspace {
     revision: 1,
     createdAt: "2026-12-04T00:00:00.000Z",
     updatedAt: "2026-12-04T00:00:00.000Z",
+    ...overrides,
   };
 }
 

@@ -887,7 +887,33 @@ export function createThreadEngine(client: ThreadClient) {
   }
 
   function workspacesFor(scope: ThreadScope): Workspace[] {
-    return data.workspaces[executionInstanceIdFor(scope)] ?? [];
+    const publicWorkspaces = data.workspaces[executionInstanceIdFor(scope)] ?? [];
+    const thread = pane(scope)?.thread
+      ?? threadsFor(scope.instanceId).find((entry) => entry.id === scope.threadId);
+    const settings = typeof thread?.settings === "object" && thread.settings !== null && !Array.isArray(thread.settings)
+      ? thread.settings as Record<string, unknown>
+      : {};
+    const botWorkspace = typeof settings.botWorkspace === "object" && settings.botWorkspace !== null && !Array.isArray(settings.botWorkspace)
+      ? settings.botWorkspace as Record<string, unknown>
+      : {};
+    if (botWorkspace.managed !== true
+      || typeof botWorkspace.workspaceId !== "string"
+      || typeof botWorkspace.path !== "string") {
+      return publicWorkspaces;
+    }
+    const id = botWorkspace.workspaceId;
+    if (publicWorkspaces.some((workspace) => workspace.id === id)) return publicWorkspaces;
+    const dedicated: Workspace = {
+      id,
+      name: typeof botWorkspace.name === "string" && botWorkspace.name ? botWorkspace.name : id,
+      cwd: botWorkspace.path,
+      kind: "dedicated",
+      status: "active",
+      revision: thread?.revision ?? 0,
+      createdAt: thread?.createdAt ?? "1970-01-01T00:00:00.000Z",
+      updatedAt: thread?.updatedAt ?? "1970-01-01T00:00:00.000Z",
+    };
+    return [...publicWorkspaces, dedicated];
   }
 
   function remoteAgentsFor(executionInstanceId: string): ThreadRemoteAgent[] {
@@ -1773,8 +1799,9 @@ export function createThreadEngine(client: ThreadClient) {
       instanceId,
       ...(target === instanceId ? {} : { executionInstanceId: target }),
     });
-    data.workspaces[target] = result.workspaces;
-    return result.workspaces;
+    const publicWorkspaces = result.workspaces.filter((workspace) => workspace.kind !== "dedicated");
+    data.workspaces[target] = publicWorkspaces;
+    return publicWorkspaces;
   }
 
   async function mutateInstanceWorkspace(

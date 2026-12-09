@@ -1,3 +1,5 @@
+import { basename, isAbsolute, relative, resolve } from "node:path";
+
 import type { ConfigStore } from "../../config/config-store";
 import type { WorkspaceRef } from "./workspace-fs";
 import type { WorkspaceRecord, WorkspacesPluginOptions } from "../plugins/workspaces-plugin";
@@ -16,27 +18,61 @@ export interface WorkspacePortSync {
 export interface WorkspacePortOptions {
   localInstanceId: string;
   initial?: readonly WorkspaceSeed[];
+  /** Records under this root are Bot-private even if a caller tries to publish them. */
+  dedicatedRoot?: string;
   /** Persist workspace mutations through the daemon config instead of memory only. */
   store?: ConfigStore;
   /** Mirror mutations into the durable thread workspace table. */
   sync?: WorkspacePortSync;
+  /** Live private records. They stay resolvable by id but never enter the public catalog. */
+  dedicated?: () => readonly WorkspaceRecord[];
 }
 
 export interface WorkspacePort {
   options: WorkspacesPluginOptions;
+  /** Every workspace the execution machine can resolve, including Bot-private ones. */
   refs(): WorkspaceRef[];
+  /** Only workspaces another Session, Group or Bot may select. */
+  publicRefs(): WorkspaceRef[];
+  resolveRef(workspaceId: string): WorkspaceRef | undefined;
   defaultWorkspace(): WorkspaceSeed;
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function sameWorkspace(left: WorkspaceRecord, right: WorkspaceRecord): boolean {
+  return left.id === right.id
+    || left.name === right.name
+    || left.cwd === right.cwd;
 }
 
 /** Real workspace catalog shared by the workspace, files, and channel ports. */
 export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort {
-  const records: WorkspaceRecord[] = (input.initial ?? []).map((workspace) => ({
+  const registered: WorkspaceRecord[] = (input.initial ?? []).map((workspace) => ({
     id: workspace.name,
     name: workspace.name,
     cwd: workspace.cwd,
     ...(workspace.description ? { description: workspace.description } : {}),
     kind: "registered",
   }));
+  const dedicated = (): WorkspaceRecord[] => (input.dedicated?.() ?? []).map((record) => ({
+    ...record,
+    kind: "dedicated",
+  }));
+  const isDedicated = (record: WorkspaceRecord): boolean => dedicated().some((entry) => sameWorkspace(record, entry));
+  const publicRecords = (): WorkspaceRecord[] => registered.filter((record) => !isDedicated(record));
+  const allRecords = (): WorkspaceRecord[] => [...publicRecords(), ...dedicated()];
+  const find = (workspaceId: string): WorkspaceRecord | undefined =>
+    allRecords().find((record) => record.id === workspaceId || record.name === workspaceId);
+  const requirePublic = (workspaceId: string): WorkspaceRecord => {
+    const record = find(workspaceId);
+    if (!record) throw new Error(`workspace not found: ${workspaceId}`);
+    if (record.kind === "dedicated") throw new Error("dedicated-workspace-restricted");
+    return record;
+  };
 
   let tail: Promise<unknown> = Promise.resolve();
   const serialize = <T>(task: () => Promise<T>): Promise<T> => {
@@ -44,33 +80,43 @@ export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort 
     tail = next.then(() => undefined, () => undefined);
     return next;
   };
-  const find = (workspaceId: string): WorkspaceRecord | undefined =>
-    records.find((record) => record.id === workspaceId || record.name === workspaceId);
 
   const options: WorkspacesPluginOptions = {
     localInstanceId: input.localInstanceId,
-    list: () => records.map((record) => ({ ...record })),
+    ...(input.dedicatedRoot ? { dedicatedRoot: input.dedicatedRoot } : {}),
+    list: () => publicRecords().map((record) => ({ ...record })),
+    listAll: () => allRecords().map((record) => ({ ...record })),
     create: (value) => serialize(async () => {
-      if (records.some((record) => record.name === value.name)) {
+      if (input.dedicatedRoot && (
+        inside(input.dedicatedRoot, value.cwd)
+        || (
+          (value.name.startsWith("bot-") || basename(resolve(value.cwd)).startsWith("bot-"))
+          && inside(
+            resolve(input.dedicatedRoot, "../../../plugins/plugin-bot-lifecycle/workspaces"),
+            value.cwd,
+          )
+        )
+      )) {
+        throw new Error("dedicated-workspace-restricted");
+      }
+      if (allRecords().some((record) => record.name === value.name)) {
         throw new Error(`workspace already exists: ${value.name}`);
       }
       await input.store?.upsertWorkspace(value.name, value.cwd);
       const record: WorkspaceRecord = { id: value.name, name: value.name, cwd: value.cwd, kind: "registered" };
-      records.push(record);
+      registered.push(record);
       input.sync?.create({ name: value.name, cwd: value.cwd });
       return { ...record };
     }),
     remove: (workspaceId) => serialize(async () => {
-      const index = records.findIndex((record) => record.id === workspaceId || record.name === workspaceId);
-      const record = records[index];
-      if (!record) return;
+      const record = requirePublic(workspaceId);
+      const index = registered.indexOf(record);
       await input.store?.removeWorkspace(record.name, record.cwd);
-      records.splice(index, 1);
+      if (index >= 0) registered.splice(index, 1);
     }),
     rename: (workspaceId, name) => serialize(async () => {
-      const record = find(workspaceId);
-      if (!record) throw new Error(`workspace not found: ${workspaceId}`);
-      if (name !== record.name && records.some((entry) => entry !== record && entry.name === name)) {
+      const record = requirePublic(workspaceId);
+      if (name !== record.name && allRecords().some((entry) => entry !== record && entry.name === name)) {
         throw new Error(`workspace already exists: ${name}`);
       }
       const previous = record.name;
@@ -84,14 +130,19 @@ export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort 
   };
 
   const defaultWorkspace = (): WorkspaceSeed => {
-    const first = records[0];
+    const first = publicRecords()[0];
     if (!first) return { name: "default", cwd: process.cwd() };
     return { name: first.name, cwd: first.cwd, ...(first.description ? { description: first.description } : {}) };
   };
 
   return {
     options,
-    refs: () => records.map((record) => ({ name: record.name, cwd: record.cwd })),
+    refs: () => allRecords().map((record) => ({ name: record.name, cwd: record.cwd })),
+    publicRefs: () => publicRecords().map((record) => ({ name: record.name, cwd: record.cwd })),
+    resolveRef: (workspaceId) => {
+      const record = find(workspaceId);
+      return record ? { name: record.name, cwd: record.cwd } : undefined;
+    },
     defaultWorkspace,
   };
 }

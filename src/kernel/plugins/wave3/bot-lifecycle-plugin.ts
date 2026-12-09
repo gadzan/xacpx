@@ -244,27 +244,11 @@ async function canonicalDirectory(path: string): Promise<string> {
 }
 
 async function allocateWorkspace(
-  ctx: Context,
   db: DbService,
   options: BotLifecyclePluginOptions,
   thread: Thread,
+  instanceId: string,
 ): Promise<{ id: string; name: string; cwd: string }> {
-  const listed = await ctx.rpc.dispatch("workspaces.list", { instanceId: instanceOf(ctx, options) }) as {
-    workspaces: Array<{ id: string; name: string; cwd: string }>;
-  };
-  const existing = settingsOf(thread).botWorkspace;
-  if (typeof existing === "object" && existing !== null) {
-    const value = recordValue(existing);
-    const storedName = value.name;
-    const storedPath = value.path;
-    const storedWorkspaceId = value.workspaceId;
-    if (typeof storedName === "string" && typeof storedPath === "string" && typeof storedWorkspaceId === "string") {
-      const found = listed.workspaces.find((entry) => entry.id === storedWorkspaceId
-        && resolve(entry.cwd) === resolve(storedPath)
-        && inside(managedWorkspaceRoot(options), entry.cwd));
-      if (found) return { id: found.id, name: found.name, cwd: found.cwd };
-    }
-  }
   const root = managedWorkspaceRoot(options);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const canonicalRoot = await canonicalDirectory(root);
@@ -277,15 +261,62 @@ async function allocateWorkspace(
   const canonicalPath = await canonicalDirectory(path);
   if (!inside(canonicalRoot, canonicalPath)) throw new RpcError("unsafe-workspace", "bot workspace escapes the managed root");
   const name = `bot-${segment}`.slice(0, 200);
-  const found = listed.workspaces.find((entry) => resolve(entry.cwd) === canonicalPath);
-  let resolved = found;
-  if (!resolved) {
-    const created = await ctx.rpc.dispatch("workspaces.mutate", {
-      instanceId: instanceOf(ctx, options), action: "create", name, cwd: canonicalPath,
-    }) as { workspace: { id: string; name: string; cwd: string } };
-    resolved = created.workspace;
-  }
-  return { id: resolved.id, name: resolved.name, cwd: resolved.cwd };
+  const stored = recordValue(settingsOf(thread).botWorkspace);
+  const storedId = typeof stored.workspaceId === "string" ? stored.workspaceId : undefined;
+  const storedPath = typeof stored.path === "string" ? stored.path : undefined;
+  const workspaceId = stored.managed === true
+    && storedId !== undefined
+    && storedPath !== undefined
+    && inside(canonicalRoot, storedPath)
+    && samePath(storedPath, canonicalPath)
+    ? storedId
+    : name;
+  const timestamp = new Date().toISOString();
+  return db.transaction((session) => {
+    const rows = session.all<{ id: string; path: string }>(
+      "SELECT id, path FROM workspaces WHERE id = ? OR name = ?",
+      [workspaceId, workspaceId],
+    );
+    const conflicting = rows.find((row) => !samePath(row.path, canonicalPath));
+    if (conflicting) {
+      throw new RpcError("workspace-conflict", `workspace ${conflicting.id} already points at another directory`);
+    }
+    const existing = rows[0];
+    if (existing) {
+      session.run(
+        `UPDATE workspaces SET name = ?, path = ?, kind = 'dedicated', execution_instance_id = ?, updated_at = ?
+         WHERE id = ?`,
+        [name, canonicalPath, instanceId, timestamp, existing.id],
+      );
+      return { id: existing.id, name, cwd: canonicalPath };
+    }
+    session.run(
+      `INSERT INTO workspaces (id, name, path, kind, execution_instance_id, created_at, updated_at)
+       VALUES (?, ?, ?, 'dedicated', ?, ?, ?)`,
+      [workspaceId, name, canonicalPath, instanceId, timestamp, timestamp],
+    );
+    return { id: workspaceId, name, cwd: canonicalPath };
+  }, "immediate");
+}
+
+function deleteDedicatedWorkspaceRecord(db: DbService, workspaceId: string): void {
+  db.transaction((session) => {
+    const profiles = session.all<{ id: string }>("SELECT id FROM profiles WHERE workspace_id = ?", [workspaceId]);
+    for (const profile of profiles) {
+      const fallback = session.get<{ workspace_id: string }>(
+        `SELECT t.workspace_id FROM members m JOIN threads t ON t.id = m.thread_id
+         WHERE m.profile_id = ? ORDER BY m.id LIMIT 1`,
+        [profile.id],
+      );
+      if (fallback) {
+        if (fallback.workspace_id === workspaceId) throw new Error("dedicated workspace is still referenced by a thread");
+        session.run("UPDATE profiles SET workspace_id = ? WHERE id = ?", [fallback.workspace_id, profile.id]);
+      } else {
+        session.run("DELETE FROM profiles WHERE id = ?", [profile.id]);
+      }
+    }
+    session.run("DELETE FROM workspaces WHERE id = ?", [workspaceId]);
+  }, "immediate");
 }
 
 function updateThreadSettings(
@@ -422,7 +453,7 @@ export const botLifecyclePlugin: KernelPlugin<BotLifecyclePluginOptions> = (ctx,
 
   ctx.rpc.register(allocateRpc, async (input) => {
     const thread = requireBot(input.instanceId, input.threadId);
-    const workspace = await allocateWorkspace(ctx, db, options, thread);
+    const workspace = await allocateWorkspace(db, options, thread, local());
     const settings = {
       ...settingsOf(thread),
       botWorkspace: { workspaceId: workspace.id, name: workspace.name, path: workspace.cwd, managed: true },
@@ -578,10 +609,8 @@ export const botLifecyclePlugin: KernelPlugin<BotLifecyclePluginOptions> = (ctx,
             if (!samePath(join(root, safeBotSegment(thread.id)), target)) {
               throw new Error("not the bot's dedicated workspace directory");
             }
-            await ctx.rpc.dispatch("workspaces.mutate", {
-              instanceId: input.instanceId, action: "remove", workspaceId: storedWorkspaceId,
-            });
             await rm(target, { recursive: true, force: false });
+            deleteDedicatedWorkspaceRecord(db, storedWorkspaceId);
             workspaceDeleted = true;
           } catch (error) {
             warnings.push(`Dedicated workspace cleanup failed: ${error instanceof Error ? error.message : String(error)}`);

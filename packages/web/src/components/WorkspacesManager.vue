@@ -7,7 +7,7 @@ import PluginSlot from "../thread/PluginSlot.vue";
 
 const props = withDefaults(defineProps<{ store: ThreadEngine; instanceId: string; locale?: string }>(), { locale: "en" });
 const zh = computed(() => props.locale.startsWith("zh"));
-const items = computed(() => props.store.data.workspaces[props.instanceId] ?? []);
+const items = computed(() => (props.store.data.workspaces[props.instanceId] ?? []).filter((workspace) => workspace.kind !== "dedicated"));
 const filter = ref("");
 const formOpen = ref(false);
 const name = ref("");

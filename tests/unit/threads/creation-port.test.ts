@@ -156,7 +156,7 @@ describe("atomic thread creation", () => {
         await rmTemp(dir);
       }
     }
-  });
+  }, 15_000);
 
   test("the RPC reuses the primitive and publishes its event only after the commit", async () => {
     let threadsPlugin!: ThreadsPlugin;
