@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, ref } from "vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import BotEditPanel from "../../components/BotEditPanel.vue";
 import { createThreadEngine } from "../../thread/store";
 import { ThreadRpcError } from "../../thread/client";
+import { PLUGIN_UI_HOST_KEY } from "../../thread/plugin-ui";
 import { makeThread, makeWorkspace, fakeClient } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
@@ -40,7 +41,7 @@ const BOT_UPDATE_ALLOWED_KEYS = new Set([
   "starterPrompts",
 ]);
 
-function panel(handlers: Record<string, (input: unknown) => unknown>, thread = botThread()) {
+function panel(handlers: Record<string, (input: unknown) => unknown>, thread = botThread(), host?: object) {
   const fake = fakeClient({
     "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex", configured: true }] }),
     "runtime.models.get": () => ({ models: [{ modelId: "gpt-5", name: "GPT-5" }] }),
@@ -59,7 +60,7 @@ function panel(handlers: Record<string, (input: unknown) => unknown>, thread = b
   const store = createThreadEngine(fake.client);
   store.ensurePane(scope);
   store.pane(scope)!.thread = thread;
-  const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread } }));
+  const wrapper = track(mount(BotEditPanel, { props: { scope, store, thread }, global: { provide: host ? { [PLUGIN_UI_HOST_KEY as symbol]: host } : {} } }));
   return { fake, store, wrapper, thread };
 }
 
@@ -79,12 +80,26 @@ describe("Bot settings centre", () => {
     expect(wrapper.find('[data-test="bot-settings-home-avatar"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="bot-settings-status"]').text()).toContain("Active");
     expect(wrapper.get('[data-test="bot-settings-save-status"]').text()).toBe("");
-    expect(wrapper.findAll('[data-test^="bot-settings-nav-"]')).toHaveLength(4);
+    expect(wrapper.findAll('[data-test^="bot-settings-nav-"]')).toHaveLength(5);
     expect(wrapper.get('[data-test="bot-settings-nav-profile"]').text()).toContain("Reviews diffs");
     expect(wrapper.get('[data-test="bot-settings-nav-personality"]').text()).toContain("1/6");
     expect(wrapper.get('[data-test="bot-settings-nav-model"]').text()).toContain("codex");
+    expect(wrapper.get('[data-test="bot-settings-nav-automations"]').text()).toContain("Automations");
     expect(wrapper.find('[data-test="bot-settings-lifecycle"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="bot-settings-plugin-sections"]').exists()).toBe(false);
+  });
+
+  it("shows a pure append-only bot settings plugin section without an empty section for no plugin", async () => {
+    const host = {
+      revision: ref(1),
+      channels: new Map([["slot:bot.settings.sections", [{}]]]),
+      hasOverride: () => false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      render: (_channel: string, _name: string, element: HTMLElement) => { element.textContent = "Plugin section"; return () => {}; },
+    };
+    const { wrapper } = panel({}, botThread(), host);
+    await flushPromises();
+    expect(wrapper.get('[data-test="bot-settings-plugin-sections"]').text()).toContain("Plugin section");
   });
 
   it("moves into focused subpages and returns to the same home row", async () => {
@@ -104,6 +119,18 @@ describe("Bot settings centre", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="bot-settings-nav-profile"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="bot-edit-name"]').exists()).toBe(false);
+  });
+
+  it("opens the current Bot's automation subpage and returns through the shared back button", async () => {
+    const { fake, wrapper } = panel({ "plugin.scheduler.list": () => ({ jobs: [] }) });
+    await flushPromises();
+    await wrapper.get('[data-test="bot-settings-nav-automations"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-settings-automations"]').exists()).toBe(true);
+    expect(fake.calls).toContainEqual(expect.objectContaining({ name: "plugin.scheduler.list", input: {} }));
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-settings-nav-automations"]').exists()).toBe(true);
   });
 
   it("debounces text saves but pauses while an IME composition is still in progress", async () => {
