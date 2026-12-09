@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertTriangle } from "lucide-vue-next";
+import { AlertTriangle, CircleHelp } from "lucide-vue-next";
 import { settleConfirm, useConfirmState } from "../lib/use-confirm";
 import { navigateBack, pushModal } from "../lib/mobile-back";
 import UiButton from "./UiButton.vue";
@@ -47,6 +47,9 @@ function onKey(e: KeyboardEvent): void {
   if (!pending.value) return;
   if (e.key === "Escape") { e.preventDefault(); navigateBack(); return; }
   if (e.key === "Enter") {
+    // Never confirm from the Enter that commits an IME composition ("229" is
+    // the legacy keyCode browsers report for the same event).
+    if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     const cancelBtn = dialogEl.value?.querySelector<HTMLElement>('[data-test="confirm-cancel"]');
     if (cancelBtn && document.activeElement === cancelBtn) {
@@ -94,25 +97,27 @@ onBeforeUnmount(() => {
       <!-- A confirm dialog has no ✕: cancel is the way out. -->
       <div ref="dialogEl" role="alertdialog" aria-modal="true" data-test="confirm-dialog" tabindex="-1"
            :aria-label="pending.title"
-           class="relative w-[calc(100vw-40px)] max-w-[380px] rounded-2xl bg-glass-strong p-5 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass outline-none">
+           :data-tone="pending.tone === 'danger' ? 'danger' : 'default'"
+           class="confirm-panel relative max-h-[calc(100dvh-2rem)] w-[calc(100vw-40px)] max-w-[380px] overflow-y-auto overscroll-contain rounded-2xl bg-glass-strong p-5 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass outline-none">
         <div class="flex items-start gap-3">
-          <div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg"
-               :class="pending.tone === 'default' ? 'bg-accent-soft text-accent-text-overlay' : 'bg-danger/10 text-danger-overlay'">
-            <AlertTriangle :size="18" />
+          <div data-test="confirm-icon" aria-hidden="true" class="confirm-icon grid h-9 w-9 shrink-0 place-items-center rounded-lg"
+               :class="pending.tone === 'danger' ? 'bg-danger/10 text-danger-overlay' : 'bg-accent-soft text-accent-text-overlay'">
+            <AlertTriangle v-if="pending.tone === 'danger'" :size="18" />
+            <CircleHelp v-else :size="18" />
           </div>
           <div class="min-w-0 flex-1 pt-0.5">
-            <h2 class="text-base font-semibold text-fg">{{ pending.title }}</h2>
-            <p v-if="pending.message" class="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-fg-muted-overlay">{{ pending.message }}</p>
+            <h2 class="confirm-title text-base font-semibold text-fg break-words [overflow-wrap:anywhere]">{{ pending.title }}</h2>
+            <p v-if="pending.message" class="confirm-message mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-fg-muted-overlay [overflow-wrap:anywhere]">{{ pending.message }}</p>
           </div>
         </div>
-        <div class="mt-5 flex gap-2 lg:justify-end">
+        <div class="confirm-actions mt-5 flex min-w-0 gap-2 lg:justify-end">
           <UiButton variant="secondary" mobile-block data-test="confirm-cancel" @click="navigateBack">
             {{ pending.cancelLabel ?? $t("common.cancel") }}
           </UiButton>
           <UiButton
             mobile-block
             data-test="confirm-ok"
-            :variant="pending.tone === 'default' ? 'primary' : 'danger'"
+            :variant="pending.tone === 'danger' ? 'danger' : 'primary'"
             @click="settleConfirm(true)"
           >{{ pending.confirmLabel ?? $t("common.confirm") }}</UiButton>
         </div>
@@ -120,3 +125,36 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+/* The confirm is a bounded surface: long copy scrolls inside it instead of
+   pushing its buttons past the phone viewport. */
+.confirm-panel {
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+}
+.confirm-panel:focus-visible {
+  box-shadow: inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--glass-shadow);
+}
+.confirm-actions :deep(button) {
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .confirm-actions :deep(button) {
+    min-height: 2.75rem;
+  }
+}
+@media (max-width: 360px) {
+  .confirm-actions {
+    flex-wrap: wrap;
+  }
+  .confirm-actions :deep(button) {
+    flex-basis: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .confirm-panel {
+    animation: none;
+  }
+}
+</style>
