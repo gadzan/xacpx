@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   ChevronLeft,
@@ -23,6 +23,7 @@ const { current, counter, hasPrev, hasNext } = useImageLightbox();
 const isMobile = useIsMobile();
 
 const dialogEl = ref<HTMLElement | null>(null);
+const imageEl = ref<HTMLImageElement | null>(null);
 useModalA11y(dialogEl, closeLightbox);
 
 const MIN_SCALE = 1;
@@ -147,7 +148,11 @@ function onImageDoubleClick(event: MouseEvent): void {
 
 function onWheel(event: WheelEvent): void {
   if (isMobile.value) return;
-  if ((event.target as HTMLElement | null)?.closest("button, a, header, [data-test='lightbox-toolbar']")) return;
+  const pinchZoom = event.ctrlKey || event.metaKey;
+  if (!pinchZoom && (event.target as HTMLElement | null)?.closest("button, a, header, [data-test='lightbox-toolbar']")) {
+    return;
+  }
+  if (pinchZoom) event.preventDefault();
   if (!event.deltaY) return;
   event.preventDefault();
   wheeling.value = true;
@@ -161,7 +166,7 @@ function onWheel(event: WheelEvent): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.altKey) return;
   if (event.key === "+" || event.key === "=") {
     event.preventDefault();
     zoomAtPoint(ZOOM_STEP);
@@ -177,6 +182,7 @@ function onKeydown(event: KeyboardEvent): void {
     resetViewport();
     return;
   }
+  if (event.metaKey || event.ctrlKey) return;
   if (event.key === "ArrowLeft" && hasPrev.value) {
     event.preventDefault();
     step(-1);
@@ -194,12 +200,24 @@ function step(delta: number): void {
   resetViewport();
 }
 
-function onImageLoad(event: Event): void {
+function applyLoadedImage(image: HTMLImageElement): void {
   imageLoading.value = false;
   imageFailed.value = false;
-  const image = event.target as HTMLImageElement;
-  const fittedWidth = image.clientWidth || image.naturalWidth;
+  const fittedWidth = image.clientWidth || image.getBoundingClientRect().width || image.naturalWidth;
   originalScale.value = fittedWidth > 0 ? Math.max(MIN_SCALE, image.naturalWidth / fittedWidth) : 1;
+}
+
+function syncLoadedImage(): void {
+  void nextTick(() => {
+    const image = imageEl.value;
+    if (image && image.complete && image.naturalWidth > 0) {
+      applyLoadedImage(image);
+    }
+  });
+}
+
+function onImageLoad(event: Event): void {
+  applyLoadedImage(event.target as HTMLImageElement);
 }
 
 function onImageError(): void {
@@ -213,6 +231,7 @@ function retryImage(): void {
   imageLoading.value = true;
   imageFailed.value = false;
   retryKey.value += 1;
+  syncLoadedImage();
 }
 
 async function saveImage(): Promise<void> {
@@ -533,6 +552,11 @@ watch(src, () => {
   chromeVisible.value = true;
   clearTapTimer();
   lastTapAt = 0;
+  syncLoadedImage();
+});
+
+onMounted(() => {
+  syncLoadedImage();
 });
 
 onBeforeUnmount(() => {
@@ -564,6 +588,7 @@ onBeforeUnmount(() => {
       <div class="lightbox-stage">
         <img
           v-if="current && !imageFailed"
+          ref="imageEl"
           :key="`${src}:${retryKey}`"
           class="lightbox-image"
           :class="{ 'is-loading': imageLoading }"

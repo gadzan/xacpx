@@ -149,6 +149,70 @@ describe("ImageLightbox", () => {
     await flushPromises();
     expect(testId("lightbox-loading")).toBeNull();
   });
+
+  it("consumes Ctrl/Cmd +/-/0 and Ctrl+wheel across image and chrome instead of leaking browser zoom", async () => {
+    renderLightbox();
+    await settle();
+    const image = testId("lightbox-image")!;
+    image.dispatchEvent(new Event("load"));
+    await flushPromises();
+    const dialog = testId("image-lightbox")!;
+
+    const ctrlPlus = new KeyboardEvent("keydown", { key: "+", ctrlKey: true, bubbles: true, cancelable: true });
+    dialog.dispatchEvent(ctrlPlus);
+    await flushPromises();
+    expect(ctrlPlus.defaultPrevented).toBe(true);
+    expect(testId("lightbox-zoom-value")?.textContent).toContain("120%");
+
+    const metaMinus = new KeyboardEvent("keydown", { key: "-", metaKey: true, bubbles: true, cancelable: true });
+    dialog.dispatchEvent(metaMinus);
+    await flushPromises();
+    expect(metaMinus.defaultPrevented).toBe(true);
+    expect(testId("lightbox-zoom-value")?.textContent).toContain("100%");
+
+    const ctrlWheelOnHeader = new WheelEvent("wheel", {
+      deltaY: -40,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+      bubbles: true,
+      cancelable: true,
+    });
+    testId("lightbox-header")!.dispatchEvent(ctrlWheelOnHeader);
+    await flushPromises();
+    expect(ctrlWheelOnHeader.defaultPrevented).toBe(true);
+    expect(image.style.transform).not.toContain("scale(1)");
+
+    const ctrlZero = new KeyboardEvent("keydown", { key: "0", ctrlKey: true, bubbles: true, cancelable: true });
+    dialog.dispatchEvent(ctrlZero);
+    await flushPromises();
+    expect(ctrlZero.defaultPrevented).toBe(true);
+    expect(testId("lightbox-zoom-value")?.textContent).toContain("100%");
+
+    const ctrlArrow = new KeyboardEvent("keydown", { key: "ArrowRight", ctrlKey: true, bubbles: true, cancelable: true });
+    dialog.dispatchEvent(ctrlArrow);
+    await flushPromises();
+    expect(ctrlArrow.defaultPrevented).toBe(false);
+    expect(testId("lightbox-image")?.getAttribute("src")).toBe(images[0]!.src);
+  });
+
+  it("clears loading state immediately when a cached image is already complete", async () => {
+    const completeDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "complete");
+    const naturalWidthDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "naturalWidth");
+    Object.defineProperty(HTMLImageElement.prototype, "complete", { get: () => true, configurable: true });
+    Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", { get: () => 800, configurable: true });
+    try {
+      renderLightbox();
+      await settle();
+      expect(testId("lightbox-loading")).toBeNull();
+      stepLightbox(1);
+      await settle();
+      expect(testId("lightbox-loading")).toBeNull();
+    } finally {
+      if (completeDesc) Object.defineProperty(HTMLImageElement.prototype, "complete", completeDesc);
+      if (naturalWidthDesc) Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", naturalWidthDesc);
+    }
+  });
 });
 
 describe("ImageLightbox mobile gestures", () => {
