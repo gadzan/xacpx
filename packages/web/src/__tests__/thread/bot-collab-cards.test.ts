@@ -84,6 +84,11 @@ describe("Bot collaboration cards", () => {
     expect(wrapper.emitted("open")).toHaveLength(1);
     await wrapper.get('[data-test="dispatched-session-card"]').trigger("click");
     expect(wrapper.emitted("open")).toHaveLength(2);
+    await wrapper.get('[data-test="dispatched-session-card"]').trigger("keydown", { key: "Enter" });
+    await wrapper.get('[data-test="dispatched-session-card"]').trigger("keydown", { key: " " });
+    expect(wrapper.emitted("open")).toHaveLength(4);
+    await wrapper.get('[data-test="dispatched-session-open"]').trigger("keydown", { key: "Enter" });
+    expect(wrapper.emitted("open")).toHaveLength(4);
     expect(wrapper.emitted("open")?.at(-1)).toEqual([{ instanceId: "i1", threadId: "child-1" }]);
 
     const zh = mount(DispatchedSessionCard, { props: { session: session("failed"), instanceId: "i1", locale: "zh-CN" } });

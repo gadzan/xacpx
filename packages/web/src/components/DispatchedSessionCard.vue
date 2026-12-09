@@ -47,7 +47,17 @@ function openSession(): void {
 </script>
 
 <template>
-  <article class="dispatched-card" data-test="dispatched-session-card" :data-status="session.status" @click="openSession">
+  <article
+    class="dispatched-card"
+    data-test="dispatched-session-card"
+    :data-status="session.status"
+    role="button"
+    tabindex="0"
+    :aria-label="`${session.title} — ${t('traceOpenSplit')}`"
+    @click="openSession"
+    @keydown.enter.prevent="openSession"
+    @keydown.space.prevent="openSession"
+  >
     <div class="dispatched-icon"><MessagesSquare :size="15" /></div>
     <div class="dispatched-main">
       <strong>{{ session.title }}</strong>
@@ -66,6 +76,8 @@ function openSession(): void {
       :aria-label="t('traceOpenSplit')"
       :title="t('traceOpenSplit')"
       @click.stop="openSession"
+      @keydown.enter.stop
+      @keydown.space.stop
     ><ExternalLink :size="14" /></button>
   </article>
 </template>
@@ -73,6 +85,7 @@ function openSession(): void {
 <style scoped>
 .dispatched-card { display: flex; align-items: center; gap: 0.5rem; min-width: 0; border: 1px solid var(--hairline); border-radius: var(--r-card); background: var(--surface); padding: 0.5rem 0.625rem; cursor: pointer; transition: border-color var(--dur-base) var(--ease), background-color var(--dur-base) var(--ease); }
 .dispatched-card:hover { border-color: var(--hairline-strong); background: color-mix(in srgb, var(--surface) 94%, var(--fill-hover)); }
+.dispatched-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dispatched-icon { display: grid; flex: none; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; background: var(--accent-soft); color: var(--accent); }
 .dispatched-main { display: grid; gap: 0.125rem; min-width: 0; flex: 1; }
 .dispatched-main strong { color: var(--fg); overflow-wrap: anywhere; font-size: 0.8125rem; }
