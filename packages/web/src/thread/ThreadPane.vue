@@ -657,6 +657,7 @@ function botRemoved(): void {
         @load-older="store.loadOlder(scope)"
         @fork="openFork($event)"
         @trace="openTrace($event)"
+        @quote="composer?.insertQuote($event)"
       />
     </div>
 
