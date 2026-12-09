@@ -104,6 +104,13 @@ test("starts from a Bot starter prompt and opens its edit panel", async ({ page,
 
   await (await conversationActions(page)).getByTestId("thread-persona").click();
   await expect(page.getByTestId("thread-persona-panel")).toBeVisible();
+  expect(await page.getByTestId("thread-persona-panel").evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
+  await expect(page.getByTestId("bot-settings-home-avatar")).toBeVisible();
+  await page.getByTestId("bot-settings-nav-profile").click();
   await expect(page.getByTestId("bot-edit-name")).toHaveValue("Helper Bot");
-  await expect(page.getByTestId("bot-edit-save")).toBeVisible();
+  const nameField = page.getByTestId("bot-edit-name");
+  await nameField.fill("Helper Bot Two");
+  await nameField.blur();
+  await expect(page.getByTestId("bot-settings-save-status")).toContainText("Saved");
+  await expect(page.getByTestId("bot-edit-save")).toHaveCount(0);
 });

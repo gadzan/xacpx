@@ -1,23 +1,48 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Bot, FolderPlus, Power, Trash2, X } from "lucide-vue-next";
-import type { Thread, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
+import { ArrowLeft, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
+import type { JsonValue, Thread, ThreadEvent, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { extractEffortOptions } from "../thread/capabilities";
-import { threadSettings, rememberThreadAvatar, type BotAvatarState } from "../lib/bot-avatar-state";
+import { avatarForThread, rememberThreadAvatar, threadSettings, type BotAvatarState } from "../lib/bot-avatar-state";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
-import { avatarForThread } from "../lib/bot-avatar-state";
 import {
   allocateBotWorkspace,
   botDisabled,
+  botLinkedWorkspaces,
   botStarterPrompts,
   setBotDisabled,
   updateBot,
 } from "../lib/bot-group-api";
-import BotAvatarEditor from "./BotAvatarEditor.vue";
-import AgentPicker from "./AgentPicker.vue";
-import ModelPicker from "./ModelPicker.vue";
+import PluginSlot from "../thread/PluginSlot.vue";
+import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
+import BotAvatar from "./BotAvatar.vue";
+import BotLifecycleCard from "./bot-settings/BotLifecycleCard.vue";
+import BotModelSubpage from "./bot-settings/BotModelSubpage.vue";
+import BotPersonalitySubpage from "./bot-settings/BotPersonalitySubpage.vue";
+import BotProfileSubpage from "./bot-settings/BotProfileSubpage.vue";
+import BotSettingsSaveStatus from "./bot-settings/BotSettingsSaveStatus.vue";
+import BotWorkspaceSubpage from "./bot-settings/BotWorkspaceSubpage.vue";
+import { botSettingsText, type BotSettingsTextKey } from "./bot-settings/labels";
+import "./bot-settings/styles.css";
+
+type SettingsPage = "home" | "profile" | "personality" | "model" | "workspace";
+type SaveStatus = "idle" | "saving" | "saved" | "error";
+
+interface SettingsPayload {
+  name: string;
+  persona: string;
+  instructions: string;
+  starterPrompts: string[];
+  linkedWorkspaces: string[];
+  avatar: BotAvatarConfig | null;
+  agent?: string;
+  model?: string;
+  effort?: string;
+}
+
+const TEXT_DEBOUNCE_MS = 600;
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -34,15 +59,28 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale: i18nLocale } = useI18n();
+const locale = computed(() => props.locale ?? i18nLocale.value);
+const text = (key: BotSettingsTextKey) => botSettingsText(locale.value, key);
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
+const hasPluginSections = computed(() => {
+  void pluginHost?.revision.value;
+  return pluginHost?.hasOverride("bot.settings.sections") ?? false;
+});
+
+const page = ref<SettingsPage>("home");
+const pageBack = ref<HTMLButtonElement | null>(null);
 const name = ref("");
 const persona = ref("");
 const instructions = ref("");
-const starterText = ref("");
+const starters = ref<string[]>([]);
+const linked = ref<string[]>([]);
 const avatar = ref<BotAvatarConfig | undefined>();
 const agent = ref("");
 const model = ref("");
 const effort = ref("");
 const avatarPreviewState = ref<BotAvatarState>("idle");
+const saveStatus = ref<SaveStatus>("idle");
+const saveError = ref("");
 const busy = ref(false);
 const loadingRuntime = ref(false);
 const refreshingModels = ref(false);
@@ -50,35 +88,70 @@ const error = ref("");
 const notice = ref("");
 const workspaceLabel = ref("");
 const dedicatedWorkspace = ref(false);
-let syncingDraft = false;
-let epoch = 0;
+const disabledState = ref(false);
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let inFlight: Promise<void> | null = null;
+let composing = false;
+let baselineKey = "";
+const savedName = ref("");
+let runtimeEpoch = 0;
 let disposed = false;
 
-const disabled = computed(() => botDisabled(props.thread, props.events ?? []));
 const models = computed(() => props.store.modelsFor(props.scope));
 const modelsLoading = computed(() => props.store.data.runtimes[props.store.executionInstanceIdFor(props.scope)]?.modelsLoading ?? false);
-const agents = computed(() => props.store.remoteAgentsFor(props.store.executionInstanceIdFor(props.scope)));
-const agentOptions = computed(() => agents.value.map((entry) => ({
+const agents = computed(() => props.store.remoteAgentsFor(props.store.executionInstanceIdFor(props.scope)).map((entry) => ({
   ...entry,
   name: entry.name,
   driver: entry.driver,
 })));
 const efforts = computed(() => extractEffortOptions(props.store.capabilitiesFor(props.scope)?.efforts));
-const existingPrompts = computed(() => botStarterPrompts(props.thread, props.events ?? []));
+const projects = computed<Workspace[]>(() => props.store.workspacesFor(props.scope).filter((workspace) => workspace.kind !== "dedicated"));
+const nameInvalid = computed(() => !name.value.trim());
+const displayName = computed(() => name.value.trim() || savedName.value);
+const pageTitle = computed(() => page.value === "home" ? text("settings") : text(page.value));
+const navRows = computed(() => [
+  { id: "profile" as const, icon: UserRound, title: text("profile"), summary: persona.value.trim() || text("profileSummary") },
+  { id: "personality" as const, icon: MessageSquareText, title: text("personality"), summary: `${starters.value.length}/6 · ${text("personalitySummary")}` },
+  { id: "model" as const, icon: Cpu, title: text("model"), summary: [agent.value, model.value, effort.value].filter(Boolean).join(" · ") || text("modelSummary") },
+  { id: "workspace" as const, icon: FolderGit2, title: text("workspace"), summary: `${linked.value.length} · ${text("workspaceSummary")}` },
+]);
+
+function payload(): SettingsPayload {
+  return {
+    name: name.value.trim(),
+    persona: persona.value,
+    instructions: instructions.value,
+    starterPrompts: starters.value.map((entry) => entry.trim()).filter(Boolean).slice(0, 6),
+    linkedWorkspaces: [...linked.value],
+    avatar: avatar.value ? { ...avatar.value } : null,
+    ...(agent.value ? { agent: agent.value } : {}),
+    ...(model.value ? { model: model.value } : {}),
+    ...(effort.value ? { effort: effort.value } : {}),
+  };
+}
+
+function clearSaveTimer(): void {
+  if (saveTimer === null) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+}
 
 function syncDraft(): void {
-  syncingDraft = true;
+  clearSaveTimer();
+  composing = false;
   const settings = threadSettings(props.thread, props.events ?? []);
   name.value = props.thread.title ?? "";
   persona.value = typeof settings.persona === "string" ? settings.persona : "";
   instructions.value = typeof settings.instructions === "string" ? settings.instructions : "";
-  const prompts = existingPrompts.value;
-  starterText.value = prompts.map((entry) => entry.prompt).join("\n");
+  starters.value = botStarterPrompts(props.thread, props.events ?? []).map((entry) => entry.prompt);
+  linked.value = botLinkedWorkspaces(props.thread, props.events ?? []);
   avatar.value = avatarForThread(props.thread, props.events ?? []);
   avatarPreviewState.value = "idle";
   agent.value = props.thread.switchTarget?.agent ?? props.thread.executionDriver ?? "";
   model.value = props.thread.switchTarget?.model ?? "";
   effort.value = props.thread.switchTarget?.effort ?? "";
+  disabledState.value = botDisabled(props.thread, props.events ?? []);
   workspaceLabel.value = props.store.workspacesFor(props.scope).find((entry) => entry.id === props.thread.workspaceId)?.name
     ?? props.thread.workspaceId
     ?? "";
@@ -91,28 +164,34 @@ function syncDraft(): void {
     || settings.dedicatedWorkspace === true
     || (typeof settings.workspace === "object" && settings.workspace !== null
       && (settings.workspace as { managed?: unknown }).managed === true);
+  const initial = payload();
+  savedName.value = initial.name;
+  baselineKey = JSON.stringify(initial);
+  saveStatus.value = "idle";
+  saveError.value = "";
   error.value = "";
   notice.value = "";
-  syncingDraft = false;
 }
 
 async function loadRuntime(): Promise<void> {
-  const current = ++epoch;
+  const current = ++runtimeEpoch;
   loadingRuntime.value = true;
   try {
-    await props.store.loadRemoteAgents(props.store.executionInstanceIdFor(props.scope)).catch(() => []);
+    await Promise.all([
+      props.store.loadRemoteAgents(props.store.executionInstanceIdFor(props.scope)).catch(() => []),
+      props.store.loadWorkspaces(props.scope).catch(() => []),
+    ]);
     if (!agent.value || !props.thread.workspaceId) return;
     await Promise.allSettled([
       props.store.loadModels(props.scope, { agent: agent.value, workspace: props.thread.workspaceId }),
       props.store.loadCapabilities(props.scope, { agent: agent.value, workspace: props.thread.workspaceId }),
     ]);
   } finally {
-    if (current === epoch && !disposed) loadingRuntime.value = false;
+    if (current === runtimeEpoch && !disposed) loadingRuntime.value = false;
   }
 }
 
-/** Live re-probe for this Bot's current agent + workspace, keeping what is
- *  already on screen while it runs. */
+/** Live re-probe for this Bot's current agent + workspace, keeping what is already on screen. */
 async function refreshModels(): Promise<void> {
   if (!agent.value || !props.thread.workspaceId) return;
   refreshingModels.value = true;
@@ -130,105 +209,171 @@ async function refreshModels(): Promise<void> {
   }
 }
 
-onMounted(() => {
-  syncDraft();
-  void loadRuntime();
-});
-onBeforeUnmount(() => {
-  disposed = true;
-  epoch += 1;
-});
-watch(() => [props.scope.instanceId, props.scope.threadId], () => {
-  syncDraft();
-  void loadRuntime();
-});
-watch(agent, (next, previous) => {
-  if (syncingDraft || !next || next === previous) return;
+function onAgentChange(): void {
   model.value = "";
   effort.value = "";
-  void props.store.loadModels(props.scope, { agent: next, workspace: props.thread.workspaceId })
-    .catch(() => []);
-  void props.store.loadCapabilities(props.scope, { agent: next, workspace: props.thread.workspaceId })
-    .catch(() => undefined);
-}, { flush: "sync" });
+  if (agent.value) {
+    void props.store.loadModels(props.scope, { agent: agent.value, workspace: props.thread.workspaceId }).catch(() => []);
+    void props.store.loadCapabilities(props.scope, { agent: agent.value, workspace: props.thread.workspaceId }).catch(() => undefined);
+  }
+  void flush();
+}
 
-async function syncSwitchTarget(thread: Thread): Promise<Thread> {
+function scheduleSave(delay: number): void {
+  if (composing) return;
+  clearSaveTimer();
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    void flush();
+  }, delay);
+}
+
+async function syncSwitchTarget(thread: Thread, next: SettingsPayload): Promise<Thread> {
   const currentAgent = thread.switchTarget?.agent ?? thread.executionDriver;
-  const nextAgent = agent.value || currentAgent || "";
+  const nextAgent = next.agent || currentAgent || "";
   if (!nextAgent) return thread;
   const changed = nextAgent !== currentAgent
-    || (model.value || undefined) !== thread.switchTarget?.model
-    || (effort.value || undefined) !== thread.switchTarget?.effort;
+    || next.model !== thread.switchTarget?.model
+    || next.effort !== thread.switchTarget?.effort;
   if (!changed) return thread;
   const executionInstanceId = thread.switchTarget?.executionInstanceId ?? thread.executionInstanceId;
   return props.store.switchSet(props.scope, {
     agent: nextAgent,
-    ...(model.value ? { model: model.value } : {}),
-    ...(effort.value ? { effort: effort.value } : {}),
+    ...(next.model ? { model: next.model } : {}),
+    ...(next.effort ? { effort: next.effort } : {}),
     ...(executionInstanceId ? { executionInstanceId } : {}),
   }, thread.revision);
 }
 
-async function save(): Promise<void> {
-  const title = name.value.trim();
-  if (!title) {
-    error.value = t("bot.validation.nameRequired");
-    return;
-  }
-  busy.value = true;
-  error.value = "";
-  notice.value = "";
-  const starterPrompts = starterText.value.split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 6);
-  const patch = {
+async function persist(next: SettingsPayload): Promise<Thread> {
+  const result = await updateBot(props.store, {
     instanceId: props.scope.instanceId,
     threadId: props.scope.threadId,
-    name: title,
-    avatar: avatar.value ? { ...avatar.value } : null,
-    persona: persona.value,
-    instructions: instructions.value,
-    agent: agent.value || undefined,
-    model: model.value || undefined,
-    effort: effort.value || undefined,
-    starterPrompts,
-  };
-  try {
-    const result = await updateBot(props.store, patch);
-    if (!result.ok && !result.unavailable) throw new Error(result.message);
-    let thread: Thread;
-    if (!result.ok) {
-      // Core fallback: settings merge on the Thread, then the documented
-      // switch RPC for the next turn's agent/model/effort.
-      const updated = await props.store.updateThread(props.scope, {
-        title,
-        settings: {
-          persona: persona.value,
-          instructions: instructions.value,
-          avatar: avatar.value ? { ...avatar.value } : null,
-          starterPrompts: starterPrompts.map((prompt) => ({ prompt })),
-        },
-      });
-      thread = await syncSwitchTarget(updated);
-    } else {
-      // The lifecycle plugin writes the Bot profile, but the Thread's
-      // switchTarget still decides which agent/model the next turn runs.
-      thread = await syncSwitchTarget(await props.store.loadThread(props.scope));
+    name: next.name,
+    avatar: next.avatar,
+    persona: next.persona,
+    instructions: next.instructions,
+    agent: next.agent,
+    model: next.model,
+    effort: next.effort,
+    starterPrompts: next.starterPrompts,
+    linkedWorkspaces: next.linkedWorkspaces,
+  });
+  if (!result.ok && !result.unavailable) throw new Error(result.message);
+  let thread: Thread;
+  if (!result.ok) {
+    // Core fallback: settings merge on the Thread, then the documented switch RPC
+    // for the next turn's agent/model/effort.
+    const updated = await props.store.updateThread(props.scope, {
+      title: next.name,
+      settings: {
+        persona: next.persona,
+        instructions: next.instructions,
+        avatar: next.avatar ? { ...next.avatar } as unknown as JsonValue : null,
+        starterPrompts: next.starterPrompts.map((prompt) => ({ prompt })),
+        linkedWorkspaces: next.linkedWorkspaces,
+      },
+    });
+    thread = await syncSwitchTarget(updated, next);
+    notice.value = t("bot.fields.coreFallbackNotice");
+  } else {
+    // The lifecycle plugin writes the Bot profile; the Thread switchTarget still
+    // decides which agent/model the next turn runs.
+    thread = await syncSwitchTarget(await props.store.loadThread(props.scope), next);
+    notice.value = "";
+  }
+  rememberThreadAvatar(thread.id, next.avatar ?? undefined, thread.revision);
+  return thread;
+}
+
+function isDirty(): boolean {
+  return JSON.stringify(payload()) !== baselineKey;
+}
+
+/** Commit the current draft now. Edits made while a request is in flight are saved next. */
+async function flush(): Promise<void> {
+  clearSaveTimer();
+  if (composing) return;
+  while (true) {
+    if (inFlight) {
+      await inFlight;
+      if (saveStatus.value === "error") return;
+      continue;
     }
-    rememberThreadAvatar(thread.id, avatar.value, thread.revision);
-    emit("saved", thread);
-    if (!result.ok) notice.value = t("bot.fields.coreFallbackNotice");
-  } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    busy.value = false;
+    if (composing) return;
+    const next = payload();
+    if (!next.name) return;
+    const key = JSON.stringify(next);
+    if (key === baselineKey) return;
+    const run = async (): Promise<void> => {
+      saveStatus.value = "saving";
+      saveError.value = "";
+      try {
+        const thread = await persist(next);
+        baselineKey = key;
+        savedName.value = next.name;
+        saveStatus.value = "saved";
+        emit("saved", thread);
+      } catch (cause) {
+        clearSaveTimer();
+        saveStatus.value = "error";
+        const message = cause instanceof Error ? cause.message : String(cause);
+        saveError.value = message ? `${text("saveFailed")} ${message}` : text("saveFailed");
+      }
+    };
+    inFlight = run().finally(() => {
+      inFlight = null;
+    });
+    await inFlight;
+    if (saveStatus.value === "error") return;
   }
 }
 
+async function canLeave(): Promise<boolean> {
+  if (composing) return false;
+  await flush();
+  return !isDirty() || nameInvalid.value;
+}
+
+async function showPage(next: SettingsPage): Promise<void> {
+  if (next === page.value || !(await canLeave())) return;
+  page.value = next;
+  await nextTick();
+  pageBack.value?.focus();
+}
+
+function goHome(): void {
+  void showPage("home");
+}
+
+async function close(): Promise<void> {
+  if (await canLeave()) emit("close");
+}
+
+function onText(): void {
+  scheduleSave(TEXT_DEBOUNCE_MS);
+}
+
+function onInstant(): void {
+  void flush();
+}
+
+function onComposing(active: boolean): void {
+  composing = active;
+  if (active) clearSaveTimer();
+}
+
+function onBlur(): void {
+  if (nameInvalid.value) name.value = savedName.value;
+  void flush();
+}
+
 async function toggleDisabled(): Promise<void> {
-  if (busy.value) return;
+  if (busy.value || !(await canLeave())) return;
   busy.value = true;
   error.value = "";
   notice.value = "";
-  const next = !disabled.value;
+  const next = !disabledState.value;
   try {
     const result = await setBotDisabled(props.store, {
       instanceId: props.scope.instanceId,
@@ -236,12 +381,11 @@ async function toggleDisabled(): Promise<void> {
       disabled: next,
     });
     if (!result.ok && !result.unavailable) throw new Error(result.message);
-    if (!result.ok) {
-      await props.store.updateThread(props.scope, { settings: { botDisabled: next, disabled: next } });
-    }
+    if (!result.ok) await props.store.updateThread(props.scope, { settings: { botDisabled: next, disabled: next } });
     await props.store.loadThread(props.scope);
+    disabledState.value = next;
     emit("disabled-changed", next);
-    notice.value = next ? t("bot.lifecycle.disabled", { name: name.value }) : t("bot.lifecycle.enabled", { name: name.value });
+    notice.value = next ? t("bot.lifecycle.disabled", { name: displayName.value }) : t("bot.lifecycle.enabled", { name: displayName.value });
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -249,8 +393,12 @@ async function toggleDisabled(): Promise<void> {
   }
 }
 
+async function remove(): Promise<void> {
+  if (await canLeave()) emit("remove");
+}
+
 async function allocateWorkspace(): Promise<void> {
-  if (busy.value || dedicatedWorkspace.value) return;
+  if (busy.value || dedicatedWorkspace.value || !(await canLeave())) return;
   busy.value = true;
   error.value = "";
   try {
@@ -269,164 +417,161 @@ async function allocateWorkspace(): Promise<void> {
     busy.value = false;
   }
 }
+
+onMounted(() => {
+  syncDraft();
+  void loadRuntime();
+});
+onBeforeUnmount(() => {
+  if (!composing) void flush();
+  disposed = true;
+  runtimeEpoch += 1;
+});
+watch(() => [props.scope.instanceId, props.scope.threadId], async () => {
+  if (!(await canLeave())) return;
+  page.value = "home";
+  syncDraft();
+  void loadRuntime();
+});
 </script>
 
 <template>
   <aside class="bot-edit-panel" data-test="thread-persona-panel">
     <header class="bot-edit-header">
-      <div>
-        <p class="bot-edit-eyebrow">{{ t('bot.groups.identity') }}</p>
-        <h2>{{ t('bot.dialog.editTitle') }}</h2>
+      <div class="bot-edit-title">
+        <button v-if="page !== 'home'" ref="pageBack" type="button" class="bot-edit-icon" data-test="bot-settings-back" :aria-label="text('back')" @click="goHome">
+          <ArrowLeft :size="17" />
+        </button>
+        <h2>{{ pageTitle }}</h2>
       </div>
-      <button type="button" class="bot-edit-icon" data-test="bot-edit-close" :aria-label="t('common.close')" @click="emit('close')"><X :size="16" /></button>
+      <div class="bot-edit-header-actions">
+        <BotSettingsSaveStatus :status="saveStatus" :error="saveError" :locale="locale" @retry="flush" />
+        <button type="button" class="bot-edit-icon" data-test="bot-edit-close" :aria-label="text('close')" @click="close">
+          <X :size="16" />
+        </button>
+      </div>
     </header>
 
-    <p v-if="disabled" class="bot-edit-banner" data-test="bot-edit-disabled-banner">{{ t('bot.prompt.botDisabledWarning') }}</p>
+    <p v-if="disabledState" class="bot-edit-banner" data-test="bot-edit-disabled-banner">{{ t('bot.prompt.botDisabledWarning') }}</p>
 
-    <form class="bot-edit-form" @submit.prevent="save">
-      <section class="bot-edit-section">
-        <h3>{{ t('bot.groups.identity') }}</h3>
-        <label class="bot-edit-field">
-          <span>{{ t('bot.fields.name') }}</span>
-          <input v-model="name" data-test="bot-edit-name" maxlength="500" :placeholder="t('bot.fields.namePlaceholder')" />
-        </label>
-        <label class="bot-edit-field">
-          <span>{{ t('bot.fields.role') }}</span>
-          <input v-model="persona" data-test="bot-edit-persona" :placeholder="t('bot.fields.rolePlaceholder')" />
-        </label>
-        <div class="bot-edit-field" data-test="bot-edit-avatar">
-          <span>{{ t('bot.avatar.appearanceTitle') }}</span>
-          <BotAvatarEditor
-            v-model="avatar"
-            :driver="store.driverFor(scope)"
-            :name="name || thread.title"
-            :preview-state="avatarPreviewState"
-            @update:preview-state="avatarPreviewState = $event"
-          />
-        </div>
-      </section>
-
-      <section class="bot-edit-section">
-        <h3>{{ t('bot.groups.knows') }}</h3>
-        <label class="bot-edit-field">
-          <span>{{ t('bot.fields.instructions') }}</span>
-          <textarea v-model="instructions" data-test="bot-edit-instructions" rows="4" :placeholder="t('bot.fields.instructionsPlaceholder')" />
-          <small>{{ t('bot.fields.instructionsHint') }}</small>
-        </label>
-      </section>
-
-      <section class="bot-edit-section">
-        <h3>{{ t('bot.starters.title') }}</h3>
-        <label class="bot-edit-field">
-          <span>{{ t('bot.starters.hint') }}</span>
-          <textarea v-model="starterText" data-test="bot-edit-starters" rows="3" :placeholder="t('bot.starters.placeholder')" />
-        </label>
-      </section>
-
-      <section class="bot-edit-section">
-        <h3>{{ t('bot.groups.does') }}</h3>
-        <div class="bot-edit-field">
-          <span>{{ t('bot.fields.agent') }}</span>
-          <AgentPicker
-            v-model="agent"
-            :agents="agentOptions"
-            :loading="loadingRuntime"
-            data-test="bot-edit-agent"
-            :locale="locale ?? i18nLocale"
-          />
-        </div>
-        <div class="bot-edit-field-grid">
-          <div class="bot-edit-field">
-            <span>{{ t('bot.fields.model') }}</span>
-            <ModelPicker
-              v-model="model"
-              :models="models"
-              :loading="modelsLoading"
-              :refreshing="refreshingModels"
-              :disabled="!agent"
-              data-test="bot-edit-model"
-              :locale="locale ?? i18nLocale"
-              @refresh="refreshModels"
-            />
-          </div>
-          <label v-if="efforts.length" class="bot-edit-field">
-            <span>{{ t('bot.fields.effort') }}</span>
-            <select v-model="effort" data-test="bot-edit-effort">
-              <option value="">{{ t('bot.fields.effortDefault') }}</option>
-              <option v-for="value in efforts" :key="value" :value="value">{{ value }}</option>
-            </select>
-          </label>
-        </div>
-        <div class="bot-edit-workspace" data-test="bot-edit-workspace">
-          <span>{{ t('bot.fields.workspace') }}</span>
-          <strong>{{ workspaceLabel || t('bot.fields.workspaceMissing') }}</strong>
-          <button v-if="!dedicatedWorkspace" type="button" class="bot-edit-secondary" :disabled="busy" @click="allocateWorkspace">
-            <FolderPlus :size="14" />{{ t('bot.fields.dedicatedWorkspace') }}
+    <div class="bot-edit-body">
+      <template v-if="page === 'home'">
+        <section class="bot-settings-hero">
+          <button type="button" class="bot-settings-hero-avatar" data-test="bot-settings-home-avatar" :aria-label="text('profile')" @click="showPage('profile')">
+            <BotAvatar :avatar="avatar" :driver="store.driverFor(scope)" :name="displayName" :size="88" :state="avatarPreviewState" />
           </button>
-        </div>
-        <p class="bot-edit-hint">{{ t('bot.fields.dedicatedWorkspaceHint') }}</p>
-      </section>
+          <h3>{{ displayName || text('profile') }}</h3>
+          <span class="bot-settings-status" :class="{ 'is-disabled': disabledState }" data-test="bot-settings-status">
+            {{ disabledState ? text('disabled') : text('running') }}
+          </span>
+        </section>
+
+        <nav class="bot-settings-nav" :aria-label="text('settings')">
+          <button v-for="row in navRows" :key="row.id" type="button" :data-test="`bot-settings-nav-${row.id}`" @click="showPage(row.id)">
+            <component :is="row.icon" :size="18" aria-hidden="true" />
+            <span class="bot-settings-nav-copy">
+              <strong>{{ row.title }}</strong>
+              <small>{{ row.summary }}</small>
+            </span>
+            <ChevronRight :size="15" aria-hidden="true" />
+          </button>
+        </nav>
+
+        <section v-if="hasPluginSections" class="bot-settings-plugins" data-test="bot-settings-plugin-sections">
+          <h3>{{ text('pluginSections') }}</h3>
+          <PluginSlot name="bot.settings.sections" :context="{ scope, thread, page, linkedWorkspaces: linked }" :context-key="`${page}:${linked.join(',')}`" />
+        </section>
+
+        <BotLifecycleCard :disabled="disabledState" :busy="busy" :locale="locale" @toggle="toggleDisabled" @remove="remove" />
+      </template>
+
+      <BotProfileSubpage
+        v-else-if="page === 'profile'"
+        v-model:name="name"
+        v-model:persona="persona"
+        v-model:avatar="avatar"
+        :driver="store.driverFor(scope)"
+        :locale="locale"
+        :name-error="nameInvalid"
+        :preview-state="avatarPreviewState"
+        @text="onText"
+        @instant="onInstant"
+        @blur="onBlur"
+        @composing="onComposing"
+        @update:preview-state="avatarPreviewState = $event"
+      />
+      <BotPersonalitySubpage
+        v-else-if="page === 'personality'"
+        v-model:instructions="instructions"
+        v-model:starters="starters"
+        :locale="locale"
+        @text="onText"
+        @instant="onInstant"
+        @blur="onBlur"
+        @composing="onComposing"
+      />
+      <BotModelSubpage
+        v-else-if="page === 'model'"
+        v-model:agent="agent"
+        v-model:model="model"
+        v-model:effort="effort"
+        :agents="agents"
+        :models="models"
+        :efforts="efforts"
+        :loading-agents="loadingRuntime"
+        :loading-models="modelsLoading"
+        :refreshing="refreshingModels"
+        :locale="locale"
+        @agent="onAgentChange"
+        @change="onInstant"
+        @refresh="refreshModels"
+      />
+      <BotWorkspaceSubpage
+        v-else
+        v-model:linked="linked"
+        :projects="projects"
+        :workspace-label="workspaceLabel"
+        :dedicated="dedicatedWorkspace"
+        :busy="busy"
+        :locale="locale"
+        @change="onInstant"
+        @create-workspace="allocateWorkspace"
+      />
 
       <p v-if="error" class="bot-edit-error" role="alert" data-test="bot-edit-error">{{ error }}</p>
       <p v-if="notice" class="bot-edit-notice" data-test="bot-edit-notice">{{ notice }}</p>
-
-      <footer class="bot-edit-actions">
-        <button type="submit" class="bot-edit-primary" data-test="bot-edit-save" :disabled="busy || !name.trim()">
-          {{ busy ? t('common.loading') : t('common.save') }}
-        </button>
-        <button type="button" class="bot-edit-secondary" data-test="bot-edit-disable" :disabled="busy" @click="toggleDisabled">
-          <Power :size="14" />{{ disabled ? t('bot.actions.enable') : t('bot.actions.disable') }}
-        </button>
-        <button type="button" class="bot-edit-danger" data-test="bot-edit-remove" :disabled="busy" @click="emit('remove')">
-          <Trash2 :size="14" />{{ t('bot.actions.delete') }}
-        </button>
-      </footer>
-    </form>
+    </div>
   </aside>
 </template>
 
 <style scoped>
-.bot-edit-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 0.875rem;
-  max-height: min(70vh, 44rem);
-  overflow: auto;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 74%, var(--bg));
-  padding: 0.875rem 1rem 1rem;
-}
-.bot-edit-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
-.bot-edit-header h2 { margin: 0.125rem 0 0; font-size: 1rem; }
-.bot-edit-eyebrow { margin: 0; color: var(--accent); font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.055em; text-transform: uppercase; }
-.bot-edit-icon { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-muted); cursor: pointer; }
+.bot-edit-panel { display: flex; flex-direction: column; max-height: min(70vh, 44rem); overflow: hidden; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--surface) 74%, var(--bg)); }
+.bot-edit-header { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 3.5rem; padding: 0.5rem 0.75rem 0.5rem 1rem; }
+.bot-edit-title, .bot-edit-header-actions { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.bot-edit-title h2 { margin: 0; overflow: hidden; font-size: 0.9375rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bot-edit-icon { display: grid; flex: none; place-items: center; width: 2.75rem; height: 2.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .bot-edit-icon:hover { background: color-mix(in srgb, var(--fg) 7%, transparent); color: var(--fg); }
-.bot-edit-banner { margin: 0; border: 1px solid color-mix(in srgb, var(--warning, #b7791f) 35%, var(--border)); border-radius: 0.625rem; background: color-mix(in srgb, var(--warning, #b7791f) 9%, transparent); padding: 0.5rem 0.625rem; font-size: 0.75rem; }
-.bot-edit-form { display: grid; gap: 0.875rem; }
-.bot-edit-section { display: grid; gap: 0.625rem; }
-.bot-edit-section h3 { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; }
-.bot-edit-field { display: grid; gap: 0.3125rem; min-width: 0; color: var(--fg-muted); font-size: 0.75rem; }
-.bot-edit-field-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 0.625rem; }
-.bot-edit-field input, .bot-edit-field textarea, .bot-edit-field select {
-  width: 100%; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg);
-  padding: 0.4375rem 0.5625rem; font: inherit; font-size: 0.8125rem;
-}
-.bot-edit-field small { color: var(--fg-subtle); font-size: 0.6875rem; }
-.bot-edit-workspace { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; color: var(--fg-muted); font-size: 0.75rem; }
-.bot-edit-workspace strong { color: var(--fg); font-weight: 550; overflow-wrap: anywhere; }
-.bot-edit-hint { margin: 0; color: var(--fg-subtle); font-size: 0.6875rem; }
-.bot-edit-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding-top: 0.125rem; }
-.bot-edit-actions button { display: inline-flex; align-items: center; gap: 0.3125rem; min-height: 2rem; border-radius: 0.5rem; padding: 0 0.75rem; font: inherit; font-size: 0.75rem; cursor: pointer; }
-.bot-edit-primary { border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg, #fff); }
-.bot-edit-primary:disabled { opacity: 0.55; cursor: default; }
-.bot-edit-secondary { border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
-.bot-edit-secondary:hover { border-color: var(--accent); }
-.bot-edit-danger { margin-left: auto; border: 1px solid transparent; background: transparent; color: var(--danger); }
-.bot-edit-danger:hover { border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger) 7%, transparent); }
+.bot-edit-banner { flex: none; margin: 0 1rem 0.75rem; border: 1px solid color-mix(in srgb, var(--warning, #b7791f) 35%, var(--border)); border-radius: 0.625rem; background: color-mix(in srgb, var(--warning, #b7791f) 9%, transparent); padding: 0.5rem 0.625rem; font-size: 0.75rem; }
+.bot-edit-body { display: grid; grid-auto-rows: max-content; align-content: start; gap: 1rem; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0.25rem 1rem 1.25rem; }
+.bot-settings-hero { display: flex; flex-direction: column; align-items: center; gap: 0.375rem; padding: 0.5rem 0 0.25rem; text-align: center; }
+.bot-settings-hero-avatar { display: grid; place-items: center; min-width: 2.75rem; min-height: 2.75rem; border: 0; border-radius: 999px; background: transparent; cursor: pointer; }
+.bot-settings-hero-avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.bot-settings-hero h3 { max-width: 100%; margin: 0; overflow-wrap: anywhere; font-size: 1.125rem; font-weight: 600; }
+.bot-settings-status { border-radius: 999px; background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); padding: 0.1875rem 0.5625rem; color: var(--success, #2f855a); font-size: 0.6875rem; font-weight: 600; }
+.bot-settings-status.is-disabled { background: color-mix(in srgb, var(--warning, #b7791f) 12%, transparent); color: var(--warning, #b7791f); }
+.bot-settings-nav { overflow: hidden; border: 1px solid var(--hairline); border-radius: 0.875rem; background: var(--raised); }
+.bot-settings-nav button { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 1rem; align-items: center; gap: 0.75rem; width: 100%; min-height: 3.25rem; border: 0; border-bottom: 1px solid var(--hairline); background: transparent; padding: 0.625rem 0.875rem; color: var(--fg-muted); text-align: left; cursor: pointer; }
+.bot-settings-nav button:last-child { border-bottom: 0; }
+.bot-settings-nav button:hover { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
+.bot-settings-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bot-settings-nav-copy { display: grid; gap: 0.125rem; min-width: 0; }
+.bot-settings-nav strong { color: var(--fg); font-size: 0.8125rem; font-weight: 550; }
+.bot-settings-nav small { overflow: hidden; color: var(--fg-subtle); font-size: 0.6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.bot-settings-plugins { display: grid; gap: 0.5rem; }
+.bot-settings-plugins > h3 { margin: 0; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; }
 .bot-edit-error { margin: 0; border-radius: 0.5rem; background: color-mix(in srgb, var(--danger) 9%, transparent); padding: 0.5rem 0.625rem; color: var(--danger); font-size: 0.75rem; }
 .bot-edit-notice { margin: 0; color: var(--fg-muted); font-size: 0.75rem; }
-@media (max-width: 600px) {
-  .bot-edit-field-grid { grid-template-columns: 1fr; }
-  .bot-edit-danger { margin-left: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .bot-edit-icon, .bot-settings-nav button { transition: none; }
 }
 </style>

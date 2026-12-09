@@ -130,6 +130,8 @@ export interface BotUpdateInput {
   model?: string;
   effort?: string;
   starterPrompts?: string[];
+  /** Public registered workspaces this Bot may reference on demand. */
+  linkedWorkspaces?: string[];
 }
 
 export function updateBot(caller: PluginRpcCaller, input: BotUpdateInput): Promise<PluginApiResult<{ bot: unknown }>> {
@@ -308,6 +310,13 @@ export function botStarterPrompts(thread: Thread, events: readonly ThreadEvent[]
     if (prompts.length >= 6) break;
   }
   return prompts;
+}
+
+/** Workspace ids this Bot may reference. Dedicated Bot workspaces are never linked projects. */
+export function botLinkedWorkspaces(thread: Thread, events: readonly ThreadEvent[] = []): string[] {
+  const raw = settingsOf(thread, events).linkedWorkspaces;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "").map((entry) => entry.trim()))];
 }
 
 export function groupDescription(thread: Thread, events: readonly ThreadEvent[] = []): string {
