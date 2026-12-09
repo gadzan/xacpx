@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowUpRight, LoaderCircle, Sparkles } from "lucide-vue-next";
 import type { Thread, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
@@ -82,9 +82,20 @@ function choose(prompt: string): void {
   emit("starter", prompt);
 }
 
-onBeforeUnmount(() => {
-  if (lockedUntilTimer.value !== null) clearTimeout(lockedUntilTimer.value);
+function clearLock(): void {
+  if (lockedUntilTimer.value !== null) {
+    clearTimeout(lockedUntilTimer.value);
+    lockedUntilTimer.value = null;
+  }
+  sendingPrompt.value = null;
+}
+
+watch(() => props.thread.id, () => {
+  clearLock();
+  quickOpen.value = false;
 });
+
+onBeforeUnmount(clearLock);
 </script>
 
 <template>

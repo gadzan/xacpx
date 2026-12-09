@@ -187,8 +187,12 @@ describe("Bot glance", () => {
     expect(wrapper.emitted("persona")).toBeTruthy();
   });
 
-  it("offers a new-topic shortcut when a Bot has none, and hides on Escape or an outside press", async () => {
-    const { store } = engineWith({ "plugin.topics.list": () => ({ topics: [] }) });
+  it("creates and opens a new topic from the glance shortcut, and hides on Escape or an outside press", async () => {
+    const createdTopic = makeThread({ id: "topic-new", kind: "topic", parentThreadId: "bot-1", title: "New topic" });
+    const { fake, store } = engineWith({
+      "plugin.topics.list": () => ({ topics: [] }),
+      "plugin.topic.create": () => ({ thread: createdTopic }),
+    });
     const wrapper = track(mount(ThreadHeader, {
       props: { scope, store, thread: botThread(), adapter: adapterFor("direct") },
     }));
@@ -200,7 +204,10 @@ describe("Bot glance", () => {
     expect(panel.querySelector('[data-test="bot-glance-outputs"]')).toBeNull();
 
     (panel.querySelector('[data-test="bot-glance-new-topic"]') as HTMLButtonElement).click();
-    expect(wrapper.emitted("topic")).toBeTruthy();
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "plugin.topic.create")).toBe(true);
+    expect(wrapper.emitted("open")?.[0]).toEqual([{ instanceId: "i1", threadId: "topic-new" }]);
+    expect(document.querySelector('[data-test="bot-glance-popover"]')).toBeNull();
     await nextTick();
 
     await wrapper.get('[data-test="bot-glance-button"]').trigger("click");

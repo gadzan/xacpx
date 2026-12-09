@@ -6,7 +6,7 @@ import type { ThreadEngine, ThreadScope } from "../thread/store";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import { resolveThreadLocale } from "../thread/text";
-import { listTopics, pluginApiUnavailable, type TopicSummary } from "../lib/topic-worktree-trace-api";
+import { createTopic as createTopicRpc, listTopics, pluginApiUnavailable, type TopicSummary } from "../lib/topic-worktree-trace-api";
 import { glanceEnvironment, glanceOutputs, type GlanceOutput } from "./bot-glance";
 import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
@@ -179,9 +179,29 @@ function openSettings(): void {
   emit("persona");
 }
 
-function newTopic(): void {
-  hide();
-  emit("topic");
+const creatingTopic = ref(false);
+
+async function newTopic(): Promise<void> {
+  if (creatingTopic.value) return;
+  creatingTopic.value = true;
+  topicsError.value = "";
+  const account = props.store.accountEpoch();
+  const threadId = props.thread.id;
+  const instanceId = props.scope.instanceId;
+  try {
+    const created = await createTopicRpc(props.store, { instanceId, threadId });
+    if (account !== props.store.accountEpoch() || threadId !== props.thread.id) return;
+    props.store.rememberThread(created, instanceId);
+    hide();
+    emit("open", { instanceId, threadId: created.id });
+    emit("topic");
+  } catch (cause) {
+    if (account !== props.store.accountEpoch() || threadId !== props.thread.id) return;
+    if (pluginApiUnavailable(cause)) topicsUnavailable.value = true;
+    else topicsError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    creatingTopic.value = false;
+  }
 }
 
 function openLink(output: GlanceOutput): void {
@@ -329,7 +349,7 @@ onBeforeUnmount(() => {
             {{ showAllTopics ? text("showLess") : text("showMore") }}
             <ChevronDown :size="13" :class="{ 'is-open': showAllTopics }" aria-hidden="true" />
           </button>
-          <button v-if="!topicsUnavailable && !topicsError" type="button" class="bot-glance-row is-button is-accent" data-test="bot-glance-new-topic" @click="newTopic">
+          <button v-if="!topicsUnavailable && !topicsError" type="button" class="bot-glance-row is-button is-accent" data-test="bot-glance-new-topic" :disabled="creatingTopic" @click="newTopic">
             <Plus :size="16" aria-hidden="true" />
             <strong>{{ text("newTopic") }}</strong>
           </button>
