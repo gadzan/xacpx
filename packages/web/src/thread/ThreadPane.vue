@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { Gauge } from "lucide-vue-next";
+import { Lock, Monitor } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
 import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
@@ -11,6 +11,7 @@ import ThreadHeader from "./ThreadHeader.vue";
 import ThreadSwitchControl from "./ThreadSwitchControl.vue";
 import ThreadTimeline from "./ThreadTimeline.vue";
 import ThreadComposer from "../components/ThreadComposer.vue";
+import PermissionSelector, { type ThreadPermissionMode } from "../components/PermissionSelector.vue";
 import ThreadInteractionForm from "./ThreadInteractionForm.vue";
 import ForkTopicDialog, { type ForkBoundary } from "../components/ForkTopicDialog.vue";
 import ThreadImpactDialog from "../components/ThreadImpactDialog.vue";
@@ -151,11 +152,82 @@ const canSwitchTarget = computed(() => Boolean(
   && adapter.value.capabilities.switchTarget
   && targetAgent.value,
 ));
-const composerControlsVisible = computed(() => canSwitchTarget.value || Boolean(usage.value));
+const composerControlsVisible = computed(() => canSwitchTarget.value);
 const usagePercent = computed(() => usage.value ? `${Math.round(usage.value.percent)}%` : "");
 const usageTone = computed(() => {
   const percent = usage.value?.percent ?? 0;
   return percent >= 90 ? "danger" : percent >= 75 ? "warn" : "accent";
+});
+const RING_SIZE = 18;
+const RING_STROKE = 2.25;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const usageDashOffset = computed(() => {
+  const pct = Math.min(100, Math.max(0, Math.round(usage.value?.percent ?? 0)));
+  return RING_CIRCUMFERENCE - (RING_CIRCUMFERENCE * pct) / 100;
+});
+
+const PERMISSION_MODES: readonly ThreadPermissionMode[] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+function parsePermissionMode(value: unknown): ThreadPermissionMode {
+  return typeof value === "string" && PERMISSION_MODES.includes(value as ThreadPermissionMode)
+    ? (value as ThreadPermissionMode)
+    : "bypassPermissions";
+}
+const permissionPending = ref<ThreadPermissionMode | null>(null);
+let permissionEpoch = 0;
+const threadPermissionMode = computed<ThreadPermissionMode>(() => {
+  if (permissionPending.value) return permissionPending.value;
+  const settings = pane.value?.thread?.settings;
+  return parsePermissionMode(
+    settings && typeof settings === "object" && !Array.isArray(settings)
+      ? (settings as Record<string, unknown>).permissionMode
+      : undefined,
+  );
+});
+async function updatePermissionMode(next: ThreadPermissionMode): Promise<void> {
+  const thread = pane.value?.thread;
+  if (!thread || next === threadPermissionMode.value) return;
+  const epoch = ++permissionEpoch;
+  const scope = { ...props.scope };
+  permissionPending.value = next;
+  composerError.value = null;
+  try {
+    const currentSettings = thread.settings && typeof thread.settings === "object" && !Array.isArray(thread.settings)
+      ? (thread.settings as Record<string, JsonValue>)
+      : {};
+    await store.updateThread(scope, {
+      settings: { ...currentSettings, permissionMode: next },
+      expectedRevision: thread.revision,
+    });
+  } catch (error) {
+    if (epoch === permissionEpoch) {
+      composerError.value = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    if (epoch === permissionEpoch) permissionPending.value = null;
+  }
+}
+
+const composerWorkspace = computed(() => {
+  const thread = pane.value?.thread;
+  if (!thread) return null;
+  const settings = thread.settings && typeof thread.settings === "object" && !Array.isArray(thread.settings)
+    ? (thread.settings as Record<string, unknown>)
+    : undefined;
+  const botWs = settings?.botWorkspace && typeof settings.botWorkspace === "object" && !Array.isArray(settings.botWorkspace)
+    ? (settings.botWorkspace as Record<string, unknown>)
+    : undefined;
+  const workspaces = store.workspacesFor(props.scope);
+  const match = workspaces.find((ws) => ws.id === thread.workspaceId || ws.name === thread.workspaceId);
+  const isPrivate = Boolean(botWs?.managed === true || (kind.value === "direct" && !match && botWs?.path));
+  const zh = resolveThreadLocale(props.locale) === "zh";
+  const rawName = match?.name
+    ?? (typeof botWs?.path === "string" ? botWs.path.split(/[\\/]/).filter(Boolean).at(-1) : undefined)
+    ?? thread.workspaceId;
+  const label = isPrivate ? (zh ? "专属工作区" : "Private workspace") : rawName;
+  const fullPath = match?.cwd ?? (typeof botWs?.path === "string" ? botWs.path : thread.workspaceId);
+  const title = executionLabel.value ? `${fullPath} · @${executionLabel.value}` : fullPath;
+  return label ? { label, title, isPrivate, machine: executionLabel.value } : null;
 });
 const usageLabel = computed(() => usage.value
   ? i18nT("chat.contextUsage", { used: usage.value.contextTokens.toLocaleString(), size: usage.value.contextWindow.toLocaleString() })
@@ -267,6 +339,8 @@ watch(
     showImpact.value = false;
     showSubagents.value = false;
     showWorktree.value = false;
+    permissionPending.value = null;
+    permissionEpoch += 1;
     void refresh();
   },
 );
@@ -691,6 +765,16 @@ function botRemoved(): void {
       @switch="switchTo"
       @commands-needed="store.loadCommands(scope.instanceId)"
     >
+      <template #leading>
+        <PermissionSelector
+          v-if="pane?.thread && kind !== 'group'"
+          :model-value="threadPermissionMode"
+          :disabled="!pane?.thread || botDisabledState"
+          :busy="permissionPending !== null"
+          :locale="locale"
+          @update:model-value="updatePermissionMode"
+        />
+      </template>
       <template #controls>
         <ThreadSwitchControl
           v-if="canSwitchTarget && pane?.thread"
@@ -704,6 +788,20 @@ function botRemoved(): void {
           :locale="locale"
           @apply="switchTo"
         />
+      </template>
+      <template v-if="composerWorkspace || usage" #footer>
+        <div
+          v-if="composerWorkspace"
+          class="thread-pane-workspace"
+          data-test="composer-workspace-chip"
+          :title="composerWorkspace.title"
+        >
+          <Lock v-if="composerWorkspace.isPrivate" :size="12" aria-hidden="true" />
+          <Monitor v-else :size="13" aria-hidden="true" />
+          <span class="thread-pane-workspace-name">{{ composerWorkspace.label }}</span>
+          <span v-if="composerWorkspace.machine" class="thread-pane-workspace-machine">@{{ composerWorkspace.machine }}</span>
+        </div>
+        <span v-else class="thread-pane-footer-spacer" />
         <button
           v-if="usage"
           type="button"
@@ -715,10 +813,35 @@ function botRemoved(): void {
           :title="usageLabel"
           @click="toggleUsage"
         >
-          <Gauge :size="14" />
-          <span class="thread-pane-usage-track" aria-hidden="true">
-            <span :style="{ width: `${Math.min(100, usage.percent)}%` }" />
-          </span>
+          <svg
+            :width="RING_SIZE"
+            :height="RING_SIZE"
+            :viewBox="`0 0 ${RING_SIZE} ${RING_SIZE}`"
+            class="thread-pane-usage-ring"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <circle
+              :cx="RING_SIZE / 2"
+              :cy="RING_SIZE / 2"
+              :r="RING_RADIUS"
+              fill="none"
+              stroke="var(--fill-track)"
+              :stroke-width="RING_STROKE"
+            />
+            <circle
+              :cx="RING_SIZE / 2"
+              :cy="RING_SIZE / 2"
+              :r="RING_RADIUS"
+              fill="none"
+              stroke="currentColor"
+              :stroke-width="RING_STROKE"
+              :stroke-dasharray="RING_CIRCUMFERENCE"
+              :stroke-dashoffset="usageDashOffset"
+              stroke-linecap="round"
+              :transform="`rotate(-90 ${RING_SIZE / 2} ${RING_SIZE / 2})`"
+            />
+          </svg>
           <span v-if="usagePercent" data-test="thread-usage-percent">{{ usagePercent }}</span>
         </button>
       </template>
@@ -824,19 +947,43 @@ function botRemoved(): void {
   flex-direction: column;
   min-height: 0;
 }
+.thread-pane-workspace {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 65%;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-pane-workspace-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-pane-workspace-machine {
+  flex: none;
+  color: var(--fg-faint, var(--fg-muted));
+  font-size: 0.6875rem;
+}
+.thread-pane-footer-spacer {
+  flex: 1 1 auto;
+}
 .thread-pane-usage {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: 0.375rem;
-  min-height: 1.75rem;
+  min-height: 1.5rem;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
   color: var(--fg-muted);
-  padding: 0 0.375rem;
+  padding: 0 0.25rem;
   font: inherit;
   font-size: 0.75rem;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
@@ -845,31 +992,16 @@ function botRemoved(): void {
   background: var(--fill-hover);
   color: var(--fg);
 }
-.thread-pane-usage[data-tone="accent"] { color: var(--accent); }
+.thread-pane-usage[data-tone="accent"] { color: var(--fg-muted); }
 .thread-pane-usage[data-tone="warn"] { color: var(--warning); }
 .thread-pane-usage[data-tone="danger"] { color: var(--danger); }
-.thread-pane-usage-track {
+.thread-pane-usage-ring {
   flex: none;
-  width: 2rem;
-  height: 0.25rem;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--fill-track);
-}
-.thread-pane-usage-track span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: currentColor;
-  transition: width 160ms ease-out;
 }
 @media (max-width: 1023px) {
   .thread-pane-usage {
-    min-height: 2rem;
+    min-height: 1.75rem;
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .thread-pane-usage-track span { transition: none; }
 }
 .thread-pane-error {
   margin: 0;

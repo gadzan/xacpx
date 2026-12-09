@@ -90,6 +90,22 @@ const triggerDriver = computed(() => {
 });
 const triggerLabel = computed(() => selectedModelLabel.value || props.agent);
 const triggerEffort = computed(() => props.effort ?? "");
+const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
+const EFFORT_LABELS_ZH: Record<string, string> = {
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最大",
+  ultra: "极致",
+};
+const triggerEffortLabel = computed(() => {
+  const raw = triggerEffort.value.trim();
+  if (!raw) return "";
+  if (!zh.value) return raw;
+  return EFFORT_LABELS_ZH[raw.toLowerCase()] ?? raw;
+});
 const effortValues = computed(() => ["", ...efforts.value]);
 
 const mobileModels = computed(() => {
@@ -318,10 +334,13 @@ function selectEffort(value: string): void {
       :title="label"
       @click="openPanel"
     >
-      <AgentIcon :driver="triggerDriver" :size="14" class="thread-switch-icon" />
+      <AgentIcon :driver="triggerDriver" :size="15" class="thread-switch-icon" />
       <span class="thread-switch-model">{{ triggerLabel }}</span>
-      <span v-if="triggerEffort" class="thread-switch-effort-badge">{{ triggerEffort }}</span>
-      <ChevronDown :size="14" class="thread-switch-chevron" />
+      <ChevronDown :size="13" class="thread-switch-chevron" />
+      <span v-if="triggerEffort" class="thread-switch-effort-inline" data-test="thread-switch-effort-badge">
+        <span class="thread-switch-dot" aria-hidden="true">·</span>
+        <span>{{ triggerEffortLabel }}</span>
+      </span>
     </button>
 
     <MobileSheet
@@ -580,18 +599,18 @@ function selectEffort(value: string): void {
   display: inline-flex;
   min-width: 0;
   align-items: center;
-  gap: 0.375rem;
-  min-height: 1.75rem;
-  max-width: 14rem;
+  gap: 0.3125rem;
+  min-height: 1.875rem;
+  max-width: 18rem;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
-  color: var(--fg-muted);
-  padding: 0 0.375rem;
+  color: var(--fg);
+  padding: 0 0.5rem;
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 .thread-switch-icon {
   flex: none;
@@ -603,20 +622,21 @@ function selectEffort(value: string): void {
   white-space: nowrap;
   font-weight: 500;
 }
-.thread-switch-effort-badge {
+.thread-switch-effort-inline {
+  display: inline-flex;
   flex: none;
-  max-width: 4.25rem;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 5.5rem;
   overflow: hidden;
-  border-radius: 999px;
-  background: var(--fill-track);
   color: var(--fg-muted);
-  padding: 0.0625rem 0.3125rem;
-  font-size: 0.625rem;
-  font-weight: 650;
-  line-height: 1.1;
+  font-size: 0.8125rem;
+  font-weight: 400;
   text-overflow: ellipsis;
-  text-transform: uppercase;
   white-space: nowrap;
+}
+.thread-switch-dot {
+  color: var(--fg-faint, var(--fg-muted));
 }
 .thread-switch-chevron {
   flex: none;
@@ -624,6 +644,7 @@ function selectEffort(value: string): void {
 }
 .thread-switch-trigger:hover {
   color: var(--fg);
+  border-color: var(--hairline);
   background: var(--fill-hover);
 }
 .thread-switch-panel {
@@ -643,8 +664,8 @@ function selectEffort(value: string): void {
 .thread-switch-panel.is-up {
   top: auto;
   bottom: calc(100% + 0.5rem);
-  left: 0;
-  right: auto;
+  left: auto;
+  right: 0;
 }
 .thread-switch-panel.is-down {
   top: calc(100% + 0.5rem);
