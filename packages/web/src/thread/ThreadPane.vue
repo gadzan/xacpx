@@ -422,10 +422,15 @@ async function respond(answer: string | Record<string, JsonValue>): Promise<void
   if (!interaction) return;
   try {
     await store.respondInteraction(props.scope, interaction.id, answer);
-    interactionForm.value?.finish("accepted");
+    if (openInteraction.value?.id === interaction.id) {
+      interactionForm.value?.finish("accepted", interaction.id);
+    }
   } catch (error) {
-    interactionForm.value?.fail(error instanceof Error ? error.message : String(error));
-    composerError.value = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    if (openInteraction.value?.id === interaction.id) {
+      interactionForm.value?.fail(message, interaction.id);
+    }
+    composerError.value = message;
   }
 }
 
@@ -434,10 +439,15 @@ async function declineInteraction(action: "decline" | "cancel"): Promise<void> {
   if (!interaction) return;
   try {
     await store.respondInteraction(props.scope, interaction.id, { action });
-    interactionForm.value?.finish(action === "decline" ? "declined" : "cancelled");
+    if (openInteraction.value?.id === interaction.id) {
+      interactionForm.value?.finish(action === "decline" ? "declined" : "cancelled", interaction.id);
+    }
   } catch (error) {
-    interactionForm.value?.fail(error instanceof Error ? error.message : String(error));
-    composerError.value = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    if (openInteraction.value?.id === interaction.id) {
+      interactionForm.value?.fail(message, interaction.id);
+    }
+    composerError.value = message;
   }
 }
 

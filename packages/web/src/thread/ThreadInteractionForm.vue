@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
+import { CircleHelp, ShieldAlert } from "lucide-vue-next";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
 const props = defineProps<{
@@ -21,6 +22,17 @@ const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
 const errorCode = ref<string | null>(null);
 const isPermission = computed(() => props.interaction.kind === "permission" || props.interaction.kind === "approval");
+const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
+const errorLabel = computed(() => {
+  if (!errorCode.value) return "";
+  return zh.value
+    ? `提交失败（${errorCode.value}），请重试`
+    : `Could not submit (${errorCode.value}). Try again.`;
+});
+const heading = computed(() => isPermission.value
+  ? (zh.value ? "权限请求" : "Permission request")
+  : (zh.value ? "需要你的回答" : "Your answer needed"));
+const prompt = computed(() => props.interaction.prompt || (isPermission.value ? t("permissionRequired") : ""));
 const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() => [
   { value: "allow_once", label: t("permissionAllowOnce") },
   { value: "allow_always", label: t("permissionAllowAlways") },
@@ -47,6 +59,12 @@ function submit(): void {
   emit("submit", value);
 }
 
+function onAnswerKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  submit();
+}
+
 function choosePermission(value: string): void {
   if (submitting.value) return;
   submitting.value = true;
@@ -63,13 +81,15 @@ function settle(next: "declined" | "cancelled"): void {
 }
 
 /** Called by the pane once the kernel confirms the decision. */
-function finish(value: "accepted" | "declined" | "cancelled" | "gone"): void {
+function finish(value: "accepted" | "declined" | "cancelled" | "gone", interactionId?: string): void {
+  if (interactionId !== undefined && interactionId !== props.interaction.id) return;
   submitting.value = false;
   outcome.value = value;
 }
 
 /** Called by the pane when the kernel rejects the answer. */
-function fail(code: string): void {
+function fail(code: string, interactionId?: string): void {
+  if (interactionId !== undefined && interactionId !== props.interaction.id) return;
   submitting.value = false;
   errorCode.value = code;
 }
@@ -78,27 +98,51 @@ defineExpose({ finish, fail });
 </script>
 
 <template>
-  <div class="thread-interaction" data-test="thread-interaction">
-    <div v-if="isPermission" class="thread-permission" data-test="thread-permission">
-      <p class="thread-interaction-prompt">{{ interaction.prompt || t('permissionRequired') }}</p>
+  <div class="thread-interaction" data-test="thread-interaction" :data-kind="interaction.kind">
+    <section
+      v-if="isPermission"
+      class="thread-interaction-card is-permission"
+      data-test="thread-permission"
+      role="group"
+      :aria-label="heading"
+    >
+      <header class="thread-interaction-head">
+        <span class="thread-interaction-accent" aria-hidden="true" />
+        <ShieldAlert :size="16" class="thread-interaction-icon" aria-hidden="true" />
+        <span class="thread-interaction-heading">{{ heading }}</span>
+        <span v-if="submitting" class="thread-interaction-status" data-test="thread-interaction-submitting">
+          <span class="thread-interaction-dot" aria-hidden="true" />
+          {{ zh ? "提交中" : "Sending" }}
+        </span>
+      </header>
+      <p class="thread-interaction-prompt">{{ prompt }}</p>
       <div class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
           :key="option.value"
           type="button"
           class="thread-permission-action"
-          :class="{ allow: option.value.startsWith('allow') }"
+          :class="{ allow: option.value.startsWith('allow'), reject: option.value.startsWith('reject') }"
           :data-test="`thread-permission-${option.value}`"
-          :disabled="submitting"
+          :disabled="submitting || outcome !== null"
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
-      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error">{{ errorCode }}</p>
+      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
       <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
-    </div>
+    </section>
 
-    <form v-else class="thread-question" data-test="thread-question" @submit.prevent="submit">
-      <p class="thread-interaction-prompt">{{ interaction.prompt }}</p>
+    <form v-else class="thread-interaction-card is-question" data-test="thread-question" @submit.prevent="submit">
+      <header class="thread-interaction-head">
+        <span class="thread-interaction-accent" aria-hidden="true" />
+        <CircleHelp :size="16" class="thread-interaction-icon" aria-hidden="true" />
+        <span class="thread-interaction-heading">{{ heading }}</span>
+        <span v-if="submitting" class="thread-interaction-status" data-test="thread-interaction-submitting">
+          <span class="thread-interaction-dot" aria-hidden="true" />
+          {{ zh ? "提交中" : "Sending" }}
+        </span>
+      </header>
+      <p class="thread-interaction-prompt">{{ prompt }}</p>
       <p class="thread-agent">{{ agentName }}</p>
       <input
         v-model="answer"
@@ -107,8 +151,9 @@ defineExpose({ finish, fail });
         :aria-label="t('answer')"
         :disabled="submitting || outcome !== null"
         maxlength="4000"
+        @keydown="onAnswerKeydown"
       />
-      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error">{{ errorCode }}</p>
+      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
       <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
       <div class="thread-question-actions">
         <button type="button" class="thread-interaction-primary" data-test="thread-question-submit" :disabled="submitting || !answer.trim()" @click="submit">
@@ -127,29 +172,103 @@ defineExpose({ finish, fail });
 
 <style scoped>
 .thread-interaction {
-  border-top: 1px solid var(--border);
+  min-width: 0;
   padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--accent) 5%, var(--surface));
 }
-.thread-interaction-prompt {
-  margin: 0 0 0.5rem;
-  font-size: 0.875rem;
+.thread-interaction-card {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--surface) 94%, var(--accent));
+  padding: 0.75rem 0.75rem 0.75rem 0.875rem;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+.thread-interaction-card.is-permission {
+  border-color: color-mix(in srgb, var(--warning) 28%, var(--border));
+  background: color-mix(in srgb, var(--warning) 4%, var(--surface));
+}
+.thread-interaction-head {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+}
+.thread-interaction-accent {
+  position: absolute;
+  top: -0.75rem;
+  bottom: -0.75rem;
+  left: -0.875rem;
+  width: 3px;
+  background: var(--accent);
+}
+.is-permission .thread-interaction-accent {
+  background: var(--warning);
+}
+.thread-interaction-icon {
+  flex: none;
+  color: var(--accent);
+}
+.is-permission .thread-interaction-icon {
+  color: var(--warning);
+}
+.thread-interaction-heading {
+  overflow: hidden;
   color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-interaction-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: auto;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
+.thread-interaction-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: interaction-pulse 1.1s ease-in-out infinite;
+}
+.thread-interaction-prompt {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  word-break: break-word;
 }
 .thread-agent {
-  margin: 0 0 0.375rem;
+  margin: 0;
   color: var(--fg-muted);
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
 }
 .thread-interaction-input {
-  width: 100%;
   min-width: 0;
+  width: 100%;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--bg);
   color: var(--fg);
   padding: 0.5rem;
   font: inherit;
+}
+.thread-interaction-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  outline: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  outline-offset: 1px;
 }
 .thread-permission-actions,
 .thread-question-actions {
@@ -167,6 +286,7 @@ defineExpose({ finish, fail });
   color: var(--fg);
   padding: 0 0.75rem;
   font: inherit;
+  font-size: 0.75rem;
   cursor: pointer;
 }
 .thread-permission-action.allow,
@@ -175,23 +295,60 @@ defineExpose({ finish, fail });
   background: var(--accent);
   color: white;
 }
+.thread-permission-action.reject {
+  color: var(--danger);
+}
 .thread-permission-action:disabled,
 .thread-interaction-primary:disabled,
 .thread-interaction-secondary:disabled {
   opacity: 0.55;
   cursor: default;
 }
-.thread-question-actions {
-  margin-top: 0.5rem;
-}
 .thread-interaction-error {
-  margin: 0.5rem 0 0;
+  margin: 0;
   color: var(--danger);
   font-size: 0.75rem;
 }
 .thread-interaction-outcome {
-  margin: 0.5rem 0 0;
+  margin: 0;
   color: var(--fg-muted);
   font-size: 0.75rem;
+}
+@media (max-width: 480px) {
+  .thread-interaction {
+    padding: 0.5rem 0.75rem;
+  }
+  .thread-interaction-card {
+    border-radius: 0.625rem;
+  }
+  .thread-interaction-input,
+  .thread-permission-action,
+  .thread-interaction-primary,
+  .thread-interaction-secondary {
+    min-height: 2.75rem;
+  }
+  .thread-interaction-heading {
+    min-width: 0;
+  }
+  .thread-interaction-status {
+    font-size: 0.625rem;
+  }
+}
+@media (pointer: coarse) {
+  .thread-interaction-input,
+  .thread-permission-action,
+  .thread-interaction-primary,
+  .thread-interaction-secondary {
+    min-height: 2.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-interaction-dot {
+    animation: none;
+  }
+}
+@keyframes interaction-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
 }
 </style>

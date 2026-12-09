@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AudioLines, ChevronLeft, ChevronRight, FileWarning, LoaderCircle, X } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import type { ManagedAttachment, ReadManagedAttachment } from "../lib/attachments";
 import { attachmentObjectUrl, formatAttachmentBytes, rpcUnavailable } from "../lib/attachments";
+import { lockBodyScroll, modalLayers, pushModal, unlockBodyScroll } from "../lib/mobile-back";
 
 const props = withDefaults(defineProps<{
   open: boolean;
@@ -16,6 +17,7 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{ close: [] }>();
+let unregisterModal: (() => void) | null = null;
 
 interface LoadedAttachment {
   attachment: ManagedAttachment;
@@ -35,6 +37,8 @@ const labels = computed(() => props.locale === "zh"
     next: "下一张",
     audio: "音频附件",
     failed: "无法读取此附件",
+    counter: "第 {index} 张，共 {total} 张",
+    openImage: "打开图片",
   }
   : {
     title: "Thread attachments",
@@ -46,6 +50,8 @@ const labels = computed(() => props.locale === "zh"
     next: "Next image",
     audio: "Audio attachment",
     failed: "Could not read this attachment",
+    counter: "Image {index} of {total}",
+    openImage: "Open image",
   });
 
 const loaded = ref<LoadedAttachment[]>([]);
@@ -58,6 +64,14 @@ const objectUrls = new Set<string>();
 const images = computed(() => loaded.value
   .map((entry, index) => ({ entry, index }))
   .filter(({ entry }) => entry.attachment.kind === "image" && entry.url));
+const currentImage = computed(() => activeImage.value === null ? null : images.value[activeImage.value] ?? null);
+const counterLabel = computed(() => activeImage.value === null ? "" : labels.value.counter
+  .replace("{index}", String(activeImage.value + 1))
+  .replace("{total}", String(images.value.length)));
+
+function mimeType(attachment: ManagedAttachment): string {
+  return attachment.mimeType || (props.locale === "zh" ? "未知类型" : "Unknown type");
+}
 
 function revokeAll(): void {
   for (const url of objectUrls) URL.revokeObjectURL(url);
@@ -132,10 +146,39 @@ watch(scopeKey, () => {
   if (props.open) void load();
 });
 
+watch(() => props.open, (open) => {
+  if (open && !unregisterModal) addModalLayer();
+  if (!open && unregisterModal) removeModalLayer();
+});
+
+onMounted(() => {
+  if (props.open && !unregisterModal) addModalLayer();
+});
+
 onBeforeUnmount(() => {
   epoch += 1;
   releaseLoaded();
+  removeModalLayer();
 });
+
+function addModalLayer(): void {
+  unregisterModal = pushModal({ id: "attachment-viewer", close: closeViewer });
+  lockBodyScroll();
+  document.addEventListener("keydown", onKeydown, true);
+}
+
+function removeModalLayer(): void {
+  if (!unregisterModal) return;
+  unregisterModal();
+  unregisterModal = null;
+  unlockBodyScroll();
+  document.removeEventListener("keydown", onKeydown, true);
+}
+
+function closeViewer(): void {
+  if (activeImage.value !== null) activeImage.value = null;
+  else emit("close");
+}
 
 function openImage(index: number): void {
   activeImage.value = index;
@@ -150,10 +193,24 @@ function stepImage(delta: number): void {
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.open) return;
-  if (event.key === "Escape") emit("close");
+  if (modalLayers.value[modalLayers.value.length - 1]?.close !== closeViewer) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeViewer();
+    return;
+  }
   if (activeImage.value === null) return;
-  if (event.key === "ArrowLeft") stepImage(-1);
-  if (event.key === "ArrowRight") stepImage(1);
+  if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    event.stopPropagation();
+    stepImage(-1);
+  }
+  if (event.key === "ArrowRight") {
+    event.preventDefault();
+    event.stopPropagation();
+    stepImage(1);
+  }
 }
 </script>
 
@@ -166,19 +223,24 @@ function onKeydown(event: KeyboardEvent): void {
       aria-modal="true"
       :aria-label="labels.title"
       tabindex="-1"
-      @click.self="emit('close')"
+      @click.self="closeViewer"
       @keydown="onKeydown"
     >
       <section class="attachment-viewer">
         <header class="attachment-viewer-header">
-          <h2>{{ labels.title }}</h2>
+          <div class="attachment-viewer-heading">
+            <h2>{{ labels.title }}</h2>
+            <span class="attachment-viewer-count">
+              {{ loaded.length }} {{ props.locale === "zh" ? "个附件" : (loaded.length === 1 ? "attachment" : "attachments") }}
+            </span>
+          </div>
           <button
             type="button"
             class="attachment-viewer-close"
             data-test="attachment-viewer-close"
             :aria-label="labels.close"
             :title="labels.close"
-            @click="emit('close')"
+            @click="closeViewer"
           >
             <X :size="17" />
           </button>
@@ -212,7 +274,7 @@ function onKeydown(event: KeyboardEvent): void {
               v-else-if="entry.attachment.kind === 'image' && entry.url"
               type="button"
               class="attachment-viewer-image"
-              :aria-label="entry.attachment.filename"
+              :aria-label="(labels.openImage ?? 'Open image') + ': ' + entry.attachment.filename"
               @click="openImage(images.findIndex((image) => image.entry === entry))"
             >
               <img :src="entry.url" :alt="entry.attachment.filename" loading="lazy" />
@@ -227,8 +289,10 @@ function onKeydown(event: KeyboardEvent): void {
               :src="entry.url"
             />
             <figcaption class="attachment-viewer-caption">
-              <span :title="entry.attachment.filename">{{ entry.attachment.filename }}</span>
-              <span>{{ formatAttachmentBytes(entry.attachment.size) }}</span>
+              <span class="attachment-viewer-name" :title="entry.attachment.filename">{{ entry.attachment.filename }}</span>
+              <span class="attachment-viewer-meta">
+                {{ mimeType(entry.attachment) }} · {{ formatAttachmentBytes(entry.attachment.size) }}
+              </span>
             </figcaption>
           </figure>
         </div>
@@ -244,13 +308,25 @@ function onKeydown(event: KeyboardEvent): void {
             type="button"
             class="attachment-lightbox-nav is-previous"
             :aria-label="labels.previous"
+            :title="labels.previous"
             @click="stepImage(-1)"
           >
             <ChevronLeft :size="22" />
           </button>
+          <div class="attachment-lightbox-toolbar">
+            <span class="attachment-lightbox-name" :title="currentImage?.entry.attachment.filename">
+              {{ currentImage?.entry.attachment.filename }}
+            </span>
+            <span class="attachment-lightbox-detail">
+              {{ currentImage ? mimeType(currentImage.entry.attachment) : "" }} ·
+              {{ currentImage ? formatAttachmentBytes(currentImage.entry.attachment.size) : "" }} ·
+              {{ counterLabel }}
+            </span>
+          </div>
           <img
             :src="images[activeImage]!.entry.url"
-            :alt="images[activeImage]!.entry.attachment.filename"
+            :alt="currentImage?.entry.attachment.filename"
+            :title="currentImage?.entry.attachment.filename"
             @click.self="activeImage = null"
           />
           <button
@@ -258,11 +334,19 @@ function onKeydown(event: KeyboardEvent): void {
             type="button"
             class="attachment-lightbox-nav is-next"
             :aria-label="labels.next"
+            :title="labels.next"
             @click="stepImage(1)"
           >
             <ChevronRight :size="22" />
           </button>
-          <button type="button" class="attachment-lightbox-close" :aria-label="labels.close" @click="activeImage = null">
+          <button
+            type="button"
+            class="attachment-lightbox-close"
+            data-test="attachment-lightbox-close"
+            :aria-label="labels.close"
+            :title="labels.close"
+            @click="activeImage = null"
+          >
             <X :size="20" />
           </button>
         </div>
@@ -299,6 +383,7 @@ function onKeydown(event: KeyboardEvent): void {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
+  min-width: 0;
   padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--border);
 }
@@ -306,8 +391,11 @@ function onKeydown(event: KeyboardEvent): void {
   margin: 0;
   font-size: 0.9375rem;
 }
+.attachment-viewer-heading { display: flex; min-width: 0; align-items: baseline; gap: 0.5rem; }
+.attachment-viewer-count { color: var(--fg-muted); font-size: 0.6875rem; }
 .attachment-viewer-close {
   display: grid;
+  flex: none;
   place-items: center;
   width: 1.875rem;
   height: 1.875rem;
@@ -392,6 +480,14 @@ function onKeydown(event: KeyboardEvent): void {
   white-space: nowrap;
   color: var(--fg);
 }
+.attachment-viewer-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-viewer-meta { flex: none; white-space: nowrap; }
 .attachment-lightbox {
   position: absolute;
   inset: 0;
@@ -401,10 +497,30 @@ function onKeydown(event: KeyboardEvent): void {
 }
 .attachment-lightbox img {
   max-width: calc(100% - 6rem);
-  max-height: calc(100% - 4rem);
+  max-height: calc(100% - 5rem);
   object-fit: contain;
   border-radius: 0.5rem;
 }
+.attachment-lightbox-toolbar {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.75rem;
+  color: white;
+  background: linear-gradient(to bottom, rgb(0 0 0 / 48%), transparent);
+}
+.attachment-lightbox-name,
+.attachment-lightbox-detail {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-lightbox-name { font-size: 0.8125rem; font-weight: 600; }
+.attachment-lightbox-detail { margin-left: auto; opacity: 0.75; font-size: 0.6875rem; }
 .attachment-lightbox-nav,
 .attachment-lightbox-close {
   position: absolute;
@@ -424,9 +540,18 @@ function onKeydown(event: KeyboardEvent): void {
 .spinning { animation: viewer-spin 900ms linear infinite; }
 @media (max-width: 600px) {
   .attachment-viewer-backdrop { padding: 0; align-items: end; }
-  .attachment-viewer { max-height: 90vh; border-radius: 1rem 1rem 0 0; }
+  .attachment-viewer {
+    width: 100%;
+    max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 8px));
+    border-radius: 1rem 1rem 0 0;
+  }
   .attachment-viewer-grid { grid-template-columns: 1fr; padding: 0.75rem; }
   .attachment-lightbox img { max-width: 100%; }
+}
+@media (pointer: coarse) {
+  .attachment-viewer-close,
+  .attachment-lightbox-nav,
+  .attachment-lightbox-close { width: 2.75rem; height: 2.75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning { animation: none; }
