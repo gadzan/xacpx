@@ -9,11 +9,30 @@ import type {
   ThreadMemorySnapshot,
   ThreadTurnBeforeEvent,
 } from "../../../threads/types.js";
+import {
+  BOT_MEMORY_CHANGED,
+  BOT_MEMORY_FILENAME_RE,
+  BOT_MEMORY_TITLE_MAX,
+  BOT_MEMORY_TYPES,
+  BotMemoryStore,
+  normalizeBotMemoryTitle,
+  type BotMemoryDetail,
+  type BotMemoryMeta,
+  type BotMemorySummary,
+} from "./bot-memory-store.js";
 import { currentInstanceId, type OfficialBotPluginConfig } from "./shared.js";
 
 const MEMORY_CHAR_BUDGET = 8_000;
+const BOT_MEMORY_CHAR_BUDGET = 8_000;
 const SNAPSHOT_LIMIT = 200;
 const MAX_PENDING = 1_000;
+
+interface RpcThread {
+  id: string;
+  kind: string;
+  parentThreadId?: string;
+  policy: Record<string, unknown>;
+}
 
 interface MemoryBound {
   scope: PluginTurnScope;
@@ -111,6 +130,106 @@ function memoryBoundary(
   return boundary;
 }
 
+function coreGetThread(ctx: Context, threadId: string): RpcThread {
+  try {
+    return (ctx.threads as unknown as { core: { getThread(id: string): RpcThread } }).core.getThread(threadId);
+  } catch {
+    throw new RpcError("not-found", "thread not found");
+  }
+}
+
+/**
+ * Topic threads keep their own transcript, but they read and write the memory of
+ * the direct Bot thread they belong to. Non-Bot threads (plain sessions, groups,
+ * or topics without a direct Bot ancestor) do not participate in Bot long-term memory.
+ */
+function resolveMemoryThread(ctx: Context, threadId: string): RpcThread | undefined {
+  const original = coreGetThread(ctx, threadId);
+  if (original.kind === "direct") return original;
+  let current = original;
+  const seen = new Set([current.id]);
+  while (current.kind === "topic" && current.parentThreadId) {
+    if (seen.has(current.parentThreadId)) break;
+    seen.add(current.parentThreadId);
+    const parent = coreGetThread(ctx, current.parentThreadId);
+    if (parent.kind === "direct") return parent;
+    current = parent;
+  }
+  return undefined;
+}
+
+function requireBotMemoryThread(ctx: Context, threadId: string): RpcThread {
+  const bot = resolveMemoryThread(ctx, threadId);
+  if (!bot) throw new RpcError("bot-memory-unsupported", "long-term memory is only available for Bot threads");
+  return bot;
+}
+
+interface BotMemoryBlockInput {
+  aboutMe: string;
+  entries: BotMemorySummary[];
+  original: string;
+}
+
+function buildBotMemoryText(input: BotMemoryBlockInput): string | undefined {
+  const header = "[Bot long-term memory]\n";
+  const footer = "\n[End bot long-term memory]\n\n";
+  const available = Math.min(BOT_MEMORY_CHAR_BUDGET, MAX_HOOK_INPUT_CHARS - input.original.length)
+    - header.length - footer.length;
+  if (available <= 0) return undefined;
+  const parts: string[] = [];
+  let used = 0;
+  const about = input.aboutMe.trim();
+  if (about) {
+    const section = `About owner:\n${about}`;
+    if (section.length <= available) {
+      parts.push(section);
+      used = section.length;
+    } else {
+      parts.push(section.slice(0, available).trimEnd());
+      used = available;
+    }
+  }
+  for (const entry of input.entries) {
+    const separator = parts.length > 0 ? "\n\n" : "";
+    const block = `${entry.title} (${entry.type}, updated ${entry.updatedAt})\n${entry.preview.trim()}`;
+    if (used + separator.length + block.length > available) break;
+    parts.push(block);
+    used += separator.length + block.length;
+  }
+  if (parts.length === 0) return undefined;
+  return `${header}${parts.join("\n\n")}${footer}`;
+}
+
+async function injectBotMemory(
+  ctx: Context,
+  event: ThreadTurnBeforeEvent,
+  thread: RpcThread,
+  store: BotMemoryStore | undefined,
+): Promise<void> {
+  if (!store || thread.policy.memory === "off") return;
+  try {
+    const bot = resolveMemoryThread(ctx, thread.id);
+    if (!bot) return;
+    const { entries, config } = await store.listDetails(bot.id);
+    if (config.enabled === false) return;
+    if (!config.aboutMe.trim() && entries.length === 0) return;
+    const block = buildBotMemoryText({
+      aboutMe: config.aboutMe,
+      entries: entries.map((entry) => ({
+        filename: entry.filename,
+        type: entry.type,
+        title: entry.title,
+        preview: entry.body,
+        updatedAt: entry.updatedAt,
+      })),
+      original: event.input.text,
+    });
+    if (block) event.input.text = block + event.input.text;
+  } catch {
+    // Persistent Bot memory must never block a conversation turn.
+  }
+}
+
 const statusRpc = defineRpc(
   "plugin.memory.status",
   "memory",
@@ -132,12 +251,90 @@ const statusRpc = defineRpc(
   }),
 );
 
+const botThreadId = s.string().min(1).max(200);
+const botFilename = s.string().min(1).max(100).pattern(BOT_MEMORY_FILENAME_RE);
+const botEntryFields = {
+  title: s.string().min(1).max(BOT_MEMORY_TITLE_MAX),
+  body: s.string().min(1).max(100_000),
+};
+const botSummarySchema = s.object({
+  filename: s.string(),
+  type: s.enum(...BOT_MEMORY_TYPES),
+  title: s.string(),
+  preview: s.string(),
+  updatedAt: s.string(),
+});
+const botDetailSchema = s.object({
+  filename: s.string(),
+  type: s.enum(...BOT_MEMORY_TYPES),
+  title: s.string(),
+  body: s.string(),
+  updatedAt: s.string(),
+});
+
+const listRpc = defineRpc(
+  "plugin.memory.list",
+  "memory",
+  s.object({ threadId: botThreadId, query: s.string().max(500).optional() }),
+  s.object({
+    threadId: s.string(),
+    enabled: s.boolean(),
+    aboutMe: s.string(),
+    entries: s.array(botSummarySchema).max(10_000),
+  }),
+);
+const readRpc = defineRpc(
+  "plugin.memory.read",
+  "memory",
+  s.object({ threadId: botThreadId, filename: botFilename }),
+  botDetailSchema,
+);
+const createRpc = defineRpc(
+  "plugin.memory.create",
+  "memory",
+  s.object({ threadId: botThreadId, type: s.enum(...BOT_MEMORY_TYPES), ...botEntryFields }),
+  botDetailSchema,
+);
+const updateRpc = defineRpc(
+  "plugin.memory.update",
+  "memory",
+  s.object({
+    threadId: botThreadId,
+    filename: botFilename,
+    expectedUpdatedAt: s.string().min(1).max(100),
+    ...botEntryFields,
+  }),
+  botDetailSchema,
+);
+const deleteRpc = defineRpc(
+  "plugin.memory.delete",
+  "memory",
+  s.object({
+    threadId: botThreadId,
+    filename: botFilename,
+    expectedUpdatedAt: s.string().min(1).max(100),
+  }),
+  s.object({ deleted: s.boolean() }),
+);
+const setConfigRpc = defineRpc(
+  "plugin.memory.set_config",
+  "memory",
+  s.object({
+    threadId: botThreadId,
+    enabled: s.boolean().optional(),
+    aboutMe: s.string().max(10_000).optional(),
+  }),
+  s.object({ enabled: s.boolean(), aboutMe: s.string() }),
+);
+
 export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {}): void {
   const bounds = new Map<string, MemoryBound>();
+  const store = ctx.storage ? new BotMemoryStore(ctx.storage) : undefined;
 
   const before = async (event: ThreadTurnBeforeEvent): Promise<void> => {
-    const thread = (ctx.threads as unknown as { core: { getThread(id: string): { policy: Record<string, unknown> } } }).core.getThread(event.threadId);
+    const thread = (ctx.threads as unknown as { core: { getThread(id: string): RpcThread } }).core.getThread(event.threadId);
     if (thread.policy.memory === "off") return;
+    await injectBotMemory(ctx, event, thread, store);
     let snapshot: ThreadMemorySnapshot;
     try {
       snapshot = (ctx.threads as unknown as { memory: { snapshot(scope: PluginTurnScope, limit: number): ThreadMemorySnapshot } })
@@ -182,7 +379,7 @@ export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {})
   ctx.on("thread/turn.before", before);
   ctx.on("thread/after-turn", after);
   ctx.rpc.register(statusRpc, async (input) => {
-    const thread = (ctx.threads as unknown as { core: { getThread(id: string): { id: string; policy: Record<string, unknown>; clearEpoch: number } } }).core.getThread(input.threadId);
+    const thread = (ctx.threads as unknown as { core: { getThread(id: string): RpcThread & { clearEpoch: number } } }).core.getThread(input.threadId);
     const listed = await ctx.rpc.dispatch("participants.list", {
       instanceId: currentInstanceId(config),
       threadId: thread.id,
@@ -206,6 +403,34 @@ export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {})
         })),
     };
   });
+
+  if (store) {
+    ctx.rpc.register(listRpc, async (input) => {
+      const bot = requireBotMemoryThread(ctx, input.threadId);
+      const listed = await store.listWithMeta(bot.id, input.query ?? "");
+      return { threadId: bot.id, enabled: listed.enabled, aboutMe: listed.aboutMe, entries: listed.entries };
+    });
+    ctx.rpc.register(readRpc, async (input) => {
+      const bot = requireBotMemoryThread(ctx, input.threadId);
+      return store.read(bot.id, input.filename);
+    });
+    ctx.rpc.register(createRpc, async (input) => {
+      const bot = requireBotMemoryThread(ctx, input.threadId);
+      return store.create(bot.id, input.type, input.title, input.body);
+    });
+    ctx.rpc.register(updateRpc, async (input) => {
+      const bot = requireBotMemoryThread(ctx, input.threadId);
+      return store.update(bot.id, input.filename, input.title, input.body, input.expectedUpdatedAt);
+    });
+    ctx.rpc.register(deleteRpc, async (input) => {
+      const bot = requireBotMemoryThread(ctx, input.threadId);
+      return store.delete(bot.id, input.filename, input.expectedUpdatedAt);
+    });
+    ctx.rpc.register(setConfigRpc, async (input) => {
+      const bot = requireBotMemoryThread(ctx, input.threadId);
+      return store.setConfig(bot.id, { enabled: input.enabled, aboutMe: input.aboutMe });
+    });
+  }
 }
 
 pluginMemory.inject = ["rpc", "threads"] as const;

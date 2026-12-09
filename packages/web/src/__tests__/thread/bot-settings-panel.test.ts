@@ -80,10 +80,11 @@ describe("Bot settings centre", () => {
     expect(wrapper.find('[data-test="bot-settings-home-avatar"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="bot-settings-status"]').text()).toContain("Active");
     expect(wrapper.get('[data-test="bot-settings-save-status"]').text()).toBe("");
-    expect(wrapper.findAll('[data-test^="bot-settings-nav-"]')).toHaveLength(5);
+    expect(wrapper.findAll('[data-test^="bot-settings-nav-"]')).toHaveLength(6);
     expect(wrapper.get('[data-test="bot-settings-nav-profile"]').text()).toContain("Reviews diffs");
     expect(wrapper.get('[data-test="bot-settings-nav-personality"]').text()).toContain("1/6");
     expect(wrapper.get('[data-test="bot-settings-nav-model"]').text()).toContain("codex");
+    expect(wrapper.get('[data-test="bot-settings-nav-memory"]').text()).toContain("Memory");
     expect(wrapper.get('[data-test="bot-settings-nav-automations"]').text()).toContain("Automations");
     expect(wrapper.find('[data-test="bot-settings-lifecycle"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="bot-settings-plugin-sections"]').exists()).toBe(false);
@@ -119,6 +120,23 @@ describe("Bot settings centre", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="bot-settings-nav-profile"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="bot-edit-name"]').exists()).toBe(false);
+  });
+
+  it("opens the Bot memory subpage wired to the current Bot thread and steps back cleanly", async () => {
+    const { fake, wrapper } = panel({
+      "plugin.memory.list": () => ({ threadId: "t1", enabled: true, aboutMe: "Prefers Rust", entries: [] }),
+    });
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-settings-nav-memory"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-memory-panel"]').exists()).toBe(true);
+    expect(fake.calls.find((call) => call.name === "plugin.memory.list")?.input).toEqual({ threadId: "t1" });
+
+    await wrapper.get('[data-test="bot-settings-back"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-memory-panel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="bot-settings-nav-memory"]').exists()).toBe(true);
   });
 
   it("opens the current Bot's automation subpage and returns through the shared back button", async () => {
