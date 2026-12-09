@@ -274,3 +274,62 @@ test("startup migrates leaked config and registered bot workspaces out of the pu
     await second.stop();
   }
 });
+
+test("startup preserves a public workspace whose name collides with a managed botWorkspace ref pointing elsewhere", async () => {
+  const base = root();
+  const botPrivateDir = join(managedRoot(base), "collision-bot");
+  mkdirSync(botPrivateDir, { recursive: true });
+
+  const first = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: base,
+    dbPath: join(base, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: base }],
+    scheduler: { intervalMs: 5 },
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+  });
+  first.threads.db.transaction((session) => {
+    const timestamp = new Date().toISOString();
+    session.run(
+      `INSERT INTO threads (id, kind, title, workspace_id, policy_json, created_at, updated_at)
+       VALUES ('bot-collision', 'direct', 'Collision Bot', 'home', ?, ?, ?)`,
+      [JSON.stringify({ settings: { botWorkspace: { managed: true, workspaceId: "home", name: "home", path: botPrivateDir } } }), timestamp, timestamp],
+    );
+  }, "immediate");
+  await first.stop();
+
+  const configPath = join(base, "config.json");
+  const configStore = new ConfigStore(configPath);
+  await configStore.upsertWorkspace("home", base);
+  const config = await configStore.load();
+
+  const second = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: base,
+    dbPath: join(base, "xacpx.sqlite"),
+    config,
+    configStore,
+    scheduler: { intervalMs: 5 },
+    schedulerPlugin: false,
+    mcpPlugin: false,
+    marketPlugin: false,
+    webShellPlugin: false,
+  });
+  try {
+    expect(workspaceRows(second).find((row) => row.id === "home")).toMatchObject({
+      kind: "registered",
+      path: base.replaceAll("\\", "/"),
+    });
+    const listed = (await second.rpc.dispatch("workspaces.list", {
+      instanceId: INSTANCE,
+    }) as { workspaces: Array<{ id: string; kind: string }> }).workspaces;
+    expect(listed.map((workspace) => workspace.id)).toEqual(["home"]);
+    const reloaded = await configStore.load();
+    expect(Object.keys(reloaded.workspaces)).toEqual(["home"]);
+  } finally {
+    await second.stop();
+  }
+});

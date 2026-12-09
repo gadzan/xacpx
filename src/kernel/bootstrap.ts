@@ -210,10 +210,12 @@ function managedWorkspaceRefs(db: DbService): ManagedWorkspaceRef[] {
 }
 
 function matchesManagedRef(row: { id: string; name: string; path: string }, ref: ManagedWorkspaceRef): boolean {
-  return ref.id === row.id
-    || ref.id === row.name
-    || ref.name === row.name
-    || (ref.path !== undefined && samePath(ref.path, row.path));
+  if (ref.path !== undefined) {
+    // When a managed marker records a path, only match rows pointing at that same directory so
+    // an unrelated public workspace sharing an id/name can never be reclassified as dedicated.
+    return samePath(ref.path, row.path);
+  }
+  return ref.id === row.id || ref.id === row.name || ref.name === row.name;
 }
 
 function dedicatedWorkspaceRecords(db: DbService, stateDir: string): WorkspaceRecord[] {
@@ -235,20 +237,23 @@ function dedicatedWorkspaceRecords(db: DbService, stateDir: string): WorkspaceRe
         createdAt: row.created_at,
         updatedAt: row.updated_at,
       }));
-    const known = new Set(records.flatMap((record) => [record.id, record.name, record.cwd]));
+    const knownIds = new Set(rows.flatMap((row) => [row.id, row.name]));
     for (const ref of refs) {
-      if (!ref.id || !ref.path || known.has(ref.id) || known.has(ref.path)) continue;
+      if (!ref.id || !ref.path) continue;
+      if (records.some((record) => samePath(record.cwd, ref.path!))) continue;
+      // If an existing public workspace already owns this id/name at a different path, keep it
+      // untouched instead of hijacking its identity for a stale managed marker.
+      if (knownIds.has(ref.id) || (ref.name && knownIds.has(ref.name))) continue;
       records.push({ id: ref.id, name: ref.name ?? ref.id, cwd: ref.path, kind: "dedicated", createdAt: "", updatedAt: "" });
-      known.add(ref.id);
-      known.add(ref.name ?? ref.id);
-      known.add(ref.path);
+      knownIds.add(ref.id);
+      if (ref.name) knownIds.add(ref.name);
     }
     return records;
   }, "deferred");
 }
 
 function workspaceSeedIsDedicated(seed: WorkspaceSeed, records: readonly WorkspaceRecord[]): boolean {
-  return records.some((record) => record.id === seed.name || record.name === seed.name || samePath(record.cwd, seed.cwd));
+  return records.some((record) => samePath(record.cwd, seed.cwd));
 }
 
 function workspaceSeeds(
@@ -286,14 +291,14 @@ async function isolateDedicatedWorkspaces(input: {
       ...(workspace.description ? { description: workspace.description } : {}),
       dedicated: workspace.dedicated === true || inside(root, workspace.cwd)
         || isLegacyBotWorkspace(input.stateDir, workspace.cwd, name)
-        || refs.some((ref) => ref.id === name || ref.name === name || (ref.path !== undefined && samePath(ref.path, workspace.cwd))),
+        || refs.some((ref) => matchesManagedRef({ id: name, name, path: workspace.cwd }, ref)),
       fromConfig: true,
     })),
     ...input.seeds.map((seed) => ({
       ...seed,
       dedicated: inside(root, seed.cwd)
         || isLegacyBotWorkspace(input.stateDir, seed.cwd, seed.name)
-        || refs.some((ref) => ref.id === seed.name || ref.name === seed.name || (ref.path !== undefined && samePath(ref.path, seed.cwd))),
+        || refs.some((ref) => matchesManagedRef({ id: seed.name, name: seed.name, path: seed.cwd }, ref)),
       fromConfig: false,
     })),
   ];
@@ -310,7 +315,10 @@ async function isolateDedicatedWorkspaces(input: {
       const rows = session.all<WorkspaceRow>("SELECT * FROM workspaces WHERE id = ? OR name = ?", [seed.name, seed.name]);
       const conflicting = rows.find((row) => !samePath(row.path, seed.cwd));
       if (conflicting) {
-        throw new Error(`workspace ${conflicting.id} conflicts with dedicated workspace ${seed.name}`);
+        // Preserve the existing public workspace row rather than aborting daemon startup or
+        // hijacking a user's project directory because of a stale name collision.
+        console.warn(`[xacpx] skipping dedicated workspace migration for "${seed.name}": existing workspace "${conflicting.id}" points to a different path`);
+        continue;
       }
       const existing = rows[0];
       if (existing) {
@@ -332,13 +340,7 @@ async function isolateDedicatedWorkspaces(input: {
   for (const [name, workspace] of configEntries) {
     const collision = records.find((record) => record.id === name || record.name === name);
     if (collision && !samePath(collision.cwd, workspace.cwd)) {
-      throw new Error(`workspace ${name} conflicts with dedicated workspace ${collision.id}`);
-    }
-  }
-  for (const seed of input.seeds) {
-    const collision = records.find((record) => record.id === seed.name || record.name === seed.name);
-    if (collision && !samePath(collision.cwd, seed.cwd)) {
-      throw new Error(`workspace ${seed.name} conflicts with dedicated workspace ${collision.id}`);
+      console.warn(`[xacpx] workspace "${name}" in config.json shares a name with dedicated workspace "${collision.id}" at a different path; keeping public config entry intact`);
     }
   }
   const privateConfigNames = configEntries
