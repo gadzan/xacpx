@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
-import { Teleport } from "vue";
+import { onBeforeUnmount, onMounted, ref, Teleport, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { UsageSnapshot } from "../lib/turn-parts";
 import { useIsMobile } from "../lib/use-dropdown";
+import { modalLayers } from "../lib/mobile-back";
 import MobileSheet from "./MobileSheet.vue";
 import UsageBody from "./UsageBody.vue";
 
@@ -22,50 +22,83 @@ const { t } = useI18n();
 const isMobile = useIsMobile();
 const card = ref<HTMLElement | null>(null);
 const style = ref<Record<string, string>>({ visibility: "hidden" });
+let frame: number | undefined;
 let pointerListenerTimer: ReturnType<typeof setTimeout> | undefined;
 
 function reposition(): void {
+  frame = undefined;
   const element = card.value;
   if (!element) return;
-  const width = element.offsetWidth || 240;
-  const height = element.offsetHeight || 160;
-  const anchor = props.anchor;
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const { offsetWidth: width, offsetHeight: height } = element;
+  const anchor = props.trigger?.isConnected ? props.trigger.getBoundingClientRect() : props.anchor;
+  const { clientWidth: viewportWidth, clientHeight: viewportHeight } = document.documentElement;
+  const vw = viewportWidth || window.innerWidth;
+  const vh = viewportHeight || window.innerHeight;
+  const gutter = 12;
   // The trigger lives at the bottom of the conversation, so prefer opening
   // upward whenever the card would otherwise be clamped over the composer.
-  const below = anchor ? viewport.height - (anchor.top + anchor.height) : 0;
+  const below = anchor ? vh - (anchor.top + anchor.height) : 0;
   const above = anchor ? anchor.top : 0;
-  const openUp = anchor ? below < height + 8 && above >= below : false;
+  const openUp = below < height + gutter && above >= below;
   const top = anchor
-    ? openUp
-      ? Math.max(8, anchor.top - height - 6)
-      : Math.min(viewport.height - height - 8, anchor.top + anchor.height + 6)
-    : viewport.height / 2 - height / 2;
-  const left = anchor ? Math.min(viewport.width - width - 8, Math.max(8, anchor.left)) : viewport.width / 2 - width / 2;
-  style.value = { top: `${Math.max(8, top)}px`, left: `${Math.max(8, left)}px`, visibility: "visible" };
-}
-function onKey(event: KeyboardEvent): void { if (event.key === "Escape") emit("dismiss"); }
-function onDocPointer(event: PointerEvent): void {
-  if (isMobile.value) return;
-  if (props.trigger?.contains(event.target as Node)) return;
-  if (card.value && !card.value.contains(event.target as Node)) emit("dismiss");
+    ? openUp ? anchor.top - height - 6 : anchor.top + anchor.height + 6
+    : (vh - height) / 2;
+  const left = anchor?.left ?? (vw - width) / 2;
+  style.value = {
+    top: `${Math.max(gutter, Math.min(top, vh - height - gutter))}px`,
+    left: `${Math.max(gutter, Math.min(left, vw - width - gutter))}px`,
+    visibility: "visible",
+  };
 }
 
+function schedulePosition(): void {
+  if (card.value && frame === undefined) frame = window.requestAnimationFrame(reposition);
+}
+
+function isTopmost(): boolean {
+  return card.value !== null && modalLayers.value.length === 0
+    && Array.from(document.querySelectorAll(".usage-popover")).at(-1) === card.value;
+}
+
+function onKey(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || event.defaultPrevented || !isTopmost()) return;
+  event.preventDefault();
+  emit("dismiss");
+}
+
+function onDocPointer(event: PointerEvent): void {
+  if (!isTopmost()) return;
+  const path = event.composedPath();
+  if (path.includes(card.value!) || (props.trigger && path.includes(props.trigger))) return;
+  emit("dismiss");
+}
+
+watch(card, (element, _, onCleanup) => {
+  if (!element) return;
+  schedulePosition();
+  if (typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(schedulePosition);
+  observer.observe(element);
+  onCleanup(() => observer.disconnect());
+}, { flush: "post" });
+watch(() => [props.anchor, props.trigger], schedulePosition, { flush: "post" });
+
 onMounted(() => {
-  reposition();
   window.addEventListener("keydown", onKey);
-  window.addEventListener("resize", reposition);
+  window.addEventListener("resize", schedulePosition);
+  window.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
+  // Arm after the opening gesture has finished bubbling.
   pointerListenerTimer = setTimeout(() => {
-    pointerListenerTimer = undefined;
-    document.addEventListener("pointerdown", onDocPointer);
+    document.addEventListener("pointerdown", onDocPointer, true);
   }, 0);
 });
 onBeforeUnmount(() => {
-  if (pointerListenerTimer !== undefined) clearTimeout(pointerListenerTimer);
-  pointerListenerTimer = undefined;
+  if (frame !== undefined) window.cancelAnimationFrame(frame);
+  clearTimeout(pointerListenerTimer);
   window.removeEventListener("keydown", onKey);
-  window.removeEventListener("resize", reposition);
-  document.removeEventListener("pointerdown", onDocPointer);
+  window.removeEventListener("resize", schedulePosition);
+  window.removeEventListener("scroll", schedulePosition, true);
+  document.removeEventListener("pointerdown", onDocPointer, true);
 });
 </script>
 
@@ -93,5 +126,5 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.usage-popover { position: fixed; z-index: 60; width: 15rem; max-width: calc(100vw - 1rem); max-height: calc(100vh - 2rem); overflow: auto; border: 1px solid var(--hairline); border-radius: var(--r-menu); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: .75rem; color: var(--fg); font-size: .8125rem; }
+.usage-popover { position: fixed; z-index: 60; box-sizing: border-box; width: min(22rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: var(--r-menu); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: 1rem; color: var(--fg); font-size: .8125rem; }
 </style>

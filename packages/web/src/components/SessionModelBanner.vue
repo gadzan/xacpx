@@ -19,18 +19,20 @@ const agentLabel = computed(() => props.agent || props.driver || t("session.this
 <template>
   <div class="session-model-banner" data-test="session-model-banner">
     <span v-if="threadTitle" class="session-model-title" :title="threadTitle">{{ threadTitle }}</span>
-    <span class="session-model-pill" data-test="session-model-agent"><Bot :size="11" />{{ agentLabel }}</span>
-    <span v-if="driver && driver !== agentLabel" class="session-model-pill" data-test="session-model-driver"><Cpu :size="11" />{{ driver }}</span>
-    <span class="session-model-pill" data-test="session-model-model"><Gauge :size="11" />{{ modelLabel }}</span>
-    <span v-if="effort" class="session-model-pill" data-test="session-model-effort">{{ effort }}</span>
-    <span v-if="instanceName" class="session-model-pill" data-test="session-model-machine"><Server :size="11" />{{ instanceName }}</span>
+    <span class="session-model-pill" data-test="session-model-agent" :title="agentLabel"><Bot :size="12" aria-hidden="true" /><span>{{ agentLabel }}</span></span>
+    <span v-if="driver && driver !== agentLabel" class="session-model-pill" data-test="session-model-driver" :title="driver"><Cpu :size="12" aria-hidden="true" /><span>{{ driver }}</span></span>
+    <span class="session-model-pill is-model" data-test="session-model-model" :title="modelLabel"><Gauge :size="12" aria-hidden="true" /><span>{{ modelLabel }}</span></span>
+    <span v-if="effort" class="session-model-pill" data-test="session-model-effort" :title="effort"><span>{{ effort }}</span></span>
+    <span v-if="instanceName" class="session-model-pill" data-test="session-model-machine" :title="instanceName"><Server :size="12" aria-hidden="true" /><span>{{ instanceName }}</span></span>
   </div>
 </template>
 
 <style scoped>
-.session-model-banner { display: flex; min-width: 0; align-items: center; gap: .375rem; overflow-x: auto; padding: .375rem .75rem 0; color: var(--fg-muted); font-size: .6875rem; scrollbar-width: none; }
-.session-model-banner::-webkit-scrollbar { display: none; }
-.session-model-title { min-width: 0; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 600; }
-.session-model-pill { display: inline-flex; flex: none; align-items: center; gap: .25rem; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: rgb(var(--c-bg) / .6); padding: .125rem .45rem; white-space: nowrap; }
-@media (max-width: 767px) { .session-model-banner { padding-inline: .5rem; } .session-model-title { max-width: 9rem; } }
+.session-model-banner { display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: .25rem .375rem; padding: .375rem .75rem 0; color: var(--fg-muted); font-size: .6875rem; }
+.session-model-title { min-width: 0; max-width: min(100%, 14rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 600; }
+.session-model-pill { display: inline-flex; min-width: 0; max-width: min(100%, 20rem); align-items: center; gap: .25rem; border: 1px solid var(--hairline); border-radius: var(--r-pill); background: var(--fill-track); padding: .1875rem .5rem; }
+.session-model-pill > svg { flex: none; }
+.session-model-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-model-pill.is-model { background: var(--accent-soft); color: var(--accent-text); }
+@media (max-width: 767px) { .session-model-banner { padding-inline: .5rem; } }
 </style>

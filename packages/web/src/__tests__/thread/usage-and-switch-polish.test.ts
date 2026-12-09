@@ -1,0 +1,145 @@
+import { mount } from "@vue/test-utils";
+import { nextTick } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import UsagePopover from "../../components/UsagePopover.vue";
+import UsageBody from "../../components/UsageBody.vue";
+import PendingSwitchStrip from "../../components/PendingSwitchStrip.vue";
+import SessionModelBanner from "../../components/SessionModelBanner.vue";
+import { pushModal } from "../../lib/mobile-back";
+
+const usage = { contextTokens: 90_000, contextWindow: 100_000, percent: 90 };
+const pressEscape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe("Usage popover", () => {
+  it("gives Escape to the topmost layer and leaves lower popovers open", () => {
+    const lower = mount(UsagePopover, { props: { usage } });
+    const upper = mount(UsagePopover, { props: { usage } });
+    const releaseModal = pushModal({ id: "other-modal", close: vi.fn() });
+    try {
+      pressEscape();
+      expect(upper.emitted("dismiss")).toBeUndefined();
+      expect(lower.emitted("dismiss")).toBeUndefined();
+      releaseModal();
+      pressEscape();
+      expect(upper.emitted("dismiss")).toHaveLength(1);
+      expect(lower.emitted("dismiss")).toBeUndefined();
+    } finally {
+      releaseModal();
+      upper.unmount();
+      lower.unmount();
+    }
+  });
+
+  it("rereads the live trigger on scroll, clamps to the viewport and stops on unmount", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
+    const trigger = document.createElement("button");
+    const scrollHost = document.createElement("div");
+    scrollHost.append(trigger);
+    document.body.append(scrollHost);
+    let top = 500;
+    const rect = vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(window.innerWidth - 30, top, 30, 30),
+    );
+    const wrapper = mount(UsagePopover, { props: { usage, trigger } });
+    const card = document.querySelector<HTMLElement>(".usage-popover")!;
+    Object.defineProperties(card, { offsetWidth: { value: 352 }, offsetHeight: { value: 160 } });
+    try {
+      await nextTick();
+      vi.advanceTimersToNextFrame();
+      await nextTick();
+      expect(card.style.left).toBe(`${window.innerWidth - 352 - 12}px`);
+      expect(card.style.top).toBe("536px");
+      top = 100;
+      scrollHost.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersToNextFrame();
+      await nextTick();
+      expect(card.style.top).toBe("136px");
+      const count = rect.mock.calls.length;
+      scrollHost.dispatchEvent(new Event("scroll"));
+      wrapper.unmount();
+      window.dispatchEvent(new Event("resize"));
+      vi.advanceTimersToNextFrame();
+      expect(rect).toHaveBeenCalledTimes(count);
+    } finally {
+      if (card.isConnected) wrapper.unmount();
+      scrollHost.remove();
+    }
+  });
+
+  it("delegates mobile Escape to the sheet once", async () => {
+    const originalWidth = window.innerWidth;
+    window.innerWidth = 390;
+    const wrapper = mount(UsagePopover, { props: { usage }, attachTo: document.body });
+    try {
+      await nextTick();
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true }));
+      expect(wrapper.emitted("dismiss")).toHaveLength(1);
+    } finally {
+      wrapper.unmount();
+      window.innerWidth = originalWidth;
+    }
+  });
+});
+
+describe("Usage and switch indicators", () => {
+  it.each([
+    [74, "normal", "74%"],
+    [75, "warning", "75% · High usage"],
+    [90, "danger", "90% · Near limit"],
+    [105, "danger", "105% · Near limit"],
+  ])("renders usage %i with its matching label and bounded meter", (percent, tone, label) => {
+    const wrapper = mount(UsageBody, { props: { usage: { ...usage, percent } } });
+    const meter = wrapper.get('[data-test="usage-meter"]');
+    expect(meter.attributes("aria-valuenow")).toBe(String(Math.min(100, percent)));
+    expect(meter.attributes("aria-valuetext")).toBe(label);
+    expect(wrapper.get(".usage-summary").attributes("data-tone")).toBe(tone);
+    expect(wrapper.get('[data-test="usage-context"]').text()).toBe("90,000 / 100,000");
+    expect(wrapper.find('[data-plugin-slot="thread.usage"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("suppresses repeat cancellation taps and re-enables retry, honoring the parent busy flag", async () => {
+    vi.useFakeTimers();
+    const target = { agent: "codex", model: "model-with-a-long-name".repeat(15), executionInstanceId: "remote" };
+    const wrapper = mount(PendingSwitchStrip, {
+      props: { target, revision: 123, instanceName: () => "Build machine" },
+    });
+    try {
+      const button = wrapper.get<HTMLButtonElement>('[data-test="cancel-pending-switch"]');
+      expect(wrapper.get(".pending-target").attributes("title")).toBe(`codex · ${target.model} · @Build machine`);
+      button.element.click();
+      button.element.click();
+      await nextTick();
+      expect(button.element.disabled).toBe(true);
+      expect(button.text()).toContain("Cancelling");
+      expect(wrapper.emitted("cancel")).toEqual([[123]]);
+      await wrapper.setProps({ busy: true });
+      vi.advanceTimersByTime(900);
+      await nextTick();
+      expect(button.element.disabled).toBe(true);
+      await wrapper.setProps({ busy: false });
+      await button.trigger("click");
+      expect(wrapper.emitted("cancel")).toEqual([[123], [123]]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("keeps complete model, driver and machine names available when labels truncate", () => {
+    const model = "long-model".repeat(30);
+    const driver = "long-driver".repeat(30);
+    const machine = "long-machine".repeat(30);
+    const wrapper = mount(SessionModelBanner, { props: { agent: "codex", driver, model, instanceName: machine } });
+    for (const [key, value] of Object.entries({ model, driver, machine })) {
+      const label = wrapper.get(`[data-test="session-model-${key}"]`);
+      expect(label.attributes("title")).toBe(value);
+      expect(label.text()).toBe(value);
+    }
+    wrapper.unmount();
+  });
+});
