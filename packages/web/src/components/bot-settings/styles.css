@@ -1,0 +1,50 @@
+.bot-settings-subpage { display: grid; gap: 1rem; min-width: 0; }
+.bot-settings-card { display: grid; gap: 0.625rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.875rem; background: var(--raised); padding: 0.875rem; }
+.bot-settings-card > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.75rem; min-width: 0; }
+.bot-settings-card h3 { display: inline-flex; flex: 1 1 auto; align-items: center; gap: 0.375rem; min-width: 0; margin: 0; color: var(--fg); font-size: 0.8125rem; font-weight: 600; }
+.bot-settings-card > header > span { color: var(--fg-subtle); font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+.bot-settings-field { display: grid; gap: 0.375rem; min-width: 0; color: var(--fg-muted); font-size: 0.75rem; }
+.bot-settings-field input,
+.bot-settings-field textarea,
+.bot-settings-field select,
+.bot-settings-starter-row textarea { width: 100%; min-width: 0; border: 1px solid var(--hairline-strong); border-radius: 0.625rem; background: var(--bg); color: var(--fg); padding: 0.5625rem 0.625rem; font: inherit; font-size: 0.8125rem; line-height: 1.5; }
+.bot-settings-field textarea { resize: vertical; }
+.bot-settings-field .bot-settings-instructions { min-height: 11rem; max-height: 24rem; }
+.bot-settings-field small,
+.bot-settings-hint,
+.bot-settings-empty { margin: 0; color: var(--fg-subtle); font-size: 0.6875rem; line-height: 1.5; }
+.bot-settings-field small.is-error { color: var(--danger); }
+.bot-settings-field input[aria-invalid="true"] { border-color: var(--danger); }
+.bot-settings-avatar { min-width: 0; }
+.bot-settings-starter-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem; align-items: start; gap: 0.5rem; }
+.bot-settings-starter-row textarea { resize: vertical; }
+.bot-settings-starter-row button,
+.bot-settings-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; min-height: 2.75rem; border: 1px solid var(--hairline-strong); border-radius: 0.625rem; background: var(--bg); color: var(--fg); padding: 0 0.75rem; font: inherit; font-size: 0.75rem; cursor: pointer; }
+.bot-settings-starter-row button { width: 2.75rem; padding: 0; }
+.bot-settings-starter-row button:hover,
+.bot-settings-button:hover { background-image: linear-gradient(var(--fill-hover), var(--fill-hover)); }
+.bot-settings-starter-row button:active,
+.bot-settings-button:active { transform: scale(0.98); }
+.bot-settings-button:disabled,
+.bot-settings-starter-row button:disabled { opacity: 0.5; cursor: default; transform: none; }
+.bot-settings-button.is-danger { border-color: transparent; color: var(--danger); }
+.bot-settings-button.is-danger:hover { border-color: color-mix(in srgb, var(--danger) 35%, transparent); background-color: color-mix(in srgb, var(--danger) 7%, transparent); }
+.bot-settings-lifecycle { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.bot-settings-lifecycle > header,
+.bot-settings-lifecycle > p { grid-column: 1 / -1; }
+.bot-settings-path { overflow-wrap: anywhere; color: var(--fg); font-size: 0.8125rem; font-weight: 550; }
+.bot-settings-chip { border-radius: 999px; background: var(--fill-hover); padding: 0.1875rem 0.5rem; color: var(--fg-muted) !important; white-space: nowrap; }
+.bot-settings-chip.is-warning { color: var(--warning, #b7791f) !important; }
+.bot-settings-project { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); align-items: start; gap: 0.625rem; min-height: 2.75rem; border: 1px solid var(--hairline); border-radius: 0.625rem; padding: 0.5625rem 0.625rem; cursor: pointer; }
+.bot-settings-project.is-linked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.bot-settings-project input { width: 1.125rem; height: 1.125rem; margin: 0.125rem 0 0; accent-color: var(--accent); }
+.bot-settings-project span { display: grid; gap: 0.125rem; min-width: 0; }
+.bot-settings-project strong { overflow: hidden; color: var(--fg); font-size: 0.8125rem; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.bot-settings-project small { overflow-wrap: anywhere; color: var(--fg-subtle); font-size: 0.6875rem; }
+@media (max-width: 600px) {
+  .bot-settings-lifecycle { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-settings-starter-row button,
+  .bot-settings-button { transition: none; }
+}

@@ -42,9 +42,99 @@ function segmentImageEls(): HTMLImageElement[] {
   if (!root) return [];
   return Array.from(root.querySelectorAll<HTMLImageElement>("img")).filter(onViewableImg);
 }
+
+// Code-block copy. The rendered HTML carries an inert copy button, so a surface that
+// renders the same markdown without a handler (the SDK element) never shows a control
+// that does nothing; this host owns the delegated click, so it reveals and labels the
+// button in the active locale after every render.
+const COPY_FEEDBACK_MS = 1800;
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+let copiedButton: HTMLButtonElement | null = null;
+
+function setCopyButtonState(button: HTMLButtonElement, copied: boolean): void {
+  const label = copied ? t("copy.copied") : t("copy.copy");
+  button.textContent = label;
+  button.setAttribute("aria-label", label);
+  button.setAttribute("title", label);
+  if (copied) button.setAttribute("data-md-copied", "");
+  else button.removeAttribute("data-md-copied");
+}
+
+function clearCopyFeedback(): void {
+  if (copyTimer !== null) {
+    clearTimeout(copyTimer);
+    copyTimer = null;
+  }
+  if (copiedButton) setCopyButtonState(copiedButton, false);
+  copiedButton = null;
+}
+
+function revealCodeCopyButtons(): void {
+  const root = rootEl.value;
+  if (!root) return;
+  root.querySelectorAll<HTMLButtonElement>("button[data-md-copy]").forEach((button) => {
+    button.hidden = false;
+    setCopyButtonState(button, false);
+  });
+}
+
+async function writeClipboardText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall back to execCommand when Clipboard API is blocked or unavailable (e.g. LAN HTTP).
+    }
+  }
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "0";
+    area.style.left = "0";
+    area.style.opacity = "0";
+    area.style.pointerEvents = "none";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+// The header sits outside the <pre>, so reading the pre's text copies the code (or the
+// raw diff) and never the language label or the button itself.
+async function copyCodeBlock(button: HTMLButtonElement): Promise<void> {
+  const source = button.closest(".md-code-block")?.querySelector("pre")?.textContent ?? "";
+  if (!source) return;
+  const copied = await writeClipboardText(source);
+  if (!copied) return;
+  clearCopyFeedback();
+  copiedButton = button;
+  setCopyButtonState(button, true);
+  copyTimer = setTimeout(() => {
+    copyTimer = null;
+    if (copiedButton) setCopyButtonState(copiedButton, false);
+    copiedButton = null;
+  }, COPY_FEEDBACK_MS);
+}
+
 function onRootClick(e: MouseEvent): void {
-  const target = e.target as HTMLElement | null;
-  if (!target || target.tagName !== "IMG") return;
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  // Copy first: a click on the button must never fall through to the image lightbox.
+  const copyButton = target.closest("button[data-md-copy]");
+  if (copyButton instanceof HTMLButtonElement) {
+    e.preventDefault();
+    void copyCodeBlock(copyButton);
+    return;
+  }
+  if (target.tagName !== "IMG") return;
   const img = target as HTMLImageElement;
   if (!onViewableImg(img)) return;
   e.preventDefault();
@@ -148,15 +238,20 @@ function render(): void {
   // their listeners first so a plain (finalized) re-render doesn't strand them until the next
   // theme switch or unmount. The freshly rendered HTML gets its own enhancers after hydration.
   detachEnhancers();
+  // The copied state lives on a button that this render is about to replace; drop it so no
+  // timer keeps a detached node alive.
+  clearCopyFeedback();
   html.value = props.renderedHtml
     ?? renderMarkdown(props.text ?? "", { streaming: props.streaming });
   scheduleHydrate(false);
+  void nextTick(revealCodeCopyButtons);
 }
 
 render(); // initial synchronous render (also seeds the throttle clock)
 onMounted(() => {
   scheduleHydrate(false); // rootEl exists only after mount
   rootEl.value?.addEventListener("click", onRootClick);
+  revealCodeCopyButtons();
 });
 
 watch(
@@ -198,6 +293,7 @@ watch(
 onBeforeUnmount(() => {
   disposed = true;
   cancelRenderFrame();
+  clearCopyFeedback();
   detachEnhancers();
   rootEl.value?.removeEventListener("click", onRootClick);
 });
@@ -259,20 +355,32 @@ onBeforeUnmount(() => {
   margin: 0.2em 0;
 }
 .stream-md a {
+  /* Clickability lives in the underline, always on: prose, emphasis and inline code
+     already own every other channel, so the underline is the one signal that says
+     "this opens something". Colour and hover are secondary feedback. */
   color: rgb(var(--c-accent-text));
   text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color 0.12s ease;
 }
-/* Inline code: bg-surface rounded-sm px-1 py-0.5 font-mono. 13px is the `ui`
-   token, the same size the code block uses, so prose and code line up.
-  code ligatures are off for every mono surface (see style.css). */
+.stream-md a:hover {
+  color: rgb(var(--c-accent-hover));
+}
+@media (prefers-reduced-motion: reduce) {
+  .stream-md a {
+    transition: none;
+  }
+}
+/* Inline code: a faint wash and mono type, nothing that reads as a button. No border,
+   no underline, no accent colour — a bare `code` span must never look tappable, in
+   light or dark. */
 .stream-md code {
-  /* A 4.5% fg wash (≈#F7F7F8 on white) plus a ghost hairline: enough to read as
-     code, never a grey patch on the white workbench. A solid --c-surface here was
-     the single loudest piece of "grey vs white" contrast in the transcript. */
+  /* A 4.5% fg wash (≈#F7F7F8 on white): enough to read as code, never a grey patch
+     on the white workbench. */
   background: rgb(var(--c-fg) / 0.045);
   color: rgb(var(--c-fg));
-  border: 1px solid rgb(var(--c-border) / 0.07);
-  border-radius: 5px;
+  border-radius: 4px;
   padding: 0.1em 0.35em;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 13px;
@@ -309,9 +417,123 @@ onBeforeUnmount(() => {
 .stream-md pre code {
   background: transparent;
   padding: 0;
+  border-radius: 0;
   color: inherit;
   font-size: 13px;
   line-height: 1.6;
+}
+/* Fenced code block shell: one quiet header (language + copy) above the code. The
+   shell owns the frame so the <pre> inside it is just the scrolling body. */
+.stream-md .md-code-block {
+  margin: 0.6em 0;
+  max-width: 100%;
+  min-width: 0;
+  /* Keep intrinsic min-width of a long diff/code line inside the <pre> instead of
+     letting it widen every ancestor; long rows then scroll inside the block. */
+  width: 100%;
+  contain: inline-size;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  background: rgb(var(--c-bg) / 0.65);
+  overflow: hidden;
+}
+.dark .stream-md .md-code-block {
+  background: rgb(255 255 255 / 0.035);
+}
+.stream-md .md-code-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.75rem;
+  padding: 0.15rem 0.35rem 0.15rem 0.85em;
+  border-bottom: 1px solid var(--hairline);
+  /* Selecting code must never drag the header label or the button into the selection. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.stream-md .md-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgb(var(--c-fg-muted));
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.stream-md .md-code-copy[hidden] {
+  display: none;
+}
+.stream-md .md-code-copy {
+  margin-left: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(var(--c-fg-muted));
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  /* Selecting code must never drag the button's label into the selection. */
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.stream-md .md-code-copy:hover,
+.stream-md .md-code-copy:focus-visible {
+  color: rgb(var(--c-fg));
+  background: rgb(var(--c-fg) / 0.06);
+}
+.stream-md .md-code-copy[data-md-copied] {
+  color: rgb(var(--c-run));
+}
+@media (prefers-reduced-motion: reduce) {
+  .stream-md .md-code-copy {
+    transition: none;
+  }
+}
+@media (pointer: coarse) {
+  .stream-md .md-code-copy {
+    min-height: 40px;
+    min-width: 44px;
+    padding: 0 0.65rem;
+  }
+}
+.stream-md .md-code-block > pre,
+.dark .stream-md .md-code-block > pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+/* ```diff / ```patch: the same add/del/hunk language the file diff view uses, applied
+   per row. Rows stay inline-blocks so the <pre> textContent is still the raw diff. */
+.stream-md .md-diff {
+  padding: 0.45em 0;
+}
+.stream-md .md-diff-line {
+  display: inline-block;
+  min-width: 100%;
+  padding: 0 0.85em;
+}
+.stream-md .md-diff-add {
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  color: var(--success);
+}
+.stream-md .md-diff-del {
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  color: var(--danger);
+}
+.stream-md .md-diff-hunk {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: rgb(var(--c-fg-muted));
+}
+.stream-md .md-diff-file {
+  color: rgb(var(--c-fg-muted));
 }
 /* Cool syntax palette: keyword=accent, string=run, comment=fg-muted, number=info */
 .stream-md .hljs-keyword,
