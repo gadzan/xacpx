@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { Clock3, X } from "lucide-vue-next";
 import type { ThreadEvent, WorkItem } from "@ganglion/xacpx-relay-protocol";
 
@@ -23,6 +23,7 @@ const labels = computed(() => props.locale === "zh"
     blocked: "等待依赖",
     running: "正在执行",
     cancel: "取消排队消息",
+    position: (index: number) => `排队位置 ${index}`,
     fallback: "排队消息",
   }
   : {
@@ -31,6 +32,7 @@ const labels = computed(() => props.locale === "zh"
     blocked: "Blocked",
     running: "Running",
     cancel: "Cancel queued message",
+    position: (index: number) => `Queued position ${index}`,
     fallback: "Queued message",
   });
 
@@ -46,7 +48,7 @@ const previews = computed(() => {
         ? (payload as Record<string, unknown>).text
         : undefined;
       if (typeof text === "string" && text.trim()) {
-        map.set(item.turnId, text.trim().replace(/\s+/g, " ").slice(0, 120));
+        map.set(item.turnId, text.trim().replace(/\s+/g, " "));
         break;
       }
     }
@@ -54,11 +56,14 @@ const previews = computed(() => {
   return map;
 });
 
-function stateLabel(item: WorkItem): string {
-  if (item.state === "blocked") return labels.value.blocked;
-  if (item.state === "running") return labels.value.running;
-  return labels.value.queued;
-}
+const queuedOrder = computed(() => {
+  const map = new Map<string, number>();
+  let position = 0;
+  for (const item of props.items) {
+    if (item.state !== "running") map.set(item.id, ++position);
+  }
+  return map;
+});
 
 const pendingCount = computed(() => props.items.filter((item) => item.state !== "running").length);
 const memberNames = computed(() => {
@@ -70,16 +75,49 @@ const memberNames = computed(() => {
   return names;
 });
 
+const cancelling = ref<string[]>([]);
+const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function stateLabel(item: WorkItem): string {
+  if (item.state === "blocked") return labels.value.blocked;
+  if (item.state === "running") return labels.value.running;
+  return labels.value.queued;
+}
+
 function memberLabel(item: WorkItem): string | undefined {
   return item.memberId ? memberNames.value.get(item.memberId) : undefined;
 }
+
+function previewFor(item: WorkItem): string {
+  return previews.value.get(item.turnId) ?? labels.value.fallback;
+}
+
+function isCancelling(id: string): boolean {
+  return cancelling.value.includes(id);
+}
+
+function cancelItem(id: string): void {
+  if (isCancelling(id)) return;
+  cancelling.value = [...cancelling.value, id];
+  emit("cancel", id);
+  const timer = setTimeout(() => {
+    cancelling.value = cancelling.value.filter((entry) => entry !== id);
+    cancelTimers.delete(id);
+  }, 1200);
+  cancelTimers.set(id, timer);
+}
+
+onBeforeUnmount(() => {
+  for (const timer of cancelTimers.values()) clearTimeout(timer);
+  cancelTimers.clear();
+});
 </script>
 
 <template>
   <section v-if="pendingCount > 0" class="queue-strip" data-test="queue-strip" aria-live="polite">
     <header class="queue-strip-header">
       <Clock3 :size="13" aria-hidden="true" />
-      <span>{{ labels.heading(pendingCount) }}</span>
+      <span data-test="queue-count">{{ labels.heading(pendingCount) }}</span>
     </header>
     <TransitionGroup tag="ul" name="queue" class="queue-strip-list">
       <li
@@ -89,8 +127,14 @@ function memberLabel(item: WorkItem): string | undefined {
         :data-test="`queue-item-${item.id}`"
         :data-queue-state="item.state"
       >
+        <span
+          v-if="queuedOrder.get(item.id)"
+          class="queue-order"
+          data-test="queue-order"
+          :title="labels.position(queuedOrder.get(item.id)!)"
+        >#{{ queuedOrder.get(item.id) }}</span>
         <span class="queue-state" :data-state="item.state">{{ stateLabel(item) }}</span>
-        <span class="queue-preview">{{ previews.get(item.turnId) ?? labels.fallback }}</span>
+        <span class="queue-preview" :title="previewFor(item)">{{ previewFor(item) }}</span>
         <span v-if="memberLabel(item)" class="queue-member" :title="memberLabel(item)">
           {{ memberLabel(item) }}
         </span>
@@ -101,9 +145,11 @@ function memberLabel(item: WorkItem): string | undefined {
           data-test="queue-cancel"
           :aria-label="labels.cancel"
           :title="labels.cancel"
-          @click="emit('cancel', item.id)"
+          :aria-busy="isCancelling(item.id)"
+          :disabled="isCancelling(item.id)"
+          @click="cancelItem(item.id)"
         >
-          <X :size="13" />
+          <X :size="14" />
         </button>
       </li>
     </TransitionGroup>
@@ -114,6 +160,7 @@ function memberLabel(item: WorkItem): string | undefined {
 .queue-strip {
   display: grid;
   gap: 0.375rem;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
   background: var(--surface-2);
@@ -137,7 +184,9 @@ function memberLabel(item: WorkItem): string | undefined {
   list-style: none;
 }
 .queue-strip-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "order state preview member cancel";
   align-items: center;
   min-width: 0;
   gap: 0.5rem;
@@ -146,8 +195,23 @@ function memberLabel(item: WorkItem): string | undefined {
   padding: 0.25rem 0.375rem 0.25rem 0.5rem;
   font-size: 0.75rem;
 }
+.queue-order {
+  grid-area: order;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.375rem;
+  height: 1.375rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 0.5625rem;
+  font-weight: 700;
+}
 .queue-state {
+  grid-area: state;
   flex: 0 0 auto;
+  justify-self: start;
   border-radius: 999px;
   background: var(--fill-strong);
   color: var(--fg-muted);
@@ -163,15 +227,16 @@ function memberLabel(item: WorkItem): string | undefined {
   color: var(--warning);
 }
 .queue-preview {
+  grid-area: preview;
   min-width: 0;
-  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
 }
 .queue-member {
-  flex: 0 0 auto;
+  grid-area: member;
+  min-width: 0;
   max-width: 8rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -181,19 +246,30 @@ function memberLabel(item: WorkItem): string | undefined {
   font-size: 0.625rem;
 }
 .queue-cancel {
+  grid-area: cancel;
   display: grid;
-  flex: 0 0 auto;
   place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.75rem;
+  height: 1.75rem;
   border: 0;
   border-radius: 0.375rem;
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
 }
-.queue-cancel:hover {
+.queue-cancel:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.queue-cancel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.queue-cancel:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.queue-cancel[aria-busy="true"] {
   color: var(--danger);
 }
 .queue-enter-active,
@@ -207,6 +283,36 @@ function memberLabel(item: WorkItem): string | undefined {
 }
 .queue-move {
   transition: transform 150ms ease;
+}
+@media (max-width: 640px) {
+  .queue-strip {
+    padding: 0.5rem;
+  }
+  .queue-strip-item {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "order state cancel"
+      "preview preview preview"
+      "member member member";
+    row-gap: 0.375rem;
+    padding: 0.375rem 0.375rem 0.375rem 0.5rem;
+  }
+  .queue-preview {
+    display: -webkit-box;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .queue-member {
+    max-width: 100%;
+  }
+  .queue-cancel {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .queue-enter-active,
