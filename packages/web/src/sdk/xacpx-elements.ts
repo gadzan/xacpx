@@ -43,6 +43,18 @@ const markdownStyles = `
   :not(pre) > code { padding: 0.12em 0.35em; border-radius: 4px; background: var(--xacpx-markdown-code-bg); }
   pre { padding: 14px; border: 1px solid var(--xacpx-markdown-border); border-radius: 10px; background: var(--xacpx-markdown-code-bg); overflow-x: auto; }
   pre code { display: block; white-space: pre; }
+  .md-code-block { margin: 0 0 0.9em; border: 1px solid var(--xacpx-markdown-border); border-radius: 10px; background: var(--xacpx-markdown-code-bg); overflow: hidden; }
+  .md-code-block pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+  .md-code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 12px; border-bottom: 1px solid var(--xacpx-markdown-border); font-size: 0.78em; color: var(--xacpx-markdown-muted); user-select: none; }
+  .md-code-head:not(:has(.md-code-lang)):not(:has(button:not([hidden]))) { display: none; }
+  .md-code-copy[hidden] { display: none; }
+  .md-diff-line { display: inline-block; min-width: 100%; }
+  .md-diff-add { background: rgba(34, 155, 76, 0.14); color: #1b6e37; }
+  .md-diff-del { background: rgba(217, 56, 56, 0.14); color: #a62626; }
+  .md-diff-hunk { background: rgba(47, 107, 62, 0.1); color: var(--xacpx-markdown-muted); }
+  .md-diff-file { color: var(--xacpx-markdown-muted); font-weight: 600; }
+  :host([data-theme="dark"]) .md-diff-add { color: #7ee2a8; }
+  :host([data-theme="dark"]) .md-diff-del { color: #ff9c9c; }
   blockquote { padding-left: 14px; border-left: 2px solid var(--xacpx-markdown-accent); color: var(--xacpx-markdown-muted); }
   .md-table-wrap { width: 100%; overflow-x: auto; margin-bottom: 0.9em; }
   table { width: 100%; border-collapse: collapse; font-size: 0.94em; }
