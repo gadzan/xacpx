@@ -238,4 +238,43 @@ describe("markdown clickability styling", () => {
     expect(streamSource).toContain(".md-diff-add");
     expect(streamSource).toContain(".md-diff-del");
   });
+
+  it("falls back to execCommand copy when navigator.clipboard is missing or rejects", async () => {
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const origExec = document.execCommand;
+    const execSpy = vi.fn(() => true);
+    document.execCommand = execSpy;
+    try {
+      Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+      const wrapper = mount(StreamMarkdown, {
+        props: { text: "```ts\nconst ok = 1;\n```" },
+        attachTo: document.body,
+      });
+      await nextTick();
+      await wrapper.get("button[data-md-copy]").trigger("click");
+      await flushPromises();
+      expect(execSpy).toHaveBeenCalledWith("copy");
+      expect(wrapper.get("button[data-md-copy]").attributes("data-md-copied")).toBe("");
+      wrapper.unmount();
+
+      execSpy.mockClear();
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+        configurable: true,
+      });
+      const wrapper2 = mount(StreamMarkdown, {
+        props: { text: "```ts\nconst ok = 2;\n```" },
+        attachTo: document.body,
+      });
+      await nextTick();
+      await wrapper2.get("button[data-md-copy]").trigger("click");
+      await flushPromises();
+      expect(execSpy).toHaveBeenCalledWith("copy");
+      expect(wrapper2.get("button[data-md-copy]").attributes("data-md-copied")).toBe("");
+      wrapper2.unmount();
+    } finally {
+      document.execCommand = origExec;
+      if (origClipboard) Object.defineProperty(navigator, "clipboard", origClipboard);
+    }
+  });
 });

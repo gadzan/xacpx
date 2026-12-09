@@ -78,17 +78,42 @@ function revealCodeCopyButtons(): void {
   });
 }
 
+async function writeClipboardText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall back to execCommand when Clipboard API is blocked or unavailable (e.g. LAN HTTP).
+    }
+  }
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "0";
+    area.style.left = "0";
+    area.style.opacity = "0";
+    area.style.pointerEvents = "none";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 // The header sits outside the <pre>, so reading the pre's text copies the code (or the
 // raw diff) and never the language label or the button itself.
 async function copyCodeBlock(button: HTMLButtonElement): Promise<void> {
   const source = button.closest(".md-code-block")?.querySelector("pre")?.textContent ?? "";
-  const clipboard = navigator.clipboard;
-  if (!source || !clipboard) return;
-  try {
-    await clipboard.writeText(source);
-  } catch {
-    return;
-  }
+  if (!source) return;
+  const copied = await writeClipboardText(source);
+  if (!copied) return;
   clearCopyFeedback();
   copiedButton = button;
   setCopyButtonState(button, true);
