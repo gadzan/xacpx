@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { CalendarClock, Plus, Trash2, X } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
 import PluginSlot from "../thread/PluginSlot.vue";
 import { isPluginUnavailable } from "../lib/bot-group-api";
 import { confirm } from "../lib/use-confirm";
 import { avatarForThread } from "../lib/bot-avatar-state";
+import { lockBodyScroll, modalLayers, pushModal, unlockBodyScroll } from "../lib/mobile-back";
 import BotAvatar from "./BotAvatar.vue";
 import UiSwitch from "./UiSwitch.vue";
 
@@ -50,6 +51,42 @@ interface TaskOwner {
 
 const props = defineProps<{ store: ThreadEngine; locale?: string; instanceId?: string }>();
 const emit = defineEmits<{ close: [] }>();
+const panel = ref<HTMLElement | null>(null);
+let closed = false;
+let unregisterLayer: (() => void) | null = null;
+let previouslyFocused: HTMLElement | null = null;
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+function requestClose(): void {
+  if (closed) return;
+  closed = true;
+  emit("close");
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  const top = modalLayers.value[modalLayers.value.length - 1];
+  // A nested confirm owns Escape and Tab while it is on top.
+  const ownsTop = !top || top.id === "scheduled-tasks" || top.id === "scheduled-tasks-panel";
+  if (event.key === "Escape") {
+    if (event.defaultPrevented || !ownsTop) return;
+    event.preventDefault();
+    requestClose();
+    return;
+  }
+  if (event.key !== "Tab" || !ownsTop || !panel.value?.contains(document.activeElement)) return;
+  const focusables = Array.from(panel.value.querySelectorAll<HTMLElement>(FOCUSABLE));
+  if (!focusables.length) return;
+  const first = focusables[0]!;
+  const last = focusables[focusables.length - 1]!;
+  const active = document.activeElement as HTMLElement | null;
+  if (event.shiftKey && active === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 const zh = computed(() => props.locale?.startsWith("zh") ?? false);
 const jobs = ref<OwnedScheduledJob[]>([]);
 let loadEpoch = 0;
@@ -321,6 +358,18 @@ watch(selectedInstanceId, () => {
   void load();
 });
 onMounted(async () => {
+  previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  lockBodyScroll();
+  document.addEventListener("keydown", onKeydown);
+  await nextTick();
+  if (disposed) return;
+  // The shell already owns a back-stack layer for this drawer; only standalone
+  // mounts register their own fallback so mobile Back still works.
+  if (!modalLayers.value.some((layer) => layer.id === "scheduled-tasks")) {
+    unregisterLayer = pushModal({ id: "scheduled-tasks-panel", close: requestClose, mobileOnly: false });
+  }
+  const initial = panel.value?.querySelector<HTMLElement>('[data-test="scheduled-tasks-close"]') ?? panel.value;
+  initial?.focus?.();
   const loadRemoteInstances = props.store.loadRemoteInstances;
   if (loadRemoteInstances) await loadRemoteInstances(true);
   if (disposed) return;
@@ -331,6 +380,11 @@ onBeforeUnmount(() => {
   disposed = true;
   loadEpoch += 1;
   pendingRemovalId = "";
+  unregisterLayer?.();
+  unregisterLayer = null;
+  document.removeEventListener("keydown", onKeydown);
+  unlockBodyScroll();
+  previouslyFocused?.focus?.();
 });
 
 const overrideContext = computed(() => ({
@@ -346,7 +400,7 @@ const overrideContext = computed(() => ({
   query: searchTerm.value,
   pendingToggleIds: [...pendingToggleIds.value],
   toggle,
-  close: () => emit("close"),
+  close: requestClose,
   refresh: load,
   remove,
   create,
@@ -372,13 +426,14 @@ const overrideContextKey = computed(() => [
 
 <template>
   <PluginSlot name="tasks" replace :context="overrideContext" :context-key="overrideContextKey">
-  <aside class="tasks-drawer" data-test="scheduled-tasks-panel" role="dialog" aria-modal="true" :aria-label="zh ? '定时任务' : 'Scheduled tasks'">
+  <div class="tasks-backdrop" data-test="scheduled-tasks-backdrop" @click="requestClose" />
+  <aside ref="panel" class="tasks-drawer" data-test="scheduled-tasks-panel" role="dialog" aria-modal="true" :aria-label="zh ? '定时任务' : 'Scheduled tasks'" tabindex="-1">
     <header class="tasks-header">
       <div>
         <h2><CalendarClock :size="16" aria-hidden="true" />{{ zh ? "定时任务" : "Scheduled tasks" }}</h2>
         <p>{{ zh ? "按周期或指定时间运行会话任务" : "Run thread tasks on a schedule" }}</p>
       </div>
-      <button type="button" data-test="scheduled-tasks-close" :aria-label="zh ? '关闭' : 'Close'" @click="emit('close')"><X :size="16" /></button>
+      <button type="button" data-test="scheduled-tasks-close" :aria-label="zh ? '关闭' : 'Close'" @click="requestClose"><X :size="16" /></button>
     </header>
     <div class="tasks-body">
       <label class="field">
@@ -438,13 +493,14 @@ const overrideContextKey = computed(() => [
 </template>
 
 <style scoped>
-.tasks-drawer { position: fixed; inset: 0 0 0 auto; z-index: 70; display: flex; width: min(100%, 30rem); flex-direction: column; border-left: 1px solid var(--border); background: var(--surface); box-shadow: -20px 0 60px rgb(0 0 0 / 22%); }
+.tasks-backdrop { position: fixed; inset: 0; z-index: 69; background: color-mix(in srgb, var(--bg) 45%, transparent); backdrop-filter: blur(2px); animation: tasks-backdrop-fade 140ms ease-out; }
+.tasks-drawer { position: fixed; inset: 0 0 0 auto; z-index: 70; display: flex; width: min(100%, 30rem); flex-direction: column; overflow: hidden; border-left: 1px solid var(--border); background: var(--surface); box-shadow: -20px 0 60px rgb(0 0 0 / 22%); outline: none; }
 .tasks-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border); }
 .tasks-header h2 { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--fg); font-size: 0.9375rem; }
 .tasks-header p { margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.75rem; }
 .tasks-header button, .task-row button, .tasks-list-head button { display: inline-flex; align-items: center; gap: 0.25rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
 .tasks-header button { width: 2rem; height: 2rem; justify-content: center; }
-.tasks-body { min-height: 0; flex: 1; padding: 0.875rem; overflow-y: auto; }
+.tasks-body { min-height: 0; flex: 1; overflow-x: hidden; padding: 0.875rem; overflow-y: auto; }
 .field { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.625rem; color: var(--fg-muted); font-size: 0.75rem; }
 .field input, .field select, .field textarea { width: 100%; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); color: var(--fg); padding: 0.5rem; font: inherit; }
 .tasks-list-head { display: flex; align-items: center; justify-content: space-between; margin: 0.875rem 0 0.5rem; color: var(--fg-muted); font-size: 0.75rem; }
@@ -469,8 +525,12 @@ const overrideContextKey = computed(() => [
 .task-actions button:disabled { cursor: not-allowed; opacity: 0.5; }
 .task-toggle-error { margin-top: 0.375rem; }
 .tasks-error { color: var(--danger); font-size: 0.75rem; }
+@media (max-width: 639px) {
+  .tasks-backdrop { background: color-mix(in srgb, var(--bg) 58%, transparent); backdrop-filter: blur(4px); }
+  .tasks-drawer { width: 100%; border-left: 0; }
+  .tasks-body { padding-bottom: calc(0.875rem + env(safe-area-inset-bottom, 0px)); }
+}
 @media (max-width: 390px) {
-  .tasks-drawer { width: 100%; }
   .tasks-filters { grid-template-columns: 1fr; }
   .task-row { padding: 0.625rem; }
   .tasks-header, .tasks-body { padding-inline: 0.75rem; }
@@ -481,4 +541,8 @@ const overrideContextKey = computed(() => [
 .tasks-empty, .tasks-notice { padding: 1rem 0.5rem; color: var(--fg-muted); text-align: center; font-size: 0.8125rem; }
 .tasks-notice { border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); }
 .tasks-error { color: var(--danger); font-size: 0.75rem; }
+@keyframes tasks-backdrop-fade { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .tasks-backdrop { animation: none; }
+}
 </style>

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { Teleport } from "vue";
 import { X } from "lucide-vue-next";
 import { useModalA11y } from "../lib/use-modal-a11y";
-import { navigateBack } from "../lib/mobile-back";
+import { modalLayers, navigateBack } from "../lib/mobile-back";
 
 defineOptions({ inheritAttrs: false });
 const props = withDefaults(defineProps<{ title: string; testId?: string; locale?: string; mobileOnly?: boolean; desktop?: boolean }>(), { testId: "mobile-sheet", locale: "en", mobileOnly: true, desktop: false });
@@ -12,9 +12,23 @@ const panel = ref<HTMLElement | null>(null);
 const dragY = ref(0);
 const dragging = ref(false);
 let startY = 0;
+let closed = false;
 
 const label = computed(() => props.locale.startsWith("zh") ? "关闭" : "Close");
-function close(): void { emit("close"); }
+function close(): void {
+  if (closed) return;
+  closed = true;
+  emit("close");
+}
+function requestClose(): void {
+  if (closed) return;
+  if (modalLayers.value[modalLayers.value.length - 1]?.close === close) {
+    navigateBack();
+    if (!closed) close();
+    return;
+  }
+  close();
+}
 function pointerDown(event: PointerEvent): void {
   if (event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
   startY = event.clientY;
@@ -32,7 +46,7 @@ function pointerUp(): void {
   dragging.value = false;
   if (dragY.value > 88) {
     dragY.value = 0;
-    navigateBack();
+    requestClose();
     return;
   }
   dragY.value = 0;
@@ -50,7 +64,7 @@ useModalA11y(panel, close, {
 
 <template>
   <Teleport to="body">
-    <div v-if="!desktop" class="mobile-sheet-backdrop" data-test="sheet-backdrop" @click="navigateBack" />
+    <div class="mobile-sheet-backdrop" :class="{ 'is-desktop': desktop }" data-test="sheet-backdrop" @click="requestClose" />
     <section
       ref="panel"
       v-bind="$attrs"
@@ -74,7 +88,7 @@ useModalA11y(panel, close, {
       ><span /></div>
       <header class="mobile-sheet-header">
         <h2>{{ title }}</h2>
-        <button type="button" data-test="sheet-close" :aria-label="label" @click="navigateBack"><X :size="18" /></button>
+        <button type="button" data-test="sheet-close" :aria-label="label" @click="requestClose"><X :size="18" /></button>
       </header>
       <div class="mobile-sheet-body thin-scroll"><slot /></div>
     </section>
@@ -83,6 +97,7 @@ useModalA11y(panel, close, {
 
 <style scoped>
 .mobile-sheet-backdrop { position: fixed; inset: 0; z-index: 80; background: color-mix(in srgb, var(--bg) 58%, transparent); backdrop-filter: blur(4px); animation: mobile-sheet-fade 140ms ease-out; }
+.mobile-sheet-backdrop.is-desktop { background: color-mix(in srgb, var(--bg) 45%, transparent); backdrop-filter: blur(2px); }
 .mobile-sheet-panel { position: fixed; inset: auto 0 0; z-index: 81; display: flex; width: 100%; max-height: min(85dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-bottom: 0; border-radius: 1.25rem 1.25rem 0 0; background: var(--surface); box-shadow: 0 -1rem 3rem rgb(0 0 0 / 22%); animation: mobile-sheet-rise 180ms cubic-bezier(0.2, 0.8, 0.2, 1); transition: transform 160ms ease-out; }
 .mobile-sheet-panel.dragging { transition: none; }
 .mobile-sheet-grabber { display: grid; flex: none; place-items: center; height: 1.25rem; touch-action: none; cursor: grab; }
