@@ -7,7 +7,6 @@ import {
   GripHorizontal,
   Images,
   LoaderCircle,
-  Paperclip,
   Plus,
   Square,
 } from "lucide-vue-next";
@@ -453,7 +452,7 @@ function onFocus(): void {
   focused.value = true;
 }
 
-const COMPOSER_LAYER_SELECTOR = '[data-test="thread-switch-sheet"], .mobile-sheet-panel, .mobile-sheet-backdrop, [data-dd-panel]';
+const COMPOSER_LAYER_SELECTOR = '[data-test="thread-switch-sheet"], [data-test="composer-permission-menu"], [data-test="composer-permission-sheet"], .mobile-sheet-panel, .mobile-sheet-backdrop, [data-dd-panel]';
 
 function elementOf(target: EventTarget | null): Element | null {
   if (target instanceof Element) return target;
@@ -1136,7 +1135,7 @@ onBeforeUnmount(() => {
               @click="fileInput?.click()"
             >
               <LoaderCircle v-if="uploading" :size="16" class="thread-composer-attach-spinner" data-test="thread-composer-attach-spinner" aria-hidden="true" />
-              <Paperclip :size="16" class="thread-composer-attach-desktop" />
+              <Plus :size="16" class="thread-composer-attach-desktop" />
               <Plus :size="18" class="thread-composer-attach-mobile" />
             </button>
             <input
@@ -1148,6 +1147,7 @@ onBeforeUnmount(() => {
               data-test="thread-composer-file-input"
               @change="chooseFiles"
             />
+            <slot name="leading" />
             <button
               v-if="sentAttachments.length"
               type="button"
@@ -1234,6 +1234,14 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+      <div
+        v-if="$slots.footer"
+        class="thread-composer-footer"
+        :class="{ 'is-mobile-resting': mobileResting }"
+        data-test="composer-footer"
+      >
+        <slot name="footer" />
+      </div>
       <PluginSlot name="composer.below" :context="composerContext" />
     </div>
     <AttachmentViewer
@@ -1284,7 +1292,57 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   min-width: 0;
+}
+.thread-composer-footer {
+  display: flex;
+  min-height: 1.375rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0 0.25rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  color: var(--fg-muted);
+}
+@media (min-width: 1024px) {
+  .thread-composer-surface {
+    min-height: 5.375rem;
+    border-radius: 0.875rem;
+  }
+  .thread-composer-text {
+    padding: 0.6875rem 0.875rem 0.375rem;
+  }
+  .thread-composer-actions {
+    gap: 0.375rem;
+    padding: 0.125rem 0.625rem 0.4375rem;
+  }
+  .thread-composer-leading-tools > *,
+  .thread-composer-leading-tools :deep(> *) {
+    order: 0;
+  }
+  .thread-composer-plugin-tools :deep(> *) {
+    order: 1;
+  }
+  .thread-composer-spacer {
+    order: 2;
+  }
+  .thread-composer-controls {
+    order: 3;
+  }
+  .thread-composer-plugin-actions :deep(> *) {
+    order: 4;
+  }
+  .thread-composer-trailing-tools > * {
+    order: 5;
+  }
+  .thread-composer-icon-button,
+  .thread-composer-stop,
+  .thread-composer-send {
+    width: 1.875rem;
+    height: 1.875rem;
+  }
 }
 .thread-composer-leading-tools,
 .thread-composer-trailing-tools,
@@ -1880,6 +1938,9 @@ onBeforeUnmount(() => {
     flex: none;
   }
   .thread-composer-expand {
+    display: none;
+  }
+  .thread-composer-footer.is-mobile-resting {
     display: none;
   }
 }

@@ -98,6 +98,10 @@ export interface EngineSessionInput {
   mcpSourceHandle?: string;
   /** Immutable logical-session id from the daemon; preferred affinity key. */
   logicalSessionId?: string;
+  /** Optional per-session permission mode override (e.g. thread composer selector). */
+  permissionMode?: PermissionMode;
+  /** Optional per-session permission policy paired with `permissionMode`. */
+  permissionPolicy?: unknown;
   /** Daemon-declared persisted engine for this session (plan §48). */
   transportEngine?: "cli" | "runtime";
   /** Bypass engine-side metadata caches and read the transport directly. */

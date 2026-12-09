@@ -16,6 +16,29 @@ import { emitInteractionUpdated, emitThreadEvent } from "./realtime";
 import { appendEvent, attempt, latestEvent, memberProfile, messagePayload, recordValue, threadOfTurn, turn, workspace } from "./store";
 import { toRpcEvent, toRpcInteraction, type InteractionPayload } from "./protocol";
 const PERMISSION_OUTCOMES = ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"] as const;
+export type ThreadPermissionModeId = "default" | "acceptEdits" | "plan" | "bypassPermissions";
+
+/** Map a per-thread UI permission mode onto xacpx's native permission resolver tuple. */
+export function resolveThreadPermissionOverride(
+  settings: Record<string, unknown> | undefined,
+): Pick<EngineSessionInput, "permissionMode" | "permissionPolicy"> | undefined {
+  const mode = settings?.permissionMode;
+  if (mode === "default") return { permissionMode: "approve-reads" };
+  if (mode === "acceptEdits") {
+    return {
+      permissionMode: "approve-reads",
+      permissionPolicy: { autoApprove: ["read", "search", "edit", "write", "delete", "move"] },
+    };
+  }
+  if (mode === "plan") {
+    return {
+      permissionMode: "approve-reads",
+      permissionPolicy: { autoApprove: ["read", "search"], defaultAction: "deny" },
+    };
+  }
+  if (mode === "bypassPermissions") return { permissionMode: "approve-all" };
+  return undefined;
+}
 function permissionOutcome(answer: unknown): typeof PERMISSION_OUTCOMES[number] {
   const value = typeof answer === "string" ? answer : recordValue(answer).outcome;
   return PERMISSION_OUTCOMES.includes(value as never) ? value as typeof PERMISSION_OUTCOMES[number] : "reject_once";
@@ -373,6 +396,7 @@ export class TurnScheduler {
         && resolvePath(nativePolicy.cwd) === resolvePath(cwd)
         ? nativePolicy.sessionId
         : undefined;
+      const permissionOverride = resolveThreadPermissionOverride(recordValue(thread.policy.settings));
       return {
         thread, turn: foundTurn, attempt: foundAttempt, runtime, member,
         instanceId: this.normalizeInstance(
@@ -393,6 +417,7 @@ export class TurnScheduler {
           ...(launch?.agentArgv ? { agentArgv: [...launch.agentArgv] } : {}),
           ...(template?.env && Object.keys(template.env).length > 0 ? { agentEnv: { ...template.env } } : {}),
           ...(template?.settingsPolicy ? { settingsPolicy: template.settingsPolicy } : {}),
+          ...(permissionOverride ?? {}),
           cwd,
           name: sessionId, logicalSessionId: sessionId,
           ...(typeof target.model === "string" ? { model: target.model } : member.profile.model ? { model: member.profile.model } : {}),

@@ -608,6 +608,8 @@ export class RuntimeEngine implements RuntimeEngineContract {
   private policyTransitionLock?: Promise<void>;
   private policyLockRelease?: () => void;
   private permissionGeneration = 0;
+  /** Per-RuntimeSession permission state so thread-level mode overrides update warm sessions cleanly. */
+  private readonly sessionPermissionState = new WeakMap<RuntimeSession, { signature: string; generation: number }>();
   /**
    * Explicit fail-closed latch for the permission plane. Set when a policy
    * fan-out observed a session on the new generation but that session's
@@ -1116,9 +1118,10 @@ export class RuntimeEngine implements RuntimeEngineContract {
         const res = await raceWithTimeout(this.options.onPermissionRequest(payload), timeoutMs, () => new Error("permission UI timeout"));
         // Re-check fencing after await (G → G+1 race)
         if (this.deleting.has(key) || this.shuttingDown) return { outcome: "reject_once" };
-        if (payload.policyGeneration !== this.permissionGeneration) return { outcome: "reject_once" };
         const currentSession = this.manager?.get(key);
         if (!currentSession || currentSession.ref.generation !== payload.workerGeneration) return { outcome: "reject_once" };
+        const expectedPermissionGeneration = this.sessionPermissionState.get(currentSession)?.generation ?? this.permissionGeneration;
+        if (payload.policyGeneration !== expectedPermissionGeneration) return { outcome: "reject_once" };
         const outcome = res?.outcome;
         if (outcome !== "allow_once" && outcome !== "allow_always" && outcome !== "reject_once" && outcome !== "reject_always" && outcome !== "cancel") {
           return { outcome: "reject_once" };
@@ -1638,6 +1641,8 @@ export class RuntimeEngine implements RuntimeEngineContract {
         : input.rawCommand
           ? input.rawCommand
           : undefined;
+    const effectivePermissionMode = input.permissionMode ?? this.options.permissionMode;
+    const effectivePermissionPolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
     // agentProcessEnv arrives as the op's single construction snapshot (see
     // withSession): never re-resolve here, or params could split from the
     // recorded identity under a mid-flight settings mutation.
@@ -1647,8 +1652,8 @@ export class RuntimeEngine implements RuntimeEngineContract {
       agent: runtimeAgentName,
       cwd: input.cwd,
       stateDir: this.sessionsDir(),
-      permissionMode: this.options.permissionMode,
-      ...(this.options.permissionPolicy !== undefined ? { permissionPolicy: this.options.permissionPolicy } : {}),
+      permissionMode: effectivePermissionMode,
+      ...(effectivePermissionPolicy !== undefined ? { permissionPolicy: effectivePermissionPolicy } : {}),
       ...(overrideValue !== undefined ? { agentOverrides: { [runtimeAgentName]: overrideValue } } : {}),
       ...(this.options.nonInteractivePermissions ? { nonInteractivePermissions: this.options.nonInteractivePermissions } : {}),
       ...(options?.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
@@ -1728,6 +1733,24 @@ export class RuntimeEngine implements RuntimeEngineContract {
       // now owns, so later warm reuse can detect drift without asking the
       // session (which would fail closed on every call until TTL).
       this.lastConstructionIdentity.set(key, identity);
+      const effectiveMode = input.permissionMode ?? this.options.permissionMode;
+      const effectivePolicy = input.permissionMode !== undefined ? input.permissionPolicy : this.options.permissionPolicy;
+      const permissionSignature = JSON.stringify([effectiveMode, effectivePolicy ?? null]);
+      const recordedPermission = this.sessionPermissionState.get(client);
+      if (!recordedPermission) {
+        this.sessionPermissionState.set(client, { signature: permissionSignature, generation: this.permissionGeneration });
+      } else if (recordedPermission.signature !== permissionSignature) {
+        const nextGen = Math.max(this.permissionGeneration, recordedPermission.generation) + 1;
+        await client.request<{ generation: number; accepted: boolean }>("permission.update", {
+          generation: nextGen,
+          permissionMode: effectiveMode,
+          nonInteractivePermissions: this.options.nonInteractivePermissions,
+          ...(effectivePolicy !== undefined
+            ? { permissionPolicy: effectivePolicy }
+            : { permissionPolicy: null, clearPermissionPolicy: true }),
+        });
+        this.sessionPermissionState.set(client, { signature: permissionSignature, generation: nextGen });
+      }
       return handle;
     } finally {
       // Guarded: a concurrent newer ensure may have published its own
@@ -3109,8 +3132,12 @@ export class RuntimeEngine implements RuntimeEngineContract {
       ...(this.options.permissionPolicy !== undefined ? { permissionPolicy: this.options.permissionPolicy } : {}),
       generation: this.permissionGeneration,
     };
-    const nextGeneration = this.permissionGeneration + 1;
     const live = this.manager?.list() ?? [];
+    const maxSessionGeneration = live.reduce(
+      (max, session) => Math.max(max, this.sessionPermissionState.get(session)?.generation ?? 0),
+      this.permissionGeneration,
+    );
+    const nextGeneration = maxSessionGeneration + 1;
     this.options.permissionMode = policy.permissionMode;
     this.options.nonInteractivePermissions = policy.nonInteractivePermissions;
     this.options.permissionPolicy = policy.permissionPolicy;
@@ -3131,9 +3158,12 @@ export class RuntimeEngine implements RuntimeEngineContract {
         }),
       ),
     );
+    const globalSignature = JSON.stringify([policy.permissionMode, policy.permissionPolicy ?? null]);
     const failed = live.filter((w, i) => {
       const r = results[i];
-      return !(r && r.status === "fulfilled" && (r.value as { accepted?: boolean }).accepted === true);
+      const ok = Boolean(r && r.status === "fulfilled" && (r.value as { accepted?: boolean }).accepted === true);
+      if (ok) this.sessionPermissionState.set(w, { signature: globalSignature, generation: nextGeneration });
+      return !ok;
     });
     if (failed.length === 0) {
       return;
