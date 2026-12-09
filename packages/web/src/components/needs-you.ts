@@ -8,6 +8,20 @@ export interface NeedsYouEntry {
   interaction: Interaction;
 }
 
+export type NeedsYouFilter = "all" | "permission" | "question";
+export type NeedsYouCategory = Exclude<NeedsYouFilter, "all">;
+
+/** Approvals are permission decisions: both sit under the permission filter. */
+export function needsYouCategory(interaction: Interaction): NeedsYouCategory {
+  return interaction.kind === "question" ? "question" : "permission";
+}
+
+export function needsYouCounts(entries: NeedsYouEntry[]): Record<NeedsYouFilter, number> {
+  const counts = { all: entries.length, permission: 0, question: 0 };
+  for (const entry of entries) counts[needsYouCategory(entry.interaction)] += 1;
+  return counts;
+}
+
 export function useNeedsYou(store: ThreadEngine) {
   const entries = ref<NeedsYouEntry[]>([]);
   const loading = ref(false);
