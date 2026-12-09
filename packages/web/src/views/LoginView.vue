@@ -105,17 +105,20 @@ async function copyCommand() {
   } catch {
     // Same fallback the other copy affordances use: a hidden textarea still works
     // where the async clipboard API is unavailable (insecure origin, older Safari).
+    const area = document.createElement("textarea");
+    area.value = ADD_TOKEN_CMD;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
     try {
-      const area = document.createElement("textarea");
-      area.value = ADD_TOKEN_CMD;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.append(area);
-      area.select();
       ok = typeof document.execCommand === "function" && document.execCommand("copy");
-      area.remove();
     } catch {
       ok = false;
+    } finally {
+      // Always tear the hidden field down, even when execCommand throws: a focused
+      // leftover textarea would swallow the next keystroke.
+      area.remove();
     }
   }
   copied.value = ok;

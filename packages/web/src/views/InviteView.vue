@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { Check, Copy, LoaderCircle, TriangleAlert } from "lucide-vue-next";
@@ -35,6 +35,10 @@ function clearCopyFeedback(): void {
 }
 onBeforeUnmount(clearCopyFeedback);
 
+// An error left over from the login page belongs to a token that is not this page's.
+// Landing here, and redeeming, both start from a clean slate.
+onMounted(() => { auth.error = ""; });
+
 const zh = computed(() => locale.locale.startsWith("zh"));
 const copy = computed(() => ({
   copied: zh.value ? "已复制" : "Copied",
@@ -58,6 +62,7 @@ async function redeem() {
     const res = await api.post<{ token: string; username: string }>("/api/invites/redeem", { code });
     token.value = res.token;
     username.value = res.username;
+    auth.error = "";
     state.value = "success";
   } catch (e) {
     errorKey.value =
@@ -82,17 +87,20 @@ async function copyToken() {
   } catch {
     // Same fallback as the other copy affordances in this app: works on insecure
     // origins and older browsers where the async clipboard API is missing.
+    const area = document.createElement("textarea");
+    area.value = token.value;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
     try {
-      const area = document.createElement("textarea");
-      area.value = token.value;
-      area.style.position = "fixed";
-      area.style.opacity = "0";
-      document.body.append(area);
-      area.select();
       ok = typeof document.execCommand === "function" && document.execCommand("copy");
-      area.remove();
     } catch {
       ok = false;
+    } finally {
+      // Always tear the hidden field down, even when execCommand throws: a focused
+      // leftover textarea would swallow the next keystroke.
+      area.remove();
     }
   }
   copied.value = ok;
@@ -228,6 +236,13 @@ const PRIMARY =
               <LoaderCircle v-if="state === 'pending'" :size="14" class="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               <span>{{ state === "pending" ? $t("invite.redeeming") : $t("invite.redeem") }}</span>
             </button>
+            <!-- Leaving must not cost a redeem: a wrong link, or a code meant for someone
+                 else, should not force the reader to burn it just to get out. -->
+            <RouterLink
+              to="/login"
+              data-test="invite-idle-back-to-login"
+              class="mt-3 block text-center text-xs font-medium text-fg-muted underline-offset-2 transition-colors hover:text-fg hover:underline motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-3"
+            >{{ $t("invite.backToLogin") }}</RouterLink>
           </template>
         </div>
       </div>

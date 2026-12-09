@@ -167,7 +167,7 @@ function feedback(label: string): string {
 .tool-copy-button:hover, .tool-copy-button:focus-visible { background: var(--fill-hover); color: var(--fg); }
 .tool-detail-code { margin: 0; min-width: 0; max-width: 100%; max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; border: 1px solid var(--hairline); border-radius: var(--r-item); background: rgb(var(--c-bg) / .55); padding: .5rem .625rem; color: var(--fg); font: 500 .6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .tool-detail-markdown { min-width: 0; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--hairline); border-radius: var(--r-item); background: rgb(var(--c-bg) / .55); padding: .5rem .625rem; font-size: .75rem; }
-.tool-detail-error { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; border-radius: var(--r-item); background: rgb(var(--c-danger) / .1); padding: .5rem .625rem; color: var(--danger-text); font: 500 .6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.tool-detail-error { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; border-radius: var(--r-item); background: rgb(var(--c-danger) / .1); padding: .5rem .625rem; color: rgb(var(--c-danger-text)); font: 500 .6875rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 @media (pointer: coarse), (max-width: 1023px) {
   .tool-copy-button { width: 2.75rem; height: 2.75rem; }
   .tool-detail-heading { min-height: 2.75rem; }

@@ -75,7 +75,7 @@ const ariaLabel = computed(() => unread.value
   font-weight: 550;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease, box-shadow 150ms ease, bottom 220ms var(--ease);
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 .jump-latest :deep(svg) {
   display: block;
@@ -117,12 +117,25 @@ const ariaLabel = computed(() => unread.value
   .jump-latest :deep(svg) { transition: none; }
   .jump-latest:hover :deep(svg) { transform: none; }
   .jump-latest:active { transform: none; }
+  /* No lift animation either: the pill simply sits in its lifted position. */
+  body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }
 }
 @media (max-width: 720px) {
-  /* A toast spans nearly the full phone width just above the composer. Lift the
-     pill over that band while it is present instead of letting the toast cover it. */
+  /* A toast spans nearly the full phone width just above the composer. Lift the pill over
+     that band while it is present instead of letting the toast cover it. The layout box
+     moves once — `bottom` is deliberately not transitioned, since animating it reflows the
+     transcript on every frame — and the visible motion is a transform, so it runs on the
+     compositor. */
   body:has(.global-toast-host .global-toast) .jump-latest {
     bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    animation: jump-latest-lift 220ms var(--ease);
   }
+}
+/* From the pre-lift position (the 4rem distance between the two `bottom` values) to the
+   lifted one. No fill mode: once it ends the pill's own transform — including :active —
+   takes over again. */
+@keyframes jump-latest-lift {
+  from { transform: translateY(4rem); }
+  to { transform: translateY(0); }
 }
 </style>
