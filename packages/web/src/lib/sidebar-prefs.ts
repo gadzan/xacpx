@@ -1,7 +1,11 @@
 export const THREAD_PINS_STORAGE_KEY = "relay.sidebar." + "pins.v1";
 export const THREAD_READ_SEQUENCES_STORAGE_KEY = "xacpx-sidebar-read-sequences";
+export const THREAD_BOTS_VIEW_STORAGE_KEY = "relay.sidebar." + "bots-view.v1";
 const PINS_KEY = THREAD_PINS_STORAGE_KEY;
 const READ_SEQUENCES_KEY = THREAD_READ_SEQUENCES_STORAGE_KEY;
+const BOTS_VIEW_KEY = THREAD_BOTS_VIEW_STORAGE_KEY;
+
+export type SidebarBotViewMode = "list" | "grid";
 
 export function threadPinKey(instanceId: string, threadId: string): string {
   return `${instanceId}:${threadId}`;
@@ -41,5 +45,21 @@ export function saveReadSequences(sequences: Record<string, number>): void {
     localStorage.setItem(READ_SEQUENCES_KEY, JSON.stringify(sequences));
   } catch {
     // Browser storage is optional; unread state still works for this session.
+  }
+}
+
+export function loadBotsViewMode(): SidebarBotViewMode {
+  try {
+    return localStorage.getItem(BOTS_VIEW_KEY) === "grid" ? "grid" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+export function saveBotsViewMode(mode: SidebarBotViewMode): void {
+  try {
+    localStorage.setItem(BOTS_VIEW_KEY, mode);
+  } catch {
+    // Browser storage is optional; the chosen view still works for this session.
   }
 }
