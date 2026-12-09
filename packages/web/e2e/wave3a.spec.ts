@@ -103,7 +103,36 @@ test("starts from a Bot starter prompt and opens its edit panel", async ({ page,
   await expect.poll(() => hasCall(hub, "turns.send")).toBe(true);
 
   await (await conversationActions(page)).getByTestId("thread-persona").click();
+  await expect(page.getByTestId("bot-settings-drawer")).toBeVisible();
   await expect(page.getByTestId("thread-persona-panel")).toBeVisible();
+  await expect.poll(async () => page.getByTestId("bot-settings-drawer").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.right <= window.innerWidth + 1 && rect.bottom <= window.innerHeight + 1;
+  })).toBe(true);
+  const drawerMetrics = await page.getByTestId("bot-settings-drawer").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      left: rect.left,
+      right: rect.right,
+      width: rect.width,
+      bottom: rect.bottom,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      overflow: el.scrollWidth > el.clientWidth,
+    };
+  });
+  expect(drawerMetrics.overflow).toBe(false);
+  expect(drawerMetrics.right).toBeLessThanOrEqual(drawerMetrics.viewportWidth + 1);
+  if (drawerMetrics.viewportWidth >= 640) {
+    // Desktop: right-side slide-over drawer, leaving conversation visible on the left
+    expect(drawerMetrics.left).toBeGreaterThan(drawerMetrics.viewportWidth * 0.35);
+    await expect(page.getByTestId("bot-settings-drawer-grabber")).toBeHidden();
+  } else {
+    // Mobile: full-width bottom sheet with grabber
+    expect(drawerMetrics.width).toBeGreaterThanOrEqual(drawerMetrics.viewportWidth - 2);
+    expect(drawerMetrics.bottom).toBeGreaterThanOrEqual(drawerMetrics.viewportHeight - 2);
+    await expect(page.getByTestId("bot-settings-drawer-grabber")).toBeVisible();
+  }
   expect(await page.getByTestId("thread-persona-panel").evaluate((panel) => panel.scrollWidth <= panel.clientWidth)).toBe(true);
   await expect(page.getByTestId("bot-settings-home-avatar")).toBeVisible();
   await page.getByTestId("bot-settings-nav-profile").click();
@@ -113,4 +142,6 @@ test("starts from a Bot starter prompt and opens its edit panel", async ({ page,
   await nameField.blur();
   await expect(page.getByTestId("bot-settings-save-status")).toContainText("Saved");
   await expect(page.getByTestId("bot-edit-save")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("bot-settings-drawer")).toBeHidden();
 });

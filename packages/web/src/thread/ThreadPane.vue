@@ -32,7 +32,7 @@ import { displayInstanceName } from "./instance-name";
 import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../lib/bot-avatar-state";
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
-import BotEditPanel from "../components/BotEditPanel.vue";
+import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupMemberPanel from "../components/GroupMemberPanel.vue";
@@ -446,7 +446,7 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "delete": openImpact("delete"); return;
       case "members": showMembers.value = !showMembers.value; break;
       case "policy": togglePolicy("policy"); break;
-      case "persona": togglePersona(); break;
+      case "persona": togglePersona(); return;
       case "worktree": showWorktree.value = !showWorktree.value; break;
       case "roundtable": togglePolicy("roundtable"); break;
     }
@@ -577,17 +577,6 @@ function botRemoved(): void {
     <p v-else-if="pane?.timelineError" class="thread-pane-error" role="alert" data-test="thread-timeline-error">
       {{ pane.timelineError }}
     </p>
-
-    <BotEditPanel
-      v-if="showPersona && pane?.thread && kind === 'direct'"
-      :scope="scope"
-      :store="store"
-      :thread="pane.thread"
-      :events="pane.events"
-      :locale="locale"
-      @close="showPersona = false"
-      @remove="showRemoval = true"
-    />
 
     <aside v-if="showWorktree" class="thread-pane-panel" data-test="thread-worktree-panel">
       <PluginSlot name="thread.worktree" :context="{ scope, thread: pane?.thread ?? undefined, store }">
@@ -729,7 +718,18 @@ function botRemoved(): void {
           <span v-if="usagePercent" data-test="thread-usage-percent">{{ usagePercent }}</span>
         </button>
       </template>
-    </ThreadComposer
+    </ThreadComposer>
+
+    <BotSettingsDrawer
+      v-if="showPersona && pane?.thread && kind === 'direct'"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :events="pane.events"
+      :locale="locale"
+      @close="showPersona = false"
+      @remove="showRemoval = true"
+    />
 
     <BotRemovalDialog
       v-if="showRemoval && pane?.thread"
