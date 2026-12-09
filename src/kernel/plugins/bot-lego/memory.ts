@@ -140,10 +140,12 @@ function coreGetThread(ctx: Context, threadId: string): RpcThread {
 
 /**
  * Topic threads keep their own transcript, but they read and write the memory of
- * the direct Bot thread they belong to. Other threads stay isolated by their own id.
+ * the direct Bot thread they belong to. Non-Bot threads (plain sessions, groups,
+ * or topics without a direct Bot ancestor) do not participate in Bot long-term memory.
  */
-function resolveMemoryThread(ctx: Context, threadId: string): RpcThread {
+function resolveMemoryThread(ctx: Context, threadId: string): RpcThread | undefined {
   const original = coreGetThread(ctx, threadId);
+  if (original.kind === "direct") return original;
   let current = original;
   const seen = new Set([current.id]);
   while (current.kind === "topic" && current.parentThreadId) {
@@ -153,7 +155,13 @@ function resolveMemoryThread(ctx: Context, threadId: string): RpcThread {
     if (parent.kind === "direct") return parent;
     current = parent;
   }
-  return original;
+  return undefined;
+}
+
+function requireBotMemoryThread(ctx: Context, threadId: string): RpcThread {
+  const bot = resolveMemoryThread(ctx, threadId);
+  if (!bot) throw new RpcError("bot-memory-unsupported", "long-term memory is only available for Bot threads");
+  return bot;
 }
 
 interface BotMemoryBlockInput {
@@ -201,6 +209,7 @@ async function injectBotMemory(
   if (!store || thread.policy.memory === "off") return;
   try {
     const bot = resolveMemoryThread(ctx, thread.id);
+    if (!bot) return;
     const { entries, config } = await store.listDetails(bot.id);
     if (config.enabled === false) return;
     if (!config.aboutMe.trim() && entries.length === 0) return;
@@ -397,28 +406,28 @@ export function pluginMemory(ctx: Context, config: OfficialBotPluginConfig = {})
 
   if (store) {
     ctx.rpc.register(listRpc, async (input) => {
-      const bot = resolveMemoryThread(ctx, input.threadId);
+      const bot = requireBotMemoryThread(ctx, input.threadId);
       const listed = await store.listWithMeta(bot.id, input.query ?? "");
       return { threadId: bot.id, enabled: listed.enabled, aboutMe: listed.aboutMe, entries: listed.entries };
     });
     ctx.rpc.register(readRpc, async (input) => {
-      const bot = resolveMemoryThread(ctx, input.threadId);
+      const bot = requireBotMemoryThread(ctx, input.threadId);
       return store.read(bot.id, input.filename);
     });
     ctx.rpc.register(createRpc, async (input) => {
-      const bot = resolveMemoryThread(ctx, input.threadId);
+      const bot = requireBotMemoryThread(ctx, input.threadId);
       return store.create(bot.id, input.type, input.title, input.body);
     });
     ctx.rpc.register(updateRpc, async (input) => {
-      const bot = resolveMemoryThread(ctx, input.threadId);
+      const bot = requireBotMemoryThread(ctx, input.threadId);
       return store.update(bot.id, input.filename, input.title, input.body, input.expectedUpdatedAt);
     });
     ctx.rpc.register(deleteRpc, async (input) => {
-      const bot = resolveMemoryThread(ctx, input.threadId);
+      const bot = requireBotMemoryThread(ctx, input.threadId);
       return store.delete(bot.id, input.filename, input.expectedUpdatedAt);
     });
     ctx.rpc.register(setConfigRpc, async (input) => {
-      const bot = resolveMemoryThread(ctx, input.threadId);
+      const bot = requireBotMemoryThread(ctx, input.threadId);
       return store.setConfig(bot.id, { enabled: input.enabled, aboutMe: input.aboutMe });
     });
   }

@@ -22,8 +22,10 @@ let titleComposing = false;
 let bodyComposing = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let inFlight: Promise<boolean> | undefined;
+let epoch = 0;
 
 async function load() {
+  const current = ++epoch;
   clearTimeout(timer);
   saved.value = null;
   latest.value = null;
@@ -35,16 +37,23 @@ async function load() {
   loading.value = true;
   try {
     const entry = await props.api.read(props.filename);
+    if (current !== epoch) return;
     saved.value = entry;
     title.value = draftTitle = entry.title;
     body.value = draftBody = entry.body;
     type.value = entry.type;
-  } catch { state.value = l.value.failed; }
-  finally { loading.value = false; }
+  } catch {
+    if (current === epoch) state.value = l.value.failed;
+  } finally {
+    if (current === epoch) loading.value = false;
+  }
 }
 onMounted(() => void load());
 watch(() => [props.api, props.filename], () => void load());
-onUnmounted(() => clearTimeout(timer));
+onUnmounted(() => {
+  epoch += 1;
+  clearTimeout(timer);
+});
 
 function schedule() {
   state.value = "";
@@ -85,15 +94,19 @@ async function flush(): Promise<boolean> {
     state.value = !title.value.trim() || !body.value.trim() ? l.value.required : l.value.tooLong;
     return false;
   }
+  const current = epoch;
+  const targetApi = props.api;
   inFlight = (async () => {
     try {
       state.value = l.value.save;
       while (dirty()) {
+        if (current !== epoch) return false;
         const nextTitle = normalizeBotMemoryTitle(draftTitle);
         const nextBody = draftBody.trim();
         const entry = saved.value
-          ? await props.api.update({ filename: saved.value.filename, title: nextTitle, body: nextBody, expectedUpdatedAt: saved.value.updatedAt })
-          : await props.api.create({ type: type.value, title: nextTitle, body: nextBody });
+          ? await targetApi.update({ filename: saved.value.filename, title: nextTitle, body: nextBody, expectedUpdatedAt: saved.value.updatedAt })
+          : await targetApi.create({ type: type.value, title: nextTitle, body: nextBody });
+        if (current !== epoch) return false;
         saved.value = entry;
         emit("changed");
         if (!valid.value && dirty()) {
@@ -101,13 +114,19 @@ async function flush(): Promise<boolean> {
           return false;
         }
       }
-      state.value = l.value.saved;
+      if (current === epoch) state.value = l.value.saved;
       return true;
     } catch (cause) {
+      if (current !== epoch) return false;
       if (isBotMemoryConflict(cause) && saved.value) {
         conflict.value = true;
         state.value = l.value.conflict;
-        try { latest.value = await props.api.read(saved.value.filename); } catch { latest.value = null; }
+        try {
+          const next = await targetApi.read(saved.value.filename);
+          if (current === epoch) latest.value = next;
+        } catch {
+          if (current === epoch) latest.value = null;
+        }
       } else state.value = l.value.saveFailed;
       return false;
     }

@@ -135,8 +135,20 @@ describe("BotMemoryStore", () => {
 
     const other = await dispatch("plugin.memory.list", { threadId: "bot-2" });
     expect(other.entries).toHaveLength(0);
-    const normalSession = await dispatch("plugin.memory.list", { threadId: "session-1" });
-    expect(normalSession.entries).toHaveLength(0);
+    await expect(dispatch("plugin.memory.list", { threadId: "session-1" }))
+      .rejects.toMatchObject({ code: "bot-memory-unsupported" });
+    await expect(dispatch("plugin.memory.create", {
+      threadId: "session-1",
+      type: "user",
+      title: "Disallowed",
+      body: "Sessions do not own Bot long-term memory",
+    })).rejects.toMatchObject({ code: "bot-memory-unsupported" });
+    threads.set("group-1", { id: "group-1", kind: "group", policy: { memory: "on" } });
+    threads.set("group-topic-1", { id: "group-topic-1", kind: "topic", parentThreadId: "group-1", policy: { memory: "on" } });
+    await expect(dispatch("plugin.memory.list", { threadId: "group-1" }))
+      .rejects.toMatchObject({ code: "bot-memory-unsupported" });
+    await expect(dispatch("plugin.memory.list", { threadId: "group-topic-1" }))
+      .rejects.toMatchObject({ code: "bot-memory-unsupported" });
   });
 
   it("searches title and body without changing newest-first order", async () => {

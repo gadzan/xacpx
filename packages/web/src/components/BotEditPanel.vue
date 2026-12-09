@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeft, CalendarClock, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
+import { ArrowLeft, Brain, CalendarClock, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
 import type { JsonValue, Thread, ThreadEvent, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { extractEffortOptions } from "../thread/capabilities";
@@ -20,6 +20,7 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
 import BotAvatar from "./BotAvatar.vue";
 import BotAutomationsSubpage from "./bot-settings/BotAutomationsSubpage.vue";
 import BotLifecycleCard from "./bot-settings/BotLifecycleCard.vue";
+import BotMemoryPanel from "./BotMemoryPanel.vue";
 import BotModelSubpage from "./bot-settings/BotModelSubpage.vue";
 import BotPersonalitySubpage from "./bot-settings/BotPersonalitySubpage.vue";
 import BotProfileSubpage from "./bot-settings/BotProfileSubpage.vue";
@@ -28,7 +29,7 @@ import BotWorkspaceSubpage from "./bot-settings/BotWorkspaceSubpage.vue";
 import { botSettingsText, type BotSettingsTextKey } from "./bot-settings/labels";
 import "./bot-settings/styles.css";
 
-type SettingsPage = "home" | "profile" | "personality" | "model" | "workspace" | "automations";
+type SettingsPage = "home" | "profile" | "personality" | "model" | "workspace" | "memory" | "automations";
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 interface SettingsPayload {
@@ -72,6 +73,8 @@ const hasPluginSections = computed(() => {
 const page = ref<SettingsPage>("home");
 const pageBack = ref<HTMLButtonElement | null>(null);
 const automationsPage = ref<InstanceType<typeof BotAutomationsSubpage> | null>(null);
+const memoryPage = ref<InstanceType<typeof BotMemoryPanel> | null>(null);
+const callMemoryRpc = <T>(method: string, input: unknown) => props.store.rpc<T>(method, input, { instanceId: props.scope.instanceId });
 const name = ref("");
 const persona = ref("");
 const instructions = ref("");
@@ -121,6 +124,7 @@ const navRows = computed(() => [
   { id: "personality" as const, icon: MessageSquareText, title: text("personality"), summary: `${starters.value.length}/6 · ${text("personalitySummary")}` },
   { id: "model" as const, icon: Cpu, title: text("model"), summary: [agent.value, model.value, effort.value].filter(Boolean).join(" · ") || text("modelSummary") },
   { id: "workspace" as const, icon: FolderGit2, title: text("workspace"), summary: `${linked.value.length} · ${text("workspaceSummary")}` },
+  { id: "memory" as const, icon: Brain, title: text("memory"), summary: text("memorySummary") },
   { id: "automations" as const, icon: CalendarClock, title: text("automations"), summary: text("automationsSummary") },
 ]);
 
@@ -379,6 +383,7 @@ function flushLeavingDraft(): void {
 async function canLeave(): Promise<boolean> {
   if (composing) return false;
   if (page.value === "automations" && automationsPage.value && !(await automationsPage.value.canLeave())) return false;
+  if (page.value === "memory" && memoryPage.value && !(await memoryPage.value.flush())) return false;
   await flush();
   return !isDirty() || nameInvalid.value;
 }
@@ -390,8 +395,9 @@ async function showPage(next: SettingsPage): Promise<void> {
   pageBack.value?.focus();
 }
 
-function goHome(): void {
-  void showPage("home");
+async function goHome(): Promise<void> {
+  if (page.value === "memory" && memoryPage.value && await memoryPage.value.handleBack()) return;
+  await showPage("home");
 }
 
 async function close(): Promise<void> {
@@ -585,6 +591,14 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
         :locale="locale"
         @change="onInstant"
         @create-workspace="allocateWorkspace"
+      />
+      <BotMemoryPanel
+        v-else-if="page === 'memory'"
+        :key="`${scope.instanceId}:${scope.threadId}`"
+        ref="memoryPage"
+        :thread-id="scope.threadId"
+        :locale="locale"
+        :call-plugin-rpc="callMemoryRpc"
       />
       <BotAutomationsSubpage v-else ref="automationsPage" :store="store" :scope="scope" :locale="locale" />
 
