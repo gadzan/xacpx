@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, Teleport, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { UsageSnapshot } from "../lib/turn-parts";
 import { useIsMobile } from "../lib/use-dropdown";
-import { modalLayers } from "../lib/mobile-back";
+import { modalLayers, pushModal } from "../lib/mobile-back";
 import MobileSheet from "./MobileSheet.vue";
 import UsageBody from "./UsageBody.vue";
 
@@ -55,9 +55,16 @@ function schedulePosition(): void {
   if (card.value && frame === undefined) frame = window.requestAnimationFrame(reposition);
 }
 
+const closePopover = (): void => { emit("dismiss"); };
+
+watch(isMobile, (mobile, _, onCleanup) => {
+  if (mobile) return;
+  const release = pushModal({ id: "usage-popover", close: closePopover });
+  onCleanup(release);
+}, { immediate: true });
+
 function isTopmost(): boolean {
-  return card.value !== null && modalLayers.value.length === 0
-    && Array.from(document.querySelectorAll(".usage-popover")).at(-1) === card.value;
+  return card.value !== null && modalLayers.value.at(-1)?.close === closePopover;
 }
 
 function onKey(event: KeyboardEvent): void {

@@ -5,7 +5,7 @@ import UsagePopover from "../../components/UsagePopover.vue";
 import UsageBody from "../../components/UsageBody.vue";
 import PendingSwitchStrip from "../../components/PendingSwitchStrip.vue";
 import SessionModelBanner from "../../components/SessionModelBanner.vue";
-import { pushModal } from "../../lib/mobile-back";
+import { navigateBack, pushModal } from "../../lib/mobile-back";
 
 const usage = { contextTokens: 90_000, contextWindow: 100_000, percent: 90 };
 const pressEscape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
@@ -32,6 +32,43 @@ describe("Usage popover", () => {
       releaseModal();
       upper.unmount();
       lower.unmount();
+    }
+  });
+
+  it("dismisses on outside pointerdown and Escape/navigateBack when an earlier layer like Files is open", () => {
+    vi.useFakeTimers();
+    const closeFiles = vi.fn();
+    const releaseFiles = pushModal({ id: "files-panel", close: closeFiles });
+    const wrapper = mount(UsagePopover, { props: { usage } });
+    let releaseNested: (() => void) | undefined;
+    try {
+      vi.advanceTimersByTime(1);
+      // Outside pointerdown dismisses the popover above the Files panel.
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(wrapper.emitted("dismiss")).toHaveLength(1);
+      expect(closeFiles).not.toHaveBeenCalled();
+
+      // Shell-level Escape (navigateBack) closes the popover, leaving Files open.
+      navigateBack();
+      expect(wrapper.emitted("dismiss")).toHaveLength(2);
+      expect(closeFiles).not.toHaveBeenCalled();
+
+      // Direct Escape also dismisses the topmost popover without touching Files.
+      pressEscape();
+      expect(wrapper.emitted("dismiss")).toHaveLength(3);
+      expect(closeFiles).not.toHaveBeenCalled();
+
+      // A modal opened above the popover still blocks outside click and Escape.
+      const closeNested = vi.fn();
+      releaseNested = pushModal({ id: "nested-dialog", close: closeNested });
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      pressEscape();
+      expect(wrapper.emitted("dismiss")).toHaveLength(3);
+      expect(closeFiles).not.toHaveBeenCalled();
+    } finally {
+      releaseNested?.();
+      wrapper.unmount();
+      releaseFiles();
     }
   });
 
