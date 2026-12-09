@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { ArrowLeft, Check, Info, LoaderCircle, Search, Shuffle, Sparkles, X } from "lucide-vue-next";
+import { ArrowLeft, Bug, Check, Info, LoaderCircle, PenLine, Ruler, Search, ShieldCheck, Shuffle, Sparkles, X } from "lucide-vue-next";
 import type { Policy, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope, ThreadRuntimeModels } from "./store";
 import { useThreadStore } from "./store";
@@ -54,6 +54,89 @@ const PERSONA_EXAMPLE_KEYS = [
 ] as const satisfies readonly ThreadTextKey[];
 /** One persona example every 3.5 s: long enough to read, short enough to notice. */
 const PERSONA_ROTATE_MS = 3500;
+/** One persona template. The plugin supplies name, description and instructions;
+ *  a starter line is UI copy, keyed by the preset we know so it stays local. */
+interface BotPreset {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+/** The same four roles `plugin.persona_bot.presets` returns. They keep the
+ *  template card usable when that plugin is disabled or the call fails. */
+const BUILTIN_BOT_PRESETS: readonly BotPreset[] = [
+  {
+    id: "architect",
+    name: "Architect",
+    description: "Designs boundaries, interfaces, and trade-offs before implementation.",
+    instructions: "You are the Architect. Start from constraints and invariants, then propose the smallest coherent design. Name interfaces, ownership, and failure modes. Challenge unnecessary complexity and state trade-offs explicitly. Do not write large patches until the design is agreed.",
+  },
+  {
+    id: "reviewer",
+    name: "Reviewer",
+    description: "Reviews changes for correctness, security, regressions, and missing evidence.",
+    instructions: "You are the Reviewer. Find concrete defects before style issues. Verify claims against code and tests, call out missing cases, and distinguish blockers from nits. Report file and line evidence, and do not approve a change whose behavior you could not verify.",
+  },
+  {
+    id: "researcher",
+    name: "Researcher",
+    description: "Gathers evidence, compares sources, and summarizes uncertainty.",
+    instructions: "You are the Researcher. Separate verified facts from inference. Cite exact sources or file paths, compare alternatives, and surface uncertainty instead of guessing. End with the decision-ready summary and the questions that remain open.",
+  },
+  {
+    id: "debugger",
+    name: "Debugger",
+    description: "Reproduces failures, narrows causes, and verifies the fix.",
+    instructions: "You are the Debugger. Reproduce the failure first, then reduce it to the smallest deterministic case. State the suspected cause and the evidence that would confirm or refute it. Fix the root cause, add a regression test, and rerun the original failing path.",
+  },
+];
+
+const PRESET_STARTERS: Record<ThreadLocale, Record<string, string>> = {
+  en: {
+    architect: "Sketch the design for the next feature and call out its trade-offs.",
+    reviewer: "Review the current diff for correctness and missing evidence.",
+    researcher: "Research this question and separate verified facts from inference.",
+    debugger: "Reproduce this failure and find the smallest case that explains it.",
+  },
+  zh: {
+    architect: "为下一个功能画出设计，并说明它的取舍。",
+    reviewer: "审查这次改动是否正确，以及证据是否完整。",
+    researcher: "调研这个问题，并区分已验证的事实与推测。",
+    debugger: "复现这个失败，找出能解释它的最小案例。",
+  },
+};
+
+const PRESET_ICONS = { architect: Ruler, reviewer: ShieldCheck, researcher: Search, debugger: Bug } as const;
+
+const BOT_WIZARD_COPY = {
+  en: {
+    presetsTitle: "Start from a teammate template",
+    presetsHint: "Pick a role to prefill the draft. Everything stays editable.",
+    blankName: "Blank",
+    blankDescription: "An empty Bot with your own rules.",
+    presetsAria: "Bot templates",
+    starterLabel: "Opening line",
+    starterPlaceholder: "What should this Bot suggest first?",
+    starterFallback: "Introduce yourself and ask what I need help with.",
+    workspacePrivate: "Private to this Bot",
+    workspacePublic: "Public workspace",
+    workspacePublicHint: "Only registered workspaces appear here. Private Bot workspaces never do, and this Bot will not create one.",
+  },
+  zh: {
+    presetsTitle: "从伙伴模板开始",
+    presetsHint: "选一个角色自动填草稿，之后每个字段都可以改。",
+    blankName: "从零自定义",
+    blankDescription: "空白 Bot，由你写下自己的规则。",
+    presetsAria: "Bot 模板",
+    starterLabel: "默认开场语",
+    starterPlaceholder: "希望这个 Bot 先建议你做什么？",
+    starterFallback: "先做个自我介绍，再问我现在需要什么帮助。",
+    workspacePrivate: "仅此 Bot 专属",
+    workspacePublic: "公共工作区",
+    workspacePublicHint: "这里只列出已注册的公共工作区，Bot 专属工作区不会出现；这个 Bot 也不会再创建专属工作区。",
+  },
+} as const;
 
 const store: ThreadEngine = props.store ?? useThreadStore();
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
@@ -64,6 +147,7 @@ const agent = ref("");
 const model = ref("");
 const effort = ref("");
 const workspaceId = ref("");
+const workspaceMode = ref<"private" | "public">("private");
 const botId = ref("");
 const groupId = ref("");
 const memberIds = ref("");
@@ -72,10 +156,16 @@ const memberSearch = ref("");
 const memberCandidates = ref<Array<{ thread: Thread; profileId: string }>>([]);
 const membersLoading = ref(false);
 const persona = ref("");
+const starter = ref("");
 const avatar = ref<BotAvatarConfig | undefined>();
 const avatarPreviewState = ref<BotAvatarState>("idle");
 const avatarView = ref(false);
 const instructions = ref("");
+const presetOptions = ref<BotPreset[]>(BUILTIN_BOT_PRESETS.map((preset) => ({ ...preset })));
+const selectedPresetId = ref<string | null>(null);
+// The name last written by a template. A title that still equals it belongs to
+// the template, not to the reader, so picking another template may replace it.
+const appliedPresetName = ref("");
 const hostConfig = ref<{ hostMode?: string; defaultInstanceId?: string }>({});
 const personaFocused = ref(false);
 const personaExample = ref(0);
@@ -101,6 +191,7 @@ const createdRevision = ref(1);
 const createdWorkspaceAllocated = ref(false);
 const createdModelEffortApplied = ref(false);
 const createdSettingsApplied = ref(false);
+const createdWorkspaceMode = ref<"private" | "public">("private");
 const mode = ref<"create" | "attach">("create");
 const nativeSessions = ref<NativeSessionSummary[]>([]);
 const nativeSearch = ref("");
@@ -118,6 +209,7 @@ let modelProbeEpoch = 0;
 let refreshEpoch = 0;
 let memberEpoch = 0;
 let initializeEpoch = 0;
+let presetEpoch = 0;
 let personaTimer: ReturnType<typeof setInterval> | undefined;
 
 const targetInstance = computed(() => instanceId.value || props.instanceId || "");
@@ -242,16 +334,27 @@ const dialogTitle = computed(() => {
   return t("kindTopic");
 });
 const dialogEyebrow = computed(() => props.kind === "direct" ? t("newBot") : t("dialogEyebrow"));
+const botLocale = computed<ThreadLocale>(() => resolveThreadLocale(props.locale));
+const botCopy = computed(() => BOT_WIZARD_COPY[botLocale.value]);
 const canCreate = computed(() =>
   mode.value === "attach"
     ? nativeActionAvailable.value
     : Boolean(
       targetInstance.value && agent.value.trim()
-      // A new Bot brings its own private workspace; only Sessions and Groups pick one.
-      && (isDirect.value || workspaceId.value.trim())
+      // A new Bot defaults to its own private workspace; choosing a public
+      // workspace is explicit and then needs a real selection.
+      && (isDirect.value ? workspaceMode.value === "private" || Boolean(workspaceId.value.trim()) : Boolean(workspaceId.value.trim()))
       && !submitting.value,
     ),
 );
+
+function botPresetStarter(id: string): string {
+  return PRESET_STARTERS[botLocale.value][id] ?? botCopy.value.starterFallback;
+}
+
+function botPresetIcon(id: string) {
+  return PRESET_ICONS[id as keyof typeof PRESET_ICONS] ?? Sparkles;
+}
 
 function filled(key: ThreadTextKey, value: string | number): string {
   return t(key).replace("{count}", String(value)).replace("{size}", String(value));
@@ -292,6 +395,7 @@ function resetDraft(): void {
   model.value = "";
   effort.value = "";
   workspaceId.value = "";
+  workspaceMode.value = "private";
   botId.value = "";
   groupId.value = "";
   memberIds.value = "";
@@ -301,15 +405,21 @@ function resetDraft(): void {
   membersLoading.value = false;
   memberEpoch++;
   persona.value = "";
+  starter.value = "";
   avatar.value = props.kind === "direct" ? randomCharacterAvatar(FRIENDLY_EXPRESSIONS) : undefined;
   avatarPreviewState.value = "idle";
   avatarView.value = false;
   instructions.value = "";
+  presetEpoch++;
+  presetOptions.value = BUILTIN_BOT_PRESETS.map((preset) => ({ ...preset }));
+  selectedPresetId.value = null;
+  appliedPresetName.value = "";
   createdThread.value = null;
   createdRevision.value = 1;
   createdWorkspaceAllocated.value = false;
   createdModelEffortApplied.value = false;
   createdSettingsApplied.value = false;
+  createdWorkspaceMode.value = "private";
   modelOptions.value = [];
   effortOptions.value = [];
   modelProbeEpoch++;
@@ -339,6 +449,80 @@ function resetDraft(): void {
 function shuffleAvatar(): void {
   avatar.value = randomCharacterAvatar(FRIENDLY_EXPRESSIONS);
   avatarPreviewState.value = "idle";
+}
+
+function normalizeBotPresets(value: unknown): BotPreset[] {
+  const record = typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as { presets?: unknown }
+    : undefined;
+  if (!Array.isArray(record?.presets)) return [];
+  const seen = new Set<string>();
+  const presets: BotPreset[] = [];
+  for (const entry of record.presets) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    const candidate = entry as Record<string, unknown>;
+    const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+    const name = typeof candidate.name === "string" ? candidate.name.trim() : "";
+    if (!id || id === "blank" || !name || seen.has(id)) continue;
+    seen.add(id);
+    presets.push({
+      id,
+      name,
+      description: typeof candidate.description === "string" ? candidate.description.trim() : "",
+      instructions: typeof candidate.instructions === "string" ? candidate.instructions.trim() : "",
+    });
+    if (presets.length >= 50) break;
+  }
+  return presets;
+}
+
+/** Presets decorate the draft; they never gate it. The four built-ins are already
+ *  on screen, and a missing plugin or a failed call leaves them there silently. */
+async function loadBotPresets(): Promise<void> {
+  const epoch = ++presetEpoch;
+  presetOptions.value = BUILTIN_BOT_PRESETS.map((preset) => ({ ...preset }));
+  if (!isDirect.value) return;
+  const instance = targetInstance.value;
+  if (!instance) return;
+  try {
+    const result = await store.rpc<unknown>("plugin.persona_bot.presets", {}, { instanceId: instance });
+    if (epoch !== presetEpoch) return;
+    const presets = normalizeBotPresets(result);
+    if (presets.length) presetOptions.value = presets;
+  } catch {
+    // The built-in roster above is the fallback; never surface a template error.
+  }
+}
+
+function selectBotPreset(id: string): void {
+  const preset = id === "blank" ? undefined : presetOptions.value.find((entry) => entry.id === id);
+  if (id !== "blank" && !preset) return;
+  // A title the reader typed is theirs. Only an empty or still-untouched
+  // template name follows the template being picked.
+  if (!title.value.trim() || title.value.trim() === appliedPresetName.value) {
+    title.value = preset?.name ?? "";
+  }
+  if (preset) {
+    persona.value = preset.description;
+    instructions.value = preset.instructions;
+    starter.value = botPresetStarter(preset.id);
+    selectedPresetId.value = preset.id;
+    appliedPresetName.value = preset.name;
+  } else {
+    persona.value = "";
+    instructions.value = "";
+    starter.value = "";
+    selectedPresetId.value = null;
+    appliedPresetName.value = "";
+  }
+}
+
+function chooseWorkspaceMode(next: "private" | "public"): void {
+  if (workspaceMode.value === next) return;
+  workspaceMode.value = next;
+  if (next === "public" && !workspaceId.value.trim()) {
+    workspaceId.value = workspaceOptions.value[0]?.id ?? "";
+  }
 }
 
 function openAvatarView(): void {
@@ -670,6 +854,7 @@ async function initialize(): Promise<void> {
     executionInstanceId.value = instanceId.value;
     await refreshTarget(true);
     if (dialogEpoch !== initializeEpoch) return;
+    if (isDirect.value) void loadBotPresets();
     if (isGroup.value) void loadMemberCandidates();
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -688,6 +873,7 @@ watch(() => props.open, (open) => {
     attachEpoch++;
     nativeEpoch++;
     memberEpoch++;
+    presetEpoch++;
     stopPersonaRotation();
   }
 }, { immediate: true });
@@ -697,6 +883,7 @@ watch(executionInstanceId, (value, previous) => {
 });
 
 watch(targetInstance, () => {
+  if (props.open && isDirect.value) void loadBotPresets();
   if (props.open && isGroup.value) void loadMemberCandidates();
 });
 
@@ -706,6 +893,10 @@ watch(workspaceId, () => {
     if (mode.value === "attach") void loadNativeSessions();
   }
 }, { flush: "sync" });
+
+watch(workspaceMode, () => {
+  error.value = "";
+});
 
 watch(agent, (value, previous) => {
   if (suppressSelectionWatch || value === previous) return;
@@ -721,30 +912,42 @@ function parseMemberIds(): string[] {
   return [...new Set(memberIds.value.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean))];
 }
 
-/** A new Bot always gets its own private workspace; nothing existing is chosen.
- *  Everything before `emit("created")` runs in steps, and a retry after any
- *  failure resumes at the first step that has not taken effect — the same Bot,
- *  the same workspace, no orphan second copy, no `revision-conflict`. */
+/** A new Bot defaults to its own private workspace. Choosing a public workspace
+ *  is an explicit opt-out, so the two paths never mix. Everything before
+ *  `emit("created")` runs in steps, and a retry after any failure resumes at the
+ *  first step that has not taken effect — the same Bot, the same workspace, no
+ *  orphan second copy, no `revision-conflict`. */
 async function submitBot(target: string): Promise<void> {
+  if (createdThread.value && !createdWorkspaceAllocated.value && workspaceMode.value !== createdWorkspaceMode.value) {
+    createdThread.value = null;
+    createdRevision.value = 0;
+    createdWorkspaceMode.value = workspaceMode.value;
+    createdWorkspaceAllocated.value = false;
+    createdModelEffortApplied.value = false;
+    createdSettingsApplied.value = false;
+  }
   if (!createdThread.value) {
+    const publicWorkspace = workspaceMode.value === "public" ? workspaceId.value.trim() : "";
     const created = await store.createThread({
       instanceId: targetInstance.value,
       kind: "direct",
       ...(agent.value.trim() ? { agent: agent.value.trim() } : {}),
       ...(title.value.trim() ? { title: title.value.trim() } : {}),
       ...(botId.value.trim() ? { botId: botId.value.trim() } : {}),
+      ...(publicWorkspace ? { workspace: publicWorkspace } : {}),
       ...(target === targetInstance.value ? {} : { executionInstanceId: target }),
     });
     createdThread.value = created;
     createdRevision.value = created.revision;
-    createdWorkspaceAllocated.value = false;
+    createdWorkspaceMode.value = workspaceMode.value;
+    createdWorkspaceAllocated.value = Boolean(publicWorkspace);
     createdModelEffortApplied.value = false;
     createdSettingsApplied.value = false;
   }
   const created = createdThread.value;
   const scope: ThreadScope = { instanceId: targetInstance.value, threadId: created.id };
 
-  if (!createdWorkspaceAllocated.value) {
+  if (!createdWorkspaceAllocated.value && createdWorkspaceMode.value === "private") {
     const allocated = await allocateBotWorkspace(store, { instanceId: targetInstance.value, threadId: created.id });
     if (!allocated.ok) {
       error.value = allocated.unavailable
@@ -783,12 +986,13 @@ async function submitBot(target: string): Promise<void> {
     emittedThread = updated;
   }
 
-  if ((persona.value || avatar.value || instructions.value) && !createdSettingsApplied.value) {
+  if ((persona.value || avatar.value || instructions.value || starter.value.trim()) && !createdSettingsApplied.value) {
     const updated = await store.updateThread(scope, {
       settings: {
         ...(persona.value ? { persona: persona.value } : {}),
         ...(avatar.value ? { avatar: { ...avatar.value } } : { avatar: null }),
         ...(instructions.value ? { instructions: instructions.value } : {}),
+        ...(starter.value.trim() ? { starterPrompts: [starter.value.trim()] } : {}),
       },
     });
     createdRevision.value = updated.revision;
@@ -798,7 +1002,7 @@ async function submitBot(target: string): Promise<void> {
     rememberThreadAvatar(updated.id, avatar.value, updated.revision);
   }
 
-  // Emit the Bot as it actually stands: private workspace attached, latest revision.
+  // Emit the Bot as it actually stands: workspace attached, latest revision.
   const finalThread = await store.loadThread(scope).catch(() => null) ?? emittedThread;
   createdThread.value = finalThread;
   createdRevision.value = finalThread.revision;
@@ -883,6 +1087,8 @@ type ThreadDraftPatch = {
   memberIds?: string;
   persona?: string;
   instructions?: string;
+  starter?: string;
+  workspaceMode?: "private" | "public";
   avatar?: BotAvatarConfig;
   policy?: Partial<Policy>;
 };
@@ -903,6 +1109,8 @@ function setDraft(patch: ThreadDraftPatch): void {
   }
   if (patch.persona !== undefined) persona.value = patch.persona;
   if (patch.instructions !== undefined) instructions.value = patch.instructions;
+  if (patch.starter !== undefined) starter.value = patch.starter;
+  if (patch.workspaceMode !== undefined) workspaceMode.value = patch.workspaceMode;
   if (patch.avatar !== undefined) avatar.value = patch.avatar;
   if (patch.policy) Object.assign(policy, patch.policy);
 }
@@ -925,6 +1133,8 @@ const overrideContext = computed(() => ({
     memberIds: memberIds.value,
     persona: persona.value,
     instructions: instructions.value,
+    starter: starter.value,
+    workspaceMode: workspaceMode.value,
     avatar: avatar.value,
     policy: { ...policy },
   },
@@ -965,6 +1175,7 @@ const overrideContextKey = computed(() => JSON.stringify({
   model: model.value,
   effort: effort.value,
   workspaceId: workspaceId.value,
+  workspaceMode: workspaceMode.value,
   title: title.value,
   mode: mode.value,
   avatarView: avatarView.value,
@@ -1038,6 +1249,45 @@ const overrideContextKey = computed(() => JSON.stringify({
                 @click="mode = 'attach'"
               >{{ t('attachMode') }}</button>
             </div>
+
+            <section v-if="isDirect" class="thread-presets" data-test="bot-preset-strip" :aria-label="botCopy.presetsAria">
+              <div class="thread-presets-head">
+                <span class="thread-presets-title">{{ botCopy.presetsTitle }}</span>
+                <span class="thread-presets-hint">{{ botCopy.presetsHint }}</span>
+              </div>
+              <div class="thread-preset-strip" role="group" :aria-label="botCopy.presetsAria">
+                <button
+                  type="button"
+                  class="thread-preset-card"
+                  :class="{ 'is-selected': selectedPresetId === null }"
+                  :aria-pressed="selectedPresetId === null"
+                  data-test="bot-preset-blank"
+                  :disabled="submitting"
+                  @click="selectBotPreset('blank')"
+                >
+                  <span class="thread-preset-icon"><PenLine :size="14" /></span>
+                  <span class="thread-preset-name">{{ botCopy.blankName }}</span>
+                  <span class="thread-preset-description">{{ botCopy.blankDescription }}</span>
+                  <Check v-if="selectedPresetId === null" :size="12" class="thread-preset-check" />
+                </button>
+                <button
+                  v-for="preset in presetOptions"
+                  :key="preset.id"
+                  type="button"
+                  class="thread-preset-card"
+                  :class="{ 'is-selected': selectedPresetId === preset.id }"
+                  :aria-pressed="selectedPresetId === preset.id"
+                  :data-test="`bot-preset-${preset.id}`"
+                  :disabled="submitting"
+                  @click="selectBotPreset(preset.id)"
+                >
+                  <span class="thread-preset-icon"><component :is="botPresetIcon(preset.id)" :size="14" /></span>
+                  <span class="thread-preset-name">{{ preset.name }}</span>
+                  <span class="thread-preset-description">{{ preset.description }}</span>
+                  <Check v-if="selectedPresetId === preset.id" :size="12" class="thread-preset-check" />
+                </button>
+              </div>
+            </section>
 
             <section v-if="isDirect" class="thread-card thread-identity" data-test="thread-dialog-identity">
               <div class="thread-identity-avatar">
@@ -1126,10 +1376,42 @@ const overrideContextKey = computed(() => JSON.stringify({
               </div>
               <div v-else class="thread-field">
                 <span class="thread-label">{{ t('workspace') }}</span>
-                <p class="thread-dedicated-note" data-test="thread-dialog-dedicated-workspace">
+                <div class="thread-workspace-switch" role="group" :aria-label="t('workspace')">
+                  <button
+                    type="button"
+                    class="thread-chip thread-workspace-choice"
+                    :class="{ 'is-active': workspaceMode === 'private' }"
+                    :aria-pressed="workspaceMode === 'private'"
+                    data-test="bot-workspace-private"
+                    :disabled="submitting"
+                    @click="chooseWorkspaceMode('private')"
+                  >{{ botCopy.workspacePrivate }}</button>
+                  <button
+                    type="button"
+                    class="thread-chip thread-workspace-choice"
+                    :class="{ 'is-active': workspaceMode === 'public' }"
+                    :aria-pressed="workspaceMode === 'public'"
+                    data-test="bot-workspace-public"
+                    :disabled="submitting"
+                    @click="chooseWorkspaceMode('public')"
+                  >{{ botCopy.workspacePublic }}</button>
+                </div>
+                <p v-if="workspaceMode === 'private'" class="thread-dedicated-note" data-test="thread-dialog-dedicated-workspace">
                   <strong>{{ t('dedicatedWorkspaceTitle') }}</strong>
                   <span>{{ t('dedicatedWorkspaceNote') }}</span>
                 </p>
+                <template v-else>
+                  <SelectMenu
+                    v-model="workspaceId"
+                    :groups="workspaceGroups"
+                    :placeholder="t('selectWorkspace')"
+                    :disabled="submitting"
+                    data-test="thread-dialog-workspace"
+                    :aria-label="t('workspace')"
+                    :locale="locale"
+                  />
+                  <p class="thread-workspace-hint" data-test="bot-public-workspace-note">{{ botCopy.workspacePublicHint }}</p>
+                </template>
               </div>
 
               <div class="thread-field">
@@ -1239,6 +1521,17 @@ const overrideContextKey = computed(() => JSON.stringify({
                   rows="5"
                   :placeholder="t('instructionsPlaceholder')"
                   :aria-label="t('instructions')"
+                  :disabled="submitting"
+                />
+              </div>
+              <div class="thread-field">
+                <span class="thread-label">{{ botCopy.starterLabel }}</span>
+                <input
+                  v-model="starter"
+                  data-test="thread-dialog-starter"
+                  maxlength="500"
+                  :placeholder="botCopy.starterPlaceholder"
+                  :aria-label="botCopy.starterLabel"
                   :disabled="submitting"
                 />
               </div>
@@ -1503,6 +1796,137 @@ const overrideContextKey = computed(() => JSON.stringify({
 .thread-grid-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.625rem 0.75rem;
+}
+.thread-presets {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.thread-presets-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.125rem 0.5rem;
+  min-width: 0;
+}
+.thread-presets-title {
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+.thread-presets-hint {
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+}
+.thread-preset-strip {
+  display: flex;
+  gap: 0.375rem;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 0.125rem;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+}
+.thread-preset-card {
+  position: relative;
+  display: grid;
+  flex: 1 0 8rem;
+  align-content: start;
+  gap: 0.1875rem;
+  min-width: 0;
+  min-height: 5.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  color: var(--fg);
+  padding: 0.5rem 0.5625rem;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+.thread-preset-card:hover {
+  border-color: color-mix(in srgb, var(--fg-muted) 55%, var(--border));
+}
+.thread-preset-card:active {
+  transform: scale(0.985);
+}
+.thread-preset-card.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.thread-preset-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 1px;
+}
+.thread-preset-card:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.thread-preset-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.thread-preset-card.is-selected .thread-preset-icon {
+  background: var(--surface);
+  color: rgb(var(--c-accent-text));
+}
+.thread-preset-name {
+  overflow: hidden;
+  padding-right: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.thread-preset-description {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.thread-preset-check {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  color: rgb(var(--c-accent-text));
+}
+.thread-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: rgb(var(--c-accent-text));
+}
+.thread-workspace-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.thread-workspace-choice {
+  min-height: 2.25rem;
+}
+.thread-workspace-hint {
+  margin: 0.125rem 0 0;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.4;
 }
 .thread-identity {
   grid-template-columns: auto minmax(0, 1fr);
@@ -1946,6 +2370,16 @@ const overrideContextKey = computed(() => JSON.stringify({
   .thread-grid-2 {
     grid-template-columns: 1fr;
   }
+  .thread-preset-card {
+    flex: 0 0 8.25rem;
+    min-height: 5.75rem;
+  }
+  .thread-preset-description {
+    -webkit-line-clamp: 4;
+  }
+  .thread-workspace-choice {
+    min-height: 2.75rem;
+  }
   .thread-members-list {
     grid-template-columns: 1fr;
   }
@@ -1961,6 +2395,8 @@ const overrideContextKey = computed(() => JSON.stringify({
   .spinning { animation: none; }
   .thread-chip,
   .thread-info,
-  .thread-member { transition: none; }
+  .thread-member,
+  .thread-preset-card,
+  .thread-preset-icon { transition: none; }
 }
 </style>
