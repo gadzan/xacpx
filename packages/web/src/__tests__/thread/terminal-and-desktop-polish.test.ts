@@ -104,7 +104,7 @@ describe("terminal toolbar polish", () => {
     expect(atob(input!.dataBase64)).toBe("\x0c");
   });
 
-  it("collapses reconnect double-clicks into one terminal.open", async () => {
+  it("disables reconnect while open to protect a running shell and debounces retry when disconnected", async () => {
     let opens = 0;
     const fake = fakeClient(terminalHandlers(() => {
       opens++;
@@ -116,11 +116,11 @@ describe("terminal toolbar polish", () => {
     expect(opens).toBe(1);
 
     const button = wrapper.get('[data-test="thread-terminal-reconnect"]');
-    await button.trigger("click");
+    expect(button.attributes("disabled")).toBeDefined();
     await button.trigger("click");
     await flushPromises();
-
-    expect(opens).toBe(2);
+    expect(opens).toBe(1);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
   });
 
   it("explains a failed terminal in Chinese and retries in place", async () => {

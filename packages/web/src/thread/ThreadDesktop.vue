@@ -112,7 +112,8 @@ const stateHint = computed(() => {
 const canReconnect = computed(() => props.active
   && !reconnecting.value
   && status.value !== "opening"
-  && status.value !== "connecting");
+  && status.value !== "connecting"
+  && status.value !== "open");
 
 /** The RFB connector speaks the daemon's two inner security modes. */
 function securityFor(value: "none" | "password" | "token"): DesktopSecurity {
@@ -222,7 +223,7 @@ async function close(): Promise<void> {
 }
 
 async function reconnect(): Promise<void> {
-  if (reconnecting.value || Date.now() < reconnectCooldownUntil || !props.active) return;
+  if (!canReconnect.value || Date.now() < reconnectCooldownUntil) return;
   reconnectCooldownUntil = Date.now() + 250;
   reconnecting.value = true;
   try {

@@ -111,7 +111,10 @@ const stateHint = computed(() => {
   }
   return tr("Connect to start a shell on this instance.", "连接后即可在此实例上启动终端。");
 });
-const canReconnect = computed(() => props.active && !reconnecting.value && status.value !== "connecting");
+const canReconnect = computed(() => props.active
+  && !reconnecting.value
+  && status.value !== "connecting"
+  && status.value !== "open");
 const canType = computed(() => status.value === "open" && attached && canWrite.value);
 const canTakeControl = computed(() => pluginMode.value && status.value === "open" && !canWrite.value);
 const slotKey = computed(() => JSON.stringify({
@@ -716,7 +719,7 @@ async function takeControl(): Promise<void> {
 }
 
 async function reconnect(): Promise<void> {
-  if (reconnecting.value || Date.now() < reconnectCooldownUntil || !props.active) return;
+  if (!canReconnect.value || Date.now() < reconnectCooldownUntil) return;
   reconnectCooldownUntil = Date.now() + 250;
   reconnecting.value = true;
   try {
