@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, ChevronDown, RefreshCw, Search } from "lucide-vue-next";
+import { Check, ChevronDown, RefreshCw, Search, SearchX } from "lucide-vue-next";
 import type { ThreadRuntimeModels } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
@@ -32,6 +32,12 @@ const draft = ref(props.modelValue);
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const panel = ref<HTMLElement | null>(null);
+const composing = ref(false);
+const refreshPending = ref(false);
+const pickerCopy = computed(() => resolveThreadLocale(props.locale) === "zh"
+  ? { adjustFilter: "换个关键词，或清空筛选查看全部模型。" }
+  : { adjustFilter: "Try another keyword, or clear the filter to see every model." });
 const toggleButton = ref<HTMLElement | null>(null);
 let focusIsReturn = false;
 let spaceToggleWasOpen = false;
@@ -55,7 +61,11 @@ const navigable = computed(() => [
 ]);
 const detectedBase = computed(() => (showDefault.value ? 1 : 0));
 const suggestionBase = computed(() => detectedBase.value + detected.value.length);
-const busy = computed(() => props.loading || props.refreshing);
+const busy = computed(() => refreshPending.value || props.loading || props.refreshing);
+
+watch([() => props.loading, () => props.refreshing], ([loading, refreshing]) => {
+  if (!loading && !refreshing) refreshPending.value = false;
+});
 
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger);
@@ -83,7 +93,10 @@ function closeWithFocus(): void {
 function guardEscapeFocus(event: KeyboardEvent): void {
   if (event.key !== "Escape" || !dd.open) return;
   focusIsReturn = true;
-  queueMicrotask(() => { focusIsReturn = false; });
+  // Chromium may hand focus back to the trigger after the microtask queue has
+  // already flushed when Escape clears a search field, so hold this guard for
+  // one macrotask instead of a microtask.
+  window.setTimeout(() => { focusIsReturn = false; }, 0);
 }
 
 function guardSpaceToggle(event: KeyboardEvent): void {
@@ -118,6 +131,25 @@ function input(event: Event): void {
   if (!dd.open) open(false);
 }
 
+function startComposition(): void {
+  composing.value = true;
+  dd.setNav(0, selectIndex);
+}
+
+function endComposition(): void {
+  composing.value = false;
+  dd.setNav(navigable.value.length, selectIndex);
+}
+
+function refresh(): void {
+  if (busy.value) return;
+  refreshPending.value = true;
+  emit("refresh");
+  void nextTick(() => {
+    if (!props.loading && !props.refreshing) refreshPending.value = false;
+  });
+}
+
 function choose(value: string): void {
   draft.value = value;
   query.value = "";
@@ -131,15 +163,26 @@ function selectIndex(index: number): void {
 }
 
 function selectHighlighted(event: KeyboardEvent): void {
-  if (!dd.open || dd.highlight < 0) return;
+  if (composing.value || !dd.open || dd.highlight < 0) return;
   event.preventDefault();
   selectIndex(dd.highlight);
 }
 
 watch(navigable, (values) => {
-  dd.setNav(values.length, selectIndex);
+  dd.setNav(composing.value ? 0 : values.length, selectIndex);
   if (dd.highlight >= values.length) dd.highlight = values.length ? values.length - 1 : -1;
 }, { immediate: true });
+
+watch(needle, () => { dd.highlight = -1; });
+
+watch(() => dd.highlight, (index) => {
+  if (index < 0) return;
+  panel.value?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView?.({ block: "nearest" });
+}, { flush: "post" });
+
+function optionTitle(model: { modelId: string; name?: string }): string {
+  return model.name && model.name !== model.modelId ? `${model.name} — ${model.modelId}` : model.modelId;
+}
 
 function onScroll(event: Event): void {
   if (event.target instanceof Element && event.target.closest("[data-dd-panel]")) return;
@@ -149,7 +192,11 @@ function onScroll(event: Event): void {
 watch(() => dd.open, (open) => {
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
-  if (!open) return;
+  if (!open) {
+    composing.value = false;
+    dd.setNav(navigable.value.length, selectIndex);
+    return;
+  }
   void nextTick(place);
   window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", place);
@@ -182,23 +229,26 @@ onBeforeUnmount(() => {
         :placeholder="loading ? t('probingModels') : t('defaultOption')"
         class="h-9 w-full rounded-input border border-hairline bg-bg/60 pr-16 text-sm text-fg outline-none transition-colors placeholder:text-fg-muted hover:border-hairline-strong focus:border-hairline-strong disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
         :class="dd.open ? 'pl-8' : 'pl-3'"
+        :title="draft || t('defaultOption')"
         @focus="open()"
         @click="open()"
         @input="input"
+        @compositionstart="startComposition"
+        @compositionend="endComposition"
         @keydown.space="selectHighlighted"
       />
       <button
         type="button"
         data-test="model-picker-refresh"
         class="absolute right-1 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-sm text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg disabled:opacity-50"
-        :aria-label="t('refreshModels')"
-        :title="t('refreshModels')"
+        :aria-label="busy ? t('probingModels') : t('refreshModels')"
+        :title="busy ? t('probingModels') : t('refreshModels')"
         :aria-busy="busy"
         :disabled="busy || disabled"
         @mousedown.prevent
-        @click="emit('refresh')"
+        @click="refresh"
       >
-        <RefreshCw :size="14" :class="{ 'animate-spin motion-reduce:animate-none': busy }" />
+        <RefreshCw :size="14" :class="{ 'animate-spin motion-reduce:animate-none': busy }" data-test="model-picker-refreshing" />
       </button>
       <button
         type="button"
@@ -217,14 +267,15 @@ onBeforeUnmount(() => {
 
     <div
       v-if="dd.open"
+      ref="panel"
       data-dd-panel
       role="listbox"
       :aria-label="t('model')"
-      class="thin-scroll absolute z-40 max-h-80 min-w-full overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
-      <div class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong">
+      <div class="sticky top-0 z-10 -mx-1 -mt-1 mb-1 flex h-8 items-center gap-2 rounded-item border border-hairline bg-fill-track px-2 transition-colors focus-within:border-hairline-strong max-lg:h-11">
         <Search :size="14" class="shrink-0 text-fg-muted" />
         <input
           v-model="query"
@@ -236,6 +287,8 @@ onBeforeUnmount(() => {
           :aria-label="t('filterOptions')"
           class="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-fg-muted"
           @keydown.enter.prevent
+          @compositionstart="startComposition"
+          @compositionend="endComposition"
         />
       </div>
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("probingModels") }}</p>
@@ -244,17 +297,23 @@ onBeforeUnmount(() => {
         type="button"
         role="option"
         data-test="model-picker-default"
+        :title="t('defaultOption')"
         :aria-selected="modelValue === ''"
-        class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover"
+        class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
         :class="[modelValue === '' ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === 0 ? 'bg-fill-hover' : '']"
         @mousedown.prevent
         @click="choose('')"
       >
         <span class="min-w-0 flex-1 truncate">{{ t("defaultOption") }}</span>
-        <Check v-if="modelValue === ''" :size="15" class="shrink-0 text-accent-text" />
+        <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+          <Check v-if="modelValue === ''" :size="15" class="text-accent-text" />
+        </span>
       </button>
       <template v-if="detected.length">
-        <p class="px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">{{ t("detectedModels") }}</p>
+        <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+          <span>{{ t("detectedModels") }}</span>
+          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ detected.length }}</span>
+        </p>
         <button
           v-for="(model, index) in detected"
           :key="model.modelId"
@@ -262,21 +321,27 @@ onBeforeUnmount(() => {
           role="option"
           data-test="model-option"
           :data-model-id="model.modelId"
+          :title="optionTitle(model)"
           :aria-selected="model.modelId === modelValue"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[model.modelId === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === detectedBase + index ? 'bg-fill-hover' : '']"
           @mousedown.prevent
           @click="choose(model.modelId)"
         >
           <span class="min-w-0 flex-1">
-            <span class="block truncate">{{ model.name ?? model.modelId }}</span>
-            <span v-if="model.name && model.name !== model.modelId" class="block truncate font-mono text-xs text-fg-muted">{{ model.modelId }}</span>
+            <span class="block truncate" :title="model.name ?? model.modelId">{{ model.name ?? model.modelId }}</span>
+            <span v-if="model.name && model.name !== model.modelId" class="block truncate font-mono text-xs text-fg-muted" :title="model.modelId">{{ model.modelId }}</span>
           </span>
-          <Check v-if="model.modelId === modelValue" :size="15" class="shrink-0 text-accent-text" />
+          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+            <Check v-if="model.modelId === modelValue" :size="15" class="text-accent-text" />
+          </span>
         </button>
       </template>
       <template v-if="suggestions.length">
-        <p class="px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">{{ t("modelCandidates") }}</p>
+        <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+          <span>{{ t("modelCandidates") }}</span>
+          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ suggestions.length }}</span>
+        </p>
         <button
           v-for="(candidate, index) in suggestions"
           :key="candidate"
@@ -284,17 +349,29 @@ onBeforeUnmount(() => {
           role="option"
           data-test="model-suggestion"
           :data-model-id="candidate"
+          :title="candidate"
           :aria-selected="candidate === modelValue"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left font-mono text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[candidate === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg', dd.highlight === suggestionBase + index ? 'bg-fill-hover' : '']"
           @mousedown.prevent
           @click="choose(candidate)"
         >
           <span class="min-w-0 flex-1 truncate">{{ candidate }}</span>
-          <Check v-if="candidate === modelValue" :size="15" class="shrink-0 text-accent-text" />
+          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+            <Check v-if="candidate === modelValue" :size="15" class="text-accent-text" />
+          </span>
         </button>
       </template>
-      <p v-if="!loading && !showDefault && !detected.length && !suggestions.length" class="px-2 py-3 text-sm text-fg-muted">{{ t("noModelMatches") }}</p>
+      <div
+        v-if="!loading && !showDefault && !detected.length && !suggestions.length"
+        data-test="model-picker-empty"
+        role="status"
+        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+      >
+        <SearchX :size="18" class="text-fg-subtle" />
+        <p class="m-0 text-sm font-medium text-fg">{{ t("noModelMatches") }}</p>
+        <p class="m-0 text-xs leading-relaxed text-fg-muted">{{ pickerCopy.adjustFilter }}</p>
+      </div>
       <p class="border-t border-hairline px-2 pb-1 pt-2 text-xs text-fg-muted">{{ t("customModelHint") }}</p>
     </div>
   </div>

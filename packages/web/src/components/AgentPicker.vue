@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, ChevronDown, Search } from "lucide-vue-next";
+import { Check, ChevronDown, Search, SearchX } from "lucide-vue-next";
 import type { ThreadRemoteAgent } from "../thread/store";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "../thread/text";
 import { measureDropdownPlacement, useDropdown } from "../lib/use-dropdown";
@@ -34,6 +34,11 @@ let dirty = false;
 const query = ref("");
 const upward = ref(false);
 const maxHeight = ref<number | null>(null);
+const panel = ref<HTMLElement | null>(null);
+const composing = ref(false);
+const pickerCopy = computed(() => resolveThreadLocale(props.locale) === "zh"
+  ? { adjustFilter: "换个关键词，或清空搜索查看全部 Agent。" }
+  : { adjustFilter: "Try another keyword, or clear the search to see every Agent." });
 let focusIsReturn = false;
 
 watch(() => props.modelValue, (value) => {
@@ -58,8 +63,14 @@ const groups = computed(() => [
   { label: t("availableAgents"), agents: available.value.filter(matches) },
 ].filter((group) => group.agents.length > 0));
 const navigable = computed(() => groups.value.flatMap((group) => group.agents));
+const navigableIndexByName = computed(() => new Map(navigable.value.map((agent, index) => [agent.name, index])));
 const custom = computed(() => !!draft.value.trim() && !props.agents.some((agent) => agent.name === draft.value.trim()));
 const selectedAgent = computed(() => props.agents.find((agent) => agent.name === draft.value.trim()));
+
+function isHighlighted(name: string): boolean {
+  if (dd.highlight < 0) return false;
+  return navigableIndexByName.value.get(name) === dd.highlight;
+}
 /** The brand mark of the current value: a known Agent's driver, or whatever the reader
  *  typed (an unknown driver falls back to the generic glyph). */
 const triggerDriver = computed(() => selectedAgent.value?.driver || draft.value.trim());
@@ -91,7 +102,10 @@ function open(): void {
 function guardEscapeFocus(event: KeyboardEvent): void {
   if (event.key !== "Escape" || !dd.open) return;
   focusIsReturn = true;
-  queueMicrotask(() => { focusIsReturn = false; });
+  // Chromium may hand focus back to the trigger after the microtask queue has
+  // already flushed when Escape clears a search field, so hold this guard for
+  // one macrotask instead of a microtask.
+  window.setTimeout(() => { focusIsReturn = false; }, 0);
 }
 
 function input(event: Event): void {
@@ -100,6 +114,16 @@ function input(event: Event): void {
   dirty = true;
   emit("update:modelValue", draft.value);
   if (!dd.open) open();
+}
+
+function startComposition(): void {
+  composing.value = true;
+  dd.setNav(0, selectIndex);
+}
+
+function endComposition(): void {
+  composing.value = false;
+  dd.setNav(navigable.value.length, selectIndex);
 }
 
 function choose(name: string): void {
@@ -113,6 +137,7 @@ function choose(name: string): void {
 }
 
 function commit(): void {
+  if (composing.value) return;
   const value = draft.value.trim();
   if (!dirty || !value || value === lastCommitted.value) return;
   dirty = false;
@@ -133,12 +158,25 @@ function onScroll(event: Event): void {
 watch(() => dd.open, (open) => {
   window.removeEventListener("scroll", onScroll, true);
   window.removeEventListener("resize", place);
-  if (!open) return;
+  if (!open) {
+    composing.value = false;
+    dd.setNav(navigable.value.length, selectIndex);
+    return;
+  }
   void nextTick(place);
   window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", place);
 });
-watch(navigable, (agents) => dd.setNav(agents.length, selectIndex), { immediate: true });
+watch(navigable, (agents) => {
+  dd.setNav(composing.value ? 0 : agents.length, selectIndex);
+}, { immediate: true });
+
+watch(needle, () => { dd.highlight = -1; });
+
+watch(() => dd.highlight, (index) => {
+  if (index < 0) return;
+  panel.value?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView?.({ block: "nearest" });
+}, { flush: "post" });
 onMounted(() => {
   window.addEventListener("keydown", guardEscapeFocus, true);
 });
@@ -166,14 +204,18 @@ onBeforeUnmount(() => {
         :placeholder="t('agent')"
         class="h-9 w-full rounded-input border border-hairline bg-bg/60 pr-9 text-sm text-fg outline-none transition-colors placeholder:text-fg-muted hover:border-hairline-strong focus:border-hairline-strong disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.04]"
         :class="dd.open ? 'pl-8' : triggerDriver ? 'pl-9' : 'pl-3'"
+        :title="draft"
         @focus="open"
         @click="open"
         @input="input"
+        @compositionstart="startComposition"
+        @compositionend="endComposition"
         @blur="commit"
         @keydown.enter.prevent="commit"
       />
       <button
         type="button"
+        data-test="agent-picker-toggle"
         class="absolute right-1 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-sm text-fg-muted transition-colors hover:bg-fill-hover hover:text-fg disabled:opacity-50"
         :aria-label="t('agent')"
         :disabled="disabled"
@@ -186,16 +228,20 @@ onBeforeUnmount(() => {
 
     <div
       v-if="dd.open"
+      ref="panel"
       data-dd-panel
       role="listbox"
       :aria-label="t('agent')"
-      class="thin-scroll absolute z-40 max-h-80 min-w-full overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll absolute z-40 max-h-80 w-full min-w-full max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="upward ? 'bottom-full mb-1' : 'top-full mt-1'"
       :style="{ maxHeight: `${maxHeight ?? 320}px` }"
     >
       <p v-if="loading" class="px-2 py-3 text-sm text-fg-muted">{{ t("loading") }}</p>
       <template v-for="(group, groupIndex) in groups" :key="group.label ?? groupIndex">
-        <p class="px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">{{ group.label }}</p>
+        <p class="flex items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] font-medium text-fg-muted">
+          <span>{{ group.label }}</span>
+          <span class="font-mono text-[10px] font-normal text-fg-subtle">{{ group.agents.length }}</span>
+        </p>
         <button
           v-for="agent in group.agents"
           :key="agent.name"
@@ -203,21 +249,37 @@ onBeforeUnmount(() => {
           role="option"
           :data-test="`agent-option-${agent.name}`"
           :data-value="agent.name"
+          :title="`${agent.name} — ${agent.driver}`"
           :aria-selected="agent.name === modelValue"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover"
-          :class="agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg'"
+          :data-highlighted="isHighlighted(agent.name) ? 'true' : undefined"
+          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          :class="[
+            agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg',
+            isHighlighted(agent.name) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
+          ]"
           @mousedown.prevent="choose(agent.name)"
         >
           <AgentIcon :driver="agent.driver || agent.name" :size="18" class="shrink-0" />
           <span class="min-w-0 flex-1">
-            <span class="block truncate">{{ agent.name }}</span>
-            <span class="block truncate font-mono text-xs text-fg-muted">{{ agent.driver }}</span>
+            <span class="block truncate" :title="agent.name">{{ agent.name }}</span>
+            <span class="block truncate font-mono text-xs text-fg-muted" :title="agent.driver">{{ agent.driver }}</span>
           </span>
           <span class="shrink-0 text-xs text-fg-muted">{{ installedLabel(agent) }}</span>
-          <Check v-if="agent.name === modelValue" :size="15" class="shrink-0 text-accent-text" />
+          <span class="grid h-[15px] w-[15px] shrink-0 place-items-center">
+            <Check v-if="agent.name === modelValue" :size="15" class="text-accent-text" />
+          </span>
         </button>
       </template>
-      <p v-if="!loading && !groups.length" class="px-2 py-3 text-sm text-fg-muted">{{ t("noAgentMatches") }}</p>
+      <div
+        v-if="!loading && !groups.length"
+        data-test="agent-picker-empty"
+        role="status"
+        class="mx-1 my-1 flex flex-col items-center gap-1.5 rounded-item border border-dashed border-hairline px-3 py-5 text-center normal-case tracking-normal"
+      >
+        <SearchX :size="18" class="text-fg-subtle" />
+        <p class="m-0 text-sm font-medium text-fg">{{ t("noAgentMatches") }}</p>
+        <p class="m-0 text-xs leading-relaxed text-fg-muted">{{ pickerCopy.adjustFilter }}</p>
+      </div>
       <p v-if="custom" class="border-t border-hairline px-2 pb-1 pt-2 text-xs text-fg-muted">{{ t("agentCustomHint") }}</p>
     </div>
   </div>
