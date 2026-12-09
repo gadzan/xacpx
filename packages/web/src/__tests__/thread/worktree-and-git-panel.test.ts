@@ -1,0 +1,181 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import ConversationWorktreePanel from "../../components/ConversationWorktreePanel.vue";
+import GitChangesPanel from "../../components/GitChangesPanel.vue";
+import { createThreadEngine } from "../../thread/store";
+import { deferred, fakeClient, makeThread, makeWorkspace } from "./helpers";
+
+const scope = { instanceId: "i1", threadId: "t1" };
+const nextScope = { ...scope, threadId: "t2" };
+const changed = "src/deeply/nested/project/folder/updated.ts";
+const gitStatus = {
+  workspaceId: "repo", branch: "main", detached: false, ahead: 0, behind: 0,
+  staged: [changed], unstaged: [changed, "removed.ts"], untracked: ["new.ts"], conflicted: [],
+  files: [
+    { path: changed, index: "A", worktree: "M", conflicted: false },
+    { path: "removed.ts", index: " ", worktree: "D", conflicted: false },
+  ],
+  truncated: false,
+};
+const worktree = {
+  isGit: true, bound: true, path: "/repo/.worktrees/t1", branch: "feat/one",
+  baseBranch: "main", dirtyFiles: [], conflicts: [], ahead: 0, behind: 0, merging: false,
+};
+
+async function mountGit(handlers: Parameters<typeof fakeClient>[0] = {}) {
+  const fake = fakeClient({
+    "plugins.list": () => ({ plugins: [] }),
+    "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+    "plugin.git.status": () => gitStatus,
+    "plugin.git.branches": () => ({ branches: ["main"] }),
+    ...handlers,
+  });
+  const store = createThreadEngine(fake.client);
+  await store.loadWorkspaces(scope);
+  const wrapper = mount(GitChangesPanel, { props: { store, scope } });
+  await flushPromises();
+  return { wrapper, fake };
+}
+
+function mountWorktree(handlers: Parameters<typeof fakeClient>[0] = {}) {
+  const fake = fakeClient({ "plugin.worktree.status": () => worktree, ...handlers });
+  const thread = makeThread({
+    id: scope.threadId, kind: "direct", workspaceId: "w1",
+    settings: { botWorkspace: { managed: true, workspaceId: "w1", path: "/repo" } },
+  });
+  const wrapper = mount(ConversationWorktreePanel, {
+    props: { store: createThreadEngine(fake.client), scope, thread, locale: "en" },
+  });
+  return { wrapper, fake };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Git changes filtering and reload", () => {
+  it("filters by path, counts matches, and shows separate index/worktree badges", async () => {
+    const { wrapper } = await mountGit();
+    expect(wrapper.get('[data-test="git-change-count"]').text()).toContain("3 files");
+    const search = wrapper.get('[data-test="git-search"]');
+    await search.setValue("NESTED/project");
+    const rows = wrapper.findAll('[data-test="git-file"]');
+    expect(rows.map((row) => row.attributes("data-path"))).toEqual([changed, changed]);
+    expect(rows.map((row) => row.get(".git-badge").text())).toEqual(["A", "M"]);
+    expect(wrapper.findAll(".git-group-count").map((count) => count.text())).toEqual(["1", "1 / 2"]);
+    await rows[0]!.trigger("click");
+    expect(wrapper.emitted("open-diff")?.[0]).toEqual([{ path: changed, staged: true }]);
+    await search.setValue("missing");
+    expect(wrapper.get('[data-test="git-no-matches"]').text()).toContain("No matching files");
+    await wrapper.get('[data-test="git-clear-search"]').trigger("click");
+    expect(wrapper.findAll('[data-test="git-file"]')).toHaveLength(4);
+    wrapper.unmount();
+  });
+
+  it("retries a failed status request", async () => {
+    let failed = true;
+    const { wrapper } = await mountGit({
+      "plugin.git.status": () => {
+        if (failed) throw new Error("Status unavailable");
+        return gitStatus;
+      },
+    });
+    expect(wrapper.get('[data-test="git-error"]').text()).toContain("Status unavailable");
+    failed = false;
+    await wrapper.get('[data-test="git-retry"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="git-error"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="git-file"]')).toHaveLength(4);
+    wrapper.unmount();
+  });
+
+  it("ignores a late branch error from another thread in the same workspace", async () => {
+    const pending = deferred<{ branches: string[] }>();
+    let count = 0;
+    const { wrapper } = await mountGit({
+      "plugin.git.branches": () => ++count === 1 ? pending.promise : { branches: ["main"] },
+    });
+    await wrapper.setProps({ scope: nextScope });
+    await flushPromises();
+    pending.reject(new Error("Old branch request failed"));
+    await flushPromises();
+    expect(wrapper.find('[data-test="git-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="git-branch"]').element).toHaveProperty("value", "main");
+    wrapper.unmount();
+  });
+});
+
+describe("Worktree status and operations", () => {
+  it("labels the associated private workspace and copies the path", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const { wrapper } = mountWorktree();
+    await flushPromises();
+    expect(wrapper.get('[data-test="worktree-private"]').text()).toBe("Private workspace");
+    await wrapper.get('[data-test="worktree-copy-path"]').trigger("click");
+    await flushPromises();
+    expect(writeText).toHaveBeenCalledWith(worktree.path);
+    expect(wrapper.get('[data-test="worktree-copy-path"]').text()).toBe("Copied");
+    wrapper.unmount();
+  });
+
+  it("falls back to the selected path when Clipboard API is unavailable", async () => {
+    vi.stubGlobal("navigator", {});
+    const execCommand = vi.fn(() => {
+      expect(document.querySelector("textarea")?.value).toBe(worktree.path);
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { value: execCommand, configurable: true });
+    try {
+      const { wrapper } = mountWorktree();
+      await flushPromises();
+      await wrapper.get('[data-test="worktree-copy-path"]').trigger("click");
+      await flushPromises();
+      expect(execCommand).toHaveBeenCalledWith("copy");
+      expect(document.querySelector("textarea")).toBeNull();
+      wrapper.unmount();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it("locks pending operations and retries with the original target", async () => {
+    const pending = deferred<{ clean: boolean; targetBranch: string; changedFiles: string[]; conflicts: string[] }>();
+    let count = 0;
+    const { wrapper, fake } = mountWorktree({
+      "plugin.worktree.mergePreview": () => ++count === 1
+        ? pending.promise : { clean: true, targetBranch: "release", changedFiles: [], conflicts: [] },
+    });
+    await flushPromises();
+    await wrapper.get('[data-test="worktree-target"]').setValue("release");
+    const preview = wrapper.get('[data-test="worktree-preview"]');
+    await preview.trigger("click");
+    await preview.trigger("click");
+    expect(count).toBe(1);
+    pending.reject(new Error("Preview failed"));
+    await flushPromises();
+    expect(wrapper.get('[data-test="worktree-error"]').text()).toContain("Preview failed");
+    await wrapper.get('[data-test="worktree-retry"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "plugin.worktree.mergePreview").map((call) => call.input))
+      .toEqual(Array(2).fill({ ...scope, targetBranch: "release" }));
+    expect(wrapper.get('[data-test="worktree-preview-result"]').text()).toContain("release");
+    wrapper.unmount();
+  });
+
+  it("drops a previous thread's status and leaves the new thread active", async () => {
+    const pending = deferred<typeof worktree>();
+    const { wrapper } = mountWorktree({
+      "plugin.worktree.status": (input) => (input as typeof scope).threadId === "t1"
+        ? pending.promise : { ...worktree, branch: "feat/two", path: "/repo/.worktrees/t2" },
+    });
+    await wrapper.setProps({ scope: nextScope });
+    await flushPromises();
+    pending.resolve(worktree);
+    await flushPromises();
+    expect(wrapper.get('[data-test="worktree-status"]').text()).toContain("feat/two");
+    expect(wrapper.text()).not.toContain("feat/one");
+    wrapper.unmount();
+  });
+});
