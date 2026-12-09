@@ -26,11 +26,22 @@ import {
 
 type FilesController = ReturnType<typeof createWorkspaceFiles>;
 type InlineMode = "file" | "dir" | "rename" | null;
+type GitStatusValue = string | {
+  code?: string;
+  status?: string;
+  index?: string;
+  worktree?: string;
+  conflicted?: boolean;
+};
 
 const props = defineProps<{
   files: FilesController;
   entry: FilesTreeEntry;
   depth: number;
+  /** Optional marker supplied by a tree host; also accepted on the entry itself. */
+  gitStatus?: GitStatusValue;
+  /** Explicit copy locale; defaults to the active i18n locale like the rest of the tree. */
+  locale?: string;
 }>();
 
 const emit = defineEmits<{
@@ -40,9 +51,31 @@ const emit = defineEmits<{
   deleted: [path: string];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const renameInput = ref<HTMLInputElement | null>(null);
+const zh = computed(() => String(props.locale ?? locale.value).toLowerCase().startsWith("zh"));
+const GIT_LABELS: Record<string, { en: string; zh: string; tone: string }> = {
+  M: { en: "Modified", zh: "已修改", tone: "modified" },
+  A: { en: "Added", zh: "新增", tone: "added" },
+  D: { en: "Deleted", zh: "已删除", tone: "deleted" },
+  R: { en: "Renamed", zh: "已重命名", tone: "renamed" },
+  C: { en: "Copied", zh: "已复制", tone: "added" },
+  U: { en: "Conflict", zh: "冲突", tone: "conflict" },
+  "?": { en: "Untracked", zh: "未跟踪", tone: "untracked" },
+  "!": { en: "Conflict", zh: "冲突", tone: "conflict" },
+};
+const gitMark = computed(() => {
+  const raw = props.gitStatus ?? (props.entry as FilesTreeEntry & { gitStatus?: GitStatusValue }).gitStatus;
+  if (!raw) return null;
+  const rawCode = typeof raw === "string" ? raw : [raw.code, raw.worktree, raw.index, raw.status].find((value) => value?.trim());
+  const code = typeof rawCode === "string" ? rawCode.trim() : "";
+  const normalized = typeof raw !== "string" && raw.conflicted ? "U" : code;
+  if (!normalized || normalized === " ") return null;
+  const key = normalized[0]!.toUpperCase();
+  const label = GIT_LABELS[key] ?? { en: normalized, zh: normalized, tone: "muted" };
+  return { code: key, tone: label.tone, title: zh.value ? label.zh : label.en };
+});
 
 const state = computed(() => props.files.state);
 const isDir = computed(() => props.entry.isDir);
@@ -174,16 +207,19 @@ defineExpose({ beginRename, closeMenu });
         class="files-tree-main"
         data-test="tree-row"
         :data-path="entry.relativePath"
-        :style="{ paddingLeft: `${depth * 12 + 4}px` }"
+        :data-depth="depth"
+        :style="{ '--tree-depth': String(depth) }"
         :aria-expanded="isDir ? expanded : undefined"
         @click="toggle"
       >
         <ChevronRight v-if="isDir" :size="12" class="files-tree-chevron" :class="{ open: expanded }" />
         <span v-else class="files-tree-chevron-spacer" />
-        <FolderOpen v-if="isDir && expanded" :size="14" class="files-tree-icon folder" />
-        <Folder v-else-if="isDir" :size="14" class="files-tree-icon folder" />
+        <span v-if="isDir" class="files-tree-folder" aria-hidden="true">
+          <FolderOpen :size="14" class="files-tree-icon folder files-tree-folder-icon" :class="{ 'is-folder-hidden': !expanded }" />
+          <Folder :size="14" class="files-tree-icon folder files-tree-folder-icon" :class="{ 'is-folder-hidden': expanded }" />
+        </span>
         <component :is="iconForFile(entry.name)" v-else :size="14" class="files-tree-icon" />
-        <span v-if="inline !== 'rename'" class="files-tree-label" :class="{ dir: isDir }">{{ entry.name }}</span>
+        <span v-if="inline !== 'rename'" class="files-tree-label" :class="{ dir: isDir }" :title="entry.relativePath">{{ entry.name }}</span>
         <input
           v-else
           ref="renameInput"
@@ -196,6 +232,7 @@ defineExpose({ beginRename, closeMenu });
           @keydown.esc.prevent="cancelInline"
           @blur="cancelInline"
         />
+        <span v-if="gitMark" class="files-tree-git" :class="`is-${gitMark.tone}`" data-test="tree-git-status" role="img" :aria-label="gitMark.title" :title="gitMark.title">{{ gitMark.code }}</span>
         <span v-if="inline !== 'rename' && meta()" class="files-tree-size">{{ meta() }}</span>
       </button>
       <button
@@ -220,14 +257,13 @@ defineExpose({ beginRename, closeMenu });
     </div>
 
     <div v-if="isDir && expanded" class="files-tree-children">
-      <div v-if="inline === 'file' || inline === 'dir'" class="files-tree-create">
+      <div v-if="inline === 'file' || inline === 'dir'" class="files-tree-create" :style="{ '--tree-indent': `${(depth + 1) * 12 + 22}px` }">
         <input
           ref="renameInput"
           v-model="inlineName"
           class="files-tree-inline"
           data-test="inline-create"
           data-ring="container"
-          :style="{ marginLeft: `${(depth + 1) * 12 + 22}px` }"
           :placeholder="inline === 'dir' ? t('files.menu.newFolder') : t('files.menu.newFile')"
           @keydown.enter.prevent="submitInline"
           @keydown.esc.prevent="cancelInline"
@@ -240,18 +276,19 @@ defineExpose({ beginRename, closeMenu });
         :files="files"
         :entry="child"
         :depth="depth + 1"
+        :locale="props.locale"
         @open-file="emit('open-file', $event)"
         @search-folder="emit('search-folder', $event)"
         @renamed="(from, to) => emit('renamed', from, to)"
         @deleted="emit('deleted', $event)"
       />
-      <div v-if="loading" class="files-tree-note" :style="{ paddingLeft: `${(depth + 1) * 12 + 22}px` }">
+      <div v-if="loading" class="files-tree-note" :style="{ '--tree-indent': `${(depth + 1) * 12 + 22}px` }">
         {{ t("files.loading") }}
       </div>
       <div
         v-else-if="!children.length && state.tree[entry.relativePath]"
         class="files-tree-note"
-        :style="{ paddingLeft: `${(depth + 1) * 12 + 22}px` }"
+        :style="{ '--tree-indent': `${(depth + 1) * 12 + 22}px` }"
       >{{ t("files.tree.emptyFolder") }}</div>
     </div>
 
@@ -267,6 +304,7 @@ defineExpose({ beginRename, closeMenu });
 .files-tree-row {
   position: relative;
   display: flex;
+  max-width: 100%;
   align-items: center;
   min-width: 0;
   border-radius: 5px;
@@ -282,8 +320,10 @@ defineExpose({ beginRename, closeMenu });
   gap: 5px;
   flex: 1;
   min-width: 0;
+  max-width: 100%;
   min-height: 28px;
   padding-right: 3px;
+  padding-left: min(calc(var(--tree-depth, 0) * 12px + 4px), 38%);
   border: 0;
   background: transparent;
   color: inherit;
@@ -309,8 +349,23 @@ defineExpose({ beginRename, closeMenu });
 .files-tree-icon.folder {
   color: var(--accent);
 }
+.files-tree-folder {
+  display: grid;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.files-tree-folder-icon {
+  grid-area: 1 / 1;
+  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.files-tree-folder-icon.is-folder-hidden {
+  opacity: 0;
+  transform: scale(.82);
+}
 .files-tree-label {
   min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -328,6 +383,22 @@ defineExpose({ beginRename, closeMenu });
   font: 10px var(--font-mono);
   opacity: .62;
 }
+.files-tree-git {
+  display: inline-grid;
+  min-width: 1rem;
+  height: 1rem;
+  flex: none;
+  place-items: center;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--fg-muted) 10%, transparent);
+  color: var(--fg-muted);
+  font: 600 9px/1 var(--font-mono);
+}
+.files-tree-git.is-modified { background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); }
+.files-tree-git.is-added { background: color-mix(in srgb, var(--success) 13%, transparent); color: var(--success); }
+.files-tree-git.is-renamed { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
+.files-tree-git.is-untracked { background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent); }
+.files-tree-git.is-deleted, .files-tree-git.is-conflict { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .files-tree-more {
   display: grid;
   place-items: center;
@@ -352,11 +423,12 @@ defineExpose({ beginRename, closeMenu });
 }
 .files-tree-menu {
   position: absolute;
-  top: 26px;
+  top: calc(100% - 2px);
   right: 4px;
   z-index: 30;
   display: grid;
   min-width: 168px;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -392,12 +464,15 @@ defineExpose({ beginRename, closeMenu });
   z-index: 29;
 }
 .files-tree-children {
+  min-width: 0;
   margin-left: 7px;
-  border-left: 1px solid var(--hairline);
+  border-left: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   padding-left: 1px;
 }
 .files-tree-inline {
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
   flex: 1;
   height: 24px;
   padding: 0 6px;
@@ -414,11 +489,12 @@ defineExpose({ beginRename, closeMenu });
   box-shadow: none;
 }
 .files-tree-create {
-  padding: 3px 4px 3px 0;
+  padding: 3px 4px 3px min(var(--tree-indent, 0px), 45%);
 }
 .files-tree-note {
   padding-top: 3px;
   padding-bottom: 4px;
+  padding-left: min(var(--tree-indent, 0px), 45%);
   color: var(--fg-muted);
   font-size: 10px;
 }
@@ -426,14 +502,18 @@ defineExpose({ beginRename, closeMenu });
   from { opacity: 0; transform: translateY(-3px) scale(.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
-@media (max-width: 720px) {
-  .files-tree-more { opacity: 1; }
+@media (max-width: 720px), (pointer: coarse) {
+  .files-tree-more { opacity: 1; min-width: 2.75rem; height: 2.75rem; }
+  .files-tree-main { min-height: 2.75rem; }
+  .files-tree-inline { height: 2.75rem; }
+  .files-tree-menu button { min-height: 2.75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   .files-tree-chevron,
   .files-tree-row,
   .files-tree-more,
-  .files-tree-menu {
+  .files-tree-menu,
+  .files-tree-folder-icon {
     transition: none;
     animation: none;
   }

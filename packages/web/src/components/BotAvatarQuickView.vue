@@ -23,7 +23,7 @@ useModalA11y(dialogEl, () => emit("close"));
 
 <template>
   <Teleport to="body">
-    <div class="fixed inset-0 z-dialog-nested grid place-items-center bg-scrim p-4"
+    <div class="avatar-quick-view-overlay fixed inset-0 z-dialog-nested grid place-items-center bg-scrim p-4"
          data-test="bot-avatar-quick-view-overlay"
          @click.self="emit('close')">
       <div ref="dialogEl"
@@ -31,13 +31,13 @@ useModalA11y(dialogEl, () => emit("close"));
            aria-modal="true"
            tabindex="-1"
            :aria-label="$t('bot.avatar.quickView')"
-           class="flex flex-col items-center gap-3 rounded-2xl bg-glass-strong p-6 text-fg shadow-glass-float backdrop-blur-glass backdrop-saturate-glass">
+           class="avatar-quick-view-panel flex max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] flex-col items-center gap-3 overflow-y-auto overscroll-contain rounded-2xl bg-glass-strong p-6 text-fg shadow-glass-float backdrop-blur-glass backdrop-saturate-glass">
         <BotAvatar :avatar="props.avatar" :driver="props.driver" :name="props.name" :size="144" static />
-        <p class="max-w-[12rem] truncate text-sm font-semibold">{{ props.name || $t('bot.avatar.preview.unnamed') }}</p>
+        <p class="avatar-quick-view-name max-w-[16rem] break-words text-center text-sm font-semibold [overflow-wrap:anywhere]" :title="props.name || undefined">{{ props.name || $t('bot.avatar.preview.unnamed') }}</p>
         <button type="button"
                 data-test="bot-avatar-quick-view-close"
                 :aria-label="$t('common.close')"
-                class="rounded-lg px-3 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-raised hover:text-fg"
+                class="avatar-quick-view-close min-h-11 min-w-11 rounded-lg px-4 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:bg-raised hover:text-fg"
                 @click="emit('close')">
           {{ $t("common.close") }}
         </button>
@@ -45,3 +45,25 @@ useModalA11y(dialogEl, () => emit("close"));
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.avatar-quick-view-panel {
+  animation: quick-view-in 180ms cubic-bezier(.16, 1, .3, 1);
+}
+.avatar-quick-view-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@keyframes quick-view-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar-quick-view-panel {
+    animation: none;
+  }
+  .avatar-quick-view-close {
+    transition: none;
+  }
+}
+</style>
