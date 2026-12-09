@@ -14,6 +14,7 @@ import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey 
 import { displayInstanceName } from "./instance-name";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import BotAvatar from "../components/BotAvatar.vue";
+import BotGlancePopover from "../components/BotGlancePopover.vue";
 import GroupAvatarStack, { type AvatarMember } from "../components/GroupAvatarStack.vue";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -157,6 +158,19 @@ const overrideContextKey = computed(() => [
 
       <div class="thread-header-actions">
         <div class="thread-header-tools">
+        <BotGlancePopover
+          v-if="adapter.kind === 'direct' && thread"
+          :scope="scope"
+          :store="store"
+          :thread="thread"
+          :avatar="avatar ?? avatarForThread(thread)"
+          :driver="driver"
+          :bot-disabled="botDisabled"
+          :locale="locale"
+          @open="emit('open', $event)"
+          @persona="emit('persona')"
+          @topic="emit('topic')"
+        />
         <button
           v-if="adapter.capabilities.persona"
           type="button"
