@@ -112,14 +112,6 @@ const ariaLabel = computed(() => unread.value
 }
 .jump-latest:hover :deep(svg) { transform: translateY(1px); }
 .jump-latest:active { transform: scale(.98); }
-@media (prefers-reduced-motion: reduce) {
-  .jump-latest,
-  .jump-latest :deep(svg) { transition: none; }
-  .jump-latest:hover :deep(svg) { transform: none; }
-  .jump-latest:active { transform: none; }
-  /* No lift animation either: the pill simply sits in its lifted position. */
-  body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }
-}
 @media (max-width: 720px) {
   /* A toast spans nearly the full phone width just above the composer. Lift the pill over
      that band while it is present instead of letting the toast cover it. The layout box
@@ -130,6 +122,15 @@ const ariaLabel = computed(() => unread.value
     bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
     animation: jump-latest-lift 220ms var(--ease);
   }
+}
+/* Declared after the 720px block so equal-specificity animation: none wins the cascade. */
+@media (prefers-reduced-motion: reduce) {
+  .jump-latest,
+  .jump-latest :deep(svg) { transition: none; }
+  .jump-latest:hover :deep(svg) { transform: none; }
+  .jump-latest:active { transform: none; }
+  /* No lift animation either: the pill simply sits in its lifted position. */
+  body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }
 }
 /* From the pre-lift position (the 4rem distance between the two `bottom` values) to the
    lifted one. No fill mode: once it ends the pill's own transform — including :active —

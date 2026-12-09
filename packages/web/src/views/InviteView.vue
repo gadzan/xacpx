@@ -87,20 +87,21 @@ async function copyToken() {
   } catch {
     // Same fallback as the other copy affordances in this app: works on insecure
     // origins and older browsers where the async clipboard API is missing.
-    const area = document.createElement("textarea");
-    area.value = token.value;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.append(area);
-    area.select();
+    let area: HTMLTextAreaElement | null = null;
     try {
+      area = document.createElement("textarea");
+      area.value = token.value;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
       ok = typeof document.execCommand === "function" && document.execCommand("copy");
     } catch {
       ok = false;
     } finally {
-      // Always tear the hidden field down, even when execCommand throws: a focused
-      // leftover textarea would swallow the next keystroke.
-      area.remove();
+      // Always tear the hidden field down, even when append/select/execCommand throws: a
+      // focused leftover textarea would swallow the next keystroke.
+      area?.remove();
     }
   }
   copied.value = ok;

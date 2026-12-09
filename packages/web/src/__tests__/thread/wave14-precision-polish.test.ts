@@ -168,6 +168,9 @@ describe("TranscriptJumpLatest compositor lift animation", () => {
     expect(jumpSource).not.toContain("bottom 220ms");
     expect(jumpSource).toContain("@keyframes jump-latest-lift");
     expect(jumpSource).toContain("transform: translateY(4rem)");
-    expect(jumpSource).toContain("body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }");
+    const liftIndex = jumpSource.indexOf("animation: jump-latest-lift 220ms var(--ease);");
+    const reduceIndex = jumpSource.indexOf("body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }");
+    expect(liftIndex).toBeGreaterThan(-1);
+    expect(reduceIndex).toBeGreaterThan(liftIndex);
   });
 });
