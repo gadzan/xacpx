@@ -11,6 +11,9 @@ const props = defineProps<{
   /** Explicit live phase. Kept optional so the sidebar's compact elapsed pill
    *  keeps its existing layout when a caller has only a start time. */
   status?: LiveTurnStatus;
+  /** Keep the sidebar's elapsed-first pill while still carrying the phase in
+   *  its icon, colour and accessible label. */
+  compact?: boolean;
   /** Optional BCP-47/UI locale override for the built-in phase labels. */
   locale?: string;
   /** Group/Bot output can name the live speaker without opening a second row. */
@@ -77,10 +80,15 @@ const elapsed = computed(() => {
 
 /** When a caller names the phase, the label is the story and elapsed is
  *  supporting detail. Without one, keep the sidebar's compact "5s" pill. */
-const showPhase = computed(() => props.status !== undefined);
+const showPhase = computed(() => props.status !== undefined && !props.compact);
 const primary = computed(() => showPhase.value ? phaseLabel.value : (elapsed.value ?? phaseLabel.value));
-const showElapsed = computed(() => showPhase.value && elapsed.value !== null);
-const accessibleLabel = computed(() => phaseLabel.value);
+const showElapsed = computed(() => props.status !== undefined && !props.compact && elapsed.value !== null);
+const accessibleLabel = computed(() => {
+  if (elapsed.value === null) return phaseLabel.value;
+  return zh.value
+    ? `${phaseLabel.value}，已用时 ${elapsed.value}`
+    : `${phaseLabel.value}, ${elapsed.value} elapsed`;
+});
 const hoverLabel = computed(() => [phaseLabel.value, elapsed.value].filter(Boolean).join(" · "));
 
 function tick(): void {

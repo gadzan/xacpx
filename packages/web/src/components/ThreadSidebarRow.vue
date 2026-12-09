@@ -91,6 +91,23 @@ const hasSubtitle = computed(() => !grid.value
   && (inlineRunning.value || Boolean(props.subtitle?.trim())));
 const queuedLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "排队中" : "Queued");
 const needsYouLabel = computed(() => `${t("needsYou")}: ${props.needsYou}`);
+const activeTurn = computed(() => props.store.activeTurn({ instanceId: props.instanceId, threadId: props.thread.id }));
+/** The row's real live stage: an open interaction means the turn is blocked on
+ *  a person even when its attempt is still marked running. */
+const liveStatus = computed<"thinking" | "executing" | "waiting" | "interrupted">(() => {
+  if (props.needsYou > 0 || activeTurn.value?.state === "waiting-human") return "waiting";
+  const turnState = activeTurn.value?.state;
+  if (turnState === "accepted" || turnState === "routing") return "thinking";
+  if (turnState === "paused") return "interrupted";
+  return "executing";
+});
+const liveStageLabel = computed(() => {
+  const zh = resolveThreadLocale(props.locale) === "zh";
+  if (liveStatus.value === "waiting") return zh ? "等待确认" : "Needs confirmation";
+  if (liveStatus.value === "thinking") return zh ? "思考中" : "Thinking";
+  if (liveStatus.value === "interrupted") return zh ? "已中断" : "Interrupted";
+  return t("running");
+});
 const statusLabel = computed(() => {
   if (status.value === "running") return t("running");
   if (status.value === "needs") return needsYouLabel.value;
@@ -117,10 +134,11 @@ const slotContext = computed(() => ({
   queued: props.queued ?? false,
   status: status.value,
   startedAt: props.startedAt,
+  stage: liveStatus.value,
   disabled: props.disabled ?? false,
   actions,
 }));
-const badgeKey = computed(() => `badges:${props.pinned}:${status.value}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
+const badgeKey = computed(() => `badges:${props.pinned}:${status.value}:${liveStatus.value}:${props.unread}:${props.needsYou}:${props.running}:${props.startedAt ?? ""}`);
 const menuOpen = ref(false);
 const menuTrigger = ref<HTMLButtonElement | null>(null);
 const menuPanel = ref<HTMLElement | null>(null);
@@ -261,6 +279,7 @@ const actionsKey = computed(() => [
   props.needsYou,
   props.running,
   props.startedAt ?? "",
+  liveStatus.value,
   props.thread.revision,
   props.thread.status,
   props.thread.title ?? "",
@@ -353,8 +372,8 @@ const actionsKey = computed(() => [
         </span>
         <span v-if="hasSubtitle" class="thread-row-subtitle" :data-test="inlineRunning ? 'thread-subtitle-running' : 'thread-subtitle'" :title="inlineRunning ? undefined : subtitle">
           <template v-if="inlineRunning">
-            <span class="thread-row-running-label">{{ t('running') }}</span>
-            <LiveTurnRow v-if="startedAt" :started-at="startedAt" />
+            <span class="thread-row-running-label" :class="{ 'is-waiting': liveStatus === 'waiting' }">{{ liveStageLabel }}</span>
+            <LiveTurnRow v-if="startedAt" :started-at="startedAt" :status="liveStatus" :locale="locale" compact />
           </template>
           <template v-else>{{ subtitle }}</template>
         </span>
@@ -370,7 +389,7 @@ const actionsKey = computed(() => [
         <span v-if="trailingStatus === 'running'" class="thread-row-spinner" role="img" :aria-label="t('running')" :title="t('running')" data-test="thread-status-running">
           <LoaderCircle :size="12" :stroke-width="1.75" aria-hidden="true" />
         </span>
-        <LiveTurnRow v-if="trailingStatus === 'running'" :started-at="startedAt" :label="t('running')" />
+        <LiveTurnRow v-if="trailingStatus === 'running'" :started-at="startedAt" :status="liveStatus" :locale="locale" compact />
         <span
           v-else-if="trailingStatus === 'needs'"
           class="thread-row-status-dot thread-row-status-needs"
@@ -579,6 +598,7 @@ const actionsKey = computed(() => [
 }
 .thread-row.active .thread-row-subtitle { color: color-mix(in srgb, var(--fg) 68%, transparent); }
 .thread-row-running-label { color: var(--accent); margin-right: 0.25rem; }
+.thread-row-running-label.is-waiting { color: var(--warning); }
 .thread-row-subtitle :deep(.live-turn-row) {
   gap: 0.25rem;
   border-radius: 0;
