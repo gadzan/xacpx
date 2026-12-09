@@ -25,7 +25,9 @@ const isPermission = computed(() => props.interaction.kind === "permission" || p
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const errorLabel = computed(() => {
   if (!errorCode.value) return "";
-  return zh.value ? "提交失败，请重试" : "Could not submit. Try again.";
+  return zh.value
+    ? `提交失败（${errorCode.value}），请重试`
+    : `Could not submit (${errorCode.value}). Try again.`;
 });
 const heading = computed(() => isPermission.value
   ? (zh.value ? "权限请求" : "Permission request")
@@ -79,13 +81,15 @@ function settle(next: "declined" | "cancelled"): void {
 }
 
 /** Called by the pane once the kernel confirms the decision. */
-function finish(value: "accepted" | "declined" | "cancelled" | "gone"): void {
+function finish(value: "accepted" | "declined" | "cancelled" | "gone", interactionId?: string): void {
+  if (interactionId !== undefined && interactionId !== props.interaction.id) return;
   submitting.value = false;
   outcome.value = value;
 }
 
 /** Called by the pane when the kernel rejects the answer. */
-function fail(code: string): void {
+function fail(code: string, interactionId?: string): void {
+  if (interactionId !== undefined && interactionId !== props.interaction.id) return;
   submitting.value = false;
   errorCode.value = code;
 }
@@ -124,7 +128,7 @@ defineExpose({ finish, fail });
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
-      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error">{{ errorLabel }}</p>
+      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
       <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
     </section>
 
@@ -149,7 +153,7 @@ defineExpose({ finish, fail });
         maxlength="4000"
         @keydown="onAnswerKeydown"
       />
-      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error">{{ errorLabel }}</p>
+      <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
       <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
       <div class="thread-question-actions">
         <button type="button" class="thread-interaction-primary" data-test="thread-question-submit" :disabled="submitting || !answer.trim()" @click="submit">
@@ -317,6 +321,7 @@ defineExpose({ finish, fail });
   .thread-interaction-card {
     border-radius: 0.625rem;
   }
+  .thread-interaction-input,
   .thread-permission-action,
   .thread-interaction-primary,
   .thread-interaction-secondary {
@@ -330,6 +335,7 @@ defineExpose({ finish, fail });
   }
 }
 @media (pointer: coarse) {
+  .thread-interaction-input,
   .thread-permission-action,
   .thread-interaction-primary,
   .thread-interaction-secondary {

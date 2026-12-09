@@ -84,11 +84,51 @@ describe("ThreadInteractionForm polish", () => {
 
     await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
     expect(wrapper.emitted("submit")).toHaveLength(1);
-    (wrapper.vm as unknown as { fail: (code: string) => void }).fail("ANSWER_REJECTED");
+    (wrapper.vm as unknown as { fail: (code: string, interactionId?: string) => void }).fail("ANSWER_REJECTED");
     await flushPromises();
     expect(wrapper.get('[data-test="thread-interaction-error"]').text()).toContain("Could not submit");
+    expect(wrapper.get('[data-test="thread-interaction-error"]').text()).toContain("ANSWER_REJECTED");
     expect((input.element as HTMLInputElement).value).toBe("keep me");
     expect(wrapper.get('[data-test="thread-question-submit"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("ignores stale finish/fail calls from an earlier interaction after switching", async () => {
+    const first = makeInteraction("t1", { id: "int-a", kind: "question", prompt: "First?" });
+    const second = makeInteraction("t1", { id: "int-b", kind: "question", prompt: "Second?" });
+    const wrapper = mount(ThreadInteractionForm, {
+      props: { interaction: first, agentName: "Codex" },
+    });
+    const api = wrapper.vm as unknown as {
+      finish: (value: "accepted" | "declined" | "cancelled" | "gone", interactionId?: string) => void;
+      fail: (code: string, interactionId?: string) => void;
+    };
+
+    // Switch to interaction B while A is still in flight; start submitting B.
+    await wrapper.setProps({ interaction: second });
+    await flushPromises();
+    await wrapper.get('[data-test="thread-question-answer"]').setValue("answer-b");
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
+    expect(wrapper.emitted("submit")).toHaveLength(1);
+    expect(wrapper.get('[data-test="thread-question-submit"]').attributes("disabled")).toBeDefined();
+
+    // Late rejection from A must NOT unlock B or show A's error on B.
+    api.fail("STALE_A_ERROR", "int-a");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-interaction-error"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-question-submit"]').attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-test="thread-question-submit"]').trigger("click");
+    expect(wrapper.emitted("submit")).toHaveLength(1);
+
+    // Late finish from A must NOT mark B as completed either.
+    api.finish("accepted", "int-a");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-interaction-outcome"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-interaction-submitting"]').exists()).toBe(true);
+
+    // Matching finish for B settles cleanly.
+    api.finish("accepted", "int-b");
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("accepted");
   });
 
   it("keeps the mobile touch and wrapping styles", () => {
@@ -132,6 +172,39 @@ describe("ThreadImpactDialog polish", () => {
     expect(wrapper.find('[data-test="impact-retry"]').exists()).toBe(true);
     expect(wrapper.emitted("close")).toBeUndefined();
 
+  });
+
+  it("shows errors and retries confirm for non-topic clear when impact preview is unavailable", async () => {
+    let clearCalls = 0;
+    const { store } = makeStore({
+      "threads.update": () => {
+        clearCalls += 1;
+        if (clearCalls === 1) throw new ThreadRpcError("CLEAR_FAILED", 500);
+        return { thread: makeThread({ id: "direct-1", kind: "direct" }) };
+      },
+    });
+    const wrapper = mount(ThreadImpactDialog, {
+      props: {
+        open: true,
+        store,
+        scope: { instanceId: "i1", threadId: "direct-1" },
+        thread: makeThread({ id: "direct-1", kind: "direct" }),
+        action: "clear",
+        locale: "en",
+      },
+    });
+    await flushPromises();
+    expect(wrapper.find('[data-test="impact-unavailable"]').exists()).toBe(true);
+    await wrapper.get('[data-test="impact-confirm"]').trigger("click");
+    await flushPromises();
+    expect(clearCalls).toBe(1);
+    expect(wrapper.get('[data-test="impact-error"]').text()).toContain("CLEAR_FAILED");
+
+    await wrapper.get('[data-test="impact-retry"]').trigger("click");
+    await flushPromises();
+    expect(clearCalls).toBe(2);
+    expect(wrapper.emitted("cleared")).toHaveLength(1);
+    expect(wrapper.emitted("close")).toHaveLength(1);
   });
 
   it("resets stale state when the thread changes", async () => {

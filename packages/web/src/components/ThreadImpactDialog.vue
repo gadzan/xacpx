@@ -34,6 +34,7 @@ const impact = ref<TopicImpact | null>(null);
 const loading = ref(false);
 const unavailable = ref(false);
 const error = ref<string | null>(null);
+const lastErrorSource = ref<"load" | "confirm" | null>(null);
 const confirming = ref(false);
 let epoch = 0;
 
@@ -67,6 +68,7 @@ function reset(): void {
   loading.value = false;
   unavailable.value = false;
   error.value = null;
+  lastErrorSource.value = null;
   confirming.value = false;
 }
 
@@ -75,6 +77,7 @@ async function load(): Promise<void> {
   const account = props.store.accountEpoch();
   impact.value = null;
   error.value = null;
+  lastErrorSource.value = null;
   unavailable.value = false;
   if (!canPreviewImpact.value) {
     unavailable.value = true;
@@ -89,7 +92,10 @@ async function load(): Promise<void> {
   } catch (cause) {
     if (current !== epoch || account !== props.store.accountEpoch()) return;
     if (pluginApiUnavailable(cause)) unavailable.value = true;
-    else error.value = cause instanceof Error ? cause.message : t("impactUnavailable");
+    else {
+      error.value = cause instanceof Error ? cause.message : t("impactUnavailable");
+      lastErrorSource.value = "load";
+    }
   } finally {
     if (current === epoch) loading.value = false;
   }
@@ -101,6 +107,7 @@ async function confirm(): Promise<void> {
   const account = props.store.accountEpoch();
   confirming.value = true;
   error.value = null;
+  lastErrorSource.value = null;
   try {
     if (props.action === "clear") {
       await props.store.clearThread(props.scope);
@@ -121,13 +128,14 @@ async function confirm(): Promise<void> {
   } catch (cause) {
     if (current !== epoch) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
+    lastErrorSource.value = "confirm";
   } finally {
     if (current === epoch) confirming.value = false;
   }
 }
 
 function retry(): void {
-  if (impact.value) void confirm();
+  if (lastErrorSource.value === "confirm" || impact.value || !canPreviewImpact.value) void confirm();
   else void load();
 }
 
@@ -212,7 +220,6 @@ const ImpactModalA11y = defineComponent({
             <LoaderCircle :size="13" class="spinning" /> {{ t("loading") }}
           </p>
           <p v-else-if="unavailable" class="impact-note" data-test="impact-unavailable">{{ t("impactUnavailable") }}</p>
-          <p v-else-if="error && !impact" class="impact-note is-danger" role="alert" data-test="impact-error">{{ error }}</p>
           <dl v-else-if="impact" class="impact-grid" data-test="impact-counts">
             <div><dt>{{ t("impactActiveTurns") }}</dt><dd data-test="impact-active-turns">{{ impact.activeTurnCount }}</dd></div>
             <div><dt>{{ t("impactEvents") }}</dt><dd>{{ impact.eventCount }}</dd></div>
@@ -229,7 +236,7 @@ const ImpactModalA11y = defineComponent({
             </span>
             <span v-else>{{ t("impactNoWorktree") }}</span>
           </div>
-          <p v-if="error && impact" class="impact-note is-danger" role="alert" data-test="impact-error">{{ error }}</p>
+          <p v-if="error" class="impact-note is-danger" role="alert" data-test="impact-error">{{ error }}</p>
           <div class="impact-icons" aria-hidden="true">
             <span><MessageSquare :size="12" /></span>
             <span><Paperclip :size="12" /></span>
