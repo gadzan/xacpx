@@ -21,12 +21,15 @@ import type { ThreadCommandNotice } from "./types";
 import type { ThreadScope, ThreadSwitchTarget } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   events: ThreadEvent[];
   notices?: ThreadCommandNotice[];
   scope?: ThreadScope;
   thread?: Thread;
   kind: ThreadKind;
+  /** Explicitly claim conversation shortcuts when embedded; otherwise the
+   *  workbench pane's `focused` class chooses the currently active pane. */
+  shortcutActive?: boolean;
   members?: AvatarMember[];
   driver?: string | null;
   loading?: boolean;
@@ -35,7 +38,7 @@ const props = defineProps<{
   locale?: ThreadLocale | string;
   /** Friendly machine name for cross-machine switch boundaries. */
   instanceName?: (instanceId: string) => string;
-}>();
+}>(), { shortcutActive: undefined });
 
 const emit = defineEmits<{
   loadOlder: [];
@@ -381,11 +384,48 @@ function onScroll(): void {
   if (bottom) unread.value = 0;
   scheduleSave();
 }
+function isVisible(element: HTMLElement): boolean {
+  if (element.getClientRects().length === 0) return false;
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (node.hidden || getComputedStyle(node).display === "none") return false;
+  }
+  return true;
+}
+
+function hasBlockingDialog(element: HTMLElement, eventTarget: Node | null, activeElement: Element | null): boolean {
+  if (eventTarget && element.contains(eventTarget)) return false;
+  if (activeElement && element.contains(activeElement)) return false;
+  return [...document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')].some((dialog) =>
+    isVisible(dialog) && !dialog.contains(element),
+  );
+}
+
 function onTimelineKeydown(event: KeyboardEvent): void {
-  if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.key !== "End" || event.defaultPrevented) return;
+  if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.key !== "End" || event.defaultPrevented || event.isComposing) return;
+  const element = scrollEl.value;
+  if (!element || !isVisible(element)) return;
+
+  const target = event.target instanceof Node ? event.target : null;
+  const targetElement = event.target instanceof Element ? event.target : target?.parentElement ?? null;
   const active = document.activeElement as HTMLElement | null;
-  const editing = Boolean(active?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"));
-  if (editing || active?.isContentEditable) return;
+  const editingTarget = targetElement ?? active;
+  const editing = Boolean(editingTarget?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") || active?.isContentEditable);
+  if (editing) return;
+
+  const targetInside = Boolean(target && element.contains(target));
+  const ownPane = element.closest(".thread-pane");
+  const targetPane = targetElement?.closest(".thread-pane") ?? null;
+  const targetTimeline = targetElement?.closest(".thread-timeline") ?? null;
+  if (!targetInside && targetTimeline && targetTimeline !== element) return;
+  if (!targetInside && targetPane && targetPane !== ownPane) return;
+
+  const workbenchPane = element.closest(".workbench-pane");
+  const paneActive = props.shortcutActive ?? (workbenchPane ? workbenchPane.classList.contains("focused") : true);
+  if (props.shortcutActive === false) return;
+  if (!targetInside && !paneActive && props.shortcutActive !== true) return;
+  if (workbenchPane && !paneActive && props.shortcutActive !== true) return;
+  if (hasBlockingDialog(element, target, active)) return;
+
   event.preventDefault();
   jumpLatest();
 }

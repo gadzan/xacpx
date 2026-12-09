@@ -12,6 +12,11 @@ const props = defineProps<{
 const emit = defineEmits<{ quote: [text: string] }>();
 
 type Anchor = { text: string; top: number; left: number; width: number };
+
+let activeOwner: symbol | null = null;
+let hideActiveOwner: (() => void) | null = null;
+
+const instanceId = Symbol("selection-quote-button");
 const anchor = ref<Anchor | null>(null);
 const pillRef = ref<HTMLElement | null>(null);
 const pillWidth = ref(160);
@@ -43,7 +48,7 @@ const pillStyle = computed(() => {
 
 function hide(): void {
   anchor.value = null;
-  if (selectionTimer) {
+  if (selectionTimer !== null) {
     clearTimeout(selectionTimer);
     selectionTimer = null;
   }
@@ -51,6 +56,22 @@ function hide(): void {
     cancelAnimationFrame(frame);
     frame = null;
   }
+  if (activeOwner === instanceId) {
+    activeOwner = null;
+    hideActiveOwner = null;
+  }
+}
+
+function claimOwner(): void {
+  if (activeOwner === instanceId) return;
+  hideActiveOwner?.();
+  activeOwner = instanceId;
+  hideActiveOwner = hide;
+}
+
+function isEditing(node: Node | null): boolean {
+  const element = node instanceof Element ? node : node?.parentElement;
+  return Boolean(element?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"));
 }
 
 function readSelectionInStream(): Anchor | null {
@@ -59,7 +80,8 @@ function readSelectionInStream(): Anchor | null {
   const container = props.container;
   if (!container) return null;
   const range = selection.getRangeAt(0);
-  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return null;
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer) || !container.contains(range.commonAncestorContainer)) return null;
+  if (isEditing(range.startContainer) || isEditing(range.endContainer) || isEditing(range.commonAncestorContainer)) return null;
   const raw = selection.toString().replace(/\r\n?/g, "\n").trim();
   if (!raw) return null;
   const rect = range.getBoundingClientRect();
@@ -77,6 +99,7 @@ async function updateFromSelection(): Promise<void> {
     hide();
     return;
   }
+  claimOwner();
   anchor.value = next;
   await nextTick();
   if (!anchor.value) return;
@@ -86,7 +109,7 @@ async function updateFromSelection(): Promise<void> {
 }
 
 function scheduleSelectionCheck(): void {
-  if (selectionTimer) clearTimeout(selectionTimer);
+  if (selectionTimer !== null) clearTimeout(selectionTimer);
   selectionTimer = setTimeout(() => {
     selectionTimer = null;
     void updateFromSelection();
@@ -123,8 +146,11 @@ function formatQuote(text: string): string {
 }
 
 function onAdd(): void {
-  const current = anchor.value;
-  if (!current) return;
+  const current = readSelectionInStream();
+  if (!current) {
+    hide();
+    return;
+  }
   emit("quote", formatQuote(current.text));
   window.getSelection()?.removeAllRanges();
   hide();

@@ -179,6 +179,42 @@ describe("SelectionQuoteButton", () => {
     expect(selectionButton()).toBeNull();
   });
 
+  it("gives a shared selection one owner across split panes and re-checks ownership on click", async () => {
+    const makePane = (name: string): { pane: HTMLElement; timeline: HTMLElement } => {
+      const pane = document.createElement("section");
+      pane.className = "thread-pane";
+      const timeline = document.createElement("div");
+      timeline.className = "thread-timeline";
+      timeline.innerHTML = `<p>${name}</p>`;
+      pane.appendChild(timeline);
+      document.body.appendChild(pane);
+      return { pane, timeline };
+    };
+    const paneA = makePane("pane a");
+    const paneB = makePane("pane b");
+    const wrapperA = track(mount(SelectionQuoteButton, { props: { container: paneA.timeline, locale: "en" } }));
+    const wrapperB = track(mount(SelectionQuoteButton, { props: { container: paneB.timeline, locale: "en" } }));
+
+    selectInside(paneA.timeline);
+    await mouseUpSelection();
+    let buttons = [...document.body.querySelectorAll('[data-test="selection-quote"]')];
+    expect(buttons).toHaveLength(1);
+    expect(wrapperA.emitted("quote")).toBeUndefined();
+
+    (buttons[0] as HTMLElement).click();
+    expect(wrapperA.emitted("quote")).toHaveLength(1);
+    expect(wrapperB.emitted("quote")).toBeUndefined();
+
+    window.getSelection()?.removeAllRanges();
+    selectInside(paneB.timeline);
+    await mouseUpSelection();
+    buttons = [...document.body.querySelectorAll('[data-test="selection-quote"]')];
+    expect(buttons).toHaveLength(1);
+    (buttons[0] as HTMLElement).click();
+    expect(wrapperB.emitted("quote")).toHaveLength(1);
+    expect(wrapperA.emitted("quote")).toHaveLength(1); // unchanged from pane A
+  });
+
   it("preserves ordinary native selection and copying", async () => {
     const { container } = await mountSelection();
     const styles = getComputedStyle(container.querySelector("p")!);
@@ -243,6 +279,60 @@ describe("TranscriptJumpLatest + jump to latest", () => {
     expect(wrapper.find('[data-test="jump-latest"]').element.firstElementChild?.tagName.toLowerCase()).toBe("svg");
   });
 
+  it("routes Ctrl+End only to the currently active visible pane in split mode", async () => {
+    const makePane = (): { pane: HTMLElement; scroller: HTMLElement; getScrollTop(): number; reset(): void; setScrollTop(value: number): void } => {
+      const pane = document.createElement("section");
+      pane.className = "workbench-pane";
+      const host = document.createElement("div");
+      pane.appendChild(host);
+      document.body.appendChild(pane);
+      const wrapper = track(mount(ThreadTimeline, { props: { events: [event("a", 1, "hello")], kind: "session" }, attachTo: host }));
+      const scroller = wrapper.get('[data-test="thread-timeline"]').element as HTMLElement;
+      let scrollTop = 100;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
+      Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+      scroller.getClientRects = () => ({ length: 1, item: () => rect(), [Symbol.iterator]: function* () { yield rect(); }, }) as unknown as DOMRectList;
+      return { pane, scroller, getScrollTop: () => scrollTop, reset: () => { scrollTop = 100; }, setScrollTop: (value: number) => { scrollTop = value; } };
+    };
+    const a = makePane();
+    const b = makePane();
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    a.pane.classList.add("focused");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "End", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(a.getScrollTop()).toBe(1000);
+    expect(b.getScrollTop()).toBe(100);
+
+    a.reset();
+    b.reset();
+    a.pane.classList.remove("focused");
+    b.pane.classList.add("focused");
+    b.pane.style.display = "none";
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "End", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(a.getScrollTop()).toBe(100);
+    expect(b.getScrollTop()).toBe(100);
+
+    b.pane.style.display = "";
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.appendChild(dialog);
+    dialog.getClientRects = () => ({ length: 1, item: () => rect(), [Symbol.iterator]: function* () { yield rect(); }, }) as unknown as DOMRectList;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "End", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(b.getScrollTop()).toBe(100);
+
+    dialog.remove();
+    const composing = new KeyboardEvent("keydown", { key: "End", ctrlKey: true, bubbles: true, cancelable: true, isComposing: true });
+    document.dispatchEvent(composing);
+    expect(b.getScrollTop()).toBe(100);
+    expect(composing.defaultPrevented).toBe(false);
+
+    b.setScrollTop(100);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "End", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(b.getScrollTop()).toBe(1000);
+  });
+
   it("Ctrl+End scrolls back to latest when focus is not in an input or editing surface", async () => {
     const wrapper = track(mount(ThreadTimeline, { props: { events: [event("a", 1, "hello"), event("b", 2, "world")], kind: "session" }, attachTo: document.body }));
     const scroller = wrapper.get('[data-test="thread-timeline"]').element as HTMLElement;
@@ -250,6 +340,7 @@ describe("TranscriptJumpLatest + jump to latest", () => {
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 200 });
     Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+    scroller.getClientRects = () => ({ length: 1, item: () => rect(), [Symbol.iterator]: function* () { yield rect(); }, }) as unknown as DOMRectList;
     scrollTop = 100;
     (document.activeElement as HTMLElement | null)?.blur();
     document.body.focus();
