@@ -33,6 +33,7 @@ const loading = ref(false);
 const unavailable = ref(false);
 const error = ref<string | null>(null);
 const stopping = ref(false);
+const respondingIds = ref<ReadonlySet<string>>(new Set());
 const isMobile = useIsMobile();
 let epoch = 0;
 let unsubscribeEvents: (() => void) | null = null;
@@ -92,14 +93,27 @@ async function stopRun(turnId: string): Promise<void> {
 }
 
 async function respond(interactionId: string, answer: string): Promise<void> {
+  if (respondingIds.value.has(interactionId)) return;
   const current = epoch;
   const account = props.store.accountEpoch();
+  const pending = new Set(respondingIds.value);
+  pending.add(interactionId);
+  respondingIds.value = pending;
+  error.value = null;
   try {
     await props.store.respondInteraction(props.scope, interactionId, answer);
     if (current !== epoch || account !== props.store.accountEpoch()) return;
     await load();
   } catch (cause) {
-    if (current === epoch) error.value = cause instanceof Error ? cause.message : String(cause);
+    if (current === epoch && account === props.store.accountEpoch()) {
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    }
+  } finally {
+    if (respondingIds.value.has(interactionId)) {
+      const next = new Set(respondingIds.value);
+      next.delete(interactionId);
+      respondingIds.value = next;
+    }
   }
 }
 
@@ -154,6 +168,7 @@ watch(
       unavailable.value = false;
       error.value = null;
       stopping.value = false;
+      respondingIds.value = new Set();
       return;
     }
     const wasOpen = previous?.[0] ?? false;
@@ -219,6 +234,7 @@ onBeforeUnmount(() => {
           :locale="locale"
           :stopping="stopping"
           :can-stop="true"
+          :responding-ids="respondingIds"
           @stop="stopRun"
           @respond="respond"
           @fork="emit('fork', $event)"
@@ -229,6 +245,7 @@ onBeforeUnmount(() => {
           :locale="locale"
           :stopping="stopping"
           :can-stop="true"
+          :responding-ids="respondingIds"
           @stop="stopRun"
           @respond="respond"
           @fork="emit('fork', $event)"
