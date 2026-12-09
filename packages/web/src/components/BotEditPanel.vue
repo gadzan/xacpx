@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeft, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
+import { ArrowLeft, CalendarClock, ChevronRight, Cpu, FolderGit2, MessageSquareText, UserRound, X } from "lucide-vue-next";
 import type { JsonValue, Thread, ThreadEvent, Workspace } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
 import { extractEffortOptions } from "../thread/capabilities";
@@ -18,6 +18,7 @@ import {
 import PluginSlot from "../thread/PluginSlot.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
 import BotAvatar from "./BotAvatar.vue";
+import BotAutomationsSubpage from "./bot-settings/BotAutomationsSubpage.vue";
 import BotLifecycleCard from "./bot-settings/BotLifecycleCard.vue";
 import BotModelSubpage from "./bot-settings/BotModelSubpage.vue";
 import BotPersonalitySubpage from "./bot-settings/BotPersonalitySubpage.vue";
@@ -27,7 +28,7 @@ import BotWorkspaceSubpage from "./bot-settings/BotWorkspaceSubpage.vue";
 import { botSettingsText, type BotSettingsTextKey } from "./bot-settings/labels";
 import "./bot-settings/styles.css";
 
-type SettingsPage = "home" | "profile" | "personality" | "model" | "workspace";
+type SettingsPage = "home" | "profile" | "personality" | "model" | "workspace" | "automations";
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
 interface SettingsPayload {
@@ -64,11 +65,13 @@ const text = (key: BotSettingsTextKey) => botSettingsText(locale.value, key);
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const hasPluginSections = computed(() => {
   void pluginHost?.revision.value;
-  return pluginHost?.hasOverride("bot.settings.sections") ?? false;
+  return (pluginHost?.hasOverride("bot.settings.sections") ?? false)
+    || (((pluginHost as unknown as { channels?: Map<string, unknown[]> } | null)?.channels?.get("slot:bot.settings.sections")?.length ?? 0) > 0);
 });
 
 const page = ref<SettingsPage>("home");
 const pageBack = ref<HTMLButtonElement | null>(null);
+const automationsPage = ref<InstanceType<typeof BotAutomationsSubpage> | null>(null);
 const name = ref("");
 const persona = ref("");
 const instructions = ref("");
@@ -118,6 +121,7 @@ const navRows = computed(() => [
   { id: "personality" as const, icon: MessageSquareText, title: text("personality"), summary: `${starters.value.length}/6 · ${text("personalitySummary")}` },
   { id: "model" as const, icon: Cpu, title: text("model"), summary: [agent.value, model.value, effort.value].filter(Boolean).join(" · ") || text("modelSummary") },
   { id: "workspace" as const, icon: FolderGit2, title: text("workspace"), summary: `${linked.value.length} · ${text("workspaceSummary")}` },
+  { id: "automations" as const, icon: CalendarClock, title: text("automations"), summary: text("automationsSummary") },
 ]);
 
 function payload(): SettingsPayload {
@@ -374,6 +378,7 @@ function flushLeavingDraft(): void {
 
 async function canLeave(): Promise<boolean> {
   if (composing) return false;
+  if (page.value === "automations" && automationsPage.value && !(await automationsPage.value.canLeave())) return false;
   await flush();
   return !isDirty() || nameInvalid.value;
 }
@@ -571,7 +576,7 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
         @refresh="refreshModels"
       />
       <BotWorkspaceSubpage
-        v-else
+        v-else-if="page === 'workspace'"
         v-model:linked="linked"
         :projects="projects"
         :workspace-label="workspaceLabel"
@@ -581,6 +586,7 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
         @change="onInstant"
         @create-workspace="allocateWorkspace"
       />
+      <BotAutomationsSubpage v-else ref="automationsPage" :store="store" :scope="scope" :locale="locale" />
 
       <p v-if="error" class="bot-edit-error" role="alert" data-test="bot-edit-error">{{ error }}</p>
       <p v-if="notice" class="bot-edit-notice" data-test="bot-edit-notice">{{ notice }}</p>
