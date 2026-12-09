@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { nextTick } from "vue";
+import MobileSessionDetailsSheet from "../../components/MobileSessionDetailsSheet.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import ThreadSwitchControl from "../../thread/ThreadSwitchControl.vue";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
-import { createThreadEngine } from "../../thread/store";
+import { createThreadEngine, scopeKey } from "../../thread/store";
+import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { modalLayers } from "../../lib/mobile-back";
-import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const select = (id: string) => `[data-test="${id}"]`;
@@ -33,6 +35,82 @@ function setup(withUsage = true) {
   const store = createThreadEngine(fake.client);
   store.ensurePane(scope).thread = thread;
   return store;
+}
+
+interface DetailOptions {
+  workspaces?: ReturnType<typeof makeWorkspace>[];
+  events?: ReturnType<typeof makeEvent>[];
+  running?: boolean;
+  locale?: string;
+  members?: Array<{ id: string; name?: string; enabled?: boolean; retired?: boolean }>;
+  description?: string;
+}
+
+async function detailStore(thread: ReturnType<typeof makeThread>, options: DetailOptions = {}) {
+  const fake = fakeClient({
+    "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "LEGION" })] }),
+    "threads.list": () => ({ items: [thread] }),
+    "workspaces.list": () => ({ workspaces: options.workspaces ?? [] }),
+    "plugin.usage.get": () => ({ usage: null }),
+  });
+  const store = createThreadEngine(fake.client);
+  const pane = store.ensurePane(scope);
+  pane.thread = thread;
+  pane.events = options.events ?? [];
+  if (options.running) store.data.activeTurns[scopeKey(scope)] = { scope, turnId: "turn-1", state: "running" };
+  await store.loadRemoteInstances(true);
+  return store;
+}
+
+function mountDetails(store: ReturnType<typeof createThreadEngine>, thread: ReturnType<typeof makeThread>, options: DetailOptions = {}) {
+  return mount(MobileSessionDetailsSheet, {
+    attachTo: document.body,
+    props: {
+      store,
+      scope,
+      thread,
+      adapter: KIND_ADAPTERS[thread.kind],
+      driver: thread.executionDriver ?? "codex",
+      description: options.description ?? "",
+      members: options.members ?? [],
+      usage: null,
+      usageSource: "none",
+      inboxCount: 0,
+      locale: options.locale ?? "en",
+    },
+  });
+}
+
+function toolEvent(seq: number, input: Record<string, unknown>, output: Record<string, unknown> = {}) {
+  return makeEvent("bot-1", seq, {
+    kind: "message",
+    payload: {
+      stream: {
+        type: "prompt.tool_event",
+        event: { toolCallId: `tool-${seq}`, title: "Edit", kind: "edit", status: "success", rawInput: input, rawOutput: output },
+      },
+    } as never,
+  });
+}
+
+function privateBot(overrides: { disabled?: boolean; archived?: boolean } = {}) {
+  const thread = makeThread({
+    id: "bot-1",
+    title: "Atlas",
+    kind: "direct",
+    workspaceId: "w-bot",
+    executionInstanceId: "i1",
+    executionDriver: "codex",
+    switchTarget: { agent: "codex", model: "gpt-5", effort: "high" },
+    ...(overrides.archived ? { status: "archived" as const } : {}),
+  });
+  Object.assign(thread, { settings: {
+    persona: "Release captain",
+    ...(overrides.disabled ? { botDisabled: true } : {}),
+    botWorkspace: { workspaceId: "w-bot", name: "atlas-private", path: "/plugins/plugin-bot-lifecycle/workspaces/bot-1", managed: true },
+    linkedWorkspaces: ["w2", "w3", "w-bot", "w-missing"],
+  } });
+  return thread;
 }
 
 afterEach(() => {
@@ -141,5 +219,176 @@ describe("mobile session details", () => {
     expect(document.querySelector(select("mobile-split-pages-sheet"))).not.toBeNull();
     expect(modalLayers.value.filter((layer) => layer.id.startsWith("mobile-session-details"))).toHaveLength(0);
     expect(document.querySelectorAll(select("sheet-backdrop"))).toHaveLength(1);
+  });
+});
+
+describe("Cindy mobile Bot details", () => {
+  it("shows a private workspace, linked projects, Bot settings hint, plugin slots and avatar preview", async () => {
+    const thread = privateBot();
+    const store = await detailStore(thread, {
+      workspaces: [
+        makeWorkspace("w2", { name: "repo-two", cwd: "/work/repo-two" }),
+        makeWorkspace("w3", { name: "docs-site", cwd: "/work/docs-site" }),
+      ],
+    });
+    const wrapper = mountDetails(store, thread);
+    await flushPromises();
+    const sheet = document.querySelector(sheetSelector)!;
+    const card = sheet.querySelector(select("mobile-session-usage-card"))!;
+
+    expect(card.querySelector(select("mobile-session-status"))?.textContent).toBe("Active");
+    expect(card.querySelector(select("mobile-session-status"))?.classList).toContain("is-active");
+    expect(card.querySelector(select("mobile-session-kind"))?.textContent).toContain("Bot");
+    for (const detail of ["LEGION", "codex", "gpt-5", "high"]) {
+      expect(card.querySelector(select("mobile-session-kind"))?.textContent).toContain(detail);
+    }
+    expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("Private workspace");
+    expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("atlas-private");
+    expect(card.querySelector(select("mobile-session-workspace"))?.textContent).toBe("/plugins/plugin-bot-lifecycle/workspaces/bot-1");
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))?.textContent).toContain("Linked projects");
+    expect(card.querySelectorAll(select("mobile-session-linked-workspace"))).toHaveLength(2);
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))?.textContent).toContain("repo-two");
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))?.textContent).toContain("docs-site");
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))?.textContent).not.toContain("w-missing");
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))?.textContent).not.toContain("w-bot");
+    expect(sheet.querySelector(select("thread-persona"))?.textContent).toContain("Profile · Model · Memory · Automations");
+    expect(sheet.querySelector(select("thread-persona-hint"))?.textContent).toBe("Profile · Model · Memory · Automations");
+    expect(sheet.querySelector('[data-plugin-slot="thread.usage"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-plugin-slot="thread.topics"]')).not.toBeNull();
+    expect(sheet.querySelector('[data-plugin-slot="pane.header.actions"]')).not.toBeNull();
+
+    (document.querySelector(select("mobile-session-avatar")) as HTMLButtonElement).click();
+    await nextTick();
+    expect(document.querySelector(select("bot-avatar-quick-view-overlay"))).not.toBeNull();
+    (document.querySelector(select("bot-avatar-quick-view-close")) as HTMLButtonElement).click();
+    await nextTick();
+    expect(document.querySelector(select("bot-avatar-quick-view-overlay"))).toBeNull();
+
+    wrapper.unmount();
+  });
+
+  it("prioritizes running, disabled and archived status over a normal active state", async () => {
+    const cases = [
+      { thread: privateBot(), running: true, label: "Running", token: "is-running" },
+      { thread: privateBot({ disabled: true }), running: false, label: "Disabled", token: "is-disabled" },
+      { thread: privateBot({ disabled: true, archived: true }), running: false, label: "Archived", token: "is-archived" },
+    ];
+    for (const entry of cases) {
+      const store = await detailStore(entry.thread, { running: entry.running });
+      const wrapper = mountDetails(store, entry.thread);
+      await flushPromises();
+      const status = document.querySelector(select("mobile-session-status"))!;
+      expect(status.textContent).toBe(entry.label);
+      expect(status.classList).toContain(entry.token);
+      wrapper.unmount();
+      await nextTick();
+    }
+  });
+
+  it("uses Chinese friendly Bot and status labels", async () => {
+    const thread = privateBot({ disabled: true });
+    const store = await detailStore(thread);
+    const wrapper = mountDetails(store, thread, { locale: "zh-CN" });
+    await flushPromises();
+    const card = document.querySelector(select("mobile-session-usage-card"))!;
+    expect(card.querySelector(select("mobile-session-kind"))?.textContent).toContain("伙伴");
+    expect(card.querySelector(select("mobile-session-status"))?.textContent).toBe("已停用");
+    expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("专属私有工作区");
+    wrapper.unmount();
+  });
+
+  it("labels a public workspace without inventing linked projects", async () => {
+    const thread = makeThread({
+      id: "bot-1",
+      title: "Atlas",
+      kind: "direct",
+      workspaceId: "w1",
+      executionInstanceId: "i1",
+      executionDriver: "codex",
+      switchTarget: { agent: "codex", model: "gpt-5" },
+    });
+    const store = await detailStore(thread, { workspaces: [makeWorkspace("w1", { name: "repo", cwd: "/repo" })] });
+    const wrapper = mountDetails(store, thread);
+    await flushPromises();
+    const card = document.querySelector(select("mobile-session-usage-card"))!;
+    expect(card.querySelector(select("mobile-session-status"))?.textContent).toBe("Active");
+    expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("Public workspace");
+    expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("repo");
+    expect(card.querySelector(select("mobile-session-workspace"))?.textContent).toBe("/repo");
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("keeps Group identity, members and normal actions without Bot-only surfaces", async () => {
+    const thread = makeThread({
+      id: "group-1",
+      title: "Review crew",
+      kind: "group",
+      workspaceId: "w1",
+      executionInstanceId: "i1",
+      executionDriver: "claude",
+    });
+    const members = [
+      { id: "member-ada", name: "Ada", enabled: true },
+      { id: "member-lin", name: "Lin", enabled: true },
+    ];
+    const store = await detailStore(thread, {
+      workspaces: [makeWorkspace("w1", { name: "repo", cwd: "/repo" })],
+      members,
+      description: "Review the diff before it ships",
+    });
+    const wrapper = mountDetails(store, thread, { members, description: "Review the diff before it ships" });
+    await flushPromises();
+    const sheet = document.querySelector(sheetSelector)!;
+    const card = sheet.querySelector(select("mobile-session-usage-card"))!;
+    expect(card.querySelector(select("mobile-session-status"))?.textContent).toBe("Active");
+    expect(card.querySelector(select("mobile-session-kind"))?.textContent).toContain("Group");
+    expect(card.querySelector(select("group-avatar-stack"))).not.toBeNull();
+    expect(card.querySelector(select("mobile-session-members"))?.textContent).toContain("Ada");
+    expect(card.querySelector(select("mobile-session-members"))?.textContent).toContain("Lin");
+    expect(card.querySelector(select("thread-group-description"))?.textContent).toBe("Review the diff before it ships");
+    expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("Public workspace");
+    expect(card.querySelector(select("thread-persona"))).toBeNull();
+    expect(card.querySelector(select("mobile-session-linked-workspaces"))).toBeNull();
+    expect(sheet.querySelector(select("mobile-session-outputs"))).toBeNull();
+    expect(sheet.querySelector(select("mobile-session-avatar"))).toBeNull();
+    expect(sheet.querySelector(select("mobile-session-open"))).not.toBeNull();
+    expect(sheet.querySelector(select("mobile-session-conversation"))).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("shows three recent outputs by default, expands to all and opens PR links", async () => {
+    const thread = privateBot();
+    const events = [
+      toolEvent(1, { path: "/repo/src/a.ts" }),
+      toolEvent(2, { path: "/repo/src/b.ts" }),
+      toolEvent(3, { path: "/repo/src/c.ts" }),
+      toolEvent(4, {}, { content: "https://github.com/acme/repo/pull/42" }),
+    ];
+    const store = await detailStore(thread, { events });
+    const wrapper = mountDetails(store, thread);
+    await flushPromises();
+    const sheet = document.querySelector(sheetSelector)!;
+
+    expect(sheet.querySelector(select("mobile-session-outputs"))).not.toBeNull();
+    expect(sheet.querySelectorAll(select("mobile-session-output"))).toHaveLength(3);
+    expect(sheet.querySelector(select("mobile-session-outputs"))?.textContent).toContain("Recent outputs");
+    const link = sheet.querySelector(select("mobile-session-output")) as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://github.com/acme/repo/pull/42");
+    expect(link.dataset.kind).toBe("link");
+
+    const toggle = sheet.querySelector(select("mobile-session-outputs-toggle")) as HTMLButtonElement;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    toggle.click();
+    await nextTick();
+    expect(sheet.querySelectorAll(select("mobile-session-output"))).toHaveLength(4);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(sheet.querySelector(select("mobile-session-outputs"))?.textContent).toContain("a.ts");
+    toggle.click();
+    await nextTick();
+    expect(sheet.querySelectorAll(select("mobile-session-output"))).toHaveLength(3);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    wrapper.unmount();
   });
 });
