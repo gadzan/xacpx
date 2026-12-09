@@ -81,6 +81,38 @@ describe("Model and Agent pickers", () => {
     expect(wrapper.find('[data-test="agent-picker-empty"]').exists()).toBe(false);
   });
 
+  it("visibly highlights AgentPicker options as arrow keys move before Enter", async () => {
+    const wrapper = mount(AgentPicker, {
+      props: {
+        modelValue: "codex",
+        agents: [
+          { name: "codex", driver: "codex", configured: true },
+          { name: "claude", driver: "claude", configured: true },
+        ],
+        locale: "en",
+      },
+      attachTo: document.body,
+    });
+    const input = wrapper.get('[data-test="agent-picker"]');
+    (input.element as HTMLInputElement).focus();
+    await flushPromises();
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="agent-option-codex"]').attributes("data-highlighted")).toBe("true");
+    expect(wrapper.get('[data-test="agent-option-codex"]').classes()).toContain("bg-fill-hover");
+
+    await input.trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="agent-option-codex"]').attributes("data-highlighted")).toBeUndefined();
+    expect(wrapper.get('[data-test="agent-option-claude"]').attributes("data-highlighted")).toBe("true");
+    expect(wrapper.get('[data-test="agent-option-claude"]').classes()).toContain("bg-fill-hover");
+
+    await input.trigger("keydown", { key: "Enter" });
+    await flushPromises();
+    expect(wrapper.emitted("select")?.at(-1)).toEqual(["claude"]);
+    wrapper.unmount();
+  });
+
   it("scrolls the highlighted model into view as the keyboard moves", async () => {
     const scroll = stubScrollIntoView();
     const wrapper = mount(ModelPicker, {
@@ -198,6 +230,7 @@ describe("SelectMenu", () => {
       value: `e${index}`,
       label: `Effort ${index}`,
       testId: `effort-${index}`,
+      disabled: index === 1,
     }));
     const wrapper = mount(SelectMenu, {
       props: { modelValue: "", groups: [{ label: "Efforts", options }], ariaLabel: "Effort", dataTest: "effort" },
@@ -207,10 +240,20 @@ describe("SelectMenu", () => {
     await trigger.trigger("click");
     await flushPromises();
     const search = wrapper.get('[data-test="select-menu-search"]');
+    await search.trigger("keydown", { key: "ArrowDown" });
+    await search.trigger("keydown", { key: "ArrowDown" });
+    await flushPromises();
+    // Index 1 is disabled, so the second navigable row is e2, visibly highlighted.
+    expect(wrapper.get('[data-test="effort-1"]').attributes("data-highlighted")).toBeUndefined();
+    expect(wrapper.get('[data-test="effort-2"]').attributes("data-highlighted")).toBe("true");
+    expect(wrapper.get('[data-test="effort-2"]').classes()).toContain("bg-fill-hover");
+
     await search.trigger("keydown", { key: "End" });
     await flushPromises();
     expect(scroll).toHaveBeenCalled();
     expect(scroll).toHaveBeenLastCalledWith({ block: "nearest" });
+    expect(wrapper.get('[data-test="effort-8"]').attributes("data-highlighted")).toBe("true");
+    expect(wrapper.get('[data-test="effort-8"]').classes()).toContain("bg-fill-hover");
     await search.trigger("keydown", { key: "Enter" });
     await flushPromises();
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["e8"]);
@@ -221,6 +264,9 @@ describe("SelectMenu", () => {
     await flushPromises();
     const reopened = wrapper.get('[data-test="select-menu-search"]');
     await reopened.trigger("keydown", { key: "Home" });
+    await flushPromises();
+    expect(wrapper.get('[data-test="effort-0"]').attributes("data-highlighted")).toBe("true");
+    expect(wrapper.get('[data-test="effort-0"]').classes()).toContain("bg-fill-hover");
     await reopened.trigger("keydown", { key: "Enter" });
     await flushPromises();
     expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["e0"]);

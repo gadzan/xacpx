@@ -59,8 +59,14 @@ const filteredGroups = computed(() => {
   })).filter((group) => group.options.length > 0);
 });
 const navigable = computed(() => filteredGroups.value.flatMap((group) => group.options).filter((option) => !option.disabled));
+const navigableIndexByValue = computed(() => new Map(navigable.value.map((option, index) => [option.value, index])));
 const showSearch = computed(() => props.searchable === true || rows.value.length > 7);
 const selectedLabel = computed(() => rows.value.find((option) => option.value === props.modelValue)?.label ?? "");
+
+function isHighlighted(option: SelectOption): boolean {
+  if (option.disabled || dd.highlight < 0) return false;
+  return navigableIndexByValue.value.get(option.value) === dd.highlight;
+}
 
 function place(): void {
   const fit = measureDropdownPlacement(dd.trigger, props.placement);
@@ -201,9 +207,13 @@ onBeforeUnmount(() => {
           :data-value="option.value"
           :title="optionTitle(option)"
           :aria-selected="option.value === modelValue"
+          :data-highlighted="isHighlighted(option) ? 'true' : undefined"
           :disabled="option.disabled"
           class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-          :class="option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover'"
+          :class="[
+            option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover',
+            isHighlighted(option) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
+          ]"
           @mousedown.prevent="choose(option.value)"
         >
           <span class="min-w-0 flex-1">

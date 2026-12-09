@@ -103,7 +103,7 @@ async function navigate(path?: string): Promise<void> {
       throw new Error(response.message);
     }
   } catch (cause) {
-    if (disposed || current !== epoch) return;
+    if (disposed || current !== epoch || accountEpoch !== props.store.accountEpoch()) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
     pathInput.value = requested || result.value?.currentPath || props.initialPath;
   } finally {

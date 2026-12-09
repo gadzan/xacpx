@@ -63,8 +63,14 @@ const groups = computed(() => [
   { label: t("availableAgents"), agents: available.value.filter(matches) },
 ].filter((group) => group.agents.length > 0));
 const navigable = computed(() => groups.value.flatMap((group) => group.agents));
+const navigableIndexByName = computed(() => new Map(navigable.value.map((agent, index) => [agent.name, index])));
 const custom = computed(() => !!draft.value.trim() && !props.agents.some((agent) => agent.name === draft.value.trim()));
 const selectedAgent = computed(() => props.agents.find((agent) => agent.name === draft.value.trim()));
+
+function isHighlighted(name: string): boolean {
+  if (dd.highlight < 0) return false;
+  return navigableIndexByName.value.get(name) === dd.highlight;
+}
 /** The brand mark of the current value: a known Agent's driver, or whatever the reader
  *  typed (an unknown driver falls back to the generic glyph). */
 const triggerDriver = computed(() => selectedAgent.value?.driver || draft.value.trim());
@@ -245,8 +251,12 @@ onBeforeUnmount(() => {
           :data-value="agent.name"
           :title="`${agent.name} — ${agent.driver}`"
           :aria-selected="agent.name === modelValue"
+          :data-highlighted="isHighlighted(agent.name) ? 'true' : undefined"
           class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors hover:bg-fill-hover max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
-          :class="agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg'"
+          :class="[
+            agent.name === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg',
+            isHighlighted(agent.name) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
+          ]"
           @mousedown.prevent="choose(agent.name)"
         >
           <AgentIcon :driver="agent.driver || agent.name" :size="18" class="shrink-0" />
