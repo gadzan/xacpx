@@ -1,0 +1,129 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import type { ThreadEngine } from "../../thread/store";
+import BotAutomationsSubpage from "../../components/bot-settings/BotAutomationsSubpage.vue";
+import { settleConfirm } from "../../lib/use-confirm";
+
+const scope = { instanceId: "i1", threadId: "bot-a" };
+const job = (id: string, threadId = "bot-a", enabled = true) => ({
+  id, threadId, name: id, text: "Review", trigger: { type: "cron" as const, expression: "0 9 * * *" },
+  nextRunAt: Date.now() + 3_600_000, enabled,
+});
+function render(rpc: ReturnType<typeof vi.fn>, selected = scope) {
+  return mount(BotAutomationsSubpage, { props: { store: { rpc } as unknown as ThreadEngine, scope: selected, locale: "zh-CN" } });
+}
+afterEach(() => { settleConfirm(false); vi.useRealTimers(); });
+
+describe("BotAutomationsSubpage", () => {
+  it("lists only the current Bot's tasks in stable name order", async () => {
+    const rpc = vi.fn(async () => ({ jobs: [job("z"), job("other", "bot-b"), job("a")] }));
+    const wrapper = render(rpc);
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.list", {}, { instanceId: "i1" });
+    expect(wrapper.findAll('[data-test="bot-automation-row"]').map((row) => row.text())).toEqual([
+      expect.stringContaining("a"), expect.stringContaining("z"),
+    ]);
+    expect(wrapper.text()).not.toContain("other");
+  });
+
+  it("toggles optimistically, rolls back on RPC failure, then succeeds", async () => {
+    let fail = true;
+    const rpc = vi.fn(async (name: string, input: unknown) => {
+      if (name === "plugin.scheduler.list") return { jobs: [job("a")] };
+      if (name === "plugin.scheduler.toggle") {
+        if (fail) throw new Error("offline");
+        return { job: { ...job("a"), enabled: (input as { enabled: boolean }).enabled } };
+      }
+    });
+    const wrapper = render(rpc);
+    await flushPromises();
+    await wrapper.get('[data-test="bot-automation-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="bot-automation-toggle"]').attributes("aria-checked")).toBe("true");
+    expect(wrapper.get('[data-test="bot-automations-error"]').text()).toContain("offline");
+    fail = false;
+    await wrapper.get('[data-test="bot-automation-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="bot-automation-toggle"]').attributes("aria-checked")).toBe("false");
+    expect(rpc).toHaveBeenLastCalledWith("plugin.scheduler.toggle", { id: "a", enabled: false }, { instanceId: "i1" });
+  });
+
+  it("creates a daily task with the exact scheduler schema and refreshes the list", async () => {
+    const rpc = vi.fn(async (method: string) => method === "plugin.scheduler.list" ? { jobs: [] } : { job: job("new") });
+    const wrapper = render(rpc);
+    await flushPromises();
+    await wrapper.get('[data-test="bot-automations-new"]').trigger("click");
+    await wrapper.get('[data-test="bot-automations-name"]').setValue("Morning");
+    await wrapper.get('[data-test="bot-automations-text"]').setValue("Check status");
+    await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.create", {
+      threadId: "bot-a", name: "Morning", text: "Check status", trigger: { type: "cron", expression: "0 9 * * *" },
+    }, { instanceId: "i1" });
+    expect(wrapper.find('[data-test="bot-automations-form"]').exists()).toBe(false);
+  });
+
+  it("creates interval, one-shot and custom Cron triggers with no extra fields", async () => {
+    const rpc = vi.fn(async (method: string, _input: unknown) => method === "plugin.scheduler.list" ? { jobs: [] } : { job: job("new") });
+    const wrapper = render(rpc);
+    await flushPromises();
+    for (const preset of ["hourly", "once", "cron"] as const) {
+      await wrapper.get('[data-test="bot-automations-new"]').trigger("click");
+      await wrapper.get('[data-test="bot-automations-name"]').setValue(preset);
+      await wrapper.get('[data-test="bot-automations-text"]').setValue("Do work");
+      await wrapper.get('[data-test="bot-automations-preset"]').setValue(preset);
+      if (preset === "once") await wrapper.get('[data-test="bot-automations-once"]').setValue("2099-01-01T09:00");
+      if (preset === "cron") await wrapper.get('[data-test="bot-automations-cron"]').setValue("15 10 * * 1");
+      await wrapper.get('[data-test="bot-automations-form"]').trigger("submit");
+      await flushPromises();
+    }
+    const created = rpc.mock.calls.filter((call) => call[0] === "plugin.scheduler.create").map((call) => call[1] as Record<string, unknown>);
+    expect(created).toHaveLength(3);
+    expect(created[0]!.trigger).toEqual({ type: "interval", ms: 3_600_000 });
+    expect(created[1]!.trigger).toEqual({ type: "once", at: new Date("2099-01-01T09:00").toISOString() });
+    expect(created[2]!.trigger).toEqual({ type: "cron", expression: "15 10 * * 1" });
+    for (const payload of created) expect(Object.keys(payload!).sort()).toEqual(["name", "text", "threadId", "trigger"]);
+  });
+
+  it("requires confirmation before deletion", async () => {
+    const rpc = vi.fn(async (method: string) => method === "plugin.scheduler.list" ? { jobs: [job("a")] } : { ok: true });
+    const wrapper = render(rpc);
+    await flushPromises();
+    const pending = wrapper.get('[data-test="bot-automation-delete"]').trigger("click");
+    await flushPromises();
+    expect(rpc.mock.calls.some((call) => call[0] === "plugin.scheduler.delete")).toBe(false);
+    settleConfirm(true);
+    await pending;
+    await flushPromises();
+    expect(rpc).toHaveBeenCalledWith("plugin.scheduler.delete", { id: "a" }, { instanceId: "i1" });
+  });
+
+  it("shows a friendly unavailable state and retries ordinary failures", async () => {
+    const missing = render(vi.fn(async () => { throw Object.assign(new Error("unknown rpc"), { code: "unknown-rpc" }); }));
+    await flushPromises();
+    expect(missing.find('[data-test="bot-automations-unavailable"]').exists()).toBe(true);
+    missing.unmount();
+    let fail = true;
+    const rpc = vi.fn(async () => { if (fail) throw new Error("offline"); return { jobs: [] }; });
+    const wrapper = render(rpc);
+    await flushPromises();
+    expect(wrapper.get('[data-test="bot-automations-error"]').text()).toContain("offline");
+    fail = false;
+    await wrapper.get('[data-test="bot-automations-error"] button').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="bot-automations-error"]').exists()).toBe(false);
+  });
+
+  it("ignores an old Bot's late list response after switching scope", async () => {
+    let resolveFirst!: (value: { jobs: ReturnType<typeof job>[] }) => void;
+    const rpc = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce({ jobs: [job("new", "bot-b")] });
+    const wrapper = render(rpc);
+    await wrapper.setProps({ scope: { instanceId: "i1", threadId: "bot-b" } });
+    await flushPromises();
+    resolveFirst({ jobs: [job("old", "bot-a")] });
+    await flushPromises();
+    expect(wrapper.text()).toContain("new");
+    expect(wrapper.text()).not.toContain("old");
+  });
+});

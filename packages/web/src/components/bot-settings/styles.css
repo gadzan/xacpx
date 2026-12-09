@@ -41,6 +41,17 @@
 .bot-settings-project span { display: grid; gap: 0.125rem; min-width: 0; }
 .bot-settings-project strong { overflow: hidden; color: var(--fg); font-size: 0.8125rem; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .bot-settings-project small { overflow-wrap: anywhere; color: var(--fg-subtle); font-size: 0.6875rem; }
+.bot-automations-list { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.bot-automation-row { grid-template-columns: minmax(0, 1fr) 2.75rem 2.75rem; align-items: center; gap: 0.5rem; }
+.bot-automation-copy { display: grid; gap: 0.25rem; min-width: 0; }
+.bot-automation-copy strong { overflow: hidden; color: var(--fg); font-size: 0.8125rem; text-overflow: ellipsis; white-space: nowrap; }
+.bot-automation-copy small { overflow-wrap: anywhere; color: var(--fg-subtle); font-size: 0.6875rem; }
+.bot-automation-delete { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border: 0; border-radius: 0.625rem; background: transparent; color: var(--danger); cursor: pointer; }
+.bot-automation-delete:hover { background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.bot-automation-delete:disabled { opacity: 0.5; cursor: default; }
+.bot-automations-error { margin: 0; color: var(--danger); font-size: 0.75rem; }
+.bot-automations-form-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.bot-settings-button.is-primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 @media (max-width: 600px) {
   .bot-settings-lifecycle { grid-template-columns: 1fr; }
 }
