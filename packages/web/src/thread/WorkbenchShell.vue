@@ -887,8 +887,9 @@ function onGlobalKeydown(event: KeyboardEvent): void {
       shortcutsOpen.value = false;
       return;
     }
-    // The cheat sheet sits on the dialog rung; never stack it under a stricter modal.
-    if (modalLayers.value.length > 0) return;
+    // The cheat sheet sits on the dialog rung; never stack it under another modal.
+    // CommandPalette is registered by syncOverlayLayers and closed directly below.
+    if (modalLayers.value.some((layer) => layer.id !== "command-palette")) return;
     event.preventDefault();
     paletteOpen.value = false;
     shortcutsOpen.value = true;

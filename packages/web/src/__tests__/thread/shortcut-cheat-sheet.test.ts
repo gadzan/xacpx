@@ -382,6 +382,20 @@ describe("WorkbenchShell shortcut gateway", () => {
     wrapper.unmount();
   });
 
+  it("switches from an open command palette to the cheat sheet with Ctrl+/", async () => {
+    const { wrapper } = await mountShell();
+    pressWindowKey({ key: "k", ctrlKey: true });
+    await flushPromises();
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
+
+    const handedOff = pressWindowKey({ key: "/", ctrlKey: true });
+    expect(handedOff.defaultPrevented).toBe(true);
+    await flushPromises();
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("switches from the cheat sheet back to the command palette with Ctrl+K", async () => {
     const { wrapper } = await mountShell();
     pressWindowKey({ key: "/", ctrlKey: true });
