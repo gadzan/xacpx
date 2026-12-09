@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2 } from "lucide-vue-next";
+import { CheckCircle2, ChevronRight, Circle, ListChecks, Loader2 } from "lucide-vue-next";
 import type { PlanEntryView } from "../lib/turn-parts";
 
 const props = withDefaults(defineProps<{
@@ -43,15 +43,20 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
       :aria-expanded="expanded"
       aria-controls="plan-list"
       :aria-label="t('plan.togglePlan')"
-      class="mb-1 flex w-full items-center gap-1.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg"
+      class="work-header mb-1 flex w-full items-center gap-1.5 rounded-md text-xs font-medium text-fg-muted transition-colors hover:text-fg"
       @click="expanded = !expanded"
     >
-      <ChevronDown v-if="expanded" :size="12" class="shrink-0" />
-      <ChevronRight v-else :size="12" class="shrink-0" />
+      <ListChecks :size="13" class="shrink-0" />
       {{ t("plan.title") }}
       <span class="ml-auto font-mono tabular-nums">{{ done }}/{{ entries.length }}</span>
+      <ChevronRight :size="12" class="work-chevron shrink-0" :class="{ 'is-open': expanded }" />
     </button>
-    <ul v-show="expanded" id="plan-list" ref="listEl" :class="['thin-scroll space-y-0.5 overflow-y-auto', variant === 'stack' ? 'max-h-[calc(min(40vh,20rem)-2.5rem)]' : 'max-h-48']">
+    <ul
+      v-show="expanded"
+      id="plan-list"
+      ref="listEl"
+      :class="['thin-scroll space-y-0.5 overflow-y-auto border-l-2 border-hairline pl-3', variant === 'stack' ? 'max-h-[calc(min(40vh,20rem)-2.5rem)]' : 'max-h-48']"
+    >
       <li
         v-for="(entry, index) in entries"
         :key="index"
@@ -64,3 +69,22 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
     </ul>
   </div>
 </template>
+
+<style scoped>
+.work-chevron {
+  transition: transform 200ms cubic-bezier(.32, .72, 0, 1);
+}
+.work-chevron.is-open {
+  transform: rotate(90deg);
+}
+@media (pointer: coarse) {
+  .work-header {
+    min-height: 2.5rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-chevron {
+    transition: none;
+  }
+}
+</style>
