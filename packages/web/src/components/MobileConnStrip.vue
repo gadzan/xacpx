@@ -6,8 +6,9 @@ import type { ConnectionStatus } from "./connection-state";
 const props = withDefaults(defineProps<{
   status: ConnectionStatus;
   locale?: string;
-  /** Optional recovery hook. The default reloads the workbench, which opens a
-   *  fresh socket; callers may replace it with a cheaper reconnect action. */
+  /** Optional non-destructive recovery hook. The retry control only renders
+   *  when a caller supplies one so a tap never reloads the page and discards
+   *  unsaved file or composer drafts. */
   retry?: () => void;
 }>(), { locale: "en" });
 
@@ -39,7 +40,7 @@ const copy = computed(() => {
         retry: "重试",
         retrying: "正在重试…",
       },
-      retryTitle: "重新载入以重新连接",
+      retryTitle: "立即尝试重新连接",
     }
     : {
       offline: {
@@ -66,10 +67,11 @@ const copy = computed(() => {
         retry: "Retry",
         retrying: "Retrying…",
       },
-      retryTitle: "Reload to reconnect",
+      retryTitle: "Retry connection",
     };
 });
 const current = computed(() => copy.value[props.status]);
+const canRetry = computed(() => typeof props.retry === "function" && props.status !== "connecting");
 const retrying = ref(false);
 const retryLabel = computed(() => (retrying.value ? current.value.retrying : current.value.retry));
 const icon = computed(() => (props.status === "offline" && !retrying.value ? CloudOff : LoaderCircle));
@@ -84,9 +86,9 @@ function clearResetTimer(): void {
 }
 
 function retryConnection(): void {
-  if (retrying.value) return;
+  if (retrying.value || !canRetry.value || !props.retry) return;
   retrying.value = true;
-  (props.retry ?? (() => window.location.reload()))();
+  props.retry();
   clearResetTimer();
   resetTimer = setTimeout(() => {
     retrying.value = false;
@@ -119,6 +121,7 @@ onBeforeUnmount(clearResetTimer);
       <span class="mobile-connection-hint">{{ current.hint }}</span>
     </span>
     <button
+      v-if="canRetry"
       type="button"
       class="mobile-connection-retry"
       data-test="mobile-connection-retry"

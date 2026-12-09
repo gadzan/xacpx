@@ -109,11 +109,17 @@ describe("connection polish", () => {
     expect(wrapper.find('[data-test="mobile-connection-strip"]').exists()).toBe(false);
   });
 
-  it("uses the locale for the mobile status copy", () => {
-    const wrapper = mount(MobileConnStrip, { props: { status: "reconnecting", locale: "zh" } });
-    expect(wrapper.text()).toContain("连接中断，正在重新连接");
-    expect(wrapper.get('[data-test="mobile-connection-retry"]').text()).toContain("重试");
-    expect(wrapper.get('[data-test="mobile-connection-strip"]').attributes("aria-live")).toBe("polite");
+  it("uses the locale for the mobile status copy and hides destructive reload when no safe retry is provided", async () => {
+    const withoutRetry = mount(MobileConnStrip, { props: { status: "reconnecting", locale: "zh" } });
+    expect(withoutRetry.text()).toContain("连接中断，正在重新连接");
+    expect(withoutRetry.find('[data-test="mobile-connection-retry"]').exists()).toBe(false);
+    expect(withoutRetry.get('[data-test="mobile-connection-strip"]').attributes("aria-live")).toBe("polite");
+
+    const retry = vi.fn();
+    const withRetry = mount(MobileConnStrip, { props: { status: "connecting", locale: "zh", retry } });
+    expect(withRetry.find('[data-test="mobile-connection-retry"]').exists()).toBe(false);
+    await withRetry.setProps({ status: "reconnecting" });
+    expect(withRetry.get('[data-test="mobile-connection-retry"]').text()).toContain("重试");
   });
 });
 
