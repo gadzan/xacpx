@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowUpRight, LoaderCircle, Sparkles } from "lucide-vue-next";
 import type { Thread, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine, ThreadScope } from "../thread/store";
+import { scopeKey, type ThreadEngine, type ThreadScope } from "../thread/store";
 import { avatarForThread, threadSettings } from "../lib/bot-avatar-state";
 import { botStarterPrompts } from "../lib/bot-group-api";
 import AgentIcon from "./AgentIcon.vue";
@@ -20,12 +20,14 @@ const props = defineProps<{
   locale?: string;
 }>();
 const emit = defineEmits<{ starter: [text: string] }>();
-const { t, locale } = useI18n();
+const { t, locale: i18nLocale } = useI18n();
+const locale = computed(() => props.locale ?? i18nLocale.value);
 
 const LOCK_MS = 2000;
 const quickOpen = ref(false);
 const lockedUntilTimer = ref<ReturnType<typeof setTimeout> | null>(null);
 const sendingPrompt = ref<string | null>(null);
+const threadIdentity = computed(() => `${scopeKey(props.scope)}\u0000${props.thread.id}`);
 
 const settings = computed(() => threadSettings(props.thread, props.events ?? []));
 const title = computed(() => props.thread.title || t("bot.dialog.createTitle"));
@@ -40,6 +42,7 @@ const model = computed(() => {
 const effort = computed(() => props.thread.switchTarget?.effort ?? "");
 const calling = computed(() => Boolean(sendingPrompt.value));
 const runtimeLabel = computed(() => locale.value.startsWith("zh") ? "运行环境" : "Runtime");
+const busyLabel = computed(() => locale.value.startsWith("zh") ? "发送中…" : "Sending…");
 const starterDisabled = computed(() => Boolean(props.disabled) || calling.value);
 const starters = computed(() => {
   const configured = botStarterPrompts(props.thread, props.events ?? []);
@@ -90,10 +93,23 @@ function clearLock(): void {
   sendingPrompt.value = null;
 }
 
-watch(() => props.thread.id, () => {
+watch(threadIdentity, () => {
   clearLock();
   quickOpen.value = false;
+}, { flush: "sync" });
+
+watch(() => props.disabled, (disabled) => {
+  if (disabled) clearLock();
 });
+
+watch(
+  () => starters.value.map((starter) => starter.prompt).join("\u0000"),
+  () => {
+    if (sendingPrompt.value && !starters.value.some((starter) => starter.prompt === sendingPrompt.value)) {
+      clearLock();
+    }
+  },
+);
 
 onBeforeUnmount(clearLock);
 </script>
@@ -151,14 +167,20 @@ onBeforeUnmount(clearLock);
           :aria-busy="sendingPrompt === starter.prompt"
           @click="choose(starter.prompt)"
         >
-          <span>{{ starter.title || starter.prompt }}</span>
-          <LoaderCircle
+          <span class="bot-empty-starter-label">{{ starter.title || starter.prompt }}</span>
+          <span
             v-if="sendingPrompt === starter.prompt"
-            :size="13"
-            class="bot-empty-starter-spin"
-            data-test="bot-starter-loading"
-            aria-hidden="true"
-          />
+            class="bot-empty-starter-trailing"
+            data-test="bot-starter-busy"
+          >
+            <LoaderCircle
+              :size="13"
+              class="bot-empty-starter-spin"
+              data-test="bot-starter-loading"
+              aria-hidden="true"
+            />
+            <span class="bot-empty-starter-busy">{{ busyLabel }}</span>
+          </span>
           <ArrowUpRight v-else :size="13" />
         </button>
       </div>
@@ -195,11 +217,14 @@ onBeforeUnmount(clearLock);
 .bot-empty-starters-title { display: flex; align-items: center; gap: 0.3125rem; margin: 0; color: var(--fg-muted); font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.05em; text-transform: uppercase; }
 .bot-empty-starter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.5rem; }
 .bot-empty-starter { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; min-height: 3.5rem; border: 1px solid var(--hairline-strong); border-radius: 0.75rem; background: var(--surface); color: var(--fg); padding: 0.625rem 0.6875rem; font: inherit; font-size: 0.75rem; line-height: 1.35; text-align: left; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease, background 120ms ease; }
-.bot-empty-starter span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.bot-empty-starter-label { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .bot-empty-starter:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 5%, var(--surface)); transform: translateY(-1px); }
 .bot-empty-starter:active { transform: translateY(0); }
 .bot-empty-starter:disabled { opacity: 0.55; cursor: default; transform: none; }
-.bot-empty-starter.is-sending { border-color: var(--accent); }
+.bot-empty-starter.is-sending { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.bot-empty-starter.is-sending:disabled { opacity: 1; }
+.bot-empty-starter-trailing { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 0.25rem; }
+.bot-empty-starter-busy { color: var(--accent); font-size: 0.625rem; font-weight: 650; white-space: nowrap; }
 .bot-empty-starter-spin { animation: bot-empty-spin 0.9s linear infinite; }
 @keyframes bot-empty-spin { to { transform: rotate(360deg); } }
 @media (max-width: 600px) {
