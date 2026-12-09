@@ -56,10 +56,13 @@ const props = withDefaults(defineProps<{
   disabled?: boolean;
   busy?: boolean;
   locale?: string;
+  /** No explicit thread override is stored: the default option follows the host. */
+  inherited?: boolean;
 }>(), {
-  modelValue: "bypassPermissions",
+  modelValue: "default",
   disabled: false,
   busy: false,
+  inherited: false,
 });
 
 const emit = defineEmits<{
@@ -74,14 +77,20 @@ const trigger = ref<HTMLButtonElement | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 
 const current = computed(() =>
-  OPTIONS.find((option) => option.id === props.modelValue) ?? OPTIONS[OPTIONS.length - 1]!,
+  OPTIONS.find((option) => option.id === props.modelValue) ?? OPTIONS[0]!,
 );
 
+const inheritedCopy = computed(() => zh.value
+  ? { label: "默认权限（跟随本机策略）", description: "未单独设置；按本机实际策略工作，需要时会请求确认。" }
+  : { label: "Default permissions (follows this machine)", description: "No override is set; the machine policy decides and asks when needed." });
+
 function labelOf(option: PermissionOption): string {
+  if (props.inherited && option.id === "default") return inheritedCopy.value.label;
   return zh.value ? option.labelZh : option.labelEn;
 }
 
 function descriptionOf(option: PermissionOption): string {
+  if (props.inherited && option.id === "default") return inheritedCopy.value.description;
   return zh.value ? option.descZh : option.descEn;
 }
 
@@ -194,9 +203,10 @@ onBeforeUnmount(() => {
       ref="trigger"
       type="button"
       class="perm-trigger"
-      :class="{ 'is-open': open, 'is-busy': busy }"
+      :class="{ 'is-open': open, 'is-busy': busy, 'is-inherited': inherited }"
       data-test="composer-permission-trigger"
       :data-permission-mode="current.id"
+      :data-inherited="inherited ? 'true' : undefined"
       :disabled="disabled || busy"
       :aria-expanded="open && !disabled && !busy"
       aria-haspopup="listbox"
