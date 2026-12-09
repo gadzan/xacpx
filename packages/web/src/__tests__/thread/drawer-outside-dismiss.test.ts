@@ -3,9 +3,12 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import forkComponent from "../../components/ForkTopicDialog.vue?raw";
 import sheetComponent from "../../components/MobileSheet.vue?raw";
+import forkComponent from "../../components/ForkTopicDialog.vue?raw";
+import sheetComponent from "../../components/MobileSheet.vue?raw";
 import ConfirmDialog from "../../components/ConfirmDialog.vue";
 import ScheduledTasksPanel from "../../components/ScheduledTasksPanel.vue";
 import TraceOverlayDrawer from "../../components/TraceOverlayDrawer.vue";
+import ForkTopicDialog from "../../components/ForkTopicDialog.vue";
 import ForkTopicDialog from "../../components/ForkTopicDialog.vue";
 import { backInFlight, modalLayers, pushModal } from "../../lib/mobile-back";
 import { settleConfirm, useConfirmState } from "../../lib/use-confirm";
@@ -158,6 +161,49 @@ describe("drawer outside dismiss", () => {
     remove();
     wrapper.unmount();
     expect(document.body.style.overflow).not.toBe("hidden");
+  });
+
+  it("layers a fork dialog above the trace sheet and closes the fork first", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
+    window.dispatchEvent(new Event("resize"));
+    const store = traceStore();
+    const thread = makeThread({ id: "t1", kind: "direct", title: "Trace chat" });
+    const trace = mount(TraceOverlayDrawer, {
+      props: { open: true, store, scope: { instanceId: "i1", threadId: "t1" }, thread, turnId: "turn-1", locale: "en" },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    const fork = mount(ForkTopicDialog, {
+      props: { open: true, store, scope: { instanceId: "i1", threadId: "t1" }, thread, events: [], boundary: { runId: "turn-1" }, locale: "en" },
+      attachTo: document.body,
+    });
+    await flushPromises();
+
+    const traceBackdrop = document.querySelector(parse("sheet-backdrop")) as HTMLElement;
+    const tracePanel = document.querySelector(parse("trace-overlay-drawer")) as HTMLElement;
+    const forkPanel = document.querySelector(parse("fork-topic-dialog")) as HTMLElement;
+    const forkSection = forkPanel.querySelector(".fork-dialog") as HTMLElement;
+    expect(traceBackdrop).not.toBeNull();
+    expect(tracePanel).not.toBeNull();
+    expect(forkPanel).not.toBeNull();
+    expect(forkSection).not.toBeNull();
+
+    // jsdom does not keep SFC <style> blocks; assert the shipped layer constants
+    // that the browser actually stacks, then verify Escape bubbles from fork.
+    const forkZ = Number(forkComponent.match(/\.fork-dialog-backdrop[\s\S]*?z-index:\s*(\d+)/)?.[1]);
+    const sheetScrimZ = Number(sheetComponent.match(/\.mobile-sheet-backdrop[\s\S]*?z-index:\s*(\d+)/)?.[1]);
+    const sheetPanelZ = Number(sheetComponent.match(/\.mobile-sheet-panel[\s\S]*?z-index:\s*(\d+)/)?.[1]);
+    expect(forkZ).toBeGreaterThan(Math.max(sheetScrimZ, sheetPanelZ));
+    expect(forkZ).toBeLessThan(100);
+
+    forkSection.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(fork.emitted("close")).toHaveLength(1);
+    expect(trace.emitted("close")).toBeUndefined();
+    expect(document.querySelector(parse("fork-topic-dialog"))).not.toBeNull();
+
+    fork.unmount();
+    trace.unmount();
   });
 
   it("layers a fork dialog above the trace sheet and closes the fork first", async () => {
