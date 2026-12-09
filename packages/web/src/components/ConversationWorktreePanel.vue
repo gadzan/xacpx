@@ -97,7 +97,7 @@ async function load(): Promise<void> {
   }
 }
 
-async function operate(run: () => Promise<(() => void) | void>, success?: string): Promise<void> {
+async function operate(operation: () => Promise<(() => void) | void>, success?: string): Promise<void> {
   if (busy.value || loading.value) return;
   const current = loadEpoch;
   const scopeIsCurrent = guardScope();
@@ -108,11 +108,11 @@ async function operate(run: () => Promise<(() => void) | void>, success?: string
   notice.value = null;
   let commit: (() => void) | void;
   try {
-    commit = await run();
+    commit = await operation();
   } catch (cause) {
     if (isCurrent()) {
       error.value = fail(cause);
-      retry.value = () => { void operate(run, success); };
+      retry.value = () => { void operate(operation, success); };
     }
     return;
   } finally {
@@ -125,9 +125,9 @@ async function operate(run: () => Promise<(() => void) | void>, success?: string
 }
 
 function create(): void {
-  const branch = branchName.value.trim();
-  const base = baseBranch.value.trim();
   void operate(async () => {
+    const branch = branchName.value.trim();
+    const base = baseBranch.value.trim();
     await createWorktree(props.store, props.scope, {
       ...(branch ? { branchName: branch } : {}),
       ...(base ? { baseBranch: base } : {}),
@@ -140,16 +140,16 @@ function create(): void {
 }
 
 function previewMerge(): void {
-  const target = targetBranch.value.trim() || undefined;
   void operate(async () => {
+    const target = targetBranch.value.trim() || undefined;
     const next = await requestMergePreview(props.store, props.scope, target);
     return () => { preview.value = next; };
   });
 }
 
 function merge(): void {
-  const target = targetBranch.value.trim() || undefined;
   void operate(async () => {
+    const target = targetBranch.value.trim() || undefined;
     const result = await mergeWorktree(props.store, props.scope, target);
     return () => {
       if (result.conflicts.length) {
@@ -183,8 +183,8 @@ function abortCurrentMerge(): void {
 }
 
 function cleanup(): void {
-  const removeBranch = deleteBranch.value;
   void operate(async () => {
+    const removeBranch = deleteBranch.value;
     await cleanupWorktree(props.store, props.scope, removeBranch);
     return () => {
       deleteBranch.value = false;
@@ -230,6 +230,10 @@ async function copyPath(): Promise<void> {
   clearTimeout(copiedTimer);
   if (ok) copiedTimer = setTimeout(() => { copied.value = false; }, 1600);
 }
+
+watch([branchName, baseBranch, targetBranch, deleteBranch], () => {
+  retry.value = null;
+});
 
 watch(
   [() => props.scope.instanceId, () => props.scope.threadId, () => props.store.recentNamespace()],
