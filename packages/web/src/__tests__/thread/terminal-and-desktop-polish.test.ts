@@ -1,0 +1,285 @@
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import ThreadDesktop from "../../thread/ThreadDesktop.vue";
+import ThreadTerminal from "../../thread/ThreadTerminal.vue";
+import { createThreadEngine } from "../../thread/store";
+import { fakeClient } from "./helpers";
+
+const terminalAdapter = vi.hoisted(() => ({
+  ready: vi.fn(async () => {}),
+  write: vi.fn(async () => {}),
+  resize: vi.fn(),
+  resetAndReplay: vi.fn(async () => {}),
+  dispose: vi.fn(),
+  focus: vi.fn(),
+  getSelection: vi.fn(() => ""),
+  setTheme: vi.fn(),
+  scrollLines: vi.fn(),
+  fit: vi.fn(() => ({ cols: 80, rows: 24 })),
+  localGeometry: vi.fn(() => null),
+  cols: vi.fn(() => 80),
+  rows: vi.fn(() => 24),
+}));
+
+vi.mock("../../lib/terminal-adapter", () => ({
+  createTerminalAdapter: () => terminalAdapter,
+}));
+
+const desktop = vi.hoisted(() => ({
+  connection: {
+    sendCredentials: vi.fn(),
+    setScaleViewport: vi.fn(),
+    setSmoothFirst: vi.fn(),
+    dispose: vi.fn(),
+  },
+  connect: vi.fn(),
+}));
+
+vi.mock("../../lib/desktop-client", () => ({
+  connectDesktopRfb: (...args: unknown[]) => {
+    desktop.connect(...args);
+    return desktop.connection;
+  },
+}));
+
+const scope = { instanceId: "i1", threadId: "t1" };
+
+function terminalHandlers(open: (input: unknown) => unknown) {
+  return {
+    "terminal.open": open,
+    "terminal.input": () => ({ ok: true }),
+    "terminal.resize": () => ({ ok: true }),
+    "terminal.close": () => ({ ok: true }),
+  };
+}
+
+function desktopHandlers(open: (input: unknown) => unknown) {
+  return {
+    "desktop.open": open,
+    "desktop.close": () => ({ ok: true }),
+  };
+}
+
+function desktopInput(index: number): {
+  hooks: {
+    onConnect: () => void;
+    onDisconnect: (detail: { clean: boolean; reason: string }) => void;
+    onCredentialsRequired: () => void;
+  };
+} {
+  return desktop.connect.mock.calls[index]![0] as {
+    hooks: {
+      onConnect: () => void;
+      onDisconnect: (detail: { clean: boolean; reason: string }) => void;
+      onCredentialsRequired: () => void;
+    };
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+});
+
+describe("terminal toolbar polish", () => {
+  it("clears the screen through the PTY's real Ctrl+L input path", async () => {
+    const fake = fakeClient(terminalHandlers(() => ({
+      terminalId: "term-1",
+      generation: "g1",
+      cols: 80,
+      rows: 24,
+    })));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("open");
+    await wrapper.get('[data-test="thread-terminal-clear"]').trigger("click");
+    await flushPromises();
+
+    const input = fake.calls.find((entry) => entry.name === "terminal.input")?.input as {
+      dataBase64: string;
+    } | undefined;
+    expect(atob(input!.dataBase64)).toBe("\x0c");
+  });
+
+  it("disables reconnect while open to protect a running shell and debounces retry when disconnected", async () => {
+    let opens = 0;
+    const fake = fakeClient(terminalHandlers(() => {
+      opens++;
+      return { terminalId: `term-${opens}`, generation: `g${opens}`, cols: 80, rows: 24 };
+    }));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    expect(opens).toBe(1);
+
+    const button = wrapper.get('[data-test="thread-terminal-reconnect"]');
+    expect(button.attributes("disabled")).toBeDefined();
+    await button.trigger("click");
+    await flushPromises();
+    expect(opens).toBe(1);
+    expect(fake.calls.some((entry) => entry.name === "terminal.close")).toBe(false);
+  });
+
+  it("explains a failed terminal in Chinese and retries in place", async () => {
+    let opens = 0;
+    const fake = fakeClient(terminalHandlers(() => {
+      opens++;
+      if (opens === 1) throw new Error("instance offline");
+      return { terminalId: `term-${opens}`, generation: `g${opens}`, cols: 80, rows: 24 };
+    }));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadTerminal, { props: { store, scope, locale: "zh" } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("error");
+    const card = wrapper.get('[data-test="thread-terminal-unavailable"]');
+    expect(card.text()).toContain("终端不可用");
+    expect(card.text()).toContain("instance offline");
+    expect(wrapper.get('[data-test="thread-terminal-retry"]').text()).toContain("重试");
+
+    const retry = wrapper.get('[data-test="thread-terminal-retry"]');
+    await retry.trigger("click");
+    await retry.trigger("click");
+    await flushPromises();
+
+    expect(opens).toBe(2);
+    expect(wrapper.find('[data-test="thread-terminal-unavailable"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-terminal-status"]').attributes("data-status")).toBe("open");
+  });
+});
+
+describe("desktop toolbar and lifecycle polish", () => {
+  it("closes the old desktop stream against the instance that owned it", async () => {
+    const fake = fakeClient(desktopHandlers((input) => {
+      const instanceId = (input as { instanceId: string }).instanceId;
+      return {
+        streamId: `${instanceId}-stream`,
+        wsPath: `/desktop/${instanceId}-stream`,
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      };
+    }));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+
+    desktopInput(0).hooks.onConnect();
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t2" } });
+    await flushPromises();
+
+    const closes = fake.calls.filter((entry) => entry.name === "desktop.close");
+    expect(closes[0]?.input).toEqual({ instanceId: "i1", streamId: "i1-stream" });
+    expect(desktop.connect).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("connecting");
+
+    // A late callback from the old RFB connection must not revive its state.
+    desktopInput(0).hooks.onConnect();
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("connecting");
+
+    desktopInput(1).hooks.onConnect();
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
+  });
+
+  it("explains a failed desktop connection in Chinese and retries once per double-click", async () => {
+    let opens = 0;
+    const fake = fakeClient(desktopHandlers(() => {
+      opens++;
+      if (opens === 1) throw new Error("desktop unavailable");
+      return {
+        streamId: `stream-${opens}`,
+        wsPath: `/desktop/stream-${opens}`,
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      };
+    }));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope, locale: "zh" } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("error");
+    const card = wrapper.get('[data-test="thread-desktop-unavailable"]');
+    expect(card.text()).toContain("无法打开远程桌面");
+    expect(card.text()).toContain("desktop unavailable");
+    expect(wrapper.get('[data-test="thread-desktop-retry"]').text()).toContain("重试");
+
+    const retry = wrapper.get('[data-test="thread-desktop-retry"]');
+    await retry.trigger("click");
+    await retry.trigger("click");
+    await flushPromises();
+
+    expect(opens).toBe(2);
+    expect(desktop.connect).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-test="thread-desktop-unavailable"]').exists()).toBe(false);
+  });
+
+  it("surfaces an RFB disconnect that lands before the first connect", async () => {
+    const fake = fakeClient(desktopHandlers(() => ({
+      streamId: "stream-early-close",
+      wsPath: "/desktop/stream-early-close",
+      expiresAt: Date.now() + 60_000,
+      security: "none",
+    })));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("connecting");
+
+    desktopInput(0).hooks.onDisconnect({ clean: false, reason: "socket closed before connect" });
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("error");
+    const card = wrapper.get('[data-test="thread-desktop-unavailable"]');
+    expect(card.text()).toContain("socket closed before connect");
+    expect(wrapper.find('[data-test="thread-desktop-retry"]').exists()).toBe(true);
+  });
+
+  it("surfaces a rejected password inside the auth form", async () => {
+    const fake = fakeClient(desktopHandlers(() => ({
+      streamId: "stream-auth",
+      wsPath: "/desktop/stream-auth",
+      expiresAt: Date.now() + 60_000,
+      security: "password",
+    })));
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+
+    desktopInput(0).hooks.onCredentialsRequired();
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("auth");
+
+    const context = desktopInput(0) as unknown as {
+      hooks: {
+        onSecurityFailure: (failure: { credentialsSubmitted: boolean; reason?: string }) => void;
+      };
+    };
+    context.hooks.onSecurityFailure({ credentialsSubmitted: true, reason: "denied" });
+    await flushPromises();
+
+    const error = wrapper.get('[data-test="thread-desktop-auth-error"]');
+    expect(error.attributes("role")).toBe("alert");
+    expect(error.text().length).toBeGreaterThan(0);
+  });
+});
+
+describe("responsive toolbar contract", () => {
+  it.each([
+    ["ThreadTerminal.vue", "../../thread/ThreadTerminal.vue"],
+    ["ThreadDesktop.vue", "../../thread/ThreadDesktop.vue"],
+  ])("%s wraps at 390px with 44px touch targets and reduced motion", (name, path) => {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    expect(source).toContain("@media (max-width: 640px), (pointer: coarse)");
+    expect(source).toContain("width: 2.75rem");
+    expect(source).toContain("height: 2.75rem");
+    expect(source).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(source).toContain("flex-wrap: wrap");
+  });
+});

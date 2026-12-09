@@ -2,14 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ClipboardPaste,
   Copy,
+  Eraser,
   Keyboard,
+  RotateCw,
   TerminalSquare,
+  X,
 } from "lucide-vue-next";
 import type { RealtimeEvent } from "@ganglion/xacpx-relay-protocol";
 import { createTerminalAdapter, type TerminalAdapter } from "../lib/terminal-adapter";
@@ -45,6 +49,8 @@ const viewerCount = ref(0);
 const canWrite = ref(true);
 const pluginMode = ref(false);
 const takingControl = ref(false);
+const reconnecting = ref(false);
+let reconnectCooldownUntil = 0;
 const keybarVisible = ref((() => {
   const saved = typeof localStorage !== "undefined" ? localStorage.getItem("xacpx.terminalKeybar") : null;
   if (saved === "1") return true;
@@ -76,14 +82,39 @@ const viewerId = `web-${Date.now().toString(36)}-${Math.random().toString(36).sl
 const ESC = String.fromCharCode(0x1b);
 
 const label = computed(() => {
-  const locale = resolveThreadLocale(props.locale);
-  if (status.value === "open") return threadText("connected", locale);
-  if (status.value === "connecting") return threadText("opening", locale);
-  if (status.value === "closed") return threadText("closed", locale);
-  if (status.value === "error") return error.value || threadText("terminalUnavailable", locale);
-  return threadText("terminal", locale);
+  if (reconnecting.value) return tr("Reconnecting…", "正在重新连接…");
+  if (status.value === "open") return threadText("connected", resolveThreadLocale(props.locale));
+  if (status.value === "connecting") return threadText("opening", resolveThreadLocale(props.locale));
+  if (status.value === "closed") return threadText("closed", resolveThreadLocale(props.locale));
+  if (status.value === "error") return tr("Error", "出错");
+  return threadText("terminal", resolveThreadLocale(props.locale));
 });
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
+
+function tr(en: string, zh: string): string {
+  return resolveThreadLocale(props.locale) === "zh" ? zh : en;
+}
+
+const displayStatus = computed(() => reconnecting.value ? "connecting" : status.value);
+const showUnavailable = computed(() => !reconnecting.value && (status.value === "idle"
+  || status.value === "closed"
+  || status.value === "error"));
+const stateTitle = computed(() => {
+  if (status.value === "error") return tr("Terminal unavailable", "终端不可用");
+  if (status.value === "closed") return tr("Terminal disconnected", "终端已断开");
+  return tr("Terminal not connected", "终端未连接");
+});
+const stateDetail = computed(() => status.value === "error" ? error.value.trim() : "");
+const stateHint = computed(() => {
+  if (status.value === "error" || status.value === "closed") {
+    return tr("Reconnect to start a shell on this instance.", "重新连接以在此实例上启动终端。");
+  }
+  return tr("Connect to start a shell on this instance.", "连接后即可在此实例上启动终端。");
+});
+const canReconnect = computed(() => props.active
+  && !reconnecting.value
+  && status.value !== "connecting"
+  && status.value !== "open");
 const canType = computed(() => status.value === "open" && attached && canWrite.value);
 const canTakeControl = computed(() => pluginMode.value && status.value === "open" && !canWrite.value);
 const slotKey = computed(() => JSON.stringify({
@@ -207,13 +238,16 @@ function modified(sequence: string): string {
 function sendBytes(bytes: Uint8Array): void {
   const id = terminalId.value;
   if (!id || status.value !== "open" || !canWrite.value || bytes.length === 0) return;
+  const sentEpoch = epoch;
+  const instanceId = props.scope.instanceId;
   if (pluginMode.value) {
     void terminalWrite(props.store, {
-      instanceId: props.scope.instanceId,
+      instanceId,
       sessionId: id,
       viewerId,
       dataBase64: bytesToBase64(bytes),
     }).then((result) => {
+      if (sentEpoch !== epoch) return;
       if (result.ok) return;
       if (result.unavailable) {
         pluginMode.value = false;
@@ -223,17 +257,31 @@ function sendBytes(bytes: Uint8Array): void {
       // the plugin for the current role instead of claiming a write we lost.
       void refreshViewerState();
     }).catch((cause: unknown) => {
+      if (sentEpoch !== epoch) return;
       error.value = cause instanceof Error ? cause.message : String(cause);
     });
     return;
   }
   void props.store.client.rpc["terminal.input"]({
-    instanceId: props.scope.instanceId,
+    instanceId,
     terminalId: id,
     dataBase64: bytesToBase64(bytes),
   }).catch((cause: unknown) => {
+    if (sentEpoch !== epoch) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
   });
+}
+
+/** Clear through the PTY's own Ctrl+L binding - the shell owns the screen. */
+function clearScreen(): void {
+  if (!canType.value) return;
+  disarmMods();
+  sendBytes(textBytes(String.fromCharCode(12)));
+  if (!isMobile()) adapter?.focus();
+}
+
+function dismissError(): void {
+  error.value = "";
 }
 
 function sendText(value: string): void {
@@ -298,10 +346,11 @@ async function refreshViewerState(): Promise<void> {
   if (!id || !pluginMode.value || refreshingViewer) return;
   const current = epoch;
   const account = props.store.accountEpoch();
+  const instanceId = props.scope.instanceId;
   refreshingViewer = true;
   try {
     const result = await terminalAttach(props.store, {
-      instanceId: props.scope.instanceId,
+      instanceId,
       sessionId: id,
       viewerId,
     });
@@ -645,9 +694,10 @@ async function takeControl(): Promise<void> {
   error.value = "";
   const current = epoch;
   const account = props.store.accountEpoch();
+  const instanceId = props.scope.instanceId;
   try {
     const result = await terminalTakeover(props.store, {
-      instanceId: props.scope.instanceId,
+      instanceId,
       sessionId: id,
       viewerId,
     });
@@ -661,9 +711,21 @@ async function takeControl(): Promise<void> {
       viewport?.forceSync("takeover");
     }
   } catch (cause) {
+    if (current !== epoch || account !== props.store.accountEpoch()) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
-    takingControl.value = false;
+    if (current === epoch && account === props.store.accountEpoch()) takingControl.value = false;
+  }
+}
+
+async function reconnect(): Promise<void> {
+  if (!canReconnect.value || Date.now() < reconnectCooldownUntil) return;
+  reconnectCooldownUntil = Date.now() + 250;
+  reconnecting.value = true;
+  try {
+    await open();
+  } finally {
+    reconnecting.value = false;
   }
 }
 
@@ -742,32 +804,70 @@ onBeforeUnmount(() => {
     :style="keyboardInset ? { paddingBottom: `${keyboardInset}px` } : undefined"
   >
     <header class="thread-terminal-bar">
-      <TerminalSquare :size="14" />
-      <span class="thread-terminal-title">{{ scope.threadId }}</span>
-      <span class="thread-terminal-status" data-test="thread-terminal-status" :data-status="status">{{ label }}</span>
-      <span v-if="pluginMode && role" class="thread-terminal-role" data-test="terminal-role">
-        {{ role === "controller" ? i18nT("terminal.role.controller") : i18nT("terminal.role.spectator") }}
-      </span>
-      <span v-if="viewerCount > 1" class="thread-terminal-viewers" data-test="terminal-viewers">
-        {{ i18nT("terminal.viewers", { count: viewerCount }) }}
-      </span>
+      <div class="thread-terminal-identity">
+        <TerminalSquare :size="14" class="thread-terminal-icon" aria-hidden="true" />
+        <span class="thread-terminal-title" :title="`${scope.instanceId} / ${scope.threadId}`">{{ scope.threadId }}</span>
+        <span
+          class="thread-terminal-status"
+          data-test="thread-terminal-status"
+          :data-status="displayStatus"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="thread-terminal-status-dot" aria-hidden="true" />
+          <span class="thread-terminal-status-label">{{ label }}</span>
+        </span>
+        <span v-if="pluginMode && role" class="thread-terminal-role" data-test="terminal-role">
+          {{ role === "controller" ? i18nT("terminal.role.controller") : i18nT("terminal.role.spectator") }}
+        </span>
+        <span v-if="viewerCount > 1" class="thread-terminal-viewers" data-test="terminal-viewers">
+          {{ i18nT("terminal.viewers", { count: viewerCount }) }}
+        </span>
+      </div>
       <div class="thread-terminal-actions">
         <PluginSlot
           name="terminal.toolbar"
           :context-key="slotKey"
           :context="{ scope, status, role, canWrite, viewerCount, sessionId: terminalId }"
         />
-        <button v-if="status === 'error'" type="button" class="thread-terminal-retry" data-test="thread-terminal-retry" @click="void open()">{{ t('retry') }}</button>
-        <button type="button" data-test="thread-terminal-copy" :aria-label="t('copySelection')" @click="void copySelection()">
+        <button
+          type="button"
+          data-test="thread-terminal-reconnect"
+          :title="tr('Reconnect', '重新连接')"
+          :aria-label="tr('Reconnect', '重新连接')"
+          :disabled="!canReconnect"
+          @click="void reconnect()"
+        >
+          <RotateCw :size="14" :class="{ spin: reconnecting }" />
+        </button>
+        <button
+          type="button"
+          data-test="thread-terminal-clear"
+          :title="tr('Clear screen', '清屏')"
+          :aria-label="tr('Clear screen', '清屏')"
+          :disabled="!canType || reconnecting"
+          @click="clearScreen"
+        >
+          <Eraser :size="14" />
+        </button>
+        <button type="button" data-test="thread-terminal-copy" :title="t('copySelection')" :aria-label="t('copySelection')" @click="void copySelection()">
           <Copy :size="14" />
         </button>
-        <button type="button" data-test="thread-terminal-paste" :aria-label="t('pasteClipboard')" @click="void pasteClipboard()">
+        <button
+          type="button"
+          data-test="thread-terminal-paste"
+          :title="t('pasteClipboard')"
+          :aria-label="t('pasteClipboard')"
+          :disabled="!canType"
+          @click="void pasteClipboard()"
+        >
           <ClipboardPaste :size="14" />
         </button>
         <button
           type="button"
           data-test="toggle-keybar"
           :aria-label="keybarVisible ? i18nT('terminal.keybar.hide') : i18nT('terminal.keybar.show')"
+          :title="keybarVisible ? i18nT('terminal.keybar.hide') : i18nT('terminal.keybar.show')"
           :aria-pressed="keybarVisible"
           :class="{ active: keybarVisible }"
           @click="toggleKeybar"
@@ -777,6 +877,14 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <div v-if="error && status === 'open'" class="thread-terminal-alert" data-test="thread-terminal-error" role="alert">
+      <AlertTriangle :size="14" aria-hidden="true" />
+      <span>{{ error }}</span>
+      <button type="button" :aria-label="tr('Dismiss', '关闭')" :title="tr('Dismiss', '关闭')" @click="dismissError">
+        <X :size="13" />
+      </button>
+    </div>
+
     <div v-if="canTakeControl" class="thread-terminal-spectator" data-test="terminal-spectator-banner">
       <span>{{ i18nT("terminal.spectatorHint") }}</span>
       <button type="button" data-test="terminal-take-over" :disabled="takingControl" @click="void takeControl()">
@@ -784,7 +892,25 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div ref="host" class="thread-terminal-host" data-test="thread-terminal-host" />
+    <div class="thread-terminal-surface">
+      <div ref="host" class="thread-terminal-host" data-test="thread-terminal-host" />
+      <div v-if="showUnavailable" class="thread-terminal-state" data-test="thread-terminal-unavailable" role="alert">
+        <AlertTriangle :size="24" aria-hidden="true" />
+        <h3>{{ stateTitle }}</h3>
+        <p v-if="stateDetail" class="thread-terminal-state-detail">{{ stateDetail }}</p>
+        <p class="thread-terminal-state-hint">{{ stateHint }}</p>
+        <button
+          type="button"
+          class="thread-terminal-state-action"
+          data-test="thread-terminal-retry"
+          :disabled="reconnecting || status === 'connecting'"
+          @click="void reconnect()"
+        >
+          <RotateCw :size="14" :class="{ spin: reconnecting }" />
+          {{ reconnecting ? tr('Reconnecting…', '正在重新连接…') : tr('Retry', '重试') }}
+        </button>
+      </div>
+    </div>
 
     <div v-if="keybarVisible" class="thread-terminal-keybar" data-test="keybar">
       <button type="button" data-test="key-esc" :disabled="!canType" @click="sendKey(ESC)">Esc</button>
@@ -821,25 +947,69 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
-  min-height: 2rem;
-  padding: 0.25rem 0.5rem;
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0.375rem 0.5rem;
   border-bottom: 1px solid var(--border);
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
+.thread-terminal-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  row-gap: 0.25rem;
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.thread-terminal-icon {
+  flex: 0 0 auto;
+}
 .thread-terminal-title {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .thread-terminal-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(60vw, 18rem);
+  padding: 0.125rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
   color: var(--fg-muted);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+}
+.thread-terminal-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-terminal-status-dot {
+  flex: 0 0 auto;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: var(--fg-muted);
 }
 .thread-terminal-status[data-status="open"] { color: var(--success, var(--accent)); }
+.thread-terminal-status[data-status="open"] .thread-terminal-status-dot { background: var(--success, var(--accent)); }
+.thread-terminal-status[data-status="connecting"] { color: var(--accent); }
+.thread-terminal-status[data-status="connecting"] .thread-terminal-status-dot { background: var(--accent); }
 .thread-terminal-status[data-status="error"] { color: var(--danger); }
+.thread-terminal-status[data-status="error"] .thread-terminal-status-dot { background: var(--danger); }
 .thread-terminal-role,
 .thread-terminal-viewers {
+  flex: 0 0 auto;
   padding: 0.0625rem 0.375rem;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -848,22 +1018,26 @@ onBeforeUnmount(() => {
 }
 .thread-terminal-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.125rem;
   margin-left: auto;
+  min-width: 0;
 }
 .thread-terminal-actions button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.75rem;
+  height: 1.75rem;
   border: 0;
   border-radius: 0.375rem;
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .thread-terminal-actions button:hover,
 .thread-terminal-actions button.active,
@@ -871,10 +1045,41 @@ onBeforeUnmount(() => {
   background: var(--surface);
   color: var(--fg);
 }
-.thread-terminal-actions .thread-terminal-retry {
-  width: auto;
-  padding: 0 0.4rem;
-  font: inherit;
+.thread-terminal-actions button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.thread-terminal-alert {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--danger) 30%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  color: var(--fg);
+  font-size: 0.75rem;
+}
+.thread-terminal-alert span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.thread-terminal-alert button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-left: auto;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-terminal-alert button:hover {
+  background: var(--surface);
+  color: var(--fg);
 }
 .thread-terminal-spectator {
   display: flex;
@@ -897,9 +1102,73 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .thread-terminal-host {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+.thread-terminal-surface {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.thread-terminal-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  color: var(--fg-muted);
+  text-align: center;
+}
+.thread-terminal-state h3 {
+  margin: 0;
+  color: var(--fg);
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+.thread-terminal-state-detail,
+.thread-terminal-state-hint {
+  max-width: 32rem;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.thread-terminal-state-detail {
+  color: var(--fg);
+}
+.thread-terminal-state-hint {
+  color: var(--fg-muted);
+}
+.thread-terminal-state-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  margin-top: 0.25rem;
+  padding: 0 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 0.5rem;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.thread-terminal-state-action:hover {
+  background: color-mix(in srgb, var(--accent) 88%, #000);
+}
+.thread-terminal-state-action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .thread-terminal-keybar {
   display: flex;
@@ -937,7 +1206,70 @@ onBeforeUnmount(() => {
   height: 1rem;
   background: var(--border);
 }
+@media (max-width: 640px), (pointer: coarse) {
+  .thread-terminal-identity {
+    flex-basis: 100%;
+  }
+  .thread-terminal-actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .thread-terminal-actions button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+  .thread-terminal-alert button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+  .thread-terminal-state {
+    padding: 1rem;
+  }
+  .thread-terminal-state-action {
+    min-height: 2.75rem;
+    padding: 0 1rem;
+  }
+  .thread-terminal-keybar button {
+    min-height: 2.75rem;
+  }
+  .thread-terminal-spectator button {
+    min-height: 2.75rem;
+  }
+}
+
+@keyframes thread-terminal-status-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+@keyframes thread-terminal-state-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes thread-terminal-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .thread-terminal-status-dot {
+    transition: background-color 140ms ease;
+  }
+  .thread-terminal-status[data-status="connecting"] .thread-terminal-status-dot {
+    animation: thread-terminal-status-pulse 1.4s ease-in-out infinite;
+  }
+  .thread-terminal-state {
+    animation: thread-terminal-state-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .spin {
+    animation: thread-terminal-spin 900ms linear infinite;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .thread-terminal { transition: none; }
+  .thread-terminal-actions button,
+  .thread-terminal-alert button,
+  .thread-terminal-state-action,
+  .thread-terminal-status-dot { transition: none; }
+  .thread-terminal-state { animation: none; }
+  .spin { animation: none; }
 }
 </style>
