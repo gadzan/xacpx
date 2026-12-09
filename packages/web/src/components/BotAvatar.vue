@@ -19,6 +19,9 @@ const props = withDefaults(defineProps<{
    *  the same Bot shown twice and blink alike; leave it out and this instance draws its
    *  own rhythm, which keeps a list of Bots from blinking in step. */
   blinkKey?: string;
+  /** Optional custom image. Until it loads (and again if it fails) the normal avatar
+   *  fallback stays visible, so a bad URL never shows the browser's broken-image glyph. */
+  src?: string | null;
   /** Crop the character's 100-unit frame to the body's own extent, so the drawn
    *  avatar fills its box instead of floating inside an empty margin. The box is
    *  sized with the body in mind (the sidebar's 40px row avatar), so the optional
@@ -41,6 +44,12 @@ const text = computed(() => {
   return value;
 });
 const reduced = ref(false), visible = ref(false), pageVisible = ref(true);
+const imageFailed = ref(false), imageReady = ref(false);
+const imageSrc = computed(() => props.src?.trim() || "");
+const showFallback = computed(() => !imageSrc.value || imageFailed.value || !imageReady.value);
+function imageLoad(): void { imageReady.value = true; }
+function imageError(): void { imageFailed.value = true; imageReady.value = false; }
+watch(imageSrc, () => { imageFailed.value = false; imageReady.value = false; });
 /** Each avatar blinks on its own rhythm, so a list of them never blinks in step. Places that
  *  know which Bot they draw pass a blink key, so the same Bot keeps one rhythm everywhere. */
 const ownRhythm = createBlinkRhythm();
@@ -85,6 +94,7 @@ let observer: IntersectionObserver | undefined;
 let media: MediaQueryList | undefined;
 let listening = false, pointerListening = false;
 const resourceEligible = computed(() => !!character.value && !props.static && character.value.motion === "auto"
+  && !imageReady.value
   && state.value !== "offline" && state.value !== "retired"
   && (!props.disabled || state.value === "working" || state.value === "streaming" || state.value === "waiting"));
 const motionAllowed = computed(() => resourceEligible.value && !reduced.value);
@@ -204,12 +214,14 @@ onBeforeUnmount(() => { mounted = false; releaseResources(); });
 </script>
 
 <template>
-  <span ref="root" data-test="bot-avatar" :data-state="state" :data-avatar-kind="avatar?.kind || 'default'"
-    class="bot-avatar" role="img" :aria-label="label" :title="avatar?.kind === 'text' ? avatar.value : label"
+  <span ref="root" data-test="bot-avatar" :data-state="state" :data-avatar-kind="imageSrc ? 'image' : avatar?.kind || 'default'"
+    class="bot-avatar" role="img" :aria-label="label" :title="imageSrc ? label : avatar?.kind === 'text' ? avatar.value : label"
     :style="{ width: `${size}px`, height: `${size}px` }">
-    <AgentIcon v-if="!avatar" :driver="driver" :size="size" aria-hidden="true" />
-    <span v-else-if="avatar.kind === 'text'" class="bot-avatar-text" aria-hidden="true">{{ text }}</span>
-    <svg v-else-if="pose" :viewBox="viewBox" aria-hidden="true" focusable="false">
+    <img v-if="imageSrc && !imageFailed" :src="imageSrc" class="bot-avatar-image" :class="{ 'is-ready': imageReady }"
+      alt="" aria-hidden="true" @load="imageLoad" @error="imageError">
+    <AgentIcon v-if="!avatar && showFallback" :driver="driver" :size="size" aria-hidden="true" />
+    <span v-else-if="avatar?.kind === 'text' && showFallback" class="bot-avatar-text" aria-hidden="true">{{ text }}</span>
+    <svg v-else-if="pose && showFallback" :viewBox="viewBox" aria-hidden="true" focusable="false">
       <defs><clipPath :id="maskId"><path :d="path" /></clipPath></defs>
       <circle v-if="pose.ring" :r="RING_RADIUS" fill="none" stroke="rgb(var(--c-accent))" stroke-width="3" :opacity="pose.ring" />
       <g v-if="working" class="bot-avatar-work" :class="{ 'is-live': workingMotion }">
@@ -233,6 +245,16 @@ onBeforeUnmount(() => { mounted = false; releaseResources(); });
 <style scoped>
 .bot-avatar { display: inline-grid; position: relative; place-items: center; flex-shrink: 0; vertical-align: middle; isolation: isolate; }
 .bot-avatar > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.bot-avatar-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  opacity: 0;
+}
+.bot-avatar-image.is-ready { opacity: 1; }
 .bot-avatar-text { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; font-size: 0.8em; line-height: 1; color: rgb(var(--c-fg)); }
 .bot-avatar-indicator { position: absolute; right: -2px; bottom: -2px; display: grid; place-items: center; min-width: 0.8em; height: 0.8em; padding: 1px; border-radius: 50%; box-shadow: 0 0 0 2px rgb(var(--c-bg)); background: rgb(var(--c-surface)); color: rgb(var(--c-fg)); font-size: 11px; font-weight: 800; line-height: 1; }
 /* The working arc: a static, deliberately placed arc when motion is off, and one slow
