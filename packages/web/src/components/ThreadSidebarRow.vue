@@ -172,6 +172,8 @@ function openMenu(): void {
 
 function openMenuAt(event: MouseEvent): void {
   if (props.disabled) return;
+  event.preventDefault();
+  event.stopPropagation();
   menuPoint.value = { x: event.clientX, y: event.clientY };
   openMenu();
 }
@@ -275,7 +277,7 @@ const actionsKey = computed(() => [
     :data-test="`thread-row-${thread.id}`"
     :data-depth="depth ?? 0"
     :data-layout="grid ? 'grid' : 'list'"
-    @contextmenu.prevent.stop="openMenuAt($event)"
+    @contextmenu="openMenuAt($event)"
   >
     <button
       v-if="grid"
@@ -359,7 +361,10 @@ const actionsKey = computed(() => [
       </span>
     </button>
     <Pin v-if="grid && pinned" :size="11" class="thread-row-grid-pin" :aria-label="t('pinned')" data-test="thread-grid-pinned" />
-    <div v-if="!grid" class="thread-row-badges" data-test="thread-row-badges">
+    <div v-if="grid" class="thread-row-grid-plugin-badges" data-test="thread-row-grid-badges">
+      <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext" />
+    </div>
+    <div v-else class="thread-row-badges" data-test="thread-row-badges">
       <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext">
         <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
         <span v-if="trailingStatus === 'running'" class="thread-row-spinner" role="img" :aria-label="t('running')" :title="t('running')" data-test="thread-status-running">
@@ -648,6 +653,16 @@ const actionsKey = computed(() => [
   color: var(--accent);
   pointer-events: none;
 }
+.thread-row-grid-plugin-badges {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+.thread-row-grid-plugin-badges:empty { display: none; }
 .thread-row-grid-status {
   position: absolute;
   right: -0.0625rem;

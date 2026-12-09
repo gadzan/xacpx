@@ -278,6 +278,57 @@ describe("ThreadSidebar teammate status dots", () => {
     expect(dot("bot-unread").attributes("data-status")).toBe("unread");
     expect(dot("bot-unread").attributes("aria-label")).toBe("Unread events: 5");
     expect(wrapper.find('[data-test="thread-row-bot-running"] [data-test="thread-row-badges"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-bot-running"] [data-test="thread-row-grid-badges"]').exists()).toBe(true);
+  });
+
+  it("keeps sidebar.row.badges plugin extensions rendered in both list and grid views", async () => {
+    saveBotsViewMode("list");
+    const bot = makeThread({ id: "bot-ext", kind: "direct", title: "Ext Bot", profileId: "pf-ext" });
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true, name: "Laptop" })] }),
+      "threads.list": (input) => ((input as { kind?: string }).kind === "direct" ? { items: [bot] } : { items: [] }),
+      "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
+      "interactions.list": () => ({ interactions: [] }),
+    });
+    const store = createThreadEngine(fake.client);
+    const { ref } = await import("vue");
+    const { PLUGIN_UI_HOST_KEY } = await import("../../thread/plugin-ui");
+    const clicked = vi.fn();
+    const host = {
+      revision: ref(1),
+      creatableKinds: ref([]),
+      hasOverride: () => false,
+      getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" }),
+      render(_kind: string, name: string, container: HTMLElement) {
+        if (name !== "sidebar.row.badges") return () => {};
+        const badge = document.createElement("button");
+        badge.type = "button";
+        badge.dataset.test = "custom-plugin-badge";
+        badge.textContent = "VIP";
+        badge.addEventListener("click", clicked);
+        container.appendChild(badge);
+        return () => badge.remove();
+      },
+    };
+
+    const wrapper = mount(ThreadSidebar, {
+      props: { store, locale: "en" },
+      global: { provide: { [PLUGIN_UI_HOST_KEY as symbol]: host } },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await flushPromises();
+    await openBots(wrapper);
+    expect(wrapper.find('[data-test="thread-row-bot-ext"][data-layout="list"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="custom-plugin-badge"]').exists()).toBe(true);
+
+    await useGrid(wrapper);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-row-bot-ext"][data-layout="grid"]').exists()).toBe(true);
+    const gridBadge = wrapper.get('[data-test="custom-plugin-badge"]');
+    await gridBadge.trigger("click");
+    expect(clicked).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 });
 
