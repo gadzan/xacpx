@@ -23,19 +23,72 @@ md.renderer.rules.table_close = () => "</table></div>";
 // Intercept ```mermaid fences: emit a placeholder carrying the diagram source as
 // attribute-safe base64. render-mermaid hydrates it into SVG after the HTML is mounted.
 // The escaped <code> is the fallback shown before hydration, while streaming, and on
-// render error. All other fences fall through to markdown-it's default renderer.
+// render error. Every other fence is wrapped in a code-block shell with a quiet header.
 const defaultFence =
   md.renderer.rules.fence ??
   ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+
+/** The first info word, lower-cased: authors already write `ts` / `bash` / `json`. */
+function fenceLanguage(info: string): string {
+  return info.trim().split(/\s+/g)[0]?.toLowerCase() ?? "";
+}
+
+type DiffLineKind = "add" | "del" | "hunk" | "file" | "ctx";
+
+/**
+ * Classify one line of a ```diff / ```patch fence. `+++` / `---` / `diff --git`
+ * are file headers even though they start with a change symbol, and a `@@` range
+ * is metadata rather than a change, so neither takes the add/del colours.
+ */
+const DIFF_HUNK_RE = /^@@\s.*\s@@/;
+
+function classifyDiffLine(line: string): DiffLineKind {
+  if (DIFF_HUNK_RE.test(line)) return "hunk";
+  if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) return "file";
+  if (line.startsWith("+")) return "add";
+  if (line.startsWith("-")) return "del";
+  return "ctx";
+}
+
+/**
+ * Render a diff fence as classified rows. Each row keeps its original text, so
+ * the `<pre>` textContent is still the raw diff and Copy hands over exactly what
+ * the author wrote.
+ */
+function renderDiffFence(content: string, langName: string): string {
+  const body = content.endsWith("\n") ? content.slice(0, -1) : content;
+  const rows = body === ""
+    ? []
+    : body.split("\n").map((line) => {
+      const kind = classifyDiffLine(line);
+      return `<span class="md-diff-line md-diff-${kind}">${md.utils.escapeHtml(line)}</span>`;
+    });
+  return `<pre class="md-diff"><code class="language-${md.utils.escapeHtml(langName)}">${rows.join("\n")}</code></pre>`;
+}
+
+/**
+ * Quiet header above a fenced block: the language on the left, one copy button on
+ * the right. The button stays `hidden` until a host that owns the click handler
+ * reveals it, so a surface rendering this HTML without one (the SDK element)
+ * never shows a control that does nothing.
+ */
+function renderCodeBlockHead(langName: string): string {
+  const label = langName ? `<span class="md-code-lang">${md.utils.escapeHtml(langName)}</span>` : "";
+  return `<div class="md-code-head">${label}<button type="button" class="md-code-copy" data-md-copy hidden></button></div>`;
+}
+
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx]!;
-  const info = token.info.trim().split(/\s+/g)[0]?.toLowerCase() ?? "";
-  if (info !== "mermaid") {
-    return defaultFence(tokens, idx, options, env, self);
+  const langName = fenceLanguage(token.info);
+  if (langName === "mermaid") {
+    const encoded = encodeMermaidSource(token.content);
+    const fallback = md.utils.escapeHtml(token.content);
+    return `<pre class="mermaid-block" data-mermaid="${encoded}"><code>${fallback}</code></pre>`;
   }
-  const encoded = encodeMermaidSource(token.content);
-  const fallback = md.utils.escapeHtml(token.content);
-  return `<pre class="mermaid-block" data-mermaid="${encoded}"><code>${fallback}</code></pre>`;
+  const body = langName === "diff" || langName === "patch"
+    ? renderDiffFence(token.content, langName)
+    : defaultFence(tokens, idx, options, env, self);
+  return `<div class="md-code-block">${renderCodeBlockHead(langName)}${body}</div>`;
 };
 
 // Force every surviving link to open safely in a new tab. Registered once at module
