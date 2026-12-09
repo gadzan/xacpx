@@ -10,9 +10,11 @@ const props = withDefaults(defineProps<{
   variant?: "inline" | "stack";
 }>(), { variant: "inline" });
 const expanded = defineModel<boolean>("expanded", { default: true });
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const listEl = ref<HTMLUListElement | null>(null);
 const done = computed(() => props.entries.filter((entry) => entry.status === "completed").length);
+const zh = computed(() => String(locale.value).toLowerCase().startsWith("zh"));
+const progressLabel = computed(() => `${done.value}/${props.entries.length} ${zh.value ? "已完成" : "completed"}`);
 const activeIndex = computed(() => {
   const running = props.entries.findIndex((entry) => entry.status === "in_progress");
   if (running >= 0) return running;
@@ -23,6 +25,11 @@ const activeIndex = computed(() => {
 });
 const iconOf = (status: PlanEntryView["status"]) => status === "completed" ? CheckCircle2 : status === "in_progress" ? Loader2 : Circle;
 const classOf = (status: PlanEntryView["status"]) => status === "completed" ? "text-run" : status === "in_progress" ? "text-accent" : "text-fg-muted";
+function statusLabel(status: PlanEntryView["status"]): string {
+  if (status === "completed") return zh.value ? "已完成" : "Completed";
+  if (status === "in_progress") return zh.value ? "进行中" : "In progress";
+  return zh.value ? "待处理" : "Pending";
+}
 
 async function scrollToActive(): Promise<void> {
   if (!expanded.value) return;
@@ -36,7 +43,7 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 </script>
 
 <template>
-  <div v-if="entries.length" data-test="plan-panel" :class="['rounded-sm text-sm', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-2xl border border-hairline bg-bg/75 px-2 pt-2 backdrop-blur-md dark:bg-white/[0.04]' : 'p-2']">
+  <div v-if="entries.length" data-test="plan-panel" :data-plan-variant="variant" :class="['rounded-sm text-sm', variant === 'stack' ? 'max-h-[min(40vh,20rem)] overflow-hidden rounded-2xl border border-hairline bg-bg/75 px-2 pt-2 backdrop-blur-md dark:bg-white/[0.04]' : 'p-2']">
     <button
       type="button"
       data-test="plan-toggle"
@@ -47,24 +54,34 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
       @click="expanded = !expanded"
     >
       <ListChecks :size="13" class="shrink-0" />
-      {{ t("plan.title") }}
-      <span class="ml-auto font-mono tabular-nums">{{ done }}/{{ entries.length }}</span>
+      <span class="shrink-0">{{ t("plan.title") }}</span>
+      <span data-test="plan-progress" class="plan-progress ml-auto shrink-0 rounded-full border border-hairline bg-fg/[0.05] px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums text-fg-muted">
+        {{ progressLabel }}
+      </span>
       <ChevronRight :size="12" class="work-chevron shrink-0" :class="{ 'is-open': expanded }" />
     </button>
     <ul
       v-show="expanded"
       id="plan-list"
       ref="listEl"
-      :class="['thin-scroll space-y-0.5 overflow-y-auto border-l-2 border-hairline pl-3', variant === 'stack' ? 'max-h-[calc(min(40vh,20rem)-2.5rem)]' : 'max-h-48']"
+      :class="['thin-scroll space-y-0.5 overflow-y-auto overflow-x-hidden border-l-2 border-hairline pl-3', variant === 'stack' ? 'max-h-[calc(min(40vh,20rem)-2.5rem)]' : 'max-h-48']"
     >
       <li
         v-for="(entry, index) in entries"
         :key="index"
         :data-test="index === activeIndex ? 'plan-active' : undefined"
-        class="flex items-start gap-1.5"
+        :data-state="entry.status"
+        class="flex min-w-0 items-start gap-2 py-0.5"
       >
-        <component :is="iconOf(entry.status)" :size="13" :class="[classOf(entry.status), 'mt-0.5 shrink-0', entry.status === 'in_progress' ? 'animate-spin motion-reduce:animate-none' : '']" />
-        <span :class="['min-w-0', entry.status === 'completed' ? 'text-fg-muted line-through' : 'text-fg']">{{ entry.content }}</span>
+        <span
+          class="plan-status-icon mt-0.5 inline-flex shrink-0 items-center justify-center"
+          :title="statusLabel(entry.status)"
+          :aria-label="statusLabel(entry.status)"
+          :data-test="'plan-status-' + entry.status"
+        >
+          <component :is="iconOf(entry.status)" :size="13" :class="[classOf(entry.status), 'shrink-0', entry.status === 'in_progress' ? 'animate-spin motion-reduce:animate-none' : '']" />
+        </span>
+        <span :class="['plan-text min-w-0 flex-1 leading-snug', entry.status === 'completed' ? 'text-fg-muted' : 'text-fg']">{{ entry.content }}</span>
       </li>
     </ul>
   </div>
@@ -76,6 +93,14 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 }
 .work-chevron.is-open {
   transform: rotate(90deg);
+}
+.plan-progress {
+  letter-spacing: -0.01em;
+}
+.plan-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
 }
 @media (pointer: coarse) {
   .work-header {
