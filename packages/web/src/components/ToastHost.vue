@@ -18,6 +18,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ "open-scope": [scope: ThreadScope] }>();
 
 const zh = computed(() => props.locale.startsWith("zh"));
+const dismissLabel = computed(() => (zh.value ? "关闭通知" : "Dismiss notification"));
 const visible = computed(() => props.host.toasts.value.slice(-4));
 const seen = new Set<string>();
 
@@ -86,43 +87,186 @@ onBeforeUnmount(() => { off?.(); });
 
 <template>
   <Teleport to="body">
-    <TransitionGroup name="global-toast" tag="div" class="global-toast-host" data-test="global-toast-host" aria-live="polite">
+    <TransitionGroup
+      name="global-toast"
+      tag="div"
+      class="global-toast-host"
+      data-test="global-toast-host"
+      aria-live="polite"
+      aria-atomic="false"
+      aria-relevant="additions text"
+    >
       <div v-for="toast in visible" :key="toast.id" class="global-toast" :class="`is-${toast.tone ?? 'info'}`" data-test="global-toast">
-        <CheckCircle2 v-if="toast.tone === 'success'" :size="16" />
-        <AlertCircle v-else-if="toast.tone === 'error'" :size="16" />
-        <Info v-else :size="16" />
-        <span>{{ toast.text }}</span>
-        <button
-          v-if="toast.action"
-          type="button"
-          class="global-toast-action"
-          :data-test="toast.scope ? 'global-toast-open' : 'global-toast-action'"
-          @click="host.runToastAction(toast.id)"
-        >{{ toast.action.label }}</button>
-        <button type="button" class="global-toast-dismiss" data-test="global-toast-dismiss" :aria-label="zh ? '关闭通知' : 'Dismiss notification'" @click="host.dismissToast(toast.id)"><X :size="14" /></button>
+        <span class="global-toast-icon" data-test="global-toast-icon" aria-hidden="true">
+          <CheckCircle2 v-if="toast.tone === 'success'" :size="15" />
+          <AlertCircle v-else-if="toast.tone === 'error'" :size="15" />
+          <Info v-else :size="15" />
+        </span>
+        <span class="global-toast-message" data-test="global-toast-message" :title="toast.text">{{ toast.text }}</span>
+        <span class="global-toast-actions">
+          <button
+            v-if="toast.action"
+            type="button"
+            class="global-toast-action"
+            :data-test="toast.scope ? 'global-toast-open' : 'global-toast-action'"
+            :title="toast.action.label"
+            @click="host.runToastAction(toast.id)"
+          >{{ toast.action.label }}</button>
+          <button
+            type="button"
+            class="global-toast-dismiss"
+            data-test="global-toast-dismiss"
+            :aria-label="dismissLabel"
+            :title="dismissLabel"
+            @click="host.dismissToast(toast.id)"
+          ><X :size="14" /></button>
+        </span>
       </div>
     </TransitionGroup>
   </Teleport>
 </template>
 
 <style scoped>
-.global-toast-host { position: fixed; right: 0.75rem; bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px)); z-index: 95; display: flex; width: min(24rem, calc(100vw - 1.5rem)); flex-direction: column; gap: 0.375rem; pointer-events: none; }
-.global-toast { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; padding: 0.5rem 0.625rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--surface); color: var(--fg); box-shadow: 0 0.75rem 2rem rgb(0 0 0 / 20%); font-size: 0.75rem; pointer-events: auto; }
-.global-toast > svg { flex: none; color: var(--accent); }
-.global-toast.is-success > svg { color: var(--success); }
-.global-toast.is-error > svg { color: var(--danger); }
-.global-toast > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.global-toast-action { flex: none; min-height: 2rem; padding: 0 0.5rem; border: 0; border-radius: 0.375rem; background: transparent; color: var(--accent); font: inherit; font-weight: 650; cursor: pointer; }
-.global-toast-action:hover { background: var(--bg); }
-.global-toast-dismiss { display: grid; width: 2rem; height: 2rem; flex: none; place-items: center; border: 0; border-radius: 0.375rem; background: transparent; color: var(--fg-muted); cursor: pointer; }
-.global-toast-dismiss:hover { background: var(--bg); color: var(--fg); }
-.global-toast-enter-active, .global-toast-leave-active { transition: opacity 140ms ease-out, transform 160ms ease-out; }
-.global-toast-enter-from, .global-toast-leave-to { opacity: 0; transform: translateY(6px); }
-.global-toast-move { transition: transform 160ms ease-out; }
+.global-toast-host {
+  position: fixed;
+  right: 0.75rem;
+  bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
+  z-index: 95;
+  display: flex;
+  width: min(25rem, calc(100vw - 1.5rem));
+  flex-direction: column;
+  gap: 0.375rem;
+  pointer-events: none;
+}
+.global-toast {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.625rem;
+  border: 1px solid var(--glass-border);
+  border-radius: 0.75rem;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-shadow);
+  color: var(--fg);
+  font-size: 0.75rem;
+  pointer-events: auto;
+}
+.global-toast-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: rgb(var(--c-accent-text));
+}
+.global-toast.is-success .global-toast-icon {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+.global-toast.is-error .global-toast-icon {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.global-toast-message {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+  line-height: 1.4;
+}
+.global-toast-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 0.125rem;
+  margin: -0.125rem -0.125rem -0.125rem 0;
+}
+.global-toast-action {
+  max-width: 7.5rem;
+  min-height: 2rem;
+  padding: 0 0.5rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: rgb(var(--c-accent-text));
+  font: inherit;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.global-toast-action:hover {
+  background: var(--fill-hover);
+}
+.global-toast-dismiss {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.global-toast-dismiss:hover {
+  background: var(--fill-hover);
+  color: var(--fg);
+}
+.global-toast-action:focus-visible,
+.global-toast-dismiss:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  outline-offset: 1px;
+}
+.global-toast-enter-active {
+  transition: opacity var(--dur-overlay-in) var(--ease), transform var(--dur-overlay-in) var(--ease);
+}
+.global-toast-enter-from,
+.global-toast-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(.985);
+}
+.global-toast-leave-active {
+  transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit);
+  pointer-events: none;
+}
+.global-toast-move {
+  transition: transform var(--dur-overlay-in) var(--ease);
+}
 @media (max-width: 720px) {
-  .global-toast-host { right: 0.5rem; bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px)); width: calc(100vw - 1rem); }
+  .global-toast-host {
+    right: 0.5rem;
+    bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 1rem);
+  }
+}
+@media (max-width: 720px), (pointer: coarse) {
+  .global-toast-action {
+    min-height: 2.75rem;
+    padding: 0 0.625rem;
+  }
+  .global-toast-dismiss {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .global-toast-enter-active, .global-toast-leave-active, .global-toast-move { transition: none; }
+  .global-toast-enter-active,
+  .global-toast-leave-active,
+  .global-toast-move {
+    transition: opacity var(--dur-fast) linear;
+  }
+  .global-toast-enter-from,
+  .global-toast-leave-to {
+    transform: none;
+  }
 }
 </style>
