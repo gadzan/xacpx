@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, defineComponent, ref } from "vue";
 import { RefreshCw, X } from "lucide-vue-next";
 import type { ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadTracePage } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import ThreadTimeline from "./ThreadTimeline.vue";
+import { useModalA11y } from "../lib/use-modal-a11y";
 
 const props = withDefaults(defineProps<{
   open: boolean;
@@ -23,6 +24,19 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{ close: []; loadOlder: [] }>();
+const dialogEl = ref<HTMLElement | null>(null);
+function close(): void { emit("close"); }
+/** Mounted only while the drawer is open, so the shared escape/focus layer is
+ *  registered for exactly the drawer's visible lifetime (never on a closed mount). */
+const TraceA11y = defineComponent({
+  name: "ThreadTraceA11y",
+  setup() {
+    useModalA11y(dialogEl, close, {
+      initialFocus: () => dialogEl.value?.querySelector<HTMLElement>('[data-test="thread-trace-close"]') ?? null,
+    });
+    return () => null;
+  },
+});
 const t = (key: Parameters<typeof threadText>[0]) => threadText(key, resolveThreadLocale(props.locale));
 const zh = computed(() => resolveThreadLocale(props.locale).startsWith("zh"));
 const labels = computed(() => zh.value
@@ -54,8 +68,9 @@ const statusLabel = computed(() => {
 </script>
 
 <template>
-  <div v-if="open" class="thread-trace-backdrop" data-test="thread-trace-backdrop" @click.self="emit('close')">
-    <aside class="thread-trace" data-test="thread-trace" role="dialog" aria-modal="true" :aria-label="traceTitle">
+  <div v-if="open" class="thread-trace-backdrop" data-test="thread-trace-backdrop" @click.self="close">
+    <aside ref="dialogEl" class="thread-trace" data-test="thread-trace" role="dialog" aria-modal="true" :aria-label="traceTitle" tabindex="-1">
+      <TraceA11y v-if="open" />
       <header class="thread-trace-bar">
         <span class="thread-trace-heading">
           <strong class="thread-trace-title" :title="traceTitle">{{ traceTitle }}</strong>
@@ -157,6 +172,7 @@ const statusLabel = computed(() => {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .thread-trace-close:hover {
   background: var(--bg);
@@ -185,7 +201,15 @@ const statusLabel = computed(() => {
   .thread-trace-state { font-size: 0.625rem; }
   .thread-trace-counts { gap: 0.25rem; font-size: 0.5625rem; }
 }
+@media (max-width: 360px) {
+  .thread-trace-bar { flex-wrap: wrap; row-gap: 0.25rem; padding-block: 0.375rem; }
+  .thread-trace-heading { flex: 1 1 100%; }
+  .thread-trace-title { overflow: visible; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.3; }
+  .thread-trace-state { order: 2; }
+  .thread-trace-counts { order: 3; }
+  .thread-trace-close { order: 4; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .thread-trace, .thread-trace-error, .thread-trace-retry { transition: none; animation: none; }
+  .thread-trace-close { transition: none; }
 }
 </style>

@@ -1,3 +1,9 @@
+<script lang="ts">
+/** Every tooltip currently on screen. Escape closes all of them together, so one
+ *  instance's stopImmediatePropagation cannot strand a sibling tooltip visible. */
+const openTooltips = new Set<() => void>();
+</script>
+
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref } from "vue";
 import { computeCalloutPlacement } from "../lib/fue-placement";
@@ -95,6 +101,7 @@ function stopTracking(): void {
 
 function show(): void {
   visible.value = true;
+  openTooltips.add(hide);
   startListening();
   startTracking();
   reposition();
@@ -102,6 +109,7 @@ function show(): void {
   void nextTick(reposition);
 }
 function hide(): void {
+  openTooltips.delete(hide);
   visible.value = false;
   clearTimers();
   stopListening();
@@ -152,6 +160,9 @@ function onPointerLeave(e: PointerEvent): void {
   // immediate hide here is what used to make the callout flash and stick.
   if (isCoarseEvent(e)) return;
   if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+  // Keyboard focus keeps the tooltip alive after the pointer leaves; focusout
+  // (or Escape) owns that dismissal.
+  if (anchor.value?.contains(document.activeElement)) return;
   hide();
 }
 function onPointerDown(e: PointerEvent): void {
@@ -175,16 +186,17 @@ function onDocumentPointerDown(e: PointerEvent): void {
 }
 function onDocumentKeydown(e: KeyboardEvent): void {
   if (e.key !== "Escape" || !visible.value) return;
-  // A tooltip is the top-most transient affordance: Escape dismisses it without
-  // also closing the dialog it annotates.
+  // A tooltip is the top-most transient affordance: Escape dismisses every visible
+  // tooltip without also closing the dialog that annotates them.
   e.preventDefault();
   e.stopImmediatePropagation();
-  hide();
+  for (const closeTooltip of [...openTooltips]) closeTooltip();
 }
 onBeforeUnmount(() => {
   stopListening();
   clearTimers();
   stopTracking();
+  openTooltips.delete(hide);
 });
 </script>
 

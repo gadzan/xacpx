@@ -136,9 +136,15 @@ const hasActiveFilter = computed(() => Boolean(appliedQuery.value.trim()) || sta
 const emptyFilterLabel = computed(() => appliedQuery.value.trim()
   ? `${labels.value.noMatch} “${appliedQuery.value.trim()}”`
   : labels.value.noMatch);
-function clearFilters(): void { searchQuery.value = ""; appliedQuery.value = ""; statusFilter.value = "all"; }
+function clearFilters(): void { searchQuery.value = ""; appliedQuery.value = ""; statusFilter.value = "all"; searchComposing.value = false; }
 function onSearchInput(event: Event): void {
   if (searchComposing.value) return;
+  appliedQuery.value = (event.target as HTMLInputElement).value;
+}
+function onSearchBlur(event: FocusEvent): void {
+  if (!searchComposing.value) return;
+  // Losing focus mid-composition must not leave the filter stuck ignoring input.
+  searchComposing.value = false;
   appliedQuery.value = (event.target as HTMLInputElement).value;
 }
 function onCompositionEnd(event: CompositionEvent): void {
@@ -306,7 +312,11 @@ async function save(plugin: PluginManifest): Promise<void> {
     }
     if (stale(token)) return;
     savedId.value = plugin.id;
-    await refreshHost();
+    try {
+      await refreshHost();
+    } catch (cause) {
+      if (!stale(token)) failRow(plugin, "refresh", cause);
+    }
   } catch (cause) {
     if (!stale(token)) failRow(plugin, "save", cause);
   } finally { finishRow(plugin, token); }
@@ -591,6 +601,7 @@ watch(() => props.authToken, () => {
             @input="onSearchInput"
             @compositionstart="searchComposing = true"
             @compositionend="onCompositionEnd"
+            @blur="onSearchBlur"
           />
           <button v-if="hasActiveFilter" type="button" class="plugin-search-clear" data-test="plugin-filter-clear" :aria-label="labels.clear" @click="clearFilters"><X :size="14" /></button>
         </div>
