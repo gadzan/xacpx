@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   ChevronRight,
@@ -8,6 +8,7 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Search,
   Undo2,
   X,
 } from "lucide-vue-next";
@@ -62,7 +63,9 @@ const emit = defineEmits<{
   "open-diff": [payload: { path: string; staged?: boolean }];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const localized = (en: string, zh: string) =>
+  (props.locale ?? locale.value).toLowerCase().startsWith("zh") ? zh : en;
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 
 const status = ref<GitStatus | null>(null);
@@ -78,6 +81,8 @@ const branchStart = ref("");
 const collapsed = ref<Record<string, boolean>>({});
 const selected = ref("");
 const pluginLoading = ref(true);
+const query = ref("");
+const loadFailed = ref(false);
 
 const pluginManifest = computed(() => props.store.data.plugins.find((plugin) => plugin.id === "plugin-git"));
 const gitEnabled = computed(() => props.enabled !== false && pluginManifest.value?.enabled !== false);
@@ -97,6 +102,13 @@ const groups = computed(() => {
 });
 
 const totalChanges = computed(() => groups.value.reduce((total, group) => total + group.paths.length, 0));
+const changedFileCount = computed(() => new Set(groups.value.flatMap((group) => group.paths)).size);
+const search = computed(() => query.value.trim().toLowerCase());
+const visibleGroups = computed(() => groups.value.map((group) => ({
+  ...group,
+  matches: search.value ? group.paths.filter((path) => path.toLowerCase().includes(search.value)) : group.paths,
+})).filter((group) => group.matches.length));
+const filesByPath = computed(() => new Map(status.value?.files.map((file) => [file.path, file])));
 
 const context = computed(() => ({
   scope: props.scope ?? undefined,
@@ -168,18 +180,11 @@ function errorText(code: string, fallback: string): string {
   return known[code] ?? fallback ?? code;
 }
 
-function fileStatus(path: string): GitFileStatus | undefined {
-  return status.value?.files.find((file) => file.path === path);
-}
-
-function badge(path: string): string {
-  const file = fileStatus(path);
-  const value = file ? `${file.index}${file.worktree}`.trim() : "";
-  return value || "M";
-}
-
-function splitPath(path: string): { dir: string; name: string } {
-  return { dir: dirname(path), name: basename(path) };
+function badge(path: string, group: string): string {
+  if (group === "untracked") return "?";
+  if (group === "conflicted") return "U";
+  const file = filesByPath.value.get(path);
+  return (group === "staged" ? file?.index : file?.worktree)?.trim()[0] || "M";
 }
 
 function toggleGroup(key: string): void {
@@ -188,37 +193,52 @@ function toggleGroup(key: string): void {
 
 let statusRequest = 0;
 let branchRequest = 0;
+let loadEpoch = 0;
+let disposed = false;
+
+function guardScope() {
+  const epoch = loadEpoch;
+  const account = props.store.accountEpoch();
+  const instanceId = props.scope?.instanceId;
+  const threadId = props.scope?.threadId;
+  const workspace = target.value;
+  return () => !disposed && epoch === loadEpoch && account === props.store.accountEpoch()
+    && instanceId === props.scope?.instanceId && threadId === props.scope?.threadId
+    && sameTarget(workspace, target.value) && workspace?.cwd === target.value?.cwd && gitEnabled.value;
+}
 
 async function loadStatus(): Promise<void> {
   const current = target.value;
   if (!current || !gitEnabled.value) return;
-  const account = props.store.accountEpoch();
-  const workspace = current.workspace;
+  const isCurrent = guardScope();
   const request = ++statusRequest;
   loading.value = true;
   error.value = "";
   errorCode.value = "";
+  loadFailed.value = false;
   try {
     const result = await props.store.rpc<GitStatus>("plugin.git.status", {
       instanceId: current.instanceId,
-      workspaceId: workspace,
+      workspaceId: current.workspace,
     });
-    if (request !== statusRequest || props.store.accountEpoch() !== account || target.value?.workspace !== workspace) return;
+    if (request !== statusRequest || !isCurrent()) return;
     status.value = result;
     if (!result.branch) branches.value = [];
   } catch (caught) {
-    if (request !== statusRequest || props.store.accountEpoch() !== account || target.value?.workspace !== workspace) return;
+    if (request !== statusRequest || !isCurrent()) return;
     status.value = null;
     errorCode.value = rpcCode(caught);
     error.value = errorText(errorCode.value, rpcMessage(caught));
+    loadFailed.value = !isNotGit();
   } finally {
-    if (request === statusRequest && props.store.accountEpoch() === account && target.value?.workspace === workspace) loading.value = false;
+    if (request === statusRequest && isCurrent()) loading.value = false;
   }
 }
 
-async function loadBranches(): Promise<boolean> {
+async function loadBranches(): Promise<void> {
   const current = target.value;
-  if (!current || !gitEnabled.value) return false;
+  if (!current || !gitEnabled.value) return;
+  const isCurrent = guardScope();
   const request = ++branchRequest;
   branchLoading.value = true;
   try {
@@ -226,17 +246,17 @@ async function loadBranches(): Promise<boolean> {
       instanceId: current.instanceId,
       workspaceId: current.workspace,
     });
-    if (request === branchRequest) branches.value = result.branches;
-    return true;
+    if (request === branchRequest && isCurrent()) branches.value = result.branches;
   } catch (caught) {
+    if (request !== branchRequest || !isCurrent()) return;
     const code = rpcCode(caught);
-    if (code !== "not-a-git-repo") {
+    if (code !== "not-a-git-repo" && !errorCode.value && !error.value) {
       errorCode.value = code;
       error.value = errorText(code, rpcMessage(caught));
+      loadFailed.value = true;
     }
-    return false;
   } finally {
-    if (request === branchRequest) branchLoading.value = false;
+    if (request === branchRequest && isCurrent()) branchLoading.value = false;
   }
 }
 
@@ -244,48 +264,55 @@ async function reload(): Promise<void> {
   await Promise.all([loadStatus(), loadBranches()]);
 }
 
+async function runOperation(name: string, run: (isCurrent: () => boolean) => Promise<void>): Promise<void> {
+  if (operation.value || !gitEnabled.value || disposed) return;
+  const isCurrent = guardScope();
+  operation.value = name;
+  dismissError();
+  try {
+    await run(isCurrent);
+  } catch (caught) {
+    if (!isCurrent()) return;
+    errorCode.value = rpcCode(caught);
+    error.value = errorText(errorCode.value, rpcMessage(caught));
+  } finally {
+    if (isCurrent()) operation.value = "";
+  }
+}
+
 async function runPaths(
-  name: string,
+  name: "stage" | "unstage" | "discard" | "untrack",
   paths: string[],
-  operationName: "stage" | "unstage" | "discard" | "untrack",
 ): Promise<void> {
   const current = target.value;
-  if (!current || paths.length === 0 || !gitEnabled.value) return;
-  operation.value = operationName;
-  error.value = "";
-  errorCode.value = "";
-  try {
+  if (!current || !paths.length) return;
+  await runOperation(name, async (isCurrent) => {
     await props.store.rpc(`plugin.git.${name}`, {
       instanceId: current.instanceId,
       workspaceId: current.workspace,
       paths,
     });
-    await loadStatus();
-  } catch (caught) {
-    errorCode.value = rpcCode(caught);
-    error.value = errorText(errorCode.value, rpcMessage(caught));
-  } finally {
-    operation.value = "";
-  }
+    if (isCurrent()) await loadStatus();
+  });
 }
 
 async function stage(paths: string[]): Promise<void> {
-  await runPaths("stage", paths, "stage");
+  await runPaths("stage", paths);
 }
 
 async function unstage(paths: string[]): Promise<void> {
-  await runPaths("unstage", paths, "unstage");
+  await runPaths("unstage", paths);
 }
 
 async function untrack(path: string): Promise<void> {
-  await runPaths("untrack", [path], "untrack");
+  await runPaths("untrack", [path]);
 }
 
 async function discard(path: string): Promise<void> {
   const confirmedTarget = target.value;
-  if (!confirmedTarget) return;
+  if (!confirmedTarget || operation.value) return;
   const untracked = status.value?.untracked.includes(path);
-  const account = props.store.accountEpoch();
+  const isCurrent = guardScope();
   const ok = await confirm({
     title: untracked ? t("files.git.discardUntrackedTitle") : t("files.git.discardTitle"),
     message: untracked
@@ -294,46 +321,32 @@ async function discard(path: string): Promise<void> {
     confirmLabel: untracked ? t("files.git.discardUntrackedConfirm") : t("files.git.discardConfirm"),
     tone: "danger",
   });
-  if (!ok || account !== props.store.accountEpoch() || !sameTarget(confirmedTarget, target.value)) return;
+  if (!ok || !isCurrent()) return;
   if (untracked) {
-    operation.value = "discard";
-    try {
+    await runOperation("discard", async (isCurrent) => {
       await props.store.rpc("plugin.files.delete", {
         instanceId: confirmedTarget.instanceId,
         workspaceId: confirmedTarget.workspace,
         path,
       });
-      await loadStatus();
-    } catch (caught) {
-      errorCode.value = rpcCode(caught);
-      error.value = errorText(errorCode.value, rpcMessage(caught));
-    } finally {
-      operation.value = "";
-    }
+      if (isCurrent()) await loadStatus();
+    });
     return;
   }
-  await runPaths("discard", [path], "discard");
+  await runPaths("discard", [path]);
 }
 
 async function checkoutBranch(next: string): Promise<void> {
   const current = target.value;
   if (!current || !next || next === status.value?.branch) return;
-  operation.value = "checkout";
-  error.value = "";
-  errorCode.value = "";
-  try {
+  await runOperation("checkout", async (isCurrent) => {
     await props.store.rpc("plugin.git.checkout", {
       instanceId: current.instanceId,
       workspaceId: current.workspace,
       branch: next,
     });
-    await reload();
-  } catch (caught) {
-    errorCode.value = rpcCode(caught);
-    error.value = errorText(errorCode.value, rpcMessage(caught));
-  } finally {
-    operation.value = "";
-  }
+    if (isCurrent()) await reload();
+  });
 }
 
 async function checkout(event: Event): Promise<void> {
@@ -344,26 +357,19 @@ async function createBranch(): Promise<void> {
   const current = target.value;
   const name = branchName.value.trim();
   if (!current || !name) return;
-  operation.value = "create-branch";
-  error.value = "";
-  errorCode.value = "";
-  try {
+  await runOperation("create-branch", async (isCurrent) => {
     await props.store.rpc("plugin.git.createBranch", {
       instanceId: current.instanceId,
       workspaceId: current.workspace,
       name,
       ...(branchStart.value.trim() ? { base: branchStart.value.trim() } : {}),
     });
+    if (!isCurrent()) return;
     branchName.value = "";
     branchStart.value = "";
     createOpen.value = false;
     await loadBranches();
-  } catch (caught) {
-    errorCode.value = rpcCode(caught);
-    error.value = errorText(errorCode.value, rpcMessage(caught));
-  } finally {
-    operation.value = "";
-  }
+  });
 }
 
 async function createBranchFrom(name: string, base = ""): Promise<void> {
@@ -375,7 +381,6 @@ async function createBranchFrom(name: string, base = ""): Promise<void> {
 async function enableGit(): Promise<void> {
   try {
     await props.store.setPlugin("plugin-git", true);
-    await reload();
   } catch { /* the disabled state remains */ }
 }
 
@@ -387,6 +392,7 @@ function selectDiff(path: string, staged = false): void {
 function dismissError(): void {
   error.value = "";
   errorCode.value = "";
+  loadFailed.value = false;
 }
 
 async function loadPlugins(): Promise<void> {
@@ -395,15 +401,23 @@ async function loadPlugins(): Promise<void> {
     return;
   }
   try { await props.store.listPlugins(); } catch { /* direct RPC still works */ }
-  finally { pluginLoading.value = false; }
+  finally { if (!disposed) pluginLoading.value = false; }
 }
 
 watch(
-  () => [props.scope?.instanceId, props.scope?.threadId, target.value?.workspace, target.value?.cwd, props.store.recentNamespace()] as const,
+  [() => props.scope?.instanceId, () => props.scope?.threadId, () => target.value?.instanceId,
+    () => target.value?.workspace, () => target.value?.cwd, () => props.store.recentNamespace(), gitEnabled],
   () => {
+    loadEpoch += 1;
     status.value = null;
     branches.value = [];
     selected.value = "";
+    query.value = "";
+    collapsed.value = {};
+    loading.value = false;
+    branchLoading.value = false;
+    operation.value = "";
+    dismissError();
     createOpen.value = false;
     branchName.value = "";
     branchStart.value = "";
@@ -412,11 +426,8 @@ watch(
   { immediate: true },
 );
 
-watch(gitEnabled, (enabled) => {
-  if (enabled && target.value && !status.value) void reload();
-});
-
 onMounted(() => { void loadPlugins(); });
+onBeforeUnmount(() => { disposed = true; });
 </script>
 
 <template>
@@ -466,9 +477,9 @@ onMounted(() => { void loadPlugins(); });
             class="git-icon-btn"
             data-test="git-refresh"
             :title="t('files.refresh')"
-            :disabled="loading || Boolean(operation)"
+            :disabled="loading || branchLoading || Boolean(operation)"
             @click="reload"
-          ><RefreshCw :size="13" :class="{ spin: loading }" /></button>
+          ><RefreshCw :size="13" :class="{ spin: loading || branchLoading }" /></button>
         </div>
       </div>
 
@@ -487,11 +498,15 @@ onMounted(() => { void loadPlugins(); });
           {{ status.upstream ?? t("files.git.noUpstream") }}
           <template v-if="status.ahead || status.behind"> · ↑{{ status.ahead }} ↓{{ status.behind }}</template>
         </span>
-        <span class="git-count" data-test="git-change-count">{{ totalChanges }} {{ t("files.filesCount") }}</span>
+        <span class="git-count" data-test="git-change-count">{{ changedFileCount }} {{ t("files.filesCount") }}</span>
       </div>
 
       <div v-if="error" class="git-error" data-test="git-error" role="alert">
         <span>{{ errorLabel }}</span>
+        <button v-if="loadFailed" type="button" class="git-retry" data-test="git-retry"
+                :disabled="loading || branchLoading || Boolean(operation)" @click="reload">
+          {{ localized("Retry", "重试") }}
+        </button>
         <button type="button" :aria-label="t('common.close')" @click="dismissError"><X :size="12" /></button>
       </div>
       <div v-else-if="isNotGit()" class="git-empty calm" data-test="git-not-repo">
@@ -500,19 +515,27 @@ onMounted(() => { void loadPlugins(); });
         <span>{{ t("files.notGitRepoBody") }}</span>
       </div>
 
+      <label v-if="totalChanges" class="git-search">
+        <Search :size="14" aria-hidden="true" />
+        <input v-model="query" type="search" data-test="git-search"
+               :aria-label="localized('Filter changed files', '筛选变更文件')"
+               :placeholder="localized('Filter changed files', '筛选变更文件')" />
+      </label>
+
       <div class="git-groups">
         <div v-if="loading && !status" class="git-skeleton" aria-hidden="true">
           <span v-for="width in [80, 62, 74, 48, 68]" :key="width" :style="{ width: `${width}%` }" />
         </div>
-        <div v-for="group in groups" :key="group.key" class="git-group" data-test="git-group">
+        <div v-for="group in visibleGroups" :key="group.key" class="git-group" data-test="git-group">
           <div class="git-group-head">
-            <button type="button" class="git-group-toggle" @click="toggleGroup(group.key)">
-              <ChevronRight :size="11" :class="{ open: !collapsed[group.key] }" />
+            <button type="button" class="git-group-toggle" :aria-expanded="Boolean(search) || !collapsed[group.key]"
+                    :disabled="Boolean(search)" @click="toggleGroup(group.key)">
+              <ChevronRight :size="11" :class="{ open: search || !collapsed[group.key] }" />
               <span>{{ group.label }}</span>
-              <span class="git-group-count">{{ group.paths.length }}</span>
+              <span class="git-group-count">{{ group.matches.length }}<template v-if="group.matches.length !== group.paths.length"> / {{ group.paths.length }}</template></span>
             </button>
             <button
-              v-if="group.stageable && group.paths.length"
+              v-if="group.stageable && !search"
               type="button"
               class="git-group-action"
               data-test="git-stage-all"
@@ -520,20 +543,21 @@ onMounted(() => { void loadPlugins(); });
               @click="stage(group.paths)"
             >{{ t("files.git.stageAll") }}</button>
           </div>
-          <ul v-show="!collapsed[group.key]" class="git-file-list">
-            <li v-for="path in group.paths" :key="`${group.key}:${path}`" class="git-file-row">
+          <ul v-show="search || !collapsed[group.key]" class="git-file-list">
+            <li v-for="path in group.matches" :key="path" class="git-file-row">
               <button
                 type="button"
                 class="git-file-main"
                 data-test="git-file"
                 :data-path="path"
-                :class="{ selected: selected === path || selected === `staged:${path}` }"
+                :class="{ selected: selected === (group.key === 'staged' ? `staged:${path}` : path) }"
                 :title="path"
                 @click="selectDiff(path, group.key === 'staged')"
               >
-                <span class="git-badge" :class="`status-${badge(path)[0]}`">{{ badge(path) === "??" ? "U" : badge(path)[0] }}</span>
-                <span class="git-file-name">
-                  <span v-if="splitPath(path).dir" class="git-file-dir">{{ splitPath(path).dir }}/</span>{{ splitPath(path).name }}
+                <span class="git-badge" :data-status="badge(path, group.key)">{{ badge(path, group.key) }}</span>
+                <span class="git-file-label">
+                  <span class="git-file-name">{{ basename(path) }}</span>
+                  <span v-if="dirname(path)" class="git-file-dir"><bdi>{{ dirname(path) }}/</bdi></span>
                 </span>
               </button>
               <button
@@ -575,6 +599,12 @@ onMounted(() => { void loadPlugins(); });
             </li>
           </ul>
         </div>
+        <div v-if="search && totalChanges && !visibleGroups.length" class="git-empty compact" data-test="git-no-matches">
+          <span>{{ localized("No matching files", "没有匹配的文件") }}</span>
+          <button type="button" class="git-group-action" data-test="git-clear-search" @click="query = ''">
+            {{ localized("Clear search", "清空搜索") }}
+          </button>
+        </div>
         <p v-if="status && !totalChanges" class="git-empty compact" data-test="git-clean">{{ t("files.noChanges") }}</p>
       </div>
 
@@ -593,6 +623,7 @@ onMounted(() => { void loadPlugins(); });
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  min-width: 0;
   background: var(--surface);
   color: var(--fg);
 }
@@ -624,6 +655,7 @@ onMounted(() => { void loadPlugins(); });
   color: var(--fg);
   font: 600 11px var(--font-mono);
   cursor: pointer;
+  text-overflow: ellipsis;
 }
 .git-detached {
   overflow: hidden;
@@ -696,7 +728,8 @@ onMounted(() => { void loadPlugins(); });
   border-radius: 5px;
   background: var(--accent);
   color: var(--on-accent);
-  font: 600 11px inherit;
+  font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
 }
 .git-primary:disabled {
@@ -711,6 +744,7 @@ onMounted(() => { void loadPlugins(); });
   padding: 5px 10px;
   color: var(--fg-muted);
   font: 10px var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .git-upstream {
   flex: 1;
@@ -739,6 +773,7 @@ onMounted(() => { void loadPlugins(); });
 .git-error span {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .git-error button {
   display: grid;
@@ -751,6 +786,38 @@ onMounted(() => { void loadPlugins(); });
   color: var(--danger);
   cursor: pointer;
 }
+.git-error .git-retry {
+  width: auto;
+  padding: 0 6px;
+  font: inherit;
+  font-weight: 600;
+}
+.git-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  margin: 4px 8px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--fg-muted);
+  background: var(--bg);
+}
+.git-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+}
+.git-search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.git-search input:focus { outline: none; }
 .git-groups {
   flex: 1;
   min-height: 0;
@@ -778,7 +845,8 @@ onMounted(() => { void loadPlugins(); });
   border-radius: 5px;
   background: transparent;
   color: var(--fg-muted);
-  font: 600 10px inherit;
+  font-size: 12px;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
 }
@@ -792,8 +860,16 @@ onMounted(() => { void loadPlugins(); });
   background: var(--fill-hover);
   color: var(--fg);
 }
+.git-group-toggle:disabled {
+  cursor: default;
+  background: transparent;
+  color: var(--fg-muted);
+}
 .git-group-count {
-  opacity: .65;
+  font-variant-numeric: tabular-nums;
+  background: var(--fill-track);
+  border-radius: 8px;
+  padding: 1px 5px;
 }
 .git-group-action {
   height: 21px;
@@ -802,7 +878,8 @@ onMounted(() => { void loadPlugins(); });
   border-radius: 4px;
   background: transparent;
   color: var(--accent);
-  font: 600 9.5px inherit;
+  font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
 }
 .git-group-action:hover {
@@ -828,7 +905,7 @@ onMounted(() => { void loadPlugins(); });
   gap: 5px;
   flex: 1;
   min-width: 0;
-  min-height: 26px;
+  min-height: 32px;
   padding: 0 5px;
   border: 0;
   border-radius: 5px;
@@ -847,22 +924,21 @@ onMounted(() => { void loadPlugins(); });
   height: 14px;
   flex: none;
   border-radius: 3px;
-  background: var(--fill-track);
-  color: var(--fg-muted);
+  --status-color: var(--fg-muted);
+  background: color-mix(in srgb, var(--status-color) 12%, transparent);
+  color: var(--status-color);
   font: 700 9px var(--font-mono);
 }
-.git-badge.status-M,
-.git-badge.status-R {
-  color: var(--warning);
+.git-badge[data-status="M"], .git-badge[data-status="U"] { --status-color: var(--warning); }
+.git-badge[data-status="R"], .git-badge[data-status="C"] { --status-color: var(--accent); }
+.git-badge[data-status="A"] { --status-color: var(--success); }
+.git-badge[data-status="D"] { --status-color: var(--danger); }
+.git-file-label {
+  display: grid;
+  min-width: 0;
+  padding-block: 3px;
 }
-.git-badge.status-A,
-.git-badge.status-U {
-  color: var(--success);
-}
-.git-badge.status-D {
-  color: var(--danger);
-}
-.git-file-name {
+.git-file-name, .git-file-dir {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -871,6 +947,9 @@ onMounted(() => { void loadPlugins(); });
 }
 .git-file-dir {
   color: var(--fg-muted);
+  direction: rtl;
+  text-align: left;
+  font-size: 10px;
 }
 .git-row-action {
   display: grid;
@@ -969,7 +1048,9 @@ onMounted(() => { void loadPlugins(); });
 }
 @media (max-width: 720px) {
   .git-row-action { opacity: 1; }
-  .git-toolbar { min-height: 40px; }
+  .git-panel button, .git-panel input, .git-branch-select { min-height: 44px; }
+  .git-icon-btn, .git-row-action, .git-error button:not(.git-retry) { width: 44px; }
+  .git-search input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .git-group-toggle svg,
