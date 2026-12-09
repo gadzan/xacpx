@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { nextTick } from "vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
+import ConfirmDialog from "../../components/ConfirmDialog.vue";
 import GroupSettingsDrawer from "../../components/GroupSettingsDrawer.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine } from "../../thread/store";
 import { modalLayers } from "../../lib/mobile-back";
+import { confirm } from "../../lib/use-confirm";
 import { fakeClient, makeMember, makePolicy, makeThread } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
@@ -212,5 +214,89 @@ describe("GroupSettingsDrawer", () => {
     document.body.querySelector<HTMLButtonElement>('[data-test="group-member-dialog-close"]')?.click();
     await flushPromises();
     expect(document.body.querySelector('[data-test="group-settings-drawer"]')).not.toBeNull();
+  });
+
+  it("transfers focus and Tab trapping to ConfirmDialog over GroupSettingsDrawer and restores focus on cancel", async () => {
+    const { store, thread } = makeStore();
+    track(mount(ConfirmDialog, { attachTo: document.body }));
+    const wrapper = track(mount(GroupSettingsDrawer, {
+      attachTo: document.body,
+      props: { view: "members", store, scope, thread, policy: null, locale: "en" },
+    }));
+    await flushPromises();
+
+    const trigger = document.body.querySelector<HTMLButtonElement>('[data-test="group-settings-drawer"] button')!;
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    const decision = confirm({ title: "Remove member?", message: "Confirm removal", tone: "danger" });
+    await flushPromises();
+
+    const confirmDialog = document.body.querySelector<HTMLElement>('[data-test="confirm-dialog"]')!;
+    expect(confirmDialog).not.toBeNull();
+    expect(document.activeElement).toBe(confirmDialog);
+
+    // Tab moves into ConfirmDialog's Cancel button and then Confirm button (never trapped in underlying drawer)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    await nextTick();
+    const cancelBtn = document.body.querySelector<HTMLButtonElement>('[data-test="confirm-cancel"]')!;
+    const okBtn = document.body.querySelector<HTMLButtonElement>('[data-test="confirm-ok"]')!;
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // Pressing Enter while focused on Cancel cancels rather than confirming deletion
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(await decision).toBe(false);
+    await flushPromises();
+
+    expect(document.body.querySelector('[data-test="confirm-dialog"]')).toBeNull();
+    expect(wrapper.emitted("close")).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+    expect(okBtn).not.toBeNull();
+  });
+
+  it("scrolls remaining inline panels (worktree and Topic members) into view when opened from mobile details", async () => {
+    const topic = makeThread({ id: "t-topic", kind: "topic", title: "Subtopic", parentThreadId: "t1" });
+    const fake = fakeClient({
+      "threads.get": () => ({ thread: topic, members: [makeMember("m1", { role: "member", profileId: "pf-1" })], policy: makePolicy() }),
+      "threads.timeline.get": () => ({ events: [], hasMore: false, clearEpoch: 0, revision: 1 }),
+      "threads.list": () => ({ items: [topic], hasMore: false }),
+      "workspaces.list": () => ({ items: [] }),
+      "plugin.topics.list": () => ({ topics: [] }),
+      "plugin.worktree.status": () => ({ status: null }),
+    });
+    const store = createThreadEngine(fake.client);
+    const topicScope = { instanceId: "i1", threadId: "t-topic" };
+    store.ensurePane(topicScope);
+    store.pane(topicScope)!.thread = topic;
+    store.pane(topicScope)!.members = [makeMember("m1", { role: "member", profileId: "pf-1" })];
+
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    const wrapper = track(mount(ThreadPane, {
+      attachTo: document.body,
+      props: {
+        store,
+        scope: topicScope,
+        locale: "zh",
+        autoLoad: false,
+        mobileChrome: true,
+        mobileDetailsOpen: true,
+      },
+    }));
+    await flushPromises();
+
+    // Open worktree from mobile details -> still inline and scrolled into view
+    document.body.querySelector<HTMLButtonElement>('[data-test="mobile-session-details-sheet"] [data-test="thread-worktree"]')?.click();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-worktree-panel"]').exists()).toBe(true);
+    expect(scrollSpy).toHaveBeenCalled();
+
+    // Open Topic members from mobile details -> still inline and scrolled into view
+    scrollSpy.mockClear();
+    document.body.querySelector<HTMLButtonElement>('[data-test="mobile-session-details-sheet"] [data-test="thread-members"]')?.click();
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-members-panel"]').exists()).toBe(true);
+    expect(scrollSpy).toHaveBeenCalled();
   });
 });

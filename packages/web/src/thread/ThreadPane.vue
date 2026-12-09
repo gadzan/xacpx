@@ -439,12 +439,26 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "clear": openImpact("clear"); return;
       case "archive": void archive(pane.value?.thread?.status !== "archived"); return;
       case "delete": openImpact("delete"); return;
-      case "members": groupSettingsView.value = groupSettingsView.value === "members" ? null : "members"; return;
-      case "policy": togglePolicy("policy"); return;
+      case "members":
+        groupSettingsView.value = groupSettingsView.value === "members" ? null : "members";
+        if (kind.value === "group") return;
+        break;
+      case "policy":
+        togglePolicy("policy");
+        if (kind.value === "group") return;
+        break;
       case "persona": togglePersona(); return;
       case "worktree": showWorktree.value = !showWorktree.value; break;
-      case "roundtable": togglePolicy("roundtable"); return;
+      case "roundtable":
+        togglePolicy("roundtable");
+        if (kind.value === "group") return;
+        break;
     }
+    // Inline panels (worktree, Topic members, non-group policy fallback) live in the
+    // scrollport. Reveal them even when opened from the bottom of a long conversation.
+    await nextTick();
+    const panel = action === "roundtable" ? "policy" : action;
+    mobilePrelude.value?.querySelector(`[data-test="thread-${panel}-panel"]`)?.scrollIntoView({ block: "start" });
   });
 }
 
