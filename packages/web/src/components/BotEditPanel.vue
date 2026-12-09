@@ -105,7 +105,36 @@ let draftScope: ThreadScope = { instanceId: props.scope.instanceId, threadId: pr
 let draftEpoch = 0;
 const savedName = ref("");
 let runtimeEpoch = 0;
+let summaryEpoch = 0;
 let disposed = false;
+
+const memoryCount = ref<number | null>(null);
+const memoryEnabled = ref(true);
+const automationCounts = ref<{ active: number; total: number } | null>(null);
+const localeIsChinese = computed(() => locale.value.toLowerCase().startsWith("zh"));
+const localized = (english: string, chinese: string) => localeIsChinese.value ? chinese : english;
+const workspaceNavigationSummary = computed(() => {
+  const count = linked.value.length;
+  if (localeIsChinese.value) return `${dedicatedWorkspace.value ? "专属工作区" : "未分配专属工作区"} · ${count ? `${count} 个关联项目` : "暂无关联项目"}`;
+  const projects = count ? `${count} linked ${count === 1 ? "project" : "projects"}` : "no linked projects";
+  return `${dedicatedWorkspace.value ? "Private workspace" : "No private workspace"} · ${projects}`;
+});
+const memoryNavigationSummary = computed(() => {
+  if (memoryCount.value === null) return text("memorySummary");
+  const count = memoryCount.value;
+  if (localeIsChinese.value) {
+    if (!memoryEnabled.value) return count ? `已停用 · ${count} 条记忆` : "已停用 · 暂无记忆";
+    return count ? `${count} 条记忆` : "暂无记忆";
+  }
+  if (!memoryEnabled.value) return count ? `Paused · ${count} ${count === 1 ? "memory" : "memories"}` : "Paused · no memories";
+  return count ? `${count} ${count === 1 ? "memory" : "memories"}` : "No memories yet";
+});
+const automationsNavigationSummary = computed(() => {
+  if (automationCounts.value === null) return text("automationsSummary");
+  const { active, total } = automationCounts.value;
+  if (!total) return localized("No automations", "暂无自动化");
+  return localeIsChinese.value ? `${active} 项启用 / 共 ${total} 项` : `${active} active / ${total} total`;
+});
 
 const models = computed(() => props.store.modelsFor(props.scope));
 const modelsLoading = computed(() => props.store.data.runtimes[props.store.executionInstanceIdFor(props.scope)]?.modelsLoading ?? false);
@@ -123,9 +152,9 @@ const navRows = computed(() => [
   { id: "profile" as const, icon: UserRound, title: text("profile"), summary: persona.value.trim() || text("profileSummary") },
   { id: "personality" as const, icon: MessageSquareText, title: text("personality"), summary: `${starters.value.length}/6 · ${text("personalitySummary")}` },
   { id: "model" as const, icon: Cpu, title: text("model"), summary: [agent.value, model.value, effort.value].filter(Boolean).join(" · ") || text("modelSummary") },
-  { id: "workspace" as const, icon: FolderGit2, title: text("workspace"), summary: `${linked.value.length} · ${text("workspaceSummary")}` },
-  { id: "memory" as const, icon: Brain, title: text("memory"), summary: text("memorySummary") },
-  { id: "automations" as const, icon: CalendarClock, title: text("automations"), summary: text("automationsSummary") },
+  { id: "workspace" as const, icon: FolderGit2, title: text("workspace"), summary: workspaceNavigationSummary.value },
+  { id: "memory" as const, icon: Brain, title: text("memory"), summary: memoryNavigationSummary.value },
+  { id: "automations" as const, icon: CalendarClock, title: text("automations"), summary: automationsNavigationSummary.value },
 ]);
 
 function payload(): SettingsPayload {
@@ -151,6 +180,10 @@ function clearSaveTimer(): void {
 function syncDraft(): void {
   clearSaveTimer();
   draftEpoch += 1;
+  summaryEpoch += 1;
+  memoryCount.value = null;
+  memoryEnabled.value = true;
+  automationCounts.value = null;
   draftScope = { instanceId: props.scope.instanceId, threadId: props.scope.threadId };
   composing = false;
   const settings = threadSettings(props.thread, props.events ?? []);
@@ -185,6 +218,47 @@ function syncDraft(): void {
   saveError.value = "";
   error.value = "";
   notice.value = "";
+}
+
+function summaryStillCurrent(epoch: number, target: ThreadScope): boolean {
+  return !disposed
+    && epoch === summaryEpoch
+    && target.instanceId === props.scope.instanceId
+    && target.threadId === props.scope.threadId;
+}
+
+/** Read-only home summaries. A missing plugin, an unavailable instance or a failed RPC
+ *  all fall back to the existing static copy: the settings page never surfaces an error. */
+async function loadSummaries(kind: "all" | "memory" | "automations" = "all"): Promise<void> {
+  const target: ThreadScope = { instanceId: props.scope.instanceId, threadId: props.scope.threadId };
+  const epoch = ++summaryEpoch;
+  const requests: Promise<void>[] = [];
+  if (kind !== "automations") {
+    requests.push(props.store.rpc<{ enabled?: boolean; entries?: unknown[] }>("plugin.memory.list", {
+      threadId: target.threadId,
+    }, { instanceId: target.instanceId }).then((result) => {
+      if (!summaryStillCurrent(epoch, target)) return;
+      memoryCount.value = Array.isArray(result?.entries) ? result.entries.length : 0;
+      memoryEnabled.value = result?.enabled !== false;
+    }).catch(() => {
+      if (!summaryStillCurrent(epoch, target)) return;
+      memoryCount.value = null;
+      memoryEnabled.value = true;
+    }));
+  }
+  if (kind !== "memory") {
+    requests.push(props.store.rpc<{ jobs?: Array<{ threadId?: string; enabled?: boolean }> }>("plugin.scheduler.list", {}, {
+      instanceId: target.instanceId,
+    }).then((result) => {
+      if (!summaryStillCurrent(epoch, target)) return;
+      const jobs = (result?.jobs ?? []).filter((job) => job.threadId === target.threadId);
+      automationCounts.value = { active: jobs.filter((job) => job.enabled !== false).length, total: jobs.length };
+    }).catch(() => {
+      if (!summaryStillCurrent(epoch, target)) return;
+      automationCounts.value = null;
+    }));
+  }
+  await Promise.allSettled(requests);
 }
 
 async function loadRuntime(): Promise<void> {
@@ -397,7 +471,11 @@ async function showPage(next: SettingsPage): Promise<void> {
 
 async function goHome(): Promise<void> {
   if (page.value === "memory" && memoryPage.value && await memoryPage.value.handleBack()) return;
+  const leaving = page.value;
   await showPage("home");
+  if (page.value !== "home") return;
+  if (leaving === "memory") void loadSummaries("memory");
+  else if (leaving === "automations") void loadSummaries("automations");
 }
 
 async function close(): Promise<void> {
@@ -475,18 +553,21 @@ async function allocateWorkspace(): Promise<void> {
 onMounted(() => {
   syncDraft();
   void loadRuntime();
+  void loadSummaries();
 });
 onBeforeUnmount(() => {
   flushLeavingDraft();
   disposed = true;
   runtimeEpoch += 1;
   draftEpoch += 1;
+  summaryEpoch += 1;
 });
 watch(() => [props.scope.instanceId, props.scope.threadId], () => {
   flushLeavingDraft();
   page.value = "home";
   syncDraft();
   void loadRuntime();
+  void loadSummaries();
 });
 </script>
 

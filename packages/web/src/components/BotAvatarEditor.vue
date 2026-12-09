@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Check, ChevronDown, RotateCcw, Sparkles } from "lucide-vue-next";
+import { Check, ChevronDown, RotateCcw, Shuffle, Sparkles } from "lucide-vue-next";
 import {
   BOT_AVATAR_SHAPES,
   BOT_AVATAR_COLORS,
@@ -12,7 +12,7 @@ import {
   type ExpressionId,
 } from "../lib/bot-avatar/types";
 import type { BotAvatarState } from "../lib/bot-avatar-state";
-import { AVATAR_PALETTE } from "../lib/bot-avatar/catalog";
+import { AVATAR_PALETTE, randomCharacterAvatar } from "../lib/bot-avatar/catalog";
 import BotAvatar from "./BotAvatar.vue";
 
 const props = withDefaults(defineProps<{
@@ -25,7 +25,8 @@ const emit = defineEmits<{
   "update:modelValue": [value: BotAvatarConfig | undefined];
   "update:previewState": [value: BotAvatarState];
 }>();
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const localized = (english: string, chinese: string) => locale.value.toLowerCase().startsWith("zh") ? chinese : english;
 const previewState = computed(() => props.previewState);
 const previewRevision = ref(0);
 function preview(state: BotAvatarState): void {
@@ -63,6 +64,19 @@ const hasCharacter = computed(() => props.modelValue?.kind === "character");
 function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
   emit("update:modelValue", { ...selectedCharacter.value, ...change });
 }
+const combinationKey = (avatar: CharacterAvatarConfig) => `${avatar.shape}|${avatar.color}|${avatar.expression}`;
+function randomize(): void {
+  const current = selectedCharacter.value;
+  const currentKey = combinationKey(current);
+  let next = randomCharacterAvatar();
+  for (let attempt = 0; attempt < 12 && combinationKey(next) === currentKey; attempt += 1) next = randomCharacterAvatar();
+  // Math.random can keep returning the same bucket; guarantee a new character anyway.
+  if (combinationKey(next) === currentKey) {
+    const index = BOT_AVATAR_SHAPES.indexOf(next.shape);
+    next = { ...next, shape: BOT_AVATAR_SHAPES[(index + 1) % BOT_AVATAR_SHAPES.length]! };
+  }
+  emit("update:modelValue", { ...next, motion: current.motion });
+}
 </script>
 
 <template>
@@ -83,7 +97,7 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
       </div>
       <div class="flex flex-wrap justify-center gap-1.5" role="group" :aria-label="t('bot.avatar.preview.states')">
         <button v-for="state in previewStates" :key="state" type="button" :data-test="`avatar-preview-${state}`"
-                :aria-pressed="previewState === state" class="rounded-sm px-2 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                :aria-pressed="previewState === state" class="min-h-11 rounded-sm px-2 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-0"
                 :class="choiceClass(previewState === state)" @click="preview(state)">
           {{ t(`bot.avatar.states.${state}`) }}
         </button>
@@ -111,10 +125,17 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
       <p v-else-if="!modelValue" class="rounded-2xl bg-raised p-3 text-xs leading-relaxed text-fg-muted">{{ t('bot.avatar.defaultNotice') }}</p>
 
       <section :aria-label="t('bot.avatar.presets.title')">
-        <h3 class="mb-2 text-xs font-semibold">{{ t('bot.avatar.presets.title') }}</h3>
+        <div class="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h3 class="text-xs font-semibold">{{ t('bot.avatar.presets.title') }}</h3>
+          <button type="button" data-test="avatar-randomize"
+                  class="flex min-h-11 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-0 sm:px-2 sm:py-1"
+                  @click="randomize">
+            <Shuffle :size="14" aria-hidden="true" /> {{ localized("Randomize", "随机搭配") }}
+          </button>
+        </div>
         <div class="grid grid-cols-3 gap-2">
           <button v-for="preset in presets" :key="preset.id" type="button" :data-test="`avatar-preset-${preset.id}`"
-                  :aria-pressed="sameBotAvatar(modelValue, preset.avatar)" class="flex min-w-0 flex-col items-center gap-1.5 rounded-2xl p-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                  :aria-pressed="sameBotAvatar(modelValue, preset.avatar)" class="flex min-h-11 min-w-0 flex-col items-center gap-1.5 rounded-2xl p-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none"
                   :class="choiceClass(sameBotAvatar(modelValue, preset.avatar))" @click="emit('update:modelValue', { ...preset.avatar })">
             <BotAvatar :avatar="preset.avatar" :size="36" static />
             <span class="w-full break-words text-center text-xs">{{ t(`bot.avatar.presets.${preset.id}`) }}</span>
@@ -124,9 +145,9 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
 
       <section :aria-label="t('bot.avatar.shape')">
         <h3 class="mb-2 text-xs font-semibold">{{ t('bot.avatar.shape') }}</h3>
-        <div class="grid grid-cols-4 gap-2">
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(4.5rem,1fr))] gap-2">
           <button v-for="shape in BOT_AVATAR_SHAPES" :key="shape" type="button" :data-test="`avatar-shape-${shape}`"
-                  :aria-pressed="hasCharacter && selectedCharacter.shape === shape" class="flex min-w-0 flex-col items-center gap-1.5 rounded-lg p-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                  :aria-pressed="hasCharacter && selectedCharacter.shape === shape" class="flex min-h-11 min-w-0 flex-col items-center gap-1.5 rounded-lg p-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-0"
                   :class="choiceClass(hasCharacter && selectedCharacter.shape === shape)" @click="updateCharacter({ shape })">
             <BotAvatar :avatar="{ ...selectedCharacter, shape }" :size="30" static />
             <span class="w-full break-words text-center text-xs">{{ t(`bot.avatar.shapes.${shape}`) }}</span>
@@ -136,9 +157,9 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
 
       <section :aria-label="t('bot.avatar.color')">
         <h3 class="mb-2 text-xs font-semibold">{{ t('bot.avatar.color') }}</h3>
-        <div class="grid grid-cols-4 gap-2 sm:grid-cols-6">
+        <div class="grid grid-cols-[repeat(auto-fit,minmax(4.5rem,1fr))] gap-2">
           <button v-for="color in BOT_AVATAR_COLORS" :key="color" type="button" :data-test="`avatar-color-${color}`"
-                  :aria-pressed="hasCharacter && selectedCharacter.color === color" class="flex min-w-0 flex-col items-center gap-1.5 rounded-lg px-1 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                  :aria-pressed="hasCharacter && selectedCharacter.color === color" class="flex min-h-11 min-w-0 flex-col items-center gap-1.5 rounded-lg px-1 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-0"
                   :class="swatchClass(hasCharacter && selectedCharacter.color === color)" @click="updateCharacter({ color })">
             <span class="grid h-6 w-6 place-items-center rounded-full transition-transform duration-150 motion-reduce:transition-none"
                   :class="hasCharacter && selectedCharacter.color === color ? 'scale-110 ring-2 ring-accent ring-offset-2 ring-offset-surface' : 'ring-1 ring-black/20'"
@@ -160,9 +181,9 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
             <ChevronDown :size="12" :class="{ 'rotate-180': expandedExpressions }" />
           </button>
         </div>
-        <div id="avatar-expression-options" class="grid grid-cols-3 gap-2 sm:grid-cols-4">
+        <div id="avatar-expression-options" class="grid grid-cols-[repeat(auto-fit,minmax(4.5rem,1fr))] gap-2">
           <button v-for="expression in expressions" :key="expression" type="button" :data-test="`avatar-expression-${expression}`"
-                  :aria-pressed="hasCharacter && selectedCharacter.expression === expression" class="flex min-w-0 flex-col items-center gap-1 rounded-lg p-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent"
+                  :aria-pressed="hasCharacter && selectedCharacter.expression === expression" class="flex min-h-11 min-w-0 flex-col items-center gap-1 rounded-lg p-2 transition-colors focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-0"
                   :class="choiceClass(hasCharacter && selectedCharacter.expression === expression)" @click="updateCharacter({ expression })">
             <BotAvatar :avatar="{ ...selectedCharacter, expression }" :size="28" static />
             <span class="w-full break-words text-center text-xs">{{ t(`bot.avatar.expressions.${expression}`) }}</span>
@@ -182,7 +203,7 @@ function updateCharacter(change: Partial<CharacterAvatarConfig>): void {
         <p class="mt-1.5 text-xs leading-relaxed text-fg-muted">{{ t('bot.avatar.motion.hint') }}</p>
       </div>
       <button type="button" data-test="avatar-reset" :disabled="!modelValue"
-              class="flex items-center gap-1.5 rounded-lg px-1 py-1 text-xs text-fg-muted transition-colors hover:text-fg disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-accent"
+              class="flex min-h-11 items-center gap-1.5 rounded-lg px-1 py-1 text-xs text-fg-muted transition-colors hover:text-fg disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none sm:min-h-0"
               @click="emit('update:modelValue', undefined)">
         <RotateCcw :size="13" /> {{ t('bot.avatar.restoreDefault') }}
       </button>
