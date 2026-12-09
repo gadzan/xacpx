@@ -111,6 +111,16 @@ const markerStyle = computed(() => ({
 
 const fallbackIconSize = computed(() => Math.round(props.size * 0.44));
 
+/** Every caller-known member name, including the ones whose cells overflow or
+ *  are disabled, so hovering the collage never hides a teammate. */
+const memberNames = computed(() => props.bots
+  .map((bot) => bot.name?.trim() || bot.id)
+  .filter((name) => name.length > 0));
+const memberTitle = computed(() => {
+  const names = memberNames.value.join(" · ");
+  return names ? `${props.name} · ${names}` : props.name;
+});
+
 const label = computed(() => {
   const count = t("group.header.members", props.totalCount);
   const disabled = props.disabledCount > 0 ? t("group.avatar.disabled", { count: props.disabledCount }) : "";
@@ -124,6 +134,7 @@ const label = computed(() => {
     :style="containerStyle"
     :role="decorative ? undefined : 'img'"
     :aria-label="decorative ? undefined : label"
+    :title="decorative ? undefined : memberTitle"
     :aria-hidden="decorative ? 'true' : undefined"
     data-test="group-avatar-stack"
   >
@@ -171,4 +182,18 @@ const label = computed(() => {
 /* The outline takes the colour of the backdrop it sits on. The caller
    overrides it for a different backdrop. */
 .group-avatar-stack { --avatar-ring: rgb(var(--c-bg)); }
+.group-avatar-more {
+  min-width: 1.45em;
+  padding: 0.12em 0.2em;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 82%, var(--bg));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  color: var(--fg);
+  line-height: 1;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .group-avatar-item, .group-avatar-more { transition: none; }
+}
 </style>
