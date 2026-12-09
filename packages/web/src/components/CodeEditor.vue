@@ -119,6 +119,19 @@ function syncPosition(state: EditorState): void {
   cursorColumn.value = head - line.from + 1;
 }
 
+/** CodeMirror skips its own DOM handlers while a composition is open, so the editor never
+ *  sees Cmd/Ctrl+S during IME input — and that keydown then travels on to the window save
+ *  shortcut that owns the file. Catch it above the editor (capture phase, before both the
+ *  content DOM and any window-level bubble listener) and stand down for that one key. */
+function onWindowKeydown(event: KeyboardEvent): void {
+  const legacy = event as KeyboardEvent & { keyCode?: number };
+  if (!composing && !event.isComposing && legacy.keyCode !== 229) return;
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+  if (event.key.toLowerCase() !== "s") return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 function scrollToLine(line: number): void {
   if (!view) return;
   const lineNumber = Math.min(Math.max(Math.floor(line), 1), view.state.doc.lines);
@@ -157,6 +170,9 @@ onMounted(() => {
   });
   syncPosition(view.state);
   if (props.line != null) void nextTick(() => scrollToLine(props.line!));
+  // Capture: run before the editor's own handlers and before anything listening on
+  // window in the bubble phase (the file viewer's save shortcut).
+  window.addEventListener("keydown", onWindowKeydown, { capture: true });
 });
 
 watch(() => props.modelValue, (value) => {
@@ -186,6 +202,7 @@ watch(() => props.lineRev, () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onWindowKeydown, { capture: true });
   if (flashTimer) clearTimeout(flashTimer);
   composing = false;
   view?.destroy();
