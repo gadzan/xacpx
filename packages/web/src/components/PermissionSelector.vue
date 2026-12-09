@@ -22,8 +22,11 @@ const OPTIONS: readonly PermissionOption[] = [
     icon: Hand,
     labelZh: "默认权限",
     labelEn: "Default permissions",
-    descZh: "按 Agent 自己的默认方式工作；它请求权限时由你确认。",
-    descEn: "Work in the Agent's default way; ask you to confirm permission requests.",
+    // What this tier actually means on a host whose default is approve-all: reads go
+    // through on their own, writes and commands are the ones you sign off on. Never
+    // promise a confirmation the host policy does not ask for.
+    descZh: "读取自动放行；写文件与执行命令前由你确认。",
+    descEn: "Reads go through automatically; you confirm writes and commands before they run.",
   },
   {
     id: "acceptEdits",
@@ -80,21 +83,29 @@ const current = computed(() =>
   OPTIONS.find((option) => option.id === props.modelValue) ?? OPTIONS[0]!,
 );
 
+/** When no thread override is stored the trigger only states the fact — this thread
+ *  follows the machine policy — and makes no promise about what that policy asks for. */
 const inheritedCopy = computed(() => zh.value
-  ? { label: "默认权限（跟随本机策略）", description: "未单独设置；按本机实际策略工作，需要时会请求确认。" }
-  : { label: "Default permissions (follows this machine)", description: "No override is set; the machine policy decides and asks when needed." });
+  ? { label: "默认权限（跟随本机策略）", description: "本会话未单独设置，按这台机器的策略执行。" }
+  : { label: "Default permissions (follows this machine)", description: "No override for this session; the machine policy applies." });
 
+/** The inherited marker stays on the label (it is a fact about this session), but the
+ *  description is always the tier's own meaning — the menu must never describe the
+ *  default tier in terms of "following the machine". */
 function labelOf(option: PermissionOption): string {
   if (props.inherited && option.id === "default") return inheritedCopy.value.label;
   return zh.value ? option.labelZh : option.labelEn;
 }
 
 function descriptionOf(option: PermissionOption): string {
-  if (props.inherited && option.id === "default") return inheritedCopy.value.description;
   return zh.value ? option.descZh : option.descEn;
 }
 
-const triggerTitle = computed(() => `${labelOf(current.value)} — ${descriptionOf(current.value)}`);
+/** Trigger wording: in the inherited state the control itself says "follows this
+ *  machine" and states only that fact — no promise about what that policy asks for. */
+const isInheritedDefault = computed(() => props.inherited && current.value.id === "default");
+const triggerLabel = computed(() => (isInheritedDefault.value ? inheritedCopy.value.label : labelOf(current.value)));
+const triggerTitle = computed(() => `${triggerLabel.value} — ${isInheritedDefault.value ? inheritedCopy.value.description : descriptionOf(current.value)}`);
 const listAriaLabel = computed(() => (zh.value ? "选择权限模式" : "Permission mode"));
 
 let releaseLayer: (() => void) | null = null;
@@ -210,7 +221,7 @@ onBeforeUnmount(() => {
       :disabled="disabled || busy"
       :aria-expanded="open && !disabled && !busy"
       aria-haspopup="listbox"
-      :aria-label="`${listAriaLabel}: ${labelOf(current)}`"
+      :aria-label="`${listAriaLabel}: ${triggerLabel}`"
       :title="triggerTitle"
       @click="toggleMenu"
     >
@@ -330,6 +341,20 @@ onBeforeUnmount(() => {
 
 .perm-trigger.is-busy {
   opacity: 0.7;
+}
+
+/* "Follows this machine" must be legible without reading the tooltip: a dashed ring
+   instead of the plain hairline an explicit session override gets. Quiet, but it
+   separates inherited state from a tier this session actually chose. */
+.perm-trigger.is-inherited {
+  border-style: dashed;
+  border-color: var(--hairline-strong);
+  color: var(--fg);
+}
+
+.perm-trigger.is-inherited:hover:not(:disabled),
+.perm-trigger.is-inherited.is-open {
+  border-color: var(--fg-muted);
 }
 
 .perm-popover {
