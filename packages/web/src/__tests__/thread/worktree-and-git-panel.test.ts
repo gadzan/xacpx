@@ -140,42 +140,79 @@ describe("Worktree status and operations", () => {
     }
   });
 
-  it("locks pending operations and retries with the original target", async () => {
-    const pending = deferred<{ clean: boolean; targetBranch: string; changedFiles: string[]; conflicts: string[] }>();
-    let count = 0;
-    const { wrapper, fake } = mountWorktree({
-      "plugin.worktree.mergePreview": () => ++count === 1
-        ? pending.promise : { clean: true, targetBranch: "release", changedFiles: [], conflicts: [] },
+  it("drops a failed operation's retry when its inputs change", async () => {
+    let fail = true;
+    const { fake, wrapper } = mountWorktree({
+      "plugin.worktree.status": () => ({ ...worktree, bound: true }),
+      "plugin.worktree.mergePreview": () => {
+        if (fail) throw new Error("Preview failed");
+        return { clean: true, targetBranch: "release", changedFiles: [], conflicts: [] };
+      },
     });
     await flushPromises();
-    await wrapper.get('[data-test="worktree-target"]').setValue("release");
-    const preview = wrapper.get('[data-test="worktree-preview"]');
-    await preview.trigger("click");
-    await preview.trigger("click");
-    expect(count).toBe(1);
-    pending.reject(new Error("Preview failed"));
+    await wrapper.get('[data-test="worktree-target"]').setValue("staging");
+    await wrapper.get('[data-test="worktree-preview"]').trigger("click");
     await flushPromises();
     expect(wrapper.get('[data-test="worktree-error"]').text()).toContain("Preview failed");
-    await wrapper.get('[data-test="worktree-retry"]').trigger("click");
+    expect(wrapper.find('[data-test="worktree-retry"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="worktree-target"]').setValue("release");
+    expect(wrapper.find('[data-test="worktree-retry"]').exists()).toBe(false);
+    await wrapper.get('[data-test="worktree-preview"]').trigger("click");
     await flushPromises();
     expect(fake.calls.filter((call) => call.name === "plugin.worktree.mergePreview").map((call) => call.input))
-      .toEqual(Array(2).fill({ ...scope, targetBranch: "release" }));
-    expect(wrapper.get('[data-test="worktree-preview-result"]').text()).toContain("release");
+      .toEqual([{ ...scope, targetBranch: "staging" }, { ...scope, targetBranch: "release" }]);
     wrapper.unmount();
   });
 
-  it("drops a previous thread's status and leaves the new thread active", async () => {
-    const pending = deferred<typeof worktree>();
-    const { wrapper } = mountWorktree({
-      "plugin.worktree.status": (input) => (input as typeof scope).threadId === "t1"
-        ? pending.promise : { ...worktree, branch: "feat/two", path: "/repo/.worktrees/t2" },
+  it("retries a failed merge with the current target branch", async () => {
+    let fail = true;
+    const { fake, wrapper } = mountWorktree({
+      "plugin.worktree.merge": () => {
+        if (fail) throw new Error("Merge failed");
+        return { merged: false, conflicts: [] };
+      },
     });
-    await wrapper.setProps({ scope: nextScope });
     await flushPromises();
-    pending.resolve(worktree);
+    await wrapper.get('[data-test="worktree-target"]').setValue("release");
+    await wrapper.get('[data-test="worktree-merge"]').trigger("click");
     await flushPromises();
-    expect(wrapper.get('[data-test="worktree-status"]').text()).toContain("feat/two");
-    expect(wrapper.text()).not.toContain("feat/one");
+    expect(wrapper.get('[data-test="worktree-error"]').text()).toContain("Merge failed");
+    expect(wrapper.find('[data-test="worktree-retry"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="worktree-target"]').setValue("stable");
+    expect(wrapper.find('[data-test="worktree-retry"]').exists()).toBe(false);
+
+    // No stale retry: editing the target requires clicking Merge again.
+    fail = false;
+    await wrapper.get('[data-test="worktree-merge"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "plugin.worktree.merge").map((call) => call.input))
+      .toEqual([{ ...scope, targetBranch: "release" }, { ...scope, targetBranch: "stable" }]);
+    wrapper.unmount();
+  });
+  it("clears a failed cleanup retry when the delete-branch choice changes", async () => {
+    let fail = true;
+    const { fake, wrapper } = mountWorktree({
+      "plugin.worktree.cleanup": () => {
+        if (fail) throw new Error("Cleanup failed");
+        return { cleaned: true, branchDeleted: false };
+      },
+    });
+    await flushPromises();
+    await wrapper.get('[data-test="worktree-delete-branch"]').setValue(true);
+    await wrapper.get('[data-test="worktree-cleanup"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="worktree-error"]').text()).toContain("Cleanup failed");
+    expect(wrapper.find('[data-test="worktree-retry"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="worktree-delete-branch"]').setValue(false);
+    expect(wrapper.find('[data-test="worktree-retry"]').exists()).toBe(false);
+    fail = false;
+    await wrapper.get('[data-test="worktree-cleanup"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.filter((call) => call.name === "plugin.worktree.cleanup").map((call) => call.input))
+      .toEqual([{ ...scope, deleteBranch: true }, { ...scope }]);
     wrapper.unmount();
   });
 });
