@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronsDownUp,
   ChevronsUpDown,
+  Hourglass,
   LoaderCircle,
   Network,
   RotateCcw,
@@ -41,18 +42,20 @@ const emit = defineEmits<{
 }>();
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
-type StatusFilter = "all" | "running" | "failed" | "done";
+type StatusFilter = "all" | "running" | "queued" | "failed" | "done";
 const zh = () => resolveThreadLocale(props.locale) === "zh";
 const copy = {
   summary: (agents: number, steps: number) => (zh()
     ? `${agents} 个 Subagent · ${steps} 步`
     : `${agents} subagent${agents === 1 ? "" : "s"} · ${steps} step${steps === 1 ? "" : "s"}`),
   statusRunning: () => (zh() ? "进行中" : "Running"),
+  statusQueued: () => (zh() ? "排队中" : "Queued"),
   statusFailed: () => (zh() ? "有失败" : "Has failures"),
   statusDone: () => (zh() ? "已完成" : "Completed"),
   statusIdle: () => (zh() ? "已记录" : "Recorded"),
   filterAll: () => (zh() ? "全部" : "All"),
   filterRunning: () => (zh() ? "进行中" : "Running"),
+  filterQueued: () => (zh() ? "排队中" : "Queued"),
   filterFailed: () => (zh() ? "失败" : "Failed"),
   filterDone: () => (zh() ? "完成" : "Done"),
   expandAll: () => (zh() ? "展开全部步骤" : "Expand all steps"),
@@ -69,6 +72,7 @@ const loading = ref(false);
 const unavailable = ref(false);
 const error = ref<string | null>(null);
 const filter = ref<StatusFilter>("all");
+const expandedStepIds = ref(new Set<string>());
 let epoch = 0;
 let disposed = false;
 
@@ -77,9 +81,10 @@ const ordered = computed(() => subagents.value
   .sort((left, right) => left.subagent.depth - right.subagent.depth || left.index - right.index)
   .map((entry) => entry.subagent));
 
-function statusKind(status: string): "running" | "failed" | "done" | "other" {
+function statusKind(status: string): "running" | "queued" | "failed" | "done" | "other" {
   const value = status.toLowerCase();
-  if (value === "running" || value === "pending" || value === "queued") return "running";
+  if (value === "running") return "running";
+  if (value === "pending" || value === "queued") return "queued";
   if (value === "failed" || value === "error") return "failed";
   if (value === "done" || value === "completed" || value === "success") return "done";
   // Cancelled / unknown states stay visible in "All" but are never counted as Done.
@@ -87,7 +92,7 @@ function statusKind(status: string): "running" | "failed" | "done" | "other" {
 }
 
 const counts = computed(() => {
-  const out = { all: ordered.value.length, running: 0, failed: 0, done: 0, other: 0 };
+  const out = { all: ordered.value.length, running: 0, queued: 0, failed: 0, done: 0, other: 0 };
   for (const subagent of ordered.value) out[statusKind(subagent.status)] += 1;
   return out;
 });
@@ -98,23 +103,27 @@ const filtered = computed(() => filter.value === "all"
 
 const stepCount = computed(() => ordered.value.reduce((total, subagent) => total + subagent.steps.length, 0));
 
-/** Overall tone: anything still running owns the header, then failures, then completion; a
- *  run with only cancelled/unknown children reads as "recorded", not as a success. */
-const overall = computed<"running" | "failed" | "done" | "idle">(() => {
+/** Overall tone: anything still running owns the header, then failures, then queued
+ *  work, then completion; a run with only cancelled/unknown children reads as
+ *  "recorded", not as a success. */
+const overall = computed<"running" | "queued" | "failed" | "done" | "idle">(() => {
   if (!ordered.value.length) return "idle";
   if (counts.value.running > 0) return "running";
   if (counts.value.failed > 0) return "failed";
+  if (counts.value.queued > 0) return "queued";
   if (counts.value.done === ordered.value.length) return "done";
   return "idle";
 });
 const overallLabel = computed(() => ({
   running: copy.statusRunning,
+  queued: copy.statusQueued,
   failed: copy.statusFailed,
   done: copy.statusDone,
   idle: copy.statusIdle,
 })[overall.value]());
 const overallIcon = computed(() => ({
   running: LoaderCircle,
+  queued: Hourglass,
   failed: AlertCircle,
   done: CheckCircle2,
   idle: Network,
@@ -130,6 +139,7 @@ const duration = computed(() => {
 const filterOptions = computed(() => [
   { key: "all" as const, label: copy.filterAll(), count: counts.value.all },
   { key: "running" as const, label: copy.filterRunning(), count: counts.value.running },
+  { key: "queued" as const, label: copy.filterQueued(), count: counts.value.queued },
   { key: "failed" as const, label: copy.filterFailed(), count: counts.value.failed },
   { key: "done" as const, label: copy.filterDone(), count: counts.value.done },
   // A filter nobody can hit is noise: only offer the buckets that exist right now.
@@ -141,6 +151,7 @@ async function load(): Promise<void> {
   subagents.value = [];
   sessions.value = [];
   filter.value = "all";
+  expandedStepIds.value = new Set();
   error.value = null;
   unavailable.value = false;
   loading.value = true;
@@ -188,7 +199,7 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.shiftKey && (active === first || !el.contains(active))) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && active === last) {
+  } else if (!event.shiftKey && (active === last || !el.contains(active))) {
     event.preventDefault();
     first.focus();
   }
@@ -221,11 +232,42 @@ function deactivate(): void {
 }
 
 function setAllSteps(open: boolean): void {
-  dialogEl.value
-    ?.querySelector("[data-test='subagent-tree']")
-    ?.querySelectorAll("details")
-    .forEach((details) => { details.open = open; });
+  if (open) {
+    const ids = new Set<string>();
+    for (const subagent of ordered.value) {
+      for (const step of subagent.steps) ids.add(step.toolCallId);
+    }
+    expandedStepIds.value = ids;
+  } else {
+    expandedStepIds.value = new Set();
+  }
+  applyExpandedStepState();
 }
+
+const STEP_TEST_PREFIX = "subagent-step-";
+function stepIdOf(details: HTMLDetailsElement): string | null {
+  return details.closest<HTMLElement>(`[data-test^='${STEP_TEST_PREFIX}']`)?.getAttribute("data-test")?.slice(STEP_TEST_PREFIX.length) ?? null;
+}
+function onStepToggle(event: Event): void {
+  const details = event.target;
+  if (!(details instanceof HTMLDetailsElement)) return;
+  const id = stepIdOf(details);
+  if (!id) return;
+  if (details.open) expandedStepIds.value.add(id);
+  else expandedStepIds.value.delete(id);
+}
+/** The step cards stay a read-only child component, so their native <details> state
+ *  is reconciled from this reactive Set whenever filtering remounts a card. */
+function applyExpandedStepState(): void {
+  const tree = dialogEl.value?.querySelector<HTMLElement>("[data-test='subagent-tree']");
+  if (!tree) return;
+  tree.querySelectorAll<HTMLDetailsElement>("details").forEach((details) => {
+    details.addEventListener("toggle", onStepToggle);
+    const id = stepIdOf(details);
+    if (id) details.open = expandedStepIds.value.has(id);
+  });
+}
+watch(filtered, () => { void nextTick(applyExpandedStepState); }, { flush: "post" });
 
 watch(() => props.open, (open) => { if (open) activate(); else deactivate(); }, { immediate: true, flush: "post" });
 
@@ -240,6 +282,7 @@ watch(
       unavailable.value = false;
       error.value = null;
       filter.value = "all";
+      expandedStepIds.value = new Set();
       return;
     }
     void load();
@@ -395,6 +438,7 @@ onBeforeUnmount(() => {
 .subagent-turn { color: var(--fg-muted); font-family: var(--font-mono); font-size: 0.6875rem; }
 .subagent-overall { display: inline-flex; flex: none; align-items: center; gap: 0.1875rem; border-radius: 999px; padding: 0.0625rem 0.4375rem; font-size: 0.6875rem; line-height: 1.4; }
 .subagent-overall.is-running { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
+.subagent-overall.is-queued { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .subagent-overall.is-failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .subagent-overall.is-done { color: var(--success); background: color-mix(in srgb, var(--success) 11%, transparent); }
 .subagent-overall.is-idle { color: var(--fg-muted); background: var(--fill-strong); }
