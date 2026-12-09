@@ -40,6 +40,8 @@ const props = defineProps<{
   depth: number;
   /** Optional marker supplied by a tree host; also accepted on the entry itself. */
   gitStatus?: GitStatusValue;
+  /** Workspace-wide `relativePath -> code` map, forwarded through every child. */
+  gitStatuses?: Record<string, string>;
   /** Explicit copy locale; defaults to the active i18n locale like the rest of the tree. */
   locale?: string;
 }>();
@@ -63,10 +65,12 @@ const GIT_LABELS: Record<string, { en: string; zh: string; tone: string }> = {
   C: { en: "Copied", zh: "已复制", tone: "added" },
   U: { en: "Conflict", zh: "冲突", tone: "conflict" },
   "?": { en: "Untracked", zh: "未跟踪", tone: "untracked" },
-  "!": { en: "Conflict", zh: "冲突", tone: "conflict" },
+  "!": { en: "Ignored", zh: "已忽略", tone: "ignored" },
 };
 const gitMark = computed(() => {
-  const raw = props.gitStatus ?? (props.entry as FilesTreeEntry & { gitStatus?: GitStatusValue }).gitStatus;
+  const raw = props.gitStatus
+    ?? props.gitStatuses?.[props.entry.relativePath]
+    ?? (props.entry as FilesTreeEntry & { gitStatus?: GitStatusValue }).gitStatus;
   if (!raw) return null;
   const rawCode = typeof raw === "string" ? raw : [raw.code, raw.worktree, raw.index, raw.status].find((value) => value?.trim());
   const code = typeof rawCode === "string" ? rawCode.trim() : "";
@@ -232,7 +236,7 @@ defineExpose({ beginRename, closeMenu });
           @keydown.esc.prevent="cancelInline"
           @blur="cancelInline"
         />
-        <span v-if="gitMark" class="files-tree-git" :class="`is-${gitMark.tone}`" data-test="tree-git-status" role="img" :aria-label="gitMark.title" :title="gitMark.title">{{ gitMark.code }}</span>
+        <span v-if="gitMark" class="files-tree-git" :class="`is-${gitMark.tone}`" :data-status="gitMark.code" data-test="tree-git-status" role="img" :aria-label="gitMark.title" :title="gitMark.title">{{ gitMark.code }}</span>
         <span v-if="inline !== 'rename' && meta()" class="files-tree-size">{{ meta() }}</span>
       </button>
       <button
@@ -276,6 +280,7 @@ defineExpose({ beginRename, closeMenu });
         :files="files"
         :entry="child"
         :depth="depth + 1"
+        :git-statuses="props.gitStatuses"
         :locale="props.locale"
         @open-file="emit('open-file', $event)"
         @search-folder="emit('search-folder', $event)"
@@ -399,6 +404,8 @@ defineExpose({ beginRename, closeMenu });
 .files-tree-git.is-renamed { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .files-tree-git.is-untracked { background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--accent); }
 .files-tree-git.is-deleted, .files-tree-git.is-conflict { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+/* `!` is porcelain's ignored marker, not a conflict: muted, never danger. */
+.files-tree-git.is-ignored { background: transparent; color: var(--fg-muted); opacity: .52; }
 .files-tree-more {
   display: grid;
   place-items: center;

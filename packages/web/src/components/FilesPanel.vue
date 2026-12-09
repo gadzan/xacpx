@@ -84,7 +84,46 @@ const files = createWorkspaceFiles({
   includeHidden: () => showHidden.value,
 });
 
+interface WorkspaceGitFile {
+  path: string;
+  index?: string;
+  worktree?: string;
+  conflicted?: boolean;
+}
+
+interface WorkspaceGitStatus {
+  files?: WorkspaceGitFile[];
+  untracked?: string[];
+  conflicted?: string[];
+}
+
+/** One marker per changed path, using porcelain's working-tree letter first. */
+function gitStatusMap(status: WorkspaceGitStatus): Record<string, string> {
+  const map: Record<string, string> = {};
+  const normalize = (path: string) => path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  const set = (path: string, code: string) => {
+    const key = normalize(path);
+    if (!key || !code) return;
+    if (map[key] !== "U" || code === "U") map[key] = code;
+  };
+  for (const path of status.conflicted ?? []) set(path, "U");
+  for (const path of status.untracked ?? []) set(path, "?");
+  for (const file of status.files ?? []) {
+    if (file.conflicted) {
+      set(file.path, "U");
+      continue;
+    }
+    const index = (file.index ?? "").trim().charAt(0).toUpperCase();
+    const worktree = (file.worktree ?? "").trim().charAt(0).toUpperCase();
+    const code = worktree || index;
+    if (code) set(file.path, code);
+  }
+  return map;
+}
+
 const state = files.state;
+const gitStatuses = ref<Record<string, string>>({});
+let gitStatusRequest = 0;
 const rootEntries = computed(() => files.directoryEntries(""));
 const currentThread = computed(() => {
   if (!props.scope) return undefined;
@@ -351,10 +390,41 @@ function toggleHidden(): void {
   void files.refresh();
 }
 
+async function loadGitStatuses(): Promise<void> {
+  const target = props.scope ? workspaceTargetFor(props.store, props.scope) : null;
+  if (!target || !gitEnabled.value) {
+    gitStatusRequest += 1;
+    gitStatuses.value = {};
+    return;
+  }
+  const epoch = loadEpoch;
+  const scopeKey = currentScopeKey();
+  const account = props.store.accountEpoch();
+  const request = ++gitStatusRequest;
+  try {
+    const status = await props.store.rpc<WorkspaceGitStatus>("plugin.git.status", {
+      instanceId: target.instanceId,
+      workspaceId: target.workspace,
+    });
+    const current = props.scope ? workspaceTargetFor(props.store, props.scope) : null;
+    if (request !== gitStatusRequest || disposed || epoch !== loadEpoch || !gitEnabled.value
+      || scopeKey !== currentScopeKey() || account !== props.store.accountEpoch()
+      || !current || current.instanceId !== target.instanceId || current.workspace !== target.workspace
+      || current.cwd !== target.cwd) return;
+    gitStatuses.value = gitStatusMap(status);
+  } catch {
+    if (request === gitStatusRequest && !disposed && epoch === loadEpoch
+      && scopeKey === currentScopeKey() && account === props.store.accountEpoch()) {
+      gitStatuses.value = {};
+    }
+  }
+}
+
 async function refresh(): Promise<void> {
   if (disposed || !hasTarget.value || !filesEnabled.value) return;
   const epoch = loadEpoch;
   const scopeKey = currentScopeKey();
+  void loadGitStatuses();
   await files.refresh();
   if (epoch !== loadEpoch || scopeKey !== currentScopeKey()) return;
 }
@@ -363,7 +433,10 @@ async function enableFiles(): Promise<void> {
   try {
     await props.store.setPlugin("plugin-files-explorer", true);
     await nextTick();
-    if (!disposed && hasTarget.value) await files.refresh();
+    if (!disposed && hasTarget.value) {
+      void loadGitStatuses();
+      await files.refresh();
+    }
   } catch { /* the disabled state remains visible */ }
 }
 
@@ -399,9 +472,11 @@ function hitLine(hit: FilesSearchHit): string {
 watch(showHidden, (value) => writeFlag("xacpx.files.showHidden", value));
 
 watch(
-  () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace()] as const,
+  () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace(), gitEnabled] as const,
   async ([instanceId, threadId]) => {
     const epoch = ++loadEpoch;
+    gitStatusRequest += 1;
+    gitStatuses.value = {};
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = undefined;
     files.reset();
@@ -412,6 +487,7 @@ watch(
     await ensureWorkspaces(epoch);
     if (disposed || epoch !== loadEpoch || props.scope?.instanceId !== instanceId || props.scope?.threadId !== threadId) return;
     if (!workspace.value || !filesEnabled.value) return;
+    void loadGitStatuses();
     await files.loadTree();
   },
   { immediate: true },
@@ -431,6 +507,7 @@ watch([() => state.hits, () => state.matches], () => { visibleCount.value = 20; 
 watch(tab, () => {
   rootMenuOpen.value = false;
   cancelRootCreate();
+  if (tab.value === "files" && hasTarget.value && filesEnabled.value) void loadGitStatuses();
 });
 
 onMounted(() => {
@@ -684,6 +761,7 @@ onBeforeUnmount(() => {
             :files="files"
             :entry="entry"
             :depth="0"
+            :git-statuses="gitStatuses"
             @open-file="openResult"
             @search-folder="useFolderScope"
             @renamed="(from, to) => emit('renamed-path', { from, to })"
