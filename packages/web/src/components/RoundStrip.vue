@@ -139,7 +139,9 @@ async function refresh(): Promise<void> {
       state.value = deriveFromEvents() ?? deriveFromQueue();
     }
   } catch {
-    if (current === epoch) state.value = deriveFromEvents() ?? deriveFromQueue();
+    if (current === epoch && !disposed && accountEpoch === props.store.accountEpoch()) {
+      state.value = deriveFromEvents() ?? deriveFromQueue();
+    }
   }
 }
 
@@ -239,7 +241,8 @@ function memberStatusLabel(member: RoundMemberState): string {
     : status === "completed" ? (zh ? "已完成" : "Done")
       : status === "cancelled" ? (zh ? "已取消" : "Cancelled")
         : status === "failed" ? (zh ? "失败" : "Failed")
-          : (zh ? "等待中" : "Waiting");
+          : status === "indeterminate" ? (zh ? "状态未知" : "Unknown")
+            : (zh ? "等待中" : "Waiting");
 }
 const progress = computed(() => {
   const current = state.value;
@@ -247,7 +250,20 @@ const progress = computed(() => {
   const round = current.currentRound ? Math.max(1, current.currentRound) : current.state === "completed" ? current.rounds : 1;
   return `${round}/${current.rounds}`;
 });
-const memberStates = computed(() => state.value?.members ?? []);
+const memberStates = computed(() => {
+  const current = state.value;
+  const raw = current?.members ?? [];
+  if (!raw.length) return [];
+  const activeRound = current?.currentRound;
+  if (typeof activeRound === "number") {
+    const inRound = raw.filter((member) => member.round === activeRound);
+    if (inRound.length) return inRound;
+  }
+  const hasRounds = raw.some((member) => typeof member.round === "number");
+  if (!hasRounds) return raw;
+  const maxRound = Math.max(...raw.map((member) => member.round ?? 0));
+  return raw.filter((member) => (member.round ?? 0) === maxRound);
+});
 const botTitles = computed(() => new Map(props.store.threadsForKinds(props.scope.instanceId, ["direct"])
   .filter((thread) => typeof thread.profileId === "string")
   .map((thread) => [thread.profileId!, thread.title || thread.profileId!])));
@@ -300,7 +316,7 @@ const overrideContext = computed(() => ({
     <ul v-if="memberStates.length" class="round-strip-members">
       <li
         v-for="(member, index) in memberStates"
-        :key="member.participantId ?? member.profileId ?? member.name ?? index"
+        :key="`${member.round ?? 0}:${member.memberId ?? member.participantId ?? member.profileId ?? member.name ?? index}`"
         class="round-strip-member"
         :data-state="memberStatus(member)"
       ><Sparkles v-if="memberStatus(member) === 'running'" :size="11" class="round-strip-member-icon" aria-hidden="true" /><span class="round-strip-member-name">{{ resolvedMemberLabel(member) }}</span><small>{{ memberStatusLabel(member) }}</small></li>
@@ -325,7 +341,8 @@ const overrideContext = computed(() => ({
 .round-strip-member[data-state="running"] { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
 .round-strip-member[data-state="completed"] { background: color-mix(in srgb, var(--success, #2f855a) 12%, transparent); color: var(--success, #276749); }
 .round-strip-member[data-state="cancelled"] { opacity: 0.65; }
-.round-strip-member[data-state="failed"] { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
+.round-strip-member[data-state="failed"],
+.round-strip-member[data-state="indeterminate"] { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
 @keyframes round-breathe { 50% { opacity: 0.45; } }
 @media (max-width: 600px) { .round-strip { padding-inline: 0.75rem; } }
 @media (prefers-reduced-motion: reduce) { .round-strip-icon.is-running, .round-strip-member-icon { animation: none; } }

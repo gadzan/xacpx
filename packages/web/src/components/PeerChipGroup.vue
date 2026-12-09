@@ -25,7 +25,7 @@ const hidden = computed(() => props.members.length - visible.value.length + (pro
 const running = computed(() => new Set(props.runningIds ?? []));
 const online = computed(() => props.onlineIds ? new Set(props.onlineIds) : null);
 let pressTimer: ReturnType<typeof setTimeout> | null = null;
-let suppressClick = false;
+let suppressedMemberId: string | null = null;
 
 function cancelPress(): void {
   if (pressTimer) clearTimeout(pressTimer);
@@ -33,22 +33,25 @@ function cancelPress(): void {
 }
 function startPress(member: AvatarMember): void {
   cancelPress();
+  suppressedMemberId = null;
   pressTimer = setTimeout(() => {
     pressTimer = null;
-    suppressClick = true;
+    suppressedMemberId = member.id;
     emit("inspect", member);
   }, 450);
 }
 function mention(member: AvatarMember): void {
-  if (suppressClick) {
-    suppressClick = false;
+  if (suppressedMemberId === member.id) {
+    suppressedMemberId = null;
     return;
   }
+  suppressedMemberId = null;
   if (member.enabled === false) return;
   emit("mention", member);
 }
 function inspect(member: AvatarMember): void {
   cancelPress();
+  suppressedMemberId = null;
   emit("inspect", member);
 }
 onBeforeUnmount(cancelPress);

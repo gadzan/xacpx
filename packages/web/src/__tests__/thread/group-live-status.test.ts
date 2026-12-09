@@ -105,8 +105,50 @@ describe("group live status", () => {
     await wrapper.get('[data-test="peer-chip-speaker"]').trigger("click");
     expect(wrapper.emitted("inspect")).toHaveLength(2);
     expect(wrapper.emitted("mention")).toHaveLength(1);
+    // Long-pressing speaker without a following click on speaker must not swallow the first click on another member.
+    await wrapper.get('[data-test="peer-chip-speaker"]').trigger("pointerdown");
+    await vi.advanceTimersByTimeAsync(450);
+    await wrapper.get('[data-test="peer-chip-speaker"]').trigger("pointerup");
+    await wrapper.get('[data-test="peer-chip-lead"]').trigger("click");
+    expect(wrapper.emitted("mention")).toHaveLength(2);
+    expect(wrapper.emitted("mention")?.[1]?.[0]).toMatchObject({ id: "lead" });
     await wrapper.get('[data-test="peer-chip-disabled"]').trigger("click");
-    expect(wrapper.emitted("mention")).toHaveLength(1);
+    expect(wrapper.emitted("mention")).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("shows only current-round member entries in multi-round roundtables and labels indeterminate distinctly", async () => {
+    const scope = { instanceId: "i1", threadId: "g-multi" };
+    const thread = makeThread({ id: "g-multi", kind: "group", title: "Crew", settings: { roundtable: { enabled: true, rounds: 2 } } });
+    const fake = fakeClient({
+      "plugin.groups.roundState": () => ({
+        roundtable: true,
+        rounds: 2,
+        currentRound: 2,
+        state: "running",
+        turnId: "turn-2",
+        members: [
+          { memberId: "m1", name: "Ada", round: 1, status: "completed" },
+          { memberId: "m2", name: "Ben", round: 1, status: "completed" },
+          { memberId: "m1", name: "Ada", round: 2, status: "running" },
+          { memberId: "m2", name: "Ben", round: 2, status: "indeterminate" },
+        ],
+      }),
+    });
+    const store = createThreadEngine(fake.client);
+    store.ensurePane(scope);
+    store.pane(scope)!.thread = thread;
+    const wrapper = mount(RoundStrip, { props: { scope, store, thread, locale: "en" } });
+    await flushPromises();
+
+    const chips = wrapper.findAll(".round-strip-member");
+    expect(chips).toHaveLength(2);
+    expect(chips.map((c) => c.attributes("data-state"))).toEqual(["running", "indeterminate"]);
+    expect(chips[0]!.text()).toContain("Ada");
+    expect(chips[0]!.text()).toContain("Speaking");
+    expect(chips[1]!.text()).toContain("Ben");
+    expect(chips[1]!.text()).toContain("Unknown");
+    expect(chips[1]!.text()).not.toContain("Waiting");
     wrapper.unmount();
   });
 });
