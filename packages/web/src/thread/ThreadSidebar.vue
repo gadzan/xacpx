@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Archive, ChevronRight, FolderTree, Plus, RefreshCw, Search } from "lucide-vue-next";
+import { Archive, ChevronRight, FolderTree, LayoutGrid, LayoutList, Plus, RefreshCw, Search } from "lucide-vue-next";
 import type { Thread, ThreadEvent, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { useThreadStore } from "./store";
@@ -9,9 +9,9 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import PluginSlot from "./PluginSlot.vue";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName, ensureInstanceNames } from "./instance-name";
-import { avatarForThread, threadAvatarMembers } from "../lib/bot-avatar-state";
+import { avatarForThread, threadAvatarMembers, threadSettings } from "../lib/bot-avatar-state";
 import { botDisabled, setBotDisabled } from "../lib/bot-group-api";
-import { loadPinnedThreads, loadReadSequences, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY } from "../lib/sidebar-prefs";
+import { loadBotsViewMode, loadPinnedThreads, loadReadSequences, saveBotsViewMode, savePinnedThreads, saveReadSequences, threadPinKey, THREAD_BOTS_VIEW_STORAGE_KEY, THREAD_PINS_STORAGE_KEY, THREAD_READ_SEQUENCES_STORAGE_KEY, type SidebarBotViewMode } from "../lib/sidebar-prefs";
 import ThreadSidebarRow from "../components/ThreadSidebarRow.vue";
 import BrandLogo from "../components/BrandLogo.vue";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
@@ -60,6 +60,7 @@ const expanded = ref<Record<string, boolean>>({});
 const groupExpanded = ref<Record<string, boolean>>({});
 const archiveExpanded = ref<Record<string, boolean>>({});
 const disabledExpanded = ref<Record<string, boolean>>({});
+const botViewMode = ref<SidebarBotViewMode>(loadBotsViewMode());
 const removalFor = ref<RemovalTarget | null>(null);
 const restoringKey = ref<string | null>(null);
 const renamingKey = ref<string | null>(null);
@@ -316,6 +317,30 @@ function activeBotChain(instanceId: string): Set<string> {
 function enabledBotEntries(instanceId: string): BotEntry[] {
   const chain = activeBotChain(instanceId);
   return botEntries(instanceId).filter((entry) => !entry.disabled || chain.has(entry.thread.id));
+}
+
+/** Grid view is a roster of teammates, so nested Topics stay in list view. */
+function visibleBotEntries(instanceId: string): BotEntry[] {
+  const entries = enabledBotEntries(instanceId);
+  if (botViewMode.value === "list") return entries;
+  return entries.filter((entry) => entry.thread.kind === "direct" || entry.thread.kind === "group");
+}
+
+function chooseBotView(mode: SidebarBotViewMode): void {
+  botViewMode.value = mode;
+  saveBotsViewMode(mode);
+}
+
+function botViewLabel(mode: SidebarBotViewMode): string {
+  if (resolveThreadLocale(props.locale) === "zh") return mode === "grid" ? "网格视图" : "列表视图";
+  return mode === "grid" ? "Grid view" : "List view";
+}
+
+function botSubtitle(instanceId: string, thread: Thread): string | undefined {
+  if (thread.kind !== "direct") return undefined;
+  if (isRunning(instanceId, thread)) return undefined;
+  const persona = threadSettings(thread, threadEvents(instanceId, thread)).persona;
+  return typeof persona === "string" ? persona.trim() || undefined : undefined;
 }
 
 function disabledBotEntries(instanceId: string): BotEntry[] {
@@ -636,6 +661,7 @@ watch(activePaneSequence, () => {
 function onStorage(event: StorageEvent): void {
   if (event.key === THREAD_PINS_STORAGE_KEY) pinned.value = loadPinnedThreads();
   else if (event.key === THREAD_READ_SEQUENCES_STORAGE_KEY) readSequences.value = loadReadSequences();
+  else if (event.key === THREAD_BOTS_VIEW_STORAGE_KEY) botViewMode.value = loadBotsViewMode();
 }
 
 onMounted(() => {
@@ -707,6 +733,27 @@ defineExpose({ refresh });
         </button>
       </nav>
       </PluginSlot>
+
+      <div v-if="navMode === 'bots'" class="thread-sidebar-view-controls" data-test="sidebar-bots-view-toggle">
+        <button
+          type="button"
+          data-test="sidebar-bots-view-list"
+          :class="{ active: botViewMode === 'list' }"
+          :aria-pressed="botViewMode === 'list'"
+          :aria-label="botViewLabel('list')"
+          :title="botViewLabel('list')"
+          @click="chooseBotView('list')"
+        ><LayoutList :size="13" /></button>
+        <button
+          type="button"
+          data-test="sidebar-bots-view-grid"
+          :class="{ active: botViewMode === 'grid' }"
+          :aria-pressed="botViewMode === 'grid'"
+          :aria-label="botViewLabel('grid')"
+          :title="botViewLabel('grid')"
+          @click="chooseBotView('grid')"
+        ><LayoutGrid :size="13" /></button>
+      </div>
 
       <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
       <div v-if="instanceIds.length === 0 && !loading" class="thread-sidebar-empty" data-test="thread-sidebar-empty">
@@ -885,13 +932,16 @@ defineExpose({ refresh });
               <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
               <p v-else-if="!enabledBotEntries(instanceId).length && !disabledRootCount(instanceId)" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
               <p v-else-if="!enabledBotEntries(instanceId).length" class="thread-instance-empty" data-test="all-bots-disabled">{{ t('allBotsDisabled') }}</p>
-              <ul class="thread-list">
+              <p v-else-if="botViewMode === 'grid' && !visibleBotEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
+              <ul class="thread-list" :class="{ 'thread-bot-grid': botViewMode === 'grid' }" :data-test="botViewMode === 'grid' ? 'bots-grid' : undefined">
                 <ThreadSidebarRow
-                  v-for="entry in enabledBotEntries(instanceId)"
+                  v-for="entry in visibleBotEntries(instanceId)"
                   :key="entry.thread.id"
                   :instance-id="instanceId"
                   :thread="entry.thread"
                   :store="store"
+                  :layout="botViewMode"
+                  :subtitle="botSubtitle(instanceId, entry.thread)"
                   :active="isActive(instanceId, entry.thread)"
                   :pinned="isPinned(instanceId, entry.thread)"
                   :depth="entry.depth"
@@ -1108,6 +1158,35 @@ defineExpose({ refresh });
   color: var(--fg);
   box-shadow: var(--shadow-select);
 }
+.thread-sidebar-view-controls {
+  display: flex;
+  align-self: flex-end;
+  gap: 0.0625rem;
+  margin: -0.25rem 0.5rem 0.25rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  padding: 0.125rem;
+}
+.thread-sidebar-view-controls button {
+  display: inline-grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.375rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.thread-sidebar-view-controls button:hover { color: var(--fg); }
+.thread-sidebar-view-controls button.active {
+  background: var(--raised);
+  color: var(--fg);
+  box-shadow: var(--shadow-select);
+}
 .thread-sidebar-tab-count,
 .thread-instance-count {
   flex: none;
@@ -1259,6 +1338,12 @@ defineExpose({ refresh });
 }
 .thread-archive-toggle:hover { background: var(--fill-hover); color: var(--fg); }
 .thread-list { list-style: none; margin: 0; padding: 0; }
+.thread-bot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
+  gap: 0.125rem;
+  padding: 0.125rem 0.0625rem;
+}
 .thread-load-more {
   display: block;
   width: calc(100% - 0.5rem);
@@ -1335,6 +1420,12 @@ defineExpose({ refresh });
     padding: 0.5rem 0.5rem;
     font-size: 0.8125rem;
   }
+  .thread-sidebar-view-controls { margin-top: -0.25rem; }
+  .thread-sidebar-view-controls button {
+    width: 2rem;
+    height: 1.875rem;
+  }
+  .thread-bot-grid { grid-template-columns: repeat(auto-fill, minmax(4.75rem, 1fr)); }
   .thread-instance-toggle {
     min-height: 2.5rem;
     font-size: 0.75rem;
@@ -1350,6 +1441,7 @@ defineExpose({ refresh });
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-instance-chevron, .thread-sidebar-tabs button { transition: none; }
+  .thread-sidebar-view-controls button { transition: none; }
   .spinning { animation: none; }
 }
 </style>

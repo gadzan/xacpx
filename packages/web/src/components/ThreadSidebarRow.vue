@@ -32,6 +32,10 @@ const props = defineProps<{
   deleteConfirm: boolean;
   disabled?: boolean;
   locale?: ThreadLocale | string;
+  /** `grid` renders a compact Bot/Group tile instead of a list row. */
+  layout?: "list" | "grid";
+  /** One-line persona preview; ignored when the row is running or in grid layout. */
+  subtitle?: string;
 }>();
 
 const emit = defineEmits<{
@@ -61,6 +65,8 @@ const actions = {
 };
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
 const driver = computed(() => props.store.driverForThread(props.thread, props.instanceId));
+const grid = computed(() => props.layout === "grid");
+const botRow = computed(() => props.thread.kind === "direct" || props.thread.kind === "group");
 const showKindLabel = computed(() => props.thread.kind !== "session" || props.kindLabel !== t("kindSession"));
 const menuLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "更多操作" : "More actions");
 /**
@@ -76,8 +82,22 @@ const status = computed<"running" | "needs" | "queued" | "unread" | null>(() => 
   if (props.unread > 0) return "unread";
   return null;
 });
+/** A Bot row explains running work in its subtitle instead of repeating the
+ *  same state in the trailing slot. One row still carries one status. */
+const inlineRunning = computed(() => !grid.value && botRow.value && props.running);
+const trailingStatus = computed(() => inlineRunning.value ? null : status.value);
+const hasSubtitle = computed(() => !grid.value
+  && botRow.value
+  && (inlineRunning.value || Boolean(props.subtitle?.trim())));
 const queuedLabel = computed(() => resolveThreadLocale(props.locale) === "zh" ? "排队中" : "Queued");
 const needsYouLabel = computed(() => `${t("needsYou")}: ${props.needsYou}`);
+const statusLabel = computed(() => {
+  if (status.value === "running") return t("running");
+  if (status.value === "needs") return needsYouLabel.value;
+  if (status.value === "queued") return queuedLabel.value;
+  if (status.value === "unread") return `${t("unreadEvents")}: ${props.unread}`;
+  return "";
+});
 const vFocus: Directive<HTMLInputElement> = {
   mounted(el) {
     el.focus();
@@ -104,25 +124,38 @@ const badgeKey = computed(() => `badges:${props.pinned}:${status.value}:${props.
 const menuOpen = ref(false);
 const menuTrigger = ref<HTMLButtonElement | null>(null);
 const menuPanel = ref<HTMLElement | null>(null);
+const menuPoint = ref<{ x: number; y: number } | null>(null);
 const menuPosition = ref({ top: "0.5rem", left: "0.5rem" });
 
 function closeMenu(focusTrigger = false): void {
   if (!menuOpen.value) return;
   menuOpen.value = false;
+  menuPoint.value = null;
   if (props.deleteConfirm) emit("deleteCancel");
   if (focusTrigger) void nextTick(() => menuTrigger.value?.focus());
 }
 
 function placeMenu(): void {
+  const width = menuPanel.value?.offsetWidth || 176;
+  const margin = 8;
+  const viewportWidth = window.innerWidth || 0;
+  const viewportHeight = window.innerHeight || 0;
+  const point = menuPoint.value;
+  if (point) {
+    // Context menus grow from the pointer and stay wholly on screen.
+    const height = menuPanel.value?.offsetHeight || 216;
+    let left = Math.min(Math.max(margin, point.x), Math.max(margin, viewportWidth - width - margin));
+    let top = Math.min(Math.max(margin, point.y + 2), Math.max(margin, viewportHeight - height - margin));
+    if (!viewportWidth) left = point.x;
+    if (!viewportHeight) top = point.y + 2;
+    menuPosition.value = { top: `${top}px`, left: `${left}px` };
+    return;
+  }
   const trigger = menuTrigger.value;
   if (!trigger) return;
   const rect = trigger.getBoundingClientRect();
-  const width = menuPanel.value?.offsetWidth || 176;
   const height = menuPanel.value?.offsetHeight || 0;
-  const margin = 8;
   const gap = 4;
-  const viewportWidth = window.innerWidth || 0;
-  const viewportHeight = window.innerHeight || 0;
   let left = rect.right - width;
   if (viewportWidth) left = Math.min(Math.max(margin, left), viewportWidth - width - margin);
   let top = rect.bottom + gap;
@@ -137,9 +170,18 @@ function openMenu(): void {
   void nextTick(placeMenu);
 }
 
+function openMenuAt(event: MouseEvent): void {
+  if (props.disabled) return;
+  menuPoint.value = { x: event.clientX, y: event.clientY };
+  openMenu();
+}
+
 function toggleMenu(): void {
   if (menuOpen.value) closeMenu();
-  else openMenu();
+  else {
+    menuPoint.value = null;
+    openMenu();
+  }
 }
 
 function onMenuKeydown(event: KeyboardEvent): void {
@@ -147,6 +189,15 @@ function onMenuKeydown(event: KeyboardEvent): void {
   event.preventDefault();
   event.stopPropagation();
   closeMenu(true);
+}
+
+function onContextKeydown(event: KeyboardEvent): void {
+  if (props.disabled) return;
+  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+  event.preventDefault();
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  menuPoint.value = { x: rect.left + 10, y: rect.bottom };
+  openMenu();
 }
 
 function onMenuScroll(): void {
@@ -179,6 +230,22 @@ function startAction(action: () => void): void {
   action();
 }
 
+function onGridOpen(event: MouseEvent): void {
+  emit("open", event.shiftKey);
+}
+
+function onGridAuxClick(event: MouseEvent): void {
+  if (event.button !== 1) return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("open", true);
+}
+
+function onGridPointerDown(event: MouseEvent): void {
+  // Middle-click opens a split; suppress the browser's autoscroll gesture.
+  if (event.button === 1) event.preventDefault();
+}
+
 function requestDelete(): void {
   const pending = props.deleteConfirm;
   emit("delete");
@@ -204,12 +271,54 @@ const actionsKey = computed(() => [
 <template>
   <li
     class="thread-row"
-    :class="{ active, archived: thread.status === 'archived', pinned, disabled, 'thread-row-nested': depth, 'menu-open': menuOpen }"
+    :class="{ active, archived: thread.status === 'archived', pinned, disabled, 'thread-row-nested': depth, 'thread-row-grid': grid, 'menu-open': menuOpen }"
     :data-test="`thread-row-${thread.id}`"
     :data-depth="depth ?? 0"
-    @contextmenu.prevent.stop="openMenu"
+    :data-layout="grid ? 'grid' : 'list'"
+    @contextmenu.prevent.stop="openMenuAt($event)"
   >
-    <button type="button" class="thread-row-main" @click="emit('open', false)">
+    <button
+      v-if="grid"
+      type="button"
+      class="thread-row-grid-main"
+      @click="onGridOpen"
+      @auxclick="onGridAuxClick"
+      @mousedown="onGridPointerDown"
+      @keydown="onContextKeydown"
+    >
+      <span class="thread-row-grid-avatar">
+        <BotAvatar v-if="thread.kind === 'direct'" :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="40" static />
+        <GroupAvatarStack v-else :bots="members ?? []" :size="40" :name="thread.title || kindLabel" :total-count="members?.length ?? 0" :disabled-count="disabledMembers" decorative />
+        <span
+          v-if="status"
+          class="thread-row-grid-status"
+          :class="`thread-row-grid-status-${status}`"
+          :data-status="status"
+          data-test="teammate-status-dot"
+          role="img"
+          :aria-label="statusLabel"
+          :title="statusLabel"
+        />
+      </span>
+      <input
+        v-if="renaming"
+        v-focus
+        :value="renameDraft"
+        class="thread-rename thread-grid-rename"
+        data-test="thread-rename-input"
+        data-ring="container"
+        @click.stop
+        @input="emit('renameUpdate', ($event.target as HTMLInputElement).value)"
+        @keydown.enter.prevent="emit('renameCommit')"
+        @keydown.esc.prevent="emit('renameCancel')"
+        @blur="emit('renameCommit')"
+      />
+      <span v-else class="thread-row-grid-name" :title="thread.title || thread.id">
+        {{ thread.title || thread.id }}
+      </span>
+    </button>
+
+    <button v-else type="button" class="thread-row-main" @click="emit('open', false)" @keydown="onContextKeydown">
       <span v-if="thread.kind === 'direct'" class="thread-row-avatar">
         <BotAvatar :avatar="avatar" :driver="driver" :name="thread.title || thread.profileId" :size="32" static />
       </span>
@@ -219,34 +328,46 @@ const actionsKey = computed(() => [
       <span v-else class="thread-row-avatar thread-row-session-glyph" aria-hidden="true">
         <AgentIcon :driver="driver" :size="16" />
       </span>
-      <span v-if="showKindLabel" class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel }}</span>
-      <input
-        v-if="renaming"
-        v-focus
-        :value="renameDraft"
-        class="thread-rename"
-        data-test="thread-rename-input"
-        data-ring="container"
-        @click.stop
-        @input="emit('renameUpdate', ($event.target as HTMLInputElement).value)"
-        @keydown.enter.prevent="emit('renameCommit')"
-        @keydown.esc.prevent="emit('renameCancel')"
-        @blur="emit('renameCommit')"
-      />
-      <span v-else class="thread-row-title" :title="thread.title || thread.id">
-        {{ thread.title || thread.id }}
+      <span class="thread-row-copy">
+        <span class="thread-row-name">
+          <span v-if="showKindLabel" class="thread-kind" :data-test="`thread-kind-${thread.id}`">{{ kindLabel }}</span>
+          <input
+            v-if="renaming"
+            v-focus
+            :value="renameDraft"
+            class="thread-rename"
+            data-test="thread-rename-input"
+            data-ring="container"
+            @click.stop
+            @input="emit('renameUpdate', ($event.target as HTMLInputElement).value)"
+            @keydown.enter.prevent="emit('renameCommit')"
+            @keydown.esc.prevent="emit('renameCancel')"
+            @blur="emit('renameCommit')"
+          />
+          <span v-else class="thread-row-title" :title="thread.title || thread.id">
+            {{ thread.title || thread.id }}
+          </span>
+          <span v-if="disabled && !renaming" class="thread-row-disabled" data-test="thread-disabled-label">{{ t('disabled') }}</span>
+        </span>
+        <span v-if="hasSubtitle" class="thread-row-subtitle" :data-test="inlineRunning ? 'thread-subtitle-running' : 'thread-subtitle'" :title="inlineRunning ? undefined : subtitle">
+          <template v-if="inlineRunning">
+            <span class="thread-row-running-label">{{ t('running') }}</span>
+            <LiveTurnRow v-if="startedAt" :started-at="startedAt" />
+          </template>
+          <template v-else>{{ subtitle }}</template>
+        </span>
       </span>
-      <span v-if="disabled && !renaming" class="thread-row-disabled" data-test="thread-disabled-label">{{ t('disabled') }}</span>
     </button>
-    <div class="thread-row-badges" data-test="thread-row-badges">
+    <Pin v-if="grid && pinned" :size="11" class="thread-row-grid-pin" :aria-label="t('pinned')" data-test="thread-grid-pinned" />
+    <div v-if="!grid" class="thread-row-badges" data-test="thread-row-badges">
       <PluginSlot :key="badgeKey" :context-key="badgeKey" name="sidebar.row.badges" :context="slotContext">
         <Pin v-if="pinned" :size="11" class="thread-row-pin" :aria-label="t('pinned')" data-test="thread-pinned" />
-        <span v-if="status === 'running'" class="thread-row-spinner" role="img" :aria-label="t('running')" :title="t('running')" data-test="thread-status-running">
+        <span v-if="trailingStatus === 'running'" class="thread-row-spinner" role="img" :aria-label="t('running')" :title="t('running')" data-test="thread-status-running">
           <LoaderCircle :size="12" :stroke-width="1.75" aria-hidden="true" />
         </span>
-        <LiveTurnRow v-if="status === 'running'" :started-at="startedAt" :label="t('running')" />
+        <LiveTurnRow v-if="trailingStatus === 'running'" :started-at="startedAt" :label="t('running')" />
         <span
-          v-else-if="status === 'needs'"
+          v-else-if="trailingStatus === 'needs'"
           class="thread-row-status-dot thread-row-status-needs"
           role="img"
           :aria-label="needsYouLabel"
@@ -254,7 +375,7 @@ const actionsKey = computed(() => [
           data-test="needs-you-badge"
         />
         <span
-          v-else-if="status === 'queued'"
+          v-else-if="trailingStatus === 'queued'"
           class="thread-row-status-icon"
           role="img"
           :aria-label="queuedLabel"
@@ -262,7 +383,7 @@ const actionsKey = computed(() => [
           data-test="thread-status-queued"
         ><CircleDashed :size="13" :stroke-width="1.75" aria-hidden="true" /></span>
         <span
-          v-else-if="status === 'unread'"
+          v-else-if="trailingStatus === 'unread'"
           class="thread-row-badge thread-row-unread"
           role="img"
           :title="`${t('unreadEvents')}: ${unread}`"
@@ -429,6 +550,146 @@ const actionsKey = computed(() => [
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.thread-row-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  row-gap: 0.125rem;
+}
+.thread-row-name {
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  min-width: 0;
+}
+.thread-row-name .thread-row-title { flex: 0 1 auto; }
+.thread-row-subtitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-row.active .thread-row-subtitle { color: color-mix(in srgb, var(--fg) 68%, transparent); }
+.thread-row-running-label { color: var(--accent); margin-right: 0.25rem; }
+.thread-row-subtitle :deep(.live-turn-row) {
+  gap: 0.25rem;
+  border-radius: 0;
+  background: transparent;
+  color: var(--accent);
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.thread-row-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 5.25rem;
+  border-radius: 12px;
+  padding: 0;
+  animation: thread-grid-in var(--dur-overlay-in) var(--ease);
+}
+.thread-row-grid:hover { background: var(--fill-hover); }
+.thread-row-grid.active {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), var(--shadow-select);
+}
+.thread-row-grid-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--fg);
+  padding: 0.5rem 0.25rem;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.thread-row-grid-main:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.thread-row-grid-avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  --avatar-ring: rgb(var(--c-bg));
+}
+.thread-row-grid:hover .thread-row-grid-avatar,
+.thread-row-grid.active .thread-row-grid-avatar { --avatar-ring: rgb(var(--c-raised)); }
+.thread-row-grid-name {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+.thread-row-grid.disabled .thread-row-grid-main { opacity: 0.55; }
+.thread-row-grid.disabled .thread-row-grid-name { color: var(--fg-muted); }
+.thread-row-grid-pin {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  color: var(--accent);
+  pointer-events: none;
+}
+.thread-row-grid-status {
+  position: absolute;
+  right: -0.0625rem;
+  bottom: 0.0625rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--avatar-ring);
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+.thread-row-grid-status-running {
+  background: var(--warning);
+  animation: thread-grid-breathe 2s ease-in-out infinite;
+}
+.thread-row-grid-status-needs { background: var(--danger); }
+.thread-row-grid-status-queued { background: var(--fg-muted); }
+.thread-row-grid-status-unread { background: var(--accent); }
+.thread-row-grid .thread-row-actions {
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.thread-row-grid:hover .thread-row-actions,
+.thread-row-grid:focus-within .thread-row-actions,
+.thread-row-grid.menu-open .thread-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.thread-row-grid .thread-row-default-action {
+  position: static;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--bg) 76%, transparent);
+  transform: none;
+}
+.thread-row-grid .thread-row-default-action:hover { background: var(--surface); }
+.thread-grid-rename { width: 100%; font-size: 0.75rem; }
 .thread-row-badges {
   display: flex;
   flex: none;
@@ -452,6 +713,7 @@ const actionsKey = computed(() => [
 /* Running keeps its own pulse dot out of the chip: the ring above already
    says "in flight", two moving marks in one row is noise. */
 .thread-row :deep(.live-turn-pulse) { display: none; }
+.thread-row-subtitle :deep(.live-turn-pulse) { display: block; }
 /* Semantic colours stay semantic on the selected row; they are not the row's
    foreground and must not invert with it. */
 .thread-row.active .thread-row-spinner,
@@ -565,6 +827,14 @@ const actionsKey = computed(() => [
 @keyframes thread-row-spin {
   to { transform: rotate(360deg); }
 }
+@keyframes thread-grid-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.82); }
+}
+@keyframes thread-grid-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 @keyframes thread-row-menu-in {
   from { opacity: 0; transform: translateY(-3px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -592,6 +862,21 @@ const actionsKey = computed(() => [
     min-height: 2.75rem;
     font-size: 0.8125rem;
   }
+  .thread-row-grid { min-height: 5.75rem; padding: 0; }
+  .thread-row-grid-main { padding: 0.5rem 0.25rem; }
+  .thread-row-grid .thread-row-default-action {
+    width: 1.75rem;
+    height: 1.75rem;
+    background: transparent;
+    color: var(--fg-muted);
+    opacity: 0.55;
+  }
+  .thread-row-grid .thread-row-default-action:hover,
+  .thread-row-grid .thread-row-default-action:focus-visible {
+    background: var(--surface);
+    color: var(--fg);
+    opacity: 1;
+  }
 }
 @media (hover: none) {
   /* Wide touch screens have no hover to reveal the row menu, so keep the
@@ -600,9 +885,16 @@ const actionsKey = computed(() => [
     display: flex;
     opacity: 1;
   }
+  .thread-row-grid .thread-row-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-row-menu-panel { animation: none; }
   .thread-row-spinner svg { animation: none; }
+  .thread-row-grid { animation: none; }
+  .thread-row-grid-status-running { animation: none; }
+  .thread-row-subtitle :deep(.live-turn-pulse) { animation: none; }
 }
 </style>
