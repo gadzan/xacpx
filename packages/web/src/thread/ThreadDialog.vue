@@ -894,6 +894,10 @@ watch(workspaceId, () => {
   }
 }, { flush: "sync" });
 
+watch(workspaceMode, () => {
+  error.value = "";
+});
+
 watch(agent, (value, previous) => {
   if (suppressSelectionWatch || value === previous) return;
   model.value = "";
@@ -914,6 +918,14 @@ function parseMemberIds(): string[] {
  *  first step that has not taken effect — the same Bot, the same workspace, no
  *  orphan second copy, no `revision-conflict`. */
 async function submitBot(target: string): Promise<void> {
+  if (createdThread.value && !createdWorkspaceAllocated.value && workspaceMode.value !== createdWorkspaceMode.value) {
+    createdThread.value = null;
+    createdRevision.value = 0;
+    createdWorkspaceMode.value = workspaceMode.value;
+    createdWorkspaceAllocated.value = false;
+    createdModelEffortApplied.value = false;
+    createdSettingsApplied.value = false;
+  }
   if (!createdThread.value) {
     const publicWorkspace = workspaceMode.value === "public" ? workspaceId.value.trim() : "";
     const created = await store.createThread({

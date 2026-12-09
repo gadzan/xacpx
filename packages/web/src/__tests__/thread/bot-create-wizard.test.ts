@@ -299,4 +299,41 @@ describe("Bot create submission", () => {
     expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
     expect(wrapper.emitted("created")).toBeTruthy();
   });
+
+  it("allows switching to a public workspace and succeeding after private workspace allocation fails", async () => {
+    const { fake, wrapper } = dialog({
+      handlers: {
+        "plugin.bots.allocateWorkspace": () => { throw new Error("disk full"); },
+        "threads.get": () => ({ thread: makeThread({ id: "t-new", kind: "direct", revision: 2, workspaceId: "w2" }) }),
+        "threads.update": () => ({ thread: makeThread({ id: "t-new", kind: "direct", revision: 2, workspaceId: "w2" }) }),
+      },
+    });
+    await settle();
+
+    await wrapper.get('[data-test="bot-preset-reviewer"]').trigger("click");
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(true);
+    expect(wrapper.emitted("created")).toBeFalsy();
+    expect(fake.calls.filter((call) => call.name === "plugin.bots.allocateWorkspace")).toHaveLength(1);
+
+    await wrapper.get('[data-test="bot-workspace-public"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+
+    const picker = wrapper.get('[data-test="thread-dialog-workspace"]');
+    await picker.trigger("click");
+    await flushPromises();
+    await wrapper.get('[data-test="workspace-option"][data-value="w2"]').trigger("mousedown");
+    await wrapper.get("form").trigger("submit");
+    await settle();
+
+    expect(fake.calls.filter((call) => call.name === "plugin.bots.allocateWorkspace")).toHaveLength(1);
+    expect(fake.calls.filter((call) => call.name === "threads.create").at(-1)?.input).toMatchObject({
+      workspace: "w2",
+    });
+    expect(wrapper.find('[data-test="thread-dialog-error"]').exists()).toBe(false);
+    expect(wrapper.emitted("created")).toBeTruthy();
+  });
 });
