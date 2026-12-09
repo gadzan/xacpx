@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { RpcError, type RuntimeStatus } from "@ganglion/xacpx-relay-protocol";
 
@@ -170,15 +170,21 @@ function managedBotWorkspaceRoot(stateDir: string): string {
   return join(stateDir, "plugin-data", "plugin-bot-lifecycle", "workspaces");
 }
 
+function inside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function isLegacyBotWorkspace(stateDir: string, path: string, name: string): boolean {
+  const legacyRoot = join(stateDir, "plugins", "plugin-bot-lifecycle", "workspaces");
+  const isBotName = name.startsWith("bot-") || basename(resolve(path)).startsWith("bot-");
+  return isBotName && inside(legacyRoot, path);
+}
+
 function samePath(left: string, right: string): boolean {
   const a = resolve(left);
   const b = resolve(right);
   return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
-function inside(root: string, path: string): boolean {
-  const rel = relative(resolve(root), resolve(path));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -216,7 +222,10 @@ function dedicatedWorkspaceRecords(db: DbService, stateDir: string): WorkspaceRe
   return db.transaction((session) => {
     const rows = session.all<WorkspaceRow>("SELECT * FROM workspaces");
     const records: WorkspaceRecord[] = rows
-      .filter((row) => row.kind === "dedicated" || inside(root, row.path) || refs.some((ref) => matchesManagedRef(row, ref)))
+      .filter((row) => row.kind === "dedicated"
+        || inside(root, row.path)
+        || isLegacyBotWorkspace(stateDir, row.path, row.name)
+        || refs.some((ref) => matchesManagedRef(row, ref)))
       .map((row) => ({
         id: row.id,
         name: row.name,
@@ -276,12 +285,14 @@ async function isolateDedicatedWorkspaces(input: {
       cwd: workspace.cwd,
       ...(workspace.description ? { description: workspace.description } : {}),
       dedicated: workspace.dedicated === true || inside(root, workspace.cwd)
+        || isLegacyBotWorkspace(input.stateDir, workspace.cwd, name)
         || refs.some((ref) => ref.id === name || ref.name === name || (ref.path !== undefined && samePath(ref.path, workspace.cwd))),
       fromConfig: true,
     })),
     ...input.seeds.map((seed) => ({
       ...seed,
       dedicated: inside(root, seed.cwd)
+        || isLegacyBotWorkspace(input.stateDir, seed.cwd, seed.name)
         || refs.some((ref) => ref.id === seed.name || ref.name === seed.name || (ref.path !== undefined && samePath(ref.path, seed.cwd))),
       fromConfig: false,
     })),

@@ -1,4 +1,4 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
 import type { ConfigStore } from "../../config/config-store";
 import type { WorkspaceRef } from "./workspace-fs";
@@ -87,7 +87,16 @@ export function createWorkspacePort(input: WorkspacePortOptions): WorkspacePort 
     list: () => publicRecords().map((record) => ({ ...record })),
     listAll: () => allRecords().map((record) => ({ ...record })),
     create: (value) => serialize(async () => {
-      if (input.dedicatedRoot && inside(input.dedicatedRoot, value.cwd)) {
+      if (input.dedicatedRoot && (
+        inside(input.dedicatedRoot, value.cwd)
+        || (
+          (value.name.startsWith("bot-") || basename(resolve(value.cwd)).startsWith("bot-"))
+          && inside(
+            resolve(input.dedicatedRoot, "../../../plugins/plugin-bot-lifecycle/workspaces"),
+            value.cwd,
+          )
+        )
+      )) {
         throw new Error("dedicated-workspace-restricted");
       }
       if (allRecords().some((record) => record.name === value.name)) {

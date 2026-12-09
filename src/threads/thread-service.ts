@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
 import { RpcError } from "@ganglion/xacpx-relay-protocol";
 
@@ -82,6 +82,13 @@ function metadataValue(raw: string | null): Record<string, unknown> {
 function inside(root: string, path: string): boolean {
   const rel = relative(resolve(root), resolve(path));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function privateWorkspaceLocation(root: string, workspace: Workspace): boolean {
+  if (inside(root, workspace.path)) return true;
+  const legacyRoot = resolve(root, "../../../plugins/plugin-bot-lifecycle/workspaces");
+  const isBotName = workspace.name.startsWith("bot-") || basename(resolve(workspace.path)).startsWith("bot-");
+  return isBotName && inside(legacyRoot, workspace.path);
 }
 
 function samePath(left: string, right: string): boolean {
@@ -1196,7 +1203,7 @@ export class SqliteThreadService implements ThreadService {
       }
     }
     if (workspace.kind !== "dedicated" && owners.size === 0
-      && !(this.hooks.dedicatedWorkspaceRoot && inside(this.hooks.dedicatedWorkspaceRoot, workspace.path))) return;
+      && !(this.hooks.dedicatedWorkspaceRoot && privateWorkspaceLocation(this.hooks.dedicatedWorkspaceRoot, workspace))) return;
     if (input.kind === "direct" && input.threadId !== undefined && owners.has(input.threadId)) return;
     if (input.kind === "topic" && input.parentThreadId !== undefined && owners.has(input.parentThreadId)) return;
     throw new RpcError(

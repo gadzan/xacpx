@@ -134,6 +134,47 @@ test("a new Bot workspace lives only in SQLite and stays private end to end", as
   }
 });
 
+test("historical bot-* directories under legacy plugins workspace roots are isolated without deleting files", async () => {
+  const base = root();
+  const legacyRoot = join(base, "plugins", "plugin-bot-lifecycle", "workspaces");
+  const legacyBot = join(legacyRoot, "bot-legacy");
+  mkdirSync(legacyBot, { recursive: true });
+  writeFileSync(join(legacyBot, "keep.txt"), "do not delete", "utf8");
+
+  const first = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: base,
+    dbPath: join(base, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: base }],
+    scheduler: { intervalMs: 5 }, schedulerPlugin: false, mcpPlugin: false, marketPlugin: false, webShellPlugin: false,
+  });
+  first.threads.db.transaction((session) => {
+    const timestamp = new Date().toISOString();
+    session.run(
+      `INSERT INTO workspaces (id, name, path, kind, created_at, updated_at)
+       VALUES ('bot-legacy', 'bot-legacy', ?, 'registered', ?, ?)`,
+      [legacyBot.replaceAll("\\", "/"), timestamp, timestamp],
+    );
+  }, "immediate");
+  await first.stop();
+
+  const second = await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: base,
+    dbPath: join(base, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: base }],
+    scheduler: { intervalMs: 5 }, schedulerPlugin: false, mcpPlugin: false, marketPlugin: false, webShellPlugin: false,
+  });
+  try {
+    expect(workspaceRows(second).find((row) => row.id === "bot-legacy")).toMatchObject({ kind: "dedicated" });
+    const listed = (await second.rpc.dispatch("workspaces.list", { instanceId: INSTANCE }) as { workspaces: Array<{ id: string }> }).workspaces;
+    expect(listed.map((workspace) => workspace.id)).toEqual(["home"]);
+    expect(existsSync(join(legacyBot, "keep.txt"))).toBe(true);
+  } finally {
+    await second.stop();
+  }
+});
+
 test("startup migrates leaked config and registered bot workspaces out of the public catalog", async () => {
   const base = root();
   const managed = managedRoot(base);
@@ -160,6 +201,16 @@ test("startup migrates leaked config and registered bot workspaces out of the pu
        VALUES ('legacy', 'legacy', ?, 'registered', ?, ?)`,
       [join(managed, "legacy"), timestamp, timestamp],
     );
+    session.run(
+      `INSERT INTO workspaces (id, name, path, kind, created_at, updated_at)
+       VALUES ('marked', 'marked', ?, 'registered', ?, ?)`,
+      [join(base, "marked"), timestamp, timestamp],
+    );
+    session.run(
+      `INSERT INTO threads (id, kind, title, workspace_id, policy_json, created_at, updated_at)
+       VALUES ('bot-marked', 'direct', 'Marker Bot', 'marked', ?, ?, ?)`,
+      [JSON.stringify({ settings: { botWorkspace: { managed: true, workspaceId: "marked", path: join(base, "marked") } } }), timestamp, timestamp],
+    );
   }, "immediate");
   await first.stop();
 
@@ -169,6 +220,8 @@ test("startup migrates leaked config and registered bot workspaces out of the pu
   await configStore.upsertWorkspace("legacy", join(managed, "legacy"));
   await configStore.upsertWorkspace("flagged", flagged, "old leak", { dedicated: true });
   await configStore.upsertWorkspace("root-leak", managed);
+  await configStore.upsertWorkspace("bot-config", join(base, "plugins", "plugin-bot-lifecycle", "workspaces", "bot-config"));
+  await configStore.upsertWorkspace("marked", join(base, "marked"));
   const config = await configStore.load();
 
   const second = await bootXacpxKernel({
@@ -196,6 +249,8 @@ test("startup migrates leaked config and registered bot workspaces out of the pu
     expect(rows.find((row) => row.id === "legacy")).toMatchObject({ kind: "dedicated" });
     expect(rows.find((row) => row.id === "flagged")).toMatchObject({ kind: "dedicated", path: flagged.replaceAll("\\", "/") });
     expect(rows.find((row) => row.id === "root-leak")).toMatchObject({ kind: "dedicated", path: managed.replaceAll("\\", "/") });
+    expect(rows.find((row) => row.id === "bot-config")).toMatchObject({ kind: "dedicated" });
+    expect(rows.find((row) => row.id === "marked")).toMatchObject({ kind: "dedicated" });
     expect(rows.find((row) => row.id === "home")).toMatchObject({ kind: "registered", path: base.replaceAll("\\", "/") });
 
     const listed = (await second.rpc.dispatch("workspaces.list", {

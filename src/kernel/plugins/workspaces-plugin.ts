@@ -1,4 +1,4 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 
 import { CORE_RPCS, RpcError, type Workspace } from "@ganglion/xacpx-relay-protocol";
 
@@ -91,7 +91,16 @@ export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, opt
 
     if (input.action === "create") {
       if (!options.create) throw new RpcError("unsupported", "workspace creation is unavailable");
-      if (options.dedicatedRoot && inside(options.dedicatedRoot, input.cwd)) {
+      if (options.dedicatedRoot && (
+        inside(options.dedicatedRoot, input.cwd)
+        || (
+          (input.name.startsWith("bot-") || basename(resolve(input.cwd)).startsWith("bot-"))
+          && inside(
+            resolve(options.dedicatedRoot, "../../../plugins/plugin-bot-lifecycle/workspaces"),
+            input.cwd,
+          )
+        )
+      )) {
         throw new RpcError("dedicated-workspace-restricted", "Bot-private workspaces are allocated by Bot lifecycle only");
       }
       const records = await list(input.executionInstanceId, true);
