@@ -1050,6 +1050,7 @@ onBeforeUnmount(() => {
         :class="[
           surfaceExpanded ? 'rounded-2xl' : 'rounded-3xl',
           mobileResting ? 'is-mobile-resting' : '',
+          canAttach ? 'has-attach' : '',
           disabled ? 'cursor-not-allowed opacity-60' : '',
           dragging ? 'is-resizing' : '',
           dragOver ? 'is-drop-target' : '',
@@ -1701,21 +1702,28 @@ onBeforeUnmount(() => {
     border-radius: 1.25rem;
   }
   .thread-composer-surface.is-mobile-resting {
-    min-height: 3.25rem;
+    min-height: 3.375rem;
     overflow: hidden;
   }
   .thread-composer-surface.is-mobile-resting .thread-composer-text {
     height: 3.25rem !important;
     min-height: 3.25rem;
     max-height: 3.25rem;
-    padding: 0 2.75rem;
-    line-height: 3.25rem;
+    padding: 0.875rem 3.25rem 0.875rem 1.25rem;
+    font-size: 1rem;
+    line-height: 1.5rem;
+    white-space: nowrap;
     overflow: hidden;
+  }
+  .thread-composer-surface.is-mobile-resting.has-attach .thread-composer-text {
+    padding-left: 3.25rem;
   }
   .thread-composer-surface.is-mobile-resting .thread-composer-resize {
     display: none;
   }
-  .thread-composer-surface.is-mobile-resting .thread-composer-actions {
+  .thread-composer-surface.is-mobile-resting .thread-composer-actions,
+  .thread-composer-surface.is-mobile-resting .thread-composer-actions.is-collapsed,
+  .thread-composer-surface.is-mobile-resting .thread-composer-actions.is-collapsed.has-controls {
     position: absolute;
     inset: 0;
     display: flex;
@@ -1723,10 +1731,18 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: space-between;
     overflow: visible;
-    padding: 0 0.375rem;
+    padding: 0 0.5rem;
+    margin: 0;
+    border: 0;
     opacity: 1;
     visibility: visible;
     pointer-events: none;
+  }
+  .thread-composer-surface.is-mobile-resting .thread-composer-attach,
+  .thread-composer-surface.is-mobile-resting .thread-composer-send {
+    width: 2.25rem;
+    height: 2.25rem;
+    pointer-events: auto;
   }
   .thread-composer-surface.is-mobile-resting .thread-composer-leading-tools,
   .thread-composer-surface.is-mobile-resting .thread-composer-trailing-tools {
@@ -1766,23 +1782,19 @@ onBeforeUnmount(() => {
   .thread-composer-attach-desktop {
     display: none;
   }
-  .thread-composer-surface.is-mobile-resting .thread-composer-attach,
-  .thread-composer-surface.is-mobile-resting .thread-composer-send {
-    pointer-events: auto;
-  }
-  .thread-composer-actions {
+  .thread-composer-surface:not(.is-mobile-resting) .thread-composer-actions {
     flex-wrap: nowrap;
     gap: 0.125rem;
     max-height: 12rem;
-    padding: 0.125rem 0.375rem 0.375rem;
+    padding: 0.125rem 0.5rem 0.375rem;
   }
-  .thread-composer-actions.is-expanded {
+  .thread-composer-surface:not(.is-mobile-resting) .thread-composer-actions.is-expanded {
     border-top: 1px solid var(--hairline);
     margin-top: 0.25rem;
     padding-top: 0.5rem;
   }
-  .thread-composer-actions.is-collapsed.has-controls {
-    padding: 0.125rem 0.375rem 0.375rem;
+  .thread-composer-surface:not(.is-mobile-resting) .thread-composer-actions.is-collapsed.has-controls {
+    padding: 0.125rem 0.5rem 0.375rem;
   }
   .thread-composer-leading-tools,
   .thread-composer-trailing-tools {

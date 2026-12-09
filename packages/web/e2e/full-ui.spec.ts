@@ -134,6 +134,46 @@ test("keeps the dense mobile composer and picker inside 390 and 320 px", async (
     expect(restingMetrics.radius).toBe("30px");
     expect(restingMetrics.scrollWidth).toBeLessThanOrEqual(restingMetrics.clientWidth + 1);
 
+    // Resting pill alignment: +, textarea text line, and send button share the exact vertical centerline
+    // and both circular controls sit concentrically with balanced top/bottom/side insets.
+    const restingAlignment = await page.getByTestId("composer-surface").evaluate((surface) => {
+      const surfaceRect = surface.getBoundingClientRect();
+      const borderTop = parseFloat(getComputedStyle(surface).borderTopWidth) || 0;
+      const borderBottom = parseFloat(getComputedStyle(surface).borderBottomWidth) || 0;
+      const borderLeft = parseFloat(getComputedStyle(surface).borderLeftWidth) || 0;
+      const borderRight = parseFloat(getComputedStyle(surface).borderRightWidth) || 0;
+      const innerTop = surfaceRect.top + borderTop;
+      const innerBottom = surfaceRect.bottom - borderBottom;
+      const innerLeft = surfaceRect.left + borderLeft;
+      const innerRight = surfaceRect.right - borderRight;
+      const innerCenterY = (innerTop + innerBottom) / 2;
+      const attach = surface.querySelector<HTMLElement>('[data-test="thread-composer-attach"]')!.getBoundingClientRect();
+      const send = surface.querySelector<HTMLElement>('[data-test="thread-composer-send"]')!.getBoundingClientRect();
+      const text = surface.querySelector<HTMLElement>('[data-test="thread-composer-text"]')!;
+      const textRect = text.getBoundingClientRect();
+      const textStyle = getComputedStyle(text);
+      const textCenterY = textRect.top + parseFloat(textStyle.paddingTop) + parseFloat(textStyle.lineHeight) / 2;
+      return {
+        attachCenterDelta: Math.abs((attach.top + attach.height / 2) - innerCenterY),
+        sendCenterDelta: Math.abs((send.top + send.height / 2) - innerCenterY),
+        textCenterDelta: Math.abs(textCenterY - innerCenterY),
+        attachLeftInset: attach.left - innerLeft,
+        attachTopInset: attach.top - innerTop,
+        attachBottomInset: innerBottom - attach.bottom,
+        sendRightInset: innerRight - send.right,
+        sendTopInset: send.top - innerTop,
+        sendBottomInset: innerBottom - send.bottom,
+      };
+    });
+    expect(restingAlignment.attachCenterDelta).toBeLessThanOrEqual(1);
+    expect(restingAlignment.sendCenterDelta).toBeLessThanOrEqual(1);
+    expect(restingAlignment.textCenterDelta).toBeLessThanOrEqual(1);
+    expect(Math.abs(restingAlignment.attachLeftInset - restingAlignment.attachTopInset)).toBeLessThanOrEqual(1);
+    expect(Math.abs(restingAlignment.attachTopInset - restingAlignment.attachBottomInset)).toBeLessThanOrEqual(1);
+    expect(Math.abs(restingAlignment.sendRightInset - restingAlignment.sendTopInset)).toBeLessThanOrEqual(1);
+    expect(Math.abs(restingAlignment.sendTopInset - restingAlignment.sendBottomInset)).toBeLessThanOrEqual(1);
+    expect(Math.abs(restingAlignment.attachLeftInset - restingAlignment.sendRightInset)).toBeLessThanOrEqual(1);
+
     hub.emitThread("t2", "message", {
       text: "Earlier image",
       role: "assistant",
