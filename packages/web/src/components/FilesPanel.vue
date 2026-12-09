@@ -9,9 +9,11 @@ import {
   FolderPlus,
   List,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   Search,
+  SearchX,
   X,
 } from "lucide-vue-next";
 import type { ThreadEngine, ThreadScope } from "../thread/store";
@@ -19,6 +21,7 @@ import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
 import PluginSlot from "../thread/PluginSlot.vue";
 import FileTreeNode from "./FileTreeNode.vue";
 import GitChangesPanel from "./GitChangesPanel.vue";
+import { threadSettings } from "../lib/bot-avatar-state";
 import {
   createWorkspaceFiles,
   rpcCode,
@@ -41,7 +44,7 @@ const emit = defineEmits<{
   "deleted-path": [path: string];
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const tab = ref<"files" | "changes">("files");
 const showHidden = ref(readFlag("xacpx.files.showHidden"));
@@ -83,6 +86,39 @@ const files = createWorkspaceFiles({
 
 const state = files.state;
 const rootEntries = computed(() => files.directoryEntries(""));
+const currentThread = computed(() => {
+  if (!props.scope) return undefined;
+  return props.store.pane(props.scope)?.thread
+    ?? props.store.threadsFor(props.scope.instanceId).find((thread) => thread.id === props.scope?.threadId);
+});
+const dedicatedWorkspace = computed(() => {
+  if (workspace.value?.kind === "dedicated") return true;
+  if (!currentThread.value) return false;
+  const settings = threadSettings(currentThread.value, props.scope ? props.store.pane(props.scope)?.events ?? [] : []);
+  const botWorkspace = record(settings.botWorkspace);
+  const nestedWorkspace = record(settings.workspace);
+  const botDedicated = record(settings.botDedicatedWorkspace);
+  return botWorkspace?.managed === true
+    || nestedWorkspace?.managed === true
+    || botDedicated?.managed === true
+    || settings.botDedicatedWorkspace === true
+    || settings.dedicatedWorkspace === true;
+});
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+const isZh = computed(() => (props.locale ?? locale.value).toLowerCase().startsWith("zh"));
+const privateWorkspaceLabel = computed(() => isZh.value ? "专属工作区" : "Private workspace");
+const privateWorkspaceHint = computed(() => isZh.value
+  ? "仅这个 Bot 可使用此专属工作区"
+  : "Only this Bot can use this private workspace");
+const retryLabel = computed(() => isZh.value ? "重试" : "Retry");
+const searchComposing = ref(false);
+let loadEpoch = 0;
+let disposed = false;
+const currentScopeKey = () => props.scope ? `${props.scope.instanceId}:${props.scope.threadId}` : "";
 const workspaceName = computed(() => {
   const name = workspace.value?.name ?? "";
   if (!name) return "";
@@ -109,19 +145,29 @@ const pluginContext = computed(() => ({
 }));
 
 const panelError = computed(() => {
-  if (state.operationErrorCode) return operationErrorLabel(state.operationErrorCode, state.operationError);
-  if (state.searchErrorCode) return operationErrorLabel(state.searchErrorCode, state.searchError);
-  if (state.errorCode) return operationErrorLabel(state.errorCode, state.error);
+  if (state.operationErrorCode || state.operationError) return operationErrorLabel(state.operationErrorCode, state.operationError);
+  if (state.searchErrorCode || state.searchError) return operationErrorLabel(state.searchErrorCode, state.searchError);
+  if (state.errorCode || state.error) return operationErrorLabel(state.errorCode, state.error);
   return "";
 });
 
 const loading = computed(() => state.loadingRoot || state.loadingDirs.size > 0);
+const retryKind = computed<"load" | "search" | "">(() => {
+  if (state.searchErrorCode || state.searchError) return "search";
+  if (state.errorCode || state.error) return "load";
+  return "";
+});
+const searchEmpty = computed(() => showResultList.value
+  && !searchingNow.value
+  && !retryKind.value
+  && (state.mode === "content" ? state.hits.length === 0 : state.matches.length === 0));
 
 const overrideContext = computed(() => ({
   store: props.store,
   scope: props.scope ?? undefined,
   workspace: workspace.value,
   filesState: state,
+  dedicatedWorkspace: dedicatedWorkspace.value,
   tab: tab.value,
   showHidden: showHidden.value,
   selectedFolder: selectedFolder.value,
@@ -180,6 +226,15 @@ function operationErrorLabel(code: string, fallback: string): string {
   return known[code] ?? fallback ?? code;
 }
 
+function retryPanel(): void {
+  if (!retryKind.value) return;
+  if (retryKind.value === "search") {
+    if (filesEnabled.value) void files.search(searchInput.value);
+    return;
+  }
+  void refresh();
+}
+
 function dismissError(): void {
   state.operationError = "";
   state.operationErrorCode = "";
@@ -195,21 +250,24 @@ async function loadPlugins(): Promise<void> {
     return;
   }
   try { await props.store.listPlugins(); } catch { /* degrade to direct RPC */ }
-  finally { pluginLoading.value = false; }
+  finally { if (!disposed) pluginLoading.value = false; }
 }
 
-async function ensureWorkspaces(): Promise<void> {
+async function ensureWorkspaces(epoch: number): Promise<void> {
   if (!props.scope || workspaces.value.length > 0) return;
   workspaceLoading.value = true;
   try { await props.store.loadWorkspaces(props.scope); } catch { /* the empty state explains it */ }
-  finally { workspaceLoading.value = false; }
+  finally { if (!disposed && epoch === loadEpoch) workspaceLoading.value = false; }
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 function queueSearch(): void {
   if (searchTimer) clearTimeout(searchTimer);
+  const scopeKey = currentScopeKey();
+  const epoch = loadEpoch;
   searchTimer = setTimeout(() => {
     searchTimer = undefined;
+    if (disposed || epoch !== loadEpoch || scopeKey !== currentScopeKey()) return;
     visibleCount.value = 20;
     if (filesEnabled.value) void files.search(searchInput.value);
   }, 240);
@@ -218,10 +276,17 @@ function queueSearch(): void {
 function clearSearch(): void {
   if (searchTimer) clearTimeout(searchTimer);
   searchTimer = undefined;
+  searchComposing.value = false;
   searchInput.value = "";
   selectedFolder.value = "";
   state.searchRoot = "";
   void files.search("");
+}
+
+function onSearchEscape(event: KeyboardEvent): void {
+  if (event.isComposing || searchComposing.value || event.keyCode === 229) return;
+  event.preventDefault();
+  clearSearch();
 }
 
 function useFolderScope(path: string): void {
@@ -287,15 +352,18 @@ function toggleHidden(): void {
 }
 
 async function refresh(): Promise<void> {
-  if (!hasTarget.value || !filesEnabled.value) return;
+  if (disposed || !hasTarget.value || !filesEnabled.value) return;
+  const epoch = loadEpoch;
+  const scopeKey = currentScopeKey();
   await files.refresh();
+  if (epoch !== loadEpoch || scopeKey !== currentScopeKey()) return;
 }
 
 async function enableFiles(): Promise<void> {
   try {
     await props.store.setPlugin("plugin-files-explorer", true);
     await nextTick();
-    if (hasTarget.value) await files.refresh();
+    if (!disposed && hasTarget.value) await files.refresh();
   } catch { /* the disabled state remains visible */ }
 }
 
@@ -332,16 +400,18 @@ watch(showHidden, (value) => writeFlag("xacpx.files.showHidden", value));
 
 watch(
   () => [props.scope?.instanceId, props.scope?.threadId, workspace.value?.id, workspace.value?.cwd, workspace.value?.name, props.store.recentNamespace()] as const,
-  async ([instanceId, threadId, , , workspaceName]) => {
+  async ([instanceId, threadId]) => {
+    const epoch = ++loadEpoch;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = undefined;
     files.reset();
     searchInput.value = "";
     selectedFolder.value = "";
     visibleCount.value = 20;
-    if (!instanceId || !threadId) return;
-    await ensureWorkspaces();
-    if (props.scope?.instanceId !== instanceId || props.scope?.threadId !== threadId) return;
-    if (!workspaceName) return;
-    if (!filesEnabled.value) return;
+    if (disposed || !instanceId || !threadId) return;
+    await ensureWorkspaces(epoch);
+    if (disposed || epoch !== loadEpoch || props.scope?.instanceId !== instanceId || props.scope?.threadId !== threadId) return;
+    if (!workspace.value || !filesEnabled.value) return;
     await files.loadTree();
   },
   { immediate: true },
@@ -368,7 +438,12 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
+  loadEpoch += 1;
   if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = undefined;
+  searchComposing.value = false;
+  files.reset();
 });
 </script>
 
@@ -378,7 +453,13 @@ onBeforeUnmount(() => {
     <header class="files-panel-head">
       <div class="files-panel-workspace" :title="workspace?.cwd ?? ''">
         <Folder :size="13" />
-        <span>{{ workspaceName || t("files.noWorkspace") }}</span>
+        <span class="files-workspace-name">{{ workspaceName || t("files.noWorkspace") }}</span>
+        <span
+          v-if="dedicatedWorkspace"
+          class="files-workspace-badge"
+          data-test="files-private-workspace"
+          :title="privateWorkspaceHint"
+        ><Lock :size="10" />{{ privateWorkspaceLabel }}</span>
       </div>
       <div class="files-panel-actions">
         <PluginSlot name="files.toolbar" :context="pluginContext" />
@@ -474,10 +555,19 @@ onBeforeUnmount(() => {
               data-test="files-search"
               data-ring="container"
               :placeholder="searchPlaceholder"
+              @compositionstart="searchComposing = true"
+              @compositionend="searchComposing = false"
               @input="queueSearch"
-              @keydown.esc="clearSearch"
+              @keydown.esc="onSearchEscape"
             />
-            <button v-if="searchInput" type="button" class="files-search-clear" :aria-label="t('files.clearSearch')" @click="clearSearch">
+            <button
+              v-if="searchInput"
+              type="button"
+              class="files-search-clear"
+              data-test="files-search-clear"
+              :aria-label="t('files.clearSearch')"
+              @click="clearSearch"
+            >
               <X :size="11" />
             </button>
             <button
@@ -515,11 +605,25 @@ onBeforeUnmount(() => {
 
         <div v-if="panelError" class="files-panel-error" data-test="files-error" role="alert">
           <span>{{ panelError }}</span>
-          <button type="button" :aria-label="t('common.close')" @click="dismissError"><X :size="12" /></button>
+          <button
+            v-if="retryKind"
+            type="button"
+            class="files-error-retry"
+            data-test="files-retry"
+            @click="retryPanel"
+          >{{ retryLabel }}</button>
+          <button type="button" class="files-error-close" :aria-label="t('common.close')" @click="dismissError"><X :size="12" /></button>
         </div>
 
         <div v-if="showResultList" class="files-results" data-test="files-results">
           <div v-if="searchingNow" class="files-panel-empty compact"><Loader2 :size="15" class="spin" />{{ t("files.loading") }}</div>
+          <div v-else-if="searchEmpty" class="files-search-empty" data-test="files-search-empty">
+            <SearchX :size="22" />
+            <strong>{{ state.mode === "content" ? t("files.search.noContentMatches") : t("files.noMatches") }}</strong>
+            <button type="button" class="files-empty-action" data-test="files-search-reset" @click="clearSearch">
+              {{ t("files.clearSearch") }}
+            </button>
+          </div>
           <template v-else-if="state.mode === 'content'">
             <button
               v-for="hit in visibleHits"
@@ -538,7 +642,6 @@ onBeforeUnmount(() => {
                 >{{ segment.text }}</span>
               </span>
             </button>
-            <p v-if="!state.hits.length" class="files-panel-empty compact">{{ t("files.search.noContentMatches") }}</p>
           </template>
           <template v-else>
             <button
@@ -552,7 +655,6 @@ onBeforeUnmount(() => {
               <FileText :size="12" />
               <span>{{ match }}</span>
             </button>
-            <p v-if="!state.matches.length" class="files-panel-empty compact">{{ t("files.noMatches") }}</p>
           </template>
           <button v-if="moreCount" type="button" class="files-more" data-test="files-more" @click="showMore">
             {{ t("files.showMore", { n: Math.min(20, moreCount) }) }}
@@ -640,6 +742,30 @@ onBeforeUnmount(() => {
 .files-panel-workspace svg {
   flex: none;
   color: var(--accent);
+}
+.files-workspace-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.files-workspace-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 17px;
+  padding: 0 5px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+.files-workspace-badge svg {
+  color: currentColor;
 }
 .files-panel-workspace span {
   overflow: hidden;
@@ -947,11 +1073,56 @@ onBeforeUnmount(() => {
   place-items: center;
   width: 18px;
   height: 18px;
+  flex: none;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--danger);
   cursor: pointer;
+}
+.files-error-retry {
+  width: auto !important;
+  height: 20px !important;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--danger) 34%, var(--border)) !important;
+  background: var(--surface) !important;
+  font: 600 10px inherit;
+}
+.files-error-close:hover,
+.files-error-retry:hover {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface)) !important;
+}
+.files-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 170px;
+  padding: 24px 16px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+.files-search-empty svg {
+  opacity: .65;
+}
+.files-search-empty strong {
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+.files-empty-action {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--accent);
+  font: 600 10.5px inherit;
+  cursor: pointer;
+}
+.files-empty-action:hover {
+  background: var(--fill-hover);
 }
 .files-result,
 .files-hit {
@@ -1035,6 +1206,114 @@ onBeforeUnmount(() => {
 @media (max-width: 720px) {
   .files-panel-head { min-height: 40px; }
   .files-panel-tabs button { height: 30px; }
+}
+@media (max-width: 639px) {
+  .files-panel {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .files-panel-head {
+    flex-wrap: wrap;
+    row-gap: 3px;
+    min-height: 84px;
+    padding: 5px 8px;
+  }
+  .files-panel-workspace {
+    flex: 1 1 100%;
+    min-height: 32px;
+  }
+  .files-panel-actions {
+    width: 100%;
+    justify-content: flex-end;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .files-icon-btn {
+    width: 44px;
+    height: 44px;
+    flex: none;
+  }
+  .files-panel-tabs {
+    min-height: 46px;
+    padding-block: 1px;
+  }
+  .files-panel-tabs button {
+    min-height: 44px;
+    padding: 0 11px;
+  }
+  .files-root-menu {
+    top: 88px;
+    right: 8px;
+    padding: 5px;
+    min-width: 164px;
+  }
+  .files-root-menu button {
+    min-height: 44px;
+    padding: 0 10px;
+  }
+  .files-search {
+    padding: 5px 8px 3px;
+  }
+  .files-search-box {
+    min-height: 46px;
+    padding: 1px 1px 1px 9px;
+  }
+  .files-search-box input {
+    height: 42px;
+    font-size: 12px;
+  }
+  .files-search-toggle,
+  .files-search-clear {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+  .files-search-scope {
+    min-height: 44px;
+  }
+  .files-search-scope button {
+    width: 44px;
+    height: 44px;
+  }
+  .files-result {
+    min-height: 44px;
+  }
+  .files-hit {
+    min-height: 44px;
+    padding-block: 7px;
+  }
+  .files-more {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+  .files-panel-error button {
+    width: 44px;
+    height: 44px;
+  }
+  .files-error-retry {
+    width: auto !important;
+    height: 44px !important;
+    padding-inline: 12px;
+  }
+  .files-empty-action {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+  .files-search-empty {
+    min-height: 220px;
+  }
+  :deep(.files-tree-main),
+  :deep(.files-tree-row) {
+    min-height: 44px;
+  }
+  :deep(.files-tree-more) {
+    width: 44px;
+    height: 44px;
+  }
+  :deep(.files-tree-menu button) {
+    min-height: 44px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .files-icon-btn,
