@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isAbsolute, relative, resolve } from "node:path";
+
+import { RpcError } from "@ganglion/xacpx-relay-protocol";
+
 import type { DbService, DbSession } from "./db";
 import type {
   AcceptInput,
@@ -75,6 +79,17 @@ function metadataValue(raw: string | null): Record<string, unknown> {
   }
 }
 
+function inside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 function fingerprint(input: AcceptInput): string {
   return createHash("sha256").update(JSON.stringify({
     threadId: input.threadId,
@@ -101,11 +116,20 @@ export class SqliteThreadService implements ThreadService {
   createBundle(input: CreateThreadBundleInput): CreateThreadBundleResult {
     return this.db.transaction((db) => {
       const timestamp = now();
-      const workspaceId = "id" in input.workspace
-        ? this.requireWorkspace(db, input.workspace.id).id
-        : this.ensureWorkspace(db, input.workspace.ensure, timestamp);
+      if (!("id" in input.workspace) && input.workspace.ensure.kind === "dedicated") {
+        throw new RpcError("dedicated-workspace-restricted", "dedicated workspaces are allocated by Bot lifecycle only");
+      }
+      const workspace = "id" in input.workspace
+        ? this.requireWorkspace(db, input.workspace.id)
+        : this.requireWorkspace(db, this.ensureWorkspace(db, input.workspace.ensure, timestamp));
       if (input.thread.kind === "topic" && !input.thread.parentThreadId) throw new Error("topic requires parentThreadId");
       if (input.thread.parentThreadId) this.assertThreadUsable(db, this.requireThread(db, input.thread.parentThreadId));
+      this.assertWorkspaceAccess(db, workspace, {
+        kind: input.thread.kind,
+        ...(input.thread.id ? { threadId: input.thread.id } : {}),
+        ...(input.thread.parentThreadId ? { parentThreadId: input.thread.parentThreadId } : {}),
+      });
+      const workspaceId = workspace.id;
       const threadId = input.thread.id ?? id("th");
       const policy: ThreadPolicy = { instanceId: input.ownerInstanceId, ...(input.thread.policy ?? {}) };
       db.run(`INSERT INTO threads(
@@ -150,11 +174,16 @@ export class SqliteThreadService implements ThreadService {
       const threadId = input.id ?? id("th");
       const policy = input.policy ?? {};
       if (input.kind === "topic" && !input.parentThreadId) throw new Error("topic requires parentThreadId");
-      this.requireWorkspace(db, input.workspaceId);
+      const workspace = this.requireWorkspace(db, input.workspaceId);
       if (input.parentThreadId) {
         const parent = this.requireThread(db, input.parentThreadId);
         this.assertThreadUsable(db, parent);
       }
+      this.assertWorkspaceAccess(db, workspace, {
+        kind: input.kind,
+        ...(input.id ? { threadId: input.id } : {}),
+        ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
+      });
       db.run(`INSERT INTO threads(
         id, kind, parent_thread_id, title, workspace_id, policy_json, switch_target_json, execution_instance_id, execution_driver, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
@@ -224,6 +253,11 @@ export class SqliteThreadService implements ThreadService {
       const thread = this.requireThread(db, input.threadId);
       const profile = this.requireProfile(db, input.profileId);
       this.assertThreadUsable(db, thread);
+      this.assertWorkspaceAccess(db, this.requireWorkspace(db, thread.workspaceId), {
+        kind: thread.kind,
+        threadId: thread.id,
+        ...(thread.parentThreadId ? { parentThreadId: thread.parentThreadId } : {}),
+      });
       if (this.removalBarrierPhases.includes(profile.removalPhase)) throw new Error("profile removal barrier");
       const memberId = input.id ?? id("mb");
       db.run(`INSERT INTO members(id, thread_id, profile_id, role, runtime_binding_json)
@@ -626,6 +660,10 @@ export class SqliteThreadService implements ThreadService {
       const parentThreadId = input.parentThreadId ?? source.parentThreadId ?? null;
       if (source.kind === "topic" && !parentThreadId) throw new Error("topic fork requires parentThreadId");
       if (parentThreadId) this.assertThreadUsable(db, this.requireThread(db, parentThreadId));
+      this.assertWorkspaceAccess(db, this.requireWorkspace(db, source.workspaceId), {
+        kind: source.kind,
+        ...(parentThreadId ? { parentThreadId } : {}),
+      });
       const throughSeq = input.throughSeq ?? source.nextSeq;
       if (throughSeq < 0 || throughSeq > source.nextSeq) throw new Error("fork boundary is out of range");
       const timestamp = now();
@@ -1137,6 +1175,34 @@ export class SqliteThreadService implements ThreadService {
     const row = db.get<WorkspaceRow>("SELECT * FROM workspaces WHERE id = ?", [workspaceId]);
     if (!row) throw new Error(`workspace not found: ${workspaceId}`);
     return toWorkspace(row);
+  }
+
+  /** A Bot-private workspace is reachable only by its owning Bot and that Bot's direct child topics. */
+  private assertWorkspaceAccess(
+    db: DbSession,
+    workspace: Workspace,
+    input: { kind: Thread["kind"]; threadId?: string; parentThreadId?: string },
+  ): void {
+    const owners = new Set<string>();
+    for (const row of db.all<{ id: string; workspace_id: string; policy_json: string }>(
+      "SELECT id, workspace_id, policy_json FROM threads WHERE kind = 'direct'",
+    )) {
+      const botWorkspace = objectValue(objectValue(metadataValue(row.policy_json).settings).botWorkspace);
+      if (botWorkspace.managed !== true || row.workspace_id !== workspace.id) continue;
+      const managedId = typeof botWorkspace.workspaceId === "string" ? botWorkspace.workspaceId : undefined;
+      const managedPath = typeof botWorkspace.path === "string" ? botWorkspace.path : undefined;
+      if (managedId === workspace.id || (managedPath !== undefined && samePath(managedPath, workspace.path))) {
+        owners.add(row.id);
+      }
+    }
+    if (workspace.kind !== "dedicated" && owners.size === 0
+      && !(this.hooks.dedicatedWorkspaceRoot && inside(this.hooks.dedicatedWorkspaceRoot, workspace.path))) return;
+    if (input.kind === "direct" && input.threadId !== undefined && owners.has(input.threadId)) return;
+    if (input.kind === "topic" && input.parentThreadId !== undefined && owners.has(input.parentThreadId)) return;
+    throw new RpcError(
+      "dedicated-workspace-restricted",
+      `workspace is private to its owning Bot: ${workspace.id}`,
+    );
   }
 
   private requireTurn(db: DbSession, turnId: string): Turn {

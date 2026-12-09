@@ -365,8 +365,9 @@ describe("Thread dialog dedicated Bot workspace", () => {
     await settle();
     expect(direct.wrapper.find('[data-test="thread-dialog-workspace"]').exists()).toBe(false);
     const note = direct.wrapper.get('[data-test="thread-dialog-dedicated-workspace"]');
-    expect(note.text()).toContain("automatically");
-    expect(note.text()).toContain("nothing to pick");
+    expect(note.text()).toContain("Dedicated workspace");
+    expect(note.text()).toContain("Only this Bot can use it");
+    expect(note.text()).toContain("never appears as a shared workspace");
 
     const session = dialog("session", { instanceId: "i1" });
     await settle();
@@ -379,12 +380,28 @@ describe("Thread dialog dedicated Bot workspace", () => {
     expect(group.wrapper.find('[data-test="thread-dialog-dedicated-workspace"]').exists()).toBe(false);
   });
 
-  it("explains the automatic workspace in zh", async () => {
+  it("explains the private workspace in zh", async () => {
     const zh = dialog("direct", { instanceId: "i1", locale: "zh" });
     await settle();
     const note = zh.wrapper.get('[data-test="thread-dialog-dedicated-workspace"]');
-    expect(note.text()).toContain("自动");
-    expect(note.text()).toContain("无需手动选择");
+    expect(note.text()).toContain("专属工作区");
+    expect(note.text()).toContain("仅这个 Bot 可以使用");
+    expect(note.text()).toContain("不会作为公共工作区");
+  });
+
+  it("never offers a dedicated workspace to a session or group picker", async () => {
+    const dedicated = makeWorkspace("bot-private", {
+      name: "bot-private",
+      cwd: "/private",
+      kind: "dedicated",
+    });
+    const handlers = { "workspaces.list": () => ({ workspaces: [makeWorkspace("w1"), dedicated] }) };
+    const session = dialog("session", { instanceId: "i1", handlers });
+    await settle();
+    expect(session.wrapper.get('[data-test="thread-dialog-workspace"]').attributes("data-selected")).toBe("w1");
+    await session.wrapper.get('[data-test="thread-dialog-workspace"]').trigger("click");
+    await settle();
+    expect(session.wrapper.findAll('[data-test="workspace-option"]').map((option) => option.attributes("data-value"))).toEqual(["w1"]);
   });
 
   it("still requires a workspace for a session and a group", async () => {

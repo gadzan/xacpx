@@ -287,6 +287,8 @@ export interface AfterTurnInput {
 }
 
 export interface ThreadHooks {
+  /** Any workspace under this root is Bot-private even before its SQLite row is reclassified. */
+  dedicatedWorkspaceRoot?: string;
   beforeTurn?: (input: BeforeTurnInput) => BeforeTurnDecision | void | Promise<BeforeTurnDecision | void>;
   route?: (input: RouteInput) => RouteDecision | Promise<RouteDecision>;
   afterTurn?: (input: AfterTurnInput) => void | Promise<void>;

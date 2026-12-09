@@ -39,6 +39,7 @@ export interface ThreadsPluginConfig {
   getInstanceId?: () => string;
   config?: AppConfig;
   runtimeRoot?: string;
+  dedicatedWorkspaceRoot?: string;
   scheduler?: boolean | TurnSchedulerConfig;
 }
 
@@ -66,6 +67,7 @@ export class ThreadsPlugin extends Service {
     this.routing = new SqliteThreadRouting(this.db);
     this.memory = new SqliteThreadMemory(this.db);
     const hooks: ThreadHooks = {
+      ...(config.dedicatedWorkspaceRoot ? { dedicatedWorkspaceRoot: config.dedicatedWorkspaceRoot } : {}),
       beforeTurn: (input) => this.beforeTurn(input),
       route: (input) => this.route(input),
       afterTurn: (input) => this.afterTurn(input),

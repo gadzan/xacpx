@@ -1,3 +1,5 @@
+import { isAbsolute, relative, resolve } from "node:path";
+
 import { CORE_RPCS, RpcError, type Workspace } from "@ganglion/xacpx-relay-protocol";
 
 import type { KernelPlugin } from "./shared.js";
@@ -19,13 +21,22 @@ export interface WorkspaceRecord {
 
 export interface WorkspacesPluginOptions {
   localInstanceId?: string;
+  /** Public creation may never place a workspace inside this Bot-private root. */
+  dedicatedRoot?: string;
   list: (input: { executionInstanceId?: string }) => WorkspaceRecord[] | Promise<WorkspaceRecord[]>;
+  /** Includes Bot-private records so public mutations can reject them explicitly. */
+  listAll?: (input: { executionInstanceId?: string }) => WorkspaceRecord[] | Promise<WorkspaceRecord[]>;
   create?: (input: { name: string; cwd: string }) => Promise<WorkspaceRecord> | WorkspaceRecord;
   remove?: (workspaceId: string) => Promise<void>;
   rename?: (workspaceId: string, name: string) => Promise<WorkspaceRecord> | WorkspaceRecord;
 }
 
 const EPOCH = new Date(0).toISOString();
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
 
 function project(record: WorkspaceRecord, localInstanceId?: string): Workspace {
   return {
@@ -51,16 +62,24 @@ async function find(records: WorkspaceRecord[], workspaceId: string): Promise<Wo
 }
 
 export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, options) => {
-  const list = async (executionInstanceId?: string): Promise<WorkspaceRecord[]> => {
+  const list = async (executionInstanceId?: string, includeDedicated = false): Promise<WorkspaceRecord[]> => {
     if (executionInstanceId !== undefined && executionInstanceId !== options.localInstanceId) {
       throw new RpcError("remote-unavailable", "workspace mutations require the execution machine");
     }
-    return await options.list({ ...(executionInstanceId ? { executionInstanceId } : {}) });
+    const source = includeDedicated && options.listAll ? options.listAll : options.list;
+    return await source({ ...(executionInstanceId ? { executionInstanceId } : {}) });
+  };
+  const publicRecords = (records: WorkspaceRecord[]): WorkspaceRecord[] =>
+    records.filter((record) => record.kind !== "dedicated");
+  const assertPublic = (record: WorkspaceRecord): void => {
+    if (record.kind === "dedicated") {
+      throw new RpcError("dedicated-workspace-restricted", `workspace is private to its owning Bot: ${record.id ?? record.name}`);
+    }
   };
 
   ctx.rpc.register(CORE_RPCS["workspaces.list"], async (input) => {
     assertLocalInstance(input.instanceId, options.localInstanceId);
-    const records = await list(input.executionInstanceId);
+    const records = publicRecords(await list(input.executionInstanceId));
     return { workspaces: records.map((record) => project(record, options.localInstanceId)) };
   });
 
@@ -72,11 +91,23 @@ export const workspacesPlugin: KernelPlugin<WorkspacesPluginOptions> = (ctx, opt
 
     if (input.action === "create") {
       if (!options.create) throw new RpcError("unsupported", "workspace creation is unavailable");
+      if (options.dedicatedRoot && inside(options.dedicatedRoot, input.cwd)) {
+        throw new RpcError("dedicated-workspace-restricted", "Bot-private workspaces are allocated by Bot lifecycle only");
+      }
+      const records = await list(input.executionInstanceId, true);
+      const collision = records.find((record) => record.name === input.name);
+      if (collision) {
+        if (collision.kind === "dedicated") {
+          throw new RpcError("dedicated-workspace-restricted", `workspace name is reserved by its owning Bot: ${input.name}`);
+        }
+        throw new RpcError("workspace-conflict", `workspace already exists: ${input.name}`);
+      }
       return { workspace: project(await options.create({ name: input.name, cwd: input.cwd }), options.localInstanceId) };
     }
 
-    const records = await list(input.executionInstanceId);
+    const records = await list(input.executionInstanceId, true);
     const existing = await find(records, input.workspaceId);
+    assertPublic(existing);
     if (input.action === "remove") {
       if (!options.remove) throw new RpcError("unsupported", "workspace removal is unavailable");
       await options.remove(input.workspaceId);

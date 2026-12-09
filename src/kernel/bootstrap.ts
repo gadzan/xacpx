@@ -1,8 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import type { RuntimeStatus } from "@ganglion/xacpx-relay-protocol";
+import { RpcError, type RuntimeStatus } from "@ganglion/xacpx-relay-protocol";
 
 import type { AppConfig } from "../config/types";
 import { listAgentCatalog } from "../config/agent-catalog";
@@ -51,6 +51,7 @@ import { createKernelRpcGateway, type KernelRpcGateway } from "./ports/rpc-gatew
 import { createSettingsStore } from "./ports/settings-port";
 import { createTerminalPort, type TerminalPort, type TerminalPortInput } from "./ports/terminal-port";
 import { createWorkspacePort, type WorkspacePort, type WorkspaceSeed } from "./ports/workspace-port";
+import type { WorkspaceRecord } from "./plugins/workspaces-plugin";
 import { KernelSessionResourceCatalog } from "./session-resource-catalog";
 import type { SessionResourceCatalog } from "../channels/types";
 
@@ -149,15 +150,195 @@ function alignLegacyLocalThreads(db: DbService, instanceId: string): void {
   }, "immediate");
 }
 
-function workspaceSeeds(options: BootXacpxKernelOptions, config: AppConfig | undefined): WorkspaceSeed[] {
+interface WorkspaceRow {
+  id: string;
+  name: string;
+  path: string;
+  kind: string;
+  execution_instance_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ManagedWorkspaceRef {
+  id?: string;
+  name?: string;
+  path?: string;
+}
+
+function managedBotWorkspaceRoot(stateDir: string): string {
+  return join(stateDir, "plugin-data", "plugin-bot-lifecycle", "workspaces");
+}
+
+function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function inside(root: string, path: string): boolean {
+  const rel = relative(resolve(root), resolve(path));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function managedWorkspaceRefs(db: DbService): ManagedWorkspaceRef[] {
+  return db.transaction((session) => session.all<{ policy_json: string }>(
+    "SELECT policy_json FROM threads WHERE kind = 'direct'",
+  ), "deferred").flatMap((row) => {
+    let policy: Record<string, unknown> = {};
+    try { policy = objectValue(JSON.parse(row.policy_json)); } catch { return []; }
+    const botWorkspace = objectValue(objectValue(policy.settings).botWorkspace);
+    if (botWorkspace.managed !== true) return [];
+    return [{
+      ...(typeof botWorkspace.workspaceId === "string" ? { id: botWorkspace.workspaceId } : {}),
+      ...(typeof botWorkspace.name === "string" ? { name: botWorkspace.name } : {}),
+      ...(typeof botWorkspace.path === "string" ? { path: botWorkspace.path } : {}),
+    }];
+  });
+}
+
+function matchesManagedRef(row: { id: string; name: string; path: string }, ref: ManagedWorkspaceRef): boolean {
+  return ref.id === row.id
+    || ref.id === row.name
+    || ref.name === row.name
+    || (ref.path !== undefined && samePath(ref.path, row.path));
+}
+
+function dedicatedWorkspaceRecords(db: DbService, stateDir: string): WorkspaceRecord[] {
+  const root = managedBotWorkspaceRoot(stateDir);
+  const refs = managedWorkspaceRefs(db);
+  return db.transaction((session) => {
+    const rows = session.all<WorkspaceRow>("SELECT * FROM workspaces");
+    const records: WorkspaceRecord[] = rows
+      .filter((row) => row.kind === "dedicated" || inside(root, row.path) || refs.some((ref) => matchesManagedRef(row, ref)))
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        cwd: row.path,
+        kind: "dedicated" as const,
+        ...(row.execution_instance_id ? { instanceId: row.execution_instance_id } : {}),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }));
+    const known = new Set(records.flatMap((record) => [record.id, record.name, record.cwd]));
+    for (const ref of refs) {
+      if (!ref.id || !ref.path || known.has(ref.id) || known.has(ref.path)) continue;
+      records.push({ id: ref.id, name: ref.name ?? ref.id, cwd: ref.path, kind: "dedicated", createdAt: "", updatedAt: "" });
+      known.add(ref.id);
+      known.add(ref.name ?? ref.id);
+      known.add(ref.path);
+    }
+    return records;
+  }, "deferred");
+}
+
+function workspaceSeedIsDedicated(seed: WorkspaceSeed, records: readonly WorkspaceRecord[]): boolean {
+  return records.some((record) => record.id === seed.name || record.name === seed.name || samePath(record.cwd, seed.cwd));
+}
+
+function workspaceSeeds(
+  options: BootXacpxKernelOptions,
+  config: AppConfig | undefined,
+  dedicated: readonly WorkspaceRecord[],
+): WorkspaceSeed[] {
   const fromConfig = Object.entries(config?.workspaces ?? {}).map(([name, workspace]) => ({
     name,
     cwd: workspace.cwd,
     ...(workspace.description ? { description: workspace.description } : {}),
   }));
-  const seeds = [...(options.workspaces ?? fromConfig)];
+  const seeds = [...(options.workspaces ?? fromConfig)].filter((seed) => !workspaceSeedIsDedicated(seed, dedicated));
   if (seeds.length === 0) seeds.push({ name: "default", cwd: process.cwd() });
   return seeds;
+}
+
+/** Move every Bot-private workspace out of config and the public catalog without touching its files. */
+async function isolateDedicatedWorkspaces(input: {
+  db: DbService;
+  stateDir: string;
+  instanceId: string;
+  config: AppConfig | undefined;
+  configStore: ConfigStore | undefined;
+  seeds: readonly WorkspaceSeed[];
+}): Promise<WorkspaceRecord[]> {
+  const root = managedBotWorkspaceRoot(input.stateDir);
+  const refs = managedWorkspaceRefs(input.db);
+  const desired = new Map<string, WorkspaceSeed>();
+  const configEntries = Object.entries(input.config?.workspaces ?? {});
+  const candidates: Array<WorkspaceSeed & { dedicated: boolean; fromConfig: boolean }> = [
+    ...configEntries.map(([name, workspace]) => ({
+      name,
+      cwd: workspace.cwd,
+      ...(workspace.description ? { description: workspace.description } : {}),
+      dedicated: workspace.dedicated === true || inside(root, workspace.cwd)
+        || refs.some((ref) => ref.id === name || ref.name === name || (ref.path !== undefined && samePath(ref.path, workspace.cwd))),
+      fromConfig: true,
+    })),
+    ...input.seeds.map((seed) => ({
+      ...seed,
+      dedicated: inside(root, seed.cwd)
+        || refs.some((ref) => ref.id === seed.name || ref.name === seed.name || (ref.path !== undefined && samePath(ref.path, seed.cwd))),
+      fromConfig: false,
+    })),
+  ];
+  for (const candidate of candidates) {
+    if (candidate.dedicated) desired.set(candidate.name, candidate);
+  }
+  for (const record of dedicatedWorkspaceRecords(input.db, input.stateDir)) {
+    if (record.id) desired.set(record.id, { name: record.name, cwd: record.cwd });
+  }
+
+  input.db.transaction((session) => {
+    const timestamp = new Date().toISOString();
+    for (const seed of desired.values()) {
+      const rows = session.all<WorkspaceRow>("SELECT * FROM workspaces WHERE id = ? OR name = ?", [seed.name, seed.name]);
+      const conflicting = rows.find((row) => !samePath(row.path, seed.cwd));
+      if (conflicting) {
+        throw new Error(`workspace ${conflicting.id} conflicts with dedicated workspace ${seed.name}`);
+      }
+      const existing = rows[0];
+      if (existing) {
+        session.run(
+          "UPDATE workspaces SET name = ?, path = ?, kind = 'dedicated', execution_instance_id = ?, updated_at = ? WHERE id = ?",
+          [seed.name, seed.cwd, input.instanceId, timestamp, existing.id],
+        );
+      } else {
+        session.run(
+          `INSERT INTO workspaces (id, name, path, kind, execution_instance_id, created_at, updated_at)
+           VALUES (?, ?, ?, 'dedicated', ?, ?, ?)`,
+          [seed.name, seed.name, seed.cwd, input.instanceId, timestamp, timestamp],
+        );
+      }
+    }
+  }, "immediate");
+
+  const records = dedicatedWorkspaceRecords(input.db, input.stateDir);
+  for (const [name, workspace] of configEntries) {
+    const collision = records.find((record) => record.id === name || record.name === name);
+    if (collision && !samePath(collision.cwd, workspace.cwd)) {
+      throw new Error(`workspace ${name} conflicts with dedicated workspace ${collision.id}`);
+    }
+  }
+  for (const seed of input.seeds) {
+    const collision = records.find((record) => record.id === seed.name || record.name === seed.name);
+    if (collision && !samePath(collision.cwd, seed.cwd)) {
+      throw new Error(`workspace ${seed.name} conflicts with dedicated workspace ${collision.id}`);
+    }
+  }
+  const privateConfigNames = configEntries
+    .filter(([name, workspace]) => workspaceSeedIsDedicated({ name, cwd: workspace.cwd }, records)
+      || workspace.dedicated === true
+      || inside(root, workspace.cwd))
+    .map(([name]) => name);
+  if (input.configStore) {
+    for (const name of privateConfigNames) await input.configStore.removeWorkspace(name);
+  }
+  return records;
 }
 
 /**
@@ -210,6 +391,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         getInstanceId: () => currentInstanceId,
         ...(config ? { config } : {}),
         runtimeRoot: stateDir,
+        dedicatedWorkspaceRoot: managedBotWorkspaceRoot(stateDir),
         ...(options.scheduler !== undefined ? { scheduler: options.scheduler } : {}),
       });
       await ctx.plugin(kernelExtensionsPlugin, {});
@@ -266,13 +448,22 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       const db = ctx.db as unknown as DbService;
       alignLegacyThreads = (instanceId: string): void => alignLegacyLocalThreads(db, instanceId);
       alignLegacyThreads(currentInstanceId);
+      const dedicatedRecords = await isolateDedicatedWorkspaces({
+        db,
+        stateDir,
+        instanceId: currentInstanceId,
+        config,
+        configStore: options.configStore,
+        seeds: workspaceSeeds(options, config, []),
+      });
       const syncWorkspace = {
         create: (seed: WorkspaceSeed): void => {
           const now = new Date().toISOString();
           db.transaction((session) => session.run(
             `INSERT INTO workspaces (id, name, path, kind, execution_instance_id, created_at, updated_at)
              VALUES (?, ?, ?, 'registered', ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path, updated_at = excluded.updated_at`,
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, path = excluded.path, updated_at = excluded.updated_at
+             WHERE workspaces.kind <> 'dedicated'`,
             [seed.name, seed.name, seed.cwd, currentInstanceId, now, now],
           ), "immediate");
         },
@@ -285,11 +476,13 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       };
       workspace = createWorkspacePort({
         localInstanceId: currentInstanceId,
-        initial: workspaceSeeds(options, config),
+        initial: workspaceSeeds(options, config, dedicatedRecords),
         ...(options.configStore ? { store: options.configStore } : {}),
         sync: syncWorkspace,
+        dedicatedRoot: managedBotWorkspaceRoot(stateDir),
+        dedicated: () => dedicatedWorkspaceRecords(db, stateDir),
       });
-      for (const seed of workspace.refs()) syncWorkspace.create(seed);
+      for (const seed of workspace.publicRefs()) syncWorkspace.create(seed);
       const settings = options.settings ?? createSettingsStore(ctx.db as unknown as DbService);
       sessionResources = new KernelSessionResourceCatalog({
         ctx,
@@ -297,7 +490,18 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         workspaces: () => workspace!.refs(),
       });
       ctx.effect(() => () => sessionResources?.dispose(), "kernel-session-resources");
-      const terminalInput = options.terminal ?? {};
+      const terminalInput = {
+        ...(options.terminal ?? {}),
+        cwd: options.terminal?.cwd ?? (({ threadId }: { instanceId: string; threadId?: string }): string => {
+          if (!threadId) return workspace!.defaultWorkspace().cwd;
+          const row = db.transaction((session) => session.get<{ path: string }>(
+            "SELECT w.path FROM threads t JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ?",
+            [threadId],
+          ), "deferred");
+          if (!row) throw new RpcError("unknown-thread", `thread not found: ${threadId}`);
+          return row.path;
+        }),
+      };
       terminal = createTerminalPort({
         ...terminalInput,
         localInstanceId: currentInstanceId,
@@ -324,14 +528,14 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...(terminal!.enabled ? ["terminal"] : []),
           ...(desktopEnabled ? ["desktop"] : []),
           "webShell",
-          ...workspace!.refs().map((ref) => `workspace:${ref.name}`),
+          ...workspace!.publicRefs().map((ref) => `workspace:${ref.name}`),
         ],
       });
       const loadAgentRegistry = createAcpxAgentRegistryLoader();
       const runtimeOptions = {
         instanceId: currentInstanceId,
         workspaceCwd: (name: string) => {
-          const ref = workspace!.refs().find((entry) => entry.name === name);
+          const ref = workspace!.resolveRef(name);
           if (!ref) throw new Error(`unknown workspace: ${name}`);
           return ref.cwd;
         },
@@ -359,7 +563,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           ...createRemotePort(options.remote),
           localInstance: localStatus,
           localAgents: () => {
-            const workspaceNames = workspace!.refs().map((ref) => ref.name);
+            const workspaceNames = workspace!.publicRefs().map((ref) => ref.name);
             const catalogConfig = config ?? { agents: {}, workspaces: {} } as AppConfig;
             const catalog = listAgentCatalog(catalogConfig, { registry: loadAgentRegistry() });
             const installedByDriver = new Map(catalog.map((entry) => [entry.driver, entry.installed]));

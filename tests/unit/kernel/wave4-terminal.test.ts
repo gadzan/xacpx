@@ -49,6 +49,11 @@ async function bootTerminal() {
   mkdirSync(join(root, "ws"), { recursive: true });
   const terminal = new FakeTerminal();
   const instance = await bootWave4(root, { terminal: { service: terminal } });
+  instance.threads.db.transaction((session) => session.run(
+    `INSERT INTO threads(id, kind, title, workspace_id, policy_json, created_at, updated_at)
+     VALUES (?, 'session', 'Terminal test', 'home', '{}', ?, ?)`,
+    ["thread-1", new Date().toISOString(), new Date().toISOString()],
+  ), "immediate");
   const opened = await instance.rpc.dispatch("terminal.open", {
     instanceId: INSTANCE, threadId: "thread-1", cols: 80, rows: 24,
   }) as { terminalId: string };
@@ -57,6 +62,39 @@ async function bootTerminal() {
 }
 
 describe("Wave 4 terminal sessions", () => {
+  test("resolves a Bot-private workspace for its own terminal and fails closed for unknown threads", async () => {
+    const root = tempRoot("xacpx-wave4-terminal-private-");
+    roots.push(root);
+    const privateCwd = join(root, "private");
+    mkdirSync(privateCwd, { recursive: true });
+    const terminal = new FakeTerminal();
+    const instance = await bootWave4(root, { terminal: { service: terminal } });
+    try {
+      const timestamp = new Date().toISOString();
+      instance.threads.db.transaction((session) => {
+        session.run(
+          `INSERT INTO workspaces (id, name, path, kind, created_at, updated_at)
+           VALUES ('bot-private', 'bot-private', ?, 'dedicated', ?, ?)`,
+          [privateCwd, timestamp, timestamp],
+        );
+        session.run(
+          `INSERT INTO threads (id, kind, title, workspace_id, policy_json, created_at, updated_at)
+           VALUES ('bot-thread', 'direct', 'Bot', 'bot-private', '{}', ?, ?)`,
+          [timestamp, timestamp],
+        );
+      }, "immediate");
+      const opened = await instance.rpc.dispatch("terminal.open", {
+        instanceId: INSTANCE, threadId: "bot-thread", cols: 80, rows: 24,
+      }) as { terminalId: string };
+      expect(terminal.sessions.get(opened.terminalId)?.cwd).toBe(privateCwd);
+      await expect(instance.rpc.dispatch("terminal.open", {
+        instanceId: INSTANCE, threadId: "missing-thread", cols: 80, rows: 24,
+      })).rejects.toMatchObject({ code: "unknown-thread" });
+    } finally {
+      await instance.stop();
+    }
+  });
+
   test("lists thread-bound sessions and replays a bounded tail to multiple viewers", async () => {
     const { terminal, instance, sessionId } = await bootTerminal();
     try {

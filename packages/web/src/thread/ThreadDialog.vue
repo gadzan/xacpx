@@ -505,7 +505,7 @@ async function refreshTarget(initial: boolean): Promise<void> {
     const loadedAgents = agentsResult.status === "fulfilled" ? agentsResult.value : [];
     const loadedWorkspaces = workspacesResult.status === "fulfilled" ? workspacesResult.value : [];
     agentOptions.value = loadedAgents;
-    workspaceOptions.value = loadedWorkspaces;
+    workspaceOptions.value = loadedWorkspaces.filter((workspace) => workspace.kind !== "dedicated");
     suppressSelectionWatch = true;
     if (initial || !loadedAgents.some((option) => option.name === agent.value)) {
       agent.value = loadedAgents[0]?.name ?? "";
@@ -1126,7 +1126,10 @@ const overrideContextKey = computed(() => JSON.stringify({
               </div>
               <div v-else class="thread-field">
                 <span class="thread-label">{{ t('workspace') }}</span>
-                <p class="thread-dedicated-note" data-test="thread-dialog-dedicated-workspace">{{ t('dedicatedWorkspaceNote') }}</p>
+                <p class="thread-dedicated-note" data-test="thread-dialog-dedicated-workspace">
+                  <strong>{{ t('dedicatedWorkspaceTitle') }}</strong>
+                  <span>{{ t('dedicatedWorkspaceNote') }}</span>
+                </p>
               </div>
 
               <div class="thread-field">
@@ -1615,6 +1618,9 @@ const overrideContextKey = computed(() => JSON.stringify({
   resize: vertical;
 }
 .thread-dedicated-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
   min-width: 0;
   box-sizing: border-box;
   min-height: 2.25rem;
@@ -1629,6 +1635,10 @@ const overrideContextKey = computed(() => JSON.stringify({
   letter-spacing: normal;
   text-transform: none;
   line-height: 1.45;
+}
+.thread-dedicated-note strong {
+  color: var(--fg);
+  font-weight: 600;
 }
 .thread-field input:focus,
 .thread-field select:focus,
