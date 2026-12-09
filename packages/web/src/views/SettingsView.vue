@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { ArrowLeft, Info, LogOut } from "lucide-vue-next";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ArrowLeft, Info, LogOut, RefreshCw } from "lucide-vue-next";
 import { useRouter } from "vue-router";
+import { useI18n } from "vue-i18n";
 import { api } from "../api/client";
 import { useAuthStore } from "../stores/auth";
 import { useRuntimeStore } from "../stores/runtime";
 import { useThemeStore } from "../stores/theme";
 import { useLocaleStore } from "../stores/locale";
-import { useI18n } from "vue-i18n";
 import { SUPPORTED_LOCALES } from "../i18n";
 import { confirm } from "../lib/use-confirm";
 import {
@@ -44,41 +44,140 @@ const tailConfig = ref(readTailCacheConfig());
 const tailMaxEvents = ref(tailConfig.value.maxEvents);
 const tailCleared = ref(false);
 
+/** Every string this page adds stays inline: `locales/*` is owned elsewhere. */
+const copy = computed(() => ({
+  accountHint: zh.value ? "当前登录到这台工作台的账号。" : "The account this workbench is signed in as.",
+  signedInAs: zh.value ? "已登录" : "Signed in as",
+  localAccount: zh.value ? "本地控制台" : "Local console",
+  appearanceHint: zh.value ? "主题与界面语言只影响这台设备。" : "Theme and interface language stay on this device.",
+  notifHintText: zh.value ? "会话需要你时，在这一台设备上提醒。" : "Get a nudge on this device when a session needs you.",
+  theme: zh.value ? "主题" : "Theme",
+  relayHint: zh.value ? "中继服务版本与可用更新。" : "Relay version and available updates.",
+  instancesHint: zh.value ? "配对机器、修改名称或解除绑定。" : "Pair machines, rename them, or unpair.",
+  cacheHint: zh.value ? "按账号隔离地保留最近会话事件，重开或换页时立即显示。" : "Keeps recent session events per account so a reopen paints instantly.",
+  cleared: zh.value ? "已清理" : "Cleared",
+  clear: zh.value ? "清理" : "Clear",
+  maxEvents: zh.value ? "最多事件" : "Max events",
+  manage: zh.value ? "管理" : "Manage",
+  loading: zh.value ? "加载中…" : "Loading…",
+  versionFailed: zh.value ? "无法读取中继版本。" : "Could not read the relay version.",
+  instancesFailed: zh.value ? "无法加载已配对的实例。" : "Could not load paired instances.",
+  signOutFailed: zh.value ? "退出登录失败，请重试。" : "Could not sign out. Try again.",
+  notifFailed: zh.value ? "通知设置没有生效，请重试。" : "The notification change did not apply. Try again.",
+  cacheFailed: zh.value ? "清理本地缓存失败。" : "Could not clear the local cache.",
+  refresh: zh.value ? "刷新" : "Refresh",
+}));
+
+let statusTimer: ReturnType<typeof setTimeout> | null = null;
+function clearStatus(): void {
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = null;
+}
+
+// Every async read on this page is tagged, and a late answer is dropped when the page
+// unmounted or a newer read (account switch, manual refresh) already won.
+let disposed = false;
+let relayEpoch = 0;
+let instancesEpoch = 0;
+let notifEpoch = 0;
+
+const relayLoading = ref(false);
+const relayError = ref(false);
+const instancesBusy = ref(false);
+const instancesError = ref(false);
+const signOutBusy = ref(false);
+const signOutError = ref(false);
+const cacheBusy = ref(false);
+const cacheError = ref(false);
+
+async function loadVersion(): Promise<void> {
+  const current = ++relayEpoch;
+  relayLoading.value = true;
+  relayError.value = false;
+  try {
+    const next = await api.get<{ current: string; latest: string | null; updateAvailable: boolean }>("/api/version");
+    if (disposed || current !== relayEpoch) return;
+    relay.value = next;
+  } catch {
+    if (disposed || current !== relayEpoch) return;
+    relayError.value = true;
+  } finally {
+    if (current === relayEpoch) relayLoading.value = false;
+  }
+}
+
+async function loadInstances(): Promise<void> {
+  if (!canPairInstances.value) return;
+  const current = ++instancesEpoch;
+  instancesBusy.value = true;
+  instancesError.value = false;
+  try {
+    await threadStore.loadRemoteInstances(true);
+    if (disposed || current !== instancesEpoch) return;
+    instancesError.value = false;
+  } catch {
+    if (disposed || current !== instancesEpoch) return;
+    instancesError.value = true;
+  } finally {
+    if (current === instancesEpoch) instancesBusy.value = false;
+  }
+}
+
 function saveTailConfig(): void {
   tailConfig.value = configureTailCache({ maxEvents: Number(tailMaxEvents.value) });
   tailMaxEvents.value = tailConfig.value.maxEvents;
 }
+
 async function clearLocalCache(): Promise<void> {
-  await clearTailCache();
-  tailCleared.value = true;
-  setTimeout(() => { tailCleared.value = false; }, 1600);
+  if (cacheBusy.value) return;
+  cacheBusy.value = true;
+  cacheError.value = false;
+  try {
+    await clearTailCache();
+    if (disposed) return;
+    tailCleared.value = true;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      tailCleared.value = false;
+      statusTimer = null;
+    }, 1600);
+  } catch {
+    if (disposed) return;
+    cacheError.value = true;
+  } finally {
+    cacheBusy.value = false;
+  }
 }
 
-onMounted(async () => {
-  await runtime.ensure().catch(() => undefined);
-  await threadStore.loadRemoteInstances(true).catch(() => undefined);
-  try {
-    relay.value = await api.get<{ current: string; latest: string | null; updateAvailable: boolean }>("/api/version");
-  } catch { /* leave relay section showing a dash */ }
-});
-
-async function onLogout() {
+async function onLogout(): Promise<void> {
+  if (signOutBusy.value) return;
   const ok = await confirm({
     title: t("settings.signOutTitle"),
     message: t("settings.signOutBody"),
     confirmLabel: t("settings.signOut"),
     tone: "default",
   });
-  if (!ok) return;
-  await auth.logout();
-  router.push({ name: "login" });
+  if (!ok || disposed) return;
+  signOutBusy.value = true;
+  signOutError.value = false;
+  try {
+    await auth.logout();
+    if (disposed) return;
+    router.push({ name: "login" });
+  } catch {
+    if (!disposed) signOutError.value = true;
+  } finally {
+    signOutBusy.value = false;
+  }
 }
 
 type NotifState = "unsupported" | "server-disabled" | "denied" | "idle" | "subscribed";
 const notifState = ref<NotifState>("idle");
 const notifBusy = ref(false);
+const notifError = ref(false);
 let vapidKey: string | null = null;
 async function probeNotifications(): Promise<void> {
+  const current = ++notifEpoch;
   // Capability boundary first: no Notification API at all -> unsupported, never toggleable.
   if (typeof Notification === "undefined") {
     notifState.value = "unsupported";
@@ -94,15 +193,18 @@ async function probeNotifications(): Promise<void> {
     notifState.value = "denied";
     return;
   }
+  if (disposed || current !== notifEpoch) return;
   // Master switch status is purely user-intent driven
   notifState.value = isDesktopNotificationsEnabled() ? "subscribed" : "idle";
 
   if (!pushSupported()) return;
   try {
     const key = await fetchVapidPublicKey();
+    if (disposed || current !== notifEpoch) return;
     if (!key) return;
     vapidKey = key;
     const sub = await getExistingSubscription();
+    if (disposed || current !== notifEpoch) return;
     // If user has enabled notifications and a key exists, reconcile subscription
     if (sub && isDesktopNotificationsEnabled() && !subscriptionMatchesKey(sub, key)) {
       await enableDesktopNotifications(key).catch(() => {});
@@ -118,6 +220,7 @@ const isIos = typeof navigator !== "undefined" && (
 async function toggleNotifications(): Promise<void> {
   if (notifBusy.value) return;
   notifBusy.value = true;
+  notifError.value = false;
   try {
     // The off path is "the switch is visibly on". App intent written without a
     // granted permission still reads Off, so that tap must ask again rather than
@@ -137,6 +240,7 @@ async function toggleNotifications(): Promise<void> {
     // Web Push transport failed AFTER intent may already have been written true.
     // Always re-read the single source of truth instead of leaving stale UI.
     notifState.value = isDesktopNotificationsEnabled() ? "subscribed" : "idle";
+    if (!disposed) notifError.value = true;
   } finally {
     notifBusy.value = false;
   }
@@ -150,8 +254,9 @@ const notifSwitchOn = computed(() =>
   && typeof Notification !== "undefined"
   && Notification.permission === "granted",
 );
-/** Unsupported has no switch at all; server-disabled cannot be turned on. */
-const notifSwitchShown = computed(() => notifState.value !== "unsupported");
+/** Only a switch that can hold a state is shown: an unsupported browser or a host
+ *  without a push channel gets the explanation alone, never a dead toggle. */
+const notifSwitchShown = computed(() => notifState.value === "idle" || notifState.value === "subscribed" || notifState.value === "denied");
 
 const notifStateLabel = computed(() => ({
   unsupported: t("settings.notifUnsupported"),
@@ -191,119 +296,149 @@ async function onNotifSwitch(): Promise<void> {
 let permissionStatus: PermissionStatus | null = null;
 function onPermissionChange(): void { void probeNotifications(); }
 
-void onMounted(async () => {
-  await probeNotifications();
+// The account can change under this page (sign-out elsewhere, a restored session);
+// instances and the push binding are both per-account, so re-read them together.
+watch(() => auth.account?.username, () => {
+  if (disposed) return;
+  void loadInstances();
+  void probeNotifications();
+});
+
+onMounted(async () => {
+  await runtime.ensure().catch(() => undefined);
+  void loadInstances();
+  void loadVersion();
+  void probeNotifications();
   try {
     permissionStatus = (await navigator.permissions?.query({ name: "notifications" })) ?? null;
     permissionStatus?.addEventListener("change", onPermissionChange);
   } catch { /* older browsers: no query support, no live re-probe */ }
 });
+
 onBeforeUnmount(() => {
+  disposed = true;
+  relayEpoch += 1;
+  instancesEpoch += 1;
+  notifEpoch += 1;
+  clearStatus();
   permissionStatus?.removeEventListener("change", onPermissionChange);
   permissionStatus = null;
 });
+
+const rowClass = "flex min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-2.5";
+const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised";
 </script>
 
 <template>
-  <!-- Standalone full-screen route (no shared safe-area header like the dashboard has),
-       so apply the notch/home-indicator insets here. body is already bg-bg, so the area
-       behind the notch stays dark. One raised card, 44px rows, a hairline between
-       them, and the same glass ← disc the conversation bars use. -->
-  <div class="mx-auto max-w-2xl px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
+  <!-- The SPA root is a fixed-height shell (html/body/#app are 100%), so a full-page
+       route owns its own scroller: without this the settings below the fold cannot be
+       reached at all on a phone. The cards scroll; the page tone does not. -->
+  <div class="h-full overflow-y-auto overscroll-contain" data-test="settings-scroll">
+    <div class="mx-auto w-full max-w-2xl px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
     <header class="mb-4 flex items-center gap-3 px-1">
       <router-link to="/" data-test="settings-back" :aria-label="$t('common.back')" :title="$t('common.back')"
                    class="glass-control grid h-11 w-11 shrink-0 place-items-center rounded-full text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <ArrowLeft :size="20" />
       </router-link>
-      <h1 class="text-lg font-semibold text-fg">{{ $t("settings.title") }}</h1>
+      <div class="min-w-0">
+        <h1 class="truncate text-lg font-semibold text-fg">{{ $t("settings.title") }}</h1>
+        <p class="truncate text-xs text-fg-muted">{{ auth.account?.username ? `${copy.signedInAs} · ${auth.account.username}` : copy.localAccount }}</p>
+      </div>
     </header>
 
-    <div class="overflow-hidden rounded-card border border-hairline bg-raised">
-      <!-- Segmented control: a 32px rail whose selected pill is 28px (2px inset,
-           same arithmetic as the sidebar track). On a coarse pointer the button
-           grows to a 44px hit box, but the paint stays on the 28px pill — the
-           44 never gets a background and never covers the neighbouring row. -->
-      <section data-test="theme-setting" class="flex min-h-11 flex-wrap items-center justify-between gap-3 px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.appearance") }}</h2>
-        <div class="inline-flex h-8 items-center gap-0.5 rounded-btn border border-hairline bg-fill-track p-0.5">
-          <button
-            data-test="theme-dark"
-            class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
-            :aria-pressed="theme.mode === 'dark'"
-            @click="theme.set('dark')"
-          >
-            <span class="grid h-7 place-items-center rounded-sm px-3"
-                  :class="theme.mode === 'dark' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.dark") }}</span>
-          </button>
-          <button
-            data-test="theme-light"
-            class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
-            :aria-pressed="theme.mode === 'light'"
-            @click="theme.set('light')"
-          >
-            <span class="grid h-7 place-items-center rounded-sm px-3"
-                  :class="theme.mode === 'light' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.light") }}</span>
-          </button>
+    <!-- One shared status line is not needed: every card reports its own outcome
+         where the action happened, so nothing floats above the page. -->
+
+    <div class="grid gap-3">
+      <section :class="cardClass" data-test="account-setting">
+        <div class="px-4 pb-1 pt-3">
+          <h2 class="text-sm font-semibold text-fg">{{ $t("settings.account") }}</h2>
+          <p class="mt-0.5 text-xs text-fg-muted">{{ copy.accountHint }}</p>
+        </div>
+        <div :class="rowClass" class="border-t border-hairline">
+          <p class="min-w-0 truncate font-mono text-xs text-fg" data-test="settings-account-name">{{ auth.account?.username ?? "—" }}</p>
+          <UiButton v-if="runtime.config.auth.required" variant="danger-ghost" data-test="logout" :disabled="signOutBusy" :aria-busy="signOutBusy ? 'true' : 'false'" @click="onLogout">
+            <RefreshCw v-if="signOutBusy" :size="15" class="animate-spin motion-reduce:animate-none" />
+            <LogOut v-else :size="15" />{{ $t("settings.signOut") }}
+          </UiButton>
+        </div>
+        <div v-if="signOutError" class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
+          <p role="alert" data-test="logout-error" class="min-w-0 text-xs text-danger-text">{{ copy.signOutFailed }}</p>
+          <UiButton variant="secondary" size="sm" data-test="logout-retry" :disabled="signOutBusy" @click="onLogout">{{ $t("common.retry") }}</UiButton>
         </div>
       </section>
 
-      <section data-test="language-setting" class="flex min-h-11 flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.language") }}</h2>
-        <div class="inline-flex h-8 items-center gap-0.5 rounded-btn border border-hairline bg-fill-track p-0.5">
-          <button
-            v-for="loc in SUPPORTED_LOCALES"
-            :key="loc"
-            :data-test="`lang-${loc}`"
-            class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
-            :aria-pressed="locale.locale === loc"
-            @click="locale.set(loc)"
-          >
-            <span class="grid h-7 place-items-center rounded-sm px-3"
-                  :class="locale.locale === loc ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ localeLabels[loc] }}</span>
-          </button>
+      <section :class="cardClass">
+        <div class="px-4 pb-1 pt-3">
+          <h2 class="text-sm font-semibold text-fg">{{ $t("settings.appearance") }}</h2>
+          <p class="mt-0.5 text-xs text-fg-muted">{{ copy.appearanceHint }}</p>
         </div>
-      </section>
 
-      <section class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.account") }}</h2>
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.relayTitle") }}</h2>
-        <div class="text-right">
-          <p class="text-sm text-fg-muted" data-test="relay-version">
-            {{ $t("settings.relayVersion", { version: relay?.current ?? "—" }) }}
-          </p>
-          <p v-if="relay?.latest && relay.updateAvailable" class="text-xs text-accent-text" data-test="relay-update">
-            {{ $t("settings.relayUpdateAvailable", { latest: relay?.latest }) }}
-          </p>
-        </div>
-      </section>
-
-      <section v-if="canPairInstances" data-test="instance-settings" class="border-t border-hairline">
-        <div class="flex min-h-11 flex-wrap items-center justify-between gap-3 px-4 py-2">
-          <div>
-            <h2 class="text-sm font-medium text-fg">{{ zh ? "实例管理" : "Instances" }}</h2>
-            <p class="text-xs text-fg-muted">{{ zh ? "配对机器、修改名称或解除绑定。" : "Pair machines, rename them, or unpair." }}</p>
+        <!-- Segmented control: a 32px rail whose selected pill is 28px (2px inset,
+             same arithmetic as the sidebar track). On a coarse pointer the button
+             grows to a 44px hit box, but the paint stays on the 28px pill — the
+             44 never gets a background and never covers the neighbouring row. -->
+        <div data-test="theme-setting" :class="rowClass" class="border-t border-hairline">
+          <h3 class="text-sm font-medium text-fg">{{ copy.theme }}</h3>
+          <div class="inline-flex h-8 items-center gap-0.5 rounded-btn border border-hairline bg-fill-track p-0.5">
+            <button
+              data-test="theme-dark"
+              class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
+              :aria-pressed="theme.mode === 'dark'"
+              @click="theme.set('dark')"
+            >
+              <span class="grid h-7 place-items-center rounded-sm px-3"
+                    :class="theme.mode === 'dark' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.dark") }}</span>
+            </button>
+            <button
+              data-test="theme-light"
+              class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
+              :aria-pressed="theme.mode === 'light'"
+              @click="theme.set('light')"
+            >
+              <span class="grid h-7 place-items-center rounded-sm px-3"
+                    :class="theme.mode === 'light' ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ $t("settings.light") }}</span>
+            </button>
           </div>
-          <UiButton data-test="settings-add-instance" @click="addInstanceOpen = true">{{ $t("settings.addInstance") }}</UiButton>
         </div>
-        <ul v-if="threadStore.data.remoteInstances.length" class="border-t border-hairline">
-          <li v-for="instance in threadStore.data.remoteInstances" :key="instance.instanceId" class="flex min-h-11 items-center justify-between gap-3 px-4 py-2">
-            <div class="min-w-0">
-              <p class="truncate text-sm text-fg">{{ threadStore.instanceNameFor(instance.instanceId) }}</p>
-              <p class="truncate text-xs text-fg-muted">{{ instance.instanceId }}</p>
-            </div>
-            <UiButton variant="secondary" size="sm" :data-test="`settings-manage-instance-${instance.instanceId}`" @click="manageInstanceId = instance.instanceId">{{ zh ? "管理" : "Manage" }}</UiButton>
-          </li>
-        </ul>
+
+        <div data-test="language-setting" :class="rowClass" class="border-t border-hairline">
+          <h3 class="text-sm font-medium text-fg">{{ $t("settings.language") }}</h3>
+          <div class="inline-flex h-8 items-center gap-0.5 rounded-btn border border-hairline bg-fill-track p-0.5">
+            <button
+              v-for="loc in SUPPORTED_LOCALES"
+              :key="loc"
+              :data-test="`lang-${loc}`"
+              class="group flex h-7 items-center justify-center rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
+              :aria-pressed="locale.locale === loc"
+              @click="locale.set(loc)"
+            >
+              <span class="grid h-7 place-items-center rounded-sm px-3"
+                    :class="locale.locale === loc ? 'bg-accent-soft text-accent-text' : 'text-fg-muted group-hover:bg-fg/5'">{{ localeLabels[loc] }}</span>
+            </button>
+          </div>
+        </div>
       </section>
 
-      <section data-test="notif-setting" class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.notifTitle") }}</h2>
-        <div class="flex items-center gap-1.5">
-          <!-- The state text carries the honesty: Off/On is the app preference,
-               Denied/Unsupported explain why a tap cannot turn it on. Turning the
-               switch off stops app notifications and never claims the browser
-               permission was revoked. -->
-          <span data-test="notif-state" class="text-sm text-fg-muted">{{ notifStateLabel }}</span>
+      <section :class="cardClass" data-test="notif-setting">
+        <div class="px-4 pb-1 pt-3">
+          <h2 class="text-sm font-semibold text-fg">{{ $t("settings.notifTitle") }}</h2>
+          <p class="mt-0.5 text-xs text-fg-muted">{{ copy.notifHintText }}</p>
+        </div>
+        <div :class="rowClass" class="border-t border-hairline">
+          <div class="flex min-w-0 items-center gap-1.5">
+            <!-- The state text carries the honesty: Off/On is the app preference,
+                 Denied/Unsupported explain why a tap cannot turn it on. Turning the
+                 switch off stops app notifications and never claims the browser
+                 permission was revoked. -->
+            <span data-test="notif-state" class="min-w-0 text-sm text-fg-muted">{{ notifStateLabel }}</span>
+            <Tooltip v-if="notifHint" :text="notifHint">
+              <button type="button" data-test="notif-info" :aria-label="$t('settings.moreInfo')" :title="$t('settings.moreInfo')"
+                      class="shrink-0 rounded-sm p-1 leading-[0] text-fg-muted hover:bg-fg/5 hover:text-fg [&_svg]:block [@media(pointer:coarse)]:grid [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:place-items-center [@media(pointer:coarse)]:p-0">
+                <Info :size="14" />
+              </button>
+            </Tooltip>
+          </div>
           <UiSwitch
             v-if="notifSwitchShown"
             test-id="notif-toggle"
@@ -314,47 +449,94 @@ onBeforeUnmount(() => {
             :muted="notifBusy || notifState === 'denied'"
             @toggle="onNotifSwitch"
           />
-          <Tooltip v-if="notifHint" :text="notifHint">
-            <button type="button" data-test="notif-info" :aria-label="$t('settings.moreInfo')" :title="$t('settings.moreInfo')"
-                    class="shrink-0 rounded-sm p-1 leading-[0] text-fg-muted hover:bg-fg/5 hover:text-fg [&_svg]:block [@media(pointer:coarse)]:grid [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:place-items-center [@media(pointer:coarse)]:p-0">
-              <Info :size="14" />
-            </button>
-          </Tooltip>
+        </div>
+        <div v-if="notifError" class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
+          <p role="alert" data-test="notif-error" class="min-w-0 text-xs text-danger-text">{{ copy.notifFailed }}</p>
+          <UiButton variant="secondary" size="sm" data-test="notif-retry" :disabled="notifBusy" @click="onNotifSwitch">{{ $t("common.retry") }}</UiButton>
         </div>
       </section>
 
-      <section data-test="tail-cache-setting" class="flex min-h-11 flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <div class="min-w-0">
-          <h2 class="text-sm font-medium text-fg">{{ zh ? "本地时间线缓存" : "Local timeline cache" }}</h2>
-          <p class="text-xs text-fg-muted">{{ zh ? "按账号隔离地保留最近会话事件，重开或换页时立即显示。" : "Keeps recent session events per account so a reopen paints instantly." }}</p>
+      <section v-if="canPairInstances" :class="cardClass" data-test="instance-settings">
+        <div class="flex min-w-0 flex-wrap items-start justify-between gap-3 px-4 pb-1 pt-3">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-fg">{{ zh ? "实例" : "Instances" }}</h2>
+            <p class="mt-0.5 text-xs text-fg-muted">{{ copy.instancesHint }}</p>
+          </div>
+          <UiButton data-test="settings-add-instance" @click="addInstanceOpen = true">{{ $t("settings.addInstance") }}</UiButton>
         </div>
-        <div class="flex items-center gap-2">
-          <label class="flex items-center gap-1.5 text-xs text-fg-muted">
-            <span>{{ zh ? "最多事件" : "Max events" }}</span>
+        <p v-if="instancesBusy && !threadStore.data.remoteInstances.length" class="border-t border-hairline px-4 py-2.5 text-xs text-fg-muted" data-test="instances-loading">{{ copy.loading }}</p>
+        <ul v-else-if="threadStore.data.remoteInstances.length" class="border-t border-hairline">
+          <li v-for="instance in threadStore.data.remoteInstances" :key="instance.instanceId" class="flex min-w-0 items-center justify-between gap-3 border-b border-hairline px-4 py-2 last:border-b-0">
+            <div class="min-w-0">
+              <p class="truncate text-sm text-fg">{{ threadStore.instanceNameFor(instance.instanceId) }}</p>
+              <p class="truncate font-mono text-[11px] text-fg-muted">{{ instance.instanceId }}</p>
+            </div>
+            <UiButton variant="secondary" size="sm" :data-test="`settings-manage-instance-${instance.instanceId}`" @click="manageInstanceId = instance.instanceId">{{ copy.manage }}</UiButton>
+          </li>
+        </ul>
+        <div v-if="instancesError" class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
+          <p role="alert" data-test="instances-error" class="min-w-0 text-xs text-danger-text">{{ copy.instancesFailed }}</p>
+          <UiButton variant="secondary" size="sm" data-test="instances-retry" :disabled="instancesBusy" @click="loadInstances">{{ $t("common.retry") }}</UiButton>
+        </div>
+      </section>
+
+      <section :class="cardClass" data-test="tail-cache-setting">
+        <div class="px-4 pb-1 pt-3">
+          <h2 class="text-sm font-semibold text-fg">{{ zh ? "本地时间线缓存" : "Local timeline cache" }}</h2>
+          <p class="mt-0.5 text-xs text-fg-muted">{{ copy.cacheHint }}</p>
+        </div>
+        <div :class="rowClass">
+          <label class="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
+            <span class="shrink-0">{{ copy.maxEvents }}</span>
             <input
               v-model.number="tailMaxEvents"
               data-test="tail-cache-max"
               type="number"
               min="10"
               max="2000"
-              class="h-8 w-20 rounded-btn border border-hairline bg-bg px-2 text-sm text-fg"
+              inputmode="numeric"
+              class="h-8 w-20 rounded-btn border border-hairline bg-bg px-2 text-sm text-fg [@media(pointer:coarse)]:h-11"
               @change="saveTailConfig"
             />
           </label>
-          <UiButton data-test="tail-cache-clear" variant="secondary" size="sm" @click="clearLocalCache">
-            {{ tailCleared ? (zh ? "已清理" : "Cleared") : (zh ? "清理" : "Clear") }}
+          <UiButton data-test="tail-cache-clear" variant="secondary" size="sm" :disabled="cacheBusy" :aria-busy="cacheBusy ? 'true' : 'false'" @click="clearLocalCache">
+            <RefreshCw v-if="cacheBusy" :size="14" class="animate-spin motion-reduce:animate-none" />
+            {{ tailCleared ? copy.cleared : copy.clear }}
           </UiButton>
+        </div>
+        <div v-if="cacheError" class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
+          <p role="alert" data-test="cache-error" class="min-w-0 text-xs text-danger-text">{{ copy.cacheFailed }}</p>
+          <UiButton variant="secondary" size="sm" data-test="cache-retry" :disabled="cacheBusy" @click="clearLocalCache">{{ $t("common.retry") }}</UiButton>
         </div>
       </section>
 
-      <section class="flex min-h-11 items-center justify-between gap-3 border-t border-hairline px-4 py-2">
-        <h2 class="text-sm font-medium text-fg">{{ $t("settings.account") }}</h2>
-        <UiButton v-if="runtime.config.auth.required" variant="danger-ghost" data-test="logout" @click="onLogout">
-          <LogOut :size="15" />{{ $t("settings.signOut") }}
-        </UiButton>
+      <section :class="cardClass" data-test="relay-setting">
+        <div class="px-4 pb-1 pt-3">
+          <h2 class="text-sm font-semibold text-fg">{{ $t("settings.relayTitle") }}</h2>
+          <p class="mt-0.5 text-xs text-fg-muted">{{ copy.relayHint }}</p>
+        </div>
+        <div :class="rowClass">
+          <div class="min-w-0">
+            <p v-if="relay || relayLoading" class="text-sm text-fg-muted" data-test="relay-version">
+              {{ $t("settings.relayVersion", { version: relay?.current ?? "…" }) }}
+            </p>
+            <p v-if="relay?.latest && relay.updateAvailable" class="text-xs text-accent-text" data-test="relay-update">
+              {{ $t("settings.relayUpdateAvailable", { latest: relay?.latest }) }}
+            </p>
+            <p v-if="relayError" role="alert" data-test="relay-error" class="text-xs text-danger-text">{{ copy.versionFailed }}</p>
+          </div>
+          <UiButton variant="secondary" size="sm" data-test="relay-refresh" :disabled="relayLoading" :aria-busy="relayLoading ? 'true' : 'false'" @click="loadVersion">
+            <RefreshCw :size="14" :class="{ 'animate-spin': relayLoading, 'motion-reduce:animate-none': true }" />
+            {{ relayError ? $t("common.retry") : copy.refresh }}
+          </UiButton>
+        </div>
       </section>
     </div>
-    <AddInstanceDialog v-if="addInstanceOpen" @close="addInstanceOpen = false" @created="addInstanceOpen = false; void threadStore.loadRemoteInstances(true)" />
-    <ManageInstanceDialog v-if="manageInstanceId" :store="threadStore" :instance-id="manageInstanceId" @close="manageInstanceId = null" @changed="void threadStore.loadRemoteInstances(true)" @removed="void threadStore.loadRemoteInstances(true)" />
+    </div>
   </div>
+
+  <!-- Overlays sit outside the scroller so a fixed-position dialog is never measured
+       against the scrolling content. -->
+  <AddInstanceDialog v-if="addInstanceOpen" @close="addInstanceOpen = false" @created="addInstanceOpen = false; void loadInstances()" />
+  <ManageInstanceDialog v-if="manageInstanceId" :store="threadStore" :instance-id="manageInstanceId" @close="manageInstanceId = null" @changed="void loadInstances()" @removed="void loadInstances()" />
 </template>
