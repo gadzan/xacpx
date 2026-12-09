@@ -13,7 +13,16 @@ import AgentIcon from "./AgentIcon.vue";
 import BotAvatar from "./BotAvatar.vue";
 import GroupAvatarStack from "./GroupAvatarStack.vue";
 
-const props = defineProps<{ store: ThreadEngine; locale?: string }>();
+interface BuiltinCommand {
+  id: string;
+  label: string;
+  description?: string;
+  shortcut?: string;
+  keywords?: string[];
+  run: () => void;
+}
+
+const props = defineProps<{ store: ThreadEngine; locale?: string; commands?: BuiltinCommand[] }>();
 const emit = defineEmits<{ close: []; "select-scope": [scope: ThreadScope] }>();
 
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
@@ -42,6 +51,7 @@ interface Row {
   shortcut?: string;
   scope?: ThreadScope;
   command?: WorkbenchCommandEntry;
+  builtin?: BuiltinCommand;
   avatar?: BotAvatarConfig;
   members: ThreadMemberAvatar[];
   driver?: string | null;
@@ -121,6 +131,22 @@ function commandRow(command: WorkbenchCommandEntry): Row {
   };
 }
 
+function builtinRow(command: BuiltinCommand): Row {
+  return {
+    key: `builtin:${command.id}`,
+    title: command.label,
+    kind: "shortcuts",
+    typeLabel: zh.value ? "帮助" : "Help",
+    section: "commands",
+    icon: "command",
+    instanceName: zh.value ? "工作台" : "Workbench",
+    subtitle: command.description,
+    shortcut: command.shortcut,
+    builtin: command,
+    members: [],
+  };
+}
+
 function matches(row: Row, terms: string[]): boolean {
   if (!terms.length) return true;
   const haystack = [
@@ -134,6 +160,7 @@ function matches(row: Row, terms: string[]): boolean {
     row.scope?.threadId ?? "",
     ...row.members.map((member) => member.name ?? ""),
     ...(row.command?.keywords ?? []),
+    ...(row.builtin?.keywords ?? []),
   ].join(" ").toLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
@@ -142,8 +169,9 @@ const allRows = computed<Row[]>(() => {
   const threadRows: Row[] = props.store.data.remoteInstances.flatMap((instance) =>
     props.store.threadsFor(instance.instanceId).map((thread) => threadRow(instance.instanceId, thread)),
   );
+  const builtinRows: Row[] = (props.commands ?? []).map(builtinRow);
   const commandRows: Row[] = (host?.visibleCommands(host.getState()) ?? []).map(commandRow);
-  return [...threadRows, ...commandRows];
+  return [...threadRows, ...builtinRows, ...commandRows];
 });
 
 const filteredRows = computed<Row[]>(() => {
@@ -192,7 +220,8 @@ function openScope(scope: ThreadScope): void {
 }
 
 function choose(row: Row): void {
-  if (row.command && host) void host.runCommand(row.command, { state: host.getState() });
+  if (row.builtin) row.builtin.run();
+  else if (row.command && host) void host.runCommand(row.command, { state: host.getState() });
   else if (row.scope) emit("select-scope", row.scope);
   emit("close");
 }
@@ -294,6 +323,7 @@ onBeforeUnmount(() => {
                 data-test="command-palette-row"
                 :data-section="entry.row.section"
                 :data-plugin-command="entry.row.command ? `${entry.row.command.pluginId}:${entry.row.command.id}` : undefined"
+                :data-builtin-command="entry.row.builtin?.id"
                 @mouseenter="active = entry.index"
                 @click="choose(entry.row)"
               >

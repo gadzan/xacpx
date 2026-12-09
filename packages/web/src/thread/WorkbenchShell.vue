@@ -58,6 +58,7 @@ import MobilePanePager from "../components/MobilePanePager.vue";
 import QuickSwitchSheet from "../components/QuickSwitchSheet.vue";
 import MobileSplitSheets from "../components/MobileSplitSheets.vue";
 import CommandPalette from "../components/CommandPalette.vue";
+import ShortcutCheatSheetDialog from "../components/ShortcutCheatSheetDialog.vue";
 import NeedsYouInbox from "../components/NeedsYouInbox.vue";
 import ScheduledTasksPanel from "../components/ScheduledTasksPanel.vue";
 import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
@@ -211,6 +212,24 @@ const dialogInstanceId = ref("");
 const connection = useConnectionState(store);
 const inbox = useNeedsYou(store);
 const paletteOpen = ref(false);
+const shortcutsOpen = ref(false);
+const isApplePlatform = computed(() => {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad|ipod/i.test(`${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`);
+});
+const paletteBuiltinCommands = computed(() => [
+  {
+    id: "keyboard-shortcuts",
+    label: activeLocale.value === "zh" ? "快捷键速查" : "Keyboard shortcuts",
+    description: activeLocale.value === "zh" ? "查看全部键盘快捷键" : "See all keyboard shortcuts",
+    shortcut: isApplePlatform.value ? "⌘/" : "Ctrl+/",
+    keywords: ["keyboard", "shortcuts", "help", "快捷键", "帮助"],
+    run: () => {
+      paletteOpen.value = false;
+      shortcutsOpen.value = true;
+    },
+  },
+]);
 const inboxOpen = ref(false);
 const tasksOpen = ref(false);
 const manageInstanceId = ref<string | null>(null);
@@ -845,13 +864,48 @@ function instanceRemoved(instanceId: string): void {
 function onGlobalKeydown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
-    paletteOpen.value = !paletteOpen.value;
+    if (shortcutsOpen.value) {
+      shortcutsOpen.value = false;
+      paletteOpen.value = true;
+    } else {
+      paletteOpen.value = !paletteOpen.value;
+    }
+    return;
+  }
+  const helpChord = (event.metaKey || event.ctrlKey) && !event.altKey && event.key === "/";
+  const questionKey = !event.metaKey && !event.ctrlKey && !event.altKey && event.key === "?";
+  if ((helpChord || questionKey) && (event.defaultPrevented || event.isComposing || event.repeat)) return;
+  if (helpChord) {
+    if (shortcutsOpen.value) {
+      event.preventDefault();
+      shortcutsOpen.value = false;
+      return;
+    }
+    // The cheat sheet sits on the dialog rung; never stack it under a stricter modal.
+    if (modalLayers.value.some((layer) => layer.id !== "command-palette")) return;
+    event.preventDefault();
+    paletteOpen.value = false;
+    shortcutsOpen.value = true;
+    return;
+  }
+  if (questionKey) {
+    if (shortcutsOpen.value || modalLayers.value.length || isTypingSurface(event.target)) return;
+    event.preventDefault();
+    shortcutsOpen.value = true;
     return;
   }
   if (event.key === "Escape" && !event.defaultPrevented && modalLayers.value.length) {
     event.preventDefault();
     navigateBack();
   }
+}
+
+function isTypingSurface(target: EventTarget | null): boolean {
+  const active = document.activeElement;
+  return [target, active].some((candidate) =>
+    candidate instanceof Element
+    && Boolean(candidate.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), .cm-editor, .xterm")),
+  );
 }
 onMounted(() => window.addEventListener("keydown", onGlobalKeydown));
 onBeforeUnmount(() => window.removeEventListener("keydown", onGlobalKeydown));
@@ -1398,7 +1452,8 @@ onBeforeUnmount(() => {
       @close="dialogOpen = false"
       @created="created"
     />
-    <CommandPalette v-if="paletteOpen" :store="store" :locale="activeLocale" @close="paletteOpen = false" @select-scope="openPaletteScope" />
+    <CommandPalette v-if="paletteOpen" :store="store" :locale="activeLocale" :commands="paletteBuiltinCommands" @close="paletteOpen = false" @select-scope="openPaletteScope" />
+    <ShortcutCheatSheetDialog :open="shortcutsOpen" :locale="activeLocale" @close="shortcutsOpen = false" />
     <NeedsYouInbox
       v-if="inboxOpen"
       :entries="inbox.entries.value"
