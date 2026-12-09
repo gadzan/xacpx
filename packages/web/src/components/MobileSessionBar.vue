@@ -29,18 +29,32 @@ const props = withDefaults(defineProps<{
   driver?: string | null;
   avatar?: BotAvatarConfig;
   members?: AvatarMember[];
-}>(), { locale: "en", pageIndex: 0, pageCount: 1, inboxCount: 0, backDisabled: false, home: false, status: "online" });
+  /** Per-conversation activity; connection status above describes the instance. */
+  activity?: "idle" | "running" | "pending";
+}>(), { locale: "en", pageIndex: 0, pageCount: 1, inboxCount: 0, backDisabled: false, home: false, status: "online", activity: "idle" });
 const emit = defineEmits<{ back: []; "quick-switch": []; search: []; inbox: []; more: [] }>();
 const zh = computed(() => props.locale.startsWith("zh"));
 const pageLabel = computed(() => props.pageCount > 1 ? `${props.pageIndex + 1} / ${props.pageCount}` : "");
 const disabledMembers = computed(() => (props.members ?? []).filter((member) => member.enabled === false || member.retired === true).length);
 const labels = computed(() => zh.value
-  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作" }
-  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions" });
+  ? { back: "返回", switch: "快速切换会话", search: "快速跳转", inbox: "待你处理", more: "更多操作", running: "正在运行", pending: "等待确认" }
+  : { back: "Back", switch: "Quick switch conversation", search: "Quick jump", inbox: "Needs you", more: "More actions", running: "Running", pending: "Needs confirmation" });
+const activityLabel = computed(() => props.activity === "running" ? labels.value.running : labels.value.pending);
 </script>
 
 <template>
-  <div class="mobile-session-bar" :class="{ 'is-home': home, 'is-conversation': !home }" data-test="mobile-session-bar">
+  <div
+    class="mobile-session-bar"
+    :class="{
+      'is-home': home,
+      'is-conversation': !home,
+      'is-running': activity === 'running',
+      'is-pending': activity === 'pending',
+      'is-group': kind === 'group' || kind === 'topic',
+      'is-bot': kind === 'direct',
+    }"
+    data-test="mobile-session-bar"
+  >
     <div class="mobile-session-bar-frost" aria-hidden="true" />
 
     <template v-if="home">
@@ -112,9 +126,17 @@ const labels = computed(() => zh.value
           <AgentIcon v-else :driver="driver" :size="18" />
         </span>
         <span class="mobile-session-copy">
-          <strong>{{ title }}</strong>
-          <small>{{ subtitle }}</small>
+          <strong :title="title">{{ title }}</strong>
+          <small :title="subtitle">{{ subtitle }}</small>
         </span>
+        <span
+          v-if="activity !== 'idle'"
+          class="mobile-session-activity"
+          :class="`is-${activity}`"
+          role="img"
+          :aria-label="activityLabel"
+          data-test="mobile-session-activity"
+        ><span class="mobile-session-activity-dot" aria-hidden="true" /></span>
         <span v-if="pageLabel" class="mobile-session-page" data-test="mobile-session-page">{{ pageLabel }}</span>
         <ChevronDown :size="14" class="mobile-session-chevron" />
       </button>
@@ -137,6 +159,7 @@ const labels = computed(() => zh.value
   z-index: 30;
   display: flex;
   flex: none;
+  max-width: 100vw;
   height: calc(3.25rem + env(safe-area-inset-top, 0px));
   align-items: center;
   gap: 0.375rem;
@@ -150,6 +173,7 @@ const labels = computed(() => zh.value
 .mobile-session-bar.is-conversation {
   display: grid;
   grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+  min-width: 0;
 }
 .mobile-session-bar.is-conversation .mobile-session-title { width: 100%; }
 @media (max-width: 1023px) {
@@ -231,7 +255,7 @@ const labels = computed(() => zh.value
   border-radius: 999px;
   padding: 0 0.625rem 0 0.1875rem;
   color: var(--fg);
-  text-align: left;
+  text-align: center;
   cursor: pointer;
   pointer-events: auto;
 }
@@ -253,18 +277,47 @@ const labels = computed(() => zh.value
   min-width: 0;
   flex: 1;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: center;
   line-height: 1.18;
 }
 .mobile-session-copy strong,
 .mobile-session-copy small {
   width: 100%;
   overflow: hidden;
+  text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .mobile-session-copy strong { font-size: 0.8125rem; font-weight: 600; letter-spacing: -0.01em; }
 .mobile-session-copy small { color: var(--fg-muted); font-size: 0.6875rem; }
+.mobile-session-activity {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 0.75rem;
+  min-height: 1.5rem;
+  pointer-events: none;
+}
+.mobile-session-activity-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 999px;
+  background: var(--fg-muted);
+}
+.mobile-session-activity.is-running .mobile-session-activity-dot {
+  background: var(--accent);
+  animation: mobile-session-breathe 1.8s ease-in-out infinite;
+}
+.mobile-session-activity.is-pending .mobile-session-activity-dot {
+  background: var(--warning, var(--accent));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning, var(--accent)) 20%, transparent);
+}
+@keyframes mobile-session-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1); }
+}
 .mobile-session-chevron { flex: none; color: var(--fg-muted); }
 .mobile-session-trailing {
   display: flex;
@@ -301,6 +354,14 @@ const labels = computed(() => zh.value
   line-height: 1;
 }
 .mobile-session-inbox { position: relative; }
+/* 320px and 390px phones: keep every control at 44px while giving the title
+   capsule a little more breathing room from the page counter. */
+@media (max-width: 390px) {
+  .mobile-session-bar { padding-right: 0.5rem; padding-left: 0.5rem; gap: 0.25rem; }
+  .mobile-session-title { gap: 0.3125rem; padding-right: 0.4375rem; }
+  .mobile-session-copy strong { font-size: 0.78125rem; }
+  .mobile-session-page { font-size: 0.625rem; }
+}
 @media (prefers-reduced-transparency: reduce) {
   .mobile-session-bar-frost {
     background: var(--bg);
@@ -312,5 +373,6 @@ const labels = computed(() => zh.value
 }
 @media (prefers-reduced-motion: reduce) {
   .mobile-session-circle { transition: none; }
+  .mobile-session-activity-dot { animation: none; transform: none; }
 }
 </style>
