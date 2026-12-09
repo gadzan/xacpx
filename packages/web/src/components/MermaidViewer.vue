@@ -1,63 +1,266 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
-import { X, ZoomIn, ZoomOut, RotateCcw } from "lucide-vue-next";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Check, Copy, LoaderCircle, RotateCcw, TriangleAlert, X, ZoomIn, ZoomOut } from "lucide-vue-next";
 import { computeFit, createPanZoom, zoomToRectCenter, ZOOM_IN_FACTOR, ZOOM_OUT_FACTOR } from "../lib/pan-zoom";
 import { attachPanZoomGestures } from "../lib/pan-zoom-gestures";
 import { readSvgIntrinsicSize } from "../lib/svg-size";
 import { useModalA11y } from "../lib/use-modal-a11y";
 import { navigateBack } from "../lib/mobile-back";
+import { decodeMermaidSource, encodeMermaidSource } from "../lib/mermaid-source";
+import { hydrateMermaidBlocks } from "../lib/render-mermaid";
+import { useThemeStore } from "../stores/theme";
+import { resolveThreadLocale } from "../thread/text";
 
 // Rendered only while open (parent v-if) → mount/unmount == open/close.
-defineProps<{ svg: string }>();
+const props = defineProps<{
+  svg: string;
+  /** Diagram source. The message host only passes the rendered SVG, so when this is
+   *  omitted the viewer recovers the source from the originating `pre.mermaid-block`
+   *  (matched by the exact svg markup it was opened from). */
+  source?: string;
+  locale?: string;
+}>();
 const emit = defineEmits<{ close: [] }>();
+
+const zh = () => resolveThreadLocale(props.locale) === "zh";
+const copy = {
+  viewer: () => (zh() ? "图示查看器" : "Diagram viewer"),
+  close: () => (zh() ? "关闭" : "Close"),
+  zoomOut: () => (zh() ? "缩小" : "Zoom out"),
+  zoomIn: () => (zh() ? "放大" : "Zoom in"),
+  reset: () => (zh() ? "重置到 100%" : "Reset to 100%"),
+  diagram: () => (zh() ? "图示" : "Diagram"),
+  source: () => (zh() ? "源码" : "Source"),
+  copySource: () => (zh() ? "复制 Mermaid 源码" : "Copy Mermaid source"),
+  copied: () => (zh() ? "已复制" : "Copied"),
+  copyFailed: () => (zh() ? "复制失败" : "Copy failed"),
+  unavailable: () => (zh() ? "这份插图没有可用的源码。" : "No diagram source is available for this view."),
+  failed: () => (zh() ? "图示渲染失败" : "Diagram failed to render"),
+  failedHint: () => (zh() ? "源码仍然完整，可以直接查看或复制。" : "The source below is intact — you can read or copy it."),
+  retry: () => (zh() ? "重新渲染" : "Retry render"),
+  showSource: () => (zh() ? "查看源码" : "View source"),
+  rendering: () => (zh() ? "正在渲染…" : "Rendering…"),
+};
 
 const dialogEl = ref<HTMLElement | null>(null);
 const stageEl = ref<HTMLElement | null>(null);
 const transform = ref("translate(0px, 0px) scale(1)");
+const zoomPercent = ref(100);
 const panZoom = createPanZoom();
+
+const markup = ref(props.svg.includes("<svg") ? props.svg : "");
+const sourceText = ref("");
+const mode = ref<"diagram" | "source">("diagram");
+const rendering = ref(false);
+const renderError = ref(false);
+const copied = ref(false);
+const copyFailed = ref(false);
+
+let disposed = false;
+let renderEpoch = 0;
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
 function apply(): void {
   transform.value = panZoom.toTransform();
+  zoomPercent.value = Math.round(panZoom.state.scale * 100);
 }
 
 useModalA11y(dialogEl, () => emit("close"));
 
 let detach: (() => void) | null = null;
-// The body scroll lock lives in the shared modal stack (useModalA11y). A second
-// local lock here would restore over it and strand the page locked-but-scrollable
-// in the wrong order, so the viewer owns no overflow state at all.
-onMounted(() => {
-  if (stageEl.value) {
-    detach = attachPanZoomGestures(stageEl.value, panZoom, apply, { oneFingerTouchPan: true });
-    // Open on a fitted, centered view (scaled down to fit the stage, never up) rather than at
-    // native size in the corner — Reset returns here, and the user can still zoom in.
-    const svg = stageEl.value.querySelector("svg");
-    const size = svg ? readSvgIntrinsicSize(svg) : null;
-    if (svg && size) {
-      svg.style.maxWidth = "none";
-      svg.setAttribute("width", String(size.width));
-      svg.setAttribute("height", String(size.height));
-    }
-    const r = stageEl.value.getBoundingClientRect();
-    const f = size ? computeFit(r.width, r.height, size.width, size.height, { align: "center" }) : null;
-    if (f) {
-      panZoom.setHome(f.scale, f.x, f.y);
-      apply();
-    }
+
+/** Recover the diagram source from the message block this SVG was expanded from: the host
+ *  hands over markup only, and `pre.mermaid-block[data-mermaid]` keeps the exact source. */
+function recoverSource(): string {
+  if (props.source) return props.source;
+  if (!props.svg) return "";
+  for (const block of Array.from(document.querySelectorAll<HTMLElement>("pre.mermaid-block[data-mermaid]"))) {
+    const svg = block.querySelector("svg");
+    if (svg && svg.outerHTML === props.svg) return decodeMermaidSource(block.getAttribute("data-mermaid") ?? "");
   }
+  return "";
+}
+
+/** Size the svg to its intrinsic box and fit it inside the stage; false when nothing is measurable. */
+function fitStage(): boolean {
+  const stage = stageEl.value;
+  const svg = stage?.querySelector("svg");
+  if (!stage || !svg) return false;
+  const size = readSvgIntrinsicSize(svg);
+  if (!size) return false;
+  svg.style.maxWidth = "none";
+  svg.setAttribute("width", String(size.width));
+  svg.setAttribute("height", String(size.height));
+  const rect = stage.getBoundingClientRect();
+  const fit = computeFit(rect.width, rect.height, size.width, size.height, { align: "center" });
+  if (!fit) return false;
+  panZoom.setHome(fit.scale, fit.x, fit.y);
+  apply();
+  return true;
+}
+
+/** Render from source when the host had no markup to hand over (failed/empty svg). The
+ *  probe lives inside the overlay so mermaid's label-contrast pass can read live styles;
+ *  it is always removed, and every await re-checks epoch + disposed so a stale render
+ *  never overwrites newer content. */
+async function renderFromSource(): Promise<void> {
+  const host = dialogEl.value;
+  const source = sourceText.value;
+  renderError.value = false;
+  if (!host || !source) {
+    renderError.value = true;
+    return;
+  }
+  const current = ++renderEpoch;
+  rendering.value = true;
+  // hydrateMermaidBlocks only matches blocks BELOW its root, so the probe needs a wrapper.
+  const holder = document.createElement("div");
+  const probe = document.createElement("pre");
+  probe.className = "mermaid-block mv-probe";
+  probe.setAttribute("data-mermaid", encodeMermaidSource(source));
+  holder.appendChild(probe);
+  host.appendChild(holder);
+  try {
+    await hydrateMermaidBlocks(holder, useThemeStore().mode, () => disposed || current !== renderEpoch);
+    if (disposed || current !== renderEpoch) return;
+    const svg = probe.querySelector("svg");
+    if (!svg) {
+      renderError.value = true;
+      return;
+    }
+    markup.value = svg.outerHTML;
+    await nextTick();
+    if (disposed || current !== renderEpoch) return;
+    fitStage();
+  } finally {
+    holder.remove();
+    if (current === renderEpoch) rendering.value = false;
+  }
+}
+
+function adoptMarkup(next: string): void {
+  const epoch = ++renderEpoch;
+  renderError.value = false;
+  markup.value = next.includes("<svg") ? next : "";
+  if (!markup.value) {
+    void renderFromSource();
+    return;
+  }
+  void nextTick(() => {
+    if (disposed || epoch !== renderEpoch) return;
+    fitStage();
+  });
+}
+
+onMounted(() => {
+  sourceText.value = recoverSource();
+  const stage = stageEl.value;
+  if (stage) detach = attachPanZoomGestures(stage, panZoom, apply, { oneFingerTouchPan: true });
+  // Open on a fitted, centered view (scaled down to fit the stage, never up) rather than at
+  // native size in the corner. Reset jumps to 100%, so fitting is only the first impression.
+  if (markup.value) fitStage();
+  else void renderFromSource();
+  if (!sourceText.value && !markup.value) renderError.value = true;
 });
+
 onBeforeUnmount(() => {
+  disposed = true;
+  renderEpoch += 1;
   detach?.();
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = null;
+});
+
+watch(() => props.svg, (next) => adoptMarkup(next));
+watch(() => props.source, (next) => {
+  const value = next ?? recoverSource();
+  if (value === sourceText.value) return;
+  sourceText.value = value;
+  if (!markup.value) void renderFromSource();
 });
 
 function zoomButton(factor: number): void {
-  const r = stageEl.value?.getBoundingClientRect() ?? { width: 0, height: 0 };
-  zoomToRectCenter(panZoom, r, factor);
+  const rect = stageEl.value?.getBoundingClientRect() ?? { width: 0, height: 0 };
+  zoomToRectCenter(panZoom, rect, factor);
   apply();
 }
-function reset(): void {
-  panZoom.reset();
+
+/** "Reset" is an explicit 100% view (native size, centered), not the fitted first impression —
+ *  the percentage readout is therefore absolute, never relative to the fit. */
+function resetToHundred(): void {
+  const stage = stageEl.value;
+  const svg = stage?.querySelector("svg");
+  const size = svg ? readSvgIntrinsicSize(svg) : null;
+  const rect = stage?.getBoundingClientRect();
+  if (!stage || !rect || !size) {
+    panZoom.reset();
+    apply();
+    return;
+  }
+  panZoom.state.scale = 1;
+  panZoom.state.x = (rect.width - size.width) / 2;
+  panZoom.state.y = (rect.height - size.height) / 2;
   apply();
 }
+
+function retryRender(): void {
+  sourceText.value = sourceText.value || recoverSource();
+  mode.value = "diagram";
+  void renderFromSource();
+}
+
+function showSourceMode(): void {
+  mode.value = "source";
+}
+
+function clearCopyFeedback(): void {
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = null;
+  copied.value = false;
+  copyFailed.value = false;
+}
+
+function copyWithFallback(text: string): boolean {
+  if (typeof document.execCommand !== "function") return false;
+  const area = document.createElement("textarea");
+  let ok = false;
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    area.remove();
+    dialogEl.value?.focus();
+  }
+  return ok;
+}
+
+async function copySource(): Promise<void> {
+  const text = sourceText.value;
+  if (!text) return;
+  let ok = false;
+  const clipboard = navigator.clipboard;
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(text);
+      ok = true;
+    } catch {
+      ok = copyWithFallback(text);
+    }
+  } else {
+    ok = copyWithFallback(text);
+  }
+  copied.value = ok;
+  copyFailed.value = !ok;
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = setTimeout(clearCopyFeedback, 1600);
+}
+
 // Background (not the diagram) click closes — but a drag-to-pan that starts and ends on the empty
 // stage also synthesizes a click, so ignore it if the pointer moved beyond a small threshold.
 let downX = 0;
@@ -78,21 +281,70 @@ function onStageClick(e: MouseEvent): void {
     <div
       ref="dialogEl"
       class="mermaid-viewer"
+      data-test="mermaid-viewer"
       tabindex="-1"
       role="dialog"
       aria-modal="true"
-      aria-label="Diagram viewer"
+      :aria-label="copy.viewer()"
     >
-      <div ref="stageEl" class="mv-stage" @pointerdown="onStagePointerDown" @click="onStageClick">
+      <div ref="stageEl" class="mv-stage" :class="{ 'is-source': mode === 'source' }" @pointerdown="onStagePointerDown" @click="onStageClick">
         <!-- eslint-disable-next-line vue/no-v-html -- SVG already DOMPurify-sanitized by render-mermaid -->
-        <div class="mv-content" :style="{ transform }" v-html="svg" />
+        <div v-show="mode === 'diagram' && markup" class="mv-content" data-test="mermaid-viewer-diagram" :style="{ transform }" v-html="markup" />
+        <div v-if="rendering" class="mv-note" data-test="mermaid-viewer-rendering">
+          <LoaderCircle :size="16" class="mv-spin" />{{ copy.rendering() }}
+        </div>
+        <div v-else-if="mode === 'diagram' && renderError" class="mv-error" data-test="mermaid-viewer-error" role="alert">
+          <TriangleAlert :size="18" class="mv-error-icon" />
+          <strong>{{ copy.failed() }}</strong>
+          <span class="mv-error-hint">{{ sourceText ? copy.failedHint() : copy.unavailable() }}</span>
+          <div class="mv-error-actions">
+            <button v-if="sourceText" type="button" class="mv-action" data-test="mermaid-viewer-retry" @click="retryRender">{{ copy.retry() }}</button>
+            <button v-if="sourceText" type="button" class="mv-action" data-test="mermaid-viewer-error-source" @click="showSourceMode">{{ copy.showSource() }}</button>
+          </div>
+        </div>
       </div>
-      <div class="mv-controls">
-        <button type="button" aria-label="Zoom out" @click="zoomButton(ZOOM_OUT_FACTOR)"><ZoomOut :size="18" /></button>
-        <button type="button" aria-label="Reset" @click="reset()"><RotateCcw :size="18" /></button>
-        <button type="button" aria-label="Zoom in" @click="zoomButton(ZOOM_IN_FACTOR)"><ZoomIn :size="18" /></button>
-        <button type="button" aria-label="Close" @click="navigateBack"><X :size="18" /></button>
+
+      <div class="mv-toolbar" data-test="mermaid-viewer-toolbar">
+        <div class="mv-modes" role="group" :aria-label="copy.diagram()" data-test="mermaid-viewer-modes">
+          <button
+            type="button"
+            class="mv-mode"
+            :class="{ 'is-active': mode === 'diagram' }"
+            :aria-pressed="mode === 'diagram'"
+            data-test="mermaid-viewer-mode-diagram"
+            @click="mode = 'diagram'"
+          >{{ copy.diagram() }}</button>
+          <button
+            type="button"
+            class="mv-mode"
+            :class="{ 'is-active': mode === 'source' }"
+            :aria-pressed="mode === 'source'"
+            data-test="mermaid-viewer-mode-source"
+            @click="mode = 'source'"
+          >{{ copy.source() }}</button>
+        </div>
+        <div v-if="mode === 'diagram'" class="mv-zoom" role="group" :aria-label="copy.reset()">
+          <button type="button" class="mv-control" data-test="mermaid-viewer-zoom-out" :aria-label="copy.zoomOut()" :title="copy.zoomOut()" @click="zoomButton(ZOOM_OUT_FACTOR)"><ZoomOut :size="16" /></button>
+          <span class="mv-percent" data-test="mermaid-viewer-zoom-level" aria-live="polite">{{ zoomPercent }}%</span>
+          <button type="button" class="mv-control" data-test="mermaid-viewer-zoom-in" :aria-label="copy.zoomIn()" :title="copy.zoomIn()" @click="zoomButton(ZOOM_IN_FACTOR)"><ZoomIn :size="16" /></button>
+          <button type="button" class="mv-control" data-test="mermaid-viewer-reset" :aria-label="copy.reset()" :title="copy.reset()" @click="resetToHundred"><RotateCcw :size="16" /></button>
+        </div>
+        <div class="mv-actions">
+          <span v-if="copied || copyFailed" class="mv-copy-state" :class="{ 'is-error': copyFailed }" role="status" data-test="mermaid-viewer-copy-state">{{ copyFailed ? copy.copyFailed() : copy.copied() }}</span>
+          <button
+            type="button"
+            class="mv-control"
+            data-test="mermaid-viewer-copy"
+            :disabled="!sourceText"
+            :aria-label="copy.copySource()"
+            :title="copy.copySource()"
+            @click="copySource"
+          ><Check v-if="copied" :size="16" /><Copy v-else :size="16" /></button>
+          <button type="button" class="mv-control" data-test="mermaid-viewer-close" :aria-label="copy.close()" :title="copy.close()" @click="navigateBack"><X :size="16" /></button>
+        </div>
       </div>
+
+      <pre v-show="mode === 'source'" class="mv-source" data-test="mermaid-viewer-source"><code>{{ sourceText || copy.unavailable() }}</code></pre>
     </div>
   </Teleport>
 </template>
@@ -102,7 +354,7 @@ function onStageClick(e: MouseEvent): void {
   position: fixed;
   inset: 0;
   z-index: 60;
-  background: rgb(var(--c-bg) / 0.92);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
   backdrop-filter: blur(2px);
 }
 .mv-stage {
@@ -115,6 +367,10 @@ function onStageClick(e: MouseEvent): void {
 .mv-stage:active {
   cursor: grabbing;
 }
+.mv-stage.is-source {
+  /* The source listing owns its own scrolling surface above the stage. */
+  cursor: default;
+}
 .mv-content {
   transform-origin: 0 0;
   width: max-content;
@@ -122,26 +378,208 @@ function onStageClick(e: MouseEvent): void {
 .mv-content :deep(svg) {
   display: block;
 }
-.mv-controls {
+.mv-probe {
   position: absolute;
-  top: calc(0.75rem + env(safe-area-inset-top));
-  right: 0.75rem;
-  display: flex;
-  gap: 0.35rem;
+  top: 0;
+  left: -10000px;
+  width: 60rem;
+  visibility: hidden;
+  pointer-events: none;
 }
-.mv-controls button {
+.mv-note {
+  position: absolute;
+  inset: auto 0 50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+}
+.mv-spin {
+  animation: mv-spin 1s linear infinite;
+}
+@keyframes mv-spin {
+  to { transform: rotate(360deg); }
+}
+.mv-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 0.5rem;
+  padding: 1.5rem;
+  text-align: center;
+}
+.mv-error-icon {
+  color: var(--danger);
+}
+.mv-error strong {
+  color: var(--fg);
+  font-size: 0.9375rem;
+}
+.mv-error-hint {
+  max-width: 24rem;
+  color: var(--fg-muted);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.mv-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+.mv-action {
+  min-height: 2.25rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.mv-action:hover {
+  border-color: var(--fg-muted);
+}
+.mv-toolbar {
+  position: absolute;
+  top: calc(0.5rem + env(safe-area-inset-top));
+  left: 0.5rem;
+  right: 0.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  pointer-events: none;
+}
+.mv-toolbar > * {
+  pointer-events: auto;
+}
+.mv-modes,
+.mv-zoom,
+.mv-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.125rem;
+  border-radius: 0.625rem;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--border), 0 0.25rem 0.75rem color-mix(in srgb, var(--bg) 45%, transparent);
+}
+.mv-actions {
+  gap: 0.25rem;
+  margin-left: auto;
+}
+.mv-mode {
+  min-height: 1.75rem;
+  padding: 0 0.625rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-base) var(--ease), color var(--dur-base) var(--ease);
+}
+.mv-mode.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--fg);
+}
+.mv-mode:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mv-control {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 2rem;
   height: 2rem;
-  border-radius: 10px;
   border: none;
-  background: rgb(var(--c-surface));
-  color: rgb(var(--c-fg));
-  box-shadow: none;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  transition: background-color var(--dur-base) var(--ease);
 }
-.mv-controls button:hover {
-  background: rgb(var(--c-bg-raised, var(--c-surface)));
+.mv-control:hover:enabled {
+  background: var(--fill-hover);
+}
+.mv-control:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.mv-control:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mv-percent {
+  min-width: 2.75rem;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.mv-copy-state {
+  padding: 0 0.375rem;
+  color: var(--accent);
+  font-size: 0.6875rem;
+  white-space: nowrap;
+}
+.mv-copy-state.is-error {
+  color: var(--danger);
+}
+.mv-source {
+  position: absolute;
+  top: calc(3.5rem + env(safe-area-inset-top));
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  margin: 0;
+  overflow: auto;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--fg);
+  font: 500 0.75rem/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+}
+.mv-source code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+}
+@media (max-width: 720px) {
+  .mv-source {
+    top: calc(6.25rem + env(safe-area-inset-top));
+    left: 0.5rem;
+    right: 0.5rem;
+    bottom: 0.5rem;
+  }
+}
+@media (pointer: coarse) {
+  .mv-control {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+  .mv-mode,
+  .mv-action {
+    min-height: 2.75rem;
+  }
+  .mv-mode {
+    padding: 0 0.875rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mv-spin { animation: none; }
+  .mv-mode, .mv-control { transition: none; }
 }
 </style>
