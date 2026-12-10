@@ -22,6 +22,11 @@ interface CollabEnvelope {
   status: RecordStatus;
   summary: string;
   replyText?: string;
+  correlationId?: string;
+  parentEnvelopeId?: string;
+  round?: number;
+  maxRounds?: number;
+  verdict?: "request" | "approve" | "request_changes";
   createdAt: string;
 }
 
@@ -36,20 +41,25 @@ interface CollabRecord {
   summary?: string;
   resultPreview?: string;
   createdAt?: string | number;
+  /** Raw envelope mode, kept so review verdicts only appear on review requests. */
+  envelopeMode: CollabEnvelope["mode"];
+  correlationId?: string;
+  parentEnvelopeId?: string;
+  round?: number;
+  maxRounds?: number;
 }
 
 const props = defineProps<{
   scope: ThreadScope;
   store: ThreadEngine;
-  thread: Thread | null;
+  /** Kept optional for existing host wiring; the drawer works from scope alone. */
+  thread?: Thread | null;
   locale?: string;
 }>();
 
 const emit = defineEmits<{ close: []; open: [scope: ThreadScope] }>();
 
 const { t } = useI18n();
-const zh = computed(() => (props.locale ?? t("collab.localeHint", "en")).toLowerCase().startsWith("zh"));
-const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 
 const panel = ref<HTMLElement | null>(null);
 
@@ -67,6 +77,8 @@ const unavailable = ref(false);
 const loading = ref(false);
 const records = ref<CollabRecord[]>([]);
 const cancellingId = ref("");
+const verdictBusyId = ref("");
+const verdictNotes = ref<Record<string, string>>({});
 
 let closed = false;
 let targetsEpoch = 0;
@@ -120,6 +132,11 @@ function toRecord(envelope: CollabEnvelope): CollabRecord {
     summary: envelope.summary,
     resultPreview: envelope.replyText,
     createdAt: envelope.createdAt,
+    envelopeMode: envelope.mode,
+    correlationId: envelope.correlationId,
+    parentEnvelopeId: envelope.parentEnvelopeId,
+    round: envelope.round,
+    maxRounds: envelope.maxRounds,
   };
 }
 
@@ -201,6 +218,80 @@ function selectMode(next: Mode): void {
   notice.value = "";
 }
 
+const modeTabRefs = ref<(HTMLElement | null)[]>([]);
+
+function setModeTabRef(element: HTMLElement | null, index: number): void {
+  modeTabRefs.value[index] = element;
+}
+
+function onModeKeydown(event: KeyboardEvent, index: number): void {
+  const lastIndex = MODES.length - 1;
+  let nextIndex: number | undefined;
+  if (event.key === "ArrowRight") nextIndex = index === lastIndex ? 0 : index + 1;
+  else if (event.key === "ArrowLeft") nextIndex = index === 0 ? lastIndex : index - 1;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = lastIndex;
+  if (nextIndex === undefined) return;
+  event.preventDefault();
+  selectMode(MODES[nextIndex]!);
+  modeTabRefs.value[nextIndex]?.focus();
+}
+
+/** A review verdict can be answered from the envelope that asked this thread to review. */
+function isReviewRequest(record: CollabRecord): boolean {
+  if (record.direction !== "inbound" || record.envelopeMode !== "review_request") return false;
+  // A completed request is exactly when the reviewer should act; a cancelled
+  // or failed one can no longer be answered.
+  if (record.status === "cancelled" || record.status === "failed") return false;
+  // Once a verdict envelope points back at this request, do not offer it again.
+  return !records.value.some((entry) => entry.parentEnvelopeId === record.id && entry.envelopeMode === "review_verdict");
+}
+
+function isFinalReviewRound(record: CollabRecord): boolean {
+  const round = record.round ?? 1;
+  const maxRounds = record.maxRounds ?? 3;
+  return round >= maxRounds;
+}
+
+async function submitVerdict(record: CollabRecord, verdict: "approve" | "request_changes"): Promise<void> {
+  if (!isReviewRequest(record) || verdictBusyId.value) return;
+  const { instanceId, threadId } = props.scope;
+  const epoch = recordsEpoch;
+  const note = (verdictNotes.value[record.id] ?? "").trim();
+  const maxRounds = record.maxRounds ?? 3;
+  const nextRound = Math.min((record.round ?? 1) + 1, maxRounds);
+  const prompt = note || (verdict === "approve" ? t("collab.review.approvePrompt") : t("collab.review.requestChangesPrompt"));
+  verdictBusyId.value = record.id;
+  error.value = "";
+  notice.value = "";
+  try {
+    await props.store.rpc("plugin.collab.reviewLoop", {
+      instanceId,
+      sourceThreadId: threadId,
+      targetThreadId: record.peerThreadId,
+      prompt,
+      round: nextRound,
+      maxRounds,
+      verdict,
+      correlationId: record.correlationId,
+      parentEnvelopeId: record.id,
+    }, { instanceId });
+    if (disposed || epoch !== recordsEpoch) return;
+    const nextNotes = { ...verdictNotes.value };
+    delete nextNotes[record.id];
+    verdictNotes.value = nextNotes;
+    notice.value = t("collab.review.sent");
+    verdictBusyId.value = "";
+    await loadRecords();
+  } catch (cause) {
+    if (disposed || epoch !== recordsEpoch) return;
+    if (isPluginUnavailable(cause)) unavailable.value = true;
+    else error.value = errorMessage(cause);
+  } finally {
+    if (!disposed && epoch === recordsEpoch) verdictBusyId.value = "";
+  }
+}
+
 async function submit(): Promise<void> {
   if (!canSubmit.value) return;
   const { instanceId, threadId } = props.scope;
@@ -220,29 +311,60 @@ async function submit(): Promise<void> {
         mode: peerThreadIds.length > 1 ? "broadcast" : "message",
       }, { instanceId });
     } else if (mode.value === "delegate") {
-      // Delegate is one envelope per peer; fan out so every chosen peer gets its own task.
-      await Promise.all(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.delegate", {
+      // Delegate is one envelope per peer; settle every send so successful
+      // peers appear even when another peer fails.
+      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.delegate", {
         instanceId,
         sourceThreadId: threadId,
         targetThreadId,
         task: content,
         autoReturn: autoReturn.value,
       }, { instanceId })));
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.length === peerThreadIds.length) throw (failed[0] as PromiseRejectedResult).reason;
+      if (disposed || epoch !== recordsEpoch) return;
+      text.value = "";
+      notice.value = failed.length > 0
+        ? t("collab.partialFailure", { count: failed.length, total: peerThreadIds.length })
+        : t("collab.sent");
+      busy.value = false;
+      await loadRecords();
+      return;
     } else if (mode.value === "handoff") {
-      await Promise.all(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.handoff", {
+      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.handoff", {
         instanceId,
         sourceThreadId: threadId,
         targetThreadId,
         summary: content,
         includeRecentMessages: Math.min(20, Math.max(0, Math.floor(attachCount.value) || 0)),
       }, { instanceId })));
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.length === peerThreadIds.length) throw (failed[0] as PromiseRejectedResult).reason;
+      if (disposed || epoch !== recordsEpoch) return;
+      text.value = "";
+      notice.value = failed.length > 0
+        ? t("collab.partialFailure", { count: failed.length, total: peerThreadIds.length })
+        : t("collab.sent");
+      busy.value = false;
+      await loadRecords();
+      return;
     } else {
-      await Promise.all(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.reviewLoop", {
+      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.reviewLoop", {
         instanceId,
         sourceThreadId: threadId,
         targetThreadId,
         prompt: content,
       }, { instanceId })));
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.length === peerThreadIds.length) throw (failed[0] as PromiseRejectedResult).reason;
+      if (disposed || epoch !== recordsEpoch) return;
+      text.value = "";
+      notice.value = failed.length > 0
+        ? t("collab.partialFailure", { count: failed.length, total: peerThreadIds.length })
+        : t("collab.sent");
+      busy.value = false;
+      await loadRecords();
+      return;
     }
     if (disposed || epoch !== recordsEpoch) return;
     text.value = "";
@@ -330,7 +452,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
         <div class="collab-heading">
           <h2>{{ t("collab.title") }}</h2>
           <span v-if="runningCount" class="collab-running-count" data-test="collab-running-count">
-            {{ runningCount }} {{ copy("running", "运行中") }}
+            {{ runningCount }} {{ t("collab.runningCount") }}
           </span>
         </div>
         <div class="collab-header-actions">
@@ -367,15 +489,18 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
           <section class="collab-compose" data-test="collab-hub-compose" :aria-label="t('collab.compose')">
             <div class="collab-mode-tabs" role="tablist" :aria-label="t('collab.modeLabel')">
               <button
-                v-for="value in MODES"
+                v-for="(value, index) in MODES"
                 :key="value"
+                :ref="(element) => setModeTabRef(element as HTMLElement | null, index)"
                 type="button"
                 role="tab"
                 class="collab-mode-tab"
                 :class="{ 'is-active': mode === value }"
                 :aria-selected="mode === value"
+                :tabindex="mode === value ? 0 : -1"
                 :data-test="`collab-mode-${value}`"
                 @click="selectMode(value)"
+                @keydown="onModeKeydown($event, index)"
               >
                 {{ modeLabel(value) }}
               </button>
@@ -482,6 +607,41 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
                 </button>
                 <p v-if="record.summary" class="collab-record-summary">{{ record.summary }}</p>
                 <p v-if="record.resultPreview" class="collab-record-result">{{ record.resultPreview }}</p>
+                <div v-if="isReviewRequest(record)" class="collab-review-actions" data-test="collab-review-actions">
+                  <p v-if="isFinalReviewRound(record)" class="collab-review-final" data-test="collab-review-final">{{ t("collab.review.finalRound") }}</p>
+                  <label class="collab-review-note">
+                    <span class="collab-review-note-label">{{ t("collab.review.note") }}</span>
+                    <input
+                      v-model="verdictNotes[record.id]"
+                      type="text"
+                      class="collab-review-note-input"
+                      :data-test="`collab-record-note-${record.id}`"
+                      :placeholder="t('collab.review.notePlaceholder')"
+                      :disabled="verdictBusyId === record.id"
+                    >
+                  </label>
+                  <div class="collab-review-buttons">
+                    <button
+                      type="button"
+                      class="collab-review-approve"
+                      :data-test="`collab-record-approve-${record.id}`"
+                      :disabled="verdictBusyId === record.id"
+                      @click="submitVerdict(record, 'approve')"
+                    >
+                      <LoaderCircle v-if="verdictBusyId === record.id" :size="13" class="spinning" aria-hidden="true" />
+                      {{ t("collab.review.approve") }}
+                    </button>
+                    <button
+                      type="button"
+                      class="collab-review-changes"
+                      :data-test="`collab-record-request-changes-${record.id}`"
+                      :disabled="verdictBusyId === record.id"
+                      @click="submitVerdict(record, 'request_changes')"
+                    >
+                      {{ t("collab.review.requestChanges") }}
+                    </button>
+                  </div>
+                </div>
                 <button
                   v-if="record.status === 'running' || record.status === 'sent'"
                   type="button"
@@ -758,6 +918,50 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
 .collab-peer:active { transform: scale(0.98); }
 .collab-record-summary { margin: 0; font-size: 0.8125rem; line-height: 1.45; overflow-wrap: anywhere; }
 .collab-record-result { margin: 0; font-size: 0.8125rem; color: var(--fg-muted); line-height: 1.45; overflow-wrap: anywhere; }
+.collab-review-actions {
+  display: grid;
+  min-width: 0;
+  gap: 0.5rem;
+  border-top: 1px solid var(--hairline);
+  padding-top: 0.625rem;
+}
+.collab-review-final { margin: 0; color: var(--fg-muted); font-size: 0.75rem; }
+.collab-review-note { display: grid; min-width: 0; gap: 0.25rem; }
+.collab-review-note-label { color: var(--fg-muted); font-size: 0.6875rem; font-weight: 650; }
+.collab-review-note-input {
+  min-width: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
+  background: var(--bg);
+  padding: 0.5rem 0.625rem;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.8125rem;
+}
+.collab-review-note-input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+.collab-review-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.collab-review-approve,
+.collab-review-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  border-radius: 999px;
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color var(--dur-micro, 100ms) linear, color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.collab-review-approve { border: 0; background: var(--accent); color: var(--on-accent); }
+.collab-review-approve:hover:not(:disabled) { background: var(--c-accent-hover); }
+.collab-review-changes { border: 1px solid var(--hairline-strong); background: transparent; color: var(--fg); }
+.collab-review-changes:hover:not(:disabled) { background: var(--fill-hover); }
+.collab-review-approve:active:not(:disabled),
+.collab-review-changes:active:not(:disabled) { transform: scale(0.97); }
+.collab-review-approve:disabled,
+.collab-review-changes:disabled { opacity: 0.5; cursor: default; }
 .collab-cancel {
   justify-self: start;
   display: inline-flex;
@@ -785,6 +989,13 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
 @media (max-width: 640px) {
   .collab-drawer { width: 100vw; border-left: 0; }
   .collab-icon-button, .collab-send, .collab-cancel { min-height: 2.75rem; min-width: 2.75rem; }
+  .collab-review-approve, .collab-review-changes { min-height: 2.75rem; }
+}
+@media (pointer: coarse) {
+  .collab-mode-tab { min-height: 44px; }
+  .collab-target { min-height: 44px; }
+  .collab-review-approve, .collab-review-changes, .collab-cancel { min-height: 44px; }
+  .collab-icon-button { min-width: 44px; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .collab-backdrop,
@@ -797,6 +1008,8 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
   .collab-send,
   .collab-peer,
   .collab-cancel,
+  .collab-review-approve,
+  .collab-review-changes,
   .collab-target {
     transition: none;
   }
@@ -804,6 +1017,8 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
   .collab-mode-tab:active,
   .collab-send:active:not(:disabled),
   .collab-peer:active,
+  .collab-review-approve:active:not(:disabled),
+  .collab-review-changes:active:not(:disabled),
   .collab-cancel:active:not(:disabled) {
     transform: none;
   }

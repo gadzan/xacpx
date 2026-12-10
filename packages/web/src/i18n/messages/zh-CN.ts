@@ -1674,6 +1674,7 @@ export default {
   },
   collab: {
     title: "协作中心",
+    localeHint: "zh-CN",
     unavailable: "此实例未启用协作插件。启用后可以跨会话发送消息、委派、交接与评审闭环。",
     compose: "发起协作",
     modeLabel: "协作模式",
@@ -1705,6 +1706,18 @@ export default {
     inbound: "收到的",
     outbound: "发出的",
     cancel: "取消",
+    runningCount: "运行中",
+    partialFailure: "{total} 个对话中有 {count} 个无法送达；其余已发送。",
+    review: {
+      approve: "通过",
+      requestChanges: "要求修改",
+      note: "可选意见",
+      notePlaceholder: "可附一句简短意见，或直接发出…",
+      approvePrompt: "已通过，请继续推进。",
+      requestChangesPrompt: "需要修改，请调整后重新提交。",
+      finalRound: "最后一轮 — 本次裁定将终结评审。",
+      sent: "裁定已发送。",
+    },
     status: {
       sent: "已发送",
       running: "运行中",

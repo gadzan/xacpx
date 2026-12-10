@@ -74,6 +74,7 @@ const hasPluginSections = computed(() => {
 const page = ref<SettingsPage>("home");
 const pageBack = ref<HTMLButtonElement | null>(null);
 const automationsPage = ref<InstanceType<typeof BotAutomationsSubpage> | null>(null);
+const capabilitiesPage = ref<InstanceType<typeof BotCapabilitiesSection> | null>(null);
 const memoryPage = ref<InstanceType<typeof BotMemoryPanel> | null>(null);
 const callMemoryRpc = <T>(method: string, input: unknown) => props.store.rpc<T>(method, input, { instanceId: props.scope.instanceId });
 const name = ref("");
@@ -458,6 +459,7 @@ function flushLeavingDraft(): void {
 async function canLeave(): Promise<boolean> {
   if (composing) return false;
   if (page.value === "automations" && automationsPage.value && !(await automationsPage.value.canLeave())) return false;
+  if (page.value === "automations" && capabilitiesPage.value && !(await capabilitiesPage.value.flush())) return false;
   if (page.value === "memory" && memoryPage.value && !(await memoryPage.value.flush())) return false;
   await flush();
   return !isDirty() || nameInvalid.value;
@@ -685,6 +687,7 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
       <template v-else>
         <BotAutomationsSubpage ref="automationsPage" :store="store" :scope="scope" :locale="locale" />
         <BotCapabilitiesSection
+          ref="capabilitiesPage"
           :key="`caps-${scope.instanceId}:${scope.threadId}`"
           :store="store"
           :scope="scope"

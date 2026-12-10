@@ -66,6 +66,7 @@ const routineCron = ref("0 9 * * *");
 
 let loadEpoch = 0;
 let disposed = false;
+/** Latest queued write; flush() awaits the tail so page switches cannot drop it. */
 let inFlight: Promise<unknown> | null = null;
 
 const TODO_STATUSES: TodoStatus[] = ["open", "in_progress", "done", "blocked"];
@@ -94,7 +95,11 @@ function routineTriggerLabel(trigger: RoutineTrigger): string {
 }
 
 async function run<T>(name: string, input: Record<string, unknown>): Promise<T> {
-  const request = props.store.rpc<T>(name, input, { instanceId: props.scope.instanceId });
+  const previous = inFlight;
+  const request = (async () => {
+    if (previous) await previous.catch(() => undefined);
+    return props.store.rpc<T>(name, input, { instanceId: props.scope.instanceId });
+  })();
   inFlight = request;
   return request;
 }
@@ -209,29 +214,6 @@ async function addTodo(): Promise<void> {
     await load();
   } catch (cause) {
     if (!disposed && epoch === loadEpoch) {
-      if (isUnavailable(cause)) unavailable.value = true;
-      else error.value = `${textLabel("capabilitiesActionFailed")} ${message(cause)}`;
-    }
-  } finally {
-    if (!disposed && epoch === loadEpoch) busyKey.value = "";
-  }
-}
-
-async function cycleTodo(todo: BotTodo): Promise<void> {
-  if (busyKey.value) return;
-  const epoch = loadEpoch;
-  const index = TODO_STATUSES.indexOf(todo.status);
-  const nextStatus = TODO_STATUSES[(index + 1) % TODO_STATUSES.length]!;
-  const previous = todo.status;
-  todo.status = nextStatus;
-  busyKey.value = `todo:${todo.id}`;
-  error.value = "";
-  try {
-    await run("plugin.bot_caps.todos.upsert", { instanceId: props.scope.instanceId, threadId: props.scope.threadId, id: todo.id, title: todo.title, status: nextStatus });
-    if (disposed || epoch !== loadEpoch) return;
-  } catch (cause) {
-    if (!disposed && epoch === loadEpoch) {
-      todo.status = previous;
       if (isUnavailable(cause)) unavailable.value = true;
       else error.value = `${textLabel("capabilitiesActionFailed")} ${message(cause)}`;
     }
@@ -375,7 +357,16 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
 onBeforeUnmount(() => { disposed = true; loadEpoch += 1; });
 
 async function flush(): Promise<boolean> {
-  await inFlight?.catch(() => undefined);
+  let tail = inFlight;
+  while (tail) {
+    const current = tail;
+    await current.catch(() => undefined);
+    if (inFlight === current) {
+      inFlight = null;
+      break;
+    }
+    tail = inFlight;
+  }
   return true;
 }
 defineExpose({ flush, canLeave: flush, reload: load });
