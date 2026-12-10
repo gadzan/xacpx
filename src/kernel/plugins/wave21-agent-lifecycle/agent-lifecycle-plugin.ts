@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
@@ -9,9 +8,11 @@ import type { McpPlugin } from "../mcp-plugin.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import { getAgentPackageSpec, isManagedDriver, listManagedDrivers } from "./catalog.js";
 import {
+  assertSafeBinaryName,
   binaryNameFor,
   createLimiter,
   detectBinary,
+  execFileSafe,
   probeVersion,
   type ProbeOptions,
 } from "./detector.js";
@@ -40,7 +41,8 @@ export interface AgentLifecyclePluginOptions {
   getInstanceId?: () => string;
   /** Static agent config map; when absent the plugin reads live config via `getConfig`. */
   config?: { agents: Record<string, AgentConfig> };
-  getConfig?: () => { agents: Record<string, AgentConfig> } | undefined;
+  /** Live config source; wins over the static `config` snapshot. */
+  getConfig?: () => { agents: Record<string, AgentConfig> } | Promise<{ agents: Record<string, AgentConfig> } | undefined> | undefined;
   /** Injects the npm "latest" lookup for deterministic offline tests. */
   fetchLatestVersion?: NpmLatestFetcher;
   /** Injects the allowlisted command runner for deterministic install tests. */
@@ -174,12 +176,13 @@ function tailOutput(text: string): string {
   return text.length > OUTPUT_TAIL_LIMIT ? text.slice(-OUTPUT_TAIL_LIMIT) : text;
 }
 
-/** Run a whitelisted argv array with execFile (never a shell). */
+/** Run a whitelisted argv array. Never a shell line: Windows .cmd shims and
+ *  extensionless npm/npx go through cmd.exe with per-arg quoting. */
 function runAllowlistedCommand(command: readonly string[]): Promise<{ output: string; error?: string }> {
   if (command.length === 0) return Promise.resolve({ output: "", error: "no allowlisted command" });
   const [file, ...args] = command as [string, ...string[]];
   return new Promise((resolve) => {
-    execFile(file, args, { shell: false, windowsHide: true, timeout: 300_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execFileSafe(file, args, { shell: false, windowsHide: true, timeout: 300_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       const output = tailOutput(`${stdout ?? ""}${stderr ?? ""}`);
       if (error) {
         resolve({ output, error: error.message });
@@ -203,29 +206,41 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
 
   const assertLocal = () => assertLocalInstance(undefined, local());
 
-  const currentConfig = (): { agents: Record<string, AgentConfig> } => {
-    const fromGetter = options.getConfig?.();
-    if (fromGetter) return fromGetter;
+  const currentConfig = async (): Promise<{ agents: Record<string, AgentConfig> }> => {
+    try {
+      const fromGetter = await options.getConfig?.();
+      if (fromGetter) return fromGetter;
+    } catch {
+      // A missing/corrupt live config must not break scans; fall back below.
+    }
     if (options.config) return options.config;
     return { agents: {} };
   };
 
-  const resolveDrivers = (drivers?: string[], includeUnconfigured = true): string[] => {
-    const configured = currentConfig().agents;
-    if (drivers && drivers.length > 0) return [...new Set(drivers)];
+  const resolveDrivers = async (drivers?: string[], includeUnconfigured = true): Promise<string[]> => {
+    const configured = (await currentConfig()).agents;
+    if (drivers && drivers.length > 0) {
+      for (const driver of drivers) await assertManaged(driver);
+      return [...new Set(drivers)];
+    }
     const managed = listManagedDrivers(configured);
     if (includeUnconfigured) return managed;
     return managed.filter((driver) => driver in configured);
   };
 
-  const assertManaged = (driver: string): void => {
-    if (!isManagedDriver(driver, currentConfig().agents)) {
+  const assertManaged = async (driver: string): Promise<void> => {
+    try {
+      assertSafeBinaryName(driver);
+    } catch {
+      throw new RpcError("unknown-driver", `unknown agent driver: ${driver}`);
+    }
+    if (!isManagedDriver(driver, (await currentConfig()).agents)) {
       throw new RpcError("unknown-driver", `unknown agent driver: ${driver}`);
     }
   };
 
   const probeOne = async (driver: string): Promise<AgentLifecycleRecord> => {
-    const configuredAgents = currentConfig().agents;
+    const configuredAgents = (await currentConfig()).agents;
     const config = configuredAgents[driver];
     const spec = getAgentPackageSpec(driver);
     const binaryName = binaryNameFor(driver, config);
@@ -352,7 +367,7 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
 
   ctx.rpc.register(scanRpc, async (input) => {
     assertLocal();
-    const drivers = resolveDrivers(input.drivers, input.includeUnconfigured ?? true);
+    const drivers = await resolveDrivers(input.drivers, input.includeUnconfigured ?? true);
     const { items, cached } = await scanDrivers(drivers, input.force ?? false);
     return { items, scannedAt: nowIso(), cached };
   });
@@ -372,7 +387,7 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
 
   ctx.rpc.register(checkUpdatesRpc, async (input) => {
     assertLocal();
-    const drivers = resolveDrivers(input.drivers, true);
+    const drivers = await resolveDrivers(input.drivers, true);
     let offlineFallback = false;
     const items: AgentLifecycleRecord[] = [];
     for (const driver of drivers) {
@@ -390,7 +405,7 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
 
   ctx.rpc.register(doctorRpc, async (input) => {
     assertLocal();
-    assertManaged(input.driver);
+    await assertManaged(input.driver);
     let record = store.getScan(input.driver);
     if (!record) {
       record = await probeOne(input.driver);
@@ -409,10 +424,22 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
 
   const runLifecycle = async (action: AgentLifecycleAction, driver: string, dryRun: boolean) => {
     assertLocal();
-    assertManaged(driver);
+    // Acquire synchronously before any await: two cold-cache calls must not
+    // both pass the busy check while the first is still probing. Managedness
+    // is verified inside the lock (config may be async).
     if (runningDrivers.has(driver)) {
       throw new RpcError("lifecycle-busy", `agent lifecycle already running for ${driver}`);
     }
+    runningDrivers.add(driver);
+    try {
+      await assertManaged(driver);
+      return await runLifecycleLocked(action, driver, dryRun);
+    } finally {
+      runningDrivers.delete(driver);
+    }
+  };
+
+  const runLifecycleLocked = async (action: AgentLifecycleAction, driver: string, dryRun: boolean) => {
     const spec = getAgentPackageSpec(driver) ?? { driver, manager: "manual" as const, installCmd: [], upgradeCmd: [] };
     const command = action === "install" ? spec.installCmd : spec.upgradeCmd;
     let record = store.getScan(driver) ?? (await probeOne(driver));
@@ -441,7 +468,6 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
       return { ok: false, job: failed, record };
     }
 
-    runningDrivers.add(driver);
     store.insertJob(job);
     try {
       const { output, error } = await (options.runCommand ?? runAllowlistedCommand)(command);
@@ -469,8 +495,12 @@ export const agentLifecyclePlugin: KernelPlugin<AgentLifecyclePluginOptions> = (
       const merged = release?.latestVersion ? withLatest(record, release.latestVersion) : record;
       store.upsertScan(merged);
       return { ok: job.status === "succeeded", job: { ...job }, record: merged };
-    } finally {
-      runningDrivers.delete(driver);
+    } catch (error) {
+      job.status = "failed";
+      job.error = error instanceof Error ? error.message : String(error);
+      job.finishedAt = nowIso();
+      store.updateJob(job);
+      throw error;
     }
   };
 

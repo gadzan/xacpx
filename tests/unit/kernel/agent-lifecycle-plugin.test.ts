@@ -40,6 +40,7 @@ function baseConfig(agents: Record<string, { driver: string; command?: string; a
 
 interface BootOpts {
   agents?: Record<string, { driver: string; command?: string; argv?: string[] }>;
+  configStore?: import("../../../src/config/config-store.js").ConfigStore;
   withMcp?: boolean;
   fetchLatestVersion?: (name: string) => Promise<{ version?: string; error?: string }>;
   runCommand?: (command: readonly string[]) => Promise<{ output: string; error?: string }>;
@@ -58,6 +59,7 @@ async function bootFresh(opts: BootOpts = {}): Promise<Booted> {
     stateDir: root,
     dbPath: join(root, "xacpx.sqlite"),
     config: baseConfig(opts.agents ?? {}),
+    ...(opts.configStore ? { configStore: opts.configStore } : {}),
     workspaces: [{ name: "home", cwd: root }],
     runtime: { createEngine: () => fakeEngine() },
     scheduler: { intervalMs: 5 },
@@ -250,6 +252,83 @@ describe("wave21 agent lifecycle", () => {
     await expect(rpc("plugin.agent_lifecycle.install", { driver: "definitely-not-an-agent" })).rejects.toMatchObject({ code: "unknown-driver" });
   });
 
+  test("path-traversal and unknown drivers are rejected at scan/checkUpdates entry", async () => {
+    for (const evil of ["..\\evil.exe", "../evil", "a/b", "..\\..\\evil.cmd"]) {
+      await expect(rpc("plugin.agent_lifecycle.scan", { drivers: [evil] })).rejects.toMatchObject({ code: "unknown-driver" });
+      await expect(rpc("plugin.agent_lifecycle.checkUpdates", { drivers: [evil] })).rejects.toMatchObject({ code: "unknown-driver" });
+      await expect(rpc("plugin.agent_lifecycle.doctor", { driver: evil })).rejects.toMatchObject({ code: "unknown-driver" });
+    }
+    await expect(rpc("plugin.agent_lifecycle.scan", { drivers: ["definitely-not-an-agent"] })).rejects.toMatchObject({ code: "unknown-driver" });
+  });
+
+  test("cold-cache concurrent installs never overlap the runner", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "xacpx-wave21-bin-"));
+    try {
+      const agent = fakeAgent(dir, "codex-cli 0.42.0");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let entered = 0;
+      let active = 0;
+      let maxConcurrent = 0;
+      await stop();
+      await bootFresh({
+        agents: { codex: { driver: "codex", ...agent } },
+        env: cleanEnv(),
+        runCommand: async () => {
+          entered += 1;
+          active += 1;
+          maxConcurrent = Math.max(maxConcurrent, active);
+          await gate;
+          active -= 1;
+          return { output: "done" };
+        },
+      });
+      const local = instance;
+      const calls = [
+        local.rpc.dispatch("plugin.agent_lifecycle.install", { driver: "codex" }),
+        local.rpc.dispatch("plugin.agent_lifecycle.install", { driver: "codex" }),
+        local.rpc.dispatch("plugin.agent_lifecycle.upgrade", { driver: "codex" }),
+      ];
+      const settledPromise = Promise.allSettled(calls);
+      for (let i = 0; i < 300 && entered === 0; i += 1) await Bun.sleep(5);
+      expect(entered).toBe(1);
+      release();
+      const settled = await settledPromise;
+      expect(settled.filter((entry) => entry.status === "fulfilled")).toHaveLength(1);
+      expect(maxConcurrent).toBe(1);
+    } finally {
+      cleanupRoot(dir);
+    }
+  });
+
+  test("windows .cmd shims probe through cmd.exe under Node semantics", async () => {
+    if (process.platform !== "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "xacpx-wave21-cmd-"));
+    try {
+      const script = join(dir, "fake.cjs");
+      writeFileSync(script, `process.stdout.write(process.argv.slice(2).includes("--version") ? "fake 1.2.3\\n" : "");`);
+      const shim = join(dir, "fake.cmd");
+      writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+      const { probeVersion } = await import("../../../src/kernel/plugins/wave21-agent-lifecycle/detector.js");
+      const probed = await probeVersion(shim, undefined, {});
+      expect(probed.error).toBeUndefined();
+      expect(probed.version).toBe("1.2.3");
+      // Node-runtime proof: plain execFile refuses .cmd (EINVAL) — the safe
+      // wrapper is what makes the probe work under Node, not just Bun.
+      const { execFile } = await import("node:child_process");
+      const plain = await new Promise<string>((resolve) => {
+        try {
+          execFile(shim, ["--version"], { shell: false }, (error, stdout) => resolve(error ? `error:${error.code ?? error.message}` : stdout));
+        } catch (error) {
+          resolve(`error:${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
+        }
+      });
+      expect(plain.startsWith("error:")).toBe(true);
+    } finally {
+      cleanupRoot(dir);
+    }
+  });
+
   test("install verifies the version afterwards and updates the record", async () => {
     const dir = mkdtempSync(join(tmpdir(), "xacpx-wave21-bin-"));
     try {
@@ -305,6 +384,27 @@ describe("wave21 agent lifecycle", () => {
 });
 
 describe("wave21 agent lifecycle mcp and lifecycle", () => {
+  test("runtime-added agents are seen by scan/doctor immediately", async () => {
+    const { ConfigStore } = await import("../../../src/config/config-store.js");
+    const dir = mkdtempSync(join(tmpdir(), "xacpx-wave21-bin-"));
+    try {
+      const agent = fakeAgent(dir, "codex-cli 0.42.0");
+      const store = new ConfigStore(join(root, "config.json"));
+      await stop();
+      await bootFresh({ agents: {}, configStore: store, env: cleanEnv() });
+      const before = await rpc("plugin.agent_lifecycle.scan", { drivers: ["codex"], force: true });
+      expect(before.items[0].configured).toBe(false);
+      await store.upsertAgent("codex", { driver: "codex", argv: agent.argv });
+      const after = await rpc("plugin.agent_lifecycle.scan", { drivers: ["codex"], force: true });
+      expect(after.items[0].configured).toBe(true);
+      expect(after.items[0].installedVersion).toBe("0.42.0");
+      const doctor = await rpc("plugin.agent_lifecycle.doctor", { driver: "codex" });
+      expect(doctor.record.configured).toBe(true);
+    } finally {
+      cleanupRoot(dir);
+    }
+  });
+
   test("registers scan/doctor tools and drives them through plugin.mcp.call", async () => {
     await stop();
     await bootFresh({ withMcp: true, env: cleanEnv() });

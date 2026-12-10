@@ -503,6 +503,11 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
         ...officialWave20SeamlessSwitchPluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
         ...officialWave21AgentLifecyclePluginDefinitions({
           getInstanceId: () => currentInstanceId,
+          // Live config wins over the boot snapshot so agents added at runtime
+          // are visible to scan/doctor immediately.
+          getConfig: options.configStore
+            ? async () => ({ agents: (await options.configStore!.load()).agents })
+            : undefined,
           ...(config ? { config } : {}),
           ...(options.agentLifecycle ? {
             ...(options.agentLifecycle.fetchLatestVersion ? { fetchLatestVersion: options.agentLifecycle.fetchLatestVersion } : {}),

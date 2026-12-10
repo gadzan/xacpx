@@ -137,6 +137,10 @@ export function diagnoseRecord(record: AgentLifecycleRecord): DoctorReport {
     suggestedAction = record.source === "configured-path" ? "fix-path" : "install";
   } else if (!record.executable) {
     suggestedAction = "fix-path";
+  } else if (record.lastError) {
+    // Binary exists and is executable but the version probe failed: the path
+    // resolves, yet the tool is unusable — point at the path, not "none".
+    suggestedAction = "fix-path";
   } else if (record.updateAvailable) {
     suggestedAction = "upgrade";
   } else if (

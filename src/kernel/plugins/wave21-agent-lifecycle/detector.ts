@@ -36,6 +36,58 @@ export interface ProbeOptions {
 const WINDOWS_EXECUTABLE_EXTENSIONS = [".exe", ".cmd", ".bat", ".ps1"];
 const GIT_LFS_PREFIX = "version https://git-lfs.github.com/spec/v1";
 
+const WINDOWS_CMD_META_CHARACTERS = /([()\][%!^"`<>&|;, *?])/gu;
+
+/** Escape the launcher path itself for cmd.exe (mirrors acp-output-guard). */
+export function escapeWindowsCmdCommand(value: string): string {
+  return value.replace(WINDOWS_CMD_META_CHARACTERS, "^$1");
+}
+
+/** Standard Windows argv quoting, then caret-escape cmd metacharacters. */
+export function quoteWindowsArg(arg: string): string {
+  let escaped = arg.replace(/(?=(\\+?)?)\1"/gu, '$1$1\\"').replace(/(?=(\\+?)?)\1$/gu, "$1$1");
+  escaped = `"${escaped}"`;
+  return escaped.replace(WINDOWS_CMD_META_CHARACTERS, "^$1");
+}
+
+/**
+ * execFile that also works under Node.js on Windows. Node refuses to spawn
+ * .cmd/.bat shims (and extensionless npm/npx resolve through PATHEXT to .cmd)
+ * without a shell, so those go through `cmd.exe /d /s /c` with every argument
+ * quoted as a single argv token — never string-concatenated into a shell line.
+ * .ps1 probes are refused rather than routed through a script interpreter.
+ */
+export function execFileSafe(
+  file: string,
+  args: readonly string[],
+  options: Parameters<typeof execFile>[2],
+  callback: Parameters<typeof execFile>[3],
+): void {
+  const platform = (options as { platform?: NodeJS.Platform } | undefined)?.platform ?? process.platform;
+  if (platform !== "win32") {
+    execFile(file, [...args], options, callback);
+    return;
+  }
+  const lower = file.toLowerCase();
+  if (lower.endsWith(".ps1")) {
+    const error = new Error(`refusing to execute PowerShell script probe: ${file}`) as NodeJS.ErrnoException;
+    error.code = "EINVAL";
+    (callback as (error: NodeJS.ErrnoException, stdout: string, stderr: string) => void)(error, "", "");
+    return;
+  }
+  const needsCmd = lower.endsWith(".cmd") || lower.endsWith(".bat") || !lower.includes(".");
+  if (!needsCmd) {
+    execFile(file, [...args], options, callback);
+    return;
+  }
+  const comspec = (options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.ComSpec
+    ?? (options as { env?: NodeJS.ProcessEnv } | undefined)?.env?.COMSPEC
+    ?? process.env.ComSpec
+    ?? "cmd.exe";
+  const commandLine = [escapeWindowsCmdCommand(file), ...args.map(quoteWindowsArg)].join(" ");
+  execFile(comspec, ["/d", "/v:off", "/s", "/c", `"${commandLine}"`], { ...options, windowsVerbatimArguments: true }, callback);
+}
+
 function platformOf(options: ProbeOptions): NodeJS.Platform {
   return options.platform ?? process.platform;
 }
@@ -135,6 +187,8 @@ export async function detectBinary(
   config: AgentProbeConfig | undefined,
   options: ProbeOptions = {},
 ): Promise<DetectedBinary> {
+  assertSafeBinaryName(driver);
+  assertSafeBinaryName(binaryName);
   const platform = platformOf(options);
   const env = envOf(options);
   const diagnostics: AgentDiagnosticItem[] = [];
@@ -313,7 +367,7 @@ export async function probeVersion(
   const args = config?.argv && config.argv.length > 1 ? [...config.argv.slice(1), "--version"] : ["--version"];
   try {
     return await new Promise<VersionProbeResult>((resolve) => {
-      execFile(
+      execFileSafe(
       binaryPath,
       args,
       {
@@ -349,9 +403,14 @@ export async function probeVersion(
       );
     });
   } catch (error) {
-    // Windows refuses .cmd/.bat shims without a shell (EINVAL); report instead
-    // of crashing the scan/doctor path.
     return { error: `version probe failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** Throws when a driver/binary name could escape a search directory. */
+export function assertSafeBinaryName(name: string): void {
+  if (!name || name.includes("/") || name.includes("\\") || name.includes("..") || /[\u0000-\u001f]/.test(name)) {
+    throw new Error(`unsafe agent binary name: ${JSON.stringify(name)}`);
   }
 }
 
@@ -360,12 +419,18 @@ export async function probeVersion(
  * then the configured command basename, then the driver id.
  */
 export function binaryNameFor(driver: string, config: AgentConfig | AgentProbeConfig | undefined): string {
+  assertSafeBinaryName(driver);
   const spec = getAgentPackageSpec(driver);
-  if (spec?.binaryName) return spec.binaryName;
+  if (spec?.binaryName) {
+    assertSafeBinaryName(spec.binaryName);
+    return spec.binaryName;
+  }
   const configured = config?.command?.trim() || config?.argv?.find((part) => part.trim().length > 0)?.trim();
   if (configured) {
     const base = configured.split(/[\\/]/).pop() ?? configured;
-    return base.replace(/\.(exe|cmd|bat|ps1)$/i, "");
+    const cleaned = base.replace(/\.(exe|cmd|bat|ps1)$/i, "");
+    assertSafeBinaryName(cleaned);
+    return cleaned;
   }
   return driver;
 }
