@@ -254,6 +254,42 @@ describe("CollabHubDrawer activity stream", () => {
     expect(call!.input).toMatchObject({ instanceId: "i1", envelopeId: "r9" });
     expect(call!.input).not.toHaveProperty("threadId");
   });
+
+  it("cancels two running collaborations in a row", async () => {
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [
+          {
+            id: "r9", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "running", summary: "Long task",
+            correlationId: "c9", depth: 0, autoReturn: true, createdAt: "2026-12-04T00:02:00.000Z", updatedAt: "2026-12-04T00:02:00.000Z",
+          },
+          {
+            id: "r10", mode: "review_request", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-session", targetTitle: "Ship the release", status: "running", summary: "Review loop",
+            correlationId: "c10", depth: 0, autoReturn: false, createdAt: "2026-12-04T00:03:00.000Z", updatedAt: "2026-12-04T00:03:00.000Z",
+          },
+        ],
+      }),
+      "plugin.collab.cancel": () => ({ ok: true }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    expect(allByTest("collab-record-cancel")).toHaveLength(2);
+    await click(allByTest("collab-record-cancel")[0]!);
+    await flushPromises();
+    await flushPromises();
+    await click(allByTest("collab-record-cancel")[1]!);
+    await flushPromises();
+    await flushPromises();
+
+    void wrapper;
+    const cancels = fake.calls.filter((entry) => entry.name === "plugin.collab.cancel");
+    expect(cancels).toHaveLength(2);
+    expect(cancels.map((entry) => (entry.input as { envelopeId?: string }).envelopeId)).toEqual(["r9", "r10"]);
+  });
 });
 
 describe("CollabHubDrawer degradation", () => {
@@ -303,13 +339,18 @@ describe("CollabHubDrawer degradation", () => {
 });
 
 describe("BotCapabilitiesSection", () => {
-  function makeCapsStore(extraHandlers: Record<string, (input: unknown) => unknown> = {}) {
+  interface FakePack { id: string; name: string; description: string; instructions: string; allowedModes: string[]; mcpToolHints: string[]; builtin: boolean }
+
+  /** Real 17B contract: overview.packs carries bound packs only; the full catalog is plugin.bot_caps.packs. */
+  function makeCapsStore(extraHandlers: Record<string, (input: unknown) => unknown> = {}, catalog?: FakePack[]) {
+    const allPacks: FakePack[] = catalog ?? [
+      { id: "pack-builtin", name: "Research", description: "Deep web research", instructions: "Search thoroughly", allowedModes: [], mcpToolHints: [], builtin: true },
+      { id: "pack-custom", name: "Release checker", description: "", instructions: "Check the release", allowedModes: [], mcpToolHints: [], builtin: false },
+    ];
     const fake = fakeClient({
+      "plugin.bot_caps.packs": () => ({ packs: allPacks }),
       "plugin.bot_caps.overview": () => ({
-        packs: [
-          { id: "pack-builtin", name: "Research", description: "Deep web research", instructions: "Search thoroughly", allowedModes: [], mcpToolHints: [], builtin: true },
-          { id: "pack-custom", name: "Release checker", description: "", instructions: "Check the release", allowedModes: [], mcpToolHints: [], builtin: false },
-        ],
+        packs: allPacks.filter((pack) => pack.id === "pack-builtin"),
         boundPackIds: ["pack-builtin"],
         todos: [
           { id: "todo-1", threadId: "t-self", title: "Write the changelog", status: "open", createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z" },
@@ -322,7 +363,7 @@ describe("BotCapabilitiesSection", () => {
       ...extraHandlers,
     });
     const store = createThreadEngine(fake.client);
-    return { fake, store };
+    return { fake, store, allPacks };
   }
 
   function mountCaps(store: ReturnType<typeof makeCapsStore>["store"]) {
@@ -367,9 +408,16 @@ describe("BotCapabilitiesSection", () => {
   });
 
   it("creates a custom pack from the inline form", async () => {
+    const catalog: FakePack[] = [
+      { id: "pack-builtin", name: "Research", description: "Deep web research", instructions: "Search thoroughly", allowedModes: [], mcpToolHints: [], builtin: true },
+    ];
     const { fake, store } = makeCapsStore({
-      "plugin.bot_caps.createPack": () => ({ ok: true }),
-    });
+      "plugin.bot_caps.createPack": (input: unknown) => {
+        const body = input as { name: string; description?: string; instructions: string };
+        catalog.push({ id: "pack-new", name: body.name, description: body.description ?? "", instructions: body.instructions, allowedModes: [], mcpToolHints: [], builtin: false });
+        return { ok: true };
+      },
+    }, catalog);
     const wrapper = mountCaps(store);
     await flushPromises();
     await flushPromises();
@@ -387,6 +435,27 @@ describe("BotCapabilitiesSection", () => {
     expect(call).toBeTruthy();
     expect(call!.input).toMatchObject({ name: "Docs writer", description: "Keeps docs tidy", instructions: "Always cite sources" });
     expect(call!.input).not.toHaveProperty("threadId");
+    // The new pack comes back through the catalog reload and shows up immediately.
+    expect(wrapper.find('[data-test="bot-capability-pack-pack-new"]').exists()).toBe(true);
+    expect(wrapper.html()).toContain("Docs writer");
+  });
+
+  it("shows unbound catalog packs the overview omits and binds one", async () => {
+    const { fake, store } = makeCapsStore({
+      "plugin.bot_caps.bindPack": () => ({ ok: true }),
+    });
+    const wrapper = mountCaps(store);
+    await flushPromises();
+    await flushPromises();
+
+    // overview.packs only carried pack-builtin; the catalog adds pack-custom.
+    expect(wrapper.findAll('[data-test="bot-capability-pack"]')).toHaveLength(2);
+    expect(wrapper.get('[data-test="bot-capability-pack-pack-custom"]').attributes("aria-checked")).toBe("false");
+
+    await wrapper.get('[data-test="bot-capability-pack-pack-custom"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.some((call) => call.name === "plugin.bot_caps.bindPack"
+      && (call.input as { packId?: string }).packId === "pack-custom")).toBe(true);
   });
 
   it("adds a todo and changes its status", async () => {

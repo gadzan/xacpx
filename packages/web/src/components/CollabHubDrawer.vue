@@ -247,6 +247,9 @@ async function submit(): Promise<void> {
     if (disposed || epoch !== recordsEpoch) return;
     text.value = "";
     notice.value = t("collab.sent");
+    // loadRecords() bumps recordsEpoch, so reset busy before it — otherwise the
+    // finally guard below would never match and the button stays disabled.
+    busy.value = false;
     await loadRecords();
   } catch (cause) {
     if (disposed || epoch !== recordsEpoch) return;
@@ -268,6 +271,7 @@ async function cancel(record: CollabRecord): Promise<void> {
       envelopeId: record.id,
     }, { instanceId: props.scope.instanceId });
     if (disposed || epoch !== recordsEpoch) return;
+    cancellingId.value = "";
     await loadRecords();
   } catch (cause) {
     if (disposed || epoch !== recordsEpoch) return;
@@ -428,7 +432,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
                 v-model.number="attachCount"
                 type="number"
                 min="0"
-                max="50"
+                max="20"
                 step="1"
                 data-test="collab-attach-count"
               >
@@ -576,6 +580,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
 }
 .collab-compose {
   display: grid;
+  min-width: 0;
   gap: 0.75rem;
   border: 1px solid var(--hairline);
   border-radius: 0.875rem;
@@ -605,7 +610,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
 .collab-mode-tab:hover { color: var(--fg); }
 .collab-mode-tab.is-active { background: var(--raised); color: var(--fg); box-shadow: var(--shadow-pop); }
 .collab-mode-tab:active { transform: scale(0.97); }
-.collab-targets { border: 0; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.collab-targets { border: 0; margin: 0; padding: 0; display: grid; min-width: 0; gap: 0.5rem; }
 .collab-targets legend { font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-muted); padding: 0; }
 .collab-target-group h3 { margin: 0.25rem 0 0.5rem; font-size: 0.6875rem; font-weight: 650; color: var(--fg-muted); }
 .collab-target {
@@ -629,7 +634,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
   color: var(--fg-muted);
   font-size: 0.625rem;
 }
-.collab-field { display: grid; gap: 0.375rem; font-size: 0.75rem; font-weight: 600; color: var(--fg-muted); }
+.collab-field { display: grid; min-width: 0; gap: 0.375rem; font-size: 0.75rem; font-weight: 600; color: var(--fg-muted); }
 .collab-field textarea,
 .collab-field input[type="number"] {
   border: 1px solid var(--hairline);
@@ -663,7 +668,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
   cursor: pointer;
   transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
-.collab-send:hover:not(:disabled) { background: var(--accent-hover); }
+.collab-send:hover:not(:disabled) { background: var(--c-accent-hover); }
 .collab-send:active:not(:disabled) { transform: scale(0.97); }
 .collab-send:disabled { opacity: 0.45; cursor: default; }
 .collab-error {

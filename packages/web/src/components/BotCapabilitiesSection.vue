@@ -105,16 +105,21 @@ async function load(): Promise<void> {
   loading.value = true;
   unavailable.value = false;
   error.value = "";
+  const catalogPromise = run<{ packs?: CapabilityPack[] }>("plugin.bot_caps.packs", { instanceId })
+    .then((result) => result?.packs ?? null)
+    .catch(() => null);
+  const overviewPromise = run<{
+    packs?: CapabilityPack[];
+    boundPackIds?: string[];
+    todos?: BotTodo[];
+    routines?: Routine[];
+    schedulerAvailable?: boolean;
+  }>("plugin.bot_caps.overview", { instanceId, threadId });
   try {
-    const result = await run<{
-      packs?: CapabilityPack[];
-      boundPackIds?: string[];
-      todos?: BotTodo[];
-      routines?: Routine[];
-      schedulerAvailable?: boolean;
-    }>("plugin.bot_caps.overview", { instanceId, threadId });
+    const [catalog, result] = await Promise.all([catalogPromise, overviewPromise]);
     if (disposed || epoch !== loadEpoch) return;
-    packs.value = result?.packs ?? [];
+    // overview.packs only carries bound packs; the full catalog comes from packs().
+    packs.value = catalog ?? result?.packs ?? [];
     boundPackIds.value = new Set(result?.boundPackIds ?? []);
     todos.value = result?.todos ?? [];
     routines.value = result?.routines ?? [];

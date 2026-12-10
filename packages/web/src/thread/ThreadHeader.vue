@@ -61,7 +61,7 @@ const emit = defineEmits<{
   trace: [];
   usage: [];
   collab: [];
-}>();;
+}>();
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.thread?.kind ?? props.adapter.kind) ?? props.adapter);
