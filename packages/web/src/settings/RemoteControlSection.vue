@@ -42,6 +42,7 @@ interface AuditEntry {
   id: string;
   action?: string;
   actor?: string;
+  at?: string | number;
   createdAt?: string | number;
   detail?: string;
 }
@@ -69,6 +70,9 @@ const auditOpen = ref(false);
 const auditEntries = ref<AuditEntry[]>([]);
 const auditLoading = ref(false);
 const waking = ref(false);
+const wolMac = ref("");
+const wolError = ref("");
+const MAC_PATTERN = /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/;
 
 let disposed = false;
 let epoch = 0;
@@ -169,13 +173,19 @@ async function toggleAudit(): Promise<void> {
 }
 
 async function wake(): Promise<void> {
+  const mac = wolMac.value.trim();
+  wolError.value = "";
+  if (!MAC_PATTERN.test(mac)) {
+    wolError.value = t("remoteControl.invalidMac");
+    return;
+  }
   if (waking.value) return;
   const current = epoch;
   waking.value = true;
   error.value = "";
   notice.value = "";
   try {
-    await props.rpc("plugin.remote_ctrl.wol.wake", { instanceId: instanceId.value });
+    await props.rpc("plugin.remote_ctrl.wol.wake", { instanceId: instanceId.value, mac });
     if (disposed || current !== epoch) return;
     notice.value = t("remoteControl.wakeSent");
   } catch (cause) {
@@ -188,8 +198,9 @@ async function wake(): Promise<void> {
 }
 
 function auditTime(entry: AuditEntry): string {
-  if (!entry.createdAt) return "";
-  const date = typeof entry.createdAt === "number" ? new Date(entry.createdAt) : new Date(entry.createdAt);
+  const value = entry.at ?? entry.createdAt;
+  if (!value) return "";
+  const date = typeof value === "number" ? new Date(value) : new Date(value);
   return Number.isFinite(date.getTime()) ? date.toLocaleString() : "";
 }
 
@@ -311,11 +322,18 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
         </div>
       </div>
 
-      <button type="button" class="remote-control-wake" data-test="remote-control-wake" :disabled="waking" @click="wake">
-        <LoaderCircle v-if="waking" :size="14" class="spinning" aria-hidden="true" />
-        <Power v-else :size="14" aria-hidden="true" />
-        {{ t("remoteControl.wakeLan") }}
-      </button>
+      <div class="remote-control-wol" data-test="remote-control-wol">
+        <label class="remote-control-field">
+          <span>{{ t("remoteControl.macAddress") }}</span>
+          <input v-model="wolMac" data-test="remote-control-wol-mac" type="text" autocomplete="off" spellcheck="false" :placeholder="t('remoteControl.macPlaceholder')">
+        </label>
+        <button type="button" class="remote-control-wake" data-test="remote-control-wake" :disabled="waking" @click="wake">
+          <LoaderCircle v-if="waking" :size="14" class="spinning" aria-hidden="true" />
+          <Power v-else :size="14" aria-hidden="true" />
+          {{ t("remoteControl.wakeLan") }}
+        </button>
+        <p v-if="wolError" class="remote-control-wol-error" role="alert" data-test="remote-control-wol-error">{{ wolError }}</p>
+      </div>
 
       <div class="remote-control-audit">
         <button
@@ -329,6 +347,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
           <ChevronDown :size="15" :class="{ open: auditOpen }" aria-hidden="true" />
         </button>
         <div v-if="auditOpen" class="remote-control-audit-body" data-test="remote-control-audit-body">
+          <button type="button" class="remote-control-audit-refresh" data-test="remote-control-audit-refresh" :disabled="auditLoading" @click="loadAudit">{{ t("common.retry") }}</button>
           <p v-if="auditLoading" class="remote-control-empty">{{ t("common.loading") }}</p>
           <p v-else-if="!auditEntries.length" class="remote-control-empty">{{ t("remoteControl.auditEmpty") }}</p>
           <ul v-else class="remote-control-audit-list">
@@ -370,6 +389,10 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 .remote-control-field select { min-width: 0; min-height: 2rem; border: 1px solid var(--hairline); border-radius: 0.625rem; background: var(--bg); padding: 0.375rem 0.5rem; color: var(--fg); font: inherit; font-size: 0.8125rem; }
 .remote-control-switches { display: grid; gap: 0.25rem; }
 .remote-control-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.75rem; color: var(--fg); font-size: 0.8125rem; font-weight: 600; }
+.remote-control-wol { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0.625rem; min-width: 0; }
+.remote-control-field input { min-width: 0; min-height: 2rem; border: 1px solid var(--hairline); border-radius: 0.625rem; background: var(--bg); padding: 0.375rem 0.5rem; color: var(--fg); font: inherit; font-size: 0.8125rem; }
+.remote-control-wol-error { grid-column: 1 / -1; margin: 0; color: var(--danger); font-size: 0.75rem; }
+.remote-control-audit-refresh { justify-self: start; min-height: 2rem; border: 1px solid var(--hairline-strong); border-radius: 999px; background: transparent; color: var(--fg); padding: 0 0.75rem; font: inherit; font-size: 0.75rem; font-weight: 650; cursor: pointer; }
 .remote-control-wake { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; justify-self: start; min-height: 2rem; border: 1px solid var(--hairline-strong); border-radius: 999px; background: transparent; color: var(--fg); padding: 0 0.75rem; font: inherit; font-size: 0.75rem; font-weight: 650; cursor: pointer; transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .remote-control-wake:hover:not(:disabled) { background: var(--fill-hover); }
 .remote-control-wake:active:not(:disabled) { transform: scale(0.97); }
@@ -398,7 +421,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
   .remote-control-wake, .remote-control-icon-button { min-height: 2.75rem; min-width: 2.75rem; }
 }
 @media (pointer: coarse) {
-  .remote-control-field select, .remote-control-wake, .remote-control-icon-button, .remote-control-audit-toggle { min-width: 44px; min-height: 44px; }
+  .remote-control-field select, .remote-control-field input, .remote-control-wake, .remote-control-audit-refresh, .remote-control-icon-button, .remote-control-audit-toggle { min-width: 44px; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning { animation: none; }

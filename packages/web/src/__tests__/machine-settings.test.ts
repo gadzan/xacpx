@@ -6,7 +6,7 @@ import RemoteControlSection from "../settings/RemoteControlSection.vue";
 import { machineSettingsActivations } from "../settings/machine-settings";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient } from "./thread/helpers";
-import { PluginUIHost } from "../thread/plugin-ui";
+import { PluginUIHost, ensureSharedPluginUIHost } from "../thread/plugin-ui";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -66,8 +66,21 @@ describe("AgentNetSection", () => {
     await flushPromises();
     await flushPromises();
     expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.agent_net.peers.list",
+      input: { instanceId: "i1", includeOffline: true },
+    }));
+    expect(fake.calls).toContainEqual(expect.objectContaining({
       name: "plugin.agent_net.peers.probe",
-      input: { instanceId: "i1", peerId: "peer-mac" },
+      input: { instanceId: "i1", peerInstanceId: "peer-mac" },
+    }));
+
+    await wrapper.get('[data-test="agent-net-path-preference"]').setValue("relay");
+    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.agent_net.peers.upsert",
+      input: { instanceId: "i1", peerInstanceId: "peer-mac", preferredPath: "relay" },
     }));
     wrapper.unmount();
   });
@@ -89,6 +102,10 @@ describe("AgentNetSection", () => {
     await flushPromises();
     await flushPromises();
     expect(wrapper.get('[data-test="agent-net-latest-code"]').text()).toContain("JOIN-9999");
+    expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.agent_net.invitations.create",
+      input: { instanceId: "i1", scope: "message" },
+    }));
 
     await wrapper.get('[data-test="agent-net-copy-latest"]').trigger("click");
     await flushPromises();
@@ -107,7 +124,7 @@ describe("AgentNetSection", () => {
     await flushPromises();
     expect(fake.calls).toContainEqual(expect.objectContaining({
       name: "plugin.agent_net.messages.send",
-      input: { instanceId: "i1", targetInstanceId: "peer-mac", text: "Hello from settings" },
+      input: { instanceId: "i1", toInstanceId: "peer-mac", payload: { text: "Hello from settings" } },
     }));
     wrapper.unmount();
   });
@@ -193,7 +210,7 @@ describe("RemoteControlSection", () => {
     const { fake, store } = makeStore({
       ...baseHandlers(),
       "plugin.remote_ctrl.audit.list": () => ({
-        entries: [{ id: "a1", action: "lease.acquire", actor: "owner", createdAt: "2026-12-10T00:00:00.000Z" }],
+        entries: [{ id: "a1", at: "2026-12-10T00:00:00.000Z", action: "lease.acquire", detail: "holder=web-test" }],
       }),
       "plugin.remote_ctrl.wol.wake": () => ({ ok: true }),
     });
@@ -207,13 +224,22 @@ describe("RemoteControlSection", () => {
     await flushPromises();
     expect(wrapper.get('[data-test="remote-control-audit-body"]').text()).toContain("lease.acquire");
 
+    await wrapper.get('[data-test="remote-control-wol-mac"]').setValue("AA:BB:CC:DD:EE:FF");
     await wrapper.get('[data-test="remote-control-wake"]').trigger("click");
     await flushPromises();
     expect(fake.calls).toContainEqual(expect.objectContaining({
       name: "plugin.remote_ctrl.wol.wake",
-      input: { instanceId: "i1" },
+      input: { instanceId: "i1", mac: "AA:BB:CC:DD:EE:FF" },
     }));
     wrapper.unmount();
+  });
+
+  it("reuses the shared plugin host instance with and without an injected store", async () => {
+    const first = makeStore({});
+    const shared = ensureSharedPluginUIHost({ store: first.store });
+    const again = ensureSharedPluginUIHost();
+    expect(again).toBe(shared);
+    shared.dispose();
   });
 
   it("degrades quietly when the remote control plugin is missing", async () => {

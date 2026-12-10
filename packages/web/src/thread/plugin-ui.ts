@@ -193,12 +193,12 @@ export interface PluginUIHostOptions {
 export const PLUGIN_UI_HOST_KEY = Symbol("xacpx-plugin-ui-host");
 
 let sharedPluginUIHost: PluginUIHost | null = null;
-let sharedPluginUIHostSynced = false;
 
 /**
- * The one host for the whole app. Workbench surfaces and the standalone
- * /settings route inject the same instance, so sections registered while the
- * workbench is mounted stay visible when the user opens Settings.
+ * The one host for the whole app. Production entry points call this without
+ * a store and always receive the same instance; a later caller that brings
+ * an engine binds it to that instance. Test mounts that inject a store get
+ * an isolated host so per-test plugin state cannot leak between cases.
  */
 export function ensureSharedPluginUIHost(options?: {
   store?: ThreadEngine;
@@ -206,31 +206,29 @@ export function ensureSharedPluginUIHost(options?: {
   getState?: () => WorkbenchState;
   onDisable?: (pluginId: string) => void | Promise<void>;
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
+  local?: boolean;
 }): PluginUIHost {
-  // An explicitly injected engine belongs to a local mount (tests/embedders);
-  // only the application entry point stores the shared instance.
-  if (options?.store) {
+  if (options?.local) {
     return new PluginUIHost({
-      store: options.store,
+      store: options.store ?? useThreadStore(),
       safeMode: options.safeMode ?? false,
       getState: options.getState ?? (() => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" })),
       onDisable: options.onDisable,
       onRepair: options.onRepair,
     });
   }
-  if (sharedPluginUIHost) return sharedPluginUIHost;
+  if (sharedPluginUIHost) {
+    if (options?.store) (sharedPluginUIHost as unknown as { store: ThreadEngine }).store = options.store;
+    return sharedPluginUIHost;
+  }
   sharedPluginUIHost = new PluginUIHost({
-    store: useThreadStore(),
+    store: options?.store ?? useThreadStore(),
     safeMode: options?.safeMode ?? false,
     getState: options?.getState ?? (() => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" })),
     onDisable: options?.onDisable,
     onRepair: options?.onRepair,
   });
   return sharedPluginUIHost;
-}
-
-export function markSharedPluginUIHostSynced(): void {
-  sharedPluginUIHostSynced = true;
 }
 
 function errorText(error: unknown): string {

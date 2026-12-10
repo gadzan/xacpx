@@ -441,6 +441,7 @@ const workbenchContext = computed(() => ({
 }));
 const pluginHost: PluginUIHost = ensureSharedPluginUIHost({
   store,
+  local: true,
   safeMode,
   getState: () => workbenchState.value,
   onDisable: disablePlugin,

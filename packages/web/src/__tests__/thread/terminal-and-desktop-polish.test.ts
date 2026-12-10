@@ -255,7 +255,7 @@ describe("desktop toolbar and lifecycle polish", () => {
           transports: ["webrtc"],
           preferredTransport: "webrtc",
           webrtcSignalingReady: true,
-          displays: [{ id: "d1", name: "Main" }, { id: "d2", name: "Side" }],
+          displays: [{ id: "d1", label: "Main display" }, { id: "d2", label: "Side display" }],
           policy: { clipboardSyncEnabled: true, allowTakeover: true, preferredTransport: "webrtc" },
         },
       }),
@@ -270,10 +270,21 @@ describe("desktop toolbar and lifecycle polish", () => {
     await flushPromises();
 
     expect(fake.calls.some((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")).toBe(true);
+    const acquire = fake.calls.find((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")!;
+    expect((acquire.input as { holderId?: string }).holderId).toMatch(/^web-/);
     expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="thread-desktop-transport"]').text()).toContain("WebRTC");
     expect(wrapper.find('[data-test="thread-desktop-display-select"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-desktop-display-select"]').text()).toContain("Main display");
     expect(wrapper.find('[data-test="thread-desktop-clipboard-sync"]').exists()).toBe(true);
+
+    Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { readText: vi.fn(async () => "clip-text") } });
+    await wrapper.get('[data-test="thread-desktop-clipboard-sync"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.remote_ctrl.clipboard.sync",
+      input: expect.objectContaining({ action: "push", text: "clip-text" }),
+    }));
 
     await vi.advanceTimersByTimeAsync(4000);
     await flushPromises();
@@ -309,6 +320,54 @@ describe("desktop toolbar and lifecycle polish", () => {
     await flushPromises();
     expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
     wrapper.unmount();
+  });
+
+  it("shows takeover after lease-occupied and takes over on the second click", async () => {
+    vi.useFakeTimers();
+    let acquires = 0;
+    const fake = fakeClient({
+      ...desktopHandlers(() => ({
+        streamId: "stream-occupied",
+        wsPath: "/desktop/stream-occupied",
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      })),
+      "plugin.remote_ctrl.capabilities": () => ({
+        capabilities: {
+          transports: ["rfb"],
+          preferredTransport: "rfb",
+          rfbAvailable: true,
+          displays: [{ id: "d1", label: "Main" }],
+          policy: { allowTakeover: true, preferredTransport: "rfb" },
+        },
+      }),
+      "plugin.remote_ctrl.lease.acquire": (input) => {
+        acquires++;
+        if ((input as { takeover?: boolean }).takeover) return { lease: { leaseId: "lease-takeover" } };
+        throw new Error("lease-occupied: another viewer holds this desktop");
+      },
+      "plugin.remote_ctrl.lease.release": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    await flushPromises();
+
+    expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-takeover"]').exists()).toBe(true);
+
+    await wrapper.get('[data-test="thread-desktop-takeover"]').trigger("click");
+    await flushPromises();
+    expect(acquires).toBe(1);
+    await wrapper.get('[data-test="thread-desktop-takeover"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(acquires).toBe(2);
+    const takeover = [...fake.calls].reverse().find((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")!;
+    expect(takeover.input).toMatchObject({ takeover: true });
+    expect((takeover.input as { holderId?: string }).holderId).toMatch(/^web-/);
+    wrapper.unmount();
+    vi.useRealTimers();
   });
 
   it("surfaces a rejected password inside the auth form", async () => {

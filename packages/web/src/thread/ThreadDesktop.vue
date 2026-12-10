@@ -94,7 +94,7 @@ interface RemoteCapabilities {
   preferredTransport?: "auto" | "webrtc" | "rfb";
   rfbAvailable?: boolean;
   webrtcSignalingReady?: boolean;
-  displays?: Array<{ id: string; name?: string }>;
+  displays?: Array<{ id: string; label?: string; name?: string }>;
   policy?: {
     clipboardSyncEnabled?: boolean;
     allowTakeover?: boolean;
@@ -112,6 +112,7 @@ const remoteLease = ref<RemoteLease | null>(null);
 const remoteConflict = ref(false);
 const remoteBusy = ref(false);
 const remoteNotice = ref("");
+const remoteTakeoverArmed = ref(false);
 const selectedDisplayId = ref("");
 let remoteHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let remoteEpoch = 0;
@@ -126,10 +127,25 @@ const remoteTransport = computed(() => {
 const remoteDisplays = computed(() => remoteCapabilities.value?.displays ?? []);
 const showRemoteDisplayPicker = computed(() => Boolean(remoteLease.value) && remoteDisplays.value.length > 1);
 const showRemoteClipboard = computed(() => Boolean(remoteLease.value) && remoteCapabilities.value?.policy?.clipboardSyncEnabled === true);
-const showRemoteTakeover = computed(() => Boolean(remoteLease.value) && remoteConflict.value && remoteCapabilities.value?.policy?.allowTakeover === true);
+const showRemoteTakeover = computed(() => remoteConflict.value && remoteCapabilities.value?.policy?.allowTakeover === true);
 
 function remoteLeaseId(): string {
   return remoteLease.value?.leaseId || remoteLease.value?.id || "";
+}
+
+const remoteHolderId = (() => {
+  try {
+    const existing = sessionStorage.getItem("xacpx.remoteHolderId");
+    if (existing) return existing;
+  } catch { /* ignore */ }
+  const generated = `web-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+  try { sessionStorage.setItem("xacpx.remoteHolderId", generated); } catch { /* ignore */ }
+  return generated;
+})();
+
+function isLeaseOccupied(error: unknown): boolean {
+  const text = error instanceof Error ? `${error.message} ${(error as { code?: string }).code ?? ""}` : String(error);
+  return text.includes("lease-occupied");
 }
 
 function stopRemoteHeartbeat(): void {
@@ -154,9 +170,16 @@ function startRemoteHeartbeat(epoch: number): void {
   stopRemoteHeartbeat();
   remoteHeartbeatTimer = setInterval(() => {
     if (epoch !== remoteEpoch || !remoteLeaseId()) return;
-    void props.store.rpc("plugin.remote_ctrl.lease.heartbeat", {
+    void props.store.rpc<{ active?: boolean; stopReason?: string }>("plugin.remote_ctrl.lease.heartbeat", {
       instanceId: props.scope.instanceId,
       leaseId: remoteLeaseId(),
+    }).then((result) => {
+      if (epoch !== remoteEpoch) return;
+      if (result?.active === false) {
+        stopRemoteHeartbeat();
+        remoteLease.value = null;
+        if (result.stopReason === "takeover") remoteConflict.value = true;
+      }
     }).catch(() => {});
   }, 4000);
 }
@@ -166,6 +189,8 @@ async function acquireRemoteLease(epoch: number, takeover = false): Promise<bool
     "plugin.remote_ctrl.lease.acquire",
     {
       instanceId: props.scope.instanceId,
+      holderId: remoteHolderId,
+      holderName: "Web workbench",
       displayId: selectedDisplayId.value || undefined,
       takeover,
     },
@@ -197,18 +222,29 @@ async function probeRemoteControl(epoch: number): Promise<boolean> {
     remoteCapabilities.value = capabilities;
     if (!selectedDisplayId.value && Array.isArray(capabilities.displays) && capabilities.displays[0]) selectedDisplayId.value = capabilities.displays[0].id;
     return await acquireRemoteLease(epoch);
-  } catch {
+  } catch (cause) {
     if (epoch === remoteEpoch) {
-      remoteCapabilities.value = null;
-      remoteLease.value = null;
+      if (isLeaseOccupied(cause)) {
+        // Keep the probed capabilities/policy so the takeover affordance can show.
+        remoteConflict.value = true;
+        remoteLease.value = null;
+      } else {
+        remoteCapabilities.value = null;
+        remoteLease.value = null;
+      }
     }
     return false;
   }
 }
 
 async function takeoverRemote(): Promise<void> {
-  if (remoteBusy.value || !remoteLease.value) return;
-  if (!window.confirm(i18nT("remoteDesktop.takeoverConfirm"))) return;
+  if (remoteBusy.value) return;
+  if (!remoteTakeoverArmed.value) {
+    remoteTakeoverArmed.value = true;
+    remoteNotice.value = i18nT("remoteDesktop.takeoverConfirm");
+    return;
+  }
+  remoteTakeoverArmed.value = false;
   const epoch = ++remoteEpoch;
   remoteBusy.value = true;
   try {
@@ -242,9 +278,17 @@ async function syncRemoteClipboard(): Promise<void> {
   remoteBusy.value = true;
   remoteNotice.value = "";
   try {
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      text = "";
+    }
     await props.store.rpc("plugin.remote_ctrl.clipboard.sync", {
       instanceId: props.scope.instanceId,
       leaseId: remoteLeaseId(),
+      action: "push",
+      text,
     });
     remoteNotice.value = i18nT("remoteDesktop.clipboardSynced");
   } catch {
@@ -514,7 +558,7 @@ onBeforeUnmount(() => {
         <label v-if="showRemoteDisplayPicker" class="thread-desktop-display">
           <span>{{ i18nT("remoteDesktop.display") }}</span>
           <select :value="selectedDisplayId" data-test="thread-desktop-display-select" :disabled="remoteBusy" @change="selectRemoteDisplay(($event.target as HTMLSelectElement).value)">
-            <option v-for="display in remoteDisplays" :key="display.id" :value="display.id">{{ display.name || display.id }}</option>
+            <option v-for="display in remoteDisplays" :key="display.id" :value="display.id">{{ display.label || display.name || display.id }}</option>
           </select>
         </label>
         <button
@@ -528,6 +572,7 @@ onBeforeUnmount(() => {
         >
           <ClipboardCopy :size="14" />
         </button>
+        <span v-if="remoteConflict" class="thread-desktop-remote-conflict" data-test="thread-desktop-in-use" role="status">{{ i18nT("remoteDesktop.inUseElsewhere") }}</span>
         <button
           v-if="showRemoteTakeover"
           type="button"
@@ -726,6 +771,7 @@ onBeforeUnmount(() => {
 .thread-desktop-takeover:hover:not(:disabled) { background: var(--c-accent-hover, var(--danger, #c81e1e)); }
 .thread-desktop-takeover:active:not(:disabled) { transform: scale(0.97); }
 .thread-desktop-takeover:disabled { opacity: 0.55; cursor: default; }
+.thread-desktop-remote-conflict { color: var(--fg-muted); font-size: 0.75rem; }
 .thread-desktop-remote-notice { color: var(--accent); font-size: 0.75rem; }
 .thread-desktop-status {
   display: inline-flex;

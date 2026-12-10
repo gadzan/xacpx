@@ -60,6 +60,7 @@ const error = ref("");
 const notice = ref("");
 const probingId = ref("");
 const pathPreference = ref<PathPreference>("auto");
+const pathPeerId = ref("");
 const pathSaving = ref(false);
 const creatingInvitation = ref(false);
 const revokingId = ref("");
@@ -99,7 +100,7 @@ async function load(): Promise<void> {
   try {
     const [nextStatus, nextPeers, nextInvitations] = await Promise.all([
       props.rpc<{ status?: AgentNetStatus }>("plugin.agent_net.status", { instanceId: instanceId.value }).catch(() => null),
-      props.rpc<{ peers?: AgentNetPeer[] }>("plugin.agent_net.peers.list", { instanceId: instanceId.value }),
+      props.rpc<{ peers?: AgentNetPeer[] }>("plugin.agent_net.peers.list", { instanceId: instanceId.value, includeOffline: true }),
       props.rpc<{ invitations?: AgentNetInvitation[] }>("plugin.agent_net.invitations.list", { instanceId: instanceId.value }).catch(() => ({ invitations: [] })),
     ]);
     if (disposed || current !== epoch) return;
@@ -109,6 +110,11 @@ async function load(): Promise<void> {
     pathPreference.value = status.value?.defaultPathPreference ?? "auto";
     unavailable.value = false;
     if (!messagePeerId.value) messagePeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
+    if (!pathPeerId.value || !peers.value.some((peer) => peer.instanceId === pathPeerId.value)) {
+      pathPeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
+    }
+    const pathPeer = peers.value.find((peer) => peer.instanceId === pathPeerId.value);
+    if (pathPeer?.preferredPath) pathPreference.value = pathPeer.preferredPath;
   } catch (cause) {
     if (disposed || current !== epoch) return;
     peers.value = [];
@@ -127,7 +133,7 @@ async function probe(peer: AgentNetPeer): Promise<void> {
   error.value = "";
   notice.value = "";
   try {
-    await props.rpc("plugin.agent_net.peers.probe", { instanceId: instanceId.value, peerId: peer.instanceId });
+    await props.rpc("plugin.agent_net.peers.probe", { instanceId: instanceId.value, peerInstanceId: peer.instanceId });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.probed", { name: peer.name || peer.instanceId });
     await load();
@@ -141,7 +147,7 @@ async function probe(peer: AgentNetPeer): Promise<void> {
 }
 
 async function savePathPreference(): Promise<void> {
-  if (pathSaving.value) return;
+  if (pathSaving.value || !pathPeerId.value) return;
   const current = epoch;
   pathSaving.value = true;
   error.value = "";
@@ -149,7 +155,7 @@ async function savePathPreference(): Promise<void> {
   try {
     await props.rpc("plugin.agent_net.peers.upsert", {
       instanceId: instanceId.value,
-      peerId: instanceId.value,
+      peerInstanceId: pathPeerId.value,
       preferredPath: pathPreference.value,
     });
     if (disposed || current !== epoch) return;
@@ -177,7 +183,7 @@ async function createInvitation(): Promise<void> {
   try {
     const result = await props.rpc<{ invitation?: AgentNetInvitation; code?: string; token?: string }>(
       "plugin.agent_net.invitations.create",
-      { instanceId: instanceId.value },
+      { instanceId: instanceId.value, scope: "message" },
     );
     if (disposed || current !== epoch) return;
     const code = result?.invitation ? visibleInvitationCode(result.invitation) : result?.code || result?.token || "";
@@ -246,8 +252,8 @@ async function sendMessage(): Promise<void> {
   try {
     await props.rpc("plugin.agent_net.messages.send", {
       instanceId: instanceId.value,
-      targetInstanceId: messagePeerId.value,
-      text: messageText.value.trim(),
+      toInstanceId: messagePeerId.value,
+      payload: { text: messageText.value.trim() },
     });
     if (disposed || current !== epoch) return;
     messageText.value = "";
@@ -314,15 +320,21 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 
       <div class="agent-net-row">
         <label class="agent-net-field">
+          <span>{{ t("agentNet.pathPeer") }}</span>
+          <select v-model="pathPeerId" data-test="agent-net-path-peer" :disabled="pathSaving || !sortedPeers.length">
+            <option v-for="peer in sortedPeers" :key="peer.instanceId" :value="peer.instanceId">{{ peer.name || peer.instanceId }}</option>
+          </select>
+        </label>
+        <label class="agent-net-field">
           <span>{{ t("agentNet.defaultPath") }}</span>
-          <select v-model="pathPreference" data-test="agent-net-path-preference" :disabled="pathSaving">
+          <select v-model="pathPreference" data-test="agent-net-path-preference" :disabled="pathSaving || !pathPeerId">
             <option value="auto">{{ t("agentNet.pathAuto") }}</option>
             <option value="direct-lan">{{ t("agentNet.pathLan") }}</option>
             <option value="webrtc-p2p">{{ t("agentNet.pathP2p") }}</option>
             <option value="relay">{{ t("agentNet.pathRelay") }}</option>
           </select>
         </label>
-        <button type="button" class="agent-net-action" data-test="agent-net-save-path" :disabled="pathSaving" @click="savePathPreference">
+        <button type="button" class="agent-net-action" data-test="agent-net-save-path" :disabled="pathSaving || !pathPeerId" @click="savePathPreference">
           <LoaderCircle v-if="pathSaving" :size="13" class="spinning" aria-hidden="true" />
           {{ t("agentNet.savePath") }}
         </button>
@@ -391,7 +403,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 .agent-net-stats strong { color: var(--fg); }
 .agent-net-peers, .agent-net-invitations { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 .agent-net-peer { display: flex; align-items: center; gap: 0.625rem; min-width: 0; border: 1px solid var(--hairline); border-radius: 0.75rem; background: var(--surface); padding: 0.5rem 0.625rem; }
-.agent-net-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 999px; background: var(--fg-subtle); }
+.agent-net-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 999px; background: var(--fg-muted); }
 .agent-net-dot.online { background: var(--success, #2f855a); }
 .agent-net-peer-main { display: grid; min-width: 0; flex: 1; }
 .agent-net-peer-main strong, .agent-net-peer-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -406,8 +418,8 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 .agent-net-action:hover:not(:disabled) { background: var(--c-accent-hover); }
 .agent-net-probe:active:not(:disabled), .agent-net-action:active:not(:disabled) { transform: scale(0.97); }
 .agent-net-probe:disabled, .agent-net-action:disabled { opacity: 0.5; cursor: default; }
-.agent-net-row, .agent-net-message { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0.625rem; min-width: 0; }
-.agent-net-message { grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) auto; margin-top: 0.25rem; }
+.agent-net-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 0.625rem; min-width: 0; }
+.agent-net-message { display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) auto; align-items: end; gap: 0.625rem; min-width: 0; }
 .agent-net-field, .agent-net-message label { display: grid; min-width: 0; gap: 0.25rem; color: var(--fg-muted); font-size: 0.75rem; font-weight: 600; }
 .agent-net-field select, .agent-net-message select, .agent-net-message input { min-width: 0; min-height: 2rem; border: 1px solid var(--hairline); border-radius: 0.625rem; background: var(--bg); padding: 0.375rem 0.5rem; color: var(--fg); font: inherit; font-size: 0.8125rem; }
 .agent-net-invite { display: grid; min-width: 0; gap: 0.625rem; justify-items: start; }
