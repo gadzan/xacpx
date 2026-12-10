@@ -70,6 +70,29 @@ export interface WorkbenchCommandEntry extends WorkbenchCommandRegistration {
 }
 
 export type PluginRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void);
+
+export type SettingsSectionGroup = "general" | "machines" | "engines" | "plugins" | "storage" | "extensions";
+
+export interface SettingsSectionRegistration {
+  /** Unique within the registering plugin. */
+  id: string;
+  group: SettingsSectionGroup;
+  label: string;
+  description?: string;
+  /** Lower values sort first within the group; ties break by id. */
+  order?: number;
+  /** Live badge text/count for the settings nav; a throwing badge hides only the badge. */
+  badge?: () => string | number | undefined;
+  /** Receives the live workbench state; a throwing predicate hides only this section. */
+  when?: (state: WorkbenchState) => boolean;
+  render: PluginRender;
+}
+
+export interface SettingsSectionEntry extends SettingsSectionRegistration {
+  pluginId: string;
+  orderSeq: number;
+}
+
 export type RootAppRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void) | Promise<void | (() => void)>;
 
 export interface RootAppTakeover {
@@ -100,6 +123,7 @@ export interface WorkbenchUI {
   registerTimelineCard(card: TimelineCardRegistration): () => void;
   registerCompletionProvider(registration: CompletionProviderRegistration): () => void;
   registerCommand(command: WorkbenchCommandRegistration): () => void;
+  registerSettingsSection(section: SettingsSectionRegistration): () => void;
 }
 
 interface TimelineCardRecord extends TimelineCardRegistration {
@@ -123,6 +147,7 @@ interface ActivePlugin {
   registrations: Registration[];
   timelineCards: TimelineCardRecord[];
   commands: WorkbenchCommandEntry[];
+  settingsSections: SettingsSectionEntry[];
   rootApp: RootAppTakeover | null;
   disposed: boolean;
 }
@@ -196,6 +221,7 @@ export class PluginUIHost {
   readonly failures = ref<Array<{ pluginId: string; message: string }>>([]);
   readonly rootApp = ref<RootAppTakeover | null>(null);
   readonly commands = shallowRef<WorkbenchCommandEntry[]>([]);
+  readonly settingsSections = shallowRef<SettingsSectionEntry[]>([]);
   readonly kindRegistry = new KindRegistry();
   readonly completionRegistry = new CompletionRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
@@ -211,6 +237,7 @@ export class PluginUIHost {
   private readonly timelineCards: TimelineCardRecord[] = [];
   private nextTimelineCardOrder = 0;
   private nextCommandOrder = 0;
+  private nextSettingsSectionOrder = 0;
   private readonly listeners = new Map<string, Set<(payload?: unknown) => void>>();
   private readonly toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
   private nextToast = 0;
@@ -308,6 +335,7 @@ export class PluginUIHost {
       registrations: [],
       timelineCards: [],
       commands: [],
+      settingsSections: [],
       rootApp: null,
       disposed: false,
     };
@@ -369,6 +397,7 @@ export class PluginUIHost {
     }
     for (const card of record.timelineCards) this.removeTimelineCard(card);
     for (const command of record.commands) this.removeCommand(command);
+    for (const section of record.settingsSections) this.removeSettingsSection(section);
     for (const cleanup of record.cleanups.reverse()) {
       try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
     }
@@ -472,6 +501,7 @@ export class PluginUIHost {
         return unregister;
       },
       registerCommand: (command) => this.registerCommand(record, command),
+      registerSettingsSection: (section) => this.registerSettingsSection(record, section),
     };
   }
 
@@ -517,6 +547,92 @@ export class PluginUIHost {
       })
       .slice()
       .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0) || left.order - right.order);
+  }
+
+  private registerSettingsSection(record: ActivePlugin, section: SettingsSectionRegistration): () => void {
+    if (this.safeMode || record.disposed) return () => {};
+    if (!section?.id || !section.label || typeof section.render !== "function") return () => {};
+    // Re-registering an id from the same plugin replaces its previous entry by
+    // identity, while a hot reload still removes the whole owner atomically.
+    for (const previous of [...record.settingsSections]) {
+      if (previous.id === section.id) this.removeSettingsSection(previous);
+    }
+    const entry: SettingsSectionEntry = {
+      ...section,
+      pluginId: record.manifest.id,
+      orderSeq: ++this.nextSettingsSectionOrder,
+    };
+    record.settingsSections.push(entry);
+    this.settingsSections.value = [...this.settingsSections.value, entry];
+    this.revision.value += 1;
+    return () => this.removeSettingsSection(entry);
+  }
+
+  private removeSettingsSection(section: SettingsSectionEntry): void {
+    if (!this.settingsSections.value.includes(section)) return;
+    this.settingsSections.value = this.settingsSections.value.filter((entry) => entry !== section);
+    const record = this.active.get(section.pluginId);
+    if (record) record.settingsSections = record.settingsSections.filter((entry) => entry !== section);
+    this.revision.value += 1;
+  }
+
+  /** Sections for one settings group, condition-filtered and stably sorted. A throwing
+   *  `when` hides only its own section; official and third-party plugins share this path. */
+  visibleSettingsSections(group: SettingsSectionGroup, state: WorkbenchState): SettingsSectionEntry[] {
+    return this.settingsSections.value
+      .filter((section) => section.group === group)
+      .filter((section) => {
+        if (!section.when) return true;
+        try {
+          return section.when(state) === true;
+        } catch (error) {
+          console.warn(`plugin settings section ${section.pluginId}/${section.id} predicate failed`, error);
+          return false;
+        }
+      })
+      .slice()
+      .sort((left, right) => (left.order ?? 0) - (right.order ?? 0)
+        || left.id.localeCompare(right.id)
+        || left.orderSeq - right.orderSeq);
+  }
+
+  /** Live nav badge for a section; a throwing badge hides only the badge. */
+  settingsSectionBadge(section: SettingsSectionEntry): string | number | undefined {
+    if (!section.badge) return undefined;
+    try {
+      const value = section.badge();
+      return value === undefined || value === "" ? undefined : value;
+    } catch (error) {
+      console.warn(`plugin settings section ${section.pluginId}/${section.id} badge failed`, error);
+      return undefined;
+    }
+  }
+
+  /** Render one registered settings section into a host-owned element. Render failures
+   *  are replaced with the standard error card and never break the settings page. */
+  renderSettingsSection(section: SettingsSectionEntry, el: HTMLElement, ctx: PluginRenderContext): () => void {
+    el.replaceChildren();
+    const mount = document.createElement("div");
+    mount.className = "xacpx-plugin-mount";
+    mount.dataset.plugin = section.pluginId;
+    mount.dataset.settingsSection = section.id;
+    el.append(mount);
+    const run: Array<() => void> = [];
+    let done = false;
+    try {
+      const cleanup = section.render(mount, ctx);
+      if (typeof cleanup === "function") {
+        run.push(() => { if (done) return; done = true; cleanup(); });
+      }
+    } catch (error) {
+      mount.replaceChildren(errorCard(section.pluginId, error, this));
+    }
+    return () => {
+      for (const cleanup of run.reverse()) {
+        try { cleanup(); } catch (error) { console.error("plugin settings section cleanup failed", error); }
+      }
+      mount.remove();
+    };
   }
 
   /** Run a palette command without letting a plugin failure break the panel. */

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ArrowLeft, Info, LogOut, RefreshCw } from "lucide-vue-next";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
@@ -24,10 +24,20 @@ import UiButton from "../components/UiButton.vue";
 import UiSwitch from "../components/UiSwitch.vue";
 import AddInstanceDialog from "../components/AddInstanceDialog.vue";
 import ManageInstanceDialog from "../components/ManageInstanceDialog.vue";
+import PluginSlot from "../thread/PluginSlot.vue";
+import EngineSettingsSection from "../components/settings/EngineSettingsSection.vue";
+import PluginSettingsSection from "../components/settings/PluginSettingsSection.vue";
+import PluginSettingsCard from "../components/settings/PluginSettingsSectionCard.vue";
+import {
+  PLUGIN_UI_HOST_KEY,
+  type PluginUIHost,
+  type SettingsSectionGroup,
+} from "../thread/plugin-ui";
 import { useThreadStore } from "../thread/store";
 import { clearTailCache, configureTailCache, readTailCacheConfig } from "../lib/session-tail-cache";
 
 const auth = useAuthStore();
+const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const runtime = useRuntimeStore();
 const theme = useThemeStore();
 const router = useRouter();
@@ -43,6 +53,9 @@ const relay = ref<{ current: string; latest: string | null; updateAvailable: boo
 const tailConfig = ref(readTailCacheConfig());
 const tailMaxEvents = ref(tailConfig.value.maxEvents);
 const tailCleared = ref(false);
+const tailSaved = ref(false);
+type SettingsGroup = SettingsSectionGroup;
+const activeGroup = ref<SettingsGroup>("general");
 
 /** Every string this page adds stays inline: `locales/*` is owned elsewhere. */
 const copy = computed(() => ({
@@ -66,6 +79,16 @@ const copy = computed(() => ({
   notifFailed: zh.value ? "通知设置没有生效，请重试。" : "The notification change did not apply. Try again.",
   cacheFailed: zh.value ? "清理本地缓存失败。" : "Could not clear the local cache.",
   refresh: zh.value ? "刷新" : "Refresh",
+  saved: zh.value ? "已保存" : "Saved",
+  saving: zh.value ? "保存中…" : "Saving…",
+  general: zh.value ? "通用" : "General",
+  machines: zh.value ? "机器与中继" : "Machines",
+  engines: zh.value ? "引擎与智能体" : "Engines",
+  plugins: zh.value ? "插件与扩展" : "Plugins",
+  storage: zh.value ? "存储与缓存" : "Storage",
+  extensions: zh.value ? "扩展" : "Extensions",
+  online: zh.value ? "在线" : "Online",
+  offline: zh.value ? "离线" : "Offline",
 }));
 
 let statusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,6 +112,50 @@ const signOutBusy = ref(false);
 const signOutError = ref(false);
 const cacheBusy = ref(false);
 const cacheError = ref(false);
+
+const visibleGroups = computed<Array<{ id: SettingsGroup; label: string }>>(() => [
+  { id: "general", label: copy.value.general },
+  ...(canPairInstances.value ? [{ id: "machines" as const, label: copy.value.machines }] : []),
+  { id: "engines", label: copy.value.engines },
+  { id: "plugins", label: copy.value.plugins },
+  { id: "storage", label: copy.value.storage },
+  ...(pluginSections.value.extensions.length ? [{ id: "extensions" as const, label: copy.value.extensions }] : []),
+]);
+const pluginWorkbenchState = computed(() => ({
+  safeMode: false,
+  activeScope: null,
+  activeView: null,
+  locale: locale.locale,
+  theme: theme.mode,
+}));
+const pluginSections = computed(() => {
+  void pluginHost?.revision.value;
+  const state = pluginWorkbenchState.value;
+  const groups: SettingsGroup[] = ["general", "machines", "engines", "plugins", "storage", "extensions"];
+  return Object.fromEntries(groups.map((group) => [
+    group,
+    pluginHost ? pluginHost.visibleSettingsSections(group, state) : [],
+  ])) as Record<SettingsGroup, ReturnType<NonNullable<PluginUIHost>["visibleSettingsSections"]>>;
+});
+function groupBadge(group: SettingsGroup): string | number | undefined {
+  if (!pluginHost) return undefined;
+  for (const section of pluginSections.value[group]) {
+    const badge = pluginHost.settingsSectionBadge(section);
+    if (badge !== undefined) return badge;
+  }
+  return undefined;
+}
+function machineBadge(): number | undefined {
+  return canPairInstances.value ? threadStore.data.remoteInstances.filter((instance) => instance.online).length : undefined;
+}
+function showGroup(group: SettingsGroup): void { activeGroup.value = group; }
+watch(visibleGroups, (groups) => {
+  if (!groups.some((group) => group.id === activeGroup.value)) activeGroup.value = "general";
+});
+function settingsContextKey(group: SettingsGroup): string {
+  return pluginSections.value[group].map((section) => `${section.pluginId}:${section.id}`).join("|");
+}
+async function openAgentsManager(): Promise<void> { await router.push("/"); }
 
 async function loadVersion(): Promise<void> {
   const current = ++relayEpoch;
@@ -126,6 +193,12 @@ async function loadInstances(): Promise<void> {
 function saveTailConfig(): void {
   tailConfig.value = configureTailCache({ maxEvents: Number(tailMaxEvents.value) });
   tailMaxEvents.value = tailConfig.value.maxEvents;
+  tailSaved.value = true;
+  if (statusTimer) clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => {
+    tailSaved.value = false;
+    statusTimer = null;
+  }, 1600);
 }
 
 async function clearLocalCache(): Promise<void> {
@@ -304,10 +377,15 @@ watch(() => auth.account?.username, () => {
   void probeNotifications();
 });
 
+async function loadPlugins(): Promise<void> {
+  try { await threadStore.listPlugins(); } catch { /* PluginsPanel keeps its own error state. */ }
+}
+
 onMounted(async () => {
   await runtime.ensure().catch(() => undefined);
   void loadInstances();
   void loadVersion();
+  void loadPlugins();
   void probeNotifications();
   try {
     permissionStatus = (await navigator.permissions?.query({ name: "notifications" })) ?? null;
@@ -320,6 +398,7 @@ onBeforeUnmount(() => {
   relayEpoch += 1;
   instancesEpoch += 1;
   notifEpoch += 1;
+  tailSaved.value = false;
   clearStatus();
   permissionStatus?.removeEventListener("change", onPermissionChange);
   permissionStatus = null;
@@ -327,14 +406,21 @@ onBeforeUnmount(() => {
 
 const rowClass = "flex min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-2.5";
 const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised";
+
+function panelClass(group: SettingsGroup): string {
+  return activeGroup.value === group ? "settings-panel is-active" : "settings-panel";
+}
+function navItemClass(group: SettingsGroup): string {
+  return activeGroup.value === group ? "settings-nav-item is-active" : "settings-nav-item";
+}
 </script>
 
 <template>
   <!-- The SPA root is a fixed-height shell (html/body/#app are 100%), so a full-page
        route owns its own scroller: without this the settings below the fold cannot be
        reached at all on a phone. The cards scroll; the page tone does not. -->
-  <div class="h-full overflow-y-auto overscroll-contain" data-test="settings-scroll">
-    <div class="mx-auto w-full max-w-2xl px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
+  <div class="settings-scroll h-full overflow-y-auto overscroll-contain" data-test="settings-scroll">
+    <div class="settings-app mx-auto w-full max-w-5xl px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1rem+env(safe-area-inset-top))]">
     <header class="mb-4 flex items-center gap-3 px-1">
       <router-link to="/" data-test="settings-back" :aria-label="$t('common.back')" :title="$t('common.back')"
                    class="glass-control grid h-11 w-11 shrink-0 place-items-center rounded-full text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -346,9 +432,25 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
       </div>
     </header>
 
-    <!-- One shared status line is not needed: every card reports its own outcome
-         where the action happened, so nothing floats above the page. -->
+    <div class="settings-layout">
+      <nav class="settings-nav" :aria-label="$t('settings.title')" data-test="settings-nav">
+        <button
+          v-for="group in visibleGroups"
+          :key="group.id"
+          type="button"
+          :data-test="`settings-nav-${group.id}`"
+          :class="navItemClass(group.id)"
+          :aria-current="activeGroup === group.id ? 'page' : undefined"
+          @click="showGroup(group.id)"
+        >
+          <span class="settings-nav-label">{{ group.label }}</span>
+          <span v-if="groupBadge(group.id) !== undefined" class="settings-nav-badge">{{ groupBadge(group.id) }}</span>
+          <span v-else-if="group.id === 'machines' && machineBadge()" class="settings-nav-badge">{{ machineBadge() }}</span>
+        </button>
+      </nav>
 
+      <div class="settings-panels">
+        <main :class="panelClass('general')" :hidden="activeGroup !== 'general'" data-test="settings-panel-general">
     <div class="grid gap-3">
       <section :class="cardClass" data-test="account-setting">
         <div class="px-4 pb-1 pt-3">
@@ -455,8 +557,21 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
           <UiButton variant="secondary" size="sm" data-test="notif-retry" :disabled="notifBusy" @click="onNotifSwitch">{{ $t("common.retry") }}</UiButton>
         </div>
       </section>
+    </div>
+    <div v-if="pluginSections.general.length" class="mt-3 grid gap-3">
+      <PluginSettingsCard
+        v-for="section in pluginSections.general"
+        :key="`${section.pluginId}:${section.id}`"
+        :section="section"
+        :context="{ state: pluginWorkbenchState }"
+        :context-key="settingsContextKey('general')"
+      />
+    </div>
+        </main>
 
-      <section v-if="canPairInstances" :class="cardClass" data-test="instance-settings">
+        <main :class="panelClass('machines')" :hidden="activeGroup !== 'machines'" data-test="settings-panel-machines">
+          <div class="grid gap-3">
+            <section v-if="canPairInstances" :class="cardClass" data-test="instance-settings">
         <div class="flex min-w-0 flex-wrap items-start justify-between gap-3 px-4 pb-1 pt-3">
           <div class="min-w-0">
             <h2 class="text-sm font-semibold text-fg">{{ zh ? "实例" : "Instances" }}</h2>
@@ -469,7 +584,7 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
           <li v-for="instance in threadStore.data.remoteInstances" :key="instance.instanceId" class="flex min-w-0 items-center justify-between gap-3 border-b border-hairline px-4 py-2 last:border-b-0">
             <div class="min-w-0">
               <p class="truncate text-sm text-fg">{{ threadStore.instanceNameFor(instance.instanceId) }}</p>
-              <p class="truncate font-mono text-[11px] text-fg-muted">{{ instance.instanceId }}</p>
+              <p class="truncate font-mono text-[11px] text-fg-muted">{{ instance.instanceId }} · {{ instance.online ? copy.online : copy.offline }}</p>
             </div>
             <UiButton variant="secondary" size="sm" :data-test="`settings-manage-instance-${instance.instanceId}`" @click="manageInstanceId = instance.instanceId">{{ copy.manage }}</UiButton>
           </li>
@@ -479,6 +594,50 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
           <UiButton variant="secondary" size="sm" data-test="instances-retry" :disabled="instancesBusy" @click="loadInstances">{{ $t("common.retry") }}</UiButton>
         </div>
       </section>
+          </div>
+          <div v-if="pluginSections.machines.length" class="mt-3 grid gap-3">
+            <PluginSettingsCard
+              v-for="section in pluginSections.machines"
+              :key="`${section.pluginId}:${section.id}`"
+              :section="section"
+              :context="{ state: pluginWorkbenchState }"
+              :context-key="settingsContextKey('machines')"
+            />
+          </div>
+        </main>
+
+        <main :class="panelClass('engines')" :hidden="activeGroup !== 'engines'" data-test="settings-panel-engines">
+          <div class="grid gap-3">
+            <EngineSettingsSection :store="threadStore" @open-agents="openAgentsManager" />
+          </div>
+          <div v-if="pluginSections.engines.length" class="mt-3 grid gap-3">
+            <PluginSettingsCard
+              v-for="section in pluginSections.engines"
+              :key="`${section.pluginId}:${section.id}`"
+              :section="section"
+              :context="{ state: pluginWorkbenchState }"
+              :context-key="settingsContextKey('engines')"
+            />
+          </div>
+        </main>
+
+        <main :class="panelClass('plugins')" :hidden="activeGroup !== 'plugins'" data-test="settings-panel-plugins">
+          <div class="grid gap-3">
+            <PluginSettingsSection :store="threadStore" />
+          </div>
+          <div v-if="pluginSections.plugins.length" class="mt-3 grid gap-3">
+            <PluginSettingsCard
+              v-for="section in pluginSections.plugins"
+              :key="`${section.pluginId}:${section.id}`"
+              :section="section"
+              :context="{ state: pluginWorkbenchState }"
+              :context-key="settingsContextKey('plugins')"
+            />
+          </div>
+        </main>
+
+        <main :class="panelClass('storage')" :hidden="activeGroup !== 'storage'" data-test="settings-panel-storage">
+          <div class="grid gap-3">
 
       <section :class="cardClass" data-test="tail-cache-setting">
         <div class="px-4 pb-1 pt-3">
@@ -503,13 +662,38 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
             <RefreshCw v-if="cacheBusy" :size="14" class="animate-spin motion-reduce:animate-none" />
             {{ tailCleared ? copy.cleared : copy.clear }}
           </UiButton>
+          <span v-if="tailSaved" data-test="tail-cache-saved" class="settings-saved" role="status">{{ copy.saved }}</span>
         </div>
         <div v-if="cacheError" class="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-2">
           <p role="alert" data-test="cache-error" class="min-w-0 text-xs text-danger-text">{{ copy.cacheFailed }}</p>
           <UiButton variant="secondary" size="sm" data-test="cache-retry" :disabled="cacheBusy" @click="clearLocalCache">{{ $t("common.retry") }}</UiButton>
         </div>
       </section>
+          </div>
+          <div v-if="pluginSections.storage.length" class="mt-3 grid gap-3">
+            <PluginSettingsCard
+              v-for="section in pluginSections.storage"
+              :key="`${section.pluginId}:${section.id}`"
+              :section="section"
+              :context="{ state: pluginWorkbenchState }"
+              :context-key="settingsContextKey('storage')"
+            />
+          </div>
+        </main>
 
+        <main v-if="pluginSections.extensions.length" :class="panelClass('extensions')" :hidden="activeGroup !== 'extensions'" data-test="settings-panel-extensions">
+          <div class="grid gap-3">
+            <PluginSettingsCard
+              v-for="section in pluginSections.extensions"
+              :key="`${section.pluginId}:${section.id}`"
+              :section="section"
+              :context="{ state: pluginWorkbenchState }"
+              :context-key="settingsContextKey('extensions')"
+            />
+          </div>
+        </main>
+
+      <div class="settings-panel-relay">
       <section :class="cardClass" data-test="relay-setting">
         <div class="px-4 pb-1 pt-3">
           <h2 class="text-sm font-semibold text-fg">{{ $t("settings.relayTitle") }}</h2>
@@ -531,7 +715,10 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
           </UiButton>
         </div>
       </section>
+      </div>
     </div>
+    <PluginSlot name="settings.footer" :context="{ state: pluginWorkbenchState }" />
+      </div>
     </div>
   </div>
 
@@ -540,3 +727,68 @@ const cardClass = "overflow-hidden rounded-card border border-hairline bg-raised
   <AddInstanceDialog v-if="addInstanceOpen" @close="addInstanceOpen = false" @created="addInstanceOpen = false; void loadInstances()" />
   <ManageInstanceDialog v-if="manageInstanceId" :store="threadStore" :instance-id="manageInstanceId" @close="manageInstanceId = null" @changed="void loadInstances()" @removed="void loadInstances()" />
 </template>
+
+<style>
+.settings-app { min-width: 0; }
+.settings-layout { display: grid; gap: 0.75rem; min-width: 0; }
+.settings-nav {
+  display: flex; gap: 0.25rem; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain;
+  padding: 0.25rem; border: 1px solid rgb(var(--hairline)); border-radius: 0.75rem;
+  background: rgb(var(--c-raised) / 0.72); scrollbar-width: none;
+}
+.settings-nav::-webkit-scrollbar { display: none; }
+.settings-nav-item {
+  display: inline-flex; min-height: 2rem; align-items: center; gap: 0.4rem; flex: 0 0 auto;
+  border-radius: 0.5rem; padding: 0 0.65rem; color: rgb(var(--c-fg-muted)); font-size: 0.8125rem;
+  transition: background-color var(--dur-micro) var(--ease), color var(--dur-micro) var(--ease), transform var(--dur-micro) var(--ease);
+}
+.settings-nav-item:active { transform: scale(0.97); }
+.settings-nav-item.is-active { background: rgb(var(--c-accent-soft)); color: rgb(var(--c-accent-text)); font-weight: 600; }
+.settings-nav-item:focus-visible { outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px; }
+.settings-nav-label { white-space: nowrap; }
+.settings-nav-badge {
+  display: inline-grid; min-width: 1.25rem; height: 1.25rem; place-items: center; padding: 0 0.3rem;
+  border-radius: 999px; background: rgb(var(--c-accent)); color: #fff; font-size: 0.6875rem; font-weight: 700; line-height: 1;
+}
+.settings-nav-badge + .settings-nav-badge { display: none; }
+.settings-panels { min-width: 0; }
+.settings-panel { min-width: 0; }
+.settings-panel[hidden] { display: none !important; }
+.settings-panel.is-active { animation: settings-panel-in var(--dur-fast) var(--ease); }
+.settings-panel-relay { margin-top: 0.75rem; }
+.settings-saved {
+  display: inline-flex; align-items: center; min-height: 1.25rem; padding: 0.1rem 0.45rem;
+  border-radius: 999px; background: rgb(var(--c-accent-soft)); color: rgb(var(--c-accent-text));
+  font-size: 0.6875rem; font-weight: 600; animation: settings-panel-in var(--dur-micro) var(--ease);
+}
+@keyframes settings-panel-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+@media (min-width: 768px) {
+  .settings-layout { grid-template-columns: 13.5rem minmax(0, 1fr); align-items: start; gap: 1rem; }
+  .settings-nav { position: sticky; top: 0.75rem; flex-direction: column; overflow: visible; align-items: stretch; }
+  .settings-nav-item { justify-content: flex-start; min-height: 2.25rem; width: 100%; }
+}
+@media (max-width: 767px) {
+  .settings-layout { gap: 0.625rem; }
+  .settings-nav { margin-inline: -0.25rem; }
+  .settings-nav-item { min-height: 2rem; padding-inline: 0.55rem; font-size: 0.75rem; }
+}
+@media (max-width: 360px) {
+  .settings-nav-item { padding-inline: 0.45rem; font-size: 0.6875rem; }
+  .settings-nav-badge { min-width: 1rem; height: 1rem; font-size: 0.625rem; }
+}
+.settings-card { overflow: hidden; border: 1px solid rgb(var(--hairline)); border-radius: 0.75rem; background: rgb(var(--c-raised)); }
+.settings-card-head { display: flex; min-width: 0; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; padding: 0.75rem 1rem 0.25rem; }
+.settings-card-head h2 { font-size: 0.875rem; font-weight: 600; color: rgb(var(--c-fg)); }
+.settings-card-head p { margin-top: 0.125rem; font-size: 0.75rem; color: rgb(var(--c-fg-muted)); }
+.settings-note { border-top: 1px solid rgb(var(--hairline)); padding: 0.625rem 1rem; font-size: 0.75rem; color: rgb(var(--c-fg-muted)); }
+.settings-list { border-top: 1px solid rgb(var(--hairline)); }
+.settings-row { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 0.75rem; border-bottom: 1px solid rgb(var(--hairline)); padding: 0.625rem 1rem; }
+.settings-row:last-child { border-bottom: 0; }
+.settings-inline-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; border-top: 1px solid rgb(var(--hairline)); padding: 0.5rem 1rem; color: rgb(var(--danger-text)); font-size: 0.75rem; }
+.settings-section-mount { min-width: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .settings-panel.is-active, .settings-saved { animation: none; }
+  .settings-nav-item { transition: none; }
+  .settings-nav-item:active { transform: none; }
+}
+</style>
