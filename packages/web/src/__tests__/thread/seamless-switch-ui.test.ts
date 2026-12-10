@@ -1,0 +1,169 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import { nextTick } from "vue";
+import ThreadSwitchControl from "../../thread/ThreadSwitchControl.vue";
+import { createThreadEngine } from "../../thread/store";
+import { deferred, fakeClient, makeThread, makeRuntimeStatus } from "./helpers";
+
+const scope = { instanceId: "i1", threadId: "t1" };
+const mounted: VueWrapper[] = [];
+
+function makeControl(handlers: Record<string, (input: unknown) => unknown> = {}) {
+  const fake = fakeClient({
+    "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true })] }),
+    "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }),
+    "runtime.capabilities.get": () => ({
+      models: [{ modelId: "fast", name: "Fast" }],
+      efforts: { available: ["low", "high"], current: "low", known: true },
+      commands: {},
+    }),
+    ...handlers,
+  });
+  const wrapper = mount(ThreadSwitchControl, {
+    attachTo: document.body,
+    props: {
+      store: createThreadEngine(fake.client),
+      scope,
+      thread: makeThread({ id: "t1", workspaceId: "w1", executionDriver: "codex" }),
+      agent: "codex",
+      executionInstanceId: "i1",
+      model: "fast",
+      effort: "low",
+      locale: "en",
+    },
+  });
+  mounted.push(wrapper);
+  return { wrapper, fake };
+}
+
+async function settle(): Promise<void> {
+  await flushPromises();
+  await nextTick();
+}
+
+async function openPanel(wrapper: VueWrapper): Promise<void> {
+  await wrapper.get('[data-test="thread-switch-trigger"]').trigger("click");
+  await settle();
+}
+
+async function chooseAgent(wrapper: VueWrapper, name: string): Promise<void> {
+  await wrapper.get('[data-test="thread-switch-agent"]').trigger("focus");
+  await settle();
+  await wrapper.get(`[data-test="agent-option-${name}"]`).trigger("mousedown");
+  await settle();
+}
+
+function findByTest(id: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[data-test="${id}"]`);
+}
+
+afterEach(() => {
+  while (mounted.length) mounted.pop()?.unmount();
+  document.body.replaceChildren();
+  window.innerWidth = 1280;
+});
+
+describe("seamless switch status and parked engines", () => {
+  it("requests status on open and renders parked chips; clicking one selects that engine", async () => {
+    const { wrapper, fake } = makeControl({
+      "plugin.seamless_switch.status": () => ({
+        threadId: "t1",
+        activeEngine: null,
+        parkedSessions: [
+          { threadId: "t1", memberId: "m1", agentKey: "claude", agent: "claude", driver: "claude", model: "claude-fast", executionInstanceId: "i1", clearEpoch: 0, logicalSessionId: "s1", watermarkSeq: 42, estimatedContextTokens: 1200, nativeResumeSupported: true, parkedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
+        ],
+        recentHandoffs: [{ id: "h1", threadId: "t1", memberId: "m1", toAgent: "claude", mode: "native", reason: "switch", fromSeq: 1, toSeq: 42, includedMessages: 41, charCount: 100, utf8Bytes: 100, estimatedTokens: 100, status: "delivered", createdAt: "2026-01-01T00:00:00Z" }],
+        policy: {},
+      }),
+      "plugin.seamless_switch.preview": () => ({ threadId: "t1", fromAgent: "codex", toAgent: "claude", mode: "native", reason: "native resume", deltaMessages: 0, totalMessages: 42, estimatedTokens: 0, estimatedUtf8Bytes: 0, parkedSession: null, budgetCapped: false }),
+    });
+
+    await openPanel(wrapper);
+    const statusCalls = fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.status");
+    expect(statusCalls).toHaveLength(1);
+    expect(statusCalls[0]?.input).toEqual({ threadId: "t1" });
+    expect(findByTest("thread-switch-parked-claude")?.textContent).toContain("claude");
+    expect(findByTest("thread-switch-parked-claude")?.textContent).toContain("claude-fast");
+    expect(findByTest("thread-switch-parked-claude")?.textContent).toContain("42");
+    expect(wrapper.get('[data-test="thread-switch-trigger"]').attributes("title")).toContain("Last handoff: Native");
+
+    findByTest("thread-switch-parked-claude")?.click();
+    await settle();
+    const previewCalls = fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.preview");
+    expect(previewCalls.at(-1)?.input).toEqual({ threadId: "t1", targetAgent: "claude", targetModel: "claude-fast" });
+    expect(wrapper.get('[data-test="thread-switch-apply"]').attributes("disabled")).toBeUndefined();
+  });
+
+  it("renders native, delta, full and budget-capped previews above Apply", async () => {
+    const scenarios = [
+      { mode: "native", deltaMessages: 0, totalMessages: 42, estimatedTokens: 0, budgetCapped: false, expect: "Native resume" },
+      { mode: "delta", deltaMessages: 3, totalMessages: 42, estimatedTokens: 2400, budgetCapped: false, expect: "Delta handoff · 3 new messages (~2k tokens)" },
+      { mode: "full", deltaMessages: 42, totalMessages: 42, estimatedTokens: 12000, budgetCapped: true, expect: "Full handoff · 42 messages (~12k tokens)" },
+    ] as const;
+
+    for (const scenario of scenarios) {
+      const { wrapper, fake } = makeControl({
+        "plugin.seamless_switch.status": () => { throw new Error("not installed on this machine"); },
+        "plugin.seamless_switch.preview": () => ({
+          threadId: "t1", fromAgent: "codex", toAgent: "claude", mode: scenario.mode, reason: scenario.mode,
+          deltaMessages: scenario.deltaMessages, totalMessages: scenario.totalMessages,
+          estimatedTokens: scenario.estimatedTokens, estimatedUtf8Bytes: 100, parkedSession: null, budgetCapped: scenario.budgetCapped,
+        }),
+      });
+      await openPanel(wrapper);
+      await chooseAgent(wrapper, "claude");
+      await settle();
+      const text = findByTest("thread-switch-preview")?.textContent ?? "";
+      expect(text).toContain(scenario.expect);
+      if (scenario.budgetCapped) expect(text).toContain("Trimmed to budget");
+      expect(fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.preview").at(-1)?.input).toEqual({ threadId: "t1", targetAgent: "claude" });
+      wrapper.unmount();
+      mounted.pop();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("does not let a stale preview overwrite the latest target", async () => {
+    const first = deferred<unknown>();
+    let previewCount = 0;
+    const { wrapper } = makeControl({
+      "plugin.seamless_switch.status": () => ({ threadId: "t1", activeEngine: null, parkedSessions: [], recentHandoffs: [], policy: {} }),
+      "plugin.seamless_switch.preview": () => {
+        previewCount += 1;
+        if (previewCount === 1) return first.promise;
+        return { threadId: "t1", fromAgent: "codex", toAgent: "claude", mode: "delta", reason: "delta", deltaMessages: 2, totalMessages: 10, estimatedTokens: 1000, estimatedUtf8Bytes: 10, parkedSession: null, budgetCapped: false };
+      },
+    });
+
+    await openPanel(wrapper);
+    await chooseAgent(wrapper, "claude");
+    await settle();
+    // Second selection (model) issues the fresh preview; the first stays pending.
+    await wrapper.get('[data-test="thread-switch-model"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="model-option"][data-model-id="fast"]').trigger("click");
+    await settle();
+    expect(findByTest("thread-switch-preview")?.textContent ?? "").toContain("Delta handoff");
+
+    first.resolve({ threadId: "t1", fromAgent: "codex", toAgent: "claude", mode: "full", reason: "full", deltaMessages: 9, totalMessages: 9, estimatedTokens: 9000, estimatedUtf8Bytes: 10, parkedSession: null, budgetCapped: false });
+    await settle();
+    expect(findByTest("thread-switch-preview")?.textContent ?? "").toContain("Delta handoff");
+    expect(findByTest("thread-switch-preview")?.textContent ?? "").not.toContain("Full handoff");
+  });
+
+  it("degrades silently when the seamless plugin is unavailable", async () => {
+    const { wrapper, fake } = makeControl({
+      "plugin.seamless_switch.status": () => { throw new Error("unknown rpc"); },
+      "plugin.seamless_switch.preview": () => { throw new Error("unknown rpc"); },
+    });
+
+    await wrapper.get('[data-test="thread-switch-trigger"]').trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(findByTest("thread-switch-parked")).toBeNull();
+    expect(findByTest("thread-switch-preview")).toBeNull();
+    expect(findByTest("thread-switch-panel")).not.toBeNull();
+    expect(wrapper.get('[data-test="thread-switch-trigger"]').attributes("title")).not.toContain("Last handoff");
+    expect(fake.calls.some((entry) => entry.name === "plugin.seamless_switch.status")).toBe(true);
+  });
+});
