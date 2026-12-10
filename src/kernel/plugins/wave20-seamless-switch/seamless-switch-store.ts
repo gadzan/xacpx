@@ -31,6 +31,7 @@ interface HistoryRow {
   id: string;
   thread_id: string;
   member_id: string;
+  clear_epoch: number;
   from_agent: string | null;
   to_agent: string;
   mode: string;
@@ -91,6 +92,7 @@ CREATE TABLE IF NOT EXISTS handoff_history (
   estimated_tokens INTEGER NOT NULL,
   turn_id TEXT,
   status TEXT NOT NULL,
+  clear_epoch INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_handoff_thread ON handoff_history(thread_id, created_at);
@@ -142,6 +144,7 @@ function toHistory(row: HistoryRow): SwitchHistoryEntry {
     estimatedTokens: row.estimated_tokens,
     ...(row.turn_id ? { turnId: row.turn_id } : {}),
     status: row.status as HandoffHistoryStatus,
+    clearEpoch: row.clear_epoch,
     createdAt: row.created_at,
   };
 }
@@ -179,6 +182,7 @@ export interface InsertHistoryInput {
   estimatedTokens: number;
   turnId?: string;
   status: HandoffHistoryStatus;
+  clearEpoch: number;
   now: string;
 }
 
@@ -186,6 +190,10 @@ export interface InsertHistoryInput {
 export class SeamlessSwitchStore {
   constructor(private readonly db: PluginSqliteDb) {
     db.exec(SCHEMA);
+    const columns = this.db.all<{ name: string }>("PRAGMA table_info(handoff_history)");
+    if (!columns.some((column) => column.name === "clear_epoch")) {
+      this.db.exec("ALTER TABLE handoff_history ADD COLUMN clear_epoch INTEGER NOT NULL DEFAULT 0");
+    }
     const existing = this.db.get<PolicyRow>("SELECT * FROM switch_policy WHERE id = 1");
     if (!existing) {
       this.db.run(
@@ -293,9 +301,22 @@ export class SeamlessSwitchStore {
       params.push(clearEpoch);
     }
     return this.db.all<ParkedRow>(
-      `SELECT * FROM parked_sessions WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC, agent_key`,
+      `SELECT * FROM parked_sessions WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC, watermark_seq DESC, agent_key ASC`,
       params,
     ).map(toParked);
+  }
+
+  /** Thread-scoped parked lookup: an engine switch creates a fresh member row,
+   *  so member隔离 would hide the peer engine's turns. When memberId is undefined
+   *  the newest record for the agentKey wins (deterministic ordering). */
+  getParkedForEngine(threadId: string, agentKey: string, clearEpoch: number, memberId?: string): ParkedSessionRecord | undefined {
+    const rows = memberId
+      ? [this.getParked(threadId, memberId, agentKey, clearEpoch)].filter((row): row is ParkedSessionRecord => row !== undefined)
+      : this.db.all<ParkedRow>(
+          "SELECT * FROM parked_sessions WHERE thread_id = ? AND agent_key = ? AND clear_epoch = ? ORDER BY updated_at DESC, watermark_seq DESC, agent_key ASC LIMIT 1",
+          [threadId, agentKey, clearEpoch],
+        ).map(toParked);
+    return rows[0];
   }
 
   clearParked(input: { threadId: string; agent?: string; memberId?: string }): number {
@@ -320,8 +341,8 @@ export class SeamlessSwitchStore {
       `INSERT INTO handoff_history (
          id, thread_id, member_id, from_agent, to_agent, mode, reason,
          from_seq, to_seq, included_messages, char_count, utf8_bytes,
-         estimated_tokens, turn_id, status, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         estimated_tokens, turn_id, status, clear_epoch, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.id,
         input.threadId,
@@ -338,6 +359,7 @@ export class SeamlessSwitchStore {
         input.estimatedTokens,
         input.turnId ?? null,
         input.status,
+        input.clearEpoch,
         input.now,
       ],
     );
@@ -363,8 +385,14 @@ export class SeamlessSwitchStore {
     return row ? toHistory(row) : undefined;
   }
 
-  listHistory(threadId: string, limit = 50): SwitchHistoryEntry[] {
+  listHistory(threadId: string, limit = 50, clearEpoch?: number): SwitchHistoryEntry[] {
     const capped = Math.min(500, Math.max(1, limit));
+    if (clearEpoch !== undefined) {
+      return this.db.all<HistoryRow>(
+        "SELECT * FROM handoff_history WHERE thread_id = ? AND clear_epoch = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+        [threadId, clearEpoch, capped],
+      ).map(toHistory);
+    }
     return this.db.all<HistoryRow>(
       "SELECT * FROM handoff_history WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
       [threadId, capped],

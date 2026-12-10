@@ -21,14 +21,11 @@ export type { BuiltHandoff, HandoffMessage } from "./handoff-builder.js";
 export { seamlessSwitchPlugin, type SeamlessSwitchPluginOptions } from "./seamless-switch-plugin.js";
 export { SeamlessSwitchStore } from "./seamless-switch-store.js";
 
-export interface OfficialWave20SeamlessSwitchPluginsOptions extends SeamlessSwitchPluginOptions {
-  stateDir?: string;
-}
 
 /** Wave 20 seamless engine switching: per-engine parked sessions with native,
  *  delta, and full handoffs on the same thread. */
 export function officialWave20SeamlessSwitchPluginDefinitions(
-  options: OfficialWave20SeamlessSwitchPluginsOptions = {},
+  options: SeamlessSwitchPluginOptions = {},
 ): KernelPluginDefinition[] {
   const component = Object.assign(
     (ctx: Context) => seamlessSwitchPlugin(ctx, options),

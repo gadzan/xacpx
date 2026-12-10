@@ -30,6 +30,11 @@ export interface BuildHandoffInput {
   workLedger?: readonly HandoffLedgerEntry[];
   fromAgent?: string;
   toAgent: string;
+  /** Hard character ceiling for the rendered block (fences included). The
+   *  caller reserves room for the live user prompt inside the hook budget;
+   *  trimming here keeps the header/footer intact instead of slicing a
+   *  composed string afterwards. */
+  maxBlockChars?: number;
 }
 
 export interface BuiltHandoff {
@@ -122,13 +127,29 @@ export function buildHandoff(input: BuildHandoffInput): BuiltHandoff {
   const estimatedTokensOf = (block: string): number => (block ? estimateTokens(block) : 0);
 
   let result = measure(kept, omitted);
-  while (kept.length > 0 && (result.estimatedTokens > budget || result.utf8Bytes > input.policy.maxUtf8Bytes)) {
+  const fits = (): boolean =>
+    result.estimatedTokens <= budget
+    && result.utf8Bytes <= input.policy.maxUtf8Bytes
+    && (input.maxBlockChars === undefined || result.charCount <= input.maxBlockChars);
+  while (kept.length > 0 && !fits()) {
     kept.shift();
     omitted += 1;
     result = measure(kept, omitted);
   }
   if (kept.length === 0 && omitted > 0) {
     // Everything was trimmed away; emit no block at all rather than an empty fence.
+    return {
+      block: "",
+      includedMessages: 0,
+      omittedMessages: omitted,
+      charCount: 0,
+      utf8Bytes: 0,
+      estimatedTokens: 0,
+      budgetCapped: true,
+    };
+  }
+  if (input.maxBlockChars !== undefined && result.charCount > input.maxBlockChars) {
+    // Even the header/omission line exceeds the reserved room: emit nothing.
     return {
       block: "",
       includedMessages: 0,

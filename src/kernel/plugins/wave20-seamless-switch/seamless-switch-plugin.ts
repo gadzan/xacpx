@@ -36,6 +36,9 @@ export interface SeamlessSwitchPluginOptions {
   now?: () => Date;
 }
 
+/** Mirrors the threads plugin hook budget; handoff blocks must fit beside the live prompt. */
+export const MAX_HOOK_INPUT_CHARS = 200_000;
+
 const threadField = s.string().min(1).max(200);
 const memberField = s.string().min(1).max(200);
 const agentField = s.string().min(1).max(200);
@@ -74,6 +77,7 @@ const historySchema = s.object({
   estimatedTokens: s.number().int().min(0),
   turnId: threadField.optional(),
   status: s.enum("injected", "delivered", "rolled-back"),
+  clearEpoch: s.number().int().min(0),
   createdAt: s.string(),
 });
 
@@ -177,6 +181,12 @@ interface Decision {
   previous: ParkedSessionRecord | null;
 }
 
+/** Member scoping only applies to explicit group/topic previews; direct/session
+ *  threads track engines per-thread because a switch creates a fresh member row. */
+function scopedMemberId(thread: Thread, memberId?: string): string | undefined {
+  return memberId && (thread.kind === "group" || thread.kind === "topic") ? memberId : undefined;
+}
+
 function validatePolicyPatch(patch: Partial<SeamlessSwitchPolicy>, current: SeamlessSwitchPolicy): SeamlessSwitchPolicy {
   const limits = SEAMLESS_SWITCH_POLICY_LIMITS;
   const next: SeamlessSwitchPolicy = { ...current };
@@ -224,7 +234,7 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
   if (!ctx.storage) throw new RpcError("plugin-storage-unavailable", "seamless switch requires plugin storage");
   const store = new SeamlessSwitchStore(ctx.storage.openSqlite("seamless-switch"));
   /** In-flight injections keyed by turn id, settled by thread/after-turn. */
-  const pending = new Map<string, { historyId: string; engine: EffectiveEngine; memberId: string; threadId: string; clearEpoch: number }>();
+  const pending = new Map<string, { historyId: string; engine: EffectiveEngine; memberId: string; threadId: string; clearEpoch: number; mode: HandoffMode; baseTokens: number; handoffTokens: number }>();
 
   const readThread = (threadId: string): Thread => {
     const row = db.transaction((session) => session.get<ThreadRow>(
@@ -241,10 +251,18 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
     return row?.seq ?? 0;
   };
 
-  const messageRows = (threadId: string, afterSeq: number, throughSeq: number) => db.transaction((session) => session.all<{ seq: number; actor: string; payload_json: string }>(
-    "SELECT seq, actor, payload_json FROM events WHERE thread_id = ? AND kind = 'message' AND seq > ? AND seq <= ? AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND kind = 'thread.cleared'), 0) ORDER BY seq",
-    [threadId, afterSeq, throughSeq, threadId],
+  const messageRows = (threadId: string, afterSeq: number, throughSeq: number, excludeTurnId?: string) => db.transaction((session) => session.all<{ seq: number; actor: string; payload_json: string; turn_id: string | null }>(
+    "SELECT seq, actor, payload_json, turn_id FROM events WHERE thread_id = ? AND kind = 'message' AND seq > ? AND seq <= ? AND (? IS NULL OR turn_id IS NULL OR turn_id <> ?) AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND kind = 'thread.cleared'), 0) ORDER BY seq",
+    [threadId, afterSeq, throughSeq, excludeTurnId ?? null, excludeTurnId ?? null, threadId],
   ), "deferred");
+
+  const latestHistorySeq = (threadId: string, excludeTurnId?: string): number => {
+    const row = db.transaction((session) => session.get<{ seq: number }>(
+      "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE thread_id = ? AND kind = 'message' AND (? IS NULL OR turn_id IS NULL OR turn_id <> ?) AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND kind = 'thread.cleared'), 0)",
+      [threadId, excludeTurnId ?? null, excludeTurnId ?? null, threadId],
+    ), "deferred");
+    return row?.seq ?? 0;
+  };
 
   const ledgerRows = (threadId: string): HandoffLedgerEntry[] => db.transaction((session) => session.all<{ seq: number; kind: string; payload_json: string }>(
     "SELECT seq, kind, payload_json FROM events WHERE thread_id = ? AND kind IN ('trace', 'switch.set') AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND kind = 'thread.cleared'), 0) ORDER BY seq DESC LIMIT 10",
@@ -270,14 +288,27 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
     return { agent: row.agent, driver: row.driver, ...(row.model ? { model: row.model } : {}) };
   };
 
-  const effectiveEngine = (thread: Thread, memberId: string, override?: { agent?: string; model?: string; executionInstanceId?: string }): EffectiveEngine => {
-    const profile = memberProfileOf(memberId);
+  const effectiveEngine = (thread: Thread, memberId: string | undefined, override?: { agent?: string; model?: string; executionInstanceId?: string }): EffectiveEngine => {
+    const profile = memberId ? memberProfileOf(memberId) : undefined;
     const target = recordValue(thread.switchTarget);
-    const agent = override?.agent ?? (typeof target.agent === "string" && target.agent ? target.agent : profile.agent);
-    const model = override?.model ?? (typeof target.model === "string" ? target.model : profile.model);
+    const agent = override?.agent ?? (typeof target.agent === "string" && target.agent ? target.agent : profile?.agent);
+    if (!agent) {
+      const latest = store.listParked(thread.id, undefined, thread.clearEpoch)[0];
+      if (latest) {
+        return {
+          agent: latest.agent,
+          driver: latest.driver,
+          ...(latest.model ? { model: latest.model } : {}),
+          ...(latest.executionInstanceId ? { executionInstanceId: latest.executionInstanceId } : {}),
+          agentKey: latest.agentKey,
+        };
+      }
+      throw new RpcError("not-found", `thread has no members: ${thread.id}`);
+    }
+    const model = override?.model ?? (typeof target.model === "string" ? target.model : profile?.model);
     const executionInstanceId = override?.executionInstanceId
       ?? (typeof target.executionInstanceId === "string" ? target.executionInstanceId : thread.executionInstanceId);
-    const driver = agent === profile.agent ? profile.driver : thread.executionDriver ?? profile.driver ?? agent;
+    const driver = profile && agent === profile.agent ? profile.driver : thread.executionDriver ?? profile?.driver ?? agent;
     return {
       agent,
       driver: driver || agent,
@@ -292,90 +323,72 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
 
   const assertLocal = (instanceId: string | undefined) => assertLocalInstance(instanceId, local());
 
-  const decide = (thread: Thread, memberId: string, target: EffectiveEngine): Decision => {
+  const decide = (thread: Thread, memberId: string | undefined, target: EffectiveEngine, excludeTurnId?: string): Decision => {
     const policy = store.getPolicy();
     const toSeq = currentSeq(thread.id);
-    const parked = store.getParked(thread.id, memberId, target.agentKey, thread.clearEpoch) ?? null;
-    const all = store.listParked(thread.id, memberId, thread.clearEpoch);
-    const previous = all.find((entry) => entry.agentKey !== target.agentKey)
-      ?? (all.length > 1 ? all[0]! : null);
-    const previousFrom = previous ?? all[0] ?? null;
+    const scopeMemberId = scopedMemberId(thread, memberId);
+    const parked = store.getParkedForEngine(thread.id, target.agentKey, thread.clearEpoch, scopeMemberId) ?? null;
+    const all = store.listParked(thread.id, scopeMemberId, thread.clearEpoch);
+    const latestHistory = latestHistorySeq(thread.id, excludeTurnId);
+    const previous = all.find((entry) => entry.agentKey !== target.agentKey) ?? null;
 
-    if (parked?.nativeResumeSupported === true && parked.watermarkSeq >= toSeq) {
-      return { mode: "native", reason: "manual", fromSeq: parked.watermarkSeq, toSeq, parked, previous: previousFrom };
+    // No history at all (first turn, or right after clear): nothing to replay.
+    if (latestHistory === 0 && !parked) {
+      return { mode: "native", reason: "manual", fromSeq: toSeq, toSeq, parked: null, previous: null };
     }
 
-    // Same engine continuing its own parked session: the native session already
-    // holds the history, so a handoff would only duplicate it (and break other
-    // turn.before plugins that own the prompt contract). Delta is reserved for
-    // *returning* after a peer engine has run in between.
-    const peerRan = all.some((entry) => entry.agentKey !== target.agentKey && entry.watermarkSeq > (parked?.watermarkSeq ?? -1));
-    if (parked && !peerRan) {
-      return { mode: "native", reason: "manual", fromSeq: parked.watermarkSeq, toSeq, parked, previous: previousFrom };
-    }
-
-    const idleGapMs = previous ? Date.now() - new Date(previous.updatedAt).getTime() : 0;
     let reason: HandoffReason = "agent-switch";
+    const previousRef = previous ?? parked;
+    const idleGapMs = previousRef ? Date.now() - new Date(previousRef.updatedAt).getTime() : 0;
     if (previous && previous.agent === target.agent && previous.model !== target.model) reason = "model-window-switch";
-    else if (idleGapMs > policy.idleGapMinutes * 60_000) reason = "idle-gap";
-    else if (previous && previous.estimatedContextTokens > policy.maxCrossEngineTokens) reason = "context-overflow";
+    else if (previousRef && idleGapMs > policy.idleGapMinutes * 60_000) reason = "idle-gap";
+    else if (parked && parked.estimatedContextTokens > policy.maxCrossEngineTokens) reason = "context-overflow";
 
-    if (parked && policy.autoDeltaOnReturn && parked.nativeResumeSupported !== false) {
-      return { mode: "delta", reason, fromSeq: parked.watermarkSeq, toSeq, parked, previous: previousFrom };
+    // No new history since this engine last completed a turn: resume natively.
+    if (parked && parked.watermarkSeq >= latestHistory && reason !== "idle-gap" && reason !== "context-overflow") {
+      return { mode: "native", reason: "manual", fromSeq: parked.watermarkSeq, toSeq, parked, previous };
     }
-    if (parked && parked.nativeResumeSupported === false) {
-      return { mode: "full", reason, fromSeq: 0, toSeq, parked, previous: previousFrom };
+
+    // Returning after a peer engine produced new messages: delta replay only.
+    if (parked && parked.watermarkSeq < latestHistory && parked.nativeResumeSupported && policy.autoDeltaOnReturn) {
+      return { mode: "delta", reason, fromSeq: parked.watermarkSeq, toSeq, parked, previous };
     }
-    return { mode: "full", reason, fromSeq: 0, toSeq, parked, previous: previousFrom };
+
+    return { mode: "full", reason, fromSeq: 0, toSeq, parked, previous };
   };
 
-  const previewFor = (thread: Thread, memberId: string, targetAgent: string, targetModel?: string, liveText?: string): Decision & { target: EffectiveEngine; built: ReturnType<typeof buildHandoff> | null; deltaMessages: number; totalMessages: number } => {
+  const previewFor = (thread: Thread, memberId: string | undefined, targetAgent: string, targetModel?: string, excludeTurnId?: string, maxBlockChars?: number): Decision & { target: EffectiveEngine; built: ReturnType<typeof buildHandoff> | null; deltaMessages: number; totalMessages: number } => {
     const target = effectiveEngine(thread, memberId, {
       agent: targetAgent,
       ...(targetModel ? { model: targetModel } : {}),
     });
-    const decision = decide(thread, memberId, target);
+    const decision = decide(thread, memberId, target, excludeTurnId);
     const policy = store.getPolicy();
-    const totalRows = handoffMessagesFromRows(messageRows(thread.id, 0, decision.toSeq));
-    // The current turn's user message is already persisted when turn.before fires;
-    // history replay must exclude that live tail row or it duplicates the prompt.
-    // Locate it as the last user row whose text equals the live prompt (global event
-    // seq can differ from the message row's seq when trace events interleave).
-    const liveSeq = liveText === undefined
-      ? null
-      : (totalRows.filter((row) => row.role === "user" && row.text === liveText).at(-1)?.seq ?? null);
-    const isLiveTail = (row: { seq: number }): boolean => liveSeq !== null && row.seq === liveSeq;
-    const totalHistory = totalRows.filter((row) => !isLiveTail(row));
-    if (decision.mode === "native" || totalHistory.length === 0) {
-      return { ...decision, target, built: null, deltaMessages: 0, totalMessages: totalHistory.length };
+    const totalRows = handoffMessagesFromRows(messageRows(thread.id, 0, decision.toSeq, excludeTurnId));
+    if (decision.mode === "native" || totalRows.length === 0) {
+      return { ...decision, target, built: null, deltaMessages: 0, totalMessages: totalRows.length };
     }
-    const rows = handoffMessagesFromRows(messageRows(thread.id, decision.fromSeq, decision.toSeq)).filter((row) => !isLiveTail(row));
-    const built = buildHandoff({
-      mode: decision.mode,
-      fromSeq: decision.fromSeq,
+    const rows = handoffMessagesFromRows(messageRows(thread.id, decision.fromSeq, decision.toSeq, excludeTurnId));
+    const build = (mode: Exclude<HandoffMode, "native">, fromSeq: number, msgs: typeof rows): ReturnType<typeof buildHandoff> => buildHandoff({
+      mode,
+      fromSeq,
       toSeq: decision.toSeq,
-      messages: rows,
+      messages: msgs,
       policy,
       ...(decision.previous ? { fromAgent: decision.previous.agent } : {}),
       toAgent: target.agent,
       workLedger: ledgerRows(thread.id),
+      ...(maxBlockChars !== undefined ? { maxBlockChars } : {}),
     });
-    // Delta that blows the budget (or lost native resume) degrades to a full rebuild.
+    const built = build(decision.mode, decision.fromSeq, rows);
+    // Delta that blows the budget degrades to a full rebuild, still inside the
+    // reserved character room; if even that does not fit, emit nothing.
     const effectiveMode: HandoffMode = decision.mode === "delta" && built.budgetCapped && rows.length > built.includedMessages
       ? "full"
       : decision.mode;
     if (effectiveMode === "full" && decision.mode === "delta") {
-      const fullRows = handoffMessagesFromRows(messageRows(thread.id, 0, decision.toSeq)).filter((row) => !isLiveTail(row));
-      const fullBuilt = buildHandoff({
-        mode: "full",
-        fromSeq: 0,
-        toSeq: decision.toSeq,
-        messages: fullRows,
-        policy,
-        ...(decision.previous ? { fromAgent: decision.previous.agent } : {}),
-        toAgent: target.agent,
-        workLedger: ledgerRows(thread.id),
-      });
+      const fullRows = handoffMessagesFromRows(messageRows(thread.id, 0, decision.toSeq, excludeTurnId));
+      const fullBuilt = build("full", 0, fullRows);
       return {
         ...decision,
         mode: "full",
@@ -383,34 +396,29 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         target,
         built: fullBuilt,
         deltaMessages: fullRows.length,
-        totalMessages: totalHistory.length,
+        totalMessages: totalRows.length,
       };
     }
-    return { ...decision, target, built, deltaMessages: rows.length, totalMessages: totalHistory.length };
+    return {
+      ...decision,
+      target,
+      built: built.block ? built : null,
+      deltaMessages: rows.length,
+      totalMessages: totalRows.length,
+    };
   };
 
   ctx.rpc.register(statusRpc, async (input) => {
     assertLocal(undefined);
     const thread = readThread(input.threadId);
-    const memberId = input.memberId ?? db.transaction((session) => {
-      const row = session.get<{ id: string }>("SELECT id FROM members WHERE thread_id = ? ORDER BY id LIMIT 1", [thread.id]);
-      return row?.id;
-    }, "deferred");
-    if (!memberId) throw new RpcError("not-found", `thread has no members: ${thread.id}`);
-    const parkedSessions = store.listParked(thread.id, memberId, thread.clearEpoch);
-    const active = (() => {
-      try {
-        const engine = effectiveEngine(thread, memberId);
-        return parkedSessions.find((entry) => entry.agentKey === engine.agentKey) ?? null;
-      } catch {
-        return null;
-      }
-    })();
+    const parkedSessions = store.listParked(thread.id, scopedMemberId(thread, input.memberId), thread.clearEpoch);
+    // Active engine = newest parked record by deterministic store ordering.
+    const active = parkedSessions[0] ?? null;
     return {
       threadId: thread.id,
       activeEngine: active,
       parkedSessions,
-      recentHandoffs: store.listHistory(thread.id, 50),
+      recentHandoffs: store.listHistory(thread.id, 50, thread.clearEpoch),
       policy: store.getPolicy(),
     };
   });
@@ -418,17 +426,12 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
   ctx.rpc.register(previewRpc, async (input) => {
     assertLocal(undefined);
     const thread = readThread(input.threadId);
-    const memberId = input.memberId ?? db.transaction((session) => {
-      const row = session.get<{ id: string }>("SELECT id FROM members WHERE thread_id = ? ORDER BY id LIMIT 1", [thread.id]);
-      return row?.id;
-    }, "deferred");
-    if (!memberId) throw new RpcError("not-found", `thread has no members: ${thread.id}`);
-    const preview = previewFor(thread, memberId, input.targetAgent, input.targetModel);
+    const preview = previewFor(thread, input.memberId, input.targetAgent, input.targetModel);
     // Preview sources the handoff from the thread's current engine; when the
     // target IS the current engine there is no source (native resume).
     const current = (() => {
       try {
-        return effectiveEngine(thread, memberId);
+        return effectiveEngine(thread, input.memberId);
       } catch {
         return null;
       }
@@ -468,7 +471,8 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
 
   ctx.rpc.register(historyRpc, async (input) => {
     assertLocal(undefined);
-    return { items: store.listHistory(input.threadId, input.limit ?? 50) };
+    const thread = readThread(input.threadId);
+    return { items: store.listHistory(input.threadId, input.limit ?? 50, thread.clearEpoch) };
   });
 
   ctx.on("thread/turn.before", (event) => {
@@ -479,9 +483,12 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         baseSessionId(thread.id, event.memberId, event.clearEpoch),
         target.agentKey,
       );
-      const isPeerSwitch = store.listParked(thread.id, event.memberId, thread.clearEpoch)
+      const isPeerSwitch = store.listParked(thread.id, scopedMemberId(thread, event.memberId), thread.clearEpoch)
         .some((entry) => entry.agentKey !== target.agentKey);
-      const decision = previewFor(thread, event.memberId, target.agent, target.model, event.input.text);
+      // Exclude this turn's own persisted user message by turn_id so memory
+      // rewrites of event.input.text cannot duplicate it inside the fences.
+      const maxHandoffChars = Math.max(0, MAX_HOOK_INPUT_CHARS - event.input.text.length - 4);
+      const decision = previewFor(thread, event.memberId, target.agent, target.model, event.turnId, maxHandoffChars);
       // Only stamp annotations when an actual handoff/park decision exists.
       // Annotations are shared mutable state other turn.before plugins observe
       // (bot-lego asserts exact {} when untouched), so same-engine noise must
@@ -497,7 +504,9 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
       }
 
       if (decision.mode === "native" || !decision.built || !decision.built.block) {
-        // Still park/refresh this engine so its watermark tracks completed turns.
+        // Park this engine and remember the turn so after-turn can advance its
+        // watermark; without this the first completed turn never moves the
+        // watermark and a later return would wrongly replay from seq 0.
         store.upsertParked({
           threadId: thread.id,
           memberId: event.memberId,
@@ -514,6 +523,16 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
           nativeResumeSupported: decision.mode === "native" ? true : decision.parked?.nativeResumeSupported ?? true,
           now: nowIso(),
         });
+        pending.set(event.turnId, {
+          historyId: "",
+          engine: target,
+          memberId: event.memberId,
+          threadId: thread.id,
+          clearEpoch: thread.clearEpoch,
+          mode: "native",
+          baseTokens: decision.parked?.estimatedContextTokens ?? 0,
+          handoffTokens: 0,
+        });
         return;
       }
 
@@ -521,6 +540,7 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         id: randomUUID(),
         threadId: thread.id,
         memberId: event.memberId,
+        clearEpoch: thread.clearEpoch,
         ...(decision.previous ? { fromAgent: decision.previous.agent } : {}),
         toAgent: target.agent,
         mode: decision.mode,
@@ -541,6 +561,9 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         memberId: event.memberId,
         threadId: thread.id,
         clearEpoch: thread.clearEpoch,
+        mode: decision.mode,
+        baseTokens: decision.mode === "full" ? 0 : (decision.parked?.estimatedContextTokens ?? 0),
+        handoffTokens: decision.built.estimatedTokens,
       });
       store.upsertParked({
         threadId: thread.id,
@@ -553,16 +576,15 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         clearEpoch: thread.clearEpoch,
         logicalSessionId,
         watermarkSeq: decision.parked?.watermarkSeq ?? 0,
-        estimatedContextTokens: (decision.parked?.estimatedContextTokens ?? 0) + decision.built.estimatedTokens,
+        estimatedContextTokens: (decision.mode === "full" ? 0 : (decision.parked?.estimatedContextTokens ?? 0)) + decision.built.estimatedTokens,
         nativeResumeSupported: decision.parked?.nativeResumeSupported ?? decision.mode !== "full",
         now: nowIso(),
       });
 
       const original = event.input.text;
-      const combined = `${decision.built.block}\n\n${original}`;
-      // The threads plugin enforces MAX_HOOK_INPUT_CHARS downstream; trimming here
-      // keeps a near-limit prompt from vetoing the whole turn.
-      event.input.text = combined.length > 200_000 ? combined.slice(-200_000) : combined;
+      // The builder already reserved room beside the live prompt; never slice a
+      // composed string, or the handoff header would be amputated.
+      event.input.text = `${decision.built.block}\n\n${original}`;
       (event.annotations.seamlessSwitch as Record<string, JsonValue>).historyId = history.id;
     } catch (error) {
       // Seamless switching must never break a turn: log and let it run unannotated.
@@ -576,6 +598,8 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
     pending.delete(event.turnId);
     const toSeq = currentSeq(event.threadId);
     if (event.status === "completed") {
+      // Full resets the estimate at the handoff; native/delta accumulate the
+      // reply (and still-live handoff) so context-overflow stays reachable.
       store.advanceWatermark({
         threadId: attempt.threadId,
         memberId: attempt.memberId,
@@ -583,11 +607,11 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         clearEpoch: attempt.clearEpoch,
         watermarkSeq: toSeq,
         lastTurnId: event.turnId,
-        estimatedContextTokens: estimateTokens(event.text ?? ""),
+        estimatedContextTokens: attempt.baseTokens + attempt.handoffTokens + estimateTokens(event.text ?? ""),
         now: nowIso(),
       });
-      store.setHistoryStatus(attempt.historyId, "delivered");
-    } else {
+      if (attempt.historyId) store.setHistoryStatus(attempt.historyId, "delivered");
+    } else if (attempt.historyId) {
       store.setHistoryStatus(attempt.historyId, "rolled-back");
     }
   });

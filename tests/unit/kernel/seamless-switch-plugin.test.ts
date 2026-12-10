@@ -9,7 +9,7 @@ import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
 import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
 import { stripAgentHandoff } from "../../../src/acp/strip-agent-handoff.js";
 import { buildHandoff } from "../../../src/kernel/plugins/wave20-seamless-switch/handoff-builder.js";
-import { DEFAULT_SEAMLESS_SWITCH_POLICY } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
+import { DEFAULT_SEAMLESS_SWITCH_POLICY, sanitizeAgentKey } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
 import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
 import { SEAMLESS_SWITCH_PLUGIN_ID } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
 
@@ -174,24 +174,27 @@ describe("wave20 seamless switch", () => {
     const parkedAfterB = statusB.parkedSessions as Parked[];
     expect(parkedAfterB.length).toBeGreaterThan(0);
 
-    await switchAgent(threadId, "codex");
-    const preview = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "claude" });
-    expect(preview.fromAgent).toBe("codex");
-    expect(preview.toAgent).toBe("claude");
-    expect(["delta", "full", "native"]).toContain(preview.mode);
+    // While claude is current: previewing a return to codex is the delta case
+    // (codex parked watermark trails claude's new messages); previewing claude
+    // itself is same-engine native resume with no source.
+    const preview = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "codex" });
+    expect(preview.fromAgent).toBe("claude");
+    expect(preview.toAgent).toBe("codex");
+    expect(preview.mode).toBe("delta");
     expect(preview.totalMessages).toBeGreaterThanOrEqual(2);
-    const sameEngine = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "codex" });
+    const sameEngine = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "claude" });
     expect(sameEngine.fromAgent).toBeNull();
-    expect(["native", "full"]).toContain(sameEngine.mode);
+    expect(sameEngine.mode).toBe("native");
 
+    await switchAgent(threadId, "codex");
     const thirdTurn = await send(threadId, "back on codex");
     await waitTerminal(threadId, thirdTurn);
     const lastPrompt = promptInputs[promptInputs.length - 1]!;
-    // Return-to-codex is native resume: no seamless handoff is injected (the
-    // physical session already holds history); the bot-lego memory plugin may
-    // still prepend its own [Conversation memory] block, which is fine.
+    // Returning to codex after claude ran must be a delta handoff carrying the
+    // claude-turn messages, not a silent native resume.
     expect(lastPrompt.text).toContain("back on codex");
-    expect(lastPrompt.text).not.toContain("xacpx-handoff");
+    expect(lastPrompt.text).toContain("xacpx-handoff");
+    expect(lastPrompt.text).toContain("second question on claude");
 
     const history = (await rpc("plugin.seamless_switch.history", { threadId, limit: 20 })).items;
     expect(history.length).toBeGreaterThan(0);
@@ -209,7 +212,8 @@ describe("wave20 seamless switch", () => {
 
     const status = await rpc("plugin.seamless_switch.status", { threadId });
     const claudeParked = (status.parkedSessions as Parked[]).find((entry) => entry.agent === "claude");
-    expect(claudeParked?.watermarkSeq ?? 0).toBe(0);
+    expect(claudeParked).toBeDefined();
+    expect(claudeParked!.watermarkSeq).toBe(0);
 
     const history = (await rpc("plugin.seamless_switch.history", { threadId, limit: 20 })).items;
     expect(history.some((entry: { status: string; toAgent: string }) => entry.status === "rolled-back" && entry.toAgent === "claude")).toBe(true);
@@ -247,14 +251,23 @@ describe("wave20 seamless switch", () => {
     expect(cleared.ok).toBe(true);
     expect(cleared.removed).toBeGreaterThanOrEqual(1);
 
-    // The threads clear RPC bumps clearEpoch; parked rows for the old epoch must not resurface.
-    try {
-      await instance.rpc.dispatch("threads.clear", { instanceId: INSTANCE, threadId });
-    } catch {
-      // Clear may be exposed under a different name in some builds; parked.clear above already covers removal.
-    }
+    // Real clear RPC: bumps clearEpoch and hides pre-clear parked rows + history.
+    const current = (await instance.rpc.dispatch("threads.get", {
+      instanceId: INSTANCE,
+      threadId,
+    })) as { thread: { revision: number; clearEpoch: number } };
+    const clearedThread = (await instance.rpc.dispatch("threads.update", {
+      instanceId: INSTANCE,
+      threadId,
+      settings: { clear: true },
+      expectedRevision: current.thread.revision,
+    })) as { thread: { clearEpoch: number } };
+    expect(clearedThread.thread.clearEpoch).toBe(current.thread.clearEpoch + 1);
+
     const after = (await rpc("plugin.seamless_switch.status", { threadId })).parkedSessions as Parked[];
     expect(after.some((entry) => entry.agent === "claude")).toBe(false);
+    const historyAfterClear = (await rpc("plugin.seamless_switch.history", { threadId, limit: 20 })).items;
+    expect(historyAfterClear).toHaveLength(0);
   });
 
   test("policy get/set validates ranges", async () => {
@@ -285,6 +298,26 @@ describe("wave20 seamless switch", () => {
     expect(built.block).not.toContain("base64,AAAA");
     expect(stripAgentHandoff(`before\n\n${built.block}\n\nafter`)).toBe("before\n\nafter");
     expect(built.utf8Bytes).toBeLessThanOrEqual(DEFAULT_SEAMLESS_SWITCH_POLICY.maxUtf8Bytes);
+  });
+
+  test("sanitizeAgentKey avoids collisions for special characters", () => {
+    expect(sanitizeAgentKey("codex")).toBe("codex");
+    expect(sanitizeAgentKey("vendor/model")).not.toBe(sanitizeAgentKey("vendor-model"));
+    expect(sanitizeAgentKey("vendor/model")).toBe(sanitizeAgentKey("vendor/model"));
+  });
+
+  test("an over-long live prompt never amputates the handoff header", async () => {
+    const threadId = await createThread();
+    await waitTerminal(threadId, await send(threadId, "seed history"));
+    await switchAgent(threadId, "claude");
+    const huge = `start-${"y".repeat(99_000)}-end`;
+    await waitTerminal(threadId, await send(threadId, huge));
+    const last = prompts[prompts.length - 1]!;
+    // Either a complete handoff block or none at all; never a sliced header.
+    if (last.includes("xacpx-handoff")) {
+      expect(last).toContain(">>>END HISTORY");
+    }
+    expect(last.length).toBeLessThanOrEqual(200_000);
   });
 });
 

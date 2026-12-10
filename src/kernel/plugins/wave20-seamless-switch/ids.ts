@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 export const SEAMLESS_SWITCH_PLUGIN_ID = "plugin-seamless-switch";
 
 export const OFFICIAL_WAVE20_SEAMLESS_SWITCH_PLUGIN_IDS: ReadonlySet<string> = new Set([
@@ -41,6 +43,7 @@ export interface SwitchHistoryEntry {
   id: string;
   threadId: string;
   memberId: string;
+  clearEpoch: number;
   fromAgent?: string;
   toAgent: string;
   mode: HandoffMode;
@@ -97,9 +100,16 @@ export const SEAMLESS_SWITCH_POLICY_LIMITS = {
 export const HANDOFF_START = "\u0000xacpx-handoff\u0000";
 export const HANDOFF_END_LINE = ">>>END HISTORY";
 
+/**
+ * Map an agent/model identifier onto the logical-session namespace. Special
+ * characters collapse to `-`, which would collide `vendor/model` with
+ * `vendor-model`; append a short deterministic hash of the original whenever
+ * cleaning changed the string so distinct engines keep distinct sessions.
+ */
 export function sanitizeAgentKey(agent: string): string {
   const cleaned = agent.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  return cleaned.length > 0 ? cleaned : "agent";
+  const base = cleaned.length > 0 ? cleaned : "agent";
+  return base === agent ? base : `${base}-${createHash("sha256").update(agent).digest("hex").slice(0, 8)}`;
 }
 
 export function agentKeyFor(agent: string, model?: string, executionInstanceId?: string): string {
