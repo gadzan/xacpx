@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, ArchiveRestore, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
+import { ArrowLeftRight, Activity, Archive, ArchiveRestore, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -60,7 +60,8 @@ const emit = defineEmits<{
   roundtable: [];
   trace: [];
   usage: [];
-}>();
+  collab: [];
+}>();;
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.thread?.kind ?? props.adapter.kind) ?? props.adapter);
@@ -119,6 +120,9 @@ const toolItems = computed<MenuItem[]>(() => {
   }
   if (adapter.value.capabilities.fork) {
     items.push({ id: "fork", testId: "thread-fork", label: copy("Fork conversation", "分叉会话"), icon: GitFork, run: () => emit("fork") });
+  }
+  if (props.thread) {
+    items.push({ id: "collab", testId: "thread-collab-open", label: copy("Collaboration hub", "协作中心"), icon: ArrowLeftRight, run: () => emit("collab") });
   }
   return items;
 });

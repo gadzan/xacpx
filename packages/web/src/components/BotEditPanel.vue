@@ -19,6 +19,7 @@ import PluginSlot from "../thread/PluginSlot.vue";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "../thread/plugin-ui";
 import BotAvatar from "./BotAvatar.vue";
 import BotAutomationsSubpage from "./bot-settings/BotAutomationsSubpage.vue";
+import BotCapabilitiesSection from "./BotCapabilitiesSection.vue";
 import BotLifecycleCard from "./bot-settings/BotLifecycleCard.vue";
 import BotMemoryPanel from "./BotMemoryPanel.vue";
 import BotModelSubpage from "./bot-settings/BotModelSubpage.vue";
@@ -681,7 +682,15 @@ watch(() => [props.scope.instanceId, props.scope.threadId], () => {
         :locale="locale"
         :call-plugin-rpc="callMemoryRpc"
       />
-      <BotAutomationsSubpage v-else ref="automationsPage" :store="store" :scope="scope" :locale="locale" />
+      <template v-else>
+        <BotAutomationsSubpage ref="automationsPage" :store="store" :scope="scope" :locale="locale" />
+        <BotCapabilitiesSection
+          :key="`caps-${scope.instanceId}:${scope.threadId}`"
+          :store="store"
+          :scope="scope"
+          :locale="locale"
+        />
+      </template>
 
       <p v-if="error" class="bot-edit-error" role="alert" data-test="bot-edit-error">{{ error }}</p>
       <p v-if="notice" class="bot-edit-notice" data-test="bot-edit-notice">{{ notice }}</p>

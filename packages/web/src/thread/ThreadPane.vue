@@ -34,6 +34,7 @@ import { avatarForThread, rememberThreadAvatar, threadAvatarMembers } from "../l
 import { botDisabled, groupDescription } from "../lib/bot-group-api";
 import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
+import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
@@ -66,6 +67,7 @@ const composerError = ref<string | null>(null);
 const interactionForm = ref<InstanceType<typeof ThreadInteractionForm> | null>(null);
 const groupSettingsView = ref<"members" | "policy" | "roundtable" | null>(null);
 const showPersona = ref(false);
+const showCollab = ref(false);
 const showWorktree = ref(false);
 const showTrace = ref(false);
 const showRemoval = ref(false);
@@ -585,6 +587,16 @@ function togglePersona(): void {
   showPersona.value = !showPersona.value;
 }
 
+function openCollab(): void {
+  if (!pane.value?.thread) return;
+  showCollab.value = true;
+}
+
+function leaveCollabForPeer(target: ThreadScope): void {
+  showCollab.value = false;
+  emit("open", target);
+}
+
 /** Group surfaces live in the shared drawer; they open once the parent is
  *  known to be a Group (see resolveParentKind). */
 function openGroupView(view: "members" | "policy" | "roundtable"): void {
@@ -733,6 +745,7 @@ function botRemoved(): void {
       @worktree="openWorktree"
       @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
+      @collab="openCollab"
       :locale="locale"
     />
 
@@ -993,6 +1006,16 @@ function botRemoved(): void {
       :locale="locale"
       @close="showPersona = false"
       @remove="showRemoval = true"
+    />
+
+    <CollabHubDrawer
+      v-if="showCollab && pane?.thread"
+      :scope="scope"
+      :store="store"
+      :thread="pane.thread"
+      :locale="locale"
+      @close="showCollab = false"
+      @open="leaveCollabForPeer"
     />
 
     <BotRemovalDialog
