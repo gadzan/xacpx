@@ -44,6 +44,7 @@ interface CollabRecord {
   /** Raw envelope mode, kept so review verdicts only appear on review requests. */
   envelopeMode: CollabEnvelope["mode"];
   correlationId?: string;
+  parentEnvelopeId?: string;
   round?: number;
   maxRounds?: number;
 }
@@ -133,6 +134,7 @@ function toRecord(envelope: CollabEnvelope): CollabRecord {
     createdAt: envelope.createdAt,
     envelopeMode: envelope.mode,
     correlationId: envelope.correlationId,
+    parentEnvelopeId: envelope.parentEnvelopeId,
     round: envelope.round,
     maxRounds: envelope.maxRounds,
   };
@@ -237,7 +239,12 @@ function onModeKeydown(event: KeyboardEvent, index: number): void {
 
 /** A review verdict can be answered from the envelope that asked this thread to review. */
 function isReviewRequest(record: CollabRecord): boolean {
-  return record.direction === "inbound" && record.envelopeMode === "review_request";
+  if (record.direction !== "inbound" || record.envelopeMode !== "review_request") return false;
+  // A completed request is exactly when the reviewer should act; a cancelled
+  // or failed one can no longer be answered.
+  if (record.status === "cancelled" || record.status === "failed") return false;
+  // Once a verdict envelope points back at this request, do not offer it again.
+  return !records.value.some((entry) => entry.parentEnvelopeId === record.id && entry.envelopeMode === "review_verdict");
 }
 
 function isFinalReviewRound(record: CollabRecord): boolean {
@@ -251,6 +258,8 @@ async function submitVerdict(record: CollabRecord, verdict: "approve" | "request
   const { instanceId, threadId } = props.scope;
   const epoch = recordsEpoch;
   const note = (verdictNotes.value[record.id] ?? "").trim();
+  const maxRounds = record.maxRounds ?? 3;
+  const nextRound = Math.min((record.round ?? 1) + 1, maxRounds);
   const prompt = note || (verdict === "approve" ? t("collab.review.approvePrompt") : t("collab.review.requestChangesPrompt"));
   verdictBusyId.value = record.id;
   error.value = "";
@@ -261,8 +270,8 @@ async function submitVerdict(record: CollabRecord, verdict: "approve" | "request
       sourceThreadId: threadId,
       targetThreadId: record.peerThreadId,
       prompt,
-      round: (record.round ?? 1) + 1,
-      maxRounds: record.maxRounds ?? 3,
+      round: nextRound,
+      maxRounds,
       verdict,
       correlationId: record.correlationId,
       parentEnvelopeId: record.id,

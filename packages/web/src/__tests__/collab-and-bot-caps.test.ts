@@ -381,22 +381,29 @@ describe("CollabHubDrawer activity stream", () => {
     void wrapper;
   });
 
-  it("marks a review request at its final round as a closing verdict", async () => {
-    const { store } = makeCollabStore({
+  it("marks a review request at its final round as a closing verdict and submits it at the capped round", async () => {
+    const { fake, store } = makeCollabStore({
       "plugin.collab.list": () => ({
         envelopes: [{
           id: "rv-final", mode: "review_request", sourceThreadId: "t-bot", sourceTitle: "Ada the Bot",
-          targetThreadId: "t-self", targetTitle: "Me", status: "running", summary: "Final check",
+          targetThreadId: "t-self", targetTitle: "Me", status: "completed", summary: "Final check",
           correlationId: "corr-final", depth: 0, autoReturn: false, round: 3, maxRounds: 3,
           createdAt: "2026-12-04T00:06:00.000Z", updatedAt: "2026-12-04T00:06:00.000Z",
         }],
       }),
+      "plugin.collab.reviewLoop": () => ({ ok: true }),
     });
     const wrapper = mountDrawer(store);
     await flushPromises();
     await flushPromises();
 
     expect(byTest("collab-review-final").textContent).toContain("Final round");
+    await click(byTest("collab-record-approve-rv-final"));
+    await flushPromises();
+    await flushPromises();
+
+    const call = fake.calls.find((entry) => entry.name === "plugin.collab.reviewLoop");
+    expect(call!.input).toMatchObject({ round: 3, maxRounds: 3, verdict: "approve", parentEnvelopeId: "rv-final" });
     void wrapper;
   });
 
@@ -416,6 +423,47 @@ describe("CollabHubDrawer activity stream", () => {
     await flushPromises();
 
     expect(document.querySelector('[data-test="collab-record-approve-rv-out"]')).toBeNull();
+    void wrapper;
+  });
+
+  it("does not offer verdict buttons on cancelled or already-decided review requests", async () => {
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [
+          {
+            id: "rv-cancelled", mode: "review_request", sourceThreadId: "t-bot", sourceTitle: "Ada the Bot",
+            targetThreadId: "t-self", targetTitle: "Me", status: "cancelled", summary: "Withdrawn",
+            correlationId: "corr-cancelled", depth: 0, autoReturn: false, round: 1, maxRounds: 3,
+            createdAt: "2026-12-04T00:08:00.000Z", updatedAt: "2026-12-04T00:08:00.000Z",
+          },
+          {
+            id: "rv-decided", mode: "review_request", sourceThreadId: "t-bot", sourceTitle: "Ada the Bot",
+            targetThreadId: "t-self", targetTitle: "Me", status: "completed", summary: "Already reviewed",
+            correlationId: "corr-decided", depth: 0, autoReturn: false, round: 1, maxRounds: 3,
+            createdAt: "2026-12-04T00:09:00.000Z", updatedAt: "2026-12-04T00:09:00.000Z",
+          },
+          {
+            id: "rv-verdict", mode: "review_verdict", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "completed", summary: "Approved",
+            correlationId: "corr-decided", parentEnvelopeId: "rv-decided", depth: 1, autoReturn: false, round: 2, maxRounds: 3, verdict: "approve",
+            createdAt: "2026-12-04T00:10:00.000Z", updatedAt: "2026-12-04T00:10:00.000Z",
+          },
+          {
+            id: "rv-open", mode: "review_request", sourceThreadId: "t-bot", sourceTitle: "Ada the Bot",
+            targetThreadId: "t-self", targetTitle: "Me", status: "completed", summary: "Still needs a verdict",
+            correlationId: "corr-open", depth: 0, autoReturn: false, round: 1, maxRounds: 3,
+            createdAt: "2026-12-04T00:11:00.000Z", updatedAt: "2026-12-04T00:11:00.000Z",
+          },
+        ],
+      }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    expect(document.querySelector('[data-test="collab-record-approve-rv-cancelled"]')).toBeNull();
+    expect(document.querySelector('[data-test="collab-record-approve-rv-decided"]')).toBeNull();
+    expect(document.querySelector('[data-test="collab-record-approve-rv-open"]')).not.toBeNull();
     void wrapper;
   });
 
