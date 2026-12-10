@@ -11,6 +11,13 @@ async function boot(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 }
 
+/** On desktop the topbar keeps only what the reader needs right now; the rest is in ···. */
+async function openMore(page: Page): Promise<void> {
+  if (isMobile()) return;
+  await page.getByTestId("workbench-more-toggle").click();
+  await expect(page.getByTestId("workbench-more-menu")).toBeVisible();
+}
+
 async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
@@ -222,6 +229,7 @@ test("opens the real desktop surface and requests a stream", async ({ page, hub 
   await boot(page);
   await openThread(page, "t1");
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-tool-desktop").click();
   await expect(page.getByTestId("workbench-tool-panel-desktop")).toBeVisible();
   await expect(page.getByTestId("thread-desktop")).toBeVisible();
@@ -231,6 +239,7 @@ test("opens the real desktop surface and requests a stream", async ({ page, hub 
 test("toggles a plugin from the workbench drawer", async ({ page, hub }) => {
   await boot(page);
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await expect(page.getByTestId("plugin-card-echo")).toBeVisible();
   await page.getByTestId("plugin-toggle-echo").click();
@@ -255,6 +264,7 @@ test("hot-loads, reloads, and uninstalls a Web UI plugin without residue", async
     await expect(page.getByTestId("mobile-session-bar")).toHaveClass(/is-home/);
   }
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugin-reload-web").click();
   await expect(page.getByTestId("plugin-topbar")).toHaveText("Plugin v2");
@@ -301,6 +311,7 @@ test("enters safe mode from an in-page query change and survives query cleanup",
 test("installs marketplace and local plugins and starts the Agent-guided flow", async ({ page, hub }) => {
   await boot(page);
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugins-tab-market").click();
   await page.getByTestId("market-install-official").click();
@@ -523,4 +534,74 @@ test("keeps the shell usable on a phone: drawer, create, theme and language", as
   await page.getByTestId("workbench-language-toggle").click();
   await expect(html).toHaveAttribute("lang", "zh");
   await expect(page.getByTestId("mobile-actions")).toHaveAccessibleName("快捷操作");
+});
+
+test("keeps the topbar reachable with both side panels open at narrow desktop widths", async ({ page }) => {
+  test.skip(isMobile(), "desktop topbar");
+  const insideBar = (box: { x: number; right: number } | null, bar: { x: number; right: number }) =>
+    box !== null && box.x >= bar.x - 1 && box.right <= bar.right + 1;
+
+  for (const width of [1440, 1280, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    await boot(page);
+    await openThread(page, "t1");
+    await page.getByTestId("workbench-files-toggle").click();
+    await expect(page.getByTestId("workbench-files")).toBeVisible();
+    await openMore(page);
+    await page.getByTestId("workbench-plugins-toggle").click();
+    await expect(page.getByTestId("workbench-plugins")).toBeVisible();
+    await page.waitForTimeout(400);
+
+    const geometry = await page.locator(".workbench-toolbar").evaluate((el) => {
+      const box = (sel: string) => {
+        const n = el.querySelector(sel);
+        if (!n) return null;
+        const b = n.getBoundingClientRect();
+        return { x: b.x, right: b.right, y: b.y, bottom: b.bottom };
+      };
+      const tb = el.getBoundingClientRect();
+      return {
+        bar: { x: tb.x, right: tb.right },
+        scrollW: el.scrollWidth,
+        clientW: el.clientWidth,
+        files: box('[data-test="workbench-files-toggle"]'),
+        more: box('[data-test="workbench-more-toggle"]'),
+        newBtn: box('[data-test="workbench-new"]'),
+        filesPanel: document.querySelector('[data-test="workbench-files"]')?.getBoundingClientRect().toJSON(),
+        pluginsPanel: document.querySelector('[data-test="workbench-plugins"]')?.getBoundingClientRect().toJSON(),
+      };
+    });
+    console.log(width, JSON.stringify(geometry));
+    // Docking above the topbar is the narrow-width treatment; at 1440 the panels
+    // are in flow by design. What must always hold: the bar never clips and the
+    // page never gains a horizontal scrollbar.
+    expect(geometry.scrollW).toBeLessThanOrEqual(geometry.clientW + 1);
+    expect(insideBar(geometry.files, geometry.bar)).toBe(true);
+    expect(insideBar(geometry.more, geometry.bar)).toBe(true);
+    expect(insideBar(geometry.newBtn, geometry.bar)).toBe(true);
+    if (width < 1440) {
+      expect(geometry.filesPanel.y).toBeGreaterThanOrEqual(geometry.files!.bottom - 1);
+      expect(geometry.pluginsPanel.y).toBeGreaterThanOrEqual(geometry.newBtn!.bottom - 1);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+
+    await page.getByTestId("workbench-files-toggle").click();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(250);
+  }
+});
+
+test("opens the cheat sheet with Ctrl+/ while the menu is open and returns focus to the toggle", async ({ page }) => {
+  test.skip(isMobile(), "desktop topbar");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await boot(page);
+  await openThread(page, "t1");
+  await openMore(page);
+  await page.keyboard.press("Control+Slash");
+  await expect(page.getByTestId("workbench-more-menu")).toHaveCount(0);
+  await expect(page.getByTestId("shortcut-cheatsheet-dialog")).toBeVisible();
+  await expect(page.getByTestId("shortcut-cheatsheet-close")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("shortcut-cheatsheet-dialog")).toHaveCount(0);
+  await expect(page.getByTestId("workbench-more-toggle")).toBeFocused();
 });

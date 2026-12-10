@@ -11,6 +11,13 @@ async function boot(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 }
 
+/** On desktop the topbar keeps only what the reader needs right now; the rest is in ···. */
+async function openMore(page: Page): Promise<void> {
+  if (isMobile()) return;
+  await page.getByTestId("workbench-more-toggle").click();
+  await expect(page.getByTestId("workbench-more-menu")).toBeVisible();
+}
+
 async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
@@ -92,6 +99,7 @@ test("drives the terminal from the touch keybar", async ({ page, hub }) => {
 test("browses directories and administers agents and features for an instance", async ({ page, hub }) => {
   await boot(page);
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-manage-instance").click();
   await expect(page.getByTestId("manage-instance-dialog")).toBeVisible();
 
@@ -133,6 +141,7 @@ test("keeps desktop smooth mode and macOS account credentials available", async 
   await boot(page);
   await openThread(page, "t1");
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-tool-desktop").click();
   await expect(page.getByTestId("thread-desktop")).toBeVisible();
   await expect.poll(() => hasCall(hub, "desktop.open")).toBe(true);

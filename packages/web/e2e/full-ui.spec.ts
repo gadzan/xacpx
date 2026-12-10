@@ -11,6 +11,13 @@ async function boot(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 }
 
+/** On desktop the topbar keeps only what the reader needs right now; the rest is in ···. */
+async function openMore(page: Page): Promise<void> {
+  if (isMobile()) return;
+  await page.getByTestId("workbench-more-toggle").click();
+  await expect(page.getByTestId("workbench-more-menu")).toBeVisible();
+}
+
 async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
@@ -368,6 +375,7 @@ test("runs a plugin command and replaces/restores the inbox surface", async ({ p
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
 
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-inbox-open").click();
   await expect(page.getByTestId("plugin-inbox")).toBeVisible();
   await expect(page.getByTestId("needs-you-inbox")).toHaveCount(0);
