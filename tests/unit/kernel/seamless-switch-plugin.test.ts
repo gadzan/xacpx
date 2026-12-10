@@ -195,6 +195,10 @@ describe("wave20 seamless switch", () => {
     expect(lastPrompt.text).toContain("back on codex");
     expect(lastPrompt.text).toContain("xacpx-handoff");
     expect(lastPrompt.text).toContain("second question on claude");
+    // The engine keeps ONE physical session for its whole lifetime: turn 1 and
+    // the return turn must land on the identical logicalSessionId.
+    expect(promptInputs[0]!.logicalSessionId).toBe(lastPrompt.logicalSessionId);
+    expect(lastPrompt.logicalSessionId).toContain(":engine:");
 
     const history = (await rpc("plugin.seamless_switch.history", { threadId, limit: 20 })).items;
     expect(history.length).toBeGreaterThan(0);
@@ -304,6 +308,42 @@ describe("wave20 seamless switch", () => {
     expect(sanitizeAgentKey("codex")).toBe("codex");
     expect(sanitizeAgentKey("vendor/model")).not.toBe(sanitizeAgentKey("vendor-model"));
     expect(sanitizeAgentKey("vendor/model")).toBe(sanitizeAgentKey("vendor/model"));
+  });
+
+  test("group threads stay thread-scoped even when status/preview carry a leadMemberId", async () => {
+    const created = (await instance.rpc.dispatch("threads.create", {
+      instanceId: INSTANCE,
+      kind: "group",
+      title: "Seamless group",
+      workspace: "home",
+    })) as { thread: { id: string } };
+    const groupId = created.thread.id;
+    await instance.rpc.dispatch("participants.mutate", {
+      instanceId: INSTANCE, threadId: groupId, action: "add", botId: "group-codex", role: "lead",
+    });
+    const members = (await instance.rpc.dispatch("participants.list", {
+      instanceId: INSTANCE, threadId: groupId,
+    })) as { members: Array<{ id: string; role: string }> };
+    const leadMemberId = members.members.find((member) => member.role === "lead")!.id;
+    expect(leadMemberId).toBeTruthy();
+
+    await waitTerminal(groupId, await send(groupId, "group first on codex"));
+    await switchAgent(groupId, "claude");
+    await waitTerminal(groupId, await send(groupId, "group second on claude"));
+
+    await switchAgent(groupId, "group-codex");
+    const status = await rpc("plugin.seamless_switch.status", { threadId: groupId, memberId: leadMemberId });
+    const agents = (status.parkedSessions as Parked[]).map((entry) => entry.agent).sort();
+    expect(agents).toEqual(["claude", "group-codex"]);
+    const preview = await rpc("plugin.seamless_switch.preview", { threadId: groupId, targetAgent: "group-codex", memberId: leadMemberId });
+    expect(preview.mode).toBe("delta");
+
+    const third = await send(groupId, "group third back on codex");
+    await waitTerminal(groupId, third);
+    const last = promptInputs[promptInputs.length - 1]!;
+    expect(last.text).toContain("xacpx-handoff");
+    expect(last.text).toContain("group second on claude");
+    expect(last.logicalSessionId).toBe(promptInputs[0]!.logicalSessionId);
   });
 
   test("an over-long live prompt never amputates the handoff header", async () => {

@@ -4,6 +4,7 @@ import { RpcError, defineRpc, s, type JsonValue } from "@ganglion/xacpx-relay-pr
 
 import type { DbService } from "../../../threads/db.js";
 import { recordValue } from "../../../threads/plugin/store.js";
+import { MAX_HOOK_INPUT_CHARS } from "../../../threads/plugin/threads-plugin.js";
 import { toThread, type ThreadRow } from "../../../threads/rows.js";
 import type { Thread } from "../../../threads/types.js";
 import type { Context } from "../../context.js";
@@ -35,9 +36,6 @@ export interface SeamlessSwitchPluginOptions {
   stateDir?: string;
   now?: () => Date;
 }
-
-/** Mirrors the threads plugin hook budget; handoff blocks must fit beside the live prompt. */
-export const MAX_HOOK_INPUT_CHARS = 200_000;
 
 const threadField = s.string().min(1).max(200);
 const memberField = s.string().min(1).max(200);
@@ -181,12 +179,6 @@ interface Decision {
   previous: ParkedSessionRecord | null;
 }
 
-/** Member scoping only applies to explicit group/topic previews; direct/session
- *  threads track engines per-thread because a switch creates a fresh member row. */
-function scopedMemberId(thread: Thread, memberId?: string): string | undefined {
-  return memberId && (thread.kind === "group" || thread.kind === "topic") ? memberId : undefined;
-}
-
 function validatePolicyPatch(patch: Partial<SeamlessSwitchPolicy>, current: SeamlessSwitchPolicy): SeamlessSwitchPolicy {
   const limits = SEAMLESS_SWITCH_POLICY_LIMITS;
   const next: SeamlessSwitchPolicy = { ...current };
@@ -234,7 +226,7 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
   if (!ctx.storage) throw new RpcError("plugin-storage-unavailable", "seamless switch requires plugin storage");
   const store = new SeamlessSwitchStore(ctx.storage.openSqlite("seamless-switch"));
   /** In-flight injections keyed by turn id, settled by thread/after-turn. */
-  const pending = new Map<string, { historyId: string; engine: EffectiveEngine; memberId: string; threadId: string; clearEpoch: number; mode: HandoffMode; baseTokens: number; handoffTokens: number }>();
+  const pending = new Map<string, { historyId: string; engine: EffectiveEngine; memberId: string; threadId: string; clearEpoch: number; mode: HandoffMode; baseTokens: number; handoffTokens: number; promptTokens: number; skippedWatermarkSeq?: number }>();
 
   const readThread = (threadId: string): Thread => {
     const row = db.transaction((session) => session.get<ThreadRow>(
@@ -250,6 +242,13 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
     ), "deferred");
     return row?.seq ?? 0;
   };
+
+  /** Real turns are persisted before turn.before fires; synthetic emits (tests,
+   *  other plugins driving the hook manually) carry unpersisted turn ids and
+   *  must observe an untouched event. */
+  const turnExists = (turnId: string): boolean => db.transaction((session) => session.get<{ id: string }>(
+    "SELECT id FROM turns WHERE id = ?", [turnId],
+  ), "deferred") !== undefined;
 
   const messageRows = (threadId: string, afterSeq: number, throughSeq: number, excludeTurnId?: string) => db.transaction((session) => session.all<{ seq: number; actor: string; payload_json: string; turn_id: string | null }>(
     "SELECT seq, actor, payload_json, turn_id FROM events WHERE thread_id = ? AND kind = 'message' AND seq > ? AND seq <= ? AND (? IS NULL OR turn_id IS NULL OR turn_id <> ?) AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE thread_id = ? AND kind = 'thread.cleared'), 0) ORDER BY seq",
@@ -323,12 +322,15 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
 
   const assertLocal = (instanceId: string | undefined) => assertLocalInstance(instanceId, local());
 
-  const decide = (thread: Thread, memberId: string | undefined, target: EffectiveEngine, excludeTurnId?: string): Decision => {
+  const decide = (thread: Thread, target: EffectiveEngine, excludeTurnId?: string): Decision => {
     const policy = store.getPolicy();
     const toSeq = currentSeq(thread.id);
-    const scopeMemberId = scopedMemberId(thread, memberId);
-    const parked = store.getParkedForEngine(thread.id, target.agentKey, thread.clearEpoch, scopeMemberId) ?? null;
-    const all = store.listParked(thread.id, scopeMemberId, thread.clearEpoch);
+    // All thread kinds are tracked thread-scoped: sendMember creates a fresh
+    // lead member per agent on switch, so member filtering would hide peer
+    // engines' parked rows. The optional memberId input stays accepted for
+    // client compatibility but never narrows the lookup.
+    const parked = store.getParkedForEngine(thread.id, target.agentKey, thread.clearEpoch) ?? null;
+    const all = store.listParked(thread.id, undefined, thread.clearEpoch);
     const latestHistory = latestHistorySeq(thread.id, excludeTurnId);
     const previous = all.find((entry) => entry.agentKey !== target.agentKey) ?? null;
 
@@ -362,7 +364,7 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
       agent: targetAgent,
       ...(targetModel ? { model: targetModel } : {}),
     });
-    const decision = decide(thread, memberId, target, excludeTurnId);
+    const decision = decide(thread, target, excludeTurnId);
     const policy = store.getPolicy();
     const totalRows = handoffMessagesFromRows(messageRows(thread.id, 0, decision.toSeq, excludeTurnId));
     if (decision.mode === "native" || totalRows.length === 0) {
@@ -411,7 +413,7 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
   ctx.rpc.register(statusRpc, async (input) => {
     assertLocal(undefined);
     const thread = readThread(input.threadId);
-    const parkedSessions = store.listParked(thread.id, scopedMemberId(thread, input.memberId), thread.clearEpoch);
+    const parkedSessions = store.listParked(thread.id, undefined, thread.clearEpoch);
     // Active engine = newest parked record by deterministic store ordering.
     const active = parkedSessions[0] ?? null;
     return {
@@ -477,36 +479,37 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
 
   ctx.on("thread/turn.before", (event) => {
     try {
+      if (!turnExists(event.turnId)) return;
       const thread = readThread(event.threadId);
       const target = effectiveEngine(thread, event.memberId);
       const logicalSessionId = logicalSessionIdFor(
         baseSessionId(thread.id, event.memberId, event.clearEpoch),
         target.agentKey,
       );
-      const isPeerSwitch = store.listParked(thread.id, scopedMemberId(thread, event.memberId), thread.clearEpoch)
-        .some((entry) => entry.agentKey !== target.agentKey);
       // Exclude this turn's own persisted user message by turn_id so memory
       // rewrites of event.input.text cannot duplicate it inside the fences.
       const maxHandoffChars = Math.max(0, MAX_HOOK_INPUT_CHARS - event.input.text.length - 4);
       const decision = previewFor(thread, event.memberId, target.agent, target.model, event.turnId, maxHandoffChars);
-      // Only stamp annotations when an actual handoff/park decision exists.
-      // Annotations are shared mutable state other turn.before plugins observe
-      // (bot-lego asserts exact {} when untouched), so same-engine noise must
-      // not leak into their contract.
-      if (isPeerSwitch || decision.mode !== "native") {
-        event.annotations.logicalSessionId = logicalSessionId;
-        event.annotations.seamlessSwitch = {
-          mode: decision.mode,
-          reason: decision.reason,
-          agentKey: target.agentKey,
-          logicalSessionId,
-        } as unknown as JsonValue;
-      }
+      // Every real turn stamps this engine's stable identity, whatever the mode:
+      // the first turn must already land on the engine's own physical session,
+      // otherwise returning to it later would open a fresh empty session and
+      // lose everything it said before switching away.
+      event.annotations.logicalSessionId = logicalSessionId;
+      event.annotations.seamlessSwitch = {
+        mode: decision.mode,
+        reason: decision.reason,
+        agentKey: target.agentKey,
+        logicalSessionId,
+      } as unknown as JsonValue;
 
       if (decision.mode === "native" || !decision.built || !decision.built.block) {
         // Park this engine and remember the turn so after-turn can advance its
         // watermark; without this the first completed turn never moves the
         // watermark and a later return would wrongly replay from seq 0.
+        // When a delta/full handoff was skipped for budget room, keep the old
+        // watermark: the skipped range is NOT digested, so the next turn must
+        // still see it as undelivered rather than mistaking it for synced.
+        const skipped = decision.mode !== "native";
         store.upsertParked({
           threadId: thread.id,
           memberId: event.memberId,
@@ -532,6 +535,8 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
           mode: "native",
           baseTokens: decision.parked?.estimatedContextTokens ?? 0,
           handoffTokens: 0,
+          promptTokens: estimateTokens(event.input.text),
+          ...(skipped ? { skippedWatermarkSeq: decision.parked?.watermarkSeq ?? 0 } : {}),
         });
         return;
       }
@@ -564,6 +569,7 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
         mode: decision.mode,
         baseTokens: decision.mode === "full" ? 0 : (decision.parked?.estimatedContextTokens ?? 0),
         handoffTokens: decision.built.estimatedTokens,
+        promptTokens: estimateTokens(event.input.text),
       });
       store.upsertParked({
         threadId: thread.id,
@@ -600,14 +606,18 @@ export const seamlessSwitchPlugin: KernelPlugin<SeamlessSwitchPluginOptions> = (
     if (event.status === "completed") {
       // Full resets the estimate at the handoff; native/delta accumulate the
       // reply (and still-live handoff) so context-overflow stays reachable.
+      // The live user prompt counts too, or a thread that only ever asks
+      // questions never grows its estimate.
       store.advanceWatermark({
         threadId: attempt.threadId,
         memberId: attempt.memberId,
         agentKey: attempt.engine.agentKey,
         clearEpoch: attempt.clearEpoch,
-        watermarkSeq: toSeq,
+        // A budget-skipped handoff delivered nothing: keep the watermark at
+        // the pre-skip value so the range is replayed next time.
+        watermarkSeq: attempt.skippedWatermarkSeq ?? toSeq,
         lastTurnId: event.turnId,
-        estimatedContextTokens: attempt.baseTokens + attempt.handoffTokens + estimateTokens(event.text ?? ""),
+        estimatedContextTokens: attempt.baseTokens + attempt.handoffTokens + attempt.promptTokens + estimateTokens(event.text ?? ""),
         now: nowIso(),
       });
       if (attempt.historyId) store.setHistoryStatus(attempt.historyId, "delivered");
