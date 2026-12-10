@@ -32,6 +32,7 @@ import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
 import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
 import { officialWave20SeamlessSwitchPluginDefinitions } from "./plugins/wave20-seamless-switch/index";
+import { officialWave21AgentLifecyclePluginDefinitions } from "./plugins/wave21-agent-lifecycle/index";
 import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
@@ -91,6 +92,12 @@ export interface BootXacpxKernelOptions {
     allowedActions?: readonly string[];
     isActionAllowed?: (action: string, targetInstanceId: string) => boolean;
     capabilities?: readonly string[];
+  };
+  /** Agent Lifecycle runtime seams: injectable npm lookup + detector overrides for tests. */
+  agentLifecycle?: {
+    fetchLatestVersion?: import("./plugins/wave21-agent-lifecycle/ids.js").NpmLatestFetcher;
+    probe?: import("./plugins/wave21-agent-lifecycle/detector.js").ProbeOptions;
+    runCommand?: (command: readonly string[]) => Promise<{ output: string; error?: string }>;
   };
   /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
   marketPlugin?: false | PluginMarketPluginOptions;
@@ -494,6 +501,20 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
         ...officialWave20SeamlessSwitchPluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        ...officialWave21AgentLifecyclePluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          // Live config wins over the boot snapshot so agents added at runtime
+          // are visible to scan/doctor immediately.
+          getConfig: options.configStore
+            ? async () => ({ agents: (await options.configStore!.load()).agents })
+            : undefined,
+          ...(config ? { config } : {}),
+          ...(options.agentLifecycle ? {
+            ...(options.agentLifecycle.fetchLatestVersion ? { fetchLatestVersion: options.agentLifecycle.fetchLatestVersion } : {}),
+            ...(options.agentLifecycle.probe ? { probe: options.agentLifecycle.probe } : {}),
+            ...(options.agentLifecycle.runCommand ? { runCommand: options.agentLifecycle.runCommand } : {}),
+          } : {}),
+        }),
       ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
       for (const definition of officialPlugins) {
