@@ -133,5 +133,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.usage-popover { position: fixed; z-index: 60; box-sizing: border-box; width: min(22rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: var(--r-menu); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: 1rem; color: var(--fg); font-size: .8125rem; }
+.usage-popover { position: fixed; z-index: 60; box-sizing: border-box; width: min(22rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--hairline); border-radius: var(--r-menu); background: rgb(var(--c-raised)); box-shadow: var(--shadow-pop); padding: 1rem; color: var(--fg); font-size: .8125rem; animation: usage-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+@keyframes usage-popover-pop { from { transform: scale(0.96) translateY(-4px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .usage-popover { animation: none; }
+}
 </style>

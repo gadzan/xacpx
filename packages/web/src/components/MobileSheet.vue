@@ -96,9 +96,9 @@ useModalA11y(panel, close, {
 </template>
 
 <style scoped>
-.mobile-sheet-backdrop { position: fixed; inset: 0; z-index: 80; background: color-mix(in srgb, var(--bg) 58%, transparent); backdrop-filter: blur(4px); animation: mobile-sheet-fade 140ms ease-out; }
+.mobile-sheet-backdrop { position: fixed; inset: 0; z-index: 80; background: color-mix(in srgb, var(--bg) 58%, transparent); backdrop-filter: blur(4px); animation: mobile-sheet-fade var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)); }
 .mobile-sheet-backdrop.is-desktop { background: color-mix(in srgb, var(--bg) 45%, transparent); backdrop-filter: blur(2px); }
-.mobile-sheet-panel { position: fixed; inset: auto 0 0; z-index: 81; display: flex; width: 100%; max-height: min(85dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-bottom: 0; border-radius: 1.25rem 1.25rem 0 0; background: var(--surface); box-shadow: 0 -1rem 3rem rgb(0 0 0 / 22%); animation: mobile-sheet-rise 180ms cubic-bezier(0.2, 0.8, 0.2, 1); transition: transform 160ms ease-out; }
+.mobile-sheet-panel { position: fixed; inset: auto 0 0; z-index: 81; display: flex; width: 100%; max-height: min(85dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 12px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-bottom: 0; border-radius: 1.25rem 1.25rem 0 0; background: var(--surface); box-shadow: 0 -1rem 3rem rgb(0 0 0 / 22%); animation: mobile-sheet-rise var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)); transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .mobile-sheet-panel.dragging { transition: none; }
 .mobile-sheet-grabber { display: grid; flex: none; place-items: center; height: 1.25rem; touch-action: none; cursor: grab; }
 .mobile-sheet-grabber span { width: 2.25rem; height: 0.3125rem; border-radius: 999px; background: var(--border); }
@@ -107,7 +107,7 @@ useModalA11y(panel, close, {
 .mobile-sheet-header button { display: grid; width: 2.75rem; height: 2.75rem; place-items: center; border: 0; border-radius: 999px; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .mobile-sheet-header button:hover { background: var(--bg); color: var(--fg); }
 .mobile-sheet-body { min-height: 0; flex: 1; padding: 0 0.5rem calc(0.5rem + env(safe-area-inset-bottom, 0px)); overflow-y: auto; overscroll-behavior: contain; }
-.mobile-sheet-panel.is-desktop { inset: 0 0 0 auto; width: min(28rem, 92vw); max-height: none; height: 100%; border: 0; border-left: 1px solid var(--border); border-radius: 0; animation: none; box-shadow: -1rem 0 3rem color-mix(in srgb, var(--bg) 45%, transparent); }
+.mobile-sheet-panel.is-desktop { inset: 0 0 0 auto; width: min(28rem, 92vw); max-height: none; height: 100%; border: 0; border-left: 1px solid var(--border); border-radius: 0; animation: mobile-sheet-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)); box-shadow: -1rem 0 3rem color-mix(in srgb, var(--bg) 45%, transparent); }
 .mobile-sheet-panel.is-desktop .mobile-sheet-grabber { display: none; }
 .mobile-sheet-panel.is-desktop .mobile-sheet-header { min-height: 2.5rem; padding: 0 0.625rem; border-bottom: 1px solid var(--border); }
 .mobile-sheet-panel.is-desktop .mobile-sheet-header h2 { font-size: 0.9rem; font-weight: 600; }
@@ -115,7 +115,12 @@ useModalA11y(panel, close, {
 .mobile-sheet-panel.is-desktop .mobile-sheet-body { padding: 0; }
 @keyframes mobile-sheet-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes mobile-sheet-rise { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes mobile-sheet-slide { from { transform: translateX(100%); } to { transform: translateX(0); } }
+.mobile-sheet-header button:active { transform: scale(0.96); }
+.mobile-sheet-header button { transition: background-color var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 @media (prefers-reduced-motion: reduce) {
-  .mobile-sheet-backdrop, .mobile-sheet-panel { animation: none; transition: none; }
+  .mobile-sheet-backdrop, .mobile-sheet-panel, .mobile-sheet-panel.is-desktop { animation: none; transition: none; }
+  .mobile-sheet-header button { transition: none; }
+  .mobile-sheet-header button:active { transform: none; }
 }
 </style>

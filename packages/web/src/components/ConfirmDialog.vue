@@ -132,6 +132,7 @@ onBeforeUnmount(() => {
 .confirm-panel {
   max-height: calc(100vh - 2rem);
   max-height: calc(100dvh - 2rem);
+  animation: confirm-panel-pop var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .confirm-panel:focus-visible {
   box-shadow: inset 0 1px 0 var(--glass-highlight), inset 0 0 0 1px var(--glass-border), var(--glass-shadow);
@@ -152,6 +153,7 @@ onBeforeUnmount(() => {
     flex-basis: 100%;
   }
 }
+@keyframes confirm-panel-pop { from { transform: scale(0.97) translateY(6px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .confirm-panel {
     animation: none;

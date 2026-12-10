@@ -131,7 +131,7 @@ useModalA11y(panel, close, { mobileOnly: false });
   z-index: 70;
   background: color-mix(in srgb, var(--bg) 45%, transparent);
   backdrop-filter: blur(2px);
-  animation: bot-drawer-fade 140ms ease-out;
+  animation: bot-drawer-fade var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .bot-settings-drawer {
   position: fixed;
@@ -146,7 +146,7 @@ useModalA11y(panel, close, { mobileOnly: false });
   border-left: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 94%, var(--bg));
   box-shadow: -1rem 0 3rem color-mix(in srgb, black 22%, transparent);
-  animation: bot-drawer-slide 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: bot-drawer-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
   outline: none;
 }
 .bot-settings-drawer.dragging {
@@ -183,8 +183,8 @@ useModalA11y(panel, close, { mobileOnly: false });
     border-radius: 1.25rem 1.25rem 0 0;
     background: color-mix(in srgb, var(--surface) 96%, var(--bg));
     box-shadow: 0 -1rem 3rem rgb(0 0 0 / 24%);
-    animation: bot-drawer-rise 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
-    transition: transform 160ms ease-out;
+    animation: bot-drawer-rise var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
+    transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   }
   .bot-settings-grabber {
     display: grid;

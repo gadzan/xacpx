@@ -119,6 +119,7 @@ const statusLabel = computed(() => {
   display: flex;
   justify-content: flex-end;
   background: color-mix(in srgb, var(--bg) 55%, transparent);
+  animation: thread-trace-fade var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .thread-trace {
   display: flex;
@@ -131,6 +132,7 @@ const statusLabel = computed(() => {
   border-left: 1px solid var(--border);
   background: var(--surface);
   box-shadow: -1rem 0 3rem color-mix(in srgb, var(--bg) 40%, transparent);
+  animation: thread-trace-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .thread-trace-bar {
   display: flex;
@@ -209,7 +211,10 @@ const statusLabel = computed(() => {
   .thread-trace-counts { order: 3; }
   .thread-trace-close { order: 4; }
 }
+@keyframes thread-trace-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes thread-trace-slide { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @media (prefers-reduced-motion: reduce) {
   .thread-trace-close { transition: none; }
+  .thread-trace-backdrop, .thread-trace { animation: none; }
 }
 </style>

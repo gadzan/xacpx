@@ -493,8 +493,8 @@ const overrideContextKey = computed(() => [
 </template>
 
 <style scoped>
-.tasks-backdrop { position: fixed; inset: 0; z-index: 69; background: color-mix(in srgb, var(--bg) 45%, transparent); backdrop-filter: blur(2px); animation: tasks-backdrop-fade 140ms ease-out; }
-.tasks-drawer { position: fixed; inset: 0 0 0 auto; z-index: 70; display: flex; width: min(100%, 30rem); flex-direction: column; overflow: hidden; border-left: 1px solid var(--border); background: var(--surface); box-shadow: -20px 0 60px rgb(0 0 0 / 22%); outline: none; }
+.tasks-backdrop { position: fixed; inset: 0; z-index: 69; background: color-mix(in srgb, var(--bg) 45%, transparent); backdrop-filter: blur(2px); animation: tasks-backdrop-fade var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)); }
+.tasks-drawer { position: fixed; inset: 0 0 0 auto; z-index: 70; display: flex; width: min(100%, 30rem); flex-direction: column; overflow: hidden; border-left: 1px solid var(--border); background: var(--surface); box-shadow: -20px 0 60px rgb(0 0 0 / 22%); outline: none; animation: tasks-drawer-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)); }
 .tasks-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border); }
 .tasks-header h2 { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--fg); font-size: 0.9375rem; }
 .tasks-header p { margin: 0.25rem 0 0; color: var(--fg-muted); font-size: 0.75rem; }
@@ -542,7 +542,8 @@ const overrideContextKey = computed(() => [
 .tasks-notice { border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg); }
 .tasks-error { color: var(--danger); font-size: 0.75rem; }
 @keyframes tasks-backdrop-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tasks-drawer-slide { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @media (prefers-reduced-motion: reduce) {
-  .tasks-backdrop { animation: none; }
+  .tasks-backdrop, .tasks-drawer { animation: none; }
 }
 </style>
