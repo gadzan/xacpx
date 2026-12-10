@@ -145,6 +145,17 @@ async function openThread(page: Page, id: string): Promise<void> {
   await expect(page.getByTestId("thread-title")).toHaveText(id === "t1" ? "Ship the release" : "Review the diff");
 }
 
+/** Desktop folds low-frequency actions into the `···` menu; the mobile sheet lists them directly. */
+async function pickAction(page: Page, testId: string): Promise<void> {
+  if (mobile()) {
+    await (await conversationActions(page)).getByTestId(testId).click();
+    return;
+  }
+  await page.getByTestId("thread-more-toggle").click();
+  await expect(page.getByTestId("thread-more-menu")).toBeVisible();
+  await page.getByTestId(testId).click();
+}
+
 test("switches to a topic, creates a new one, and shows the worktree status", async ({ page }) => {
   await mockWave3(page);
   await boot(page);
@@ -163,7 +174,7 @@ test("switches to a topic, creates a new one, and shows the worktree status", as
   await expect(page.getByTestId("thread-title")).toHaveText("New topic");
 
   await openThread(page, "t2");
-  await (await conversationActions(page)).getByTestId("thread-worktree").click();
+  await pickAction(page, "thread-worktree");
   await expect(page.getByTestId("worktree-status")).toContainText("/repo/.worktrees/t2");
   await expect(page.getByTestId("worktree-dirty")).toContainText("src/a.ts");
 });
@@ -221,14 +232,14 @@ test("opens run detail and the subagent tree, and previews delete impact", async
   await boot(page);
   await openThread(page, "t1");
 
-  await (await conversationActions(page)).getByTestId("thread-delete").click();
+  await pickAction(page, "thread-delete");
   await expect(page.getByTestId("mobile-session-details-sheet")).toHaveCount(0);
   await expect(page.getByTestId("thread-impact-dialog")).toBeVisible();
   await expect(page.getByTestId("impact-unavailable")).toBeVisible();
   await page.getByTestId("impact-cancel").click();
 
   if (mobile()) await page.getByTestId("mobile-more").focus();
-  await (await conversationActions(page)).getByTestId("thread-trace-open").click();
+  await pickAction(page, "thread-trace-open");
   const trace = page.getByTestId("trace-overlay-drawer");
   await expect(trace).toBeVisible();
   if (mobile()) await expect(trace.getByTestId("sheet-close")).toBeFocused();

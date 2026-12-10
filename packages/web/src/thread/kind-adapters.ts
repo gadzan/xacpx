@@ -66,7 +66,9 @@ export const KIND_ADAPTERS: Record<ThreadKind, ThreadKindAdapter> = {
   direct: {
     kind: "direct",
     fallbackTitle: "Bot",
-    capabilities: { ...base, policies: true, persona: true, topicDrawer: true },
+    // A 1v1 Bot has no routing/collaboration policy: memory, workspace isolation,
+    // persona and automations are all owned by BotSettingsDrawer.
+    capabilities: { ...base, persona: true, topicDrawer: true },
     composer: { placeholder: "Message this Bot…", showAttachments: true, showMentions: false },
     header: { showExecutionMachine: true, showParticipants: false, showPersona: true, showTopicDrawer: true, showStopAll: false },
   },

@@ -71,7 +71,20 @@ afterEach(() => {
   document.documentElement.lang = "en";
   window.innerWidth = 1280;
   window.history.replaceState({}, "", "/");
+  document.body.innerHTML = "";
 });
+
+/** Low-frequency and destructive actions live in the teleported `···` menu. */
+async function openMore(wrapper: ReturnType<typeof mount>): Promise<void> {
+  await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+  await nextTick();
+}
+
+function menuAction(testId: string): HTMLElement {
+  const element = document.querySelector<HTMLElement>(`[data-test="${testId}"]`);
+  if (!element) throw new Error(`missing menu action ${testId}`);
+  return element;
+}
 
 describe("thread chrome", () => {
   it("drops the duplicated session banner from a pane but keeps both banner slots", () => {
@@ -149,14 +162,23 @@ describe("thread chrome", () => {
     const wrapper = mount(ThreadPane, { props: { scope, store, autoLoad: false } });
     await flushPromises();
     const drawer = wrapper.findComponent(TraceOverlayDrawer);
-    const headerTrace = wrapper.get('[data-test="thread-trace-open"]');
 
-    await headerTrace.trigger("click");
+    await openMore(wrapper);
+    expect(menuAction("thread-trace-open").textContent).toContain("Run details");
+    menuAction("thread-trace-open").click();
+    await nextTick();
     expect(drawer.props("open")).toBe(true);
     expect(drawer.props("turnId")).toBeNull();
-    await headerTrace.trigger("click");
+    expect(wrapper.get('[data-test="thread-more-toggle"]').attributes("aria-expanded")).toBe("false");
+
+    await openMore(wrapper);
+    menuAction("thread-trace-open").click();
+    await nextTick();
     expect(drawer.props("open")).toBe(false);
-    await headerTrace.trigger("click");
+
+    await openMore(wrapper);
+    menuAction("thread-trace-open").click();
+    await nextTick();
     expect(drawer.props("open")).toBe(true);
     expect(drawer.props("turnId")).toBeNull();
 
@@ -180,22 +202,40 @@ describe("thread chrome", () => {
       },
     });
 
-    // No loud SESSION badge and no duplicated driver chip.
-    expect(wrapper.get('[data-test="thread-kind"]').isVisible()).toBe(false);
+    // No bare kind badge and no duplicated driver chip.
+    expect(wrapper.find('[data-test="thread-kind"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-driver"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-switch-trigger"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-usage"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="thread-title"]').text()).toBe("Minimal");
     // The agent is identifiable at a glance instead of as a text chip.
     expect(wrapper.get('[data-test="agent-icon"]').attributes("data-driver")).toBe("codex");
+    // A Session has no high-frequency action of its own: nothing but the `···` menu.
+    expect(wrapper.find('[data-test="thread-persona"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-members"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
 
-    await wrapper.get('[data-test="thread-clear"]').trigger("click");
-    await wrapper.get('[data-test="thread-delete"]').trigger("click");
-    await wrapper.get('[data-test="thread-archive"]').trigger("click");
-    expect(wrapper.get('[data-test="thread-clear"]').text()).toBe("");
-    expect(wrapper.get('[data-test="thread-clear"]').attributes("aria-label")).toBeTruthy();
-    expect(wrapper.get('[data-test="thread-trace-open"]').attributes("aria-label")).toBe("Run details");
-    expect(wrapper.get('[data-test="thread-trace-open"]').attributes("title")).toBe("Run details");
+    const toggle = wrapper.get('[data-test="thread-more-toggle"]');
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    expect(toggle.attributes("aria-label")).toBe("More actions");
+
+    await openMore(wrapper);
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+    expect(menuAction("thread-trace-open").textContent).toContain("Run details");
+    expect(menuAction("thread-clear").textContent).toContain("Clear context");
+    expect(menuAction("thread-archive").textContent).toContain("Archive");
+    expect(menuAction("thread-delete").textContent).toContain("Delete");
+    menuAction("thread-clear").click();
+    await nextTick();
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+
+    await openMore(wrapper);
+    menuAction("thread-delete").click();
+    await nextTick();
+    await openMore(wrapper);
+    menuAction("thread-archive").click();
+    await nextTick();
+
     expect(wrapper.emitted("clear")).toHaveLength(1);
     expect(wrapper.emitted("delete")).toHaveLength(1);
     expect(wrapper.emitted("archive")?.[0]).toEqual([true]);
@@ -217,7 +257,7 @@ describe("thread chrome", () => {
     expect(wrapper.get('[data-test="agent-icon"]').attributes("data-driver")).toBe("antigravity");
   });
 
-  it("keeps the type label for a kind the reader has to tell apart", () => {
+  it("labels a Group's high-frequency actions and folds the rest into the menu", async () => {
     const fake = fakeClient({ "plugin.topics.list": () => ({ topics: [] }) });
     const store = createThreadEngine(fake.client);
     const wrapper = mount(ThreadHeader, {
@@ -228,20 +268,24 @@ describe("thread chrome", () => {
         adapter: KIND_ADAPTERS.group,
         driver: "codex",
         locale: "en",
+        members: [
+          { id: "m1", name: "Ada", enabled: true },
+          { id: "m2", name: "Lin", enabled: true },
+        ],
       },
     });
 
-    expect(wrapper.get('[data-test="thread-kind"]').isVisible()).toBe(true);
-    expect(wrapper.get('[data-test="thread-kind"]').text()).toBe("group");
+    // No bare uppercase kind badge: the avatar stack already says what this is.
+    expect(wrapper.find('[data-test="thread-kind"]').exists()).toBe(false);
     // Bots and groups already show the agent in their avatar, so no second Agent glyph.
-    expect(wrapper.find('[data-test="agent-icon"]').exists()).toBe(false);
-    // The action row is icon-only, so a half-width pane keeps room for the title.
-    expect(wrapper.get('[data-test="thread-worktree"]').text()).toBe("");
-    expect(wrapper.get('[data-test="thread-worktree"]').attributes("aria-label")).toBe("Worktree");
-    expect(wrapper.get('[data-test="thread-worktree"]').attributes("title")).toBe("Worktree");
-    expect(wrapper.get('[data-test="thread-roundtable"]').text()).toBe("");
-    expect(wrapper.get('[data-test="thread-roundtable"]').attributes("aria-label")).toBe("Roundtable");
-    expect(wrapper.get('[data-test="thread-policy"]').attributes("aria-label")).toBe("Policy");
+    expect(wrapper.find(".thread-header-agent").exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-members"]').text()).toContain("Members 2");
+    expect(wrapper.get('[data-test="thread-policy"]').text()).toContain("Settings");
+
+    await openMore(wrapper);
+    expect(menuAction("thread-worktree").textContent).toContain("Worktree");
+    expect(menuAction("thread-roundtable").textContent).toContain("Roundtable");
+    expect(menuAction("thread-fork").textContent).toContain("Fork conversation");
   });
 
   it("keeps a single compact header row on the shared mobile breakpoint", () => {
@@ -316,8 +360,9 @@ describe("thread chrome", () => {
       .toBe("pane.header.actions");
     expect(wrapper.get("[data-plugin-slot='thread.topics'] [data-test='plugin-override']").attributes("data-name"))
       .toBe("thread.topics");
-    // Native actions are still there next to the injected ones.
-    expect(wrapper.find('[data-test="thread-fork"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-clear"]').exists()).toBe(true);
+    // Native actions are still there next to the injected ones, just folded away.
+    await openMore(wrapper);
+    expect(menuAction("thread-fork")).toBeTruthy();
+    expect(menuAction("thread-clear")).toBeTruthy();
   });
 });

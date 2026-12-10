@@ -29,6 +29,7 @@ const emit = defineEmits<{
 const MESSAGES = {
   en: {
     open: "Bot overview",
+    label: "Overview",
     title: "Bot overview",
     close: "Close",
     settings: "Open settings",
@@ -55,6 +56,7 @@ const MESSAGES = {
   },
   zh: {
     open: "伙伴速览",
+    label: "概览",
     title: "伙伴速览",
     close: "关闭",
     settings: "打开设置",
@@ -260,10 +262,12 @@ onBeforeUnmount(() => {
       :aria-expanded="open"
       @click="toggle"
     >
-      <LayoutGrid :size="16" aria-hidden="true" />
+      <LayoutGrid :size="15" aria-hidden="true" />
+      <span class="bot-glance-label">{{ text("label") }}</span>
     </button>
 
     <Teleport to="body">
+      <Transition name="bot-glance-pop">
       <section
         v-if="open"
         ref="panel"
@@ -382,17 +386,23 @@ onBeforeUnmount(() => {
             <ChevronDown :size="13" :class="{ 'is-open': showAllOutputs }" aria-hidden="true" />
           </button>
         </section>
-      </section>
+        </section>
+      </Transition>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
 .bot-glance { display: inline-flex; flex: none; }
-.bot-glance-trigger { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border: 0; border-radius: 999px; background: transparent; color: var(--fg-subtle); cursor: pointer; }
-.bot-glance-trigger:hover, .bot-glance.is-open .bot-glance-trigger { background: var(--fill-hover); color: var(--fg); }
+.bot-glance-trigger { display: inline-flex; align-items: center; gap: 0.375rem; min-height: 1.75rem; border: 1px solid var(--hairline); border-radius: 999px; background: transparent; color: var(--fg-muted); padding: 0 0.625rem; font: inherit; font-size: 0.75rem; font-weight: 550; white-space: nowrap; cursor: pointer; transition: background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.bot-glance-trigger:hover, .bot-glance.is-open .bot-glance-trigger { background: var(--fill-hover); color: var(--fg); border-color: var(--hairline-strong); }
+.bot-glance-trigger:active { transform: scale(0.97); }
 .bot-glance-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.bot-glance-panel { position: fixed; z-index: 70; display: grid; gap: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline-strong); border-radius: 0.9375rem; background: var(--glass-strong, var(--raised)); box-shadow: var(--shadow-float, 0 1rem 3rem color-mix(in srgb, var(--bg) 45%, transparent)); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); color: var(--fg); outline: none; }
+.bot-glance-label { line-height: 1; }
+.bot-glance-pop-enter-active { transition: opacity 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.bot-glance-pop-leave-active { transition: opacity 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)), transform 120ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)); }
+.bot-glance-pop-enter-from, .bot-glance-pop-leave-to { opacity: 0; transform: translateY(-4px) scale(0.96); }
+.bot-glance-panel { position: fixed; z-index: 70; display: grid; gap: 0; overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hairline-strong); border-radius: 0.9375rem; background: var(--glass-strong, var(--raised)); box-shadow: var(--shadow-float, 0 1rem 3rem color-mix(in srgb, var(--bg) 45%, transparent)); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%); color: var(--fg); outline: none; transform-origin: top right; }
 .bot-glance-head { display: flex; align-items: center; gap: 0.625rem; padding: 0.875rem 0.875rem 0.75rem; border-bottom: 1px solid var(--hairline); }
 .bot-glance-identity { display: grid; flex: 1 1 auto; gap: 0.1875rem; min-width: 0; }
 .bot-glance-identity strong { overflow: hidden; font-size: 0.9375rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -425,7 +435,14 @@ onBeforeUnmount(() => {
   .bot-glance-icon { width: 2.75rem; height: 2.75rem; }
   .bot-glance-row.is-button { min-height: 2.75rem; }
 }
+@media (pointer: coarse) {
+  .bot-glance-trigger { min-height: 2.75rem; }
+  .bot-glance-row.is-button { min-height: 2.75rem; }
+}
 @media (prefers-reduced-motion: reduce) {
   .bot-glance-fold :deep(svg) { transition: none; }
+  .bot-glance-trigger,
+  .bot-glance-pop-enter-active,
+  .bot-glance-pop-leave-active { transition: none; }
 }
 </style>
