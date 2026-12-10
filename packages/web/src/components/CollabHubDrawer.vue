@@ -566,6 +566,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
   overscroll-behavior: contain;
   padding: 1rem;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 1rem;
 }
@@ -612,9 +613,13 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
 .collab-mode-tab:active { transform: scale(0.97); }
 .collab-targets { border: 0; margin: 0; padding: 0; display: grid; min-width: 0; gap: 0.5rem; }
 .collab-targets legend { font-size: 0.6875rem; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-muted); padding: 0; }
+.collab-target-group {
+  min-width: 0;
+}
 .collab-target-group h3 { margin: 0.25rem 0 0.5rem; font-size: 0.6875rem; font-weight: 650; color: var(--fg-muted); }
 .collab-target {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 0.5rem;
   min-height: 2.25rem;

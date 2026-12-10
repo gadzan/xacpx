@@ -191,6 +191,42 @@ describe("CollabHubDrawer collaboration modes", () => {
     expect(call!.input).not.toHaveProperty("text");
     void wrapper;
   });
+
+  // Symmetric to the double-cancel case below: sending twice must work.
+  it("sends two messages in a row, keeping the peer selected and the button enabled", async () => {
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.send": () => ({ ok: true }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "First note");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.send")).toHaveLength(1);
+    // The selection survives a successful send; only the text is cleared.
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("");
+
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Second note");
+    expect((byTest("collab-hub-send") as HTMLButtonElement).disabled).toBe(false);
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    const sends = fake.calls.filter((entry) => entry.name === "plugin.collab.send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]!.input).toMatchObject({
+      sourceThreadId: "t-self",
+      targetThreadIds: ["t-bot"],
+      text: "Second note",
+    });
+    void wrapper;
+  });
 });
 
 describe("CollabHubDrawer activity stream", () => {
