@@ -954,6 +954,7 @@ function botRemoved(): void {
           :execution-instance-id="targetMachine"
           :model="pane.thread.switchTarget?.model"
           :effort="pane.thread.switchTarget?.effort"
+          :member-id="leadMemberId"
           :locale="locale"
           @apply="switchTo"
         />

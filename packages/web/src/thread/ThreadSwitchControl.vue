@@ -21,11 +21,53 @@ const props = withDefaults(defineProps<{
   executionInstanceId: string;
   model?: string;
   effort?: string;
+  memberId?: string;
   locale?: ThreadLocale | string;
   placement?: "up" | "down";
 }>(), { placement: "up" });
 
 const emit = defineEmits<{ apply: [target: ThreadSwitchTarget] }>();
+
+interface ParkedSessionRecord {
+  threadId: string;
+  memberId: string;
+  agentKey?: string;
+  agent: string;
+  driver?: string;
+  model?: string;
+  executionInstanceId?: string;
+  watermarkSeq?: number;
+  nativeResumeSupported?: boolean;
+}
+
+interface SwitchHistoryEntry {
+  id: string;
+  mode?: "native" | "delta" | "full" | string;
+  status?: string;
+  createdAt?: string | number;
+}
+
+interface SeamlessStatus {
+  threadId?: string;
+  activeEngine?: ParkedSessionRecord | null;
+  parkedSessions?: ParkedSessionRecord[];
+  recentHandoffs?: SwitchHistoryEntry[];
+}
+
+interface SeamlessPreview {
+  mode?: "native" | "delta" | "full";
+  deltaMessages?: number;
+  totalMessages?: number;
+  estimatedTokens?: number;
+  budgetCapped?: boolean;
+}
+
+const seamlessStatus = ref<SeamlessStatus | null>(null);
+const seamlessPreview = ref<SeamlessPreview | null>(null);
+const seamlessPreviewLoading = ref(false);
+let seamlessStatusEpoch = 0;
+let seamlessPreviewEpoch = 0;
+let seamlessDisposed = false;
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
 const isMobile = useIsMobile();
@@ -105,6 +147,60 @@ const triggerEffortLabel = computed(() => {
   if (!raw) return "";
   if (!zh.value) return raw;
   return EFFORT_LABELS_ZH[raw.toLowerCase()] ?? raw;
+});
+
+const parkedEngines = computed(() => (seamlessStatus.value?.parkedSessions ?? []).filter((record) =>
+  record.agent !== props.agent || (record.model ?? "") !== (props.model ?? ""),
+));
+
+/**
+ * Group threads carry one switch target per member. Without an explicit
+ * memberId the seamless backend falls back to an arbitrary member's
+ * handoff budget, so the seamless surface stays silent there.
+ */
+function seamlessEnabled(): boolean {
+  return Boolean(props.memberId) || (props.thread?.kind !== "group" && props.thread?.kind !== "topic");
+}
+
+function seamlessMemberInput(): { memberId?: string } {
+  return props.memberId ? { memberId: props.memberId } : {};
+}
+
+function seamlessModeLabel(mode?: string): string {
+  if (mode === "native") return t("seamlessModeNative");
+  if (mode === "delta") return t("seamlessModeDelta");
+  if (mode === "full") return t("seamlessModeFull");
+  return "";
+}
+
+const lastHandoffLabel = computed(() => {
+  const entry = [...(seamlessStatus.value?.recentHandoffs ?? [])].reverse().find((item) => item.mode);
+  const modeLabel = seamlessModeLabel(entry?.mode);
+  return modeLabel ? t("seamlessLastHandoff").replace("{mode}", modeLabel) : "";
+});
+
+function formatSeamlessTokens(estimated: number | undefined): string {
+  const tokens = Math.max(0, Math.round(estimated ?? 0));
+  const prefix = zh.value ? "约 " : "~";
+  if (tokens >= 1_000_000) {
+    const m = (tokens / 1_000_000).toFixed(1).replace(/\.0$/, "");
+    return `${prefix}${m}M tokens`;
+  }
+  if (tokens < 1000) return `${prefix}${tokens} tokens`;
+  const k = (tokens / 1000).toFixed(1).replace(/\.0$/, "");
+  return `${prefix}${k}k tokens`;
+}
+
+const seamlessPreviewLabel = computed(() => {
+  const preview = seamlessPreview.value;
+  if (!preview?.mode) return "";
+  const tokens = formatSeamlessTokens(preview.estimatedTokens);
+  let text = "";
+  if (preview.mode === "native") text = t("seamlessPreviewNative");
+  else if (preview.mode === "delta") text = t("seamlessPreviewDelta").replace("{count}", String(preview.deltaMessages ?? 0)).replace("{tokens}", tokens);
+  else text = t("seamlessPreviewFull").replace("{count}", String(preview.totalMessages ?? 0)).replace("{tokens}", tokens);
+  if (preview.budgetCapped) text += ` · ${t("seamlessBudgetCapped")}`;
+  return text;
 });
 const effortValues = computed(() => ["", ...efforts.value]);
 
@@ -227,7 +323,70 @@ async function loadAgents(): Promise<void> {
 function closePanel(options: { focusTrigger?: boolean } = {}): void {
   if (!open.value) return;
   open.value = false;
+  seamlessStatusEpoch += 1;
+  seamlessPreviewEpoch += 1;
   if (options.focusTrigger) trigger.value?.focus();
+}
+
+async function loadSeamlessStatus(): Promise<void> {
+  const current = ++seamlessStatusEpoch;
+  if (!seamlessEnabled()) {
+    seamlessStatus.value = null;
+    return;
+  }
+  try {
+    const result = await props.store.rpc<SeamlessStatus>("plugin.seamless_switch.status", {
+      threadId: props.scope.threadId,
+      ...seamlessMemberInput(),
+    });
+    if (seamlessDisposed || current !== seamlessStatusEpoch || !open.value) return;
+    seamlessStatus.value = result ?? null;
+  } catch {
+    // Plugin absent or disabled: the existing switch flow stays untouched.
+    if (!seamlessDisposed && current === seamlessStatusEpoch) seamlessStatus.value = null;
+  }
+}
+
+async function loadSeamlessPreview(): Promise<void> {
+  const current = ++seamlessPreviewEpoch;
+  if (!open.value || !selectedAgent.value || !changed.value || !seamlessEnabled()) {
+    seamlessPreview.value = null;
+    seamlessPreviewLoading.value = false;
+    return;
+  }
+  seamlessPreviewLoading.value = true;
+  try {
+    const result = await props.store.rpc<SeamlessPreview>("plugin.seamless_switch.preview", {
+      threadId: props.scope.threadId,
+      targetAgent: selectedAgent.value,
+      ...(selectedModel.value ? { targetModel: selectedModel.value } : {}),
+      ...seamlessMemberInput(),
+    });
+    if (seamlessDisposed || current !== seamlessPreviewEpoch || !open.value) return;
+    seamlessPreview.value = result?.mode ? result : null;
+  } catch {
+    if (!seamlessDisposed && current === seamlessPreviewEpoch) seamlessPreview.value = null;
+  } finally {
+    if (!seamlessDisposed && current === seamlessPreviewEpoch) seamlessPreviewLoading.value = false;
+  }
+}
+
+async function chooseParked(record: ParkedSessionRecord): Promise<void> {
+  const targetMachine = record.executionInstanceId || machine.value;
+  selectedEffort.value = "";
+  if (targetMachine !== machine.value) {
+    machine.value = targetMachine;
+    // Refresh the target machine's agent list first so loadAgents cannot
+    // clobber the parked selection with its first-entry fallback.
+    await loadAgents();
+  }
+  selectedAgent.value = record.agent;
+  selectedModel.value = record.model ?? "";
+  probedAgent.value = record.agent;
+  probedMachine.value = machine.value;
+  resetRuntimeFor(machine.value, record.agent);
+  void refreshRuntime();
+  void loadSeamlessPreview();
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -252,6 +411,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  seamlessDisposed = true;
+  seamlessStatusEpoch += 1;
+  seamlessPreviewEpoch += 1;
   document.removeEventListener("pointerdown", onPointerDown);
   document.removeEventListener("keydown", onKeydown);
 });
@@ -274,6 +436,8 @@ async function openPanel(): Promise<void> {
   selectedEffort.value = props.effort ?? "";
   query.value = "";
   open.value = true;
+  void loadSeamlessStatus();
+  void loadSeamlessPreview();
   if (!props.store.data.remoteInstances.length) {
     await props.store.loadRemoteInstances(true).catch(() => {});
   }
@@ -299,6 +463,7 @@ async function chooseAgent(value: string): Promise<void> {
   probedMachine.value = machine.value;
   resetRuntimeFor(machine.value, value);
   await refreshRuntime();
+  void loadSeamlessPreview();
 }
 
 function apply(): void {
@@ -316,10 +481,16 @@ function apply(): void {
 function selectModel(modelId: string): void {
   selectedModel.value = modelId;
   query.value = "";
+  void loadSeamlessPreview();
 }
 
 function selectEffort(value: string): void {
   selectedEffort.value = value;
+}
+
+function onModelUpdate(value: string): void {
+  selectedModel.value = value;
+  void loadSeamlessPreview();
 }
 </script>
 
@@ -331,7 +502,7 @@ function selectEffort(value: string): void {
       class="thread-switch-trigger"
       data-test="thread-switch-trigger"
       :aria-expanded="open"
-      :title="label"
+      :title="lastHandoffLabel ? `${label} · ${lastHandoffLabel}` : label"
       @click="openPanel"
     >
       <AgentIcon :driver="triggerDriver" :size="15" class="thread-switch-icon" />
@@ -351,6 +522,30 @@ function selectEffort(value: string): void {
       @close="closePanel()"
     >
       <div class="thread-switch-panel is-sheet thread-switch-mobile-picker" data-test="thread-switch-panel">
+        <section v-if="parkedEngines.length" class="thread-switch-parked" data-test="thread-switch-parked">
+          <div class="thread-switch-parked-head">
+            <h3>{{ t('seamlessParkedTitle') }}</h3>
+            <span>{{ t('seamlessParkedHint') }}</span>
+          </div>
+          <div class="thread-switch-parked-chips">
+            <button
+              v-for="record in parkedEngines"
+              :key="`${record.agentKey || record.agent}-${record.executionInstanceId || ''}-${record.model || ''}`"
+              type="button"
+              class="thread-switch-parked-chip"
+              :data-test="`thread-switch-parked-${record.agent}`"
+              :aria-label="`${record.agent}${record.model ? ` · ${record.model}` : ''}`"
+              @click="chooseParked(record)"
+            >
+              <AgentIcon :driver="record.driver || record.agent" :size="14" />
+              <span class="thread-switch-parked-main">
+                <strong>{{ record.agent }}</strong>
+                <small v-if="record.model">{{ record.model }}</small>
+                <small v-if="record.watermarkSeq != null">{{ t('seamlessWatermark').replace('{seq}', String(record.watermarkSeq)) }}</small>
+              </span>
+            </button>
+          </div>
+        </section>
         <div class="thread-switch-mobile-search">
           <Search :size="16" class="thread-switch-mobile-search-icon" aria-hidden="true" />
           <input
@@ -528,6 +723,8 @@ function selectEffort(value: string): void {
           />
         </section>
 
+        <p v-if="seamlessPreviewLoading" class="thread-switch-preview is-loading" data-test="thread-switch-preview-loading" role="status">{{ t('loading') }}</p>
+        <p v-else-if="seamlessPreviewLabel" class="thread-switch-preview" data-test="thread-switch-preview" role="status">{{ seamlessPreviewLabel }}</p>
         <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
         <div class="thread-switch-mobile-footer">
           <button
@@ -549,6 +746,31 @@ function selectEffort(value: string): void {
       :class="placement === 'up' ? 'is-up' : 'is-down'"
       data-test="thread-switch-panel"
     >
+      <section v-if="parkedEngines.length" class="thread-switch-parked" data-test="thread-switch-parked">
+        <div class="thread-switch-parked-head">
+          <h3>{{ t('seamlessParkedTitle') }}</h3>
+          <span>{{ t('seamlessParkedHint') }}</span>
+        </div>
+        <div class="thread-switch-parked-chips">
+          <button
+            v-for="record in parkedEngines"
+            :key="`${record.agentKey || record.agent}-${record.executionInstanceId || ''}-${record.model || ''}`"
+            type="button"
+            class="thread-switch-parked-chip"
+            :data-test="`thread-switch-parked-${record.agent}`"
+            :aria-label="`${record.agent}${record.model ? ` · ${record.model}` : ''}`"
+            @click="chooseParked(record)"
+          >
+            <AgentIcon :driver="record.driver || record.agent" :size="14" />
+            <span class="thread-switch-parked-main">
+              <strong>{{ record.agent }}</strong>
+              <small v-if="record.model">{{ record.model }}</small>
+              <small v-if="record.watermarkSeq != null">{{ t('seamlessWatermark').replace('{seq}', String(record.watermarkSeq)) }}</small>
+            </span>
+          </button>
+        </div>
+      </section>
+
       <label class="thread-switch-field">
         <span>{{ t('executionMachine') }}</span>
         <select
@@ -568,7 +790,7 @@ function selectEffort(value: string): void {
 
       <div class="thread-switch-field">
         <span>{{ t('model') }}</span>
-        <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" :refreshing="refreshing" data-test="thread-switch-model" :locale="locale" @update:model-value="selectedModel = $event" @refresh="refreshRuntime(true)" />
+        <ModelPicker :model-value="selectedModel" :models="models" :candidates="modelCandidates" :loading="loading" :refreshing="refreshing" data-test="thread-switch-model" :locale="locale" @update:model-value="onModelUpdate" @refresh="refreshRuntime(true)" />
       </div>
 
       <div class="thread-switch-field">
@@ -577,6 +799,8 @@ function selectEffort(value: string): void {
         <input v-else v-model="selectedEffort" data-test="thread-switch-effort" :placeholder="t('defaultOption')" />
       </div>
 
+      <p v-if="seamlessPreviewLoading" class="thread-switch-preview is-loading" data-test="thread-switch-preview-loading" role="status">{{ t('loading') }}</p>
+      <p v-else-if="seamlessPreviewLabel" class="thread-switch-preview" data-test="thread-switch-preview" role="status">{{ seamlessPreviewLabel }}</p>
       <p v-if="error" class="thread-switch-error" role="alert">{{ error }}</p>
       <button
         type="button"
@@ -702,6 +926,88 @@ function selectEffort(value: string): void {
   color: var(--danger);
   font-size: 0.75rem;
 }
+.thread-switch-parked {
+  display: grid;
+  min-width: 0;
+  gap: 0.375rem;
+}
+.thread-switch-parked.is-sheet .thread-switch-parked-chip,
+.thread-switch-parked-chip {
+  min-height: 2.25rem;
+}
+.thread-switch-parked-head {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.thread-switch-parked-head h3 {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.thread-switch-parked-head span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-switch-parked-chips {
+  display: flex;
+  min-width: 0;
+  gap: 0.375rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.thread-switch-parked-chips::-webkit-scrollbar { display: none; }
+.thread-switch-parked-chip {
+  display: inline-flex;
+  min-width: 0;
+  flex: none;
+  align-items: center;
+  gap: 0.375rem;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.375rem 0.625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: background-color var(--dur-fast, 140ms) var(--ease, ease), border-color var(--dur-fast, 140ms) var(--ease, ease), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-switch-parked-chip:hover { background: var(--fill-hover); }
+.thread-switch-parked-chip:active { transform: scale(0.97); }
+.thread-switch-parked-main {
+  display: grid;
+  min-width: 0;
+  text-align: left;
+}
+.thread-switch-parked-main strong,
+.thread-switch-parked-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-switch-parked-main small { color: var(--fg-muted); font-size: 0.6875rem; }
+.thread-switch-preview {
+  margin: 0;
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  color: var(--fg-muted);
+  padding: 0.5rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+.thread-switch-preview.is-loading { opacity: 0.7; }
 .thread-switch-apply {
   display: inline-flex;
   align-items: center;
@@ -737,6 +1043,26 @@ function selectEffort(value: string): void {
     width: 100%;
     min-height: 2.75rem;
     margin-top: 0.25rem;
+  }
+  .thread-switch-parked-chip { min-height: 2.75rem; }
+}
+@media (pointer: coarse) {
+  .thread-switch-trigger {
+    min-height: 2.75rem;
+  }
+  .thread-switch-panel .thread-switch-field select,
+  .thread-switch-panel .thread-switch-field input,
+  .thread-switch-panel.is-sheet .thread-switch-field select,
+  .thread-switch-panel.is-sheet .thread-switch-field input {
+    min-height: 2.75rem;
+  }
+  .thread-switch-apply {
+    min-height: 2.75rem;
+  }
+  .thread-switch-parked-chip { min-height: 2.75rem; }
+  .thread-switch-mobile-pills button,
+  .thread-switch-mobile-segments button {
+    min-height: 2.75rem;
   }
 }
 
@@ -960,5 +1286,6 @@ function selectEffort(value: string): void {
 }
 @media (prefers-reduced-motion: reduce) {
   .thread-switch-mobile-search .is-spinning { animation: none; }
+  .thread-switch-parked-chip { transition: none; }
 }
 </style>
