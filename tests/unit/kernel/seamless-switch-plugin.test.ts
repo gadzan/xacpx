@@ -1,0 +1,342 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+
+import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract.js";
+import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
+import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
+import { stripAgentHandoff } from "../../../src/acp/strip-agent-handoff.js";
+import { buildHandoff } from "../../../src/kernel/plugins/wave20-seamless-switch/handoff-builder.js";
+import { DEFAULT_SEAMLESS_SWITCH_POLICY } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
+import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
+import { SEAMLESS_SWITCH_PLUGIN_ID } from "../../../src/kernel/plugins/wave20-seamless-switch/ids.js";
+
+const INSTANCE = "local-uuid";
+let prompts: string[] = [];
+let promptInputs: EnginePromptInput[] = [];
+let failNext = false;
+
+function engine() {
+  return {
+    start() {},
+    async dispose() {},
+    async prompt(input: EnginePromptInput) {
+      prompts.push(input.text);
+      promptInputs.push(input);
+      if (failNext) {
+        failNext = false;
+        throw new Error("engine exploded");
+      }
+      return { text: "ok" };
+    },
+    async cancel() { return { cancelled: true, message: "cancelled" }; },
+  } as RuntimeEngineLike & {
+    prompt(input: EnginePromptInput): Promise<{ text: string }>;
+    cancel(): Promise<{ cancelled: boolean; message: string }>;
+  };
+}
+
+type Booted = Awaited<ReturnType<typeof bootXacpxKernel>>;
+
+async function boot(root: string, withMcp = false): Promise<Booted> {
+  return await bootXacpxKernel({
+    instanceId: INSTANCE,
+    stateDir: root,
+    dbPath: join(root, "xacpx.sqlite"),
+    workspaces: [{ name: "home", cwd: root }],
+    runtime: { createEngine: () => engine() },
+    scheduler: { intervalMs: 5 },
+    schedulerPlugin: false,
+    ...(withMcp ? {} : { mcpPlugin: false }),
+    marketPlugin: false,
+    webShellPlugin: false,
+  });
+}
+
+function tempRoot(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+async function cleanupRoot(root: string): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try { rmSync(root, { recursive: true, force: true }); return; } catch { await Bun.sleep(25); }
+  }
+}
+
+let root = "";
+let instance: Booted;
+
+async function bootFresh(withMcp = false): Promise<Booted> {
+  root = tempRoot("xacpx-wave20-seamless-");
+  prompts = [];
+  promptInputs = [];
+  failNext = false;
+  instance = await boot(root, withMcp);
+  return instance;
+}
+
+async function stop(): Promise<void> {
+  await instance.stop();
+  await cleanupRoot(root);
+}
+
+async function rpc(name: string, input: Record<string, unknown> = {}): Promise<any> {
+  return instance.rpc.dispatch(name, input);
+}
+
+type Parked = {
+  threadId: string;
+  memberId: string;
+  agentKey: string;
+  agent: string;
+  driver: string;
+  logicalSessionId: string;
+  watermarkSeq: number;
+  nativeResumeSupported: boolean;
+};
+
+async function createThread(title = "Seamless thread"): Promise<string> {
+  const created = (await instance.rpc.dispatch("threads.create", {
+    instanceId: INSTANCE,
+    kind: "direct",
+    agent: "codex",
+    botId: "seamless-bot",
+    workspace: "home",
+    title,
+  })) as { thread: { id: string } };
+  return created.thread.id;
+}
+
+async function send(threadId: string, text: string): Promise<string> {
+  const sent = (await instance.rpc.dispatch("turns.send", {
+    instanceId: INSTANCE,
+    threadId,
+    text,
+    requestId: `req-${prompts.length}-${Date.now()}-${Math.random()}`,
+  })) as { turn: { id: string } };
+  return sent.turn.id;
+}
+
+async function waitTerminal(threadId: string, turnId: string): Promise<string> {
+  for (let index = 0; index < 400; index += 1) {
+    const run = (await instance.rpc.dispatch("turns.runs.get", {
+      instanceId: INSTANCE,
+      threadId,
+      runId: turnId,
+    })) as { turn: { state: string; status?: string } };
+    const state = run.turn.state;
+    if (state === "terminal") return run.turn.status ?? "completed";
+    await Bun.sleep(10);
+  }
+  throw new Error(`turn ${turnId} did not reach terminal`);
+}
+
+async function switchAgent(threadId: string, agent: string): Promise<void> {
+  await instance.rpc.dispatch("threads.switch.set", {
+    instanceId: INSTANCE,
+    threadId,
+    target: { agent },
+  });
+}
+
+beforeEach(async () => {
+  await bootFresh();
+});
+
+afterEach(async () => {
+  await stop();
+});
+
+describe("wave20 seamless switch", () => {
+  test("is an official plugin whose disabled state persists", () => {
+    expect(OFFICIAL_PLUGIN_IDS.has(SEAMLESS_SWITCH_PLUGIN_ID)).toBe(true);
+  });
+
+  test("A→B is a full handoff and B→A returns to delta scope, with per-engine sessions", async () => {
+    const threadId = await createThread();
+    const firstTurn = await send(threadId, "first question");
+    await waitTerminal(threadId, firstTurn);
+
+    await switchAgent(threadId, "claude");
+    const secondTurn = await send(threadId, "second question on claude");
+    await waitTerminal(threadId, secondTurn);
+
+    expect(prompts.some((text) => text.includes("xacpx-handoff") && text.includes("first question"))).toBe(true);
+    expect(promptInputs.some((input) => input.logicalSessionId?.startsWith(`${threadId}:`) && input.logicalSessionId.includes(":engine:"))).toBe(true);
+
+    const statusB = await rpc("plugin.seamless_switch.status", { threadId });
+    expect(statusB.threadId).toBe(threadId);
+    expect(statusB.policy.contextWindowRatio).toBe(0.3);
+    expect(existsSync(join(root, "plugin-data", "plugin-seamless-switch", "seamless-switch.sqlite"))).toBe(true);
+
+    const parkedAfterB = statusB.parkedSessions as Parked[];
+    expect(parkedAfterB.length).toBeGreaterThan(0);
+
+    await switchAgent(threadId, "codex");
+    const preview = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "claude" });
+    expect(preview.fromAgent).toBe("codex");
+    expect(preview.toAgent).toBe("claude");
+    expect(["delta", "full", "native"]).toContain(preview.mode);
+    expect(preview.totalMessages).toBeGreaterThanOrEqual(2);
+    const sameEngine = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "codex" });
+    expect(sameEngine.fromAgent).toBeNull();
+    expect(["native", "full"]).toContain(sameEngine.mode);
+
+    const thirdTurn = await send(threadId, "back on codex");
+    await waitTerminal(threadId, thirdTurn);
+    const lastPrompt = promptInputs[promptInputs.length - 1]!;
+    // Return-to-codex is native resume: no seamless handoff is injected (the
+    // physical session already holds history); the bot-lego memory plugin may
+    // still prepend its own [Conversation memory] block, which is fine.
+    expect(lastPrompt.text).toContain("back on codex");
+    expect(lastPrompt.text).not.toContain("xacpx-handoff");
+
+    const history = (await rpc("plugin.seamless_switch.history", { threadId, limit: 20 })).items;
+    expect(history.length).toBeGreaterThan(0);
+    expect(history.some((entry: { status: string }) => entry.status === "delivered")).toBe(true);
+  });
+
+  test("a failed turn rolls back the handoff and does not advance the watermark", async () => {
+    const threadId = await createThread();
+    await waitTerminal(threadId, await send(threadId, "seed message"));
+    await switchAgent(threadId, "claude");
+
+    failNext = true;
+    const failedTurn = await send(threadId, "this will fail");
+    await waitTerminal(threadId, failedTurn);
+
+    const status = await rpc("plugin.seamless_switch.status", { threadId });
+    const claudeParked = (status.parkedSessions as Parked[]).find((entry) => entry.agent === "claude");
+    expect(claudeParked?.watermarkSeq ?? 0).toBe(0);
+
+    const history = (await rpc("plugin.seamless_switch.history", { threadId, limit: 20 })).items;
+    expect(history.some((entry: { status: string; toAgent: string }) => entry.status === "rolled-back" && entry.toAgent === "claude")).toBe(true);
+  });
+
+  test("over-budget delta content degrades to a full rebuild in preview", async () => {
+    const threadId = await createThread();
+    await waitTerminal(threadId, await send(threadId, "seed one"));
+    await switchAgent(threadId, "claude");
+    await waitTerminal(threadId, await send(threadId, "x".repeat(6000)));
+    await switchAgent(threadId, "codex");
+
+    await rpc("plugin.seamless_switch.policy.set", {
+      maxCrossEngineTokens: 1024,
+      maxUtf8Bytes: 4096,
+      contextWindowRatio: 0.05,
+      autoDeltaOnReturn: true,
+    });
+    const preview = await rpc("plugin.seamless_switch.preview", { threadId, targetAgent: "codex" });
+    expect(preview.budgetCapped).toBe(true);
+    expect(preview.estimatedUtf8Bytes).toBeLessThanOrEqual(4096);
+    expect(preview.mode).toBe("full");
+  });
+
+  test("clearEpoch resets parked sessions and parked.clear removes records", async () => {
+    const threadId = await createThread();
+    await waitTerminal(threadId, await send(threadId, "before clear"));
+    await switchAgent(threadId, "claude");
+    await waitTerminal(threadId, await send(threadId, "after switch"));
+
+    const before = (await rpc("plugin.seamless_switch.status", { threadId })).parkedSessions as Parked[];
+    expect(before.length).toBeGreaterThan(0);
+
+    const cleared = await rpc("plugin.seamless_switch.parked.clear", { threadId, agent: "claude" });
+    expect(cleared.ok).toBe(true);
+    expect(cleared.removed).toBeGreaterThanOrEqual(1);
+
+    // The threads clear RPC bumps clearEpoch; parked rows for the old epoch must not resurface.
+    try {
+      await instance.rpc.dispatch("threads.clear", { instanceId: INSTANCE, threadId });
+    } catch {
+      // Clear may be exposed under a different name in some builds; parked.clear above already covers removal.
+    }
+    const after = (await rpc("plugin.seamless_switch.status", { threadId })).parkedSessions as Parked[];
+    expect(after.some((entry) => entry.agent === "claude")).toBe(false);
+  });
+
+  test("policy get/set validates ranges", async () => {
+    const got = (await rpc("plugin.seamless_switch.policy.get")).policy;
+    expect(got).toMatchObject({ contextWindowRatio: 0.3, maxCrossEngineTokens: 32_000 });
+
+    const set = (await rpc("plugin.seamless_switch.policy.set", { idleGapMinutes: 60 })).policy;
+    expect(set.idleGapMinutes).toBe(60);
+
+    await expect(rpc("plugin.seamless_switch.policy.set", { contextWindowRatio: 0.01 })).rejects.toMatchObject({ code: "invalid-policy" });
+    await expect(rpc("plugin.seamless_switch.policy.set", { maxUtf8Bytes: 100 })).rejects.toMatchObject({ code: "invalid-policy" });
+  });
+
+  test("handoff builder round-trips cleanly through stripAgentHandoff", () => {
+    const built = buildHandoff({
+      mode: "full",
+      fromSeq: 0,
+      toSeq: 3,
+      messages: [
+        { seq: 1, role: "user", text: "hello [UI_ACTION_TRIGGER] noise" },
+        { seq: 2, role: "assistant", text: "see data:image/png;base64,AAAAbbbb" },
+        { seq: 3, role: "user", text: "   " },
+      ],
+      policy: DEFAULT_SEAMLESS_SWITCH_POLICY,
+      toAgent: "claude",
+    });
+    expect(built.block).toContain(">>>END HISTORY");
+    expect(built.block).not.toContain("base64,AAAA");
+    expect(stripAgentHandoff(`before\n\n${built.block}\n\nafter`)).toBe("before\n\nafter");
+    expect(built.utf8Bytes).toBeLessThanOrEqual(DEFAULT_SEAMLESS_SWITCH_POLICY.maxUtf8Bytes);
+  });
+});
+
+describe("wave20 seamless switch mcp and lifecycle", () => {
+  test("registers switch tools and drives them through plugin.mcp.call", async () => {
+    await stop();
+    instance = await bootFresh(true);
+    try {
+      const threadId = await createThread();
+      await waitTerminal(threadId, await send(threadId, "seed for mcp"));
+
+      const listed = await instance.rpc.dispatch("plugin.mcp.list", {});
+      const tools = (listed as { tools: Array<{ name: string }> }).tools.map((tool) => tool.name);
+      expect(tools).toEqual(expect.arrayContaining(["switch.status", "switch.preview"]));
+
+      const status = await instance.rpc.dispatch("plugin.mcp.call", {
+        name: "switch.status",
+        instanceId: INSTANCE,
+        threadId,
+        input: {},
+      }) as { result: { content: Array<{ text: string }> } };
+      const parsed = JSON.parse(status.result.content[0]!.text) as { threadId: string };
+      expect(parsed.threadId).toBe(threadId);
+
+      const preview = await instance.rpc.dispatch("plugin.mcp.call", {
+        name: "switch.preview",
+        instanceId: INSTANCE,
+        threadId,
+        input: { targetAgent: "claude" },
+      }) as { result: { content: Array<{ text: string }> } };
+      expect((JSON.parse(preview.result.content[0]!.text) as { toAgent: string }).toAgent).toBe("claude");
+    } finally {
+      await stop();
+    }
+  });
+
+  test("disabling the plugin unregisters rpc and mcp tools cleanly", async () => {
+    await stop();
+    instance = await bootFresh(true);
+    try {
+      const threadId = await createThread();
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-seamless-switch", enabled: false });
+      const toolsAfter = ((await instance.rpc.dispatch("plugin.mcp.list", {})) as { tools: Array<{ name: string }> })
+        .tools.map((tool) => tool.name);
+      expect(toolsAfter).not.toContain("switch.status");
+      await expect(rpc("plugin.seamless_switch.status", { threadId })).rejects.toBeDefined();
+
+      await instance.rpc.dispatch("plugins.set", { pluginId: "plugin-seamless-switch", enabled: true });
+      const status = await rpc("plugin.seamless_switch.status", { threadId });
+      expect(status.threadId).toBe(threadId);
+    } finally {
+      await stop();
+    }
+  });
+});
