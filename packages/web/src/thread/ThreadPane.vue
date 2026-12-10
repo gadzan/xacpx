@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { Lock, Monitor } from "lucide-vue-next";
+import { computed, defineComponent, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { Lock, Monitor, X } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
-import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
+import type { JsonValue, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
@@ -36,9 +36,10 @@ import type { AvatarMember } from "../components/GroupAvatarStack.vue";
 import BotSettingsDrawer from "../components/BotSettingsDrawer.vue";
 import BotRemovalDialog from "../components/BotRemovalDialog.vue";
 import BotEmptyState from "../components/BotEmptyState.vue";
-import GroupMemberPanel from "../components/GroupMemberPanel.vue";
 import GroupSettingsDrawer from "../components/GroupSettingsDrawer.vue";
 import RoundStrip from "../components/RoundStrip.vue";
+import { modalLayers, navigateBack } from "../lib/mobile-back";
+import { useModalA11y } from "../lib/use-modal-a11y";
 
 const props = defineProps<{
   scope: ThreadScope;
@@ -84,6 +85,8 @@ const usageAnchor = ref<{ top: number; left: number; width: number; height: numb
 const usageTrigger = ref<HTMLElement | null>(null);
 
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
+const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const { t: i18nT } = useI18n();
 
 const pane = computed(() => store.pane(props.scope));
@@ -119,13 +122,44 @@ const composerMembers = computed(() => (pane.value?.members ?? []).map((member) 
   };
 }));
 const timelineEvents = computed(() => pane.value?.events ?? []);
-const parentBotDisabled = computed(() => {
+/** Real parent kind for a Topic, resolved once per parent. The sidebar lists
+ *  are paginated, so a Group parent outside the loaded page must not be
+ *  guessed from the topic's own members. */
+const resolvedParentKind = shallowRef<ThreadKind | null>(null);
+const resolvedParentId = shallowRef<string | null>(null);
+const parentThread = computed(() => {
   const parentId = pane.value?.thread?.kind === "topic" ? pane.value.thread.parentThreadId : undefined;
-  if (!parentId) return false;
-  const parent = store.threadsForKinds(props.scope.instanceId, ["direct", "group"])
+  if (!parentId) return null;
+  const listed = store.threadsForKinds(props.scope.instanceId, ["direct", "group"])
     .find((thread) => thread.id === parentId);
+  if (listed) return listed;
+  const cached = store.pane({ instanceId: props.scope.instanceId, threadId: parentId })?.thread;
+  if (cached) return cached;
+  return resolvedParentKind.value && resolvedParentId.value === parentId
+    ? ({ id: parentId, kind: resolvedParentKind.value } as Thread)
+    : null;
+});
+/** A Topic inherits the group surface only when it really belongs to a Group:
+ *  a Bot sub-topic has no members, no roundtable and no routing policy. While
+ *  the parent kind is still unknown the Topic is treated as group-like so the
+ *  parent resolves and its members load — the header only offers the entry
+ *  once the parent is known to be a Group. */
+const groupLike = computed(() => {
+  if (kind.value === "group") return true;
+  if (kind.value !== "topic") return false;
+  if (parentThread.value) return parentThread.value.kind === "group";
+  return true;
+});
+const parentResolved = computed(() => kind.value !== "topic"
+  || !pane.value?.thread?.parentThreadId
+  || parentThread.value !== null);
+const isGroupTopic = computed(() => kind.value === "topic" && parentThread.value?.kind === "group");
+/** The shared drawer serves a plain Group too, under the same condition. */
+const groupDrawerVisible = computed(() => kind.value === "group" || isGroupTopic.value);
+const parentBotDisabled = computed(() => {
+  const parent = parentThread.value;
   if (!parent) return false;
-  return botDisabled(parent, store.pane({ instanceId: props.scope.instanceId, threadId: parentId })?.events ?? []);
+  return botDisabled(parent, store.pane({ instanceId: props.scope.instanceId, threadId: parent.id })?.events ?? []);
 });
 const botDisabledState = computed(() => Boolean(pane.value?.thread && (
   ((kind.value === "direct" || kind.value === "group") && botDisabled(pane.value.thread, pane.value.events))
@@ -300,15 +334,51 @@ async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
   if (props.autoLoad === false) return;
   await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
+  // A Topic's parent kind decides whether the group surfaces exist; resolving
+  // it before the extras keeps a cold-open Group Topic from losing them.
+  await resolveParentKind();
   if (pane.value?.thread) {
     const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
     rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
   }
   const extras: Promise<unknown>[] = [store.loadInteractions(props.scope), store.loadQueue(props.scope)];
-  if (adapter.value.capabilities.participants) extras.push(store.loadMembers(props.scope));
-  if (adapter.value.capabilities.policies) extras.push(store.loadPolicy(props.scope));
+  if (adapter.value.capabilities.participants && groupLike.value) extras.push(store.loadMembers(props.scope));
+  if (adapter.value.capabilities.policies && groupLike.value) extras.push(store.loadPolicy(props.scope));
   await Promise.allSettled(extras);
 }
+
+const parentResolution = shallowRef<Promise<unknown> | null>(null);
+let parentResolvedFor: string | null = null;
+const resolveParentKind = async (): Promise<void> => {
+  const thread = pane.value?.thread;
+  if (!thread || thread.kind !== "topic" || !thread.parentThreadId) return;
+  const parentId = thread.parentThreadId;
+  if (parentResolvedFor === parentId && parentThread.value) return;
+  if (parentThread.value) {
+    parentResolvedFor = parentId;
+    return;
+  }
+  if (!parentResolution.value) {
+    parentResolution.value = store.loadThread({ instanceId: props.scope.instanceId, threadId: parentId });
+  }
+  try {
+    const parent = await parentResolution.value as Thread;
+    if (pane.value?.thread?.parentThreadId !== parentId) return;
+    parentResolvedFor = parentId;
+    resolvedParentId.value = parentId;
+    resolvedParentKind.value = parent.kind;
+    // The parent is known now; load this Topic's roster and policy when it
+    // turns out to belong to a Group.
+    if (parent.kind === "group") {
+      void store.loadMembers(props.scope).catch(() => {});
+      void store.loadPolicy(props.scope).catch(() => {});
+    }
+  } catch {
+    // A missing parent simply keeps the Topic's own (group) loading path.
+  } finally {
+    parentResolution.value = null;
+  }
+};
 
 onMounted(() => {
   // The active transcript owns scrolling. Add the mobile prelude before its first
@@ -328,6 +398,7 @@ onMounted(() => {
     void store.loadQueue(props.scope).catch(() => {});
   });
   void refresh();
+  void resolveParentKind();
 });
 onBeforeUnmount(() => {
   unsubscribeEvents?.();
@@ -340,17 +411,18 @@ watch(
     if (previous) store.closePane({ instanceId: previous[0]!, threadId: previous[1]! });
     groupSettingsView.value = null;
     showPersona.value = false;
-    showWorktree.value = false;
+    closeWorktree();
     showRemoval.value = false;
     store.openPane(props.scope);
     showTrace.value = false;
     showFork.value = false;
     showImpact.value = false;
     showSubagents.value = false;
-    showWorktree.value = false;
+    closeWorktree();
     permissionPending.value = null;
     permissionEpoch += 1;
     void refresh();
+    void resolveParentKind();
   },
 );
 
@@ -513,9 +585,82 @@ function togglePersona(): void {
   showPersona.value = !showPersona.value;
 }
 
-function togglePolicy(focus: "policy" | "roundtable"): void {
-  groupSettingsView.value = groupSettingsView.value === focus ? null : focus;
+/** Group surfaces live in the shared drawer; they open once the parent is
+ *  known to be a Group (see resolveParentKind). */
+function openGroupView(view: "members" | "policy" | "roundtable"): void {
+  if (!isGroupTopic.value && kind.value !== "group") return;
+  groupSettingsView.value = groupSettingsView.value === view ? null : view;
 }
+
+const worktreePanel = ref<HTMLElement | null>(null);
+const worktreeDragY = ref(0);
+const worktreeDragging = ref(false);
+let worktreeStartY = 0;
+let worktreeClosed = false;
+
+/** CSS custom property the mobile sheet's inline transform is driven from. */
+const worktreeDragStyle = computed(() => worktreeDragY.value
+  ? { "--thread-worktree-drag-y": `${worktreeDragY.value}px` } as Record<string, string>
+  : undefined);
+
+/** The entrance keyframes and the sheet gesture share an animated property
+ *  in their past lives; with `backwards` fill the gesture's own transform
+ *  channel is what a finger writes, so it moves 1:1 from the first frame. */
+const worktreeGestured = ref(false);
+
+function openWorktree(): void {
+  worktreeClosed = false;
+  worktreeGestured.value = false;
+  showWorktree.value = true;
+}
+function closeWorktree(): void {
+  if (worktreeClosed) return;
+  worktreeClosed = true;
+  showWorktree.value = false;
+  worktreeGestured.value = false;
+}
+
+function dismissWorktree(): void {
+  if (worktreeClosed) return;
+  // A child dialog sits above this drawer and owns the top layer; its own scrim
+  // handles dismissal, so an outside click must not tear down both at once.
+  if (modalLayers.value[modalLayers.value.length - 1]?.close !== closeWorktree) return;
+  navigateBack();
+}
+
+function worktreePointerDown(event: PointerEvent): void {
+  if (event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
+  worktreeStartY = event.clientY;
+  worktreeDragY.value = 0;
+  worktreeGestured.value = true;
+  worktreeDragging.value = true;
+  (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
+}
+
+function worktreePointerMove(event: PointerEvent): void {
+  if (!worktreeDragging.value || event.isPrimary === false) return;
+  worktreeDragY.value = Math.max(0, event.clientY - worktreeStartY);
+}
+
+function worktreePointerUp(): void {
+  if (!worktreeDragging.value) return;
+  worktreeDragging.value = false;
+  const dragged = worktreeDragY.value;
+  worktreeDragY.value = 0;
+  if (dragged > 88) dismissWorktree();
+}
+
+function worktreePointerCancel(): void {
+  worktreeDragging.value = false;
+  worktreeDragY.value = 0;
+}
+
+const WorktreeA11y = defineComponent({
+  setup() {
+    useModalA11y(worktreePanel, closeWorktree, { mobileOnly: false });
+    return () => null;
+  },
+});
 
 async function leaveMobileDetails(run: () => void): Promise<void> {
   emit("close-mobile-details");
@@ -525,33 +670,19 @@ async function leaveMobileDetails(run: () => void): Promise<void> {
 }
 
 function openMobileConversationAction(action: MobileConversationAction): void {
-  void leaveMobileDetails(async () => {
+  void leaveMobileDetails(() => {
     switch (action) {
       case "trace": openTrace(); return;
       case "fork": openFork(); return;
       case "clear": openImpact("clear"); return;
       case "archive": void archive(pane.value?.thread?.status !== "archived"); return;
       case "delete": openImpact("delete"); return;
-      case "members":
-        groupSettingsView.value = groupSettingsView.value === "members" ? null : "members";
-        if (kind.value === "group") return;
-        break;
-      case "policy":
-        togglePolicy("policy");
-        if (kind.value === "group") return;
-        break;
+      case "members": openGroupView("members"); return;
+      case "policy": openGroupView("policy"); return;
       case "persona": togglePersona(); return;
-      case "worktree": showWorktree.value = !showWorktree.value; break;
-      case "roundtable":
-        togglePolicy("roundtable");
-        if (kind.value === "group") return;
-        break;
+      case "worktree": openWorktree(); return;
+      case "roundtable": openGroupView("roundtable"); return;
     }
-    // Inline panels (worktree, Topic members, non-group policy fallback) live in the
-    // scrollport. Reveal them even when opened from the bottom of a long conversation.
-    await nextTick();
-    const panel = action === "roundtable" ? "policy" : action;
-    mobilePrelude.value?.querySelector(`[data-test="thread-${panel}-panel"]`)?.scrollIntoView({ block: "start" });
   });
 }
 
@@ -586,6 +717,8 @@ function botRemoved(): void {
       :switch-error="switchError"
       :usage="usage"
       :usage-source="usageSource"
+      :group-topic="isGroupTopic"
+      :group-unknown="kind === 'topic' && !parentResolved"
       @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
@@ -594,11 +727,11 @@ function botRemoved(): void {
       @clear="openImpact('clear')"
       @delete="openImpact('delete')"
       @open="emit('open', $event)"
-      @members="groupSettingsView = groupSettingsView === 'members' ? null : 'members'"
-      @policy="togglePolicy('policy')"
+      @members="openGroupView('members')"
+      @policy="openGroupView('policy')"
       @persona="togglePersona"
-      @worktree="showWorktree = !showWorktree"
-      @roundtable="togglePolicy('roundtable')"
+      @worktree="openWorktree"
+      @roundtable="openGroupView('roundtable')"
       @trace="openTrace()"
       :locale="locale"
     />
@@ -617,6 +750,8 @@ function botRemoved(): void {
       :usage-source="usageSource"
       :inbox-count="inboxCount ?? 0"
       :can-create="canCreate"
+      :group-topic="isGroupTopic"
+      :group-unknown="kind === 'topic' && !parentResolved"
       :locale="locale"
       @close="emit('close-mobile-details')"
       @conversation="openMobileConversationAction"
@@ -629,19 +764,23 @@ function botRemoved(): void {
     </p>
     <PluginSlot name="pane.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
     <PluginSlot name="thread.banner" :context="{ scope, thread: pane?.thread ?? undefined }" />
-    <aside v-if="forkOrigin" class="thread-pane-handoff" data-test="thread-fork-origin">
-      <p>{{ t('forkSource') }} <strong>{{ forkOrigin.title }}</strong></p>
-      <button type="button" data-test="thread-fork-return" @click="emit('open', forkOrigin.scope)">{{ t('forkReturnSource') }}</button>
-    </aside>
-    <PendingSwitchStrip
-      v-if="pendingSwitchTarget"
-      :target="pendingSwitchTarget"
-      :revision="pane?.thread?.revision ?? 0"
-      :busy="Boolean(pane?.switchPending)"
-      :owner-instance-id="scope.instanceId"
-      :instance-name="(id) => store.instanceNameFor(id)"
-      @cancel="cancelSwitch"
-    />
+    <Transition name="thread-fade">
+      <aside v-if="forkOrigin" class="thread-pane-handoff" data-test="thread-fork-origin">
+        <p>{{ t('forkSource') }} <strong>{{ forkOrigin.title }}</strong></p>
+        <button type="button" data-test="thread-fork-return" @click="emit('open', forkOrigin.scope)">{{ t('forkReturnSource') }}</button>
+      </aside>
+    </Transition>
+    <Transition name="thread-fade">
+      <PendingSwitchStrip
+        v-if="pendingSwitchTarget"
+        :target="pendingSwitchTarget"
+        :revision="pane?.thread?.revision ?? 0"
+        :busy="Boolean(pane?.switchPending)"
+        :owner-instance-id="scope.instanceId"
+        :instance-name="(id) => store.instanceNameFor(id)"
+        @cancel="cancelSwitch"
+      />
+    </Transition>
     <RoundStrip
       v-if="kind === 'group' && pane?.thread"
       :scope="scope"
@@ -659,30 +798,28 @@ function botRemoved(): void {
       @mention="mentionMember"
       @inspect="inspectMember"
     />
-    <UsagePopover
-      v-if="showUsage && usage"
-      :usage="usage"
-      :source="usageSource"
-      :anchor="usageAnchor"
-      :trigger="usageTrigger"
-      :locale="locale"
-      @dismiss="showUsage = false"
-    />
-    <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
-      {{ composerError }}
-    </p>
-    <p v-else-if="pane?.timelineError" class="thread-pane-error" role="alert" data-test="thread-timeline-error">
-      {{ pane.timelineError }}
-    </p>
-
-    <aside v-if="showWorktree" class="thread-pane-panel" data-test="thread-worktree-panel">
-      <PluginSlot name="thread.worktree" :context="{ scope, thread: pane?.thread ?? undefined, store }">
-        <ConversationWorktreePanel :store="store" :scope="scope" :thread="pane?.thread ?? null" :locale="locale" />
-      </PluginSlot>
-    </aside>
+    <Transition name="thread-fade">
+      <UsagePopover
+        v-if="showUsage && usage"
+        :usage="usage"
+        :source="usageSource"
+        :anchor="usageAnchor"
+        :trigger="usageTrigger"
+        :locale="locale"
+        @dismiss="showUsage = false"
+      />
+    </Transition>
+    <Transition name="thread-fade">
+      <p v-if="composerError" class="thread-pane-error" role="alert" data-test="thread-pane-error">
+        {{ composerError }}
+      </p>
+      <p v-else-if="pane?.timelineError" class="thread-pane-error" role="alert" data-test="thread-timeline-error">
+        {{ pane.timelineError }}
+      </p>
+    </Transition>
 
     <GroupSettingsDrawer
-      v-if="groupSettingsView && pane?.thread && kind === 'group'"
+      v-if="groupSettingsView && pane?.thread && groupDrawerVisible"
       :scope="scope"
       :store="store"
       :thread="pane.thread"
@@ -692,26 +829,6 @@ function botRemoved(): void {
       :view="groupSettingsView"
       @close="groupSettingsView = null"
     />
-    <GroupMemberPanel
-      v-else-if="groupSettingsView === 'members' && pane?.thread && kind === 'topic'"
-      :scope="scope"
-      :store="store"
-      :thread="pane.thread"
-      :events="pane.events"
-      :locale="locale"
-      @close="groupSettingsView = null"
-    />
-    <aside v-else-if="(groupSettingsView === 'policy' || groupSettingsView === 'roundtable') && pane?.thread" class="thread-pane-panel" data-test="thread-policy-panel">
-      <h2>{{ t('policy') }}</h2>
-      <p v-if="!pane.policy" class="thread-pane-muted">No policy loaded.</p>
-      <dl v-else>
-        <dt>{{ t('routing') }}</dt><dd>{{ pane.policy.routing }}</dd>
-        <dt>{{ t('collaboration') }}</dt><dd>{{ pane.policy.collaboration }}</dd>
-        <dt>{{ t('memory') }}</dt><dd>{{ pane.policy.memory }}</dd>
-        <dt>{{ t('isolation') }}</dt><dd>{{ pane.policy.isolation }}</dd>
-      </dl>
-      <button type="button" class="thread-persona-save" @click="groupSettingsView = null">{{ t('cancel') }}</button>
-    </aside>
 
     <BotEmptyState
       v-if="botEmpty && pane?.thread"
@@ -888,6 +1005,50 @@ function botRemoved(): void {
       @removed="botRemoved"
     />
 
+    <Teleport to="body">
+      <template v-if="showWorktree">
+        <div class="thread-worktree-backdrop" data-test="thread-worktree-backdrop" @click="dismissWorktree" />
+        <WorktreeA11y />
+        <section
+          ref="worktreePanel"
+          class="thread-worktree-drawer"
+          :class="{ dragging: worktreeDragging, 'worktree-gestured': worktreeGestured }"
+          :style="worktreeDragStyle"
+          data-test="thread-worktree-panel"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="t('worktree')"
+          tabindex="-1"
+        >
+          <div
+            class="thread-worktree-grabber"
+            data-test="thread-worktree-grabber"
+            aria-hidden="true"
+            @pointerdown="worktreePointerDown"
+            @pointermove="worktreePointerMove"
+            @pointerup="worktreePointerUp"
+            @pointercancel="worktreePointerCancel"
+          ><span /></div>
+          <header class="thread-worktree-head">
+            <h2>{{ t('worktree') }}</h2>
+            <button
+              type="button"
+              class="thread-worktree-close"
+              data-test="thread-worktree-close"
+              :aria-label="copy('Close', '关闭')"
+              :title="copy('Close', '关闭')"
+              @click="dismissWorktree"
+            ><X :size="16" aria-hidden="true" /></button>
+          </header>
+          <div class="thread-worktree-body">
+            <PluginSlot name="thread.worktree" :context="{ scope, thread: pane?.thread ?? undefined, store }">
+              <ConversationWorktreePanel :store="store" :scope="scope" :thread="pane?.thread ?? null" :locale="locale" />
+            </PluginSlot>
+          </div>
+        </section>
+      </template>
+    </Teleport>
+
     <TraceOverlayDrawer
       :open="showTrace"
       :store="store"
@@ -1030,73 +1191,6 @@ function botRemoved(): void {
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   font-size: 0.8125rem;
 }
-.thread-persona-form {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
-}
-.thread-persona-form .thread-field {
-  display: grid;
-  gap: 0.375rem;
-  color: var(--fg-muted);
-  font-size: 0.75rem;
-}
-.thread-persona-form input,
-.thread-persona-form textarea {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--bg);
-  color: var(--fg);
-  padding: 0.5rem 0.625rem;
-  font: inherit;
-}
-.thread-persona-save {
-  justify-self: start;
-  min-height: 2rem;
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  background: var(--surface);
-  color: var(--fg);
-  padding: 0 0.75rem;
-  font: inherit;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-.thread-persona-save:hover {
-  border-color: var(--accent);
-}
-.thread-pane-panel {
-  border-bottom: 1px solid var(--border);
-  padding: 0.5rem 1rem;
-  font-size: 0.8125rem;
-}
-.thread-pane-panel h2 {
-  margin: 0 0 0.25rem;
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--fg-muted);
-}
-.thread-pane-panel ul,
-.thread-pane-panel dl {
-  margin: 0;
-}
-.thread-pane-panel dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.125rem 0.5rem;
-}
-.thread-pane-panel dt {
-  color: var(--fg-muted);
-}
-.thread-pane-panel dd {
-  margin: 0;
-}
-.thread-pane-muted {
-  margin: 0;
-  color: var(--fg-muted);
-}
 .thread-pane-handoff {
   display: flex;
   flex-wrap: wrap;
@@ -1120,5 +1214,161 @@ function botRemoved(): void {
   font-size: 0.6875rem;
   font-weight: 600;
   cursor: pointer;
+}
+.thread-fade-enter-active,
+.thread-fade-leave-active {
+  transition: opacity 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform 160ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-fade-enter-from,
+.thread-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+.thread-worktree-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+  backdrop-filter: blur(2px);
+  animation: thread-worktree-fade var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+.thread-worktree-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 71;
+  display: flex;
+  flex-direction: column;
+  width: min(34rem, 92vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 94%, var(--bg));
+  box-shadow: -1rem 0 3rem color-mix(in srgb, black 22%, transparent);
+  outline: none;
+  transform: translateY(var(--thread-worktree-drag-y, 0px));
+  /* The only channel a finger writes; with `backwards` fill the entrance no
+     longer overrides it once the sheet has arrived. */
+  transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  animation: thread-worktree-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)) backwards;
+}
+/* While a finger is down the drawer follows it exactly; after the first
+   gesture this class keeps the entrance from replaying on release — the
+   sheet only springs back through the transform transition above. */
+.thread-worktree-drawer.dragging {
+  transition: none;
+}
+.thread-worktree-drawer.worktree-gestured {
+  animation: none;
+}
+.thread-worktree-grabber {
+  display: none;
+}
+.thread-worktree-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.75rem 0.625rem 1rem;
+  border-bottom: 1px solid var(--hairline);
+}
+.thread-worktree-head h2 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.thread-worktree-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 140ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-worktree-close:hover {
+  background: var(--fill-hover);
+  color: var(--fg);
+}
+.thread-worktree-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.thread-worktree-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0.875rem 1rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
+}
+@media (max-width: 639px) {
+  .thread-worktree-backdrop {
+    background: color-mix(in srgb, var(--bg) 58%, transparent);
+    backdrop-filter: blur(4px);
+  }
+  .thread-worktree-drawer {
+    inset: auto 0 0;
+    width: 100%;
+    height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 8px));
+    max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 8px));
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    border-radius: 1.25rem 1.25rem 0 0;
+    box-shadow: 0 -1rem 3rem rgb(0 0 0 / 24%);
+    animation-name: thread-worktree-rise;
+  }
+  .thread-worktree-grabber {
+    display: grid;
+    flex: none;
+    place-items: center;
+    height: 1.375rem;
+    touch-action: none;
+    cursor: grab;
+  }
+  .thread-worktree-grabber span {
+    width: 2.25rem;
+    height: 0.3125rem;
+    border-radius: 999px;
+    background: var(--border);
+  }
+  .thread-worktree-close {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+@media (pointer: coarse) {
+  .thread-worktree-close {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+}
+@keyframes thread-worktree-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes thread-worktree-slide {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes thread-worktree-rise {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-fade-enter-active,
+  .thread-fade-leave-active,
+  .thread-worktree-backdrop,
+  .thread-worktree-drawer,
+  .thread-worktree-close {
+    animation: none;
+    transition: none;
+  }
 }
 </style>

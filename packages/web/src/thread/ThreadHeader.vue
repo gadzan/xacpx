@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, inject } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Archive, GitBranch, GitFork, MessagesSquare, RotateCcw, Shield, Sparkles, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, GitBranch, GitFork, MessagesSquare, MoreHorizontal, RotateCcw, Settings2, Trash2, Users } from "lucide-vue-next";
 import AgentIcon from "../components/AgentIcon.vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -12,6 +12,7 @@ import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
+import { modalLayers, navigateBack, pushModal } from "../lib/mobile-back";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import BotAvatar from "../components/BotAvatar.vue";
 import BotGlancePopover from "../components/BotGlancePopover.vue";
@@ -37,6 +38,10 @@ const props = defineProps<{
   usageSource?: UsageSource;
   locale?: ThreadLocale | string;
   mobileChrome?: boolean;
+  /** Only a Topic whose parent is a Group carries group members / roundtable. */
+  groupTopic?: boolean;
+  /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
+  groupUnknown?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -59,22 +64,187 @@ const emit = defineEmits<{
 
 const pluginHost = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const adapter = computed(() => pluginHost?.adapterFor(props.thread?.kind ?? props.adapter.kind) ?? props.adapter);
+const kind = computed(() => adapter.value.kind);
 const title = computed(() => props.thread?.title || adapter.value.fallbackTitle);
 const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.locale));
+const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
+const copy = (en: string, zhText: string) => (zh.value ? zhText : en);
 const archived = computed(() => props.thread?.status === "archived");
 const targetAgent = computed(() => props.thread?.switchTarget?.agent ?? props.thread?.executionDriver ?? "");
 const targetMachine = computed(() => props.thread?.executionInstanceId ?? props.scope.instanceId);
 const machineName = computed(() => displayInstanceName(props.store, targetMachine.value));
-const showTopics = computed(() => adapter.value.kind === "direct" || adapter.value.kind === "group" || adapter.value.kind === "topic");
-// A plain Session is the default thing this workbench opens, so its kind label is noise.
-// Keep it only for a kind whose type the reader actually has to tell apart.
-const showKindLabel = computed(() => adapter.value.kind !== "session");
+const showTopics = computed(() => kind.value === "direct" || kind.value === "group" || kind.value === "topic");
+// The avatar already says what this is. Only a Topic needs a word, and it is a soft
+// localized label — never a bare uppercase kind constant.
+const isTopic = computed(() => kind.value === "topic");
+const kindLabel = computed(() => copy("Topic", "话题"));
+const groupLike = computed(() => kind.value === "group" || (kind.value === "topic" && props.groupTopic === true));
+/** While a Topic's parent kind is being resolved, its group entry points stay
+ *  hidden instead of flashing Members/Roundtable for a Bot sub-topic. */
+const groupEntryVisible = computed(() => groupLike.value && !props.groupUnknown);
+const memberCount = computed(() => props.members?.length ?? 0);
+const showPersona = computed(() => kind.value === "direct" && adapter.value.capabilities.persona);
+const showMembers = computed(() => groupEntryVisible.value && adapter.value.capabilities.participants);
+const showPolicy = computed(() => kind.value === "group" && adapter.value.capabilities.policies);
+/** A Topic leaves membership to its Group parent, so it never claims a stale count. */
+const membersLabel = computed(() => kind.value === "topic"
+  ? copy("Members", "成员")
+  : copy(`Members ${memberCount.value}`, `成员 ${memberCount.value}`));
 const agentDriver = computed(() => {
   const explicit = (props.driver ?? "").trim();
   return explicit || props.store.driverForThread(props.thread, props.scope.instanceId) || "";
 });
-const canDelete = computed(() => adapter.value.kind === "topic" || adapter.value.kind === "session");
+const canDelete = computed(() => kind.value === "topic" || kind.value === "session");
 const { t: i18nT } = useI18n();
+
+interface MenuItem {
+  id: string;
+  testId: string;
+  label: string;
+  icon: Component;
+  /** Marks the one irreversible action so it is the only red row at rest. */
+  destructive?: boolean;
+  run: () => void;
+}
+
+const toolItems = computed<MenuItem[]>(() => {
+  const items: MenuItem[] = [
+    { id: "trace", testId: "thread-trace-open", label: copy("Run details", "运行详情"), icon: Activity, run: () => emit("trace") },
+  ];
+  if (adapter.value.capabilities.worktree) {
+    items.push({ id: "worktree", testId: "thread-worktree", label: copy("Worktree", "工作树"), icon: GitBranch, run: () => emit("worktree") });
+  }
+  if (groupEntryVisible.value && adapter.value.capabilities.roundtable) {
+    items.push({ id: "roundtable", testId: "thread-roundtable", label: copy("Roundtable", "圆桌讨论"), icon: MessagesSquare, run: () => emit("roundtable") });
+  }
+  if (adapter.value.capabilities.fork) {
+    items.push({ id: "fork", testId: "thread-fork", label: copy("Fork conversation", "分叉会话"), icon: GitFork, run: () => emit("fork") });
+  }
+  return items;
+});
+const dangerItems = computed<MenuItem[]>(() => {
+  const items: MenuItem[] = [
+    { id: "clear", testId: "thread-clear", label: copy("Clear context", "清空上下文"), icon: RotateCcw, run: () => emit("clear") },
+    {
+      id: "archive",
+      testId: "thread-archive",
+      label: archived.value ? copy("Unarchive", "取消归档") : copy("Archive", "归档会话"),
+      icon: archived.value ? ArchiveRestore : Archive,
+      run: () => emit("archive", !archived.value),
+    },
+  ];
+  if (canDelete.value) {
+    items.push({ id: "delete", testId: "thread-delete", label: copy("Delete", "删除会话"), icon: Trash2, destructive: true, run: () => emit("delete") });
+  }
+  return items;
+});
+
+const moreTrigger = ref<HTMLElement | null>(null);
+const moreMenu = ref<HTMLElement | null>(null);
+const moreOpen = ref(false);
+let unregisterMore: (() => void) | null = null;
+const moreStyle = reactive({ top: "0px", left: "0px", width: "240px" });
+
+function placeMore(): void {
+  const anchor = moreTrigger.value;
+  if (!anchor || !moreOpen.value) return;
+  const rect = anchor.getBoundingClientRect();
+  const margin = 12;
+  const width = Math.min(240, Math.max(0, window.innerWidth - margin * 2));
+  const height = moreMenu.value?.offsetHeight ?? 0;
+  const left = Math.min(Math.max(margin, rect.right - width), Math.max(margin, window.innerWidth - width - margin));
+  const below = rect.bottom + 6;
+  const above = rect.top - height - 6;
+  const top = below + height > window.innerHeight - margin && above > margin
+    ? above
+    : Math.min(below, Math.max(margin, window.innerHeight - height - margin));
+  moreStyle.width = `${width}px`;
+  moreStyle.left = `${left}px`;
+  moreStyle.top = `${top}px`;
+}
+
+function openMore(): void {
+  moreOpen.value = true;
+  void nextTick(() => {
+    placeMore();
+    moreMenu.value?.querySelector<HTMLElement>("button")?.focus();
+  });
+}
+
+function closeMore(returnFocus = false): void {
+  if (!moreOpen.value) return;
+  moreOpen.value = false;
+  if (returnFocus) moreTrigger.value?.focus();
+}
+
+function toggleMore(): void {
+  if (moreOpen.value) closeMore();
+  else openMore();
+}
+
+function runMore(item: MenuItem): void {
+  // Hand focus back to the toggle first: overlays opened from here capture
+  // document.activeElement as their restore target, and the menu row that
+  // would otherwise be captured is about to unmount.
+  closeMore();
+  moreTrigger.value?.focus();
+  item.run();
+}
+
+function onMoreOutside(event: PointerEvent): void {
+  if (!moreOpen.value) return;
+  const target = event.target;
+  if (!(target instanceof Node)) return;
+  if (moreTrigger.value?.contains(target) || moreMenu.value?.contains(target)) return;
+  closeMore();
+}
+
+function onMoreKeydown(event: KeyboardEvent): void {
+  if (!moreOpen.value || event.key !== "Escape" || event.isComposing) return;
+  // A floating layer above this menu (command palette, a dialog) owns
+  // Escape first; only claim it when this menu is the topmost surface.
+  const top = modalLayers.value[modalLayers.value.length - 1];
+  if (top && top.id !== "thread-more-menu") return;
+  event.preventDefault();
+  event.stopPropagation();
+  const layer = modalLayers.value[modalLayers.value.length - 1];
+  if (layer?.id === "thread-more-menu") navigateBack();
+  else closeMore(true);
+}
+
+function onMoreViewport(event?: Event): void {
+  if (!moreOpen.value) return;
+  if (event?.type === "scroll" && event.target instanceof Node && moreMenu.value?.contains(event.target)) return;
+  placeMore();
+}
+
+/** Registers this menu in the shared layer stack so Escape ordering stays
+ *  honest: a layer above the menu receives Escape before the menu does. */
+watch(moreOpen, (open) => {
+  if (open) {
+    unregisterMore = pushModal({ id: "thread-more-menu", close: () => closeMore(true) });
+  } else {
+    unregisterMore?.();
+    unregisterMore = null;
+  }
+}, { flush: "post" });
+
+watch(() => props.scope.threadId, () => closeMore());
+
+onMounted(() => {
+  document.addEventListener("pointerdown", onMoreOutside);
+  document.addEventListener("keydown", onMoreKeydown, true);
+  window.addEventListener("resize", onMoreViewport);
+  window.addEventListener("scroll", onMoreViewport, true);
+});
+onBeforeUnmount(() => {
+  unregisterMore?.();
+  unregisterMore = null;
+  document.removeEventListener("pointerdown", onMoreOutside);
+  document.removeEventListener("keydown", onMoreKeydown, true);
+  window.removeEventListener("resize", onMoreViewport);
+  window.removeEventListener("scroll", onMoreViewport, true);
+});
 
 const overrideContext = computed(() => ({
   scope: props.scope,
@@ -93,6 +263,8 @@ const overrideContext = computed(() => ({
   usageSource: props.usageSource,
   archived: archived.value,
   canDelete: canDelete.value,
+  groupTopic: groupLike.value,
+  groupUnknown: props.groupUnknown ?? false,
   switchTarget: (target: ThreadSwitchTarget) => emit("switch", target),
   cancelSwitch: (revision: number) => emit("cancelSwitch", revision),
   setArchived: (value: boolean) => emit("archive", value),
@@ -130,6 +302,7 @@ const overrideContextKey = computed(() => [
   props.usage?.contextTokens,
   props.usage?.contextWindow,
   props.usageSource,
+  groupLike.value,
 ].join("|"));
 </script>
 
@@ -141,11 +314,27 @@ const overrideContextKey = computed(() => [
   <header v-else class="thread-header" data-test="thread-header">
     <div class="thread-header-main">
       <div class="thread-header-title">
-        <BotAvatar v-if="adapter.kind === 'direct'" :avatar="avatar ?? (thread ? avatarForThread(thread) : undefined)" :driver="driver" :name="title" :size="36" static class="thread-header-avatar" />
-        <GroupAvatarStack v-else-if="adapter.kind === 'group' || adapter.kind === 'topic'" :bots="members ?? []" :size="36" :name="title" :total-count="members?.length ?? 0" :disabled-count="members?.filter((member) => member.enabled === false).length ?? 0" class="thread-header-avatar" />
-        <span v-show="showKindLabel" class="thread-header-kind" data-test="thread-kind">{{ adapter.kind }}</span>
+        <BotAvatar
+          v-if="kind === 'direct' || (kind === 'topic' && !groupLike)"
+          :avatar="avatar ?? (thread ? avatarForThread(thread) : undefined)"
+          :driver="driver"
+          :name="title"
+          :size="36"
+          static
+          class="thread-header-avatar"
+        />
+        <GroupAvatarStack
+          v-else-if="groupLike"
+          :bots="members ?? []"
+          :size="36"
+          :name="title"
+          :total-count="memberCount"
+          :disabled-count="members?.filter((member) => member.enabled === false).length ?? 0"
+          class="thread-header-avatar"
+        />
+        <span v-if="isTopic" class="thread-header-kind" data-test="thread-kind">{{ kindLabel }}</span>
         <AgentIcon
-          v-if="adapter.kind === 'session' && agentDriver"
+          v-if="kind === 'session' && agentDriver"
           :driver="agentDriver"
           :size="18"
           :title="agentDriver"
@@ -158,102 +347,59 @@ const overrideContextKey = computed(() => [
 
       <div class="thread-header-actions">
         <div class="thread-header-tools">
-        <BotGlancePopover
-          v-if="adapter.kind === 'direct' && thread"
-          :scope="scope"
-          :store="store"
-          :thread="thread"
-          :avatar="avatar ?? avatarForThread(thread)"
-          :driver="driver"
-          :bot-disabled="botDisabled"
-          :locale="locale"
-          @open="emit('open', $event)"
-          @persona="emit('persona')"
-          @topic="emit('topic')"
-        />
-        <button
-          v-if="adapter.capabilities.persona"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-persona"
-          :aria-label="t('persona')"
-          :title="t('persona')"
-          @click="emit('persona')"
-        ><Sparkles :size="16" /></button>
-        <button
-          v-if="adapter.capabilities.worktree"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-worktree"
-          :aria-label="t('worktree')"
-          :title="t('worktree')"
-          @click="emit('worktree')"
-        ><GitBranch :size="16" /></button>
-        <button
-          v-if="adapter.capabilities.roundtable"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-roundtable"
-          :aria-label="t('collaborationRoundtable')"
-          :title="t('collaborationRoundtable')"
-          @click="emit('roundtable')"
-        ><MessagesSquare :size="16" /></button>
-        <button
-          v-if="adapter.capabilities.participants"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-members"
-          :aria-label="t('participants')"
-          @click="emit('members')"
-        ><Users :size="16" /></button>
-        <button
-          v-if="adapter.capabilities.policies"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-policy"
-          :aria-label="t('policy')"
-          :title="t('policy')"
-          @click="emit('policy')"
-        ><Shield :size="16" /></button>
-        <button
-          type="button"
-          class="thread-header-button"
-          data-test="thread-trace-open"
-          :aria-label="t('traceDetail')"
-          :title="t('traceDetail')"
-          @click="emit('trace')"
-        ><Activity :size="16" /></button>
-        <button
-          v-if="adapter.capabilities.fork"
-          type="button"
-          class="thread-header-button"
-          data-test="thread-fork"
-          :aria-label="t('forkThread')"
-          @click="emit('fork')"
-        ><GitFork :size="16" /></button>
-        <button
-          type="button"
-          class="thread-header-button"
-          data-test="thread-clear"
-          :aria-label="t('clearContext')"
-          @click="emit('clear')"
-        ><RotateCcw :size="16" /></button>
-        <button
-          v-if="canDelete"
-          type="button"
-          class="thread-header-button is-danger"
-          data-test="thread-delete"
-          :aria-label="t('deleteThread')"
-          @click="emit('delete')"
-        ><Trash2 :size="16" /></button>
-        <button
-          type="button"
-          class="thread-header-button"
-          data-test="thread-archive"
-          :aria-label="archived ? 'Unarchive thread' : 'Archive thread'"
-          @click="emit('archive', !archived)"
-        ><Archive :size="16" /></button>
-        <PluginSlot name="pane.header.actions" :context="{ scope, thread: thread ?? undefined }" />
+          <BotGlancePopover
+            v-if="kind === 'direct' && thread"
+            :scope="scope"
+            :store="store"
+            :thread="thread"
+            :avatar="avatar ?? avatarForThread(thread)"
+            :driver="driver"
+            :bot-disabled="botDisabled"
+            :locale="locale"
+            @open="emit('open', $event)"
+            @persona="emit('persona')"
+            @topic="emit('topic')"
+          />
+          <button
+            v-if="showPersona"
+            type="button"
+            class="thread-header-pill"
+            data-test="thread-persona"
+            :aria-label="copy('Bot settings', 'Bot 设置')"
+            :title="copy('Bot settings', 'Bot 设置')"
+            @click="emit('persona')"
+          ><Settings2 :size="15" aria-hidden="true" /><span>{{ copy("Settings", "设置") }}</span></button>
+          <button
+            v-if="showMembers"
+            type="button"
+            class="thread-header-pill"
+            data-test="thread-members"
+            :aria-label="membersLabel"
+            :title="membersLabel"
+            @click="emit('members')"
+          ><Users :size="15" aria-hidden="true" /><span>{{ membersLabel }}</span></button>
+          <button
+            v-if="showPolicy"
+            type="button"
+            class="thread-header-pill"
+            data-test="thread-policy"
+            :aria-label="copy('Group settings', '群设置')"
+            :title="copy('Group settings', '群设置')"
+            @click="emit('policy')"
+          ><Settings2 :size="15" aria-hidden="true" /><span>{{ copy("Settings", "设置") }}</span></button>
+          <button
+            ref="moreTrigger"
+            type="button"
+            class="thread-header-button thread-more-toggle"
+            :class="{ 'is-active': moreOpen }"
+            data-test="thread-more-toggle"
+            aria-haspopup="menu"
+            :aria-expanded="moreOpen"
+            :aria-label="copy('More actions', '更多操作')"
+            :title="copy('More actions', '更多操作')"
+            @click="toggleMore"
+          ><MoreHorizontal :size="16" aria-hidden="true" /></button>
+          <PluginSlot name="pane.header.actions" :context="{ scope, thread: thread ?? undefined }" />
         </div>
       </div>
     </div>
@@ -270,6 +416,53 @@ const overrideContextKey = computed(() => [
     </p>
   </header>
   </PluginSlot>
+
+  <Teleport to="body">
+    <Transition name="thread-menu">
+      <div
+        v-if="moreOpen"
+        ref="moreMenu"
+        class="thread-more-menu"
+        role="menu"
+        :aria-label="copy('More actions', '更多操作')"
+        :style="moreStyle"
+        data-test="thread-more-menu"
+      >
+        <div class="thread-more-section">
+          <p class="thread-more-title">{{ copy("View & tools", "查看与工具") }}</p>
+          <button
+            v-for="item in toolItems"
+            :key="item.id"
+            type="button"
+            role="menuitem"
+            class="thread-more-item"
+            :data-test="item.testId"
+            @click="runMore(item)"
+          >
+            <component :is="item.icon" :size="15" aria-hidden="true" />
+            <span>{{ item.label }}</span>
+          </button>
+        </div>
+        <div class="thread-more-divider" role="separator" />
+        <div class="thread-more-section is-danger">
+          <p class="thread-more-title">{{ copy("Changes or deletes data", "会改变或删除数据") }}</p>
+          <button
+            v-for="item in dangerItems"
+            :key="item.id"
+            type="button"
+            role="menuitem"
+            class="thread-more-item is-danger"
+            :class="{ 'is-destructive': item.destructive }"
+            :data-test="item.testId"
+            @click="runMore(item)"
+          >
+            <component :is="item.icon" :size="15" aria-hidden="true" />
+            <span>{{ item.label }}</span>
+          </button>
+        </div>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -313,14 +506,13 @@ const overrideContextKey = computed(() => [
   --avatar-ring: var(--raised);
 }
 .thread-header-kind {
+  flex: none;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
   color: var(--fg-muted);
-  padding: 0.0625rem 0.375rem;
-  font-size: 0.625rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding: 0.0625rem 0.4375rem;
+  font-size: 0.6875rem;
+  font-weight: 550;
 }
 .thread-header-agent {
   color: var(--fg-muted);
@@ -366,9 +558,10 @@ const overrideContextKey = computed(() => [
   font: inherit;
   font-size: 0.8125rem;
   cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+  transition: color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
-.thread-header-button:hover {
+.thread-header-button:hover,
+.thread-header-button.is-active {
   color: var(--fg);
   background: var(--fill-hover);
 }
@@ -377,9 +570,117 @@ const overrideContextKey = computed(() => [
   outline-offset: 1px;
   color: var(--fg);
 }
-.thread-header-button.is-danger:hover {
-  color: var(--danger);
+.thread-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.75rem;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0 0.625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-header-pill:hover {
+  color: var(--fg);
+  background: var(--fill-hover);
+  border-color: var(--hairline-strong);
+}
+.thread-header-pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  color: var(--fg);
+}
+.thread-header-pill:active,
+.thread-header-button:active {
+  transform: scale(0.97);
+}
+.thread-more-menu {
+  position: fixed;
+  z-index: 72;
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.375rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--raised) 92%, var(--surface));
+  box-shadow: var(--shadow-pop, var(--shadow-float, 0 1rem 3rem color-mix(in srgb, var(--bg) 45%, transparent)));
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  color: var(--fg);
+  transform-origin: top right;
+}
+.thread-more-section {
+  display: grid;
+  gap: 0.0625rem;
+}
+.thread-more-title {
+  margin: 0;
+  padding: 0.25rem 0.5rem 0.1875rem;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.thread-more-divider {
+  height: 1px;
+  margin: 0.125rem 0.25rem;
+  background: var(--hairline);
+}
+.thread-more-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.25rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg);
+  padding: 0 0.5rem;
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 120ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-more-item > svg {
+  flex: none;
+}
+.thread-more-item:hover {
+  background: var(--fill-hover);
+}
+.thread-more-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.thread-more-item.is-danger:hover {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+/* Only the irreversible action wears the danger colour at rest; the rest tint on hover. */
+.thread-more-item.is-destructive {
+  color: var(--danger);
+}
+.thread-more-item.is-destructive:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.thread-menu-enter-active {
+  transition: opacity 140ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform 140ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-menu-leave-active {
+  transition: opacity 110ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)), transform 110ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1));
+}
+.thread-menu-enter-from,
+.thread-menu-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.96);
 }
 .thread-header-topics {
   display: flex;
@@ -433,6 +734,7 @@ const overrideContextKey = computed(() => [
     flex: 1 1 auto;
     min-width: 0;
     align-items: center;
+    gap: 0.25rem;
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
@@ -451,9 +753,30 @@ const overrideContextKey = computed(() => [
   .thread-header-topics :deep(.topic-switcher-trigger) {
     max-width: 100%;
   }
-  .thread-header-button {
+  .thread-header-button,
+  .thread-header-pill {
     min-width: 2rem;
     min-height: 2rem;
+    flex: none;
+  }
+}
+@media (pointer: coarse) {
+  .thread-header-button,
+  .thread-header-pill {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  .thread-more-item {
+    min-height: 2.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-header-button,
+  .thread-header-pill,
+  .thread-more-item,
+  .thread-menu-enter-active,
+  .thread-menu-leave-active {
+    transition: none;
   }
 }
 </style>

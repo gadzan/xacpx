@@ -1,5 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { describe, expect, it } from "vitest";
 import ThreadHeader from "../thread/ThreadHeader.vue";
 import ThreadPane from "../thread/ThreadPane.vue";
@@ -74,12 +74,17 @@ describe("Wave 3B plugin slots", () => {
       props: { scope, store, autoLoad: false, locale: "en" },
       global: { provide: { [PLUGIN_UI_HOST_KEY]: host(["thread.worktree"]) } },
     });
-    await wrapper.get("[data-test='thread-worktree']").trigger("click");
+    await wrapper.get("[data-test='thread-more-toggle']").trigger("click");
+    await nextTick();
+    (document.querySelector("[data-test='thread-worktree']") as HTMLElement).click();
     await flushPromises();
 
-    expect(wrapper.get("[data-plugin-slot='thread.worktree'] [data-test='plugin-override']").attributes("data-name"))
+    // The worktree surface is a body-level drawer now, so the override lives there too.
+    expect(document.querySelector("[data-test='thread-worktree-panel']")).not.toBeNull();
+    expect(document.querySelector("[data-plugin-slot='thread.worktree'] [data-test='plugin-override']")?.getAttribute("data-name"))
       .toBe("thread.worktree");
-    expect(wrapper.get("[data-test='conversation-worktree-panel']").isVisible()).toBe(false);
+    const native = document.querySelector("[data-plugin-slot='thread.worktree'] .plugin-slot-native") as HTMLElement;
+    expect(native.style.display).toBe("none");
   });
 
   it("lets an override replace the trace detail content", async () => {

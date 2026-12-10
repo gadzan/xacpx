@@ -21,7 +21,7 @@ describe("thread kind adapters", () => {
     expect(Object.keys(KIND_ADAPTERS)).toEqual(["session", "direct", "group", "topic"]);
     expect(adapterFor("session").capabilities.participants).toBe(false);
     expect(adapterFor("direct").capabilities.persona).toBe(true);
-    expect(adapterFor("direct").capabilities.policies).toBe(true);
+    expect(adapterFor("direct").capabilities.policies).toBe(false);
     expect(adapterFor("group").capabilities.roundtable).toBe(true);
     expect(adapterFor("group").capabilities.mentions).toBe(true);
     expect(adapterFor("group").capabilities.stopAll).toBe(true);
@@ -161,7 +161,7 @@ describe("ThreadTimeline", () => {
 });
 
 describe("ThreadHeader", () => {
-  it("shows session actions without group-only controls", () => {
+  it("shows session actions without group-only controls", async () => {
     const wrapper = mount(ThreadHeader, {
       props: {
         scope: { instanceId: "i1", threadId: "t1" },
@@ -170,14 +170,17 @@ describe("ThreadHeader", () => {
         adapter: adapterFor("session"),
       },
     });
-    expect(wrapper.get('[data-test="thread-kind"]').text()).toBe("session");
+    expect(wrapper.find('[data-test="thread-kind"]').exists()).toBe(false);
     expect(wrapper.get('[data-test="thread-title"]').text()).toBe("Minimal");
     expect(wrapper.find('[data-test="thread-members"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="thread-fork"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    await nextTick();
+    expect(document.querySelector('[data-test="thread-fork"]')).not.toBeNull();
+    wrapper.unmount();
   });
 
-  it("shows group participants and policy controls", () => {
+  it("shows group participants and policy controls", async () => {
     const wrapper = mount(ThreadHeader, {
       props: {
         scope: { instanceId: "i1", threadId: "t1" },
@@ -186,14 +189,17 @@ describe("ThreadHeader", () => {
         adapter: adapterFor("group"),
       },
     });
-    expect(wrapper.find('[data-test="thread-members"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="thread-roundtable"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-members"]').text()).toContain("Members 0");
+    expect(wrapper.get('[data-test="thread-policy"]').text()).toContain("Settings");
     expect(wrapper.find('[data-test="group-avatar-stack"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    await nextTick();
+    expect(document.querySelector('[data-test="thread-worktree"]')).not.toBeNull();
+    expect(document.querySelector('[data-test="thread-roundtable"]')).not.toBeNull();
+    wrapper.unmount();
   });
 
-  it("shows direct persona and the topic switcher for Bot panes", () => {
+  it("shows direct persona and the topic switcher for Bot panes", async () => {
     const fake = fakeClient({ "plugin.topics.list": () => ({ topics: [] }) });
     const wrapper = mount(ThreadHeader, {
       props: {
@@ -203,11 +209,17 @@ describe("ThreadHeader", () => {
         adapter: adapterFor("direct"),
       },
     });
-    expect(wrapper.find('[data-test="thread-persona"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-persona"]').text()).toContain("Settings");
     expect(wrapper.find('[data-test="topic-switcher"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-worktree"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="thread-delete"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-kind"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="bot-avatar"]').exists()).toBe(true);
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    await nextTick();
+    expect(document.querySelector('[data-test="thread-delete"]')).toBeNull();
+    expect(document.querySelector('[data-test="thread-worktree"]')).toBeNull();
+    wrapper.unmount();
   });
 });
 
@@ -413,7 +425,9 @@ describe("ThreadPane", () => {
       props: { scope, store, autoLoad: false },
       attachTo: document.body,
     });
-    await wrapper.get('[data-test="thread-trace-open"]').trigger("click");
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    await nextTick();
+    (document.querySelector('[data-test="thread-trace-open"]') as HTMLElement).click();
     await flushPromises();
 
     expect(fake.calls.find((entry) => entry.name === "plugin.trace.runDetail")?.input).toMatchObject({
@@ -516,7 +530,7 @@ describe("ThreadPane", () => {
     expect(wrapper.find('[data-test="topic-new"]').exists()).toBe(false);
   });
 
-  it("loads the Direct policy panel without fetching participants", async () => {
+  it("never loads or shows a policy for a Direct Bot", async () => {
     const fake = fakeClient({
       "threads.get": () => ({ thread: makeThread({ id: "t-direct", kind: "direct", title: "My Bot" }) }),
       "threads.events.list": () => ({ items: [] }),
@@ -534,9 +548,9 @@ describe("ThreadPane", () => {
     await flushPromises();
     await flushPromises();
 
-    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(true);
-    await wrapper.get('[data-test="thread-policy"]').trigger("click");
-    expect(wrapper.get('[data-test="thread-policy-panel"]').text()).toContain("on");
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-policy-panel"]').exists()).toBe(false);
+    expect(fake.calls.filter((call) => call.name === "policies.get")).toHaveLength(0);
     expect(fake.calls.filter((call) => call.name === "participants.list")).toHaveLength(0);
   });
 });

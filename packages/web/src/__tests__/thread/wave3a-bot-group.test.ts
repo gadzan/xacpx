@@ -522,21 +522,52 @@ describe("ThreadPane Bot empty state", () => {
     expect(wrapper.find('[data-test="bot-empty-state"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="bot-starters"]').text()).toContain("Introduce yourself");
   });
-  it("opens the member panel from a Topic header", async () => {
-    const topic = makeThread({ id: "t1", kind: "topic", title: "Topic", workspaceId: "w1", profileId: "pf-1" });
-    const member = makeMember("t1", { id: "m1", profileId: "pf-1" });
+  it("opens the shared group drawer from a Group Topic header", async () => {
+    const members = [
+      makeMember("t1", { id: "m1", profileId: "pf-1" }),
+      makeMember("t1", { id: "m2", profileId: "pf-2" }),
+    ];
+    const parent = makeThread({ id: "group-1", kind: "group", title: "Review crew", workspaceId: "w1" });
     const { store } = engineWith({
-      "participants.list": () => ({ members: [member] }),
+      "threads.get": (input: unknown) => {
+        const threadId = (input as { threadId?: string }).threadId;
+        return { thread: threadId === "group-1" ? parent : makeThread({ id: "t1", kind: "topic", title: "Topic", workspaceId: "w1", profileId: "pf-1", parentThreadId: "group-1" }) };
+      },
+      "participants.list": () => ({ members }),
     });
     const pane = store.ensurePane(scope);
-    pane.thread = topic;
+    pane.thread = makeThread({ id: "t1", kind: "topic", title: "Topic", workspaceId: "w1", profileId: "pf-1", parentThreadId: "group-1" });
+    pane.members = members;
     pane.timelineLoaded = true;
     pane.nextSeq = 0;
     const wrapper = track(mount(ThreadPane, { props: { scope, store, autoLoad: false } }));
     await flushPromises();
+    await flushPromises();
     await wrapper.get('[data-test="thread-members"]').trigger("click");
     await flushPromises();
-    expect(wrapper.find('[data-test="thread-members-panel"]').exists()).toBe(true);
+    // A Group Topic uses the same drawer as a Group — never an inline panel.
+    expect(document.querySelector('[data-test="group-settings-drawer"]')).not.toBeNull();
+    expect(wrapper.find('[data-test="thread-policy-panel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-members-panel"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("hides every group surface for a Bot sub-topic", async () => {
+    const members = [makeMember("t1", { id: "m1", profileId: "pf-1" })];
+    const { store } = engineWith({ "participants.list": () => ({ members }) });
+    const pane = store.ensurePane(scope);
+    pane.thread = makeThread({ id: "t1", kind: "topic", parentThreadId: "bot-1", title: "Topic", workspaceId: "w1" });
+    pane.members = members;
+    pane.timelineLoaded = true;
+    const wrapper = track(mount(ThreadPane, { props: { scope, store, autoLoad: false } }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-members"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-policy"]').exists()).toBe(false);
+    await wrapper.get('[data-test="thread-more-toggle"]').trigger("click");
+    await nextTick();
+    expect(document.querySelector('[data-test="thread-roundtable"]')).toBeNull();
+    expect(document.querySelector('[data-test="group-settings-drawer"]')).toBeNull();
+    wrapper.unmount();
   });
 });
 

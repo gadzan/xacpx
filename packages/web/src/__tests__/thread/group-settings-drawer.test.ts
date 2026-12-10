@@ -254,7 +254,7 @@ describe("GroupSettingsDrawer", () => {
     expect(okBtn).not.toBeNull();
   });
 
-  it("scrolls remaining inline panels (worktree and Topic members) into view when opened from mobile details", async () => {
+  it("opens the worktree as a drawer from mobile details instead of scrolling an inline panel", async () => {
     const topic = makeThread({ id: "t-topic", kind: "topic", title: "Subtopic", parentThreadId: "t1" });
     const fake = fakeClient({
       "threads.get": () => ({ thread: topic, members: [makeMember("m1", { role: "member", profileId: "pf-1" })], policy: makePolicy() }),
@@ -286,17 +286,17 @@ describe("GroupSettingsDrawer", () => {
     }));
     await flushPromises();
 
-    // Open worktree from mobile details -> still inline and scrolled into view
+    // A Bot sub-topic has no group surfaces to offer in the first place.
+    const sheet = document.body.querySelector('[data-test="mobile-session-details-sheet"]');
+    expect(sheet?.querySelector('[data-test="thread-members"]')).toBeNull();
+    expect(sheet?.querySelector('[data-test="thread-policy"]')).toBeNull();
+    expect(sheet?.querySelector('[data-test="thread-roundtable"]')).toBeNull();
+
+    // Worktree is a body-level drawer now, so nothing is scrolled into view inline.
     document.body.querySelector<HTMLButtonElement>('[data-test="mobile-session-details-sheet"] [data-test="thread-worktree"]')?.click();
     await flushPromises();
-    expect(wrapper.find('[data-test="thread-worktree-panel"]').exists()).toBe(true);
-    expect(scrollSpy).toHaveBeenCalled();
-
-    // Open Topic members from mobile details -> still inline and scrolled into view
-    scrollSpy.mockClear();
-    document.body.querySelector<HTMLButtonElement>('[data-test="mobile-session-details-sheet"] [data-test="thread-members"]')?.click();
-    await flushPromises();
-    expect(wrapper.find('[data-test="thread-members-panel"]').exists()).toBe(true);
-    expect(scrollSpy).toHaveBeenCalled();
+    expect(document.body.querySelector('[data-test="thread-worktree-panel"]')).not.toBeNull();
+    expect(wrapper.find(".thread-pane-panel").exists()).toBe(false);
+    expect(scrollSpy).not.toHaveBeenCalled();
   });
 });

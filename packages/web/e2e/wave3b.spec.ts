@@ -22,6 +22,7 @@ function topicThread(id: string, title: string) {
   };
 }
 
+/** Worktree payloads so the sheet can be opened and dragged like a real user. */
 async function mockWave3(page: Page): Promise<void> {
   await page.route((url) => new URL(url).pathname === "/api/rpc", async (route) => {
     const body = JSON.parse(route.request().postData() ?? "{}") as { name?: string; input?: Record<string, unknown> };
@@ -145,6 +146,17 @@ async function openThread(page: Page, id: string): Promise<void> {
   await expect(page.getByTestId("thread-title")).toHaveText(id === "t1" ? "Ship the release" : "Review the diff");
 }
 
+/** Desktop folds low-frequency actions into the `···` menu; the mobile sheet lists them directly. */
+async function pickAction(page: Page, testId: string): Promise<void> {
+  if (mobile()) {
+    await (await conversationActions(page)).getByTestId(testId).click();
+    return;
+  }
+  await page.getByTestId("thread-more-toggle").click();
+  await expect(page.getByTestId("thread-more-menu")).toBeVisible();
+  await page.getByTestId(testId).click();
+}
+
 test("switches to a topic, creates a new one, and shows the worktree status", async ({ page }) => {
   await mockWave3(page);
   await boot(page);
@@ -163,9 +175,70 @@ test("switches to a topic, creates a new one, and shows the worktree status", as
   await expect(page.getByTestId("thread-title")).toHaveText("New topic");
 
   await openThread(page, "t2");
-  await (await conversationActions(page)).getByTestId("thread-worktree").click();
+  await pickAction(page, "thread-worktree");
   await expect(page.getByTestId("worktree-status")).toContainText("/repo/.worktrees/t2");
   await expect(page.getByTestId("worktree-dirty")).toContainText("src/a.ts");
+});
+
+test("drags the mobile worktree sheet by the grabber and springs back below the threshold", async ({ page }) => {
+  test.skip(!mobile(), "touch sheet gesture");
+  await mockWave3(page);
+  await boot(page);
+  await openThread(page, "t2");
+  await pickAction(page, "thread-worktree");
+  const panel = page.getByTestId("thread-worktree-panel");
+  await expect(panel).toBeVisible();
+  // Let the entrance finish so `before` is the resting top, not the flying sheet.
+  await page.waitForTimeout(400);
+
+  const grabber = page.getByTestId("thread-worktree-grabber");
+  const box = await grabber.boundingBox();
+  expect(box).not.toBeNull();
+  const cx = box!.x + box!.width / 2;
+  const cy = box!.y + box!.height / 2;
+
+  // Dispatch the same pointer sequence a finger produces on the way down.
+  /** Real rendered displacement of the panel top edge for a given drag depth. */
+  const dragBy = async (dy: number): Promise<number> => {
+    const before = (await panel.boundingBox())!.y;
+    await grabber.evaluate((el, args) => {
+      const { type, x, y } = args as { type: string; x: number; y: number };
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
+    }, { type: "pointerdown", x: cx, y: cy });
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      await grabber.evaluate((el, args) => {
+        const { x, y } = args as { x: number; y: number };
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
+      }, { x: cx, y: cy + (dy * i) / steps });
+    }
+    const mid = (await panel.boundingBox())!.y;
+    await panel.evaluate((el) => {
+      const value = getComputedStyle(el).getPropertyValue("--thread-worktree-drag-y").trim();
+      (window as unknown as { __dragY?: string }).__dragY = value;
+    });
+    await grabber.evaluate((el, args) => {
+      const { x, y } = args as { x: number; y: number };
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
+    }, { x: cx, y: cy + dy });
+    return mid - before;
+  };
+
+  // A 40px finger drag moves the panel ~40px (a second summed channel would double it).
+  const moved = await dragBy(40);
+  expect(Math.abs(moved - 40)).toBeLessThanOrEqual(8);
+  await expect(panel).toBeVisible();
+  await page.waitForTimeout(400);
+  await expect(panel).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __dragY?: string }).__dragY)).toBe("40px");
+  // Release must not replay the rise entrance: the sheet is back at its rest top.
+  const restTop = (await panel.boundingBox())!.y;
+  await page.waitForTimeout(300);
+  expect(Math.abs((await panel.boundingBox())!.y - restTop)).toBeLessThanOrEqual(2);
+
+  // Past the dismissal threshold the sheet goes away.
+  await dragBy(160);
+  await expect(panel).toBeHidden();
 });
 
 test("keeps one mobile conversation bar and fits usage and both action groups in the details sheet", async ({ page }) => {
@@ -190,7 +263,7 @@ test("keeps one mobile conversation bar and fits usage and both action groups in
   await expect(page.getByTestId("mobile-actions")).toHaveCount(0);
   const usage = sheet.getByTestId("mobile-session-usage-card");
   await expect(usage).toContainText("Ship the release");
-  await expect(usage.getByText("Context window")).toBeVisible();
+  await expect(usage).toContainText("Context window");
   await expect(usage.getByTestId("usage-percent")).toHaveText("40%");
   await expect(usage.getByTestId("usage-cost")).toBeVisible();
   await expect(usage.getByTestId("mobile-session-kind")).toContainText("Session");
@@ -221,14 +294,14 @@ test("opens run detail and the subagent tree, and previews delete impact", async
   await boot(page);
   await openThread(page, "t1");
 
-  await (await conversationActions(page)).getByTestId("thread-delete").click();
+  await pickAction(page, "thread-delete");
   await expect(page.getByTestId("mobile-session-details-sheet")).toHaveCount(0);
   await expect(page.getByTestId("thread-impact-dialog")).toBeVisible();
   await expect(page.getByTestId("impact-unavailable")).toBeVisible();
   await page.getByTestId("impact-cancel").click();
 
   if (mobile()) await page.getByTestId("mobile-more").focus();
-  await (await conversationActions(page)).getByTestId("thread-trace-open").click();
+  await pickAction(page, "thread-trace-open");
   const trace = page.getByTestId("trace-overlay-drawer");
   await expect(trace).toBeVisible();
   if (mobile()) await expect(trace.getByTestId("sheet-close")).toBeFocused();
