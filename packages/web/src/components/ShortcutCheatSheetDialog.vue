@@ -69,6 +69,7 @@ const groups = computed<ShortcutGroup[]>(() => [
         { id: "slash", label: zh.value ? "命令补全" : "Slash commands", combos: [["/"]] },
         { id: "mention", label: zh.value ? "提及成员" : "Mention a teammate", combos: [["@"]] },
         { id: "latest", label: zh.value ? "跳到最新消息" : "Jump to the latest", combos: [["Ctrl", "End"]] },
+        { id: "find-conversation", label: zh.value ? "在当前会话中查找" : "Find in conversation", combos: [[modifier.value, "F"]] },
       ],
     }],
   },
@@ -454,6 +455,14 @@ kbd {
   }
   .shortcut-footer {
     padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  }
+}
+@media (pointer: coarse) {
+  .shortcut-close {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

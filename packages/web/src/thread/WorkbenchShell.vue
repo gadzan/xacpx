@@ -863,6 +863,12 @@ function instanceRemoved(instanceId: string): void {
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    // Shell-managed overlays (sidebar, palette, panels) are not stricter dialogs;
+    // any other modal on the stack owns the key.
+    const strictModal = modalLayers.value.some((layer) =>
+      layer.id !== "shortcut-cheatsheet-dialog" && !overlayRemovers.has(layer.id),
+    );
+    if (strictModal) return;
     event.preventDefault();
     if (shortcutsOpen.value) {
       shortcutsOpen.value = false;
@@ -881,7 +887,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
       shortcutsOpen.value = false;
       return;
     }
-    // The cheat sheet sits on the dialog rung; never stack it under a stricter modal.
+    // The cheat sheet sits on the dialog rung; never stack it under another modal.
+    // CommandPalette is registered by syncOverlayLayers and closed directly below.
     if (modalLayers.value.some((layer) => layer.id !== "command-palette")) return;
     event.preventDefault();
     paletteOpen.value = false;
@@ -889,7 +896,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     return;
   }
   if (questionKey) {
-    if (shortcutsOpen.value || modalLayers.value.length || isTypingSurface(event.target)) return;
+    if (shortcutsOpen.value || paletteOpen.value || modalLayers.value.length || isTypingSurface(event.target)) return;
     event.preventDefault();
     shortcutsOpen.value = true;
     return;

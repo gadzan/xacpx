@@ -67,11 +67,11 @@ onBeforeUnmount(() => clearTimeout(cancelTimer));
 .pending-switch { display: flex; min-width: 0; align-items: center; gap: .5rem; margin: .5rem .75rem 0; border: 1px solid rgb(var(--c-accent) / .2); border-radius: var(--r-btn); background: var(--accent-soft); padding: .5rem .75rem; color: var(--fg-muted); font-size: .75rem; }
 .pending-copy { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; gap: .125rem; }
 .pending-copy strong { color: var(--fg); font-weight: 600; }
-.pending-target { display: flex; gap: .375rem; color: var(--accent-text); }
+.pending-target { display: flex; gap: .375rem; color: rgb(var(--c-accent-text)); }
 .pending-target > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending-target .pending-machine { flex: none; max-width: 40%; color: var(--fg-muted); }
 .pending-hint { overflow-wrap: anywhere; }
-.pending-switch button { display: flex; min-height: 2.75rem; min-width: 2.75rem; flex: none; justify-content: center; align-items: center; gap: .25rem; border: 1px solid rgb(var(--c-accent) / .2); border-radius: var(--r-btn); background: var(--surface); padding: 0 .625rem; color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer; transition: background-color var(--dur-fast) var(--ease); }
+.pending-switch button { display: flex; min-height: 2.75rem; min-width: 2.75rem; flex: none; justify-content: center; align-items: center; gap: .25rem; border: 1px solid rgb(var(--c-accent) / .2); border-radius: var(--r-btn); background: var(--surface); padding: 0 .625rem; color: rgb(var(--c-accent-text)); font: inherit; font-weight: 600; cursor: pointer; transition: background-color var(--dur-fast) var(--ease); }
 .pending-switch button:not(:disabled):hover { background: var(--fill-hover); }
 .pending-switch button:disabled { cursor: default; opacity: .55; }
 @media (max-width: 767px) { .pending-switch { margin-inline: .5rem; } }
