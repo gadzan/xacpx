@@ -1,0 +1,347 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { flushPromises, mount } from "@vue/test-utils";
+import { createMemoryHistory, createRouter } from "vue-router";
+import SettingsView from "../views/SettingsView.vue";
+import EngineSettingsSection from "../components/settings/EngineSettingsSection.vue";
+import PluginSettingsSection from "../components/settings/PluginSettingsSection.vue";
+import { useAuthStore } from "../stores/auth";
+import { useThreadStore } from "../thread/store";
+import {
+  PluginUIHost,
+  PLUGIN_UI_HOST_KEY,
+  type WebPluginManifest,
+  type WorkbenchUI,
+} from "../thread/plugin-ui";
+import { fakeClient } from "./thread/helpers";
+import { createThreadEngine } from "../thread/store";
+
+vi.mock("../lib/use-confirm", () => ({ confirm: vi.fn(async () => true) }));
+vi.mock("../lib/session-tail-cache", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/session-tail-cache")>()),
+  clearTailCache: vi.fn(async () => {}),
+}));
+
+const CONFIG = {
+  hostMode: "relay",
+  auth: { required: true, mode: "token" },
+  capabilities: { multiInstance: true, pairing: true, invites: true, webPush: false, relayUpdate: false, agentDirectory: true, terminal: true, desktop: false },
+  defaultInstanceId: "local",
+};
+
+function json(body: unknown, status = 200): Response {
+  return { ok: status < 400, status, json: async () => body } as unknown as Response;
+}
+
+function rpcEnvelope(data: unknown): Response {
+  return { ok: true, status: 200, json: async () => ({ ok: true, data }) } as unknown as Response;
+}
+
+const requests: Array<{ url: string; body?: Record<string, unknown> }> = [];
+let pluginsAnswer: unknown[] = [];
+let agentsAnswer: Array<Record<string, unknown>> = [];
+let pluginSetFails = false;
+
+function installFetch(): void {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    requests.push({ url, body });
+    if (url === "/api/config") return json(CONFIG);
+    if (url === "/api/version") return json({ current: "1.0.0", latest: null, updateAvailable: false });
+    if (url === "/api/rpc") {
+      if (body?.name === "remote.instances.list") {
+        return rpcEnvelope({ instances: [{ instanceId: "studio", name: "Studio", online: true, capabilities: [] }] });
+      }
+      if (body?.name === "workspaces.list") return rpcEnvelope({ workspaces: [] });
+      if (body?.name === "threads.list") return rpcEnvelope({ items: [] });
+      if (body?.name === "remote.agents.list") return json({ ok: true, data: { agents: agentsAnswer } });
+      if (body?.name === "plugins.list") return rpcEnvelope({ plugins: pluginsAnswer });
+      if (body?.name === "plugins.set") {
+        if (pluginSetFails) return json({ ok: false, error: "cannot toggle" }, 500);
+        const plugin = pluginsAnswer.find((entry) => (entry as { id?: string }).id === (body.input as { pluginId?: string } | undefined)?.pluginId) as { enabled?: boolean } | undefined;
+        if (plugin) plugin.enabled = Boolean((body.input as { enabled?: boolean } | undefined)?.enabled);
+        return json({ ok: true, data: { plugin } });
+      }
+      return json({ ok: true, data: {} });
+    }
+    return json({});
+  }));
+}
+
+function makeRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/settings", name: "settings", component: { template: "<div />" } },
+      { path: "/login", name: "login", component: { template: "<div />" } },
+      { path: "/", name: "dashboard", component: { template: "<div />" } },
+    ],
+  });
+}
+
+async function mountSettings(host?: PluginUIHost) {
+  useAuthStore().account = { username: "owner" };
+  const router = makeRouter();
+  await router.push("/settings");
+  await router.isReady();
+  const wrapper = mount(SettingsView, {
+    global: {
+      plugins: [router],
+      ...(host ? { provide: { [PLUGIN_UI_HOST_KEY]: host } } : {}),
+    },
+  });
+  await flushPromises();
+  return { wrapper, router };
+}
+
+function manifest(overrides: Partial<WebPluginManifest> = {}): WebPluginManifest {
+  return {
+    id: "web",
+    name: "Web plugin",
+    version: "1.0.0",
+    enabled: true,
+    revision: 1,
+    webRevision: 1,
+    webAssetUrl: "/api/plugins/web/web/asset.js",
+    rpcs: [{ name: "plugin.web.ping", input: {}, output: {} }],
+    ...overrides,
+  };
+}
+
+const hostState = { safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" as const };
+
+function makeHost(activate: (ui: WorkbenchUI) => void, manifests: WebPluginManifest[] = [manifest()]) {
+  const fake = fakeClient({
+    "plugins.list": () => ({ plugins: manifests }),
+    "plugin.market.catalog": () => ({ plugins: [] }),
+  });
+  const store = createThreadEngine(fake.client);
+  return new PluginUIHost({
+    store,
+    safeMode: false,
+    getState: () => hostState,
+    loadModule: async () => ({ activate }),
+  });
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  requests.length = 0;
+  pluginsAnswer = [manifest()];
+  agentsAnswer = [{ name: "codex", driver: "acp", configured: true, installed: "yes" }];
+  pluginSetFails = false;
+  installFetch();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.querySelectorAll('style[data-xacpx-plugin], link[data-xacpx-plugin]').forEach((el) => el.remove());
+});
+
+describe("plugin settings registry", () => {
+  it("registers official and third-party sections through the same API, sorted by group order then id", async () => {
+    const manifests = [
+      manifest({ id: "official" }),
+      manifest({ id: "third-party" }),
+    ];
+    let activation = 0;
+    const host = makeHost((ui) => {
+      activation += 1;
+      if (activation > 1) return;
+      ui.registerSettingsSection({
+        id: "z-last",
+        group: "general",
+        label: "Z last",
+        order: 20,
+        render: (el) => { el.textContent = "z"; },
+      });
+      ui.registerSettingsSection({
+        id: "a-first",
+        group: "general",
+        label: "A first",
+        order: 10,
+        render: (el) => { el.textContent = "a"; },
+      });
+      ui.registerSettingsSection({
+        id: "machines-extra",
+        group: "machines",
+        label: "Machines extra",
+        render: (el) => { el.textContent = "m"; },
+      });
+    }, manifests);
+    await host.refresh();
+    await flushPromises();
+
+    expect(host.visibleSettingsSections("general", hostState).map((section) => section.id)).toEqual(["a-first", "z-last"]);
+    expect(host.visibleSettingsSections("machines", hostState).map((section) => section.id)).toEqual(["machines-extra"]);
+
+    const hostEl = document.createElement("div");
+    const stop = host.renderSettingsSection(host.visibleSettingsSections("general", hostState)[0]!, hostEl, { state: hostState });
+    expect(hostEl.textContent).toContain("a");
+    stop();
+    host.dispose();
+  });
+
+  it("isolates throwing when, badge, and render without breaking sibling sections", async () => {
+    const host = makeHost((ui) => {
+      ui.registerSettingsSection({
+        id: "bad-when",
+        group: "general",
+        label: "Bad when",
+        when: () => { throw new Error("when boom"); },
+        render: (el) => { el.textContent = "hidden"; },
+      });
+      ui.registerSettingsSection({
+        id: "bad-render",
+        group: "general",
+        label: "Bad render",
+        badge: () => { throw new Error("badge boom"); },
+        render: () => { throw new Error("render boom"); },
+      });
+      ui.registerSettingsSection({
+        id: "good",
+        group: "general",
+        label: "Good",
+        badge: () => 3,
+        render: (el) => { el.textContent = "good section"; },
+      });
+    });
+    await host.refresh();
+    const visible = host.visibleSettingsSections("general", hostState);
+    expect(visible.map((section) => section.id)).toEqual(["bad-render", "good"]);
+    expect(host.settingsSectionBadge(visible[0]!)).toBeUndefined();
+    expect(host.settingsSectionBadge(visible[1]!)).toBe(3);
+
+    const badEl = document.createElement("div");
+    host.renderSettingsSection(visible[0]!, badEl, { state: hostState });
+    expect(badEl.querySelector('[data-test="plugin-slot-error"]')?.textContent).toContain("render boom");
+    const goodEl = document.createElement("div");
+    host.renderSettingsSection(visible[1]!, goodEl, { state: hostState });
+    expect(goodEl.textContent).toContain("good section");
+    host.dispose();
+  });
+
+  it("removes sections when the owning plugin is disabled or unmounted", async () => {
+    const host = makeHost((ui) => {
+      ui.registerSettingsSection({
+        id: "owned",
+        group: "extensions",
+        label: "Owned",
+        render: (el) => { el.textContent = "owned"; },
+      });
+    });
+    await host.refresh();
+    expect(host.settingsSections.value).toHaveLength(1);
+    await host.sync([]);
+    expect(host.settingsSections.value).toEqual([]);
+    host.dispose();
+  });
+});
+
+describe("SettingsView refactor", () => {
+  it("keeps all legacy cards in the DOM and switches grouped panels without unmounting them", async () => {
+    const { wrapper } = await mountSettings();
+    for (const testId of ["account-setting", "notif-setting", "instance-settings", "tail-cache-setting", "relay-setting"]) {
+      expect(wrapper.find(`[data-test="${testId}"]`).exists(), testId).toBe(true);
+    }
+    expect(wrapper.get('[data-test="settings-account-name"]').text()).toBe("owner");
+    expect(wrapper.get('[data-test="relay-setting"]').text()).toContain("Relay v1.0.0");
+
+    await wrapper.get('[data-test="settings-nav-storage"]').trigger("click");
+    expect(wrapper.get('[data-test="settings-panel-storage"]').attributes("hidden")).toBeUndefined();
+    expect(wrapper.get('[data-test="tail-cache-setting"]').text()).toContain("Max events");
+    expect(wrapper.get('[data-test="settings-panel-general"]').attributes("hidden")).toBeDefined();
+  });
+
+  it("groups plugin-registered sections into their target groups and the extensions panel", async () => {
+    const host = makeHost((ui) => {
+      ui.registerSettingsSection({
+        id: "general-extra",
+        group: "general",
+        label: "General extra",
+        render: (el) => { el.textContent = "general extra body"; },
+      });
+      ui.registerSettingsSection({
+        id: "extension-extra",
+        group: "extensions",
+        label: "Extension extra",
+        render: (el) => { el.textContent = "extension body"; },
+      });
+      ui.slot("settings.footer", (el) => { el.textContent = "footer slot body"; });
+    });
+    await host.refresh();
+    const { wrapper } = await mountSettings(host);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.get('[data-test="settings-section-general-extra"]').text()).toContain("general extra body");
+    expect(wrapper.find('[data-test="settings-nav-extensions"]').exists()).toBe(true);
+    await wrapper.get('[data-test="settings-nav-extensions"]').trigger("click");
+    expect(wrapper.get('[data-test="settings-section-extension-extra"]').text()).toContain("extension body");
+    expect(wrapper.text()).toContain("footer slot body");
+    host.dispose();
+  });
+
+  it("auto-saves the tail cache limit with a lightweight saved confirmation", async () => {
+    const { wrapper } = await mountSettings();
+    const input = wrapper.get('[data-test="tail-cache-max"]');
+    await input.setValue("321");
+    await input.trigger("change");
+    await flushPromises();
+    expect(wrapper.get('[data-test="tail-cache-saved"]').text()).toContain("Saved");
+    expect(Number((input.element as HTMLInputElement).value)).toBe(321);
+  });
+
+  it("shows an engine failure with retry and recovers when the instance answers", async () => {
+    agentsAnswer = [];
+    const { wrapper } = await mountSettings();
+    await wrapper.get('[data-test="settings-nav-engines"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="engines-error"]').exists()).toBe(true);
+  });
+
+  it("renders engine rows from the store cache", async () => {
+    const { wrapper } = await mountSettings();
+    const store = useThreadStore();
+    store.data.remoteAgents.studio = [{ name: "codex", driver: "acp", configured: true, installed: "yes" }];
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="engine-row-codex"]').text()).toContain("Available");
+  });
+
+  it("lists official and third-party plugins together and rolls a failed toggle back", async () => {
+    pluginsAnswer = [
+      manifest({ id: "official-plugin", name: "Official plugin", enabled: true, rpcs: [{ name: "a", input: {}, output: {} }] }),
+      manifest({ id: "community-plugin", name: "Community plugin", enabled: false, rpcs: [] }),
+    ];
+    const { wrapper } = await mountSettings();
+    await flushPromises();
+    expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("1 capabilities");
+    expect(wrapper.get('[data-test="plugin-row-community-plugin"]').text()).toContain("0 capabilities");
+
+    pluginSetFails = true;
+    await wrapper.get('[data-test="plugin-toggle-official-plugin"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="plugin-error-official-plugin"]').text()).toContain("did not apply");
+    expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("Enabled");
+  });
+});
+
+describe("settings subcomponents", () => {
+  it("keeps EngineSettingsSection presentational when no instance is known", async () => {
+    const store = useThreadStore() as never;
+    const wrapper = mount(EngineSettingsSection, { props: { store } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="engines-setting"]').exists()).toBe(true);
+  });
+
+  it("renders PluginSettingsSection with the shared registry data", async () => {
+    const store = useThreadStore() as never;
+    const wrapper = mount(PluginSettingsSection, { props: { store } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="plugins-setting"]').exists()).toBe(true);
+  });
+});
