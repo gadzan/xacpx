@@ -239,4 +239,68 @@ describe("seamless switch status and parked engines", () => {
     expect(chips).toHaveLength(1);
     expect(chips[0]?.textContent).toContain("slow");
   });
+
+  it("skips seamless RPC for a topic thread without memberId, and passes it through when present", async () => {
+    const status = () => ({ threadId: "t1", parkedSessions: [{ threadId: "t1", memberId: "m1", agent: "claude", model: "claude-fast", watermarkSeq: 1 }], recentHandoffs: [], policy: {} });
+    const preview = () => ({ threadId: "t1", mode: "delta", deltaMessages: 1, totalMessages: 5, estimatedTokens: 1_200_000, estimatedUtf8Bytes: 10, parkedSession: null, budgetCapped: false });
+
+    const silent = makeControl({
+      "plugin.seamless_switch.status": status,
+      "plugin.seamless_switch.preview": preview,
+    }, { thread: makeThread({ id: "t1", kind: "topic", workspaceId: "w1", executionDriver: "codex" }) });
+    await openPanel(silent.wrapper);
+    await chooseAgent(silent.wrapper, "claude");
+    await settle();
+    expect(silent.fake.calls.filter((entry) => entry.name.startsWith("plugin.seamless_switch"))).toEqual([]);
+    expect(findByTest("thread-switch-parked")).toBeNull();
+    silent.wrapper.unmount();
+    mounted.pop();
+    document.body.replaceChildren();
+
+    const scoped = makeControl({
+      "plugin.seamless_switch.status": status,
+      "plugin.seamless_switch.preview": preview,
+    }, { thread: makeThread({ id: "t1", kind: "topic", workspaceId: "w1", executionDriver: "codex" }), memberId: "m-topic" });
+    await openPanel(scoped.wrapper);
+    expect(scoped.fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.status").at(-1)?.input).toEqual({ threadId: "t1", memberId: "m-topic" });
+    await chooseAgent(scoped.wrapper, "claude");
+    await settle();
+    expect(scoped.fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.preview").at(-1)?.input).toEqual({ threadId: "t1", targetAgent: "claude", memberId: "m-topic" });
+    expect(findByTest("thread-switch-preview")?.textContent ?? "").toContain("~1.2M tokens");
+  });
+
+  it("refreshes the target machine agents before locking a cross-machine parked selection", async () => {
+    const { wrapper, fake } = makeControl({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true }), makeRuntimeStatus("i2", { online: true })] }),
+      "remote.agents.list": (input) => {
+        const machine = (input as { executionInstanceId?: string }).executionInstanceId;
+        return machine === "i2"
+          ? { agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }
+          : { agents: [{ name: "codex", driver: "codex" }] };
+      },
+      "plugin.seamless_switch.status": () => ({
+        threadId: "t1",
+        parkedSessions: [
+          { threadId: "t1", memberId: "m1", agentKey: "claude", agent: "claude", driver: "claude", model: "claude-fast", executionInstanceId: "i2", clearEpoch: 0, logicalSessionId: "s1", watermarkSeq: 7, estimatedContextTokens: 100, nativeResumeSupported: true, parkedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
+        ],
+        recentHandoffs: [],
+        policy: {},
+      }),
+      "plugin.seamless_switch.preview": () => ({ threadId: "t1", mode: "native", reason: "native", deltaMessages: 0, totalMessages: 7, estimatedTokens: 0, estimatedUtf8Bytes: 0, parkedSession: null, budgetCapped: false }),
+    });
+
+    await openPanel(wrapper);
+    const before = fake.calls.filter((entry) => entry.name === "remote.agents.list");
+    expect(before.every((entry) => (entry.input as { executionInstanceId?: string }).executionInstanceId !== "i2")).toBe(true);
+
+    findByTest("thread-switch-parked-claude")?.click();
+    await settle();
+
+    const agentCalls = fake.calls.filter((entry) => entry.name === "remote.agents.list");
+    expect(agentCalls.some((entry) => (entry.input as { executionInstanceId?: string }).executionInstanceId === "i2")).toBe(true);
+    // Selection was not clobbered to the first agent of the refreshed list.
+    await wrapper.get('[data-test="thread-switch-apply"]').trigger("click");
+    await settle();
+    expect(wrapper.emitted("apply")?.[0]?.[0]).toEqual({ agent: "claude", model: "claude-fast", executionInstanceId: "i2" });
+  });
 });

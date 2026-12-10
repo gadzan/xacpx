@@ -159,7 +159,7 @@ const parkedEngines = computed(() => (seamlessStatus.value?.parkedSessions ?? []
  * handoff budget, so the seamless surface stays silent there.
  */
 function seamlessEnabled(): boolean {
-  return Boolean(props.memberId) || props.thread?.kind !== "group";
+  return Boolean(props.memberId) || (props.thread?.kind !== "group" && props.thread?.kind !== "topic");
 }
 
 function seamlessMemberInput(): { memberId?: string } {
@@ -181,9 +181,14 @@ const lastHandoffLabel = computed(() => {
 
 function formatSeamlessTokens(estimated: number | undefined): string {
   const tokens = Math.max(0, Math.round(estimated ?? 0));
-  if (tokens < 1000) return `~${tokens} tokens`;
+  const prefix = zh.value ? "约 " : "~";
+  if (tokens >= 1_000_000) {
+    const m = (tokens / 1_000_000).toFixed(1).replace(/\.0$/, "");
+    return `${prefix}${m}M tokens`;
+  }
+  if (tokens < 1000) return `${prefix}${tokens} tokens`;
   const k = (tokens / 1000).toFixed(1).replace(/\.0$/, "");
-  return `~${k}k tokens`;
+  return `${prefix}${k}k tokens`;
 }
 
 const seamlessPreviewLabel = computed(() => {
@@ -377,7 +382,6 @@ async function chooseParked(record: ParkedSessionRecord): Promise<void> {
   }
   selectedAgent.value = record.agent;
   selectedModel.value = record.model ?? "";
-  selectedEffort.value = "";
   probedAgent.value = record.agent;
   probedMachine.value = machine.value;
   resetRuntimeFor(machine.value, record.agent);
