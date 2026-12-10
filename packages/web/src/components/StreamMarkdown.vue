@@ -4,13 +4,15 @@ import { useI18n } from "vue-i18n";
 import { renderMarkdown } from "../lib/render-markdown";
 import { hydrateMermaidBlocks, resetMermaidBlocks } from "../lib/render-mermaid";
 import { enhanceMermaidBlock } from "../lib/inline-mermaid";
+import { resolveThreadLocale } from "../thread/text";
 import MermaidViewer from "./MermaidViewer.vue";
 import { useThemeStore } from "../stores/theme";
 import { openLightbox, type LightboxImage } from "../lib/use-image-lightbox";
 
 defineOptions({ inheritAttrs: false });
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+const zh = () => resolveThreadLocale(locale.value) === "zh";
 
 const props = defineProps<{ text?: string; renderedHtml?: string; streaming?: boolean }>();
 
@@ -69,12 +71,46 @@ function clearCopyFeedback(): void {
   copiedButton = null;
 }
 
+function setWrapButtonState(button: HTMLButtonElement, block: HTMLElement): void {
+  const wrapped = block.classList.contains("is-wrapped");
+  const label = wrapped ? (zh() ? "取消换行" : "No wrap") : (zh() ? "换行" : "Wrap");
+  const description = wrapped
+    ? (zh() ? "关闭代码自动换行" : "Turn off code wrapping")
+    : (zh() ? "开启代码自动换行" : "Turn on code wrapping");
+  button.textContent = label;
+  button.setAttribute("aria-label", description);
+  button.setAttribute("title", description);
+  button.setAttribute("aria-pressed", String(wrapped));
+}
+
+function ensureWrapButton(head: HTMLElement): void {
+  const block = head.closest<HTMLElement>(".md-code-block");
+  const copy = head.querySelector<HTMLButtonElement>("button[data-md-copy]");
+  if (!block || !copy) return;
+  let button = head.querySelector<HTMLButtonElement>("button[data-md-wrap]");
+  if (!button) {
+    button = document.createElement("button");
+    button.type = "button";
+    button.className = "md-code-wrap";
+    button.setAttribute("data-md-wrap", "");
+    head.insertBefore(button, copy);
+  } else if (button.nextElementSibling !== copy) {
+    head.insertBefore(button, copy);
+  }
+  head.classList.add("has-md-wrap");
+  setWrapButtonState(button, block);
+}
+
 function revealCodeCopyButtons(): void {
   const root = rootEl.value;
   if (!root) return;
-  root.querySelectorAll<HTMLButtonElement>("button[data-md-copy]").forEach((button) => {
-    button.hidden = false;
-    setCopyButtonState(button, false);
+  root.querySelectorAll<HTMLElement>(".md-code-head").forEach((head) => {
+    const button = head.querySelector<HTMLButtonElement>("button[data-md-copy]");
+    if (button) {
+      button.hidden = false;
+      setCopyButtonState(button, false);
+    }
+    ensureWrapButton(head);
   });
 }
 
@@ -88,8 +124,9 @@ async function writeClipboardText(text: string): Promise<boolean> {
     }
   }
   if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  let area: HTMLTextAreaElement | null = null;
   try {
-    const area = document.createElement("textarea");
+    area = document.createElement("textarea");
     area.value = text;
     area.setAttribute("readonly", "");
     area.style.position = "fixed";
@@ -99,11 +136,11 @@ async function writeClipboardText(text: string): Promise<boolean> {
     area.style.pointerEvents = "none";
     document.body.appendChild(area);
     area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    area?.remove();
   }
 }
 
@@ -113,7 +150,9 @@ async function copyCodeBlock(button: HTMLButtonElement): Promise<void> {
   const source = button.closest(".md-code-block")?.querySelector("pre")?.textContent ?? "";
   if (!source) return;
   const copied = await writeClipboardText(source);
-  if (!copied) return;
+  // `isConnected` catches a button replaced by a re-render. Component tests mount the root
+  // detached from document.body, so fall back to the component root for that same guard.
+  if (!copied || disposed || (!button.isConnected && !rootEl.value?.contains(button))) return;
   clearCopyFeedback();
   copiedButton = button;
   setCopyButtonState(button, true);
@@ -128,6 +167,19 @@ function onRootClick(e: MouseEvent): void {
   const target = e.target;
   if (!(target instanceof Element)) return;
   // Copy first: a click on the button must never fall through to the image lightbox.
+  const wrapButton = target.closest("button[data-md-wrap]");
+  if (wrapButton instanceof HTMLButtonElement) {
+    e.preventDefault();
+    const block = wrapButton.closest<HTMLElement>(".md-code-block");
+    if (!block) return;
+    block.classList.toggle("is-wrapped");
+    // A long line may have been scrolled sideways before wrapping; returning to the unwrapped
+    // state must not keep the reader parked at the old scroll offset.
+    const pre = block.querySelector<HTMLElement>("pre");
+    if (pre) pre.scrollLeft = 0;
+    setWrapButtonState(wrapButton, block);
+    return;
+  }
   const copyButton = target.closest("button[data-md-copy]");
   if (copyButton instanceof HTMLButtonElement) {
     e.preventDefault();
@@ -290,6 +342,15 @@ watch(
   () => scheduleHydrate(true),
 );
 
+// Locale switched: relabel the host-injected copy and wrap controls in place; the rendered
+// markdown itself carries no locale-specific text.
+watch(
+  () => locale.value,
+  () => {
+    if (rootEl.value) revealCodeCopyButtons();
+  },
+);
+
 onBeforeUnmount(() => {
   disposed = true;
   cancelRenderFrame();
@@ -302,7 +363,7 @@ onBeforeUnmount(() => {
 <template>
   <!-- eslint-disable-next-line vue/no-v-html -- input is sanitized by renderMarkdown (DOMPurify) -->
   <div ref="rootEl" class="stream-md text-sm" v-bind="$attrs" v-html="html" />
-  <MermaidViewer v-if="viewerSvg" :svg="viewerSvg" @close="viewerSvg = null" />
+  <MermaidViewer v-if="viewerSvg" :svg="viewerSvg" :locale="locale" @close="viewerSvg = null" />
 </template>
 
 <style>
@@ -463,6 +524,36 @@ onBeforeUnmount(() => {
 .stream-md .md-code-copy[hidden] {
   display: none;
 }
+.stream-md .md-code-wrap {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.5rem;
+  margin-left: auto;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: rgb(var(--c-fg-muted));
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+.stream-md .md-code-head.has-md-wrap .md-code-copy {
+  margin-left: 0;
+}
+.stream-md .md-code-wrap:hover,
+.stream-md .md-code-wrap:focus-visible {
+  color: rgb(var(--c-fg));
+  background: rgb(var(--c-fg) / 0.06);
+}
+.stream-md .md-code-wrap[aria-pressed="true"] {
+  color: rgb(var(--c-accent));
+}
 .stream-md .md-code-copy {
   margin-left: auto;
   flex: none;
@@ -492,7 +583,8 @@ onBeforeUnmount(() => {
   color: rgb(var(--c-run));
 }
 @media (prefers-reduced-motion: reduce) {
-  .stream-md .md-code-copy {
+  .stream-md .md-code-copy,
+  .stream-md .md-code-wrap {
     transition: none;
   }
 }
@@ -502,6 +594,20 @@ onBeforeUnmount(() => {
     min-width: 44px;
     padding: 0 0.65rem;
   }
+  .stream-md .md-code-wrap {
+    min-height: 40px;
+    min-width: 44px;
+    padding: 0 0.65rem;
+  }
+}
+.stream-md .md-code-block.is-wrapped > pre {
+  overflow-x: hidden;
+}
+.stream-md .md-code-block.is-wrapped > pre,
+.stream-md .md-code-block.is-wrapped > pre code,
+.stream-md .md-code-block.is-wrapped > pre .md-diff-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .stream-md .md-code-block > pre,
 .dark .stream-md .md-code-block > pre {

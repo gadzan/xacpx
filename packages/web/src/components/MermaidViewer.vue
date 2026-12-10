@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, Copy, LoaderCircle, RotateCcw, TriangleAlert, X, ZoomIn, ZoomOut } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Check, ClipboardCopy, Copy, Download, FileImage, LoaderCircle, RotateCcw, TriangleAlert, X, ZoomIn, ZoomOut } from "lucide-vue-next";
 import { computeFit, createPanZoom, zoomToRectCenter, ZOOM_IN_FACTOR, ZOOM_OUT_FACTOR } from "../lib/pan-zoom";
 import { attachPanZoomGestures } from "../lib/pan-zoom-gestures";
 import { readSvgIntrinsicSize } from "../lib/svg-size";
 import { useModalA11y } from "../lib/use-modal-a11y";
-import { navigateBack } from "../lib/mobile-back";
+import { modalLayers, navigateBack } from "../lib/mobile-back";
 import { decodeMermaidSource, encodeMermaidSource } from "../lib/mermaid-source";
+import { downloadBlob, pngFileName, resolveExportBackground, serializeMermaidSvg, svgFileName, svgToPngBlob } from "../lib/mermaid-export";
 import { hydrateMermaidBlocks } from "../lib/render-mermaid";
 import { useThemeStore } from "../stores/theme";
 import { resolveThreadLocale } from "../thread/text";
@@ -34,6 +35,13 @@ const copy = {
   copySource: () => (zh() ? "复制 Mermaid 源码" : "Copy Mermaid source"),
   copied: () => (zh() ? "已复制" : "Copied"),
   copyFailed: () => (zh() ? "复制失败" : "Copy failed"),
+  copyImage: () => (zh() ? "复制图片（PNG）" : "Copy image (PNG)"),
+  imageCopied: () => (zh() ? "图片已复制" : "Image copied"),
+  imageCopyFailed: () => (zh() ? "复制图片失败" : "Copy image failed"),
+  downloadSvg: () => (zh() ? "下载 SVG" : "Download SVG"),
+  downloadPng: () => (zh() ? "下载 PNG" : "Download PNG"),
+  exportFailed: () => (zh() ? "导出失败" : "Export failed"),
+  exportGroup: () => (zh() ? "导出图示" : "Export diagram"),
   unavailable: () => (zh() ? "这份插图没有可用的源码。" : "No diagram source is available for this view."),
   failed: () => (zh() ? "图示渲染失败" : "Diagram failed to render"),
   failedHint: () => (zh() ? "源码仍然完整，可以直接查看或复制。" : "The source below is intact — you can read or copy it."),
@@ -55,14 +63,35 @@ const rendering = ref(false);
 const renderError = ref(false);
 const copied = ref(false);
 const copyFailed = ref(false);
+const exportFeedback = ref<"idle" | "image-copied" | "image-copy-failed" | "download-failed">("idle");
+const exportBusy = ref(false);
+let exportEpoch = 0;
 
 let disposed = false;
 let renderEpoch = 0;
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
+let exportTimer: ReturnType<typeof setTimeout> | null = null;
 
 function apply(): void {
   transform.value = panZoom.toTransform();
   zoomPercent.value = Math.round(panZoom.state.scale * 100);
+}
+
+const hasDiagram = computed(() => Boolean(markup.value) && !renderError.value);
+const statusLabel = computed(() => {
+  if (exportFeedback.value === "image-copied") return copy.imageCopied();
+  if (exportFeedback.value === "image-copy-failed") return copy.imageCopyFailed();
+  if (exportFeedback.value === "download-failed") return copy.exportFailed();
+  if (copyFailed.value) return copy.copyFailed();
+  if (copied.value) return copy.copied();
+  return "";
+});
+const statusError = computed(() =>
+  exportFeedback.value === "image-copy-failed" || exportFeedback.value === "download-failed" || copyFailed.value,
+);
+
+function currentSvg(): SVGSVGElement | null {
+  return dialogEl.value?.querySelector<SVGSVGElement>(".mv-content svg") ?? null;
 }
 
 useModalA11y(dialogEl, () => emit("close"));
@@ -153,6 +182,8 @@ async function renderFromSource(): Promise<void> {
       return;
     }
     markup.value = svg.outerHTML;
+    exportEpoch += 1;
+    clearExportFeedback();
     await nextTick();
     if (disposed || current !== renderEpoch) return;
     fitStage();
@@ -164,6 +195,8 @@ async function renderFromSource(): Promise<void> {
 
 function adoptMarkup(next: string): void {
   const epoch = ++renderEpoch;
+  exportEpoch += 1;
+  clearExportFeedback();
   renderError.value = false;
   markup.value = next.includes("<svg") ? next : "";
   if (!markup.value) {
@@ -177,6 +210,7 @@ function adoptMarkup(next: string): void {
 }
 
 onMounted(() => {
+  document.addEventListener("keydown", onViewerKeydown);
   sourceText.value = recoverSource();
   const stage = stageEl.value;
   if (stage) detach = attachPanZoomGestures(stage, panZoom, apply, { oneFingerTouchPan: true });
@@ -190,9 +224,13 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true;
   renderEpoch += 1;
+  exportEpoch += 1;
+  document.removeEventListener("keydown", onViewerKeydown);
   detach?.();
   if (copyTimer) clearTimeout(copyTimer);
   copyTimer = null;
+  if (exportTimer) clearTimeout(exportTimer);
+  exportTimer = null;
 });
 
 watch(() => props.svg, (next) => adoptMarkup(next));
@@ -244,21 +282,40 @@ function clearCopyFeedback(): void {
   copyFailed.value = false;
 }
 
+function clearExportFeedback(): void {
+  if (exportTimer) clearTimeout(exportTimer);
+  exportTimer = null;
+  exportFeedback.value = "idle";
+}
+
+function setExportFeedback(next: Exclude<typeof exportFeedback.value, "idle">): void {
+  if (disposed) return;
+  clearExportFeedback();
+  exportFeedback.value = next;
+  exportTimer = setTimeout(() => {
+    exportTimer = null;
+    exportFeedback.value = "idle";
+  }, 1600);
+}
+
 function copyWithFallback(text: string): boolean {
   if (typeof document.execCommand !== "function") return false;
-  const area = document.createElement("textarea");
+  let area: HTMLTextAreaElement | null = null;
   let ok = false;
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.style.position = "fixed";
-  area.style.top = "-9999px";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
   try {
+    area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.top = "-9999px";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
     ok = document.execCommand("copy");
+  } catch {
+    ok = false;
   } finally {
-    area.remove();
+    area?.remove();
     dialogEl.value?.focus();
   }
   return ok;
@@ -267,6 +324,7 @@ function copyWithFallback(text: string): boolean {
 async function copySource(): Promise<void> {
   const text = sourceText.value;
   if (!text) return;
+  clearExportFeedback();
   let ok = false;
   const clipboard = navigator.clipboard;
   if (clipboard?.writeText) {
@@ -279,13 +337,108 @@ async function copySource(): Promise<void> {
   } else {
     ok = copyWithFallback(text);
   }
+  // The await above can outlive the viewer; changing state or arming a timer then would leave
+  // an orphan feedback state on a component that no longer exists.
+  if (disposed) return;
   copied.value = ok;
   copyFailed.value = !ok;
-  // The await above can outlive the viewer; arming a timer then would leave an orphan
-  // that only fires after the component is gone.
-  if (disposed) return;
   if (copyTimer) clearTimeout(copyTimer);
   copyTimer = setTimeout(clearCopyFeedback, 1600);
+}
+
+async function copyImage(): Promise<void> {
+  const svg = currentSvg();
+  if (!svg || exportBusy.value) return;
+  clearCopyFeedback();
+  clearExportFeedback();
+  const epoch = exportEpoch;
+  exportBusy.value = true;
+  try {
+    const blob = await svgToPngBlob(svg, {
+      background: resolveExportBackground(dialogEl.value),
+      scale: 2,
+    });
+    if (disposed || epoch !== exportEpoch) return;
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+      throw new Error("clipboard image writing is unavailable");
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    if (disposed || epoch !== exportEpoch) return;
+    setExportFeedback("image-copied");
+  } catch {
+    if (!disposed && epoch === exportEpoch) setExportFeedback("image-copy-failed");
+  } finally {
+    if (!disposed) exportBusy.value = false;
+  }
+}
+
+async function downloadSvg(): Promise<void> {
+  const svg = currentSvg();
+  if (!svg || exportBusy.value) return;
+  clearCopyFeedback();
+  clearExportFeedback();
+  const epoch = exportEpoch;
+  exportBusy.value = true;
+  try {
+    const markup = serializeMermaidSvg(svg);
+    if (disposed || epoch !== exportEpoch) return;
+    downloadBlob(new Blob([markup], { type: "image/svg+xml" }), svgFileName(sourceText.value));
+  } catch {
+    if (!disposed && epoch === exportEpoch) setExportFeedback("download-failed");
+  } finally {
+    if (!disposed) exportBusy.value = false;
+  }
+}
+
+async function downloadPng(): Promise<void> {
+  const svg = currentSvg();
+  if (!svg || exportBusy.value) return;
+  clearCopyFeedback();
+  clearExportFeedback();
+  const epoch = exportEpoch;
+  exportBusy.value = true;
+  try {
+    const blob = await svgToPngBlob(svg, {
+      background: resolveExportBackground(dialogEl.value),
+      scale: 2,
+    });
+    if (disposed || epoch !== exportEpoch) return;
+    downloadBlob(blob, pngFileName(sourceText.value));
+  } catch {
+    if (!disposed && epoch === exportEpoch) setExportFeedback("download-failed");
+  } finally {
+    if (!disposed) exportBusy.value = false;
+  }
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const active = document.activeElement;
+  return [target, active].some((candidate) =>
+    candidate instanceof Element
+    && Boolean(candidate.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), .cm-editor, .xterm")),
+  );
+}
+
+function ownsTopLayer(): boolean {
+  const top = modalLayers.value[modalLayers.value.length - 1];
+  return !top || top.id === "mermaid-viewer";
+}
+
+function onViewerKeydown(event: KeyboardEvent): void {
+  if (mode.value !== "diagram" || event.defaultPrevented || event.isComposing) return;
+  if (event.metaKey || event.ctrlKey || event.altKey || !ownsTopLayer() || isTypingTarget(event.target)) return;
+  let handled = false;
+  if (event.key === "+" || event.key === "=") {
+    zoomButton(ZOOM_IN_FACTOR);
+    handled = true;
+  } else if (event.key === "-" || event.key === "_") {
+    zoomButton(ZOOM_OUT_FACTOR);
+    handled = true;
+  } else if (event.key === "0") {
+    resetToHundred();
+    handled = true;
+  }
+  if (handled) event.preventDefault();
 }
 
 // Background (not the diagram) click closes — but a drag-to-pan that starts and ends on the empty
@@ -356,8 +509,37 @@ function onStageClick(e: MouseEvent): void {
           <button type="button" class="mv-control" data-test="mermaid-viewer-zoom-in" :aria-label="copy.zoomIn()" :title="copy.zoomIn()" @click="zoomButton(ZOOM_IN_FACTOR)"><ZoomIn :size="16" /></button>
           <button type="button" class="mv-control" data-test="mermaid-viewer-reset" :aria-label="copy.reset()" :title="copy.reset()" @click="resetToHundred"><RotateCcw :size="16" /></button>
         </div>
+        <div v-if="mode === 'diagram' && hasDiagram" class="mv-export" role="group" :aria-label="copy.exportGroup()" data-test="mermaid-viewer-export">
+          <button
+            type="button"
+            class="mv-control"
+            data-test="mermaid-viewer-copy-image"
+            :disabled="exportBusy"
+            :aria-label="copy.copyImage()"
+            :title="copy.copyImage()"
+            @click="copyImage"
+          ><Check v-if="exportFeedback === 'image-copied'" :size="16" /><ClipboardCopy v-else :size="16" /></button>
+          <button
+            type="button"
+            class="mv-control"
+            data-test="mermaid-viewer-download-svg"
+            :disabled="exportBusy"
+            :aria-label="copy.downloadSvg()"
+            :title="copy.downloadSvg()"
+            @click="downloadSvg"
+          ><Download :size="16" /></button>
+          <button
+            type="button"
+            class="mv-control"
+            data-test="mermaid-viewer-download-png"
+            :disabled="exportBusy"
+            :aria-label="copy.downloadPng()"
+            :title="copy.downloadPng()"
+            @click="downloadPng"
+          ><FileImage :size="16" /></button>
+        </div>
         <div class="mv-actions">
-          <span v-if="copied || copyFailed" class="mv-copy-state" :class="{ 'is-error': copyFailed }" role="status" data-test="mermaid-viewer-copy-state">{{ copyFailed ? copy.copyFailed() : copy.copied() }}</span>
+          <span v-if="statusLabel" class="mv-copy-state" :class="{ 'is-error': statusError }" role="status" data-test="mermaid-viewer-copy-state">{{ statusLabel }}</span>
           <button
             type="button"
             class="mv-control"
@@ -480,6 +662,7 @@ function onStageClick(e: MouseEvent): void {
 }
 .mv-modes,
 .mv-zoom,
+.mv-export,
 .mv-actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -493,6 +676,13 @@ function onStageClick(e: MouseEvent): void {
 .mv-actions {
   gap: 0.25rem;
   margin-left: auto;
+}
+.mv-export {
+  gap: 0.125rem;
+  margin-left: auto;
+}
+.mv-export ~ .mv-actions {
+  margin-left: 0.125rem;
 }
 .mv-mode {
   min-height: 1.75rem;
@@ -595,6 +785,41 @@ function onStageClick(e: MouseEvent): void {
   }
   .mv-mode {
     padding: 0 0.875rem;
+  }
+}
+@media (max-width: 520px) {
+  .mv-toolbar {
+    gap: 0.25rem;
+  }
+  .mv-export,
+  .mv-actions {
+    max-width: 100%;
+  }
+  .mv-export {
+    margin-left: 0;
+  }
+  .mv-actions {
+    justify-content: flex-end;
+    margin-left: auto;
+  }
+  .mv-export ~ .mv-actions {
+    margin-left: auto;
+  }
+  .mv-copy-state {
+    max-width: 7rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 360px) {
+  .mv-mode {
+    padding: 0 0.5rem;
+  }
+  .mv-percent {
+    min-width: 2rem;
+  }
+  .mv-copy-state:not(.is-error) {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {
