@@ -1042,7 +1042,7 @@ onBeforeUnmount(() => {
       <div
         ref="surface"
         data-test="composer-surface"
-        class="thread-composer-surface border border-hairline bg-raised shadow-glass-composer transition-[border-radius,box-shadow] duration-200 ease-out focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
+        class="thread-composer-surface border border-hairline bg-raised shadow-glass-composer transition-[border-radius,box-shadow] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] focus-within:bg-raised focus-within:ring-1 focus-within:ring-inset focus-within:ring-hairline-strong dark:bg-raised dark:focus-within:bg-raised motion-reduce:transition-none"
         @pointerdown="onSurfacePointerDown"
         @focusin="onFocus"
         @focusout="onSurfaceFocusOut"
@@ -1135,8 +1135,10 @@ onBeforeUnmount(() => {
               @click="fileInput?.click()"
             >
               <LoaderCircle v-if="uploading" :size="16" class="thread-composer-attach-spinner" data-test="thread-composer-attach-spinner" aria-hidden="true" />
-              <Plus :size="16" class="thread-composer-attach-desktop" />
-              <Plus :size="18" class="thread-composer-attach-mobile" />
+              <span class="thread-composer-attach-icon" :class="{ 'is-hidden': uploading }">
+                <Plus :size="16" class="thread-composer-attach-desktop" />
+                <Plus :size="18" class="thread-composer-attach-mobile" />
+              </span>
             </button>
             <input
               ref="fileInput"
@@ -1229,7 +1231,7 @@ onBeforeUnmount(() => {
               :aria-label="t('send')"
               :title="t('send')"
             >
-              <ArrowUp :size="14" :stroke-width="2.5" />
+              <span class="thread-composer-send-icon"><ArrowUp :size="14" :stroke-width="2.5" /></span>
             </button>
           </div>
         </div>
@@ -1367,7 +1369,7 @@ onBeforeUnmount(() => {
   cursor: ns-resize;
   touch-action: none;
   transform: translateX(-50%);
-  transition: opacity 140ms ease, background-color 140ms ease;
+  transition: opacity var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-composer-resize:hover,
 .thread-composer-surface.is-resizing .thread-composer-resize,
@@ -1404,7 +1406,7 @@ onBeforeUnmount(() => {
   box-shadow: none;
 }
 .thread-composer-text.is-animating {
-  transition: height 200ms ease-out;
+  transition: height var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .thread-composer-text:disabled {
   opacity: 0.6;
@@ -1419,7 +1421,7 @@ onBeforeUnmount(() => {
   padding: 0.125rem 0.5rem 0.5rem;
   opacity: 1;
   visibility: visible;
-  transition: max-height 200ms ease-out, opacity 200ms ease-out, padding 200ms ease-out, visibility 200ms ease-out;
+  transition: max-height var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), opacity var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), padding var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), visibility var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .thread-composer-actions.is-collapsed {
   max-height: 0;
@@ -1465,11 +1467,23 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-composer-icon-button:hover {
   background: var(--fill-hover);
   color: var(--fg);
+}
+.thread-composer-icon-button:active:not(:disabled) {
+  transform: scale(0.94);
+}
+.thread-composer-attach-icon {
+  display: grid;
+  place-items: center;
+  transition: opacity var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-composer-attach-icon.is-hidden {
+  opacity: 0;
+  transform: scale(0.8);
 }
 .thread-composer-icon-button:disabled {
   opacity: 0.45;
@@ -1519,7 +1533,10 @@ onBeforeUnmount(() => {
   font-size: 0.6875rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-composer-stop-all:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .thread-composer-stop-all:hover {
   border-color: color-mix(in srgb, var(--danger) 38%, transparent);
@@ -1537,10 +1554,10 @@ onBeforeUnmount(() => {
   padding: 0;
   cursor: pointer;
   transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    opacity var(--dur-fast) var(--ease),
-    transform 150ms ease;
+    background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+    color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-composer-stop {
   position: relative;
@@ -1551,6 +1568,15 @@ onBeforeUnmount(() => {
 }
 .thread-composer-stop:hover {
   background: color-mix(in srgb, var(--fg) 88%, var(--surface));
+}
+.thread-composer-send-icon {
+  display: grid;
+  place-items: center;
+  transition: opacity var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-composer-send:not(.can-send) .thread-composer-send-icon {
+  opacity: 0.55;
+  transform: translateY(1px);
 }
 .thread-composer-stop-icon {
   position: relative;
@@ -1965,6 +1991,19 @@ onBeforeUnmount(() => {
   }
   .thread-composer-spinner { animation: none; }
   .thread-composer-attach-spinner { animation: none; }
+  .thread-composer-icon-button:active:not(:disabled),
+  .thread-composer-stop-all:active:not(:disabled) {
+    transform: none;
+  }
+  .thread-composer-attach-icon,
+  .thread-composer-send-icon {
+    transition: none;
+  }
+  .thread-composer-attach-icon.is-hidden,
+  .thread-composer-send:not(.can-send) .thread-composer-send-icon {
+    opacity: 1;
+    transform: none;
+  }
 }
 @keyframes composer-spin {
   to { transform: rotate(360deg); }

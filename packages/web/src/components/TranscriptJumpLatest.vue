@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowDown } from "lucide-vue-next";
 
@@ -17,6 +17,38 @@ const countText = computed(() => unread.value >= 100 ? "99+" : String(unread.val
 const ariaLabel = computed(() => unread.value
   ? (zh.value ? `${unread.value} 条新消息` : `${unread.value} new message${unread.value === 1 ? "" : "s"}`)
   : copy("Back to latest", "回到底部"));
+
+/**
+ * True for one settle window after a toast that had the pill lifted disappears.
+ * The lift itself is the `:has()` rule below; this only drives the descent, so the
+ * layout box never moves twice and nothing reflows while it plays.
+ */
+const settling = ref(false);
+let wasLifted = false;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+let observer: MutationObserver | null = null;
+function syncSettle(): void {
+  const lifted = document.body?.querySelector(".global-toast-host .global-toast") !== null;
+  if (wasLifted && !lifted) {
+    settling.value = true;
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => { settling.value = false; }, 240);
+  } else if (lifted) {
+    settling.value = false;
+    if (settleTimer) clearTimeout(settleTimer);
+  }
+  wasLifted = lifted;
+}
+onMounted(() => {
+  syncSettle();
+  observer = new MutationObserver(syncSettle);
+  if (document.body) observer.observe(document.body, { childList: true, subtree: true });
+});
+onBeforeUnmount(() => {
+  observer?.disconnect();
+  observer = null;
+  if (settleTimer) clearTimeout(settleTimer);
+});
 </script>
 
 <template>
@@ -29,6 +61,7 @@ const ariaLabel = computed(() => unread.value
       data-test="jump-latest"
       type="button"
       class="jump-latest"
+      :class="{ 'is-settling': settling }"
       :aria-label="ariaLabel"
       :title="ariaLabel"
       @click="emit('jump')"
@@ -75,7 +108,7 @@ const ariaLabel = computed(() => unread.value
   font-weight: 550;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+  transition: background-color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .jump-latest :deep(svg) {
   display: block;
@@ -86,7 +119,7 @@ const ariaLabel = computed(() => unread.value
   border-radius: 999px;
   background: var(--accent-soft);
   color: rgb(var(--c-accent-text));
-  transition: background-color 150ms ease, transform 150ms ease;
+  transition: background-color var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .jump-latest-count {
   display: grid;
@@ -112,15 +145,28 @@ const ariaLabel = computed(() => unread.value
 }
 .jump-latest:hover :deep(svg) { transform: translateY(1px); }
 .jump-latest:active { transform: scale(.98); }
+@keyframes jump-latest-lift {
+  from { transform: translateY(4rem); }
+  to { transform: translateY(0); }
+}
+@keyframes jump-latest-settle {
+  from { transform: translateY(-4rem); }
+  to { transform: translateY(0); }
+}
 @media (max-width: 720px) {
   /* A toast spans nearly the full phone width just above the composer. Lift the pill over
      that band while it is present instead of letting the toast cover it. The layout box
      moves once — `bottom` is deliberately not transitioned, since animating it reflows the
      transcript on every frame — and the visible motion is a transform, so it runs on the
-     compositor. */
+     compositor. The ascent is the lift keyframe above; when the toast goes, the pill's
+     own `bottom` returns instantly, so a settle keyframe plays the same 4rem in reverse
+     and the pill glides home instead of dropping. */
   body:has(.global-toast-host .global-toast) .jump-latest {
     bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
     animation: jump-latest-lift 220ms var(--ease);
+  }
+  .jump-latest.is-settling {
+    animation: jump-latest-settle 220ms var(--ease);
   }
 }
 /* Declared after the 720px block so equal-specificity animation: none wins the cascade. */
@@ -131,12 +177,6 @@ const ariaLabel = computed(() => unread.value
   .jump-latest:active { transform: none; }
   /* No lift animation either: the pill simply sits in its lifted position. */
   body:has(.global-toast-host .global-toast) .jump-latest { animation: none; }
-}
-/* From the pre-lift position (the 4rem distance between the two `bottom` values) to the
-   lifted one. No fill mode: once it ends the pill's own transform — including :active —
-   takes over again. */
-@keyframes jump-latest-lift {
-  from { transform: translateY(4rem); }
-  to { transform: translateY(0); }
+  .jump-latest.is-settling { animation: none; }
 }
 </style>
