@@ -55,7 +55,7 @@ interface LifecycleRecord {
   latestVersion?: string;
   updateAvailable?: boolean;
   executable?: boolean;
-  packageSpec?: { manager?: string; spec?: string };
+  packageSpec?: { manager?: string; packageName?: string; binaryName?: string; installCmd?: string[]; upgradeCmd?: string[] };
   lastScannedAt?: string;
   lastError?: string;
   diagnostics?: Array<{ code?: string; level?: string; message?: string; hint?: string }>;
@@ -66,7 +66,7 @@ interface LifecycleJob {
   driver: string;
   action?: string;
   status?: string;
-  command?: string;
+  command?: string[];
   fromVersion?: string;
   toVersion?: string;
   outputTail?: string;
@@ -107,9 +107,9 @@ function isLifecycleBusy(driver: string): boolean {
 const lifecycleSummary = computed(() => {
   const records = lifecycleRecords.value;
   return {
-    ready: records.filter((record) => record.status === "ready" || record.status === "builtin").length,
+    ready: records.filter((record) => record.status === "ready" || record.source === "npx-builtin" || record.source === "uvx-builtin").length,
     upgradable: records.filter((record) => record.updateAvailable || record.status === "outdated").length,
-    notInstalled: records.filter((record) => record.status === "not_installed").length,
+    notInstalled: records.filter((record) => record.status === "not-installed").length,
   };
 });
 
@@ -122,19 +122,18 @@ function lifecycleBadge(agent: AdminAgent): { text: string; tone: string } {
     return { text: "", tone: "" };
   }
   const version = record.installedVersion ? `v${record.installedVersion}` : "";
+  if (record.source === "npx-builtin" || record.source === "uvx-builtin") {
+    return { text: `${t("agents.lifecycleBuiltin")}${version ? ` ${version}` : ""}`, tone: "ok" };
+  }
   switch (record.status) {
     case "ready": return { text: `${t("agents.lifecycleReady")}${version ? ` ${version}` : ""}`, tone: "ok" };
     case "outdated": {
       const arrow = record.latestVersion ? ` ${version} → v${record.latestVersion}` : version ? ` ${version}` : "";
       return { text: `${t("agents.lifecycleUpdateAvailable")}${arrow}`, tone: "warn" };
     }
-    case "builtin": return { text: `${t("agents.lifecycleBuiltin")}${version ? ` ${version}` : ""}`, tone: "ok" };
-    case "not_installed": return { text: t("agents.lifecycleNotInstalled"), tone: "bad" };
+    case "not-installed": return { text: t("agents.lifecycleNotInstalled"), tone: "bad" };
     case "broken": return { text: t("agents.lifecycleBroken"), tone: "bad" };
-    case "installing": return { text: t("agents.lifecycleInstalling"), tone: "warn" };
-    case "upgrading": return { text: t("agents.lifecycleUpgrading"), tone: "warn" };
-    case "verifying": return { text: t("agents.lifecycleVerifying"), tone: "warn" };
-    case "failed": return { text: t("agents.lifecycleFailed"), tone: "bad" };
+    case "unknown": return record.lastError ? { text: t("agents.lifecycleBroken"), tone: "bad" } : { text: zh.value ? "状态未知" : "Availability unknown", tone: "warn" };
     default:
       return record.updateAvailable
         ? { text: `${t("agents.lifecycleUpdateAvailable")}${version ? ` ${version}` : ""}`, tone: "warn" }
@@ -559,7 +558,7 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
             <span v-if="lifecycleFor(agent)?.source" class="agents-path" :title="lifecycleFor(agent)?.source">{{ t("agents.lifecycleSource") }}: {{ lifecycleFor(agent)?.source }}</span>
             <div v-if="lifecycleAvailable && lifecycleFor(agent)" class="agents-lifecycle-actions">
               <button
-                v-if="lifecycleFor(agent)?.status === 'not_installed' && canAutoManage(lifecycleFor(agent))"
+                v-if="lifecycleFor(agent)?.status === 'not-installed' && canAutoManage(lifecycleFor(agent))"
                 type="button"
                 class="agents-lifecycle-action"
                 :data-test="`agents-install-${agent.name}`"
@@ -732,6 +731,7 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch
 .agents-main small { margin-top: 0.125rem; color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: 0.6875rem; }
 .agents-driver, .agents-status { display: inline-block; margin: .25rem .25rem 0 0; padding: .125rem .4rem; border-radius: 999px; background: var(--bg); color: var(--fg-muted); font-size: 0.6875rem; overflow-wrap: anywhere; }
 .agents-row button { width: 44px; height: 44px; flex: 0 0 44px; justify-content: center; padding: 0; }
+.agents-row button.agents-lifecycle-action { width: auto; height: auto; flex: 0 1 auto; padding: .25rem .625rem; }
 .agents-row button.agents-remove { color: var(--danger); }
 .agents-row button.agents-remove.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .agents-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
@@ -765,7 +765,7 @@ button:disabled { opacity: .55; cursor: default; }
 .agents-status.is- { color: var(--fg-muted); }
 .agents-path { display: block; margin-top: .25rem; overflow: hidden; color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
 .agents-lifecycle-actions { display: flex; flex-wrap: wrap; gap: .375rem; margin-top: .5rem; }
-.agents-lifecycle-action { display: inline-flex; align-items: center; gap: .25rem; min-height: 2rem; padding: .25rem .625rem; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg); font: inherit; font-size: .6875rem; cursor: pointer; transition: background-color var(--dur-fast, 140ms) var(--ease, ease), border-color var(--dur-fast, 140ms) var(--ease, ease), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.agents-lifecycle-action { display: inline-flex; align-items: center; gap: .25rem; min-height: 2rem; min-width: 0; padding: .25rem .625rem; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg); font: inherit; font-size: .6875rem; white-space: nowrap; cursor: pointer; transition: background-color var(--dur-fast, 140ms) var(--ease, ease), border-color var(--dur-fast, 140ms) var(--ease, ease), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 .agents-lifecycle-action:hover:not(:disabled) { border-color: var(--accent); }
 .agents-lifecycle-action:active:not(:disabled) { transform: scale(0.97); }
 .agents-lifecycle-action.is-primary { border-color: var(--accent); color: var(--accent); }
@@ -790,6 +790,7 @@ button:disabled { opacity: .55; cursor: default; }
   .agents-form-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 1023px), (pointer: coarse) {
+  .agents-row button.agents-lifecycle-action { min-height: 44px; }
   .agents-lifecycle-action { min-height: 44px; }
   .agents-templates button { min-height: 44px; }
 }

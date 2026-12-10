@@ -15,13 +15,23 @@ function record(partial: Record<string, unknown>): Record<string, unknown> {
     name: "codex",
     configured: true,
     status: "ready",
-    source: "npm",
+    source: "npm-global",
     installedVersion: "1.2.3",
     updateAvailable: false,
     executable: true,
     lastScannedAt: "2026-01-01T00:00:00Z",
     diagnostics: [],
     ...partial,
+  };
+}
+
+function npmSpec(driver: string, packageName: string): Record<string, unknown> {
+  return {
+    driver,
+    manager: "npm",
+    packageName,
+    installCmd: ["npm", "install", "-g", packageName],
+    upgradeCmd: ["npm", "install", "-g", `${packageName}@latest`],
   };
 }
 
@@ -64,24 +74,24 @@ describe("agent lifecycle badges and actions", () => {
   it("renders real lifecycle badges and one-click install/upgrade, with buttons re-enabled after each write", async () => {
     const records = [
       record({ driver: "codex", name: "Codex", status: "ready", installedVersion: "1.2.3" }),
-      record({ driver: "claude", name: "Claude", status: "outdated", installedVersion: "2.0.0", latestVersion: "2.1.0", updateAvailable: true, packageSpec: { manager: "npm", spec: "@anthropic/claude-code" } }),
-      record({ driver: "gemini", name: "Gemini", status: "not_installed", installedVersion: undefined, packageSpec: { manager: "npm", spec: "gemini-cli" }, binaryPath: "/usr/local/bin/gemini" }),
-      record({ driver: "qwen", name: "Qwen", status: "broken", installedVersion: "0.9.0" }),
-      record({ driver: "kimi", name: "Kimi", status: "builtin", installedVersion: "3.0.0", packageSpec: { manager: "uvx", spec: "kimi" } }),
+      record({ driver: "claude", name: "claude", status: "outdated", installedVersion: "2.0.0", latestVersion: "2.1.0", updateAvailable: true, packageSpec: npmSpec("claude", "@anthropic-ai/claude-code") }),
+      record({ driver: "gemini", name: "gemini", status: "not-installed", source: "unknown", installedVersion: undefined, executable: false, packageSpec: npmSpec("gemini", "@google/gemini-cli"), binaryPath: "/usr/local/bin/gemini" }),
+      record({ driver: "qwen", name: "qwen", status: "broken", installedVersion: "0.9.0" }),
+      record({ driver: "kimi", name: "kimi", status: "ready", source: "uvx-builtin", installedVersion: "3.0.0" }),
     ];
     let upgradeCalls = 0;
     let installCalls = 0;
     let upgradedDone = false;
     let installDone = false;
-    const upgraded = record({ driver: "claude", name: "Claude", status: "ready", installedVersion: "2.1.0", latestVersion: "2.1.0", updateAvailable: false, packageSpec: { manager: "npm", spec: "@anthropic/claude-code" } });
-    const installed = record({ driver: "gemini", name: "Gemini", status: "ready", installedVersion: "4.0.0", packageSpec: { manager: "npm", spec: "gemini-cli" } });
+    const upgraded = record({ driver: "claude", name: "claude", status: "ready", installedVersion: "2.1.0", latestVersion: "2.1.0", updateAvailable: false, packageSpec: npmSpec("claude", "@anthropic-ai/claude-code") });
+    const installed = record({ driver: "gemini", name: "gemini", status: "ready", source: "npm-global", installedVersion: "4.0.0", packageSpec: npmSpec("gemini", "@google/gemini-cli") });
     const currentRecords = () => records.map((r) => r.driver === "claude" && upgradedDone ? upgraded : r.driver === "gemini" && installDone ? installed : r);
     const job = (driver: string, action: string) => ({
       id: `job-${driver}-${action}`,
       driver,
       action,
-      status: "completed",
-      command: `npm i -g ${driver}`,
+      status: "succeeded",
+      command: ["npm", "install", "-g", driver],
       outputTail: "done",
       startedAt: "2026-01-01T00:00:00Z",
       finishedAt: "2026-01-01T00:01:00Z",
@@ -148,7 +158,7 @@ describe("agent lifecycle badges and actions", () => {
       "plugin.agent_lifecycle.status": () => ({
         items: [record({ status: "broken", installedVersion: "1.0.0" })],
         activeJobs: [],
-        recentJobs: [{ id: "j1", driver: "codex", action: "install", status: "failed", command: "npm i -g codex", outputTail: "npm ERR! network", startedAt: "2026-01-01T00:00:00Z" }],
+        recentJobs: [{ id: "j1", driver: "codex", action: "install", status: "failed", command: ["npm", "install", "-g", "@openai/codex"], outputTail: "npm ERR! network", startedAt: "2026-01-01T00:00:00Z" }],
       }),
       "plugin.agent_lifecycle.doctor": () => ({
         driver: "codex",
