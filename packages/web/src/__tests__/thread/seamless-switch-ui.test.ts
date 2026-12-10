@@ -8,7 +8,7 @@ import { deferred, fakeClient, makeThread, makeRuntimeStatus } from "./helpers";
 const scope = { instanceId: "i1", threadId: "t1" };
 const mounted: VueWrapper[] = [];
 
-function makeControl(handlers: Record<string, (input: unknown) => unknown> = {}) {
+function makeControl(handlers: Record<string, (input: unknown) => unknown> = {}, propOverrides: Record<string, unknown> = {}) {
   const fake = fakeClient({
     "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { online: true })] }),
     "remote.agents.list": () => ({ agents: [{ name: "codex", driver: "codex" }, { name: "claude", driver: "claude" }] }),
@@ -30,6 +30,7 @@ function makeControl(handlers: Record<string, (input: unknown) => unknown> = {})
       model: "fast",
       effort: "low",
       locale: "en",
+      ...propOverrides,
     },
   });
   mounted.push(wrapper);
@@ -97,11 +98,11 @@ describe("seamless switch status and parked engines", () => {
   it("renders native, delta, full and budget-capped previews above Apply", async () => {
     const scenarios = [
       { mode: "native", deltaMessages: 0, totalMessages: 42, estimatedTokens: 0, budgetCapped: false, expect: "Native resume" },
-      { mode: "delta", deltaMessages: 3, totalMessages: 42, estimatedTokens: 2400, budgetCapped: false, expect: "Delta handoff · 3 new messages (~2k tokens)" },
+      { mode: "delta", deltaMessages: 3, totalMessages: 42, estimatedTokens: 2400, budgetCapped: false, expect: "Delta handoff · 3 new messages (~2.4k tokens)" },
       { mode: "full", deltaMessages: 42, totalMessages: 42, estimatedTokens: 12000, budgetCapped: true, expect: "Full handoff · 42 messages (~12k tokens)" },
     ] as const;
 
-    for (const scenario of scenarios) {
+  for (const scenario of scenarios) {
       const { wrapper, fake } = makeControl({
         "plugin.seamless_switch.status": () => { throw new Error("not installed on this machine"); },
         "plugin.seamless_switch.preview": () => ({
@@ -165,5 +166,77 @@ describe("seamless switch status and parked engines", () => {
     expect(findByTest("thread-switch-panel")).not.toBeNull();
     expect(wrapper.get('[data-test="thread-switch-trigger"]').attributes("title")).not.toContain("Last handoff");
     expect(fake.calls.some((entry) => entry.name === "plugin.seamless_switch.status")).toBe(true);
+  });
+
+  it("clears the previous effort when a parked engine is chosen", async () => {
+    const { wrapper } = makeControl({
+      "plugin.seamless_switch.status": () => ({
+        threadId: "t1",
+        parkedSessions: [
+          { threadId: "t1", memberId: "m1", agentKey: "claude", agent: "claude", driver: "claude", model: "claude-fast", executionInstanceId: "i1", clearEpoch: 0, logicalSessionId: "s1", watermarkSeq: 42, estimatedContextTokens: 1200, nativeResumeSupported: true, parkedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" },
+        ],
+        recentHandoffs: [],
+        policy: {},
+      }),
+      "plugin.seamless_switch.preview": () => ({ threadId: "t1", fromAgent: "codex", toAgent: "claude", mode: "native", reason: "native", deltaMessages: 0, totalMessages: 42, estimatedTokens: 0, estimatedUtf8Bytes: 0, parkedSession: null, budgetCapped: false }),
+    });
+
+    await openPanel(wrapper);
+    await wrapper.get('[data-test="thread-switch-effort"]').trigger("click");
+    await settle();
+    await wrapper.get('[data-test="effort-option"][data-value="high"]').trigger("mousedown");
+    await settle();
+
+    findByTest("thread-switch-parked-claude")?.click();
+    await settle();
+    await wrapper.get('[data-test="thread-switch-apply"]').trigger("click");
+    await settle();
+
+    const payload = wrapper.emitted("apply")?.[0]?.[0] as Record<string, unknown> | undefined;
+    expect(payload).toEqual({ agent: "claude", model: "claude-fast" });
+    expect(payload).not.toHaveProperty("effort");
+  });
+
+  it("passes memberId through to status and preview", async () => {
+    const { wrapper, fake } = makeControl({
+      "plugin.seamless_switch.status": () => ({ threadId: "t1", parkedSessions: [], recentHandoffs: [], policy: {} }),
+      "plugin.seamless_switch.preview": () => ({ threadId: "t1", fromAgent: "codex", toAgent: "claude", mode: "delta", reason: "delta", deltaMessages: 1, totalMessages: 5, estimatedTokens: 350, estimatedUtf8Bytes: 10, parkedSession: null, budgetCapped: false }),
+    }, { memberId: "m9" });
+
+    await openPanel(wrapper);
+    expect(fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.status").at(-1)?.input).toEqual({ threadId: "t1", memberId: "m9" });
+
+    await chooseAgent(wrapper, "claude");
+    await settle();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.seamless_switch.preview").at(-1)?.input).toEqual({ threadId: "t1", targetAgent: "claude", memberId: "m9" });
+    expect(findByTest("thread-switch-preview")?.textContent ?? "").toContain("~350 tokens");
+    expect(findByTest("thread-switch-preview")?.textContent ?? "").not.toContain("0k tokens");
+  });
+
+  it("skips seamless RPC entirely for a group thread without memberId", async () => {
+    const { wrapper, fake } = makeControl({
+      "plugin.seamless_switch.status": () => ({ threadId: "t1", parkedSessions: [{ threadId: "t1", memberId: "m1", agent: "claude", model: "claude-fast", watermarkSeq: 1 }], recentHandoffs: [], policy: {} }),
+      "plugin.seamless_switch.preview": () => ({ threadId: "t1", mode: "native", deltaMessages: 0, totalMessages: 1, estimatedTokens: 0, estimatedUtf8Bytes: 0, parkedSession: null, budgetCapped: false }),
+    }, { thread: makeThread({ id: "t1", kind: "group", workspaceId: "w1", executionDriver: "codex" }) });
+
+    await openPanel(wrapper);
+    await chooseAgent(wrapper, "claude");
+    await settle();
+    expect(fake.calls.filter((entry) => entry.name.startsWith("plugin.seamless_switch"))).toEqual([]);
+    expect(findByTest("thread-switch-parked")).toBeNull();
+    expect(findByTest("thread-switch-preview")).toBeNull();
+  });
+
+  it("keeps a parked chip for the same agent with a different model", async () => {
+    const parked = (model: string, seq: number) => ({ threadId: "t1", memberId: "m1", agentKey: "codex", agent: "codex", driver: "codex", model, executionInstanceId: "i1", clearEpoch: 0, logicalSessionId: "s1", watermarkSeq: seq, estimatedContextTokens: 100, nativeResumeSupported: true, parkedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" });
+    const { wrapper } = makeControl({
+      "plugin.seamless_switch.status": () => ({ threadId: "t1", parkedSessions: [parked("fast", 9), parked("slow", 5)], recentHandoffs: [], policy: {} }),
+      "plugin.seamless_switch.preview": () => ({ threadId: "t1", mode: "delta", deltaMessages: 1, totalMessages: 5, estimatedTokens: 500, estimatedUtf8Bytes: 10, parkedSession: null, budgetCapped: false }),
+    });
+
+    await openPanel(wrapper);
+    const chips = document.querySelectorAll('[data-test="thread-switch-parked-codex"]');
+    expect(chips).toHaveLength(1);
+    expect(chips[0]?.textContent).toContain("slow");
   });
 });

@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
   executionInstanceId: string;
   model?: string;
   effort?: string;
+  memberId?: string;
   locale?: ThreadLocale | string;
   placement?: "up" | "down";
 }>(), { placement: "up" });
@@ -148,7 +149,22 @@ const triggerEffortLabel = computed(() => {
   return EFFORT_LABELS_ZH[raw.toLowerCase()] ?? raw;
 });
 
-const parkedEngines = computed(() => (seamlessStatus.value?.parkedSessions ?? []).filter((record) => record.agent !== props.agent));
+const parkedEngines = computed(() => (seamlessStatus.value?.parkedSessions ?? []).filter((record) =>
+  record.agent !== props.agent || (record.model ?? "") !== (props.model ?? ""),
+));
+
+/**
+ * Group threads carry one switch target per member. Without an explicit
+ * memberId the seamless backend falls back to an arbitrary member's
+ * handoff budget, so the seamless surface stays silent there.
+ */
+function seamlessEnabled(): boolean {
+  return Boolean(props.memberId) || props.thread?.kind !== "group";
+}
+
+function seamlessMemberInput(): { memberId?: string } {
+  return props.memberId ? { memberId: props.memberId } : {};
+}
 
 function seamlessModeLabel(mode?: string): string {
   if (mode === "native") return t("seamlessModeNative");
@@ -163,14 +179,21 @@ const lastHandoffLabel = computed(() => {
   return modeLabel ? t("seamlessLastHandoff").replace("{mode}", modeLabel) : "";
 });
 
+function formatSeamlessTokens(estimated: number | undefined): string {
+  const tokens = Math.max(0, Math.round(estimated ?? 0));
+  if (tokens < 1000) return `~${tokens} tokens`;
+  const k = (tokens / 1000).toFixed(1).replace(/\.0$/, "");
+  return `~${k}k tokens`;
+}
+
 const seamlessPreviewLabel = computed(() => {
   const preview = seamlessPreview.value;
   if (!preview?.mode) return "";
-  const tokens = Math.max(0, Math.round((preview.estimatedTokens ?? 0) / 1000));
+  const tokens = formatSeamlessTokens(preview.estimatedTokens);
   let text = "";
   if (preview.mode === "native") text = t("seamlessPreviewNative");
-  else if (preview.mode === "delta") text = t("seamlessPreviewDelta").replace("{count}", String(preview.deltaMessages ?? 0)).replace("{tokens}", String(tokens));
-  else text = t("seamlessPreviewFull").replace("{count}", String(preview.totalMessages ?? 0)).replace("{tokens}", String(tokens));
+  else if (preview.mode === "delta") text = t("seamlessPreviewDelta").replace("{count}", String(preview.deltaMessages ?? 0)).replace("{tokens}", tokens);
+  else text = t("seamlessPreviewFull").replace("{count}", String(preview.totalMessages ?? 0)).replace("{tokens}", tokens);
   if (preview.budgetCapped) text += ` · ${t("seamlessBudgetCapped")}`;
   return text;
 });
@@ -302,9 +325,14 @@ function closePanel(options: { focusTrigger?: boolean } = {}): void {
 
 async function loadSeamlessStatus(): Promise<void> {
   const current = ++seamlessStatusEpoch;
+  if (!seamlessEnabled()) {
+    seamlessStatus.value = null;
+    return;
+  }
   try {
     const result = await props.store.rpc<SeamlessStatus>("plugin.seamless_switch.status", {
       threadId: props.scope.threadId,
+      ...seamlessMemberInput(),
     });
     if (seamlessDisposed || current !== seamlessStatusEpoch || !open.value) return;
     seamlessStatus.value = result ?? null;
@@ -316,7 +344,7 @@ async function loadSeamlessStatus(): Promise<void> {
 
 async function loadSeamlessPreview(): Promise<void> {
   const current = ++seamlessPreviewEpoch;
-  if (!open.value || !selectedAgent.value) {
+  if (!open.value || !selectedAgent.value || !changed.value || !seamlessEnabled()) {
     seamlessPreview.value = null;
     seamlessPreviewLoading.value = false;
     return;
@@ -327,6 +355,7 @@ async function loadSeamlessPreview(): Promise<void> {
       threadId: props.scope.threadId,
       targetAgent: selectedAgent.value,
       ...(selectedModel.value ? { targetModel: selectedModel.value } : {}),
+      ...seamlessMemberInput(),
     });
     if (seamlessDisposed || current !== seamlessPreviewEpoch || !open.value) return;
     seamlessPreview.value = result?.mode ? result : null;
@@ -337,10 +366,18 @@ async function loadSeamlessPreview(): Promise<void> {
   }
 }
 
-function chooseParked(record: ParkedSessionRecord): void {
-  if (record.executionInstanceId) machine.value = record.executionInstanceId;
+async function chooseParked(record: ParkedSessionRecord): Promise<void> {
+  const targetMachine = record.executionInstanceId || machine.value;
+  selectedEffort.value = "";
+  if (targetMachine !== machine.value) {
+    machine.value = targetMachine;
+    // Refresh the target machine's agent list first so loadAgents cannot
+    // clobber the parked selection with its first-entry fallback.
+    await loadAgents();
+  }
   selectedAgent.value = record.agent;
   selectedModel.value = record.model ?? "";
+  selectedEffort.value = "";
   probedAgent.value = record.agent;
   probedMachine.value = machine.value;
   resetRuntimeFor(machine.value, record.agent);
@@ -1004,6 +1041,25 @@ function onModelUpdate(value: string): void {
     margin-top: 0.25rem;
   }
   .thread-switch-parked-chip { min-height: 2.75rem; }
+}
+@media (pointer: coarse) {
+  .thread-switch-trigger {
+    min-height: 2.75rem;
+  }
+  .thread-switch-panel .thread-switch-field select,
+  .thread-switch-panel .thread-switch-field input,
+  .thread-switch-panel.is-sheet .thread-switch-field select,
+  .thread-switch-panel.is-sheet .thread-switch-field input {
+    min-height: 2.75rem;
+  }
+  .thread-switch-apply {
+    min-height: 2.75rem;
+  }
+  .thread-switch-parked-chip { min-height: 2.75rem; }
+  .thread-switch-mobile-pills button,
+  .thread-switch-mobile-segments button {
+    min-height: 2.75rem;
+  }
 }
 
 .thread-switch-mobile-picker {
