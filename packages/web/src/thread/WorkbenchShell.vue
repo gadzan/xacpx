@@ -212,6 +212,16 @@ const dialogInstanceId = ref("");
 const connection = useConnectionState(store);
 const inbox = useNeedsYou(store);
 const paletteOpen = ref(false);
+/** Who opened the palette, so closing can hand focus back to the real invoker. */
+const paletteOpener = ref<HTMLElement | null>(null);
+function rememberPaletteOpener(): void {
+  paletteOpener.value = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+}
+/** Every path that shows the palette records the invoker first. */
+function openPalette(): void {
+  rememberPaletteOpener();
+  paletteOpen.value = true;
+}
 const shortcutsOpen = ref(false);
 const isApplePlatform = computed(() => {
   if (typeof navigator === "undefined") return false;
@@ -918,7 +928,7 @@ function handleMobileWorkbenchAction(action: MobileWorkbenchAction): void {
     case "files": detailsDrawer.value = action; filesOpen.value = !filesOpen.value; break;
     case "terminal": case "desktop": detailsDrawer.value = action; openTool(action); break;
     case "sessions": detailsDrawer.value = action; mobileSidebarOpen.value = true; break;
-    case "search": paletteOpen.value = true; break;
+    case "search": openPalette(); break;
     case "inbox": inboxOpen.value = !inboxOpen.value; break;
     case "split": panePagesOpen.value = true; break;
     case "create": openCreate(); break;
@@ -956,9 +966,18 @@ function instanceRemoved(instanceId: string): void {
 function closePalette(): void {
   const wasOpen = paletteOpen.value;
   paletteOpen.value = false;
-  // Same stranded-focus trap as the cheat sheet: the palette restores to whatever
-  // was focused when it mounted, which is exactly the ··· handoff above.
-  if (wasOpen) void nextTick(() => moreToggle.value?.focus({ preventScroll: true }));
+  if (!wasOpen) return;
+  // Return focus to whoever actually opened the palette (Jump capsule, an
+  // editor, the keyboard) rather than always bouncing to the ··· toggle.
+  // The CommandPalette's own a11y unmount restore would otherwise hand it to
+  // whatever was focused at mount, which is the same element — so when that
+  // element is gone we fall back to ··· instead of stranding focus on <body>.
+  const opener = paletteOpener.value;
+  paletteOpener.value = null;
+  void nextTick(() => {
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+    else moreToggle.value?.focus({ preventScroll: true });
+  });
 }
 
 function closeShortcuts(): void {
@@ -978,14 +997,17 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     );
     if (strictModal) return;
     event.preventDefault();
-    // The palette replaces the menu rather than stacking on top of it. Restore focus to ···
-    // first, so the palette (and the sheet) records the toggle as their invoker.
+    // The palette replaces the menu rather than stacking on top of it. Hand
+    // focus to ··· first so the palette records it if nothing else is focused,
+    // then let openPalette capture the invoker for the eventual restore.
     closeMore(true);
     if (shortcutsOpen.value) {
       closeShortcuts();
-      paletteOpen.value = true;
+      openPalette();
+    } else if (paletteOpen.value) {
+      paletteOpen.value = false;
     } else {
-      paletteOpen.value = !paletteOpen.value;
+      openPalette();
     }
     return;
   }
@@ -1289,7 +1311,7 @@ onBeforeUnmount(() => {
             data-test="workbench-command-open"
             :title="commandTitle"
             :aria-label="commandTitle"
-            @click="paletteOpen = true"
+            @click="openPalette"
           >
             <Search :size="14" />
             <span class="workbench-capsule-label">{{ ui('跳转', 'Jump') }}</span>
@@ -1524,7 +1546,7 @@ onBeforeUnmount(() => {
         :back-disabled="backInFlight"
         @back="navigateBack"
         @quick-switch="mobileActionsOpen = false; quickSwitchOpen = true"
-        @search="paletteOpen = true"
+        @search="openPalette"
         @inbox="mobileActionsOpen = false; inboxOpen = !inboxOpen"
         @more="hasPanes ? (mobileDetailsOpen = true) : (mobileActionsOpen = true)"
       />
@@ -1980,6 +2002,12 @@ onBeforeUnmount(() => {
   .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active {
     inset: 0 auto 0 0;
   }
+  /* Narrow desktop docks the files panel below the topbar (see below); the
+     leave rule must keep that docked top, or the panel jumps 52px mid-exit. */
+  @media (max-width: 1439px) {
+    .workbench-files.ui-drawer-left-leave-active { top: 3.25rem; }
+    .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active { top: 3.25rem; }
+  }
 }
 /* Narrow desktop: both side panels would leave the conversation no room at
    all — sidebar (232px) + files (≤347px) + plugins (≤492px) is wider than a
@@ -2407,6 +2435,9 @@ onBeforeUnmount(() => {
     inset: 0 0 0 auto;
     z-index: 35;
   }
+  @media (max-width: 1439px) {
+    .workbench-plugins.ui-drawer-right-leave-active { top: 3.25rem; }
+  }
 }
 /* See the files drawer above: at narrow desktop widths the plugins panel
    docks below the topbar instead of squeezing the conversation column. */
@@ -2675,6 +2706,7 @@ onBeforeUnmount(() => {
   }
   .workbench-toolbar button:active,
   .workbench-toolbar-actions button:active:not(:disabled),
+  .workbench-toolbar button:active:not(:disabled),
   .workbench-toolbar a:active {
     transform: none;
   }

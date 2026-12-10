@@ -29,7 +29,7 @@ const createError = ref<string | null>(null);
 const query = ref("");
 const searchInput = ref<HTMLInputElement | null>(null);
 const panel = ref<HTMLElement | null>(null);
-const panelStyle = ref({ top: "0px", left: "0px", width: "320px", maxHeight: "min(24rem,60vh)" });
+const panelStyle = ref({ top: "0px", left: "0px", width: "320px", maxHeight: "min(24rem,60vh)", transformOrigin: "top center" });
 const trigger = ref<HTMLElement | null>(null);
 let epoch = 0;
 let createEpoch = 0;
@@ -185,6 +185,7 @@ function place(): void {
     width: `${width}px`,
     left: `${clamp(rect.left, margin, window.innerWidth - width - margin)}px`,
     maxHeight: `${maxHeight}px`,
+    transformOrigin: useAbove ? "bottom center" : "top center",
     top: useAbove
       ? `${Math.max(margin, rect.top - gap - Math.min(natural, maxHeight))}px`
       : `${rect.bottom + gap}px`,
