@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
+import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import PluginSlot from "../../thread/PluginSlot.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine } from "../../thread/store";
@@ -42,6 +42,17 @@ afterEach(() => {
 });
 
 describe("PluginUIHost", () => {
+  it("ensureSharedPluginUIHost returns one instance with and without a store", () => {
+    const fakeA = fakeClient({});
+    const shared = ensureSharedPluginUIHost({ store: createThreadEngine(fakeA.client) });
+    const sharedAgain = ensureSharedPluginUIHost();
+    const local = ensureSharedPluginUIHost({ store: createThreadEngine(fakeA.client), local: true });
+    expect(sharedAgain).toBe(shared);
+    expect(local).not.toBe(shared);
+    shared.dispose();
+    local.dispose();
+  });
+
   it("caps the toast queue and always clears a toast whose action throws", () => {
     const { host } = setup(async () => ({ activate() {} }));
     for (let i = 0; i < 25; i += 1) host.toast(`toast-${i}`);
