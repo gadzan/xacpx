@@ -323,7 +323,7 @@ function buildCapabilitiesText(input: {
     parts.push(candidate);
     used += cost;
   }
-  const open = input.todos.filter((todo) => todo.status === "open" || todo.status === "in_progress");
+  const open = input.todos.filter((todo) => todo.status === "open" || todo.status === "in_progress" || todo.status === "blocked");
   if (open.length > 0) {
     const lines = open.map((todo) => `- [${todo.status}] ${todo.title}`).join("\n");
     const block = `Open subtasks:\n${lines}`;
@@ -343,6 +343,15 @@ function todoStatusOf(value: unknown, fallback: BotTodoStatus = "open"): BotTodo
   return value === "open" || value === "in_progress" || value === "done" || value === "blocked"
     ? value
     : fallback;
+}
+
+/** Every bot_caps RPC carries an optional instanceId; when supplied it must match. */
+function assertInstance(config: OfficialBotPluginConfig, instanceId: string | undefined): void {
+  if (instanceId === undefined) return;
+  const expected = currentInstanceId(config);
+  if (instanceId !== expected) {
+    throw new RpcError("instance-mismatch", `instanceId "${instanceId}" does not match this instance "${expected}"`);
+  }
 }
 
 export function pluginBotCapabilities(ctx: Context, config: OfficialBotPluginConfig = {}): void {
@@ -369,27 +378,34 @@ export function pluginBotCapabilities(ctx: Context, config: OfficialBotPluginCon
   };
   ctx.on("thread/turn.before", before);
 
-  ctx.rpc.register(packsRpc, async () => ({ packs: store.listPacks() }));
-  ctx.rpc.register(createPackRpc, async (input) => ({ pack: store.createPack(input) }));
+  ctx.rpc.register(packsRpc, async (input) => { assertInstance(config, input.instanceId); return { packs: store.listPacks() }; });
+  ctx.rpc.register(createPackRpc, async (input) => { assertInstance(config, input.instanceId); return { pack: store.createPack(input) }; });
   ctx.rpc.register(deletePackRpc, async (input) => {
+    assertInstance(config, input.instanceId);
     store.deletePack(input.packId);
     return { ok: true as const };
   });
-  ctx.rpc.register(bindPackRpc, async (input) => ({ boundPackIds: store.bindPack(input.threadId, input.packId) }));
-  ctx.rpc.register(unbindPackRpc, async (input) => ({ boundPackIds: store.unbindPack(input.threadId, input.packId) }));
-  ctx.rpc.register(todosListRpc, async (input) => ({ todos: store.listTodos(input.threadId) }));
-  ctx.rpc.register(todosUpsertRpc, async (input) => ({ todo: store.upsertTodo(input) }));
+  ctx.rpc.register(bindPackRpc, async (input) => { assertInstance(config, input.instanceId); return { boundPackIds: store.bindPack(input.threadId, input.packId) }; });
+  ctx.rpc.register(unbindPackRpc, async (input) => { assertInstance(config, input.instanceId); return { boundPackIds: store.unbindPack(input.threadId, input.packId) }; });
+  ctx.rpc.register(todosListRpc, async (input) => { assertInstance(config, input.instanceId); return { todos: store.listTodos(input.threadId) }; });
+  ctx.rpc.register(todosUpsertRpc, async (input) => { assertInstance(config, input.instanceId); return { todo: store.upsertTodo(input) }; });
   ctx.rpc.register(todosRemoveRpc, async (input) => {
+    assertInstance(config, input.instanceId);
     store.removeTodo(input.threadId, input.id);
     return { ok: true as const };
   });
-  ctx.rpc.register(routinesListRpc, async (input) => ({
-    routines: store.listRoutines(input.threadId),
-    schedulerAvailable: isSchedulerAvailable(ctx),
-  }));
+  ctx.rpc.register(routinesListRpc, async (input) => {
+    assertInstance(config, input.instanceId);
+    return {
+      routines: store.listRoutines(input.threadId),
+      schedulerAvailable: isSchedulerAvailable(ctx),
+    };
+  });
   ctx.rpc.register(routinesUpsertRpc, async (input) => {
+    assertInstance(config, input.instanceId);
     const schedulerAvailable = isSchedulerAvailable(ctx);
     const enabled = input.enabled ?? true;
+    const previous = input.id ? store.findRoutine(input.threadId, input.id) : undefined;
     let routine = store.upsertRoutine({
       threadId: input.threadId,
       id: input.id,
@@ -400,20 +416,37 @@ export function pluginBotCapabilities(ctx: Context, config: OfficialBotPluginCon
     });
     let schedulerJobId: string | undefined;
     if (schedulerAvailable) {
+      const onlyEnabledChanged = previous !== undefined
+        && previous.schedulerJobId !== undefined
+        && previous.name === routine.name
+        && previous.prompt === routine.prompt
+        && JSON.stringify(previous.trigger) === JSON.stringify(routine.trigger)
+        && previous.enabled !== routine.enabled;
       try {
-        if (routine.schedulerJobId) await schedulerDelete(ctx, routine.schedulerJobId);
-        schedulerJobId = await schedulerCreate(ctx, {
-          threadId: input.threadId,
-          name: routine.name,
-          prompt: routine.prompt,
-          trigger: routine.trigger,
-          enabled: routine.enabled,
-        });
-        if (schedulerJobId) {
-          routine = store.setRoutineSchedulerJob(input.threadId, routine.id, schedulerJobId) ?? routine;
+        if (onlyEnabledChanged) {
+          await schedulerToggle(ctx, routine.schedulerJobId, routine.enabled);
+          schedulerJobId = routine.schedulerJobId;
+        } else {
+          if (routine.schedulerJobId) await schedulerDelete(ctx, routine.schedulerJobId);
+          schedulerJobId = await schedulerCreate(ctx, {
+            threadId: input.threadId,
+            name: routine.name,
+            prompt: routine.prompt,
+            trigger: routine.trigger,
+            enabled: routine.enabled,
+          });
+          if (schedulerJobId) {
+            routine = store.setRoutineSchedulerJob(input.threadId, routine.id, schedulerJobId) ?? routine;
+          } else if (routine.schedulerJobId) {
+            // Create failed: drop the dead job id instead of keeping a stale one.
+            routine = store.setRoutineSchedulerJob(input.threadId, routine.id, null) ?? routine;
+          }
         }
       } catch {
         schedulerJobId = undefined;
+        if (routine.schedulerJobId) {
+          routine = store.setRoutineSchedulerJob(input.threadId, routine.id, null) ?? routine;
+        }
       }
     }
     return {
@@ -423,12 +456,14 @@ export function pluginBotCapabilities(ctx: Context, config: OfficialBotPluginCon
     };
   });
   ctx.rpc.register(routinesRemoveRpc, async (input) => {
+    assertInstance(config, input.instanceId);
     const removed = store.findRoutine(input.threadId, input.id);
     store.removeRoutine(input.threadId, input.id);
     if (removed?.schedulerJobId) await schedulerDelete(ctx, removed.schedulerJobId);
     return { ok: true as const };
   });
   ctx.rpc.register(overviewRpc, async (input) => {
+    assertInstance(config, input.instanceId);
     const overview = store.overview(input.threadId);
     return {
       threadId: input.threadId,
@@ -440,15 +475,18 @@ export function pluginBotCapabilities(ctx: Context, config: OfficialBotPluginCon
       memoryCount: await memoryCount(ctx, input.threadId),
     };
   });
-  ctx.rpc.register(searchMemoryRpc, async (input) => ({
-    hits: await searchBotMemory(ctx, input.threadId, input.query, input.limit ?? MEMORY_DEFAULT_LIMIT),
-  }));
+  ctx.rpc.register(searchMemoryRpc, async (input) => {
+    assertInstance(config, input.instanceId);
+    return { hits: await searchBotMemory(ctx, input.threadId, input.query, input.limit ?? MEMORY_DEFAULT_LIMIT) };
+  });
 
-  // MCP tools for Bots running in a turn.
-  const mcpOf = () => (ctx as unknown as { mcp?: { registerTool: (spec: { name: string; description: string; inputSchema?: Record<string, unknown> }, handler: (input: unknown, context: { threadId?: string }) => unknown) => () => void } }).mcp;
-  const registerMcpTools = (): void => {
-    const mcp = mcpOf();
-    if (!mcp) return;
+  // MCP tools for Bots running in a turn. The official bot blocks mount before
+  // McpPlugin in bootstrap, so `ctx.mcp` is not reachable synchronously here;
+  // a reactive inject runs the callback once the service exists (and never
+  // runs it when the kernel has MCP disabled). Cordis disposes the fiber —
+  // and with it every registered tool — when this plugin unloads.
+  ctx.inject(["mcp"], (sub) => {
+    const mcp = (sub as unknown as { mcp: { registerTool: (spec: { name: string; description: string; inputSchema?: Record<string, unknown> }, handler: (input: unknown, context: { threadId?: string }) => unknown) => () => void } }).mcp;
     const threadOf = (context: { threadId?: string }, input: unknown): string => {
       const fromInput = recordOf(input).threadId;
       const id = typeof fromInput === "string" && fromInput ? fromInput : context.threadId;
@@ -525,13 +563,7 @@ export function pluginBotCapabilities(ctx: Context, config: OfficialBotPluginCon
         return { hits: await searchBotMemory(ctx, threadOf(context, input), query, limit) };
       },
     );
-  };
-  try {
-    registerMcpTools();
-  } catch {
-    // MCP is optional at runtime; RPCs above remain the primary surface.
-  }
-  void currentInstanceId(config);
+  });
 }
 
 pluginBotCapabilities.inject = ["rpc", "threads"] as const;

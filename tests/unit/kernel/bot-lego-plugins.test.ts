@@ -634,4 +634,25 @@ describe("official Bot Lego plugins", () => {
     expect(disabledRemote).toMatchObject({ ok: false, code: "unknown-rpc" });
     expect(boot.rpcGateway.listRpcSchema().rpcs.map((rpc) => rpc.name)).not.toContain("plugin.persona_bot.presets");
   });
+
+  test("bot capabilities MCP tools register on cold boot and disappear when disabled", async () => {
+    const { boot } = await start(rootDir(), { mcpPlugin: undefined });
+    const toolNames = async (): Promise<string[]> => {
+      const listed = await boot.rpc.dispatch("plugin.mcp.list", {}) as { tools: Array<{ name: string }> };
+      return listed.tools.map((tool) => tool.name);
+    };
+    const names = await toolNames();
+    expect(names).toEqual(expect.arrayContaining([
+      "bot.todo_list", "bot.todo_upsert", "bot.todo_complete", "bot.memory_search",
+    ]));
+
+    await boot.plugins.set("official-bot-capabilities", false);
+    const after = await toolNames();
+    expect(after).not.toContain("bot.todo_list");
+    expect(after).not.toContain("bot.todo_upsert");
+    expect(after).not.toContain("bot.todo_complete");
+    expect(after).not.toContain("bot.memory_search");
+    await expect(boot.rpc.dispatch("plugin.bot_caps.packs", { instanceId: "i1" }))
+      .rejects.toMatchObject({ code: "unknown-rpc" });
+  });
 });

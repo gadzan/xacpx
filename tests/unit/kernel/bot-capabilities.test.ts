@@ -46,7 +46,7 @@ function turn(threadId: string, text: string) {
 }
 
 async function dispatch(name: string, input: Record<string, unknown>) {
-  return registry.dispatch(name, { instanceId: "i1", ...input }) as Record<string, unknown>;
+  return registry.dispatch(name, input) as Record<string, unknown>;
 }
 
 function setup(mountScheduler = false): void {
@@ -82,6 +82,19 @@ function setup(mountScheduler = false): void {
     },
     on: (name: string, handler: (event: unknown) => Promise<void>) => {
       if (name === "thread/turn.before") before = handler;
+    },
+    inject: (deps: string[], callback: (sub: unknown) => void) => {
+      // Mirror Cordis: only run the callback when every dep is available.
+      if (deps.includes("mcp")) {
+        callback({
+          mcp: {
+            registerTool: (spec: { name: string }, handler: (input: unknown, ctx: { threadId?: string }) => unknown) => {
+              mcpTools.set(spec.name, handler);
+              return () => { mcpTools.delete(spec.name); };
+            },
+          },
+        });
+      }
     },
     mcp: {
       registerTool: (spec: { name: string }, handler: (input: unknown, ctx: { threadId?: string }) => unknown) => {
@@ -245,6 +258,25 @@ describe("Bot capabilities injection", () => {
     const huge = turn("bot-1", "x".repeat(MAX_HOOK_INPUT_CHARS));
     await before!(huge);
     expect(huge.input.text).toBe("x".repeat(MAX_HOOK_INPUT_CHARS));
+  });
+
+  it("renders blocked todos too, including when they are the only open work", async () => {
+    setup();
+    await dispatch("plugin.bot_caps.todos.upsert", { threadId: "bot-1", title: "Waiting on API keys", status: "blocked" });
+    const event = turn("bot-1", "continue");
+    await before!(event);
+    expect(event.input.text).toContain("[BOT CAPABILITIES]");
+    expect(event.input.text).toContain("- [blocked] Waiting on API keys");
+    expect(event.annotations.capabilityPacks).toEqual([]);
+  });
+
+  it("rejects a mismatched instanceId and accepts the configured one", async () => {
+    setup();
+    await expect(dispatch("plugin.bot_caps.packs", { instanceId: "other" })).rejects.toThrow(/instance-mismatch|does not match/);
+    const ok = await dispatch("plugin.bot_caps.packs", { instanceId: "i1" }) as { packs: unknown[] };
+    expect(ok.packs).toHaveLength(5);
+    const omitted = await dispatch("plugin.bot_caps.packs", {}) as { packs: unknown[] };
+    expect(omitted.packs).toHaveLength(5);
   });
 
   it("does nothing for a thread with no packs and no open todos", async () => {
