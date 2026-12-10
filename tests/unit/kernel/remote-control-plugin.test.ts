@@ -157,6 +157,48 @@ describe("RemoteControlStore lease lifecycle", () => {
       .rejects.toMatchObject({ code: "takeover-denied" });
   });
 
+  it("returns the real stopReason to an evicted holder via tombstones", async () => {
+    fakeCtx();
+    const first = await dispatch("plugin.remote_ctrl.lease.acquire", { holderId: "h1" }) as { lease: { leaseId: string } };
+    await dispatch("plugin.remote_ctrl.lease.acquire", { holderId: "h2", takeover: true });
+    const beat = await dispatch("plugin.remote_ctrl.lease.heartbeat", { leaseId: first.lease.leaseId, idleMs: 0 }) as { active: boolean; stopReason?: string };
+    expect(beat.active).toBe(false);
+    expect(beat.stopReason).toBe("takeover");
+
+    // Release also tombstones: a released holder hears user-stop, not expiry.
+    const status = await dispatch("plugin.remote_ctrl.lease.status", {}) as { lease?: { leaseId: string } };
+    await dispatch("plugin.remote_ctrl.lease.release", { leaseId: status.lease!.leaseId, reason: "user-stop" });
+    const afterRelease = await dispatch("plugin.remote_ctrl.lease.heartbeat", { leaseId: status.lease!.leaseId, idleMs: 0 }) as { stopReason?: string };
+    expect(afterRelease.stopReason).toBe("user-stop");
+  });
+
+  it("gates clipboard push behind exclusive input ownership", async () => {
+    fakeCtx();
+    const acquired = await dispatch("plugin.remote_ctrl.lease.acquire", { holderId: "holder" }) as { lease: { leaseId: string } };
+    await expect(dispatch("plugin.remote_ctrl.clipboard.sync", { action: "push", text: "injected" }))
+      .rejects.toMatchObject({ code: "lease-required" });
+    await expect(dispatch("plugin.remote_ctrl.clipboard.sync", { action: "push", text: "injected", leaseId: "lease-wrong" }))
+      .rejects.toMatchObject({ code: "lease-mismatch" });
+    const pushed = await dispatch("plugin.remote_ctrl.clipboard.sync", { action: "push", text: "mine", leaseId: acquired.lease.leaseId }) as { text: string };
+    expect(pushed.text).toBe("mine");
+    // After release, pushes without a lease are allowed again.
+    await dispatch("plugin.remote_ctrl.lease.release", { leaseId: acquired.lease.leaseId });
+    const free = await dispatch("plugin.remote_ctrl.clipboard.sync", { action: "push", text: "no lease" }) as { text: string };
+    expect(free.text).toBe("no lease");
+  });
+
+  it("rejects foreign instanceIds on every RPC when provided", async () => {
+    fakeCtx();
+    await expect(dispatch("plugin.remote_ctrl.lease.heartbeat", { instanceId: "other", leaseId: "lease-x" }))
+      .rejects.toMatchObject({ code: "instance-mismatch" });
+    await expect(dispatch("plugin.remote_ctrl.clipboard.sync", { instanceId: "other", action: "pull" }))
+      .rejects.toMatchObject({ code: "instance-mismatch" });
+    await expect(dispatch("plugin.remote_ctrl.wol.wake", { instanceId: "other", mac: "AA:BB:CC:DD:EE:FF" }))
+      .rejects.toMatchObject({ code: "instance-mismatch" });
+    await expect(dispatch("plugin.remote_ctrl.capabilities", { instanceId: "other" }))
+      .rejects.toMatchObject({ code: "instance-mismatch" });
+  });
+
   it("expires leases after the heartbeat window and reports heartbeat-expired", async () => {
     fakeCtx();
     const acquired = await dispatch("plugin.remote_ctrl.lease.acquire", { holderId: "alice" }) as { lease: { leaseId: string } };

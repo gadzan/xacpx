@@ -4,9 +4,9 @@ export const OFFICIAL_WAVE19_REMOTE_CONTROL_PLUGIN_IDS: ReadonlySet<string> = ne
   REMOTE_CONTROL_PLUGIN_ID,
 ]);
 
-/** Cindy parity: 12s lease TTL, 5s heartbeat timeout. */
+/** Cindy parity: the lease dies 12s after its last heartbeat (TTL); clients should heartbeat every ~5s, well inside that window. */
 export const REMOTE_CONTROL_LEASE_MS = 12_000;
-export const REMOTE_CONTROL_HEARTBEAT_TIMEOUT_MS = 5_000;
+export const REMOTE_CONTROL_HEARTBEAT_INTERVAL_MS = 5_000;
 
 /** Lease / session stop reasons shared with the Cindy's DesktopStopReason vocabulary. */
 export const REMOTE_CONTROL_STOP_REASONS = [

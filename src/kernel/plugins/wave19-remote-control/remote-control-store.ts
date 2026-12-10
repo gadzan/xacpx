@@ -27,6 +27,8 @@ export const SIGNALING_PAYLOAD_MAX_CHARS = 64 * 1024;
 export const SIGNALING_QUEUE_MAX = 200;
 export const CLIPBOARD_MAX_CHARS = 16_384;
 export const AUDIT_KEEP = 500;
+/** Recent lease tombstones kept so evicted holders learn the real stop reason. */
+export const TOMBSTONE_KEEP = 200;
 
 interface PolicyRow {
   idle_timeout_minutes: number;
@@ -160,6 +162,11 @@ export class RemoteControlStore {
         action TEXT NOT NULL,
         detail TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS remote_control_lease_tombstones (
+        lease_id TEXT PRIMARY KEY,
+        stop_reason TEXT NOT NULL,
+        stopped_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -221,6 +228,35 @@ export class RemoteControlStore {
   // ---- leases ------------------------------------------------------------
 
   /**
+   * Record why a lease ended so the evicted holder learns the real reason
+   * (takeover/release/idle) instead of a blanket heartbeat-expired.
+   * Bounded to the most recent TOMBSTONE_KEEP rows.
+   */
+  private tombstone(leaseId: string, reason: RemoteControlStopReason): void {
+    this.db.run(
+      `INSERT INTO remote_control_lease_tombstones (lease_id, stop_reason, stopped_at) VALUES (?, ?, ?)
+       ON CONFLICT(lease_id) DO UPDATE SET stop_reason = excluded.stop_reason, stopped_at = excluded.stopped_at`,
+      [leaseId, reason, new Date(this.nowFn()).toISOString()],
+    );
+    this.db.run(
+      `DELETE FROM remote_control_lease_tombstones WHERE lease_id NOT IN (
+         SELECT lease_id FROM remote_control_lease_tombstones ORDER BY stopped_at DESC LIMIT ?
+       )`,
+      [TOMBSTONE_KEEP],
+    );
+  }
+
+  /** Real stop reason for a lease that is no longer active, if we recorded one. */
+  stoppedReason(leaseId: string): RemoteControlStopReason | undefined {
+    if (!leaseId) return undefined;
+    const row = this.db.get<{ stop_reason: string }>(
+      "SELECT stop_reason FROM remote_control_lease_tombstones WHERE lease_id = ?",
+      [leaseId],
+    );
+    return row ? (row.stop_reason as RemoteControlStopReason) : undefined;
+  }
+
+  /**
    * Drop a lease whose heartbeat window has passed. Returns the stopped lease
    * (with stop reason) when one was cleared, so callers can audit it.
    */
@@ -232,6 +268,7 @@ export class RemoteControlStore {
       this.db.run("DELETE FROM remote_control_lease WHERE lease_id = ?", [row.lease_id]);
       this.db.run("DELETE FROM remote_control_signaling WHERE lease_id = ?", [row.lease_id]);
     });
+    this.tombstone(row.lease_id, "heartbeat-expired");
     this.audit("lease.expired", `lease=${row.lease_id} holder=${row.holder_id} reason=heartbeat-expired`);
     return { lease: toLease(row), stopReason: "heartbeat-expired" };
   }
@@ -302,10 +339,11 @@ export class RemoteControlStore {
         this.db.run("DELETE FROM remote_control_lease WHERE lease_id = ?", [existing.lease_id]);
         this.db.run("DELETE FROM remote_control_signaling WHERE lease_id = ?", [existing.lease_id]);
       });
+      this.tombstone(existing.lease_id, "takeover");
       this.audit("lease.takeover", `old=${existing.lease_id} holder=${existing.holder_id} newHolder=${input.holderId}`);
     }
     const lease: RemoteControlLease = {
-      leaseId: `lease-${randomUUID().slice(0, 8)}`,
+      leaseId: `lease-${randomUUID()}`,
       holderId: input.holderId,
       ...(input.holderName ? { holderName: input.holderName } : {}),
       transport: input.transport,
@@ -327,10 +365,10 @@ export class RemoteControlStore {
   heartbeat(leaseId: string, observed: { rttMs?: number; idleMs?: number }): { lease?: RemoteControlLease; stopReason?: RemoteControlStopReason } {
     const nowMs = this.nowFn();
     const row = this.db.get<LeaseRow>("SELECT * FROM remote_control_lease WHERE lease_id = ?", [leaseId]);
-    if (!row) return { stopReason: "heartbeat-expired" };
+    if (!row) return { stopReason: this.stoppedReason(leaseId) ?? "heartbeat-expired" };
     if (nowMs > row.expires_at) {
       this.expireLeaseIfStale(nowMs);
-      return { stopReason: "heartbeat-expired" };
+      return { stopReason: this.stoppedReason(leaseId) ?? "heartbeat-expired" };
     }
     const policy = this.getPolicy();
     const idleMs = typeof observed.idleMs === "number" && observed.idleMs >= 0
@@ -341,6 +379,7 @@ export class RemoteControlStore {
         this.db.run("DELETE FROM remote_control_lease WHERE lease_id = ?", [leaseId]);
         this.db.run("DELETE FROM remote_control_signaling WHERE lease_id = ?", [leaseId]);
       });
+      this.tombstone(leaseId, "idle-timeout");
       this.audit("lease.idle-timeout", `lease=${leaseId} idleMs=${Math.floor(idleMs)} limit=${policy.idleTimeoutMinutes}m`);
       return { stopReason: "idle-timeout" };
     }
@@ -366,6 +405,7 @@ export class RemoteControlStore {
       this.db.run("DELETE FROM remote_control_lease WHERE lease_id = ?", [leaseId]);
       this.db.run("DELETE FROM remote_control_signaling WHERE lease_id = ?", [leaseId]);
     });
+    this.tombstone(leaseId, reason);
     this.audit("lease.released", `lease=${leaseId} holder=${existing.holder_id} reason=${reason}`);
     return true;
   }

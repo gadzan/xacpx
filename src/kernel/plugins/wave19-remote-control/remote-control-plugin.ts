@@ -128,6 +128,7 @@ const leaseHeartbeatRpc = defineRpc(
   "plugin.remote_ctrl.lease.heartbeat",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     leaseId: s.string().min(1).max(200),
     rttMs: s.number().min(0).optional(),
     idleMs: s.number().min(0).optional(),
@@ -142,6 +143,7 @@ const leaseReleaseRpc = defineRpc(
   "plugin.remote_ctrl.lease.release",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     leaseId: s.string().min(1).max(200),
     reason: stopReasonSchema.optional(),
   }),
@@ -162,6 +164,7 @@ const webrtcSignalRpc = defineRpc(
   "plugin.remote_ctrl.webrtc.signal",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     leaseId: s.string().min(1).max(200),
     kind: s.enum("offer", "answer", "ice"),
     payload: s.json(),
@@ -172,6 +175,7 @@ const webrtcPollRpc = defineRpc(
   "plugin.remote_ctrl.webrtc.poll",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     leaseId: s.string().min(1).max(200),
     afterId: s.number().int().min(0).optional(),
     limit: s.number().int().min(1).max(500).optional(),
@@ -185,6 +189,7 @@ const displaySelectRpc = defineRpc(
   "plugin.remote_ctrl.display.select",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     leaseId: s.string().min(1).max(200),
     displayId: s.string().min(1).max(200),
   }),
@@ -194,6 +199,7 @@ const clipboardSyncRpc = defineRpc(
   "plugin.remote_ctrl.clipboard.sync",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     leaseId: s.string().min(1).max(200).optional(),
     action: s.enum("push", "pull"),
     text: s.string().max(CLIPBOARD_MAX_CHARS + 1).optional(),
@@ -204,6 +210,7 @@ const wolWakeRpc = defineRpc(
   "plugin.remote_ctrl.wol.wake",
   "remote-control",
   s.object({
+    instanceId: instanceIdField,
     mac: s.string().min(1).max(32),
     broadcastAddress: s.string().max(64).optional(),
     port: s.number().int().min(1).max(65_535).optional(),
@@ -214,7 +221,7 @@ const wolWakeRpc = defineRpc(
 const auditListRpc = defineRpc(
   "plugin.remote_ctrl.audit.list",
   "remote-control",
-  s.object({ limit: s.number().int().min(1).max(500).optional() }),
+  s.object({ instanceId: instanceIdField, limit: s.number().int().min(1).max(500).optional() }),
   s.object({
     entries: s.array(s.object({ id: s.string(), at: s.string(), action: s.string(), detail: s.string() })).max(500),
   }),
@@ -351,6 +358,7 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     return { lease, ...(replacedLeaseId ? { replacedLeaseId } : {}) };
   });
   ctx.rpc.register(leaseHeartbeatRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
     const result = store.heartbeat(input.leaseId, { rttMs: input.rttMs, idleMs: input.idleMs });
     if (!result.lease) {
       return { active: false, stopReason: result.stopReason ?? "heartbeat-expired" };
@@ -358,6 +366,7 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     return { active: true, lease: result.lease };
   });
   ctx.rpc.register(leaseReleaseRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
     const reason = (input.reason ?? "user-stop") as (typeof REMOTE_CONTROL_STOP_REASONS)[number];
     store.releaseLease(input.leaseId, reason);
     return { ok: true as const, stopReason: reason };
@@ -374,6 +383,7 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     };
   });
   ctx.rpc.register(webrtcSignalRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
     const lease = store.findLease(input.leaseId);
     if (!lease) throw new RpcError("unknown-lease", `lease "${input.leaseId}" is not active`);
     store.touchActivity(input.leaseId);
@@ -381,6 +391,7 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     return { ok: true as const, cursor: store.signalCursor(input.leaseId) };
   });
   ctx.rpc.register(webrtcPollRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
     const messages = store.pollSignals(input.leaseId, input.afterId ?? 0, input.limit ?? 100);
     return {
       messages: messages.map((message) => ({ id: message.id, kind: message.kind, payload: message.payload as JsonValue })),
@@ -388,6 +399,7 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     };
   });
   ctx.rpc.register(displaySelectRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
     const available = await displays();
     if (!available.some((display) => display.id === input.displayId)) {
       throw new RpcError("unknown-display", `display "${input.displayId}" is not available`);
@@ -397,6 +409,18 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     return { lease };
   });
   ctx.rpc.register(clipboardSyncRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    // Exclusive input ownership gates clipboard injection: while a lease is
+    // active only its holder may push. Pull stays available to observers.
+    const holder = store.activeLease();
+    if (input.action === "push" && holder) {
+      if (!input.leaseId) {
+        throw new RpcError("lease-required", "clipboard push requires the active leaseId while a remote-control lease is held");
+      }
+      if (input.leaseId !== holder.leaseId) {
+        throw new RpcError("lease-mismatch", "clipboard push leaseId does not match the active lease");
+      }
+    }
     if (input.leaseId) {
       const lease = store.findLease(input.leaseId);
       if (!lease) throw new RpcError("unknown-lease", `lease "${input.leaseId}" is not active`);
@@ -416,6 +440,7 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     return { text, chars: text.length };
   });
   ctx.rpc.register(wolWakeRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
     if (!MAC_RE.test(input.mac.trim())) throw new RpcError("invalid-mac", `invalid MAC address: ${input.mac}`);
     const normalized = normalizeMac(input.mac.trim());
     const packet = buildMagicPacket(normalized);
@@ -423,7 +448,10 @@ export function pluginRemoteControl(ctx: Context, config: RemoteControlPluginOpt
     store.audit("wol.wake", `mac=${normalized}${input.label ? ` label=${input.label}` : ""}`);
     return { ok: true as const, mac: normalized, bytes: packet.length };
   });
-  ctx.rpc.register(auditListRpc, async (input) => ({ entries: store.listAudit(input.limit ?? 100) }));
+  ctx.rpc.register(auditListRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    return { entries: store.listAudit(input.limit ?? 100) };
+  });
 
   ctx.inject(["mcp"], (sub) => {
     const mcp = (sub as unknown as {
