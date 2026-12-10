@@ -188,6 +188,8 @@ test("drags the mobile worktree sheet by the grabber and springs back below the 
   await pickAction(page, "thread-worktree");
   const panel = page.getByTestId("thread-worktree-panel");
   await expect(panel).toBeVisible();
+  // Let the entrance finish so `before` is the resting top, not the flying sheet.
+  await page.waitForTimeout(400);
 
   const grabber = page.getByTestId("thread-worktree-grabber");
   const box = await grabber.boundingBox();
@@ -196,7 +198,9 @@ test("drags the mobile worktree sheet by the grabber and springs back below the 
   const cy = box!.y + box!.height / 2;
 
   // Dispatch the same pointer sequence a finger produces on the way down.
-  const dragBy = async (dy: number): Promise<void> => {
+  /** Real rendered displacement of the panel top edge for a given drag depth. */
+  const dragBy = async (dy: number): Promise<number> => {
+    const before = (await panel.boundingBox())!.y;
     await grabber.evaluate((el, args) => {
       const { type, x, y } = args as { type: string; x: number; y: number };
       el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
@@ -208,6 +212,7 @@ test("drags the mobile worktree sheet by the grabber and springs back below the 
         el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
       }, { x: cx, y: cy + (dy * i) / steps });
     }
+    const mid = (await panel.boundingBox())!.y;
     await panel.evaluate((el) => {
       const value = getComputedStyle(el).getPropertyValue("--thread-worktree-drag-y").trim();
       (window as unknown as { __dragY?: string }).__dragY = value;
@@ -216,13 +221,20 @@ test("drags the mobile worktree sheet by the grabber and springs back below the 
       const { x, y } = args as { x: number; y: number };
       el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
     }, { x: cx, y: cy + dy });
+    return mid - before;
   };
 
-  await dragBy(40);
+  // A 40px finger drag moves the panel ~40px (a second summed channel would double it).
+  const moved = await dragBy(40);
+  expect(Math.abs(moved - 40)).toBeLessThanOrEqual(8);
   await expect(panel).toBeVisible();
   await page.waitForTimeout(400);
   await expect(panel).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { __dragY?: string }).__dragY)).toBe("40px");
+  // Release must not replay the rise entrance: the sheet is back at its rest top.
+  const restTop = (await panel.boundingBox())!.y;
+  await page.waitForTimeout(300);
+  expect(Math.abs((await panel.boundingBox())!.y - restTop)).toBeLessThanOrEqual(2);
 
   // Past the dismissal threshold the sheet goes away.
   await dragBy(160);

@@ -603,17 +603,21 @@ const worktreeDragStyle = computed(() => worktreeDragY.value
   ? { "--thread-worktree-drag-y": `${worktreeDragY.value}px` } as Record<string, string>
   : undefined);
 
-/** The entrance keyframes and the sheet gesture both move the drawer; the
- *  gesture's Y offset lives in `translate` so it can never be overridden by
- *  the animation fill and always tracks the finger 1:1. */
+/** The entrance keyframes and the sheet gesture share an animated property
+ *  in their past lives; with `backwards` fill the gesture's own transform
+ *  channel is what a finger writes, so it moves 1:1 from the first frame. */
+const worktreeGestured = ref(false);
 
 function openWorktree(): void {
   worktreeClosed = false;
+  worktreeGestured.value = false;
   showWorktree.value = true;
-}function closeWorktree(): void {
+}
+function closeWorktree(): void {
   if (worktreeClosed) return;
   worktreeClosed = true;
   showWorktree.value = false;
+  worktreeGestured.value = false;
 }
 
 function dismissWorktree(): void {
@@ -628,6 +632,7 @@ function worktreePointerDown(event: PointerEvent): void {
   if (event.isPrimary === false || (event.pointerType === "mouse" && event.button !== 0)) return;
   worktreeStartY = event.clientY;
   worktreeDragY.value = 0;
+  worktreeGestured.value = true;
   worktreeDragging.value = true;
   (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
 }
@@ -1007,7 +1012,7 @@ function botRemoved(): void {
         <section
           ref="worktreePanel"
           class="thread-worktree-drawer"
-          :class="{ dragging: worktreeDragging }"
+          :class="{ dragging: worktreeDragging, 'worktree-gestured': worktreeGestured }"
           :style="worktreeDragStyle"
           data-test="thread-worktree-panel"
           role="dialog"
@@ -1242,12 +1247,18 @@ function botRemoved(): void {
   box-shadow: -1rem 0 3rem color-mix(in srgb, black 22%, transparent);
   outline: none;
   transform: translateY(var(--thread-worktree-drag-y, 0px));
+  /* The only channel a finger writes; with `backwards` fill the entrance no
+     longer overrides it once the sheet has arrived. */
+  transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   animation: thread-worktree-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)) backwards;
 }
-/* The sheet gesture writes the inline transform, so it owns the position while
-   dragging — the entrance fill must not keep overriding it. */
+/* While a finger is down the drawer follows it exactly; after the first
+   gesture this class keeps the entrance from replaying on release — the
+   sheet only springs back through the transform transition above. */
 .thread-worktree-drawer.dragging {
   transition: none;
+}
+.thread-worktree-drawer.worktree-gestured {
   animation: none;
 }
 .thread-worktree-grabber {
@@ -1312,11 +1323,6 @@ function botRemoved(): void {
     border-radius: 1.25rem 1.25rem 0 0;
     box-shadow: 0 -1rem 3rem rgb(0 0 0 / 24%);
     animation-name: thread-worktree-rise;
-    /* Entrance owns the arrival slot; the gesture's Y offset is added in
-       `translate` so it never fights the keyframed transform. */
-    translate: 0 var(--thread-worktree-drag-y, 0px);
-    /* Drop the sheet back to rest when the gesture lets go without dismissing. */
-    transition: translate var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
   }
   .thread-worktree-grabber {
     display: grid;
@@ -1363,9 +1369,6 @@ function botRemoved(): void {
   .thread-worktree-close {
     animation: none;
     transition: none;
-  }
-  .thread-worktree-drawer {
-    translate: none;
   }
 }
 </style>

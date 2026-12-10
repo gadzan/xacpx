@@ -218,10 +218,13 @@ describe("thread pane declutter", () => {
     await nextTick();
     expect(drawer.style.getPropertyValue("--thread-worktree-drag-y")).toBe("60px");
     expect(drawer.classList.contains("dragging")).toBe(true);
+    expect(drawer.classList.contains("worktree-gestured")).toBe(true);
     grabber.dispatchEvent(pointer("pointerup", 160));
     await nextTick();
     expect(drawer.style.getPropertyValue("--thread-worktree-drag-y")).toBe("");
     expect(drawer.classList.contains("dragging")).toBe(false);
+    // The entrance must not replay on release: the gestured class stays until close.
+    expect(drawer.classList.contains("worktree-gestured")).toBe(true);
     expect(document.querySelector('[data-test="thread-worktree-panel"]')).not.toBeNull();
     // 190px: past the 88px dismissal threshold, the drawer must go.
     grabber.dispatchEvent(pointer("pointerdown", 100));

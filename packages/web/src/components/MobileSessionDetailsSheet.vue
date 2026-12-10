@@ -373,17 +373,7 @@ function openScope(scope: ThreadScope): void {
 .details-topics :deep(.topic-row) { min-height: 44px; }
 /* The avatar preview teleports to body and must sit above the mobile sheet (81). */
 :global([data-test="bot-avatar-quick-view-overlay"]) { z-index: 90; }
-/* MobileSheet owns the drawer chrome; unify its arrival/departure curve with every
-   other sheet in the app. Scoped to this sheet's own test id so the rule can
-   never restyle a different MobileSheet. */
-:global([data-test="mobile-session-details-sheet"] .mobile-sheet-panel),
-:global([data-test="mobile-session-details-sheet"] .mobile-sheet-backdrop) {
-  animation-timing-function: var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
-  animation-duration: var(--dur-sheet, 260ms);
-}
 @media (prefers-reduced-motion: reduce) {
   .details-outputs-toggle svg { transition: none; }
-  :global([data-test="mobile-session-details-sheet"] .mobile-sheet-panel),
-  :global([data-test="mobile-session-details-sheet"] .mobile-sheet-backdrop) { animation: none; transition: none; }
 }
 </style>
