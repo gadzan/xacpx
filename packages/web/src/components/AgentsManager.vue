@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Pencil, Plus, RefreshCw, Save, Trash2, X } from "lucide-vue-next";
+import { CheckCircle2, Pencil, Plus, RefreshCw, Save, Stethoscope, Trash2, TriangleAlert, OctagonX, X } from "lucide-vue-next";
 import {
   adminAgents,
   removeAdminAgent,
@@ -42,6 +42,222 @@ const removingName = ref("");
 let epoch = 0;
 let scopeEpoch = 0;
 let disposed = false;
+let lifecycleEpoch = 0;
+
+interface LifecycleRecord {
+  driver: string;
+  name?: string;
+  configured?: boolean;
+  status?: string;
+  source?: string;
+  binaryPath?: string;
+  installedVersion?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  executable?: boolean;
+  packageSpec?: { manager?: string; packageName?: string; binaryName?: string; installCmd?: string[]; upgradeCmd?: string[] };
+  lastScannedAt?: string;
+  lastError?: string;
+  diagnostics?: Array<{ code?: string; level?: string; message?: string; hint?: string }>;
+}
+
+interface LifecycleJob {
+  id: string;
+  driver: string;
+  action?: string;
+  status?: string;
+  command?: string[];
+  fromVersion?: string;
+  toVersion?: string;
+  outputTail?: string;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+interface DoctorResult {
+  driver: string;
+  healthy?: boolean;
+  record?: LifecycleRecord;
+  checks?: Array<{ code?: string; level?: string; message?: string; hint?: string }>;
+  suggestedAction?: string;
+}
+
+const lifecycleRecords = ref<LifecycleRecord[]>([]);
+const lifecycleAvailable = ref(false);
+const lifecycleOffline = ref(false);
+const lifecycleBusy = ref<Record<string, boolean>>({});
+const lifecycleChecking = ref(false);
+const doctorResults = ref<Record<string, DoctorResult>>({});
+const doctorOpen = ref<Record<string, boolean>>({});
+const lastJobs = ref<LifecycleJob[]>([]);
+
+function lifecycleFor(agent: AdminAgent): LifecycleRecord | undefined {
+  return lifecycleRecords.value.find((record) => record.driver === agent.driver);
+}
+
+function canAutoManage(record: LifecycleRecord | undefined): boolean {
+  return Boolean(record?.packageSpec?.manager && record.packageSpec.manager !== "manual");
+}
+
+function isLifecycleBusy(driver: string): boolean {
+  return Boolean(lifecycleBusy.value[driver]);
+}
+
+const lifecycleSummary = computed(() => {
+  const records = lifecycleRecords.value;
+  return {
+    ready: records.filter((record) => record.status === "ready" || record.source === "npx-builtin" || record.source === "uvx-builtin").length,
+    upgradable: records.filter((record) => record.updateAvailable || record.status === "outdated").length,
+    notInstalled: records.filter((record) => record.status === "not-installed").length,
+  };
+});
+
+function lifecycleBadge(agent: AdminAgent): { text: string; tone: string } {
+  const record = lifecycleFor(agent);
+  if (!record) {
+    const probe = probes.value.find((item) => item.name === agent.name);
+    if (probe?.installed === "yes" || probe?.installed === "builtin") return { text: zh.value ? "可用" : "Available", tone: "ok" };
+    if (probe?.installed === "unknown") return { text: zh.value ? "状态未知" : "Availability unknown", tone: "warn" };
+    return { text: "", tone: "" };
+  }
+  const version = record.installedVersion ? `v${record.installedVersion}` : "";
+  if (record.source === "npx-builtin" || record.source === "uvx-builtin") {
+    return { text: `${t("agents.lifecycleBuiltin")}${version ? ` ${version}` : ""}`, tone: "ok" };
+  }
+  switch (record.status) {
+    case "ready": return { text: `${t("agents.lifecycleReady")}${version ? ` ${version}` : ""}`, tone: "ok" };
+    case "outdated": {
+      const arrow = record.latestVersion ? ` ${version} → v${record.latestVersion}` : version ? ` ${version}` : "";
+      return { text: `${t("agents.lifecycleUpdateAvailable")}${arrow}`, tone: "warn" };
+    }
+    case "not-installed": return { text: t("agents.lifecycleNotInstalled"), tone: "bad" };
+    case "broken": return { text: t("agents.lifecycleBroken"), tone: "bad" };
+    case "unknown": return record.lastError ? { text: t("agents.lifecycleBroken"), tone: "bad" } : { text: zh.value ? "状态未知" : "Availability unknown", tone: "warn" };
+    default:
+      return record.updateAvailable
+        ? { text: `${t("agents.lifecycleUpdateAvailable")}${version ? ` ${version}` : ""}`, tone: "warn" }
+        : { text: version, tone: "ok" };
+  }
+}
+
+function suggestedActionLabel(action?: string): string {
+  if (action === "install") return t("agents.lifecycleSuggestedInstall");
+  if (action === "upgrade") return t("agents.lifecycleSuggestedUpgrade");
+  if (action === "fix-path") return t("agents.lifecycleSuggestedFixPath");
+  return t("agents.lifecycleSuggestedNone");
+}
+
+function lastJobFor(driver: string): LifecycleJob | undefined {
+  return lastJobs.value.find((job) => job.driver === driver);
+}
+
+function setLifecycleBusy(driver: string, value: boolean): void {
+  lifecycleBusy.value = { ...lifecycleBusy.value, [driver]: value };
+}
+
+async function refreshLifecycle(): Promise<void> {
+  const current = ++lifecycleEpoch;
+  try {
+    const result = await props.store.rpc<{ items?: LifecycleRecord[]; activeJobs?: LifecycleJob[]; recentJobs?: LifecycleJob[] }>(
+      "plugin.agent_lifecycle.status", {},
+    );
+    if (disposed || current !== lifecycleEpoch) return;
+    lifecycleRecords.value = result?.items ?? [];
+    lastJobs.value = [...(result?.activeJobs ?? []), ...(result?.recentJobs ?? [])];
+    lifecycleAvailable.value = true;
+  } catch {
+    if (!disposed && current === lifecycleEpoch) lifecycleAvailable.value = false;
+  }
+}
+
+async function scanLifecycle(force = true): Promise<void> {
+  const current = ++lifecycleEpoch;
+  try {
+    const result = await props.store.rpc<{ items?: LifecycleRecord[] }>(
+      "plugin.agent_lifecycle.scan", { force },
+    );
+    if (disposed || current !== lifecycleEpoch) return;
+    if (result?.items) lifecycleRecords.value = result.items;
+    lifecycleAvailable.value = true;
+  } catch {
+    if (!disposed && current === lifecycleEpoch) lifecycleAvailable.value = false;
+  }
+}
+
+async function checkUpdates(): Promise<void> {
+  if (lifecycleChecking.value) return;
+  lifecycleChecking.value = true;
+  const scanEpoch = lifecycleEpoch;
+  try {
+    const result = await props.store.rpc<{ items?: LifecycleRecord[]; offlineFallback?: boolean }>(
+      "plugin.agent_lifecycle.checkUpdates", { force: true },
+    );
+    lifecycleChecking.value = false;
+    if (disposed || scanEpoch !== lifecycleEpoch) return;
+    if (result?.items) lifecycleRecords.value = result.items;
+    lifecycleOffline.value = Boolean(result?.offlineFallback);
+    lifecycleAvailable.value = true;
+    if (!result?.offlineFallback) notice.value = t("agents.lifecycleChecked");
+  } catch {
+    if (!disposed) lifecycleChecking.value = false;
+  }
+}
+
+async function runLifecycleAction(agent: AdminAgent, action: "install" | "upgrade"): Promise<void> {
+  const driver = agent.driver;
+  if (isLifecycleBusy(driver)) return;
+  setLifecycleBusy(driver, true);
+  error.value = "";
+  notice.value = action === "install" ? t("agents.lifecycleInstallStarted", { name: agent.name }) : t("agents.lifecycleUpgradeStarted", { name: agent.name });
+  try {
+    const result = await props.store.rpc<{ ok?: boolean; job?: LifecycleJob; record?: LifecycleRecord }>(
+      `plugin.agent_lifecycle.${action}`, { driver },
+    );
+    setLifecycleBusy(driver, false);
+    if (disposed) return;
+    if (result?.record) {
+      lifecycleRecords.value = lifecycleRecords.value.map((record) => record.driver === driver ? result.record! : record);
+    }
+    if (result?.job) {
+      lastJobs.value = [result.job, ...lastJobs.value.filter((job) => job.id !== result.job!.id)];
+    }
+    void refreshLifecycle();
+  } catch (cause) {
+    if (!disposed) {
+      setLifecycleBusy(driver, false);
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
+}
+
+async function toggleDoctor(agent: AdminAgent): Promise<void> {
+  const driver = agent.driver;
+  if (doctorOpen.value[driver]) {
+    doctorOpen.value = { ...doctorOpen.value, [driver]: false };
+    return;
+  }
+  doctorOpen.value = { ...doctorOpen.value, [driver]: true };
+  if (doctorResults.value[driver]) return;
+  if (isLifecycleBusy(driver)) return;
+  setLifecycleBusy(driver, true);
+  try {
+    const result = await props.store.rpc<DoctorResult>("plugin.agent_lifecycle.doctor", { driver });
+    setLifecycleBusy(driver, false);
+    if (disposed) return;
+    doctorResults.value = { ...doctorResults.value, [driver]: result };
+    if (result?.record) {
+      lifecycleRecords.value = lifecycleRecords.value.map((record) => record.driver === driver ? result.record! : record);
+      lifecycleAvailable.value = true;
+    }
+    void refreshLifecycle();
+  } catch (cause) {
+    if (!disposed) {
+      setLifecycleBusy(driver, false);
+      error.value = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
+}
 const filter = ref("");
 const probes = ref<ThreadRemoteAgent[]>([]);
 const probeFailed = ref(false);
@@ -52,9 +268,8 @@ const visible = computed(() => {
 });
 
 function probeStatus(agent: AdminAgent): string {
-  const probe = probes.value.find((item) => item.name === agent.name);
-  if (probe?.installed === "yes" || probe?.installed === "builtin") return zh.value ? "可用" : "Available";
-  if (probe?.installed === "unknown") return zh.value ? "状态未知" : "Availability unknown";
+  const badge = lifecycleBadge(agent);
+  if (badge.text) return badge.text;
   return "";
 }
 
@@ -158,6 +373,7 @@ async function load(): Promise<void> {
     } else {
       throw new Error(response.message);
     }
+    void scanLifecycle(true);
   } catch (cause) {
     if (disposed || current !== epoch || instanceId !== props.instanceId || account !== props.store.accountEpoch()) return;
     error.value = cause instanceof Error ? cause.message : String(cause);
@@ -264,7 +480,16 @@ function agentSummary(agent: AdminAgent): string {
 
 watch(() => props.instanceId, () => {
   ++scopeEpoch;
+  ++lifecycleEpoch;
   busy.value = false;
+  lifecycleRecords.value = [];
+  lifecycleAvailable.value = false;
+  lifecycleOffline.value = false;
+  lifecycleBusy.value = {};
+  lifecycleChecking.value = false;
+  doctorResults.value = {};
+  doctorOpen.value = {};
+  lastJobs.value = [];
   agents.value = [];
   templates.value = [];
   probes.value = [];
@@ -275,7 +500,7 @@ watch(() => props.instanceId, () => {
   void load();
 }, { flush: "sync" });
 onMounted(() => void load());
-onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; });
+onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; ++lifecycleEpoch; });
 </script>
 
 <template>
@@ -291,8 +516,14 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; });
         <Plus :size="14" />{{ t("agents.add") }}
       </button>
     </div>
-    <div class="agents-search"><input v-model="filter" data-test="agents-filter" :aria-label="zh ? '搜索引擎或驱动' : 'Search engines or drivers'" :placeholder="zh ? '搜索引擎或驱动…' : 'Search engines or drivers…'" /><button type="button" data-test="agents-refresh" :disabled="busy || loading" :aria-label="zh ? '刷新' : 'Refresh'" @click="load"><RefreshCw :size="15" /></button></div>
+    <div class="agents-search"><input v-model="filter" data-test="agents-filter" :aria-label="zh ? '搜索引擎或驱动' : 'Search engines or drivers'" :placeholder="zh ? '搜索引擎或驱动…' : 'Search engines or drivers…'" /><button v-if="lifecycleAvailable" type="button" class="agents-check-updates" data-test="agents-lifecycle-check" :disabled="lifecycleChecking || loading" @click="void checkUpdates()"><RefreshCw :size="13" :class="lifecycleChecking ? 'is-spinning' : ''" />{{ t("agents.lifecycleCheckUpdates") }}</button><button type="button" data-test="agents-refresh" :disabled="busy || loading" :aria-label="zh ? '刷新' : 'Refresh'" @click="load"><RefreshCw :size="15" /></button></div>
     <p class="agents-count">{{ zh ? `${visible.length} 个引擎` : `${visible.length} engine${visible.length === 1 ? '' : 's'}` }}</p>
+    <div v-if="lifecycleAvailable" class="agents-lifecycle-summary" data-test="agents-lifecycle-summary">
+      <span class="agents-summary-chip" data-test="agents-summary-ready">{{ t("agents.lifecycleSummaryReady", { count: lifecycleSummary.ready }) }}</span>
+      <span class="agents-summary-chip is-warn" data-test="agents-summary-upgradable">{{ t("agents.lifecycleSummaryUpgradable", { count: lifecycleSummary.upgradable }) }}</span>
+      <span class="agents-summary-chip" data-test="agents-summary-not-installed">{{ t("agents.lifecycleSummaryNotInstalled", { count: lifecycleSummary.notInstalled }) }}</span>
+      <span v-if="lifecycleOffline" class="agents-summary-offline" data-test="agents-lifecycle-offline">{{ t("agents.lifecycleOffline") }}</span>
+    </div>
 
     <p v-if="readOnly" class="agents-notice" data-test="agents-readonly">{{ t("agents.managementUnavailable") }}</p>
     <p v-if="error" class="agents-error" data-test="agents-error">{{ error }}</p>
@@ -322,25 +553,72 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; });
           <div class="agents-main">
             <strong>{{ agent.name }}</strong>
             <small v-if="agentSummary(agent) !== agent.driver">{{ agentSummary(agent) }}</small>
-            <span class="agents-driver">{{ agent.driver }}</span><span v-if="probeStatus(agent)" class="agents-status">{{ probeStatus(agent) }}</span>
+            <span class="agents-driver">{{ agent.driver }}</span><span v-if="probeStatus(agent)" class="agents-status" :class="`is-${lifecycleBadge(agent).tone}`" :data-test="`agents-status-${agent.name}`">{{ probeStatus(agent) }}</span>
+            <span v-if="lifecycleFor(agent)?.binaryPath" class="agents-path" :title="lifecycleFor(agent)?.binaryPath">{{ t("agents.lifecyclePath") }}: {{ lifecycleFor(agent)?.binaryPath }}</span>
+            <span v-if="lifecycleFor(agent)?.source" class="agents-path" :title="lifecycleFor(agent)?.source">{{ t("agents.lifecycleSource") }}: {{ lifecycleFor(agent)?.source }}</span>
+            <div v-if="lifecycleAvailable && lifecycleFor(agent)" class="agents-lifecycle-actions">
+              <button
+                v-if="lifecycleFor(agent)?.status === 'not-installed' && canAutoManage(lifecycleFor(agent))"
+                type="button"
+                class="agents-lifecycle-action"
+                :data-test="`agents-install-${agent.name}`"
+                :disabled="isLifecycleBusy(agent.driver)"
+                @click="void runLifecycleAction(agent, 'install')"
+              >{{ t("agents.lifecycleInstall") }}</button>
+              <button
+                v-else-if="lifecycleFor(agent)?.updateAvailable && canAutoManage(lifecycleFor(agent))"
+                type="button"
+                class="agents-lifecycle-action is-primary"
+                :data-test="`agents-upgrade-${agent.name}`"
+                :disabled="isLifecycleBusy(agent.driver)"
+                @click="void runLifecycleAction(agent, 'upgrade')"
+              >{{ t("agents.lifecycleUpgrade") }}</button>
+              <button
+                type="button"
+                class="agents-lifecycle-action"
+                :data-test="`agents-doctor-${agent.name}`"
+                :aria-expanded="Boolean(doctorOpen[agent.driver])"
+                :disabled="isLifecycleBusy(agent.driver)"
+                @click="void toggleDoctor(agent)"
+              ><Stethoscope :size="13" />{{ isLifecycleBusy(agent.driver) ? t("agents.lifecycleDoctorBusy") : t("agents.lifecycleDoctor") }}</button>
+            </div>
           </div>
-          <template v-if="!readOnly">
-            <button type="button" :disabled="busy" :data-test="`agents-edit-${agent.name}`" :aria-label="t('agents.edit', { name: agent.name })" @click="startEdit(agent)">
-              <Pencil :size="13" />
-            </button>
-            <button
-              type="button"
-              class="agents-remove"
-              :class="{ confirm: removingName === agent.name }"
-              :data-test="`agents-remove-${agent.name}`"
-              :title="removingName === agent.name ? t('agents.removeConfirmHint') : t('agents.remove', { name: agent.name })"
-              :aria-label="t('agents.removeAria', { name: agent.name })"
-              :disabled="busy"
-              @click="void remove(agent)"
-            >
-              <Trash2 :size="13" />
-            </button>
+        <div v-if="doctorOpen[agent.driver]" class="agents-doctor" :data-test="`agents-doctor-panel-${agent.name}`">
+          <template v-if="doctorResults[agent.driver]">
+            <p class="agents-doctor-suggested" :data-test="`agents-doctor-suggested-${agent.name}`">{{ suggestedActionLabel(doctorResults[agent.driver]?.suggestedAction) }}</p>
+            <ul class="agents-doctor-checks">
+              <li v-for="(check, index) in doctorResults[agent.driver]?.checks ?? []" :key="check.code || index" class="agents-doctor-check" :class="`is-${check.level || 'ok'}`" :data-test="`agents-doctor-check-${agent.name}`">
+                <CheckCircle2 v-if="check.level === 'ok'" :size="13" />
+                <TriangleAlert v-else-if="check.level === 'warn'" :size="13" />
+                <OctagonX v-else :size="13" />
+                <span>
+                  <strong>{{ check.message }}</strong>
+                  <small v-if="check.hint">{{ check.hint }}</small>
+                </span>
+              </li>
+            </ul>
+            <pre v-if="lastJobFor(agent.driver)?.outputTail" class="agents-doctor-output" :data-test="`agents-last-command-${agent.name}`">{{ t("agents.lifecycleLastCommand") }}
+{{ lastJobFor(agent.driver)?.error || lastJobFor(agent.driver)?.outputTail }}</pre>
           </template>
+          <p v-else class="agents-doctor-loading">{{ t("agents.lifecycleDoctorBusy") }}</p>
+        </div>
+        <div v-if="!readOnly" class="agents-row-actions">
+          <button type="button" :disabled="busy" :data-test="`agents-edit-${agent.name}`" :aria-label="t('agents.edit', { name: agent.name })" @click="startEdit(agent)">
+            <Pencil :size="13" />
+          </button>
+          <button
+            type="button"
+            class="agents-remove"
+            :class="{ confirm: removingName === agent.name }"
+            :data-test="`agents-remove-${agent.name}`"
+            :title="removingName === agent.name ? t('agents.removeConfirmHint') : t('agents.remove', { name: agent.name })"
+            :aria-label="t('agents.removeAria', { name: agent.name })"
+            :disabled="busy"
+            @click="void remove(agent)"
+          >
+            <Trash2 :size="13" />
+          </button>
+        </div>
         </li>
       </ul>
 
@@ -453,6 +731,7 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; });
 .agents-main small { margin-top: 0.125rem; color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: 0.6875rem; }
 .agents-driver, .agents-status { display: inline-block; margin: .25rem .25rem 0 0; padding: .125rem .4rem; border-radius: 999px; background: var(--bg); color: var(--fg-muted); font-size: 0.6875rem; overflow-wrap: anywhere; }
 .agents-row button { width: 44px; height: 44px; flex: 0 0 44px; justify-content: center; padding: 0; }
+.agents-row button.agents-lifecycle-action { width: auto; height: auto; flex: 0 1 auto; padding: .25rem .625rem; }
 .agents-row button.agents-remove { color: var(--danger); }
 .agents-row button.agents-remove.confirm { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--bg)); }
 .agents-form { display: grid; gap: 0.5rem; margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--bg); }
@@ -476,7 +755,47 @@ onBeforeUnmount(() => { disposed = true; ++epoch; ++scopeEpoch; });
 .agents-form-actions { display: flex; gap: 0.5rem; }
 .agents-form-actions button { min-height: 44px; }
 button:disabled { opacity: .55; cursor: default; }
+.agents-lifecycle-summary { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; margin-top: .25rem; min-width: 0; }
+.agents-summary-chip { display: inline-flex; align-items: center; min-height: 1.5rem; padding: .125rem .5rem; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--fg-muted); font-size: .6875rem; white-space: nowrap; }
+.agents-summary-chip.is-warn { border-color: var(--accent); color: var(--accent); }
+.agents-summary-offline { color: var(--fg-muted); font-size: .6875rem; }
+.agents-status.is-ok { color: var(--accent); border-color: var(--accent); }
+.agents-status.is-warn { color: var(--fg); border-color: var(--border); background: var(--fill-strong); }
+.agents-status.is-bad { color: var(--danger); border-color: var(--danger); }
+.agents-status.is- { color: var(--fg-muted); }
+.agents-path { display: block; margin-top: .25rem; overflow: hidden; color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: .6875rem; text-overflow: ellipsis; white-space: nowrap; }
+.agents-lifecycle-actions { display: flex; flex-wrap: wrap; gap: .375rem; margin-top: .5rem; }
+.agents-lifecycle-action { display: inline-flex; align-items: center; gap: .25rem; min-height: 2rem; min-width: 0; padding: .25rem .625rem; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--fg); font: inherit; font-size: .6875rem; white-space: nowrap; cursor: pointer; transition: background-color var(--dur-fast, 140ms) var(--ease, ease), border-color var(--dur-fast, 140ms) var(--ease, ease), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.agents-lifecycle-action:hover:not(:disabled) { border-color: var(--accent); }
+.agents-lifecycle-action:active:not(:disabled) { transform: scale(0.97); }
+.agents-lifecycle-action.is-primary { border-color: var(--accent); color: var(--accent); }
+.agents-row { flex-wrap: wrap; }
+.agents-row-actions { display: flex; gap: .5rem; flex: 0 0 auto; }
+.agents-row-actions button { width: 44px; height: 44px; flex: 0 0 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--border); border-radius: .5rem; background: var(--bg); color: var(--fg); cursor: pointer; }
+.agents-doctor { flex: 1 1 100%; min-width: 0; margin-top: .75rem; padding: .625rem; border: 1px solid var(--border); border-radius: .625rem; background: var(--bg); }
+.agents-doctor-suggested { margin: 0 0 .5rem; color: var(--fg); font-size: .75rem; font-weight: 600; }
+.agents-doctor-checks { margin: 0; padding: 0; list-style: none; display: grid; gap: .375rem; }
+.agents-doctor-check { display: flex; align-items: flex-start; gap: .375rem; min-width: 0; font-size: .75rem; }
+.agents-doctor-check svg { flex: none; margin-top: .125rem; }
+.agents-doctor-check strong { display: block; overflow-wrap: anywhere; }
+.agents-doctor-check small { display: block; color: var(--fg-muted); overflow-wrap: anywhere; }
+.agents-doctor-check.is-ok svg { color: var(--accent); }
+.agents-doctor-check.is-warn svg { color: var(--fg-muted); }
+.agents-doctor-check.is-error svg { color: var(--danger); }
+.agents-doctor-output { margin: .5rem 0 0; padding: .5rem; border-radius: .375rem; background: var(--surface); color: var(--fg-muted); font-family: ui-monospace, monospace; font-size: .6875rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 10rem; overflow-y: auto; }
+.agents-doctor-loading { margin: 0; color: var(--fg-muted); font-size: .75rem; }
+.is-spinning { animation: agents-spin 900ms linear infinite; }
+@keyframes agents-spin { to { transform: rotate(360deg); } }
 @media (max-width: 640px) {
   .agents-form-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .agents-row button.agents-lifecycle-action { min-height: 44px; }
+  .agents-lifecycle-action { min-height: 44px; }
+  .agents-templates button { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agents-lifecycle-action { transition: none; }
+  .is-spinning { animation: none; }
 }
 </style>
