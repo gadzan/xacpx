@@ -30,6 +30,7 @@ import { officialWave3PluginDefinitions } from "./plugins/wave3/index";
 import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
 import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
+import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
 import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
@@ -485,6 +486,11 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             }
             throw new Error(`unsupported agent-net action: ${action}`);
           }),
+        }),
+        ...officialWave19RemoteControlPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          stateDir,
+          desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
       ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
