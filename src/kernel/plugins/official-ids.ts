@@ -3,6 +3,7 @@ import { OFFICIAL_CAPABILITY_PLUGIN_IDS } from "./capabilities/ids.js";
 import { OFFICIAL_WAVE3_PLUGIN_IDS } from "./wave3/ids.js";
 import { OFFICIAL_WAVE4_PLUGIN_IDS } from "./wave4/ids.js";
 import { OFFICIAL_WAVE17_PLUGIN_IDS } from "./wave17/ids.js";
+import { OFFICIAL_WAVE19_AGENT_NET_PLUGIN_IDS } from "./wave19-agent-net/ids.js";
 import { OFFICIAL_WAVE19_REMOTE_CONTROL_PLUGIN_IDS } from "./wave19-remote-control/ids.js";
 import { SCHEDULER_PLUGIN_ID } from "./scheduler-plugin.js";
 
@@ -13,6 +14,7 @@ export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set([
   ...OFFICIAL_WAVE3_PLUGIN_IDS,
   ...OFFICIAL_WAVE4_PLUGIN_IDS,
   ...OFFICIAL_WAVE17_PLUGIN_IDS,
+  ...OFFICIAL_WAVE19_AGENT_NET_PLUGIN_IDS,
   ...OFFICIAL_WAVE19_REMOTE_CONTROL_PLUGIN_IDS,
   SCHEDULER_PLUGIN_ID,
 ]);

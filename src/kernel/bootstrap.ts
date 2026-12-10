@@ -29,6 +29,7 @@ import { officialCapabilityPluginDefinitions } from "./plugins/capabilities/inde
 import { officialWave3PluginDefinitions } from "./plugins/wave3/index";
 import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
+import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
 import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
@@ -81,6 +82,15 @@ export interface BootXacpxKernelOptions {
   schedulerPlugin?: false | SchedulerPluginOptions;
   /** Mounted by default; pass false to leave the MCP tool registry to the host. */
   mcpPlugin?: false | { instanceId?: string };
+  /** Agent Net runtime hooks; defaults wire live instance discovery and safe diagnostics. */
+  agentNet?: {
+    listInstances?: (includeOffline: boolean) => Promise<import("@ganglion/xacpx-relay-protocol").RuntimeStatus[]> | import("@ganglion/xacpx-relay-protocol").RuntimeStatus[];
+    probe?: import("./plugins/wave19-agent-net/agent-net-plugin.js").AgentNetProber;
+    dispatcher?: import("./plugins/wave19-agent-net/agent-net-plugin.js").AgentNetDispatcher;
+    allowedActions?: readonly string[];
+    isActionAllowed?: (action: string, targetInstanceId: string) => boolean;
+    capabilities?: readonly string[];
+  };
   /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
   marketPlugin?: false | PluginMarketPluginOptions;
   /** Mounted by default; custom shells live under `<stateDir>/web`. */
@@ -436,6 +446,47 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        ...officialWave19AgentNetPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          stateDir,
+          capabilities: [
+            ...(options.agentNet?.capabilities ?? []),
+            "agent-net",
+            "rpc",
+            ...(config?.desktop?.enabled !== false && Boolean(options.desktop?.host) ? ["desktop"] : []),
+          ],
+          listInstances: options.agentNet?.listInstances ?? (async (includeOffline: boolean) => {
+            try {
+              const dispatched = await ctx.rpc.dispatch("remote.instances.list", { includeOffline });
+              const instances = (dispatched as { instances?: unknown[] }).instances;
+              return (Array.isArray(instances) ? instances : []).filter(
+                (entry): entry is import("@ganglion/xacpx-relay-protocol").RuntimeStatus =>
+                  typeof entry === "object" && entry !== null
+                  && typeof (entry as { instanceId?: unknown }).instanceId === "string"
+                  && typeof (entry as { online?: unknown }).online === "boolean"
+                  && Array.isArray((entry as { capabilities?: unknown }).capabilities),
+              );
+            } catch {
+              return [];
+            }
+          }),
+          ...(options.agentNet?.probe ? { probe: options.agentNet.probe } : {}),
+          allowedActions: options.agentNet?.allowedActions ?? ["ping", "telemetry"],
+          ...(options.agentNet?.isActionAllowed ? { isActionAllowed: options.agentNet.isActionAllowed } : {}),
+          dispatcher: options.agentNet?.dispatcher ?? (async ({ action, targetInstanceId }) => {
+            if (action === "ping") return { pong: true, targetInstanceId, at: new Date().toISOString() };
+            if (action === "telemetry") {
+              try {
+                const dispatched = await ctx.rpc.dispatch("remote.instances.list", { includeOffline: false });
+                const instances = (dispatched as { instances?: unknown[] }).instances;
+                return { targetInstanceId, instances: Array.isArray(instances) ? instances.length : 0 };
+              } catch {
+                return { targetInstanceId, instances: 0 };
+              }
+            }
+            throw new Error(`unsupported agent-net action: ${action}`);
+          }),
+        }),
         ...officialWave19RemoteControlPluginDefinitions({
           getInstanceId: () => currentInstanceId,
           stateDir,
