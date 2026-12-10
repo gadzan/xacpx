@@ -929,6 +929,8 @@ export default {
     pathP2p: "点对点",
     pathRelay: "中继",
     defaultPath: "默认路径",
+    globalDefaultPath: "全局默认",
+    peerPath: "该节点路径",
     pathPeer: "节点",
     savePath: "保存路径",
     pathSaved: "路径偏好已保存。",
@@ -981,6 +983,7 @@ export default {
     clipboardSynced: "剪贴板已同步。",
     takeover: "接管会话",
     takeoverConfirm: "接管此远程会话？当前查看者将被替换。",
+    takeoverConfirmAction: "确认接管",
     inUseElsewhere: "此桌面正在被其他地方占用。",
   },
   desktop: {

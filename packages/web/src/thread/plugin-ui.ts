@@ -190,15 +190,22 @@ export interface PluginUIHostOptions {
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
 }
 
+export interface PluginUIHostBindOptions {
+  store?: ThreadEngine;
+  getState?: () => WorkbenchState;
+  onDisable?: (pluginId: string) => void | Promise<void>;
+  onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
+}
+
 export const PLUGIN_UI_HOST_KEY = Symbol("xacpx-plugin-ui-host");
 
 let sharedPluginUIHost: PluginUIHost | null = null;
 
 /**
- * The one host for the whole app. Production entry points call this without
- * a store and always receive the same instance; a later caller that brings
- * an engine binds it to that instance. Test mounts that inject a store get
- * an isolated host so per-test plugin state cannot leak between cases.
+ * The one host for the whole app. Every production entry point receives
+ * this same instance; a later caller binds its engine/state callbacks onto
+ * it through `bindOptions` rather than constructing a second host. The
+ * `local` escape hatch exists only for isolated unit mounts.
  */
 export function ensureSharedPluginUIHost(options?: {
   store?: ThreadEngine;
@@ -218,7 +225,7 @@ export function ensureSharedPluginUIHost(options?: {
     });
   }
   if (sharedPluginUIHost) {
-    if (options?.store) (sharedPluginUIHost as unknown as { store: ThreadEngine }).store = options.store;
+    sharedPluginUIHost.bindOptions(options);
     return sharedPluginUIHost;
   }
   sharedPluginUIHost = new PluginUIHost({
@@ -229,6 +236,12 @@ export function ensureSharedPluginUIHost(options?: {
     onRepair: options?.onRepair,
   });
   return sharedPluginUIHost;
+}
+
+/** Test-only seam: drop the shared instance so suites cannot leak into each other. */
+export function resetSharedPluginUIHostForTests(): void {
+  sharedPluginUIHost?.dispose();
+  sharedPluginUIHost = null;
 }
 
 function errorText(error: unknown): string {
@@ -279,11 +292,11 @@ export class PluginUIHost {
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
   readonly safeMode: boolean;
 
-  private readonly store: ThreadEngine;
-  private readonly stateGetter: () => WorkbenchState;
+  private store: ThreadEngine;
+  private stateGetter: () => WorkbenchState;
   private readonly loadModule: NonNullable<PluginUIHostOptions["loadModule"]>;
-  private readonly onDisable?: PluginUIHostOptions["onDisable"];
-  private readonly onRepair?: PluginUIHostOptions["onRepair"];
+  private onDisable?: PluginUIHostOptions["onDisable"];
+  private onRepair?: PluginUIHostOptions["onRepair"];
   private readonly active = new Map<string, ActivePlugin>();
   private readonly channels = new Map<string, Registration[]>();
   private readonly timelineCards: TimelineCardRecord[] = [];
@@ -306,6 +319,17 @@ export class PluginUIHost {
     this.loadModule = options.loadModule ?? ((url) => import(/* @vite-ignore */ url));
     this.onDisable = options.onDisable;
     this.onRepair = options.onRepair;
+  }
+
+  /**
+   * Bind late-arriving production wiring onto the shared instance. Only
+   * supplied fields change; `safeMode`/`loadModule` stay construction-time.
+   */
+  bindOptions(options: PluginUIHostBindOptions = {}): void {
+    if (options.store) this.store = options.store;
+    if (options.getState) this.stateGetter = options.getState;
+    if (options.onDisable) this.onDisable = options.onDisable;
+    if (options.onRepair) this.onRepair = options.onRepair;
   }
 
   getState(): WorkbenchState {

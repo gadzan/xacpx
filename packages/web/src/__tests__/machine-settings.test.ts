@@ -6,7 +6,7 @@ import RemoteControlSection from "../settings/RemoteControlSection.vue";
 import { machineSettingsActivations } from "../settings/machine-settings";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient } from "./thread/helpers";
-import { PluginUIHost, ensureSharedPluginUIHost } from "../thread/plugin-ui";
+import { PluginUIHost, ensureSharedPluginUIHost, resetSharedPluginUIHostForTests } from "../thread/plugin-ui";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -21,6 +21,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetSharedPluginUIHostForTests();
   vi.useRealTimers();
   document.body.innerHTML = "";
 });
@@ -231,15 +232,24 @@ describe("RemoteControlSection", () => {
       name: "plugin.remote_ctrl.wol.wake",
       input: { instanceId: "i1", mac: "AA:BB:CC:DD:EE:FF" },
     }));
+    expect(localStorage.getItem("xacpx.remoteControl.wolMac")).toBe("AA:BB:CC:DD:EE:FF");
     wrapper.unmount();
+
+    const reopened = mount(RemoteControlSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
+    await flushPromises();
+    await flushPromises();
+    expect((reopened.get('[data-test="remote-control-wol-mac"]').element as HTMLInputElement).value).toBe("AA:BB:CC:DD:EE:FF");
+    reopened.unmount();
   });
 
   it("reuses the shared plugin host instance with and without an injected store", async () => {
     const first = makeStore({});
-    const shared = ensureSharedPluginUIHost({ store: first.store });
-    const again = ensureSharedPluginUIHost();
-    expect(again).toBe(shared);
-    shared.dispose();
+    const appHost = ensureSharedPluginUIHost({ store: first.store });
+    const shellStore = makeStore({}).store;
+    const bound = ensureSharedPluginUIHost({ store: shellStore, getState: () => ({ safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" }) });
+    expect(bound).toBe(appHost);
+    expect(appHost.getState().activeScope).toEqual(scope);
+    appHost.dispose();
   });
 
   it("degrades quietly when the remote control plugin is missing", async () => {

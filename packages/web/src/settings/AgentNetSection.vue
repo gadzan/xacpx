@@ -292,7 +292,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
       <div class="agent-net-stats" data-test="agent-net-stats">
         <span><strong>{{ onlinePeers }}</strong> {{ t("agentNet.online") }}</span>
         <span><strong>{{ peers.length }}</strong> {{ t("agentNet.total") }}</span>
-        <span>{{ pathBadge(status?.defaultPathPreference ?? pathPreference) }}</span>
+        <span>{{ t("agentNet.globalDefaultPath") }}: {{ pathBadge(status?.defaultPathPreference) }}</span>
       </div>
 
       <ul v-if="sortedPeers.length" class="agent-net-peers" data-test="agent-net-peers">
@@ -326,7 +326,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
           </select>
         </label>
         <label class="agent-net-field">
-          <span>{{ t("agentNet.defaultPath") }}</span>
+          <span>{{ t("agentNet.peerPath") }}</span>
           <select v-model="pathPreference" data-test="agent-net-path-preference" :disabled="pathSaving || !pathPeerId">
             <option value="auto">{{ t("agentNet.pathAuto") }}</option>
             <option value="direct-lan">{{ t("agentNet.pathLan") }}</option>

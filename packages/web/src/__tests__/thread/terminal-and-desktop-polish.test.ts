@@ -271,7 +271,7 @@ describe("desktop toolbar and lifecycle polish", () => {
 
     expect(fake.calls.some((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")).toBe(true);
     const acquire = fake.calls.find((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")!;
-    expect((acquire.input as { holderId?: string }).holderId).toMatch(/^web-/);
+    expect((acquire.input as { holderId?: string }).holderId).toMatch(/^web-[0-9a-f-]+-i1-t1$/i);
     expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(true);
     expect(wrapper.get('[data-test="thread-desktop-transport"]').text()).toContain("WebRTC");
     expect(wrapper.find('[data-test="thread-desktop-display-select"]').exists()).toBe(true);
@@ -365,7 +365,53 @@ describe("desktop toolbar and lifecycle polish", () => {
     expect(acquires).toBe(2);
     const takeover = [...fake.calls].reverse().find((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")!;
     expect(takeover.input).toMatchObject({ takeover: true });
-    expect((takeover.input as { holderId?: string }).holderId).toMatch(/^web-/);
+    expect((takeover.input as { holderId?: string }).holderId).toMatch(/^web-[0-9a-f-]+-i1-t1$/i);
+    wrapper.unmount();
+    vi.useRealTimers();
+  });
+
+  it("stops heartbeating and surfaces takeover when the heartbeat reports a takeover", async () => {
+    vi.useFakeTimers();
+    let heartbeats = 0;
+    const fake = fakeClient({
+      ...desktopHandlers(() => ({
+        streamId: "stream-heartbeat-takeover",
+        wsPath: "/desktop/stream-heartbeat-takeover",
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      })),
+      "plugin.remote_ctrl.capabilities": () => ({
+        capabilities: {
+          transports: ["rfb"],
+          preferredTransport: "rfb",
+          rfbAvailable: true,
+          displays: [{ id: "d1", label: "Main" }],
+          policy: { allowTakeover: true, preferredTransport: "rfb" },
+        },
+      }),
+      "plugin.remote_ctrl.lease.acquire": () => ({ lease: { leaseId: "lease-owned" } }),
+      "plugin.remote_ctrl.lease.heartbeat": () => {
+        heartbeats++;
+        return { active: false, stopReason: "takeover" };
+      },
+      "plugin.remote_ctrl.lease.release": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(4000);
+    await flushPromises();
+    expect(heartbeats).toBe(1);
+    expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-takeover"]').exists()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(8000);
+    await flushPromises();
+    expect(heartbeats).toBe(1);
+
     wrapper.unmount();
     vi.useRealTimers();
   });

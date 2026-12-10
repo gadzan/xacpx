@@ -115,6 +115,7 @@ const remoteNotice = ref("");
 const remoteTakeoverArmed = ref(false);
 const selectedDisplayId = ref("");
 let remoteHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let remoteTakeoverTimer: ReturnType<typeof setTimeout> | null = null;
 let remoteEpoch = 0;
 
 const remoteTransport = computed(() => {
@@ -133,14 +134,22 @@ function remoteLeaseId(): string {
   return remoteLease.value?.leaseId || remoteLease.value?.id || "";
 }
 
-const remoteHolderId = (() => {
+/**
+ * One holder per pane: the tab id keeps two panels in the same browser tab
+ * from colliding, and the scope keeps different threads apart.
+ */
+const remoteHolderId = ((): string => {
+  const piece = (value: string) => value.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 48) || "thread";
+  let tabId = "";
   try {
-    const existing = sessionStorage.getItem("xacpx.remoteHolderId");
-    if (existing) return existing;
+    tabId = sessionStorage.getItem("xacpx.remoteTabId") || "";
+    if (!tabId) {
+      tabId = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem("xacpx.remoteTabId", tabId);
+    }
   } catch { /* ignore */ }
-  const generated = `web-${typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
-  try { sessionStorage.setItem("xacpx.remoteHolderId", generated); } catch { /* ignore */ }
-  return generated;
+  if (!tabId) tabId = `${Date.now()}`;
+  return `web-${piece(tabId)}-${piece(props.scope.instanceId)}-${piece(props.scope.threadId)}`;
 })();
 
 function isLeaseOccupied(error: unknown): boolean {
@@ -237,14 +246,29 @@ async function probeRemoteControl(epoch: number): Promise<boolean> {
   }
 }
 
+function disarmTakeover(): void {
+  remoteTakeoverArmed.value = false;
+  if (remoteTakeoverTimer) clearTimeout(remoteTakeoverTimer);
+  remoteTakeoverTimer = null;
+}
+
+function armTakeover(): void {
+  remoteTakeoverArmed.value = true;
+  if (remoteTakeoverTimer) clearTimeout(remoteTakeoverTimer);
+  remoteTakeoverTimer = setTimeout(() => {
+    remoteTakeoverArmed.value = false;
+    remoteTakeoverTimer = null;
+  }, 6000);
+}
+
 async function takeoverRemote(): Promise<void> {
   if (remoteBusy.value) return;
   if (!remoteTakeoverArmed.value) {
-    remoteTakeoverArmed.value = true;
+    armTakeover();
     remoteNotice.value = i18nT("remoteDesktop.takeoverConfirm");
     return;
   }
-  remoteTakeoverArmed.value = false;
+  disarmTakeover();
   const epoch = ++remoteEpoch;
   remoteBusy.value = true;
   try {
@@ -345,6 +369,7 @@ async function open(): Promise<void> {
   remoteLease.value = null;
   remoteConflict.value = false;
   remoteNotice.value = "";
+  disarmTakeover();
   stopRemoteHeartbeat();
   void probeRemoteControl(remote);
   const instanceId = props.scope.instanceId;
@@ -434,6 +459,7 @@ async function closeStream(target: { instanceId: string; streamId: string }): Pr
 async function close(): Promise<void> {
   attempt++;
   remoteEpoch += 1;
+  disarmTakeover();
   void releaseRemoteLease();
   const ended = stopConnection();
   status.value = "closed";
@@ -522,6 +548,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   mounted = false;
   remoteEpoch += 1;
+  disarmTakeover();
   void releaseRemoteLease();
   document.removeEventListener("fullscreenchange", syncFullscreenState);
   unsubscribeReconnect?.();
@@ -578,11 +605,12 @@ onBeforeUnmount(() => {
           type="button"
           class="thread-desktop-takeover"
           data-test="thread-desktop-takeover"
+          :aria-pressed="remoteTakeoverArmed"
           :disabled="remoteBusy"
           @click="takeoverRemote"
         >
           <LoaderCircle v-if="remoteBusy" :size="13" class="spinning" aria-hidden="true" />
-          {{ i18nT("remoteDesktop.takeover") }}
+          {{ remoteTakeoverArmed ? i18nT("remoteDesktop.takeoverConfirmAction") : i18nT("remoteDesktop.takeover") }}
         </button>
         <span v-if="remoteNotice" class="thread-desktop-remote-notice" role="status">{{ remoteNotice }}</span>
         <PluginSlot
@@ -767,6 +795,11 @@ onBeforeUnmount(() => {
   font-weight: 650;
   cursor: pointer;
   transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-desktop-takeover[aria-pressed="true"] {
+  outline: 2px solid color-mix(in srgb, var(--danger, #c81e1e) 55%, transparent);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger, #c81e1e) 18%, transparent);
 }
 .thread-desktop-takeover:hover:not(:disabled) { background: var(--c-accent-hover, var(--danger, #c81e1e)); }
 .thread-desktop-takeover:active:not(:disabled) { transform: scale(0.97); }

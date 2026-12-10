@@ -934,6 +934,8 @@ export default {
     pathP2p: "P2P",
     pathRelay: "Relay",
     defaultPath: "Default path",
+    globalDefaultPath: "Global default",
+    peerPath: "Path for this peer",
     pathPeer: "Peer",
     savePath: "Save path",
     pathSaved: "Path preference saved.",
@@ -986,6 +988,7 @@ export default {
     clipboardSynced: "Clipboard synced.",
     takeover: "Take over session",
     takeoverConfirm: "Take over this remote session? The current viewer will be replaced.",
+    takeoverConfirmAction: "Confirm takeover",
     inUseElsewhere: "This desktop is in use elsewhere.",
   },
   desktop: {
