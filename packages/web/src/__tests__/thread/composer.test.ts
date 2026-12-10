@@ -8,7 +8,7 @@ import { adapterFor } from "../../thread/kind-adapters";
 import { createThreadEngine } from "../../thread/store";
 import { CompletionRegistry } from "../../lib/completion-registry";
 import { MAX_ATTACHMENT_BYTES, type ManagedAttachment, type ReadManagedAttachment } from "../../lib/attachments";
-import { COMPOSER_EXPANDED_KEY, COMPOSER_HEIGHT_KEY, COMPOSER_MIN_HEIGHT } from "../../lib/composer-prefs";
+import { composerAutogrowCap } from "../../lib/composer-prefs";
 import { PLUGIN_UI_HOST_KEY, PluginUIHost, type PluginRenderContext, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import { ThreadRpcError } from "../../thread/transport";
 import { fakeClient, deferred, makeEvent, makeThread } from "./helpers";
@@ -223,14 +223,16 @@ describe("ThreadComposer completions", () => {
 });
 
 describe("ThreadComposer surface", () => {
-  it("declares a visible native caret, an opaque card, and a transparent resting resize handle", () => {
+  it("declares a visible native caret, an opaque card, and no manual expand or resize affordance", () => {
     const source = readFileSync(`${process.cwd()}/src/components/ThreadComposer.vue`, "utf8");
     expect(source).toMatch(/\.thread-composer-text\s*\{[\s\S]*?cursor:\s*text;/);
     expect(source).toMatch(/\.thread-composer-text\s*\{[\s\S]*?caret-color:\s*var\(--fg\);/);
     expect(source).toContain("class=\"thread-composer-surface border border-hairline bg-raised");
     expect(source).not.toContain("bg-bg/55");
     expect(source).not.toContain("dark:bg-white/[0.045]");
-    expect(source).toMatch(/\.thread-composer-resize\s*\{[\s\S]*?opacity:\s*0;/);
+    expect(source).not.toContain("thread-composer-expand");
+    expect(source).not.toContain("thread-composer-resize");
+    expect(source).toContain("max-height: min(38vh, 260px)");
   });
 
   it("folds to a pill on mobile until focus or content expands it", async () => {
@@ -299,10 +301,10 @@ describe("ThreadComposer surface", () => {
     }
   });
 
-  it("ignores a desktop card preference on the mobile resting pill", () => {
+  it("ignores legacy desktop height preferences on the mobile resting pill", () => {
     const originalWidth = window.innerWidth;
-    localStorage.setItem(COMPOSER_EXPANDED_KEY, "1");
-    localStorage.setItem(COMPOSER_HEIGHT_KEY, "260");
+    localStorage.setItem("xacpx.composer.expanded.v1", "1");
+    localStorage.setItem("xacpx.composer.height.v1", "260");
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session") },
@@ -310,7 +312,7 @@ describe("ThreadComposer surface", () => {
     try {
       const surface = wrapper.get('[data-test="composer-surface"]');
       expect(surface.classes()).toContain("is-mobile-resting");
-      expect((wrapper.get('[data-test="thread-composer-text"]').element as HTMLTextAreaElement).style.height).not.toBe("260px");
+      expect(wrapper.find('[data-test="thread-composer-expand"]').exists()).toBe(false);
     } finally {
       wrapper.unmount();
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
@@ -420,7 +422,7 @@ describe("ThreadComposer surface", () => {
     }
   });
 
-  it("restores the desktop height and expanded card after crossing the mobile breakpoint", async () => {
+  it("keeps content height across the mobile breakpoint without a manual toggle", async () => {
     const originalWidth = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
     const wrapper = mount(ThreadComposer, {
@@ -428,26 +430,17 @@ describe("ThreadComposer surface", () => {
     });
     try {
       const surface = wrapper.get('[data-test="composer-surface"]');
-      const textarea = wrapper.get('[data-test="thread-composer-text"]');
-      await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
-      await nextTick();
-      expect(surface.classes()).toContain("rounded-2xl");
-      expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
-
+      expect(wrapper.find('[data-test="thread-composer-expand"]').exists()).toBe(false);
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 700 });
       window.dispatchEvent(new Event("resize"));
       await nextTick();
       await nextTick();
       expect(surface.classes()).toContain("is-mobile-resting");
-      expect((textarea.element as HTMLTextAreaElement).style.height).not.toBe("220px");
-
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
       window.dispatchEvent(new Event("resize"));
       await nextTick();
       await nextTick();
       expect(surface.classes()).not.toContain("is-mobile-resting");
-      expect(surface.classes()).toContain("rounded-2xl");
-      expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
     } finally {
       wrapper.unmount();
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: originalWidth });
@@ -659,52 +652,70 @@ describe("ThreadComposer prompt history", () => {
     expect(wrapper.find('[data-test="thread-composer-attach"]').exists()).toBe(false);
   });
 
-  it("starts compact, then expands and collapses with persisted state", async () => {
+  it("no longer renders a manual expand button", async () => {
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session") },
     });
-    const textarea = wrapper.get('[data-test="thread-composer-text"]');
-    const compactHeight = Number.parseFloat((textarea.element as HTMLTextAreaElement).style.height);
-    expect(compactHeight).toBeGreaterThan(0);
-    expect(compactHeight).toBeLessThan(COMPOSER_MIN_HEIGHT);
-    await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
-    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("220px");
-    expect(localStorage.getItem(COMPOSER_EXPANDED_KEY)).toBe("1");
-    await wrapper.get('[data-test="thread-composer-expand"]').trigger("click");
-    expect(Number.parseFloat((textarea.element as HTMLTextAreaElement).style.height)).toBe(compactHeight);
-    expect(localStorage.getItem(COMPOSER_EXPANDED_KEY)).toBe("0");
-    expect(localStorage.getItem(COMPOSER_HEIGHT_KEY)).toBeNull();
+    expect(wrapper.find('[data-test="thread-composer-expand"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="composer-resize"]').exists()).toBe(false);
   });
 
-  it("grows with content up to the natural height cap", async () => {
+  it("auto-grows with multi-line content", async () => {
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session") },
     });
     const textarea = wrapper.get('[data-test="thread-composer-text"]');
     Object.defineProperty(textarea.element, "scrollHeight", {
       configurable: true,
-      get: () => 260,
+      get: () => 120,
     });
-    await textarea.setValue(Array.from({ length: 12 }, (_, index) => `line ${index}`).join("\n"));
+    await textarea.setValue("line one\nline two\nline three");
     await nextTick();
-    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("200px");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).style.height).toBe("120px");
+    expect((textarea.element as HTMLTextAreaElement).style.overflowY).toBe("hidden");
   });
 
-  it("drags the resize handle and persists the new height", async () => {
+  it("clamps very long content at the autogrow cap and scrolls internally", async () => {
     const wrapper = mount(ThreadComposer, {
       props: { adapter: adapterFor("session") },
     });
     const textarea = wrapper.get('[data-test="thread-composer-text"]');
-    const startHeight = Number.parseFloat((textarea.element as HTMLTextAreaElement).style.height);
-    await wrapper.get('[data-test="composer-resize"]').trigger("pointerdown", { clientY: 300, pointerId: 1 });
-    window.dispatchEvent(new MouseEvent("pointermove", { clientY: 220 }));
-    window.dispatchEvent(new MouseEvent("pointerup"));
+    const cap = composerAutogrowCap(false, window.innerHeight || undefined);
+    Object.defineProperty(textarea.element, "scrollHeight", {
+      configurable: true,
+      get: () => 900,
+    });
+    await textarea.setValue(Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n"));
     await nextTick();
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).style.height).toBe(`${cap}px`);
+    expect((textarea.element as HTMLTextAreaElement).style.overflowY).toBe("auto");
+    expect(textarea.attributes("data-autogrow-cap")).toBe("true");
+  });
 
-    const resizedHeight = Math.round(startHeight + 80);
-    expect((textarea.element as HTMLTextAreaElement).style.height).toBe(`${resizedHeight}px`);
-    expect(localStorage.getItem(COMPOSER_HEIGHT_KEY)).toBe(String(resizedHeight));
-    expect(localStorage.getItem(COMPOSER_EXPANDED_KEY)).toBe("1");
+  it("falls back to the resting height after sending clears the draft", async () => {
+    const wrapper = mount(ThreadComposer, {
+      props: { adapter: adapterFor("session") },
+    });
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    const element = textarea.element as HTMLTextAreaElement;
+    let scrollHeight = 140;
+    Object.defineProperty(element, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    await textarea.setValue("a longer draft");
+    await nextTick();
+    await nextTick();
+    expect(element.style.height).toBe("140px");
+    scrollHeight = 24;
+    await wrapper.get("form").trigger("submit");
+    await nextTick();
+    await nextTick();
+    expect(element.value).toBe("");
+    expect(Number.parseFloat(element.style.height)).toBeLessThan(140);
+    expect(element.style.overflowY).toBe("hidden");
   });
 
   it("validates empty, oversized and unsupported files before upload", async () => {

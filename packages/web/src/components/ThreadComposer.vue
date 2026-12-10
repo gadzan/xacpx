@@ -2,9 +2,6 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   ArrowUp,
-  ChevronDown,
-  ChevronUp,
-  GripHorizontal,
   Images,
   LoaderCircle,
   Plus,
@@ -42,17 +39,7 @@ import {
   type ManagedAttachment,
   type StagedAttachment,
 } from "../lib/attachments";
-import {
-  COMPOSER_EXPANDED_HEIGHT,
-  COMPOSER_HEIGHT_KEY,
-  COMPOSER_MAX_HEIGHT,
-  COMPOSER_MIN_HEIGHT,
-  clampComposerHeight,
-  readComposerExpanded,
-  readComposerHeight,
-  writeComposerExpanded,
-  writeComposerHeight,
-} from "../lib/composer-prefs";
+import { composerAutogrowCap } from "../lib/composer-prefs";
 import {
   appendComposerHistory,
   readComposerHistory,
@@ -301,6 +288,7 @@ function setHistoryValue(value: string): void {
   completionDismissed.value = true;
   text.value = value;
   void nextTick(() => {
+    applyHeight();
     const end = text.value.length;
     textarea.value?.setSelectionRange(end, end);
     applyingHistory = false;
@@ -333,119 +321,39 @@ function historyDown(): void {
 }
 
 const isMobile = useIsMobile();
-const desktopExpanded = ref(readComposerExpanded());
-const desktopHeight = ref<number | null>(
-  readComposerHeight() ?? (desktopExpanded.value ? COMPOSER_EXPANDED_HEIGHT : null),
-);
-const expanded = ref(isMobile.value ? false : desktopExpanded.value);
-const height = ref<number | null>(isMobile.value ? null : desktopHeight.value);
-const autoHeight = ref(COMPOSER_MIN_HEIGHT);
-const animateHeight = ref(false);
-const dragging = ref(false);
 const focused = ref(false);
 const engaged = ref(false);
 const surface = ref<HTMLElement | null>(null);
-let dragStartY = 0;
-let dragStartHeight = 0;
+const autoHeight = ref(0);
+const textareaAtCap = ref(false);
+const animateHeight = ref(false);
+
+function autogrowCap(): number {
+  return composerAutogrowCap(isMobile.value, typeof window === "undefined" ? undefined : window.innerHeight);
+}
 
 function applyHeight(): void {
   const element = textarea.value;
   if (!element) return;
-  if (height.value !== null) {
-    element.style.height = `${height.value}px`;
-    autoHeight.value = height.value;
-    return;
-  }
   const style = getComputedStyle(element);
   // jsdom reports no line-height and a 0 scrollHeight, so every term has a fallback.
   const line = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.4 || 22;
   const box = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
   const previous = element.style.height;
   element.style.height = "auto";
-  const content = Math.min(element.scrollHeight || 0, 200);
+  const content = element.scrollHeight || 0;
   element.style.height = previous;
-  const floor = line * (surfaceExpanded.value ? 2 : 1) + box;
-  const next = Math.max(content, floor);
+  const floor = line + box;
+  const cap = autogrowCap();
+  const next = Math.min(cap, Math.max(content, floor));
   autoHeight.value = next;
+  textareaAtCap.value = content > cap;
   element.style.height = `${next}px`;
-}
-
-function setHeight(next: number, persist = false): void {
-  height.value = clampComposerHeight(next, typeof window === "undefined" ? undefined : window.innerHeight);
-  autoHeight.value = height.value;
-  if (persist && !isMobile.value) writeComposerHeight(height.value);
-  void nextTick(applyHeight);
-}
-
-function clearHeight(): void {
-  height.value = null;
-  if (typeof localStorage !== "undefined") {
-    try { localStorage.removeItem(COMPOSER_HEIGHT_KEY); } catch { /* storage may be blocked */ }
-  }
-  void nextTick(applyHeight);
-}
-
-function toggleExpanded(): void {
-  if (expanded.value) {
-    expanded.value = false;
-    clearHeight();
-  } else {
-    expanded.value = true;
-    setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_EXPANDED_HEIGHT), true);
-  }
-  if (!isMobile.value) writeComposerExpanded(expanded.value);
-}
-
-function adjustHeight(delta: number): void {
-  setHeight(Math.max(height.value ?? autoHeight.value, COMPOSER_MIN_HEIGHT) + delta, true);
-  if (delta > 0) {
-    expanded.value = true;
-    if (!isMobile.value) writeComposerExpanded(true);
-  }
-}
-
-function startResize(event: PointerEvent): void {
-  if (props.disabled) return;
-  dragging.value = true;
-  dragStartY = event.clientY;
-  dragStartHeight = height.value ?? autoHeight.value;
-  (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
-  window.addEventListener("pointermove", resizeMove);
-  window.addEventListener("pointerup", finishResize);
-  window.addEventListener("pointercancel", finishResize);
-}
-
-function stopResizeListeners(): void {
-  window.removeEventListener("pointermove", resizeMove);
-  window.removeEventListener("pointerup", finishResize);
-  window.removeEventListener("pointercancel", finishResize);
-}
-
-function resizeMove(event: PointerEvent): void {
-  if (!dragging.value) return;
-  setHeight(dragStartHeight - (event.clientY - dragStartY));
-  expanded.value = true;
-}
-
-function finishResize(): void {
-  if (!dragging.value) return;
-  dragging.value = false;
-  stopResizeListeners();
-  if (isMobile.value) return;
-  if (height.value !== null) writeComposerHeight(height.value);
-  writeComposerExpanded(expanded.value);
-}
-
-function onResizeKey(event: KeyboardEvent): void {
-  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-    event.preventDefault();
-    adjustHeight(event.key === "ArrowUp" ? 16 : -16);
-  }
+  element.style.overflowY = textareaAtCap.value ? "auto" : "hidden";
 }
 
 function onViewportResize(): void {
-  if (height.value === null) applyHeight();
-  else setHeight(height.value, false);
+  applyHeight();
 }
 
 function onFocus(): void {
@@ -551,18 +459,11 @@ const canSend = computed(() =>
   && !uploading.value
   && (text.value.trim().length > 0 || readyAttachments.value.length > 0),
 );
-watch([expanded, height], () => {
-  if (isMobile.value) return;
-  desktopExpanded.value = expanded.value;
-  desktopHeight.value = height.value;
-});
 
 const surfaceExpanded = computed(() =>
   !isMobile.value
-  || expanded.value
   || focused.value
   || engaged.value
-  || dragging.value
   || dragOver.value
   || text.value.length > 0
   || attachments.value.length > 0
@@ -570,18 +471,8 @@ const surfaceExpanded = computed(() =>
   || completionOpen.value,
 );
 const mobileResting = computed(() => isMobile.value && !surfaceExpanded.value);
-watch([surfaceExpanded, expanded, isMobile], () => applyHeight(), { flush: "post" });
-watch(isMobile, (mobile) => {
-  // Keep the desktop card preference aside while the phone's resting pill or
-  // auto-grown card is on screen, and restore it when the window widens again.
-  if (mobile) {
-    expanded.value = false;
-    height.value = null;
-    return;
-  }
-  expanded.value = desktopExpanded.value;
-  height.value = desktopHeight.value;
-});
+watch([surfaceExpanded, isMobile, text], () => applyHeight(), { flush: "post" });
+watch(isMobile, () => applyHeight(), { flush: "post" });
 
 function rejectionMessage(reason: string): string {
   if (reason === "too-large") return t("attachmentTooLarge");
@@ -695,6 +586,7 @@ function submit(): void {
   const value = text.value;
   const sending = readyAttachments.value;
   text.value = "";
+  void nextTick(applyHeight);
   clearAttachments();
   attachmentError.value = null;
   const key = draftStorageKey();
@@ -909,6 +801,7 @@ function insertAtCaret(value: string): void {
   const end = element?.selectionEnd ?? start;
   text.value = text.value.slice(0, start) + value + text.value.slice(end);
   void nextTick(() => {
+    applyHeight();
     const caret = start + value.length;
     textarea.value?.focus();
     textarea.value?.setSelectionRange(caret, caret);
@@ -918,12 +811,12 @@ function insertAtCaret(value: string): void {
 const composerActions = {
   setText: (value: string) => {
     text.value = value;
-    void nextTick(() => textarea.value?.focus());
+    void nextTick(() => { applyHeight(); textarea.value?.focus(); });
   },
   insertText: insertAtCaret,
   focus: () => textarea.value?.focus(),
   send: submit,
-  toggleExpanded,
+  toggleExpanded: () => { applyHeight(); },
   openAttachments: () => {
     if (sentAttachments.value.length) viewerOpen.value = true;
   },
@@ -965,7 +858,6 @@ const composerOverrideContextKey = computed(() => JSON.stringify({
   text: text.value,
   canSend: canSend.value,
   attachments: readyAttachments.value.map((attachment) => attachment.id),
-  expanded: expanded.value,
   queue: props.queue?.length ?? 0,
   usage: props.usage ? [
     props.usage.contextTokens,
@@ -1003,7 +895,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
   window.removeEventListener("resize", onViewportResize);
-  stopResizeListeners();
   clearAttachments();
 });
 </script>
@@ -1051,7 +942,6 @@ onBeforeUnmount(() => {
           mobileResting ? 'is-mobile-resting' : '',
           canAttach ? 'has-attach' : '',
           disabled ? 'cursor-not-allowed opacity-60' : '',
-          dragging ? 'is-resizing' : '',
           dragOver ? 'is-drop-target' : '',
         ]"
         :aria-disabled="disabled ? 'true' : undefined"
@@ -1066,22 +956,6 @@ onBeforeUnmount(() => {
           @select="chooseCompletion"
           @hover="activeCompletion = $event"
         />
-        <div
-          class="thread-composer-resize"
-          role="separator"
-          aria-orientation="horizontal"
-          :aria-label="t('resizeComposer')"
-          :aria-valuenow="Math.round(height ?? autoHeight)"
-          :aria-valuemin="0"
-          :aria-valuemax="COMPOSER_MAX_HEIGHT"
-          tabindex="0"
-          data-test="composer-resize"
-          @pointerdown.prevent="startResize"
-          @keydown="onResizeKey"
-        >
-          <GripHorizontal :size="12" aria-hidden="true" />
-        </div>
-
         <div v-if="attachments.length" class="thread-composer-attachment-shelf">
           <ComposerAttachments
             :attachments="attachments"
@@ -1098,10 +972,10 @@ onBeforeUnmount(() => {
           class="thread-composer-text"
           data-test="thread-composer-text"
           data-ring="container"
-          :class="{ 'is-animating': animateHeight && !dragging }"
+          :class="{ 'is-animating': animateHeight }"
           :placeholder="placeholder"
           :disabled="disabled"
-          :style="height !== null ? { height: `${height}px` } : undefined"
+          :data-autogrow-cap="textareaAtCap ? 'true' : undefined"
           :aria-expanded="completionOpen"
           :aria-controls="completionOpen ? 'thread-completion-menu' : undefined"
           aria-haspopup="listbox"
@@ -1161,17 +1035,6 @@ onBeforeUnmount(() => {
             >
               <Images :size="16" />
               <span class="thread-composer-count">{{ sentAttachments.length }}</span>
-            </button>
-            <button
-              type="button"
-              class="thread-composer-icon-button thread-composer-expand"
-              data-test="thread-composer-expand"
-              :aria-label="expanded ? t('collapseComposer') : t('expandComposer')"
-              :title="expanded ? t('collapseComposer') : t('expandComposer')"
-              @click="toggleExpanded"
-            >
-              <ChevronDown v-if="expanded" :size="16" />
-              <ChevronUp v-else :size="16" />
             </button>
           </div>
           <div class="thread-composer-middle">
@@ -1354,33 +1217,6 @@ onBeforeUnmount(() => {
 .thread-composer-attach-mobile {
   display: none;
 }
-.thread-composer-resize {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  width: 2.75rem;
-  height: 0.5rem;
-  border-radius: 999px;
-  color: var(--fg-muted);
-  opacity: 0;
-  cursor: ns-resize;
-  touch-action: none;
-  transform: translateX(-50%);
-  transition: opacity var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
-}
-.thread-composer-resize:hover,
-.thread-composer-surface.is-resizing .thread-composer-resize,
-.thread-composer-resize:focus-visible {
-  opacity: 0.9;
-  background: color-mix(in srgb, var(--fg) 6%, transparent);
-}
-.thread-composer-resize:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
-}
 .thread-composer-attachment-shelf {
   padding: 0.5rem 0.625rem 0;
 }
@@ -1398,7 +1234,8 @@ onBeforeUnmount(() => {
   font: inherit;
   font-size: 0.875rem;
   line-height: 1.45;
-  overflow-y: auto;
+  overflow-y: hidden;
+  max-height: min(38vh, 260px);
 }
 .thread-composer-text:focus,
 .thread-composer-text:focus-visible {
@@ -1802,9 +1639,6 @@ onBeforeUnmount(() => {
   .thread-composer-surface.is-mobile-resting.has-attach .thread-composer-text {
     padding-left: 3.25rem;
   }
-  .thread-composer-surface.is-mobile-resting .thread-composer-resize {
-    display: none;
-  }
   .thread-composer-surface.is-mobile-resting .thread-composer-actions,
   .thread-composer-surface.is-mobile-resting .thread-composer-actions.is-collapsed,
   .thread-composer-surface.is-mobile-resting .thread-composer-actions.is-collapsed.has-controls {
@@ -1946,6 +1780,7 @@ onBeforeUnmount(() => {
   .thread-composer-text {
     padding: 0.625rem 0.875rem 0.5rem;
     font-size: 1rem;
+    max-height: min(34vh, 180px);
   }
   .thread-composer-icon-button,
   .thread-composer-stop,
@@ -1963,9 +1798,6 @@ onBeforeUnmount(() => {
   :deep(.thread-composer-controls > *) {
     flex: none;
   }
-  .thread-composer-expand {
-    display: none;
-  }
   .thread-composer-footer.is-mobile-resting {
     display: none;
   }
@@ -1975,7 +1807,6 @@ onBeforeUnmount(() => {
   .thread-composer-actions,
   .thread-composer-text,
   .thread-composer-text.is-animating,
-  .thread-composer-resize,
   .thread-composer-icon-button,
   .thread-composer-stop-all,
   .thread-composer-stop,
