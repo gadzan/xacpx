@@ -380,6 +380,7 @@ onBeforeUnmount(() => {
   padding: min(12vh, 6rem) 1rem 1rem;
   background: color-mix(in srgb, var(--bg) 62%, transparent);
   backdrop-filter: blur(6px);
+  animation: palette-scrim-fade var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .palette-panel {
   width: min(100%, 42rem);
@@ -388,6 +389,7 @@ onBeforeUnmount(() => {
   border-radius: 0.875rem;
   background: var(--surface);
   box-shadow: 0 24px 80px rgb(0 0 0 / 28%);
+  animation: palette-panel-pop var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .palette-search {
   display: flex;
@@ -475,12 +477,19 @@ onBeforeUnmount(() => {
 }
 .palette-instance { max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: 0.6875rem; }
 .palette-shortcut { flex: 0 0 auto; padding: 0.125rem 0.375rem; border: 1px solid var(--border); border-radius: 0.25rem; color: var(--fg-muted); font-size: 0.6875rem; }
+.palette-row:active { transform: scale(0.99); }
 .palette-empty { padding: 1.5rem 0.75rem; color: var(--fg-muted); text-align: center; font-size: 0.8125rem; }
+@keyframes palette-scrim-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes palette-panel-pop { from { transform: scale(0.96) translateY(-4px); opacity: 0; } to { transform: scale(1) translateY(0); opacity: 1; } }
 @media (max-width: 640px) {
   .palette-scrim { padding: 0.75rem; }
   .palette-instance { display: none; }
   .palette-search kbd { display: none; }
   .palette-search input { font-size: 0.875rem; }
   .palette-list { max-height: min(30rem, 68vh); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .palette-scrim, .palette-panel { animation: none; }
+  .palette-row:active { transform: none; }
 }
 </style>

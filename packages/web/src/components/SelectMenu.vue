@@ -164,7 +164,7 @@ onBeforeUnmount(() => {
       @click="dd.toggle()"
     >
       <span class="min-w-0 truncate" :class="selectedLabel ? '' : 'text-fg-muted'">{{ selectedLabel || placeholder || t('selectPlaceholder') }}</span>
-      <ChevronDown :size="compact ? 12 : 16" class="shrink-0 text-fg-muted transition-transform duration-150 motion-reduce:transition-none" :class="dd.open ? 'rotate-180' : ''" />
+      <ChevronDown :size="compact ? 12 : 16" class="select-chevron shrink-0 text-fg-muted" :class="dd.open ? 'rotate-180' : ''" />
     </button>
 
     <div
@@ -172,7 +172,7 @@ onBeforeUnmount(() => {
       data-dd-panel
       role="listbox"
       :aria-label="ariaLabel"
-      class="thin-scroll absolute z-40 max-h-80 min-w-full w-max overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+      class="thin-scroll select-panel absolute z-40 max-h-80 min-w-full w-max overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
       :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1', alignRight ? 'right-0' : 'left-0']"
       :style="{ maxHeight: `${maxHeight ?? 320}px`, maxWidth: 'min(24rem, calc(100vw - 1rem))' }"
     >
@@ -209,7 +209,7 @@ onBeforeUnmount(() => {
           :aria-selected="option.value === modelValue"
           :data-highlighted="isHighlighted(option) ? 'true' : undefined"
           :disabled="option.disabled"
-          class="flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          class="select-option flex min-h-[34px] w-full items-center gap-2 rounded-item px-2 py-1 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11"
           :class="[
             option.value === modelValue ? 'bg-fill-strong font-medium text-fg' : 'text-fg hover:bg-fill-hover',
             isHighlighted(option) ? 'bg-fill-hover ring-1 ring-inset ring-hairline-strong' : '',
@@ -238,3 +238,30 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* One motion language for the whole menu: the panel pops from its trigger, the
+   chevron turns with it, and a row answers a press in a micro-step. */
+.select-panel {
+  animation: select-panel-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  transform-origin: top center;
+}
+.select-chevron {
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.select-option {
+  transition: background-color var(--dur-micro, 100ms) linear, color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.select-option:active:not(:disabled) {
+  transform: scale(0.98);
+}
+@keyframes select-panel-pop {
+  from { transform: scale(0.96) translateY(-4px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .select-panel { animation: none; }
+  .select-chevron, .select-option { transition: none; }
+  .select-option:active:not(:disabled) { transform: none; }
+}
+</style>

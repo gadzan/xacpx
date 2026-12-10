@@ -490,7 +490,7 @@ const overrideContextKey = computed(() => [
   justify-content: flex-end;
   background: color-mix(in srgb, var(--bg) 48%, transparent);
   backdrop-filter: blur(3px);
-  animation: inbox-fade 160ms ease-out;
+  animation: inbox-fade var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .inbox-drawer {
   display: flex;
@@ -502,7 +502,7 @@ const overrideContextKey = computed(() => [
   box-shadow: -1.5rem 0 3.5rem color-mix(in srgb, var(--bg) 48%, transparent);
   color: var(--fg);
   outline: none;
-  animation: inbox-slide 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: inbox-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .inbox-grabber { display: none; }
 .inbox-header {
@@ -650,7 +650,7 @@ const overrideContextKey = computed(() => [
     border-left: 0;
     border-radius: 1rem 1rem 0 0;
     padding-bottom: env(safe-area-inset-bottom, 0);
-    animation: inbox-sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation: inbox-sheet-up var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
   }
   .inbox-grabber { display: block; width: 2.25rem; height: 0.25rem; margin: 0.5rem auto 0; border-radius: 999px; background: var(--hairline-strong); }
   .inbox-header { padding: 0.75rem 1rem 0.75rem; }
