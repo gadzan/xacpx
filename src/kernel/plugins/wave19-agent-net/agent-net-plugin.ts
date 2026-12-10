@@ -221,7 +221,7 @@ const dispatchRpc = defineRpc(
     targetInstanceId: instanceField,
     action: s.string().min(1).max(300),
     params: s.json().optional(),
-    timeoutMs: s.number().int().min(1).optional(),
+    timeoutMs: s.number().int().min(1).max(600_000).optional(),
   }),
   s.object({ dispatch: dispatchSchema }),
 );
@@ -476,6 +476,14 @@ export const agentNetPlugin: KernelPlugin<AgentNetPluginOptions> = (ctx, options
     if (!allowed) {
       throw new RpcError("agent-net-action-not-allowed", `action is not allowlisted: ${input.action}`);
     }
+    const paramsText = input.params === undefined ? "" : JSON.stringify(input.params);
+    const paramsBytes = new TextEncoder().encode(paramsText).byteLength;
+    if (paramsBytes > MAX_AGENT_NET_PAYLOAD_BYTES) {
+      throw new RpcError(
+        "agent-net-payload-too-large",
+        `params is ${paramsBytes} bytes, limit is ${MAX_AGENT_NET_PAYLOAD_BYTES}`,
+      );
+    }
     const now = nowIso();
     const timeoutMs = input.timeoutMs ?? DEFAULT_DISPATCH_TIMEOUT_MS;
     const correlationId = randomUUID();
@@ -527,7 +535,7 @@ export const agentNetPlugin: KernelPlugin<AgentNetPluginOptions> = (ctx, options
       const settled = store.setDispatchStatus({
         id: dispatch.id,
         status,
-        error: errorText(error).slice(0, 2000),
+        error: timedOut ? "dispatch timed out" : errorText(error).slice(0, 2000),
         now: nowIso(),
       });
       return { dispatch: settled ?? dispatch };
@@ -621,7 +629,7 @@ export const agentNetPlugin: KernelPlugin<AgentNetPluginOptions> = (ctx, options
         targetInstanceId: instanceField,
         action: s.string().min(1).max(300),
         params: s.json().optional(),
-        timeoutMs: s.number().int().min(1).optional(),
+        timeoutMs: s.number().int().min(1).max(600_000).optional(),
       }).toJsonSchema(),
     }, async (raw) => {
       const input = recordOf(raw);

@@ -81,6 +81,15 @@ export interface BootXacpxKernelOptions {
   schedulerPlugin?: false | SchedulerPluginOptions;
   /** Mounted by default; pass false to leave the MCP tool registry to the host. */
   mcpPlugin?: false | { instanceId?: string };
+  /** Agent Net runtime hooks; defaults wire live instance discovery and safe diagnostics. */
+  agentNet?: {
+    listInstances?: (includeOffline: boolean) => Promise<import("@ganglion/xacpx-relay-protocol").RuntimeStatus[]> | import("@ganglion/xacpx-relay-protocol").RuntimeStatus[];
+    probe?: import("./plugins/wave19-agent-net/agent-net-plugin.js").AgentNetProber;
+    dispatcher?: import("./plugins/wave19-agent-net/agent-net-plugin.js").AgentNetDispatcher;
+    allowedActions?: readonly string[];
+    isActionAllowed?: (action: string, targetInstanceId: string) => boolean;
+    capabilities?: readonly string[];
+  };
   /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
   marketPlugin?: false | PluginMarketPluginOptions;
   /** Mounted by default; custom shells live under `<stateDir>/web`. */
@@ -436,7 +445,47 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
-        ...officialWave19AgentNetPluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
+        ...officialWave19AgentNetPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          stateDir,
+          capabilities: [
+            ...(options.agentNet?.capabilities ?? []),
+            "agent-net",
+            "rpc",
+            ...(config?.desktop?.enabled !== false && Boolean(options.desktop?.host) ? ["desktop"] : []),
+          ],
+          listInstances: options.agentNet?.listInstances ?? (async (includeOffline: boolean) => {
+            try {
+              const dispatched = await ctx.rpc.dispatch("remote.instances.list", { includeOffline });
+              const instances = (dispatched as { instances?: unknown[] }).instances;
+              return (Array.isArray(instances) ? instances : []).filter(
+                (entry): entry is import("@ganglion/xacpx-relay-protocol").RuntimeStatus =>
+                  typeof entry === "object" && entry !== null
+                  && typeof (entry as { instanceId?: unknown }).instanceId === "string"
+                  && typeof (entry as { online?: unknown }).online === "boolean"
+                  && Array.isArray((entry as { capabilities?: unknown }).capabilities),
+              );
+            } catch {
+              return [];
+            }
+          }),
+          ...(options.agentNet?.probe ? { probe: options.agentNet.probe } : {}),
+          allowedActions: options.agentNet?.allowedActions ?? ["ping", "telemetry"],
+          ...(options.agentNet?.isActionAllowed ? { isActionAllowed: options.agentNet.isActionAllowed } : {}),
+          dispatcher: options.agentNet?.dispatcher ?? (async ({ action, targetInstanceId }) => {
+            if (action === "ping") return { pong: true, targetInstanceId, at: new Date().toISOString() };
+            if (action === "telemetry") {
+              try {
+                const dispatched = await ctx.rpc.dispatch("remote.instances.list", { includeOffline: false });
+                const instances = (dispatched as { instances?: unknown[] }).instances;
+                return { targetInstanceId, instances: Array.isArray(instances) ? instances.length : 0 };
+              } catch {
+                return { targetInstanceId, instances: 0 };
+              }
+            }
+            throw new Error(`unsupported agent-net action: ${action}`);
+          }),
+        }),
       ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
       for (const definition of officialPlugins) {

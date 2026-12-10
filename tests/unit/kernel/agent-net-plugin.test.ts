@@ -28,7 +28,7 @@ function engine() {
 
 type Booted = Awaited<ReturnType<typeof bootXacpxKernel>>;
 
-async function boot(root: string, withMcp = false): Promise<Booted> {
+async function boot(root: string, withMcp = false, agentNetOptions: Record<string, unknown> = {}): Promise<Booted> {
   return await bootXacpxKernel({
     instanceId: INSTANCE,
     stateDir: root,
@@ -37,10 +37,17 @@ async function boot(root: string, withMcp = false): Promise<Booted> {
     runtime: { createEngine: () => engine() },
     scheduler: { intervalMs: 5 },
     schedulerPlugin: false,
+    agentNet: agentNetOptions as never,
     ...(withMcp ? {} : { mcpPlugin: false }),
     marketPlugin: false,
     webShellPlugin: false,
   });
+}
+
+async function bootWithAgentNet(agentNetOptions: Record<string, unknown>): Promise<Booted> {
+  root = tempRoot("xacpx-wave19-agent-net-custom-");
+  instance = await boot(root, false, agentNetOptions);
+  return instance;
 }
 
 function tempRoot(prefix: string): string {
@@ -166,6 +173,40 @@ describe("wave19 agent net", () => {
     await expect(rpc("plugin.agent_net.peers.probe", { peerInstanceId: "missing" })).rejects.toMatchObject({ code: "not-found" });
   });
 
+  test("a failed probe marks the peer offline without overwriting lastSeenAt", async () => {
+    await stop();
+    instance = await bootWithAgentNet({
+      probe: async (_peer: unknown, path: string) => path === "relay"
+        ? { ok: false, detail: "relay unreachable" }
+        : { ok: true, latencyMs: 7 },
+    });
+    try {
+      await rpc("plugin.agent_net.peers.upsert", {
+        peerInstanceId: "flapping-peer",
+        name: "Flapping Peer",
+        online: true,
+        endpoint: "10.0.0.9:7138",
+        preferredPath: "direct-lan",
+      });
+      const succeeded = await rpc("plugin.agent_net.peers.probe", { peerInstanceId: "flapping-peer" });
+      expect(succeeded.probe.ok).toBe(true);
+      const seenAt = succeeded.peer.lastSeenAt as string;
+      expect(seenAt).toBeDefined();
+      expect(succeeded.peer.online).toBe(true);
+      expect(succeeded.peer.latencyMs).toBe(7);
+
+      await Bun.sleep(20);
+      const failedProbe = await rpc("plugin.agent_net.peers.probe", { peerInstanceId: "flapping-peer", pathOverride: "relay" });
+      expect(failedProbe.probe.ok).toBe(false);
+      expect(failedProbe.peer.online).toBe(false);
+      expect(failedProbe.peer.lastSeenAt).toBe(seenAt);
+      expect(failedProbe.peer.activePath).toBeUndefined();
+      expect(failedProbe.peer.latencyMs).toBeUndefined();
+    } finally {
+      await stop();
+    }
+  });
+
   test("sends and lists cross-device messages with self-target and size guards", async () => {
     await rpc("plugin.agent_net.peers.upsert", {
       peerInstanceId: "remote-1",
@@ -201,13 +242,93 @@ describe("wave19 agent net", () => {
       toInstanceId: "remote-1",
       payload: "x".repeat(70_000),
     })).rejects.toMatchObject({ code: "agent-net-payload-too-large" });
+
+    const expiring = (await rpc("plugin.agent_net.messages.send", {
+      toInstanceId: "remote-1",
+      channel: "ops",
+      payload: { kind: "short" },
+      ttlMs: 10,
+    })).message;
+    await Bun.sleep(30);
+    const afterExpiry = (await rpc("plugin.agent_net.messages.list", { peerId: "remote-1", channel: "ops" })).messages;
+    expect(afterExpiry.some((entry: { id: string }) => entry.id === expiring.id)).toBe(false);
+    expect(afterExpiry.some((entry: { id: string }) => entry.id === sent.id)).toBe(true);
   });
 
-  test("dispatch fails closed without an allowlist and settles failed without a dispatcher", async () => {
+  test("dispatch completes, fails, and times out through the full state machine", async () => {
+    await stop();
+    instance = await bootWithAgentNet({
+      allowedActions: ["echo", "boom", "hang"],
+      dispatcher: async ({ action, params, signal }: { action: string; params?: unknown; signal: AbortSignal }) => {
+        if (action === "echo") return { echoed: params ?? null };
+        if (action === "boom") throw new Error("executor exploded");
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 5_000);
+          signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
+        });
+        return { late: true };
+      },
+    });
+    try {
+      const completed = (await rpc("plugin.agent_net.dispatch", {
+        targetInstanceId: "remote-1",
+        action: "echo",
+        params: { hello: "world" },
+      })).dispatch;
+      expect(completed).toMatchObject({ status: "completed", action: "echo" });
+      expect(completed.result).toEqual({ echoed: { hello: "world" } });
+      expect(completed.correlationId).toBeDefined();
+
+      const failed = (await rpc("plugin.agent_net.dispatch", {
+        targetInstanceId: "remote-1",
+        action: "boom",
+      })).dispatch;
+      expect(failed.status).toBe("failed");
+      expect(failed.error).toContain("executor exploded");
+
+      const timedOut = (await rpc("plugin.agent_net.dispatch", {
+        targetInstanceId: "remote-1",
+        action: "hang",
+        timeoutMs: 60,
+      })).dispatch;
+      expect(timedOut.status).toBe("timeout");
+      expect(timedOut.error).toBe("dispatch timed out");
+
+      await expect(rpc("plugin.agent_net.dispatch", {
+        targetInstanceId: "remote-1",
+        action: "unknown-action",
+      })).rejects.toMatchObject({ code: "agent-net-action-not-allowed" });
+
+      await expect(rpc("plugin.agent_net.dispatch", {
+        targetInstanceId: "remote-1",
+        action: "echo",
+        params: "x".repeat(70_000),
+      })).rejects.toMatchObject({ code: "agent-net-payload-too-large" });
+    } finally {
+      await stop();
+    }
+  });
+
+  test("dispatch fails closed for unknown actions on the default wiring", async () => {
     await expect(rpc("plugin.agent_net.dispatch", {
       targetInstanceId: "remote-1",
       action: "threads.list",
     })).rejects.toMatchObject({ code: "agent-net-action-not-allowed" });
+  });
+
+  test("built-in ping and telemetry dispatch actions complete on the default wiring", async () => {
+    const ping = (await rpc("plugin.agent_net.dispatch", {
+      targetInstanceId: "remote-1",
+      action: "ping",
+    })).dispatch;
+    expect(ping.status).toBe("completed");
+    expect(ping.result).toMatchObject({ pong: true, targetInstanceId: "remote-1" });
+
+    const telemetry = (await rpc("plugin.agent_net.dispatch", {
+      targetInstanceId: "remote-1",
+      action: "telemetry",
+    })).dispatch;
+    expect(telemetry.status).toBe("completed");
   });
 
   test("creates, lists, and revokes scoped invitations", async () => {

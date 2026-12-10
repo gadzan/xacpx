@@ -330,12 +330,23 @@ export class AgentNetStore {
       "INSERT INTO agent_net_probes (instance_id, path, ok, latency_ms, detail, probed_at) VALUES (?, ?, ?, ?, ?, ?)",
       [input.instanceId, input.path, input.ok ? 1 : 0, input.latencyMs ?? null, input.detail ?? null, input.now],
     );
-    this.db.run(
-      `UPDATE agent_net_peers
-       SET active_path = ?, latency_ms = ?, last_seen_at = ?, online = CASE WHEN ? = 1 THEN online ELSE online END, updated_at = ?
-       WHERE instance_id = ?`,
-      [input.ok ? input.path : null, input.ok ? (input.latencyMs ?? null) : null, input.now, input.ok ? 1 : 0, input.now, input.instanceId],
-    );
+    if (input.ok) {
+      this.db.run(
+        `UPDATE agent_net_peers
+         SET online = 1, active_path = ?, latency_ms = ?, last_seen_at = ?, updated_at = ?
+         WHERE instance_id = ?`,
+        [input.path, input.latencyMs ?? null, input.now, input.now, input.instanceId],
+      );
+    } else {
+      // A failed probe marks the peer offline but must not overwrite the last
+      // time it was actually seen.
+      this.db.run(
+        `UPDATE agent_net_peers
+         SET online = 0, active_path = NULL, latency_ms = NULL, updated_at = ?
+         WHERE instance_id = ?`,
+        [input.now, input.instanceId],
+      );
+    }
     return {
       instanceId: input.instanceId,
       path: input.path,
@@ -383,9 +394,9 @@ export class AgentNetStore {
     };
   }
 
-  listMessages(filter: { peerId?: string; channel?: string; limit?: number }): AgentNetMessage[] {
-    const clauses: string[] = [];
-    const params: Array<string | number | null> = [];
+  listMessages(filter: { peerId?: string; channel?: string; limit?: number; now?: string }): AgentNetMessage[] {
+    const clauses: string[] = ["(expires_at IS NULL OR expires_at > ?)"];
+    const params: Array<string | number | null> = [filter.now ?? new Date().toISOString()];
     if (filter.peerId) {
       clauses.push("(from_instance_id = ? OR to_instance_id = ?)");
       params.push(filter.peerId, filter.peerId);
