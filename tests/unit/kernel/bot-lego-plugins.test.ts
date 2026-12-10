@@ -201,12 +201,15 @@ describe("official Bot Lego plugins", () => {
       plugins: Array<{ id: string; enabled: boolean; rpcs: Array<{ name: string }> }>;
     };
     const botPlugins = listed.plugins.filter((plugin) => OFFICIAL_BOT_PLUGIN_IDS.has(plugin.id));
-    expect(botPlugins).toHaveLength(5);
+    expect(botPlugins).toHaveLength(6);
     expect(listed.plugins.every((plugin) => plugin.enabled)).toBe(true);
     const rpcNames = (pluginId: string) => listed.plugins.find((plugin) => plugin.id === pluginId)
       ?.rpcs.map((rpc) => rpc.name) ?? [];
     expect(rpcNames("plugin-persona-bot")).toEqual(expect.arrayContaining([
       "plugin.persona_bot.presets", "plugin.persona_bot.create",
+    ]));
+    expect(rpcNames("official-bot-capabilities")).toEqual(expect.arrayContaining([
+      "plugin.bot_caps.packs", "plugin.bot_caps.todos.list", "plugin.bot_caps.routines.upsert",
     ]));
     expect(rpcNames("plugin-memory")).toContain("plugin.memory.status");
     expect(rpcNames("plugin-group")).toEqual(expect.arrayContaining([

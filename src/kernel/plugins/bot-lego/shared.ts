@@ -12,6 +12,8 @@ import type {
 
 export interface OfficialBotPluginConfig {
   getInstanceId?: () => string;
+  /** Optional directory for plugin-private state; the capabilities store falls back to ctx.storage / core home. */
+  stateDir?: string;
 }
 
 export interface MemberSpec {
