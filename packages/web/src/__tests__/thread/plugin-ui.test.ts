@@ -111,7 +111,14 @@ describe("PluginUIHost", () => {
 
     await shared.sync([manifest()]);
     await flushPromises();
+    expect(shared.visibleSettingsSections("machines", shared.getState()).map((section) => section.id).sort()).toEqual(["agent-net", "remote-control"]);
+    const revision = shared.revision.value;
+    await shared.sync([]);
+    expect(shared.revision.value).toBe(revision);
     expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+    const afterClear = shared.revision.value;
+    await shared.sync([]);
+    expect(shared.revision.value).toBe(afterClear);
     shared.dispose();
     host.dispose();
   });
@@ -122,6 +129,8 @@ describe("PluginUIHost", () => {
     const host = ensureSharedPluginUIHost({ store });
     expect(host.safeMode).toBe(false);
     host.bindOptions({ safeMode: true });
+    expect(host.safeMode).toBe(true);
+    host.bindOptions({});
     expect(host.safeMode).toBe(true);
     await host.refresh();
     expect(loadModule).not.toHaveBeenCalled();

@@ -74,6 +74,11 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.peers.probe",
       input: { instanceId: "i1", peerInstanceId: "peer-mac" },
     }));
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.peers.probe")).toHaveLength(2);
 
     await wrapper.get('[data-test="agent-net-path-preference"]').setValue("relay");
     await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
@@ -83,6 +88,12 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.peers.upsert",
       input: { instanceId: "i1", peerInstanceId: "peer-mac", preferredPath: "relay" },
     }));
+    expect((wrapper.get('[data-test="agent-net-save-path"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect((wrapper.get('[data-test="agent-net-path-preference"]').element as HTMLSelectElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.peers.upsert")).toHaveLength(2);
     wrapper.unmount();
   });
 
@@ -150,6 +161,11 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.invitations.create",
       input: { instanceId: "i1", scope: "message" },
     }));
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.invitations.create")).toHaveLength(2);
 
     await wrapper.get('[data-test="agent-net-copy-latest"]').trigger("click");
     await flushPromises();
@@ -162,6 +178,7 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.invitations.revoke",
       input: { instanceId: "i1", invitationId: "inv-1" },
     }));
+    expect((wrapper.findAll('[data-test^="agent-net-revoke-"]')[0]!.element as HTMLButtonElement).disabled).toBe(false);
 
     await wrapper.get('[data-test="agent-net-message-text"]').setValue("Hello from settings");
     await wrapper.get('[data-test="agent-net-message-form"]').trigger("submit");

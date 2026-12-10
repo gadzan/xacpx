@@ -325,9 +325,12 @@ export class PluginUIHost {
   /**
    * Bind late-arriving production wiring onto the shared instance. Only
    * supplied fields change; `loadModule` stays construction-time.
+   * `safeMode` changes only when explicitly passed, so a caller that
+   * omits it can never accidentally leave rescue mode.
    */
   bindOptions(options: PluginUIHostBindOptions = {}): void {
     if (options.store) this.store = options.store;
+    // Explicit-value only: omitting safeMode must never clear rescue mode.
     if (options.safeMode !== undefined) this.safeMode = options.safeMode;
     if (options.getState) this.stateGetter = options.getState;
     if (options.onDisable) this.onDisable = options.onDisable;
@@ -384,7 +387,8 @@ export class PluginUIHost {
     if (this.safeMode) return;
     const enabled = new Map(plugins.filter((plugin) => plugin.enabled).map((plugin) => [plugin.id, plugin]));
     const webEnabled = new Map([...enabled].filter(([, manifest]) => Boolean(manifest.webAssetUrl)));
-    const unchanged = webEnabled.size === this.active.size
+    const remoteActiveCount = [...this.active.values()].filter((record) => !record.manifest.builtinUi).length;
+    const unchanged = webEnabled.size === remoteActiveCount
       && [...webEnabled].every(([id, manifest]) => this.active.get(id)?.signature === this.signature(manifest));
     if (unchanged) return;
 

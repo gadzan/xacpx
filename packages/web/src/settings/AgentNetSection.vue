@@ -135,6 +135,9 @@ async function probe(peer: AgentNetPeer): Promise<void> {
     await props.rpc("plugin.agent_net.peers.probe", { instanceId: instanceId.value, peerInstanceId: peer.instanceId });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.probed", { name: peer.name || peer.instanceId });
+    // load() bumps epoch, so reset busy before it — the finally guard would
+    // otherwise never match and the button stays disabled forever.
+    probingId.value = "";
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -159,6 +162,7 @@ async function savePathPreference(): Promise<void> {
     });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.pathSaved");
+    pathSaving.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -188,6 +192,7 @@ async function createInvitation(): Promise<void> {
     const code = result?.invitation ? visibleInvitationCode(result.invitation) : result?.code || result?.token || "";
     if (code) lastInvitationCode.value = code;
     notice.value = t("agentNet.invitationCreated");
+    creatingInvitation.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -232,6 +237,7 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
     if (disposed || current !== epoch) return;
     if (lastInvitationCode.value && visibleInvitationCode(invitation) === lastInvitationCode.value) lastInvitationCode.value = "";
     notice.value = t("agentNet.invitationRevoked");
+    revokingId.value = "";
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
