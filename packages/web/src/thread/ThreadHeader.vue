@@ -8,6 +8,7 @@ import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import PluginSlot from "./PluginSlot.vue";
 import TopicSwitcher from "../components/TopicSwitcher.vue";
 import type { ThreadEngine, ThreadScope, ThreadSwitchTarget } from "./store";
+import { scopeKey } from "./store";
 import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
@@ -207,12 +208,13 @@ function onMoreKeydown(event: KeyboardEvent): void {
   if (!moreOpen.value || event.key !== "Escape" || event.isComposing) return;
   // A floating layer above this menu (command palette, a dialog) owns
   // Escape first; only claim it when this menu is the topmost surface.
+  const layerId = `thread-more-menu:${scopeKey(props.scope)}`;
   const top = modalLayers.value[modalLayers.value.length - 1];
-  if (top && top.id !== "thread-more-menu") return;
+  if (top && top.id !== layerId) return;
   event.preventDefault();
   event.stopPropagation();
   const layer = modalLayers.value[modalLayers.value.length - 1];
-  if (layer?.id === "thread-more-menu") navigateBack();
+  if (layer?.id === layerId) navigateBack();
   else closeMore(true);
 }
 
@@ -223,10 +225,12 @@ function onMoreViewport(event?: Event): void {
 }
 
 /** Registers this menu in the shared layer stack so Escape ordering stays
- *  honest: a layer above the menu receives Escape before the menu does. */
+ *  honest: a layer above the menu receives Escape before the menu does.
+ *  The id carries the scopeKey so split panes cannot overwrite each other's
+ *  layer registration (each pane's menu is its own surface). */
 watch(moreOpen, (open) => {
   if (open) {
-    unregisterMore = pushModal({ id: "thread-more-menu", close: () => closeMore(true) });
+    unregisterMore = pushModal({ id: `thread-more-menu:${scopeKey(props.scope)}`, close: () => closeMore(true) });
   } else {
     unregisterMore?.();
     unregisterMore = null;

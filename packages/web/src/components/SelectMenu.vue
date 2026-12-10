@@ -173,6 +173,7 @@ onBeforeUnmount(() => {
       role="listbox"
       :aria-label="ariaLabel"
       class="thin-scroll select-panel absolute z-40 max-h-80 min-w-full w-max overflow-y-auto overscroll-contain rounded-menu border border-hairline bg-glass-strong p-1 shadow-glass-float backdrop-blur-glass backdrop-saturate-glass"
+    :data-origin="upward ? 'bottom' : 'top'"
       :class="[upward ? 'bottom-full mb-1' : 'top-full mt-1', alignRight ? 'right-0' : 'left-0']"
       :style="{ maxHeight: `${maxHeight ?? 320}px`, maxWidth: 'min(24rem, calc(100vw - 1rem))' }"
     >
@@ -245,6 +246,9 @@ onBeforeUnmount(() => {
 .select-panel {
   animation: select-panel-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
   transform-origin: top center;
+}
+.select-panel[data-origin="bottom"] {
+  transform-origin: bottom center;
 }
 .select-chevron {
   transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));

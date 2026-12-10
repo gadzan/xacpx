@@ -332,6 +332,29 @@ function inspectMember(): void {
   groupSettingsView.value = "members";
 }
 
+/** Cold-open Group Topic extras are resolved concurrently by refresh() and
+ *  resolveParentKind(), and pane switches can re-enter refresh(); coalesce
+ *  same-scope loads inside a short window so participants/policies are not
+ *  fetched 2–3× for one opening. */
+const groupExtrasInFlight = new Map<string, { members?: Promise<unknown>; policy?: Promise<unknown> }>();
+function loadGroupExtrasOnce(): void {
+  const key = `${props.scope.instanceId}:${props.scope.threadId}`;
+  const entry = groupExtrasInFlight.get(key) ?? {};
+  groupExtrasInFlight.set(key, entry);
+  if (adapter.value.capabilities.participants && groupLike.value && !entry.members) {
+    entry.members = store.loadMembers(props.scope).catch(() => {});
+    void entry.members.finally(() => {
+      if (groupExtrasInFlight.get(key) === entry) groupExtrasInFlight.delete(key);
+    });
+  }
+  if (adapter.value.capabilities.policies && groupLike.value && !entry.policy) {
+    entry.policy = store.loadPolicy(props.scope).catch(() => {});
+    void entry.policy.finally(() => {
+      if (groupExtrasInFlight.get(key) === entry) groupExtrasInFlight.delete(key);
+    });
+  }
+}
+
 async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
   if (props.autoLoad === false) return;
@@ -344,8 +367,7 @@ async function refresh(): Promise<void> {
     rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
   }
   const extras: Promise<unknown>[] = [store.loadInteractions(props.scope), store.loadQueue(props.scope)];
-  if (adapter.value.capabilities.participants && groupLike.value) extras.push(store.loadMembers(props.scope));
-  if (adapter.value.capabilities.policies && groupLike.value) extras.push(store.loadPolicy(props.scope));
+  loadGroupExtrasOnce();
   await Promise.allSettled(extras);
 }
 
@@ -370,11 +392,8 @@ const resolveParentKind = async (): Promise<void> => {
     resolvedParentId.value = parentId;
     resolvedParentKind.value = parent.kind;
     // The parent is known now; load this Topic's roster and policy when it
-    // turns out to belong to a Group.
-    if (parent.kind === "group") {
-      void store.loadMembers(props.scope).catch(() => {});
-      void store.loadPolicy(props.scope).catch(() => {});
-    }
+    // turns out to belong to a Group (coalesced by loadGroupExtrasOnce).
+    if (parent.kind === "group") loadGroupExtrasOnce();
   } catch {
     // A missing parent simply keeps the Topic's own (group) loading path.
   } finally {
@@ -1312,7 +1331,7 @@ function botRemoved(): void {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
-  transition: background-color 140ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 140ms var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  transition: background-color var(--dur-fast, 120ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 120ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .thread-worktree-close:hover {
   background: var(--fill-hover);
