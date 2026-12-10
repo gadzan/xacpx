@@ -25,7 +25,7 @@ function makeCollabStore(extraHandlers: Record<string, (input: unknown) => unkno
   const selfThread = makeThread({ id: "t-self", kind: "direct", title: "Me" });
   const fake = fakeClient({
     "threads.list": threadList([selfThread, botThread, sessionThread]),
-    "plugin.collab.list": () => ({ records: [] }),
+    "plugin.collab.list": () => ({ envelopes: [] }),
     ...extraHandlers,
   });
   const store = createThreadEngine(fake.client);
@@ -93,10 +93,12 @@ describe("CollabHubDrawer collaboration modes", () => {
     expect(call).toBeTruthy();
     expect(call!.input).toMatchObject({
       instanceId: "i1",
-      threadId: "t-self",
-      peerThreadId: "t-bot",
+      sourceThreadId: "t-self",
+      targetThreadIds: ["t-bot"],
       text: "Hello Ada",
+      mode: "message",
     });
+    expect(call!.input).not.toHaveProperty("threadId");
     expect(byTest("collab-hub-notice").textContent).toContain("Sent");
   });
 
@@ -118,7 +120,30 @@ describe("CollabHubDrawer collaboration modes", () => {
 
     const call = fake.calls.find((entry) => entry.name === "plugin.collab.delegate");
     expect(call).toBeTruthy();
-    expect(call!.input).toMatchObject({ peerThreadId: "t-session", autoReturn: true });
+    expect(call!.input).toMatchObject({ sourceThreadId: "t-self", targetThreadId: "t-session", task: "Please ship the fix", autoReturn: true });
+    expect(call!.input).not.toHaveProperty("text");
+    void wrapper;
+  });
+
+  it("fans a delegate out to every selected peer", async () => {
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.delegate": () => ({ ok: true }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship it together");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    const peerIds = fake.calls.filter((entry) => entry.name === "plugin.collab.delegate")
+      .map((entry) => (entry.input as { targetThreadId?: string }).targetThreadId).sort();
+    expect(peerIds).toEqual(["t-bot", "t-session"]);
     void wrapper;
   });
 
@@ -140,7 +165,8 @@ describe("CollabHubDrawer collaboration modes", () => {
 
     const call = fake.calls.find((entry) => entry.name === "plugin.collab.handoff");
     expect(call).toBeTruthy();
-    expect(call!.input).toMatchObject({ peerThreadId: "t-bot", attachLastMessages: 3 });
+    expect(call!.input).toMatchObject({ sourceThreadId: "t-self", targetThreadId: "t-bot", summary: "Continue from here", includeRecentMessages: 3 });
+    expect(call!.input).not.toHaveProperty("attachLastMessages");
     void wrapper;
   });
 
@@ -161,7 +187,8 @@ describe("CollabHubDrawer collaboration modes", () => {
 
     const call = fake.calls.find((entry) => entry.name === "plugin.collab.reviewLoop");
     expect(call).toBeTruthy();
-    expect(call!.input).toMatchObject({ peerThreadId: "t-session" });
+    expect(call!.input).toMatchObject({ sourceThreadId: "t-self", targetThreadId: "t-session", prompt: "Review the diff" });
+    expect(call!.input).not.toHaveProperty("text");
     void wrapper;
   });
 });
@@ -170,15 +197,17 @@ describe("CollabHubDrawer activity stream", () => {
   it("renders direction, mode, status and opens the peer thread", async () => {
     const { store } = makeCollabStore({
       "plugin.collab.list": () => ({
-        records: [
+        envelopes: [
           {
-            id: "r1", mode: "delegate", direction: "outbound", peerThreadId: "t-bot",
-            peerName: "Ada the Bot", status: "completed", summary: "Fix the login bug",
-            resultPreview: "Done — see PR #42", createdAt: "2026-12-04T00:00:00.000Z",
+            id: "r1", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "completed",
+            summary: "Fix the login bug", replyText: "Done — see PR #42",
+            correlationId: "c1", depth: 0, autoReturn: true, createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z",
           },
           {
-            id: "r2", mode: "message", direction: "inbound", peerThreadId: "t-session",
-            peerName: "Ship the release", status: "running", summary: "Still working",
+            id: "r2", mode: "message", sourceThreadId: "t-session", sourceTitle: "Ship the release",
+            targetThreadId: "t-self", targetTitle: "Me", status: "running", summary: "Still working",
+            correlationId: "c2", depth: 0, autoReturn: false, createdAt: "2026-12-04T00:01:00.000Z", updatedAt: "2026-12-04T00:01:00.000Z",
           },
         ],
       }),
@@ -203,9 +232,10 @@ describe("CollabHubDrawer activity stream", () => {
   it("cancels a running collaboration", async () => {
     const { fake, store } = makeCollabStore({
       "plugin.collab.list": () => ({
-        records: [{
-          id: "r9", mode: "delegate", direction: "outbound", peerThreadId: "t-bot",
-          status: "running", summary: "Long task",
+        envelopes: [{
+          id: "r9", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+          targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "running", summary: "Long task",
+          correlationId: "c9", depth: 0, autoReturn: true, createdAt: "2026-12-04T00:02:00.000Z", updatedAt: "2026-12-04T00:02:00.000Z",
         }],
       }),
       "plugin.collab.cancel": () => ({ ok: true }),
@@ -221,7 +251,8 @@ describe("CollabHubDrawer activity stream", () => {
     void wrapper;
     const call = fake.calls.find((entry) => entry.name === "plugin.collab.cancel");
     expect(call).toBeTruthy();
-    expect(call!.input).toMatchObject({ instanceId: "i1", threadId: "t-self", id: "r9" });
+    expect(call!.input).toMatchObject({ instanceId: "i1", envelopeId: "r9" });
+    expect(call!.input).not.toHaveProperty("threadId");
   });
 });
 
@@ -276,20 +307,17 @@ describe("BotCapabilitiesSection", () => {
     const fake = fakeClient({
       "plugin.bot_caps.overview": () => ({
         packs: [
-          { id: "pack-builtin", name: "Research", description: "Deep web research", builtin: true },
-          { id: "pack-custom", name: "Release checker" },
+          { id: "pack-builtin", name: "Research", description: "Deep web research", instructions: "Search thoroughly", allowedModes: [], mcpToolHints: [], builtin: true },
+          { id: "pack-custom", name: "Release checker", description: "", instructions: "Check the release", allowedModes: [], mcpToolHints: [], builtin: false },
         ],
         boundPackIds: ["pack-builtin"],
-      }),
-      "plugin.bot_caps.todos.list": () => ({
         todos: [
-          { id: "todo-1", title: "Write the changelog", status: "open" },
-          { id: "todo-2", title: "Publish the release", status: "in_progress" },
+          { id: "todo-1", threadId: "t-self", title: "Write the changelog", status: "open", createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z" },
+          { id: "todo-2", threadId: "t-self", title: "Publish the release", status: "in_progress", createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z" },
         ],
-      }),
-      "plugin.bot_caps.routines.list": () => ({
-        routines: [{ id: "routine-1", name: "Daily digest", text: "Summarise overnight CI", enabled: true, nextRunAt: 1767225600000 }],
+        routines: [{ id: "routine-1", threadId: "t-self", name: "Daily digest", prompt: "Summarise overnight CI", trigger: { type: "cron", expression: "0 9 * * *" }, enabled: true, createdAt: "2026-12-04T00:00:00.000Z", updatedAt: "2026-12-04T00:00:00.000Z" }],
         schedulerAvailable: true,
+        memoryCount: 0,
       }),
       ...extraHandlers,
     });
@@ -349,13 +377,16 @@ describe("BotCapabilitiesSection", () => {
     await wrapper.get('[data-test="bot-capabilities-new-pack"]').trigger("click");
     await wrapper.get('[data-test="bot-capabilities-pack-name"]').setValue("Docs writer");
     await wrapper.get('[data-test="bot-capabilities-pack-description"]').setValue("Keeps docs tidy");
+    expect(wrapper.get('[data-test="bot-capabilities-pack-create"]').attributes("disabled")).toBeDefined();
+    await wrapper.get('[data-test="bot-capabilities-pack-instructions"]').setValue("Always cite sources");
     await wrapper.get('[data-test="bot-capabilities-pack-create"]').trigger("click");
     await flushPromises();
     await flushPromises();
 
     const call = fake.calls.find((entry) => entry.name === "plugin.bot_caps.createPack");
     expect(call).toBeTruthy();
-    expect(call!.input).toMatchObject({ name: "Docs writer", description: "Keeps docs tidy" });
+    expect(call!.input).toMatchObject({ name: "Docs writer", description: "Keeps docs tidy", instructions: "Always cite sources" });
+    expect(call!.input).not.toHaveProperty("threadId");
   });
 
   it("adds a todo and changes its status", async () => {
@@ -422,15 +453,47 @@ describe("BotCapabilitiesSection", () => {
     await wrapper.get('[data-test="bot-capability-routine-routine-1"]').trigger("click");
     await flushPromises();
     const call = [...fake.calls].reverse().find((entry) => entry.name === "plugin.bot_caps.routines.upsert");
-    expect(call!.input).toMatchObject({ id: "routine-1", enabled: false });
+    expect(call!.input).toMatchObject({
+      id: "routine-1",
+      name: "Daily digest",
+      prompt: "Summarise overnight CI",
+      trigger: { type: "cron", expression: "0 9 * * *" },
+      enabled: false,
+    });
+    expect(call!.input).not.toHaveProperty("text");
+  });
+
+  it("creates a routine with a cron trigger", async () => {
+    const { fake, store } = makeCapsStore({
+      "plugin.bot_caps.routines.upsert": () => ({ ok: true }),
+    });
+    const wrapper = mountCaps(store);
+    await flushPromises();
+    await flushPromises();
+
+    await wrapper.get('[data-test="bot-capabilities-new-routine"]').trigger("click");
+    await wrapper.get('[data-test="bot-capabilities-routine-name"]').setValue("Nightly audit");
+    await wrapper.get('[data-test="bot-capabilities-routine-text"]').setValue("Audit today's changes");
+    await wrapper.get('[data-test="bot-capabilities-routine-cron"]').setValue("0 3 * * *");
+    await wrapper.get('[data-test="bot-capabilities-routine-create"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+
+    const call = fake.calls.find((entry) => entry.name === "plugin.bot_caps.routines.upsert");
+    expect(call).toBeTruthy();
+    expect(call!.input).toMatchObject({
+      name: "Nightly audit",
+      prompt: "Audit today's changes",
+      trigger: { type: "cron", expression: "0 3 * * *" },
+      enabled: true,
+    });
+    expect(call!.input).not.toHaveProperty("text");
   });
 
   it("degrades quietly when the bot_caps plugin is missing", async () => {
     const gone = () => { throw new Error("unknown rpc plugin.bot_caps.overview"); };
     const { store } = makeCapsStore({
       "plugin.bot_caps.overview": gone,
-      "plugin.bot_caps.todos.list": gone,
-      "plugin.bot_caps.routines.list": gone,
     });
     const wrapper = mountCaps(store);
     await flushPromises();

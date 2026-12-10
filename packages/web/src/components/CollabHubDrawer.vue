@@ -12,6 +12,20 @@ type Mode = "message" | "delegate" | "handoff" | "review";
 type Direction = "inbound" | "outbound";
 type RecordStatus = "sent" | "running" | "completed" | "failed" | "cancelled";
 
+interface CollabEnvelope {
+  id: string;
+  mode: "message" | "broadcast" | "delegate" | "handoff" | "review_request" | "review_verdict";
+  sourceThreadId: string;
+  sourceTitle: string;
+  targetThreadId: string;
+  targetTitle: string;
+  status: RecordStatus;
+  summary: string;
+  replyText?: string;
+  createdAt: string;
+}
+
+/** Display-ready projection of an envelope relative to the current thread. */
 interface CollabRecord {
   id: string;
   mode: Mode;
@@ -86,13 +100,27 @@ function modeLabel(value: Mode): string {
   return t(`collab.mode.${value}`);
 }
 
-function modeRpc(): string {
-  switch (mode.value) {
-    case "delegate": return "plugin.collab.delegate";
-    case "handoff": return "plugin.collab.handoff";
-    case "review": return "plugin.collab.reviewLoop";
-    default: return "plugin.collab.send";
-  }
+/** Backend modes collapse onto the four compose tabs for display. */
+function envelopeMode(value: CollabEnvelope["mode"]): Mode {
+  if (value === "review_request" || value === "review_verdict") return "review";
+  if (value === "broadcast") return "message";
+  return value;
+}
+
+function toRecord(envelope: CollabEnvelope): CollabRecord {
+  const threadId = props.scope.threadId;
+  const outbound = envelope.sourceThreadId === threadId;
+  return {
+    id: envelope.id,
+    mode: envelopeMode(envelope.mode),
+    direction: outbound ? "outbound" : "inbound",
+    peerThreadId: outbound ? envelope.targetThreadId : envelope.sourceThreadId,
+    peerName: outbound ? envelope.targetTitle : envelope.sourceTitle,
+    status: envelope.status,
+    summary: envelope.summary,
+    resultPreview: envelope.replyText,
+    createdAt: envelope.createdAt,
+  };
 }
 
 /** Spec 4 kinds: bots (direct/group) and sessions (session/topic) — exclude self. */
@@ -137,14 +165,14 @@ async function loadRecords(): Promise<void> {
   const epoch = ++recordsEpoch;
   loading.value = true;
   try {
-    const result = await props.store.rpc<{ records?: CollabRecord[] }>("plugin.collab.list", {
+    const result = await props.store.rpc<{ envelopes?: CollabEnvelope[] }>("plugin.collab.list", {
       instanceId: props.scope.instanceId,
       threadId: props.scope.threadId,
       direction: "all",
       limit: 30,
     }, { instanceId: props.scope.instanceId });
     if (disposed || epoch !== recordsEpoch) return;
-    records.value = result?.records ?? [];
+    records.value = (result?.envelopes ?? []).map(toRecord);
   } catch (cause) {
     if (disposed || epoch !== recordsEpoch) return;
     records.value = [];
@@ -181,17 +209,41 @@ async function submit(): Promise<void> {
   error.value = "";
   notice.value = "";
   const peerThreadIds = [...selectedIds.value];
-  const payload: Record<string, unknown> = {
-    instanceId,
-    threadId,
-    peerThreadId: peerThreadIds[0],
-    text: text.value.trim(),
-  };
-  if (peerThreadIds.length > 1) payload.peerThreadIds = peerThreadIds;
-  if (mode.value === "delegate") payload.autoReturn = autoReturn.value;
-  if (mode.value === "handoff") payload.attachLastMessages = Math.max(0, Math.floor(attachCount.value) || 0);
+  const content = text.value.trim();
   try {
-    await props.store.rpc(modeRpc(), payload, { instanceId });
+    if (mode.value === "message") {
+      await props.store.rpc("plugin.collab.send", {
+        instanceId,
+        sourceThreadId: threadId,
+        targetThreadIds: peerThreadIds,
+        text: content,
+        mode: peerThreadIds.length > 1 ? "broadcast" : "message",
+      }, { instanceId });
+    } else if (mode.value === "delegate") {
+      // Delegate is one envelope per peer; fan out so every chosen peer gets its own task.
+      await Promise.all(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.delegate", {
+        instanceId,
+        sourceThreadId: threadId,
+        targetThreadId,
+        task: content,
+        autoReturn: autoReturn.value,
+      }, { instanceId })));
+    } else if (mode.value === "handoff") {
+      await Promise.all(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.handoff", {
+        instanceId,
+        sourceThreadId: threadId,
+        targetThreadId,
+        summary: content,
+        includeRecentMessages: Math.min(20, Math.max(0, Math.floor(attachCount.value) || 0)),
+      }, { instanceId })));
+    } else {
+      await Promise.all(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.reviewLoop", {
+        instanceId,
+        sourceThreadId: threadId,
+        targetThreadId,
+        prompt: content,
+      }, { instanceId })));
+    }
     if (disposed || epoch !== recordsEpoch) return;
     text.value = "";
     notice.value = t("collab.sent");
@@ -213,8 +265,7 @@ async function cancel(record: CollabRecord): Promise<void> {
   try {
     await props.store.rpc("plugin.collab.cancel", {
       instanceId: props.scope.instanceId,
-      threadId: props.scope.threadId,
-      id: record.id,
+      envelopeId: record.id,
     }, { instanceId: props.scope.instanceId });
     if (disposed || epoch !== recordsEpoch) return;
     await loadRecords();
@@ -309,7 +360,7 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
         </p>
 
         <template v-else>
-          <section class="collab-compose" data-test="collab-hub-compose" aria-label="t('collab.compose')">
+          <section class="collab-compose" data-test="collab-hub-compose" :aria-label="t('collab.compose')">
             <div class="collab-mode-tabs" role="tablist" :aria-label="t('collab.modeLabel')">
               <button
                 v-for="value in MODES"

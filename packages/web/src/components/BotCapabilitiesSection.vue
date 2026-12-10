@@ -23,12 +23,17 @@ interface BotTodo {
   status: TodoStatus;
 }
 
+type RoutineTrigger =
+  | { type: "cron"; expression: string }
+  | { type: "interval"; ms: number }
+  | { type: "once"; at: string };
+
 interface Routine {
   id: string;
   name: string;
-  text: string;
+  prompt: string;
+  trigger: RoutineTrigger;
   enabled: boolean;
-  nextRunAt?: number;
 }
 
 const props = defineProps<{ store: ThreadEngine; scope: ThreadScope; locale?: string }>();
@@ -49,6 +54,7 @@ const busyKey = ref("");
 const showNewPack = ref(false);
 const packName = ref("");
 const packDescription = ref("");
+const packInstructions = ref("");
 
 const newTodoTitle = ref("");
 const todoComposerOpen = ref(false);
@@ -56,6 +62,7 @@ const todoComposerOpen = ref(false);
 const routineComposerOpen = ref(false);
 const routineName = ref("");
 const routineText = ref("");
+const routineCron = ref("0 9 * * *");
 
 let loadEpoch = 0;
 let disposed = false;
@@ -80,6 +87,12 @@ function todoStatusLabel(status: TodoStatus): string {
   return t(`botCaps.todoStatus.${status}`);
 }
 
+function routineTriggerLabel(trigger: RoutineTrigger): string {
+  if (trigger.type === "cron") return `Cron · ${trigger.expression}`;
+  if (trigger.type === "interval") return textLabel("capabilitiesEvery").replace("{minutes}", String(Math.round(trigger.ms / 60_000)));
+  return `${textLabel("capabilitiesOnce")} · ${new Date(trigger.at).toLocaleString(props.locale)}`;
+}
+
 async function run<T>(name: string, input: Record<string, unknown>): Promise<T> {
   const request = props.store.rpc<T>(name, input, { instanceId: props.scope.instanceId });
   inFlight = request;
@@ -92,29 +105,30 @@ async function load(): Promise<void> {
   loading.value = true;
   unavailable.value = false;
   error.value = "";
-  const settle = <T,>(promise: Promise<T>, apply: (value: T) => void) => promise.then((value) => {
+  try {
+    const result = await run<{
+      packs?: CapabilityPack[];
+      boundPackIds?: string[];
+      todos?: BotTodo[];
+      routines?: Routine[];
+      schedulerAvailable?: boolean;
+    }>("plugin.bot_caps.overview", { instanceId, threadId });
     if (disposed || epoch !== loadEpoch) return;
-    apply(value);
-  }).catch((cause) => {
+    packs.value = result?.packs ?? [];
+    boundPackIds.value = new Set(result?.boundPackIds ?? []);
+    todos.value = result?.todos ?? [];
+    routines.value = result?.routines ?? [];
+    schedulerAvailable.value = result?.schedulerAvailable ?? false;
+  } catch (cause) {
     if (disposed || epoch !== loadEpoch) return;
+    packs.value = [];
+    todos.value = [];
+    routines.value = [];
     if (isUnavailable(cause)) unavailable.value = true;
     else error.value = `${textLabel("capabilitiesLoadFailed")} ${message(cause)}`;
-  });
-
-  await Promise.allSettled([
-    settle(run<{ packs?: CapabilityPack[]; boundPackIds?: string[] }>("plugin.bot_caps.overview", { instanceId, threadId }), (result) => {
-      packs.value = result?.packs ?? [];
-      boundPackIds.value = new Set(result?.boundPackIds ?? []);
-    }),
-    settle(run<{ todos?: BotTodo[] }>("plugin.bot_caps.todos.list", { instanceId, threadId }), (result) => {
-      todos.value = result?.todos ?? [];
-    }),
-    settle(run<{ routines?: Routine[]; schedulerAvailable?: boolean }>("plugin.bot_caps.routines.list", { instanceId, threadId }), (result) => {
-      routines.value = result?.routines ?? [];
-      schedulerAvailable.value = result?.schedulerAvailable ?? false;
-    }),
-  ]);
-  if (!disposed && epoch === loadEpoch) loading.value = false;
+  } finally {
+    if (!disposed && epoch === loadEpoch) loading.value = false;
+  }
 }
 
 async function togglePack(pack: CapabilityPack): Promise<void> {
@@ -146,21 +160,22 @@ async function togglePack(pack: CapabilityPack): Promise<void> {
 }
 
 async function createPack(): Promise<void> {
-  if (busyKey.value || !packName.value.trim()) return;
+  if (busyKey.value || !packName.value.trim() || !packInstructions.value.trim()) return;
   const epoch = loadEpoch;
-  const { instanceId, threadId } = props.scope;
+  const { instanceId } = props.scope;
   busyKey.value = "pack:new";
   error.value = "";
   try {
     await run("plugin.bot_caps.createPack", {
       instanceId,
-      threadId,
       name: packName.value.trim(),
       description: packDescription.value.trim() || undefined,
+      instructions: packInstructions.value.trim(),
     });
     if (disposed || epoch !== loadEpoch) return;
     packName.value = "";
     packDescription.value = "";
+    packInstructions.value = "";
     showNewPack.value = false;
     busyKey.value = "";
     await load();
@@ -272,7 +287,7 @@ async function toggleRoutine(routine: Routine): Promise<void> {
   busyKey.value = `routine:${routine.id}`;
   error.value = "";
   try {
-    await run("plugin.bot_caps.routines.upsert", { instanceId: props.scope.instanceId, threadId: props.scope.threadId, id: routine.id, name: routine.name, text: routine.text, enabled: routine.enabled });
+    await run("plugin.bot_caps.routines.upsert", { instanceId: props.scope.instanceId, threadId: props.scope.threadId, id: routine.id, name: routine.name, prompt: routine.prompt, trigger: routine.trigger, enabled: routine.enabled });
     if (!disposed && epoch !== loadEpoch) return;
   } catch (cause) {
     if (!disposed && epoch === loadEpoch) {
@@ -309,16 +324,24 @@ async function removeRoutine(routine: Routine): Promise<void> {
 }
 
 async function addRoutine(): Promise<void> {
-  if (busyKey.value || !routineName.value.trim() || !routineText.value.trim()) return;
+  if (busyKey.value || !routineName.value.trim() || !routineText.value.trim() || !routineCron.value.trim()) return;
   const epoch = loadEpoch;
   const { instanceId, threadId } = props.scope;
   busyKey.value = "routine:new";
   error.value = "";
   try {
-    await run("plugin.bot_caps.routines.upsert", { instanceId, threadId, name: routineName.value.trim(), text: routineText.value.trim(), enabled: true });
+    await run("plugin.bot_caps.routines.upsert", {
+      instanceId,
+      threadId,
+      name: routineName.value.trim(),
+      prompt: routineText.value.trim(),
+      trigger: { type: "cron", expression: routineCron.value.trim() },
+      enabled: true,
+    });
     if (disposed || epoch !== loadEpoch) return;
     routineName.value = "";
     routineText.value = "";
+    routineCron.value = "0 9 * * *";
     routineComposerOpen.value = false;
     busyKey.value = "";
     await load();
@@ -384,11 +407,12 @@ defineExpose({ flush, canLeave: flush, reload: load });
           <Plus :size="15" aria-hidden="true" />{{ textLabel("capabilitiesNewPack") }}
         </button>
         <form v-if="showNewPack" class="bot-settings-card bot-caps-form" data-test="bot-capabilities-pack-form" @submit.prevent="createPack">
-          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesPackName") }}</span><input v-model="packName" data-test="bot-capabilities-pack-name" maxlength="80" /></label>
-          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesPackDescription") }}</span><input v-model="packDescription" data-test="bot-capabilities-pack-description" maxlength="240" /></label>
+          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesPackName") }}</span><input v-model="packName" data-test="bot-capabilities-pack-name" maxlength="120" /></label>
+          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesPackDescription") }}</span><input v-model="packDescription" data-test="bot-capabilities-pack-description" maxlength="500" /></label>
+          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesPackInstructions") }}</span><textarea v-model="packInstructions" data-test="bot-capabilities-pack-instructions" rows="4" maxlength="20000" /></label>
           <div class="bot-caps-form-actions">
             <button type="button" class="bot-settings-button" @click="showNewPack = false">{{ textLabel("capabilitiesCancel") }}</button>
-            <button type="submit" class="bot-settings-button is-primary" data-test="bot-capabilities-pack-create" :disabled="!!busyKey || !packName.trim()">{{ textLabel("capabilitiesCreatePack") }}</button>
+            <button type="submit" class="bot-settings-button is-primary" data-test="bot-capabilities-pack-create" :disabled="!!busyKey || !packName.trim() || !packInstructions.trim()">{{ textLabel("capabilitiesCreatePack") }}</button>
           </div>
         </form>
       </section>
@@ -434,9 +458,9 @@ defineExpose({ flush, canLeave: flush, reload: load });
           <li v-for="routine in routines" :key="routine.id" class="bot-settings-card bot-caps-row" data-test="bot-capability-routine">
             <div class="bot-caps-copy">
               <strong>{{ routine.name }}</strong>
-              <small>{{ routine.text }}</small>
-              <small v-if="routine.enabled && routine.nextRunAt">{{ textLabel("capabilitiesNextRun") }} · {{ new Date(routine.nextRunAt).toLocaleString(locale) }}</small>
-              <small v-else-if="!routine.enabled">{{ textLabel("capabilitiesPaused") }}</small>
+              <small>{{ routine.prompt }}</small>
+              <small>{{ routineTriggerLabel(routine.trigger) }}</small>
+              <small v-if="!routine.enabled">{{ textLabel("capabilitiesPaused") }}</small>
             </div>
             <UiSwitch
               :checked="routine.enabled"
@@ -454,10 +478,11 @@ defineExpose({ flush, canLeave: flush, reload: load });
         </button>
         <form v-if="routineComposerOpen" class="bot-settings-card bot-caps-form" data-test="bot-capabilities-routine-form" @submit.prevent="addRoutine">
           <label class="bot-settings-field"><span>{{ textLabel("capabilitiesRoutineName") }}</span><input v-model="routineName" data-test="bot-capabilities-routine-name" maxlength="120" /></label>
-          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesRoutineText") }}</span><input v-model="routineText" data-test="bot-capabilities-routine-text" maxlength="400" /></label>
+          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesRoutineText") }}</span><input v-model="routineText" data-test="bot-capabilities-routine-text" maxlength="4000" /></label>
+          <label class="bot-settings-field"><span>{{ textLabel("capabilitiesRoutineCron") }}</span><input v-model="routineCron" data-test="bot-capabilities-routine-cron" maxlength="120" placeholder="0 9 * * *" /></label>
           <div class="bot-caps-form-actions">
             <button type="button" class="bot-settings-button" @click="routineComposerOpen = false">{{ textLabel("capabilitiesCancel") }}</button>
-            <button type="submit" class="bot-settings-button is-primary" data-test="bot-capabilities-routine-create" :disabled="!!busyKey || !routineName.trim() || !routineText.trim()">{{ textLabel("capabilitiesCreateRoutine") }}</button>
+            <button type="submit" class="bot-settings-button is-primary" data-test="bot-capabilities-routine-create" :disabled="!!busyKey || !routineName.trim() || !routineText.trim() || !routineCron.trim()">{{ textLabel("capabilitiesCreateRoutine") }}</button>
           </div>
         </form>
       </section>
