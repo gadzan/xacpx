@@ -1,6 +1,6 @@
 import { computed, effectScope, ref, shallowRef, type EffectScope } from "vue";
 import type { PluginManifest, RealtimeEvent, ThreadEvent } from "@ganglion/xacpx-relay-protocol";
-import type { ThreadEngine, ThreadScope } from "./store";
+import { useThreadStore, type ThreadEngine, type ThreadScope } from "./store";
 import { KindRegistry, type ThreadKindAdapter, type ThreadKindRegistration } from "./kind-adapters";
 import { CompletionRegistry, type CompletionProviderRegistration } from "../lib/completion-registry";
 
@@ -9,6 +9,19 @@ export interface WebPluginManifest extends PluginManifest {
   styleAssetUrl?: string;
   webRevision?: number;
   loadError?: string;
+  /** True only for same-bundle UI activations that share the plugin host lifecycle. */
+  builtinUi?: boolean;
+}
+
+/**
+ * A built-in UI contribution. It goes through the exact same registration
+ * surface as a remote plugin module, but without needing a loaded asset:
+ * the host owns its lifecycle and removes every section it added.
+ */
+export interface BuiltInPluginActivation {
+  id: string;
+  name?: string;
+  activate: (ui: WorkbenchUI) => void;
 }
 
 export interface WorkbenchState {
@@ -179,6 +192,47 @@ export interface PluginUIHostOptions {
 
 export const PLUGIN_UI_HOST_KEY = Symbol("xacpx-plugin-ui-host");
 
+let sharedPluginUIHost: PluginUIHost | null = null;
+let sharedPluginUIHostSynced = false;
+
+/**
+ * The one host for the whole app. Workbench surfaces and the standalone
+ * /settings route inject the same instance, so sections registered while the
+ * workbench is mounted stay visible when the user opens Settings.
+ */
+export function ensureSharedPluginUIHost(options?: {
+  store?: ThreadEngine;
+  safeMode?: boolean;
+  getState?: () => WorkbenchState;
+  onDisable?: (pluginId: string) => void | Promise<void>;
+  onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
+}): PluginUIHost {
+  // An explicitly injected engine belongs to a local mount (tests/embedders);
+  // only the application entry point stores the shared instance.
+  if (options?.store) {
+    return new PluginUIHost({
+      store: options.store,
+      safeMode: options.safeMode ?? false,
+      getState: options.getState ?? (() => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" })),
+      onDisable: options.onDisable,
+      onRepair: options.onRepair,
+    });
+  }
+  if (sharedPluginUIHost) return sharedPluginUIHost;
+  sharedPluginUIHost = new PluginUIHost({
+    store: useThreadStore(),
+    safeMode: options?.safeMode ?? false,
+    getState: options?.getState ?? (() => ({ safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "light" })),
+    onDisable: options?.onDisable,
+    onRepair: options?.onRepair,
+  });
+  return sharedPluginUIHost;
+}
+
+export function markSharedPluginUIHostSynced(): void {
+  sharedPluginUIHostSynced = true;
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.stack ?? error.message : String(error);
 }
@@ -320,6 +374,49 @@ export class PluginUIHost {
       await this.activate(manifest, this.ready);
     }
     this.revision.value += 1;
+  }
+
+  async syncBuiltInPlugins(activations: BuiltInPluginActivation[]): Promise<void> {
+    if (this.safeMode || this.disposed) return;
+    const desired = new Map(activations.map((activation) => [activation.id, activation]));
+    for (const [id, record] of [...this.active]) {
+      if (record.manifest.builtinUi && !desired.has(id)) this.deactivate(id);
+    }
+    for (const [id, activation] of desired) {
+      if (this.active.has(id)) continue;
+      const manifest: WebPluginManifest = {
+        id,
+        name: activation.name ?? id,
+        revision: 1,
+        version: "builtin",
+        enabled: true,
+        builtinUi: true,
+        rpcs: [],
+      };
+      const record: ActivePlugin = {
+        manifest,
+        signature: this.signature(manifest),
+        scope: effectScope(),
+        cleanups: [],
+        registrations: [],
+        timelineCards: [],
+        commands: [],
+        settingsSections: [],
+        rootApp: null,
+        disposed: false,
+      };
+      this.active.set(id, record);
+      this.failures.value = this.failures.value.filter((failure) => failure.pluginId !== id);
+      try {
+        await record.scope.run(() => activation.activate(this.uiFor(record)));
+        if (this.active.get(id) !== record || this.disposed) this.disposeRecord(record);
+      } catch (error) {
+        if (this.active.get(id) === record) this.deactivate(id);
+        else this.disposeRecord(record);
+        this.failures.value = [...this.failures.value, { pluginId: id, message: errorText(error) }];
+      }
+      this.revision.value += 1;
+    }
   }
 
   private signature(manifest: WebPluginManifest): string {

@@ -6,6 +6,8 @@ import App from "./App.vue";
 import { router } from "./router";
 import { i18n } from "./i18n";
 import { useLocaleStore } from "./stores/locale";
+import { ensureSharedPluginUIHost, PLUGIN_UI_HOST_KEY, markSharedPluginUIHostSynced } from "./thread/plugin-ui";
+import { machineSettingsActivations } from "./settings/machine-settings";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
@@ -15,6 +17,9 @@ import "@fontsource/jetbrains-mono/500.css";
 import "./style.css";
 
 const app = createApp(App).use(createPinia()).use(router).use(i18n);
+const pluginHost = ensureSharedPluginUIHost({ getState: () => ({ safeMode: false, activeScope: null, activeView: null, locale: i18n.global.locale.value, theme: "light" }) });
+app.provide(PLUGIN_UI_HOST_KEY, pluginHost);
+void pluginHost.syncBuiltInPlugins(machineSettingsActivations()).then(() => markSharedPluginUIHostSynced());
 // Instantiate the locale store so the persisted/detected locale is applied to
 // i18n before mount (mirrors how the theme store applies on construction).
 useLocaleStore();

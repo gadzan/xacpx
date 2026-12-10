@@ -115,7 +115,7 @@ const cacheError = ref(false);
 
 const visibleGroups = computed<Array<{ id: SettingsGroup; label: string }>>(() => [
   { id: "general", label: copy.value.general },
-  ...(canPairInstances.value ? [{ id: "machines" as const, label: copy.value.machines }] : []),
+  ...(canPairInstances.value || pluginSections.value.machines.length ? [{ id: "machines" as const, label: copy.value.machines }] : []),
   { id: "engines", label: copy.value.engines },
   { id: "plugins", label: copy.value.plugins },
   { id: "storage", label: copy.value.storage },

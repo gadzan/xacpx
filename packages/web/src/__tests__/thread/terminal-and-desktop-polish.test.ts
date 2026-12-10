@@ -241,6 +241,76 @@ describe("desktop toolbar and lifecycle polish", () => {
     expect(wrapper.find('[data-test="thread-desktop-retry"]').exists()).toBe(true);
   });
 
+  it("acquires a remote-control lease beside the existing RFB flow and releases it on unmount", async () => {
+    vi.useFakeTimers();
+    const fake = fakeClient({
+      ...desktopHandlers(() => ({
+        streamId: "stream-remote",
+        wsPath: "/desktop/stream-remote",
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      })),
+      "plugin.remote_ctrl.capabilities": () => ({
+        capabilities: {
+          transports: ["webrtc"],
+          preferredTransport: "webrtc",
+          webrtcSignalingReady: true,
+          displays: [{ id: "d1", name: "Main" }, { id: "d2", name: "Side" }],
+          policy: { clipboardSyncEnabled: true, allowTakeover: true, preferredTransport: "webrtc" },
+        },
+      }),
+      "plugin.remote_ctrl.lease.acquire": () => ({ lease: { leaseId: "lease-1" } }),
+      "plugin.remote_ctrl.lease.heartbeat": () => ({ ok: true }),
+      "plugin.remote_ctrl.lease.release": () => ({ ok: true }),
+      "plugin.remote_ctrl.display.select": () => ({ ok: true }),
+      "plugin.remote_ctrl.clipboard.sync": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+
+    expect(fake.calls.some((entry) => entry.name === "plugin.remote_ctrl.lease.acquire")).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="thread-desktop-transport"]').text()).toContain("WebRTC");
+    expect(wrapper.find('[data-test="thread-desktop-display-select"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop-clipboard-sync"]').exists()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(4000);
+    await flushPromises();
+    expect(fake.calls.some((entry) => entry.name === "plugin.remote_ctrl.lease.heartbeat")).toBe(true);
+
+    wrapper.unmount();
+    await flushPromises();
+    expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.remote_ctrl.lease.release",
+      input: { instanceId: "i1", leaseId: "lease-1" },
+    }));
+    vi.useRealTimers();
+  });
+
+  it("falls back to the existing RFB flow when remote control is unavailable", async () => {
+    const fake = fakeClient({
+      ...desktopHandlers(() => ({
+        streamId: "stream-fallback",
+        wsPath: "/desktop/stream-fallback",
+        expiresAt: Date.now() + 60_000,
+        security: "none",
+      })),
+      "plugin.remote_ctrl.capabilities": () => { throw new Error("unknown-rpc: plugin.remote_ctrl.capabilities"); },
+    });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(ThreadDesktop, { props: { store, scope } });
+    await flushPromises();
+
+    expect(fake.calls.some((entry) => entry.name === "desktop.open")).toBe(true);
+    expect(desktop.connect).toHaveBeenCalledTimes(1);
+    expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(false);
+    desktopInput(0).hooks.onConnect();
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-desktop-status"]').attributes("data-status")).toBe("open");
+    wrapper.unmount();
+  });
+
   it("surfaces a rejected password inside the auth form", async () => {
     const fake = fakeClient(desktopHandlers(() => ({
       streamId: "stream-auth",

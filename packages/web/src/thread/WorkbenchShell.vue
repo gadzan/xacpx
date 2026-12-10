@@ -13,7 +13,7 @@ import ThreadSidebar from "./ThreadSidebar.vue";
 import ThreadDialog from "./ThreadDialog.vue";
 import PluginsPanel from "./PluginsPanel.vue";
 import PluginSlot from "./PluginSlot.vue";
-import { PluginUIHost, PLUGIN_UI_HOST_KEY, type WorkbenchState } from "./plugin-ui";
+import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WorkbenchState } from "./plugin-ui";
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
@@ -439,7 +439,7 @@ const workbenchContext = computed(() => ({
   scope: activeScope.value ?? undefined,
   thread: activeScope.value ? store.pane(activeScope.value)?.thread : undefined,
 }));
-const pluginHost: PluginUIHost = new PluginUIHost({
+const pluginHost: PluginUIHost = ensureSharedPluginUIHost({
   store,
   safeMode,
   getState: () => workbenchState.value,

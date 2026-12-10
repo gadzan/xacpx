@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, Expand, Gauge, Maximize, Minimize, Monitor, RotateCw, Unplug } from "lucide-vue-next";
+import { AlertTriangle, ClipboardCopy, Expand, Gauge, LoaderCircle, Maximize, Minimize, Monitor, RotateCw, Unplug } from "lucide-vue-next";
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
 import PluginSlot from "./PluginSlot.vue";
 import type { ThreadEngine, ThreadScope } from "./store";
@@ -88,6 +88,172 @@ function tr(en: string, zh: string): string {
 }
 
 const displayStatus = computed(() => reconnecting.value ? "connecting" : status.value);
+
+interface RemoteCapabilities {
+  transports?: string[];
+  preferredTransport?: "auto" | "webrtc" | "rfb";
+  rfbAvailable?: boolean;
+  webrtcSignalingReady?: boolean;
+  displays?: Array<{ id: string; name?: string }>;
+  policy?: {
+    clipboardSyncEnabled?: boolean;
+    allowTakeover?: boolean;
+    preferredTransport?: "auto" | "webrtc" | "rfb";
+  };
+}
+
+interface RemoteLease {
+  leaseId?: string;
+  id?: string;
+}
+
+const remoteCapabilities = ref<RemoteCapabilities | null>(null);
+const remoteLease = ref<RemoteLease | null>(null);
+const remoteConflict = ref(false);
+const remoteBusy = ref(false);
+const remoteNotice = ref("");
+const selectedDisplayId = ref("");
+let remoteHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let remoteEpoch = 0;
+
+const remoteTransport = computed(() => {
+  if (!remoteLease.value) return null;
+  const preferred = remoteCapabilities.value?.policy?.preferredTransport ?? remoteCapabilities.value?.preferredTransport;
+  if (preferred === "rfb") return "rfb";
+  if (preferred === "webrtc") return "webrtc";
+  return remoteCapabilities.value?.rfbAvailable ? "rfb" : "webrtc";
+});
+const remoteDisplays = computed(() => remoteCapabilities.value?.displays ?? []);
+const showRemoteDisplayPicker = computed(() => Boolean(remoteLease.value) && remoteDisplays.value.length > 1);
+const showRemoteClipboard = computed(() => Boolean(remoteLease.value) && remoteCapabilities.value?.policy?.clipboardSyncEnabled === true);
+const showRemoteTakeover = computed(() => Boolean(remoteLease.value) && remoteConflict.value && remoteCapabilities.value?.policy?.allowTakeover === true);
+
+function remoteLeaseId(): string {
+  return remoteLease.value?.leaseId || remoteLease.value?.id || "";
+}
+
+function stopRemoteHeartbeat(): void {
+  if (remoteHeartbeatTimer) clearInterval(remoteHeartbeatTimer);
+  remoteHeartbeatTimer = null;
+}
+
+async function releaseRemoteLease(): Promise<void> {
+  stopRemoteHeartbeat();
+  const lease = remoteLease.value;
+  remoteLease.value = null;
+  remoteConflict.value = false;
+  const leaseId = lease?.leaseId || lease?.id;
+  if (!leaseId) return;
+  await props.store.rpc("plugin.remote_ctrl.lease.release", {
+    instanceId: props.scope.instanceId,
+    leaseId,
+  }).catch(() => {});
+}
+
+function startRemoteHeartbeat(epoch: number): void {
+  stopRemoteHeartbeat();
+  remoteHeartbeatTimer = setInterval(() => {
+    if (epoch !== remoteEpoch || !remoteLeaseId()) return;
+    void props.store.rpc("plugin.remote_ctrl.lease.heartbeat", {
+      instanceId: props.scope.instanceId,
+      leaseId: remoteLeaseId(),
+    }).catch(() => {});
+  }, 4000);
+}
+
+async function acquireRemoteLease(epoch: number, takeover = false): Promise<boolean> {
+  const result = await props.store.rpc<{ lease?: RemoteLease; leaseId?: string; id?: string; conflict?: boolean; inUse?: boolean }>(
+    "plugin.remote_ctrl.lease.acquire",
+    {
+      instanceId: props.scope.instanceId,
+      displayId: selectedDisplayId.value || undefined,
+      takeover,
+    },
+  );
+  if (epoch !== remoteEpoch) return false;
+  if (result?.conflict || result?.inUse) {
+    remoteConflict.value = true;
+    return false;
+  }
+  const lease = result?.lease ?? result;
+  if (!lease || !(lease.leaseId || lease.id)) return false;
+  remoteLease.value = lease;
+  remoteConflict.value = false;
+  startRemoteHeartbeat(epoch);
+  return true;
+}
+
+async function probeRemoteControl(epoch: number): Promise<boolean> {
+  try {
+    const result = await props.store.rpc<{ capabilities?: RemoteCapabilities } & RemoteCapabilities>(
+      "plugin.remote_ctrl.capabilities",
+      { instanceId: props.scope.instanceId },
+    );
+    if (epoch !== remoteEpoch) return false;
+    const capabilities = result?.capabilities ?? result;
+    if (!capabilities || typeof capabilities !== "object") return false;
+    const hasTransport = Boolean(capabilities.rfbAvailable || capabilities.webrtcSignalingReady || (Array.isArray(capabilities.transports) && capabilities.transports.length > 0));
+    if (!hasTransport) return false;
+    remoteCapabilities.value = capabilities;
+    if (!selectedDisplayId.value && Array.isArray(capabilities.displays) && capabilities.displays[0]) selectedDisplayId.value = capabilities.displays[0].id;
+    return await acquireRemoteLease(epoch);
+  } catch {
+    if (epoch === remoteEpoch) {
+      remoteCapabilities.value = null;
+      remoteLease.value = null;
+    }
+    return false;
+  }
+}
+
+async function takeoverRemote(): Promise<void> {
+  if (remoteBusy.value || !remoteLease.value) return;
+  if (!window.confirm(i18nT("remoteDesktop.takeoverConfirm"))) return;
+  const epoch = ++remoteEpoch;
+  remoteBusy.value = true;
+  try {
+    await acquireRemoteLease(epoch, true);
+  } catch {
+    if (epoch === remoteEpoch) remoteConflict.value = true;
+  } finally {
+    if (epoch === remoteEpoch) remoteBusy.value = false;
+  }
+}
+
+async function selectRemoteDisplay(displayId: string): Promise<void> {
+  selectedDisplayId.value = displayId;
+  if (!remoteLease.value || remoteBusy.value) return;
+  remoteBusy.value = true;
+  try {
+    await props.store.rpc("plugin.remote_ctrl.display.select", {
+      instanceId: props.scope.instanceId,
+      leaseId: remoteLeaseId(),
+      displayId,
+    });
+  } catch {
+    // Display switching is an enhancement; the current RFB surface stays usable.
+  } finally {
+    remoteBusy.value = false;
+  }
+}
+
+async function syncRemoteClipboard(): Promise<void> {
+  if (remoteBusy.value || !remoteLease.value) return;
+  remoteBusy.value = true;
+  remoteNotice.value = "";
+  try {
+    await props.store.rpc("plugin.remote_ctrl.clipboard.sync", {
+      instanceId: props.scope.instanceId,
+      leaseId: remoteLeaseId(),
+    });
+    remoteNotice.value = i18nT("remoteDesktop.clipboardSynced");
+  } catch {
+    remoteNotice.value = "";
+  } finally {
+    remoteBusy.value = false;
+  }
+}
+
 const showUnavailable = computed(() => !reconnecting.value && (status.value === "idle"
   || status.value === "closed"
   || status.value === "error"));
@@ -130,6 +296,13 @@ function absoluteWebSocketPath(path: string): string {
 async function open(): Promise<void> {
   if (!props.active || !host.value) return;
   const myAttempt = ++attempt;
+  const remote = ++remoteEpoch;
+  remoteCapabilities.value = null;
+  remoteLease.value = null;
+  remoteConflict.value = false;
+  remoteNotice.value = "";
+  stopRemoteHeartbeat();
+  void probeRemoteControl(remote);
   const instanceId = props.scope.instanceId;
   const ended = stopConnection();
   if (ended) await closeStream(ended);
@@ -216,6 +389,8 @@ async function closeStream(target: { instanceId: string; streamId: string }): Pr
 
 async function close(): Promise<void> {
   attempt++;
+  remoteEpoch += 1;
+  void releaseRemoteLease();
   const ended = stopConnection();
   status.value = "closed";
   if (!ended) return;
@@ -302,6 +477,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false;
+  remoteEpoch += 1;
+  void releaseRemoteLease();
   document.removeEventListener("fullscreenchange", syncFullscreenState);
   unsubscribeReconnect?.();
   unsubscribeReconnect = null;
@@ -331,6 +508,38 @@ onBeforeUnmount(() => {
         </span>
       </div>
       <div class="thread-desktop-actions">
+        <span v-if="remoteLease && remoteTransport" class="thread-desktop-transport" data-test="thread-desktop-transport">
+          {{ remoteTransport === "webrtc" ? i18nT("remoteDesktop.transportWebrtc") : i18nT("remoteDesktop.transportRfb") }}
+        </span>
+        <label v-if="showRemoteDisplayPicker" class="thread-desktop-display">
+          <span>{{ i18nT("remoteDesktop.display") }}</span>
+          <select :value="selectedDisplayId" data-test="thread-desktop-display-select" :disabled="remoteBusy" @change="selectRemoteDisplay(($event.target as HTMLSelectElement).value)">
+            <option v-for="display in remoteDisplays" :key="display.id" :value="display.id">{{ display.name || display.id }}</option>
+          </select>
+        </label>
+        <button
+          v-if="showRemoteClipboard"
+          type="button"
+          data-test="thread-desktop-clipboard-sync"
+          :aria-label="i18nT('remoteDesktop.syncClipboard')"
+          :title="i18nT('remoteDesktop.syncClipboard')"
+          :disabled="remoteBusy"
+          @click="syncRemoteClipboard"
+        >
+          <ClipboardCopy :size="14" />
+        </button>
+        <button
+          v-if="showRemoteTakeover"
+          type="button"
+          class="thread-desktop-takeover"
+          data-test="thread-desktop-takeover"
+          :disabled="remoteBusy"
+          @click="takeoverRemote"
+        >
+          <LoaderCircle v-if="remoteBusy" :size="13" class="spinning" aria-hidden="true" />
+          {{ i18nT("remoteDesktop.takeover") }}
+        </button>
+        <span v-if="remoteNotice" class="thread-desktop-remote-notice" role="status">{{ remoteNotice }}</span>
         <PluginSlot
           name="desktop.toolbar"
           :context-key="slotKey"
@@ -470,6 +679,54 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.thread-desktop-transport {
+  flex: none;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  padding: 0.125rem 0.5rem;
+  font-size: 0.6875rem;
+  font-weight: 650;
+}
+.thread-desktop-display {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+}
+.thread-desktop-display select {
+  max-width: 9rem;
+  min-height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  color: var(--fg);
+  padding: 0.25rem 0.375rem;
+  font: inherit;
+  font-size: 0.75rem;
+}
+.thread-desktop-takeover {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  border: 0;
+  border-radius: 999px;
+  background: var(--danger, #c81e1e);
+  color: #fff;
+  padding: 0 0.75rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.thread-desktop-takeover:hover:not(:disabled) { background: var(--c-accent-hover, var(--danger, #c81e1e)); }
+.thread-desktop-takeover:active:not(:disabled) { transform: scale(0.97); }
+.thread-desktop-takeover:disabled { opacity: 0.55; cursor: default; }
+.thread-desktop-remote-notice { color: var(--accent); font-size: 0.75rem; }
 .thread-desktop-status {
   display: inline-flex;
   align-items: center;
@@ -677,6 +934,11 @@ onBeforeUnmount(() => {
     width: 2.75rem;
     height: 2.75rem;
   }
+  .thread-desktop-display select,
+  .thread-desktop-takeover {
+    min-width: 44px;
+    min-height: 44px;
+  }
   .thread-desktop-state {
     padding: 1rem;
   }
@@ -723,7 +985,9 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   .thread-desktop-actions button,
   .thread-desktop-state-action,
+  .thread-desktop-takeover,
   .thread-desktop-status-dot { transition: none; }
+  .thread-desktop-takeover:active:not(:disabled) { transform: none; }
   .thread-desktop-state { animation: none; }
   .spin { animation: none; }
 }
