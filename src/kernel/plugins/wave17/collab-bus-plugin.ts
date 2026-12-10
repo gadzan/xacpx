@@ -425,6 +425,9 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
     assertWithinDepth(chain.depth, DEFAULT_COLLAB_DEPTH_LIMIT);
     const round = input.round ?? 1;
     const maxRounds = input.maxRounds ?? 3;
+    if (round > maxRounds) {
+      throw new RpcError("invalid-review-round", `review round ${round} exceeds maxRounds ${maxRounds}`);
+    }
     const verdict = input.verdict ?? "request";
     const summary = verdict === "request"
       ? `Review round ${round}/${maxRounds}: ${input.prompt}`
@@ -544,14 +547,9 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
     if (envelope.sourceThreadId === envelope.targetThreadId) return;
     const reply = `[COLLAB RESULT]\nCorrelation: ${envelope.correlationId}\nEnvelope: ${envelope.id}\nStatus: ${status}\n${replyText ?? ""}`.trimEnd();
     try {
-      const { turnId } = await dispatchSend({
-        instanceId: local(),
-        threadId: envelope.sourceThreadId,
-        text: reply,
-        requestId: `collab-return-${envelope.id}`,
-      });
-      pendingTurns.set(turnId, envelope.id);
-      store.insert({
+      // The return edge is its own envelope, created before dispatch so the turn
+      // can be registered against it (never written back to the parent envelope).
+      const returnEnvelope = store.insert({
         id: randomUUID(),
         instanceId: local(),
         sourceThreadId: envelope.targetThreadId,
@@ -566,9 +564,16 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
         depth: childDepth,
         autoReturn: false,
         summary: replyText?.slice(0, 500) ?? "collab result",
-        targetTurnId: turnId,
         now: now(),
       });
+      const { turnId } = await dispatchSend({
+        instanceId: local(),
+        threadId: envelope.sourceThreadId,
+        text: reply,
+        requestId: `collab-return-${envelope.id}`,
+      });
+      pendingTurns.set(turnId, returnEnvelope.id);
+      store.setTargetTurn(local(), returnEnvelope.id, turnId, now());
     } catch {
       // The settled envelope keeps the reply even if the return turn cannot start.
     }
@@ -711,4 +716,7 @@ export const collabBusPlugin: KernelPlugin<CollabBusPluginOptions> = (ctx, optio
   });
 };
 
+// `storage` is provided directly on the scoped context by the plugin host, not by a
+// Cordis service, so it stays out of inject (which blocks activation until a service
+// with that name appears and never does).
 collabBusPlugin.inject = ["rpc", "db", "threads"];

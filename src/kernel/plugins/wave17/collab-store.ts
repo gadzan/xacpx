@@ -252,12 +252,14 @@ export class CollabStore {
   settle(input: SettleEnvelopeInput): CollabEnvelope | undefined {
     const current = this.get(input.instanceId, input.envelopeId);
     if (!current) return undefined;
-    const settled = ["completed", "failed", "cancelled"].includes(current.status);
+    // Terminal states are immutable: a late after-turn (or a second settle from
+    // cancel) returns the original record instead of overwriting status/reply.
+    if (["completed", "failed", "cancelled"].includes(current.status)) return current;
     this.db.run(
       `UPDATE collab_envelopes
        SET status = ?, reply_text = COALESCE(?, reply_text), verdict = COALESCE(?, verdict),
            summary = COALESCE(?, summary), updated_at = ?,
-           settled_at = COALESCE(settled_at, ?)
+           settled_at = ?
        WHERE instance_id = ? AND id = ?`,
       [
         input.status,
@@ -265,7 +267,7 @@ export class CollabStore {
         input.verdict ?? null,
         input.summary ?? null,
         input.now,
-        settled ? null : input.now,
+        ["completed", "failed", "cancelled"].includes(input.status) ? input.now : null,
         input.instanceId,
         input.envelopeId,
       ],

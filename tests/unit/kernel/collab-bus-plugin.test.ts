@@ -5,9 +5,11 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import type { EnginePromptInput } from "../../../../bridge/engine/runtime-engine-contract.js";
-import { bootXacpxKernel } from "../../../../kernel/bootstrap.js";
-import type { RuntimeEngineLike } from "../../../../kernel/runtime-service.js";
+import type { EnginePromptInput } from "../../../src/bridge/engine/runtime-engine-contract.js";
+import { bootXacpxKernel } from "../../../src/kernel/bootstrap.js";
+import type { RuntimeEngineLike } from "../../../src/kernel/runtime-service.js";
+import { COLLAB_BUS_PLUGIN_ID } from "../../../src/kernel/plugins/wave17/ids.js";
+import { OFFICIAL_PLUGIN_IDS } from "../../../src/kernel/plugins/official-ids.js";
 
 const INSTANCE = "local-uuid";
 
@@ -160,6 +162,10 @@ afterEach(async () => {
 });
 
 describe("wave17 collab bus", () => {
+  test("is registered as an official plugin whose disabled state persists", () => {
+    expect(OFFICIAL_PLUGIN_IDS.has(COLLAB_BUS_PLUGIN_ID)).toBe(true);
+  });
+
   test("sends a Session to Session message and lists it in both directions", async () => {
     const a = await thread("direct", "Alpha session", "alpha-bot");
     const b = await thread("direct", "Beta session", "beta-bot");
@@ -208,6 +214,60 @@ describe("wave17 collab bus", () => {
     expect(sent.envelopes.every((e) => e.mode === "broadcast" && e.correlationId === "corr-broadcast")).toBe(true);
     for (const envelope of sent.envelopes) {
       expect((await settle(envelope.id, envelope.targetThreadId)).status).toBe("completed");
+    }
+  });
+
+  test("keeps the delegated reply immutable when the autoReturn turn settles", async () => {
+    await stop();
+    root = tempRoot("xacpx-wave17-return-");
+    prompts = [];
+    instance = await boot(root, () => engine(async (input: EnginePromptInput) => {
+      prompts.push(input.text);
+      return { text: input.text.includes("[COLLAB RESULT]") ? "SOURCE-ACK" : "DELEGATE-RESULT" };
+    }));
+    try {
+      const source = await thread("direct", "Return source", "return-source");
+      const target = await thread("direct", "Return target", "return-target");
+      const delegated = (await collab("plugin.collab.delegate", {
+        sourceThreadId: source,
+        targetThreadId: target,
+        task: "produce the result",
+        correlationId: "corr-return-immutable",
+      })).envelope as Envelope;
+      const settledParent = await settle(delegated.id, target);
+      expect(settledParent.replyText).toBe("DELEGATE-RESULT");
+
+      let returned: Envelope | undefined;
+      for (let attempt = 0; attempt < 200 && !returned; attempt += 1) {
+        const all = (await collab("plugin.collab.list", {
+          correlationId: "corr-return-immutable",
+          limit: 20,
+        })).envelopes as Envelope[];
+        returned = all.find((e) => e.parentEnvelopeId === delegated.id);
+        if (!returned) await Bun.sleep(10);
+      }
+      if (!returned) throw new Error("return envelope was not created");
+      expect(returned).toMatchObject({
+        sourceThreadId: target,
+        targetThreadId: source,
+        depth: delegated.depth + 1,
+        autoReturn: false,
+      });
+      const settledReturn = await settle(returned.id, source);
+      expect(settledReturn.status).toBe("completed");
+      expect(settledReturn.replyText).toBe("SOURCE-ACK");
+
+      const parentAgain = await getEnvelope(delegated.id);
+      expect(parentAgain.status).toBe("completed");
+      expect(parentAgain.replyText).toBe("DELEGATE-RESULT");
+      const all = (await collab("plugin.collab.list", {
+        correlationId: "corr-return-immutable",
+        limit: 20,
+      })).envelopes as Envelope[];
+      expect(all).toHaveLength(2);
+      expect(all.some((e) => e.status === "sent")).toBe(false);
+    } finally {
+      await stop();
     }
   });
 
@@ -294,6 +354,13 @@ describe("wave17 collab bus", () => {
       correlationId: "corr-review",
     });
     await settle(request.id, reviewer);
+    await expect(collab("plugin.collab.reviewLoop", {
+      sourceThreadId: author,
+      targetThreadId: reviewer,
+      prompt: "round overflow",
+      round: 4,
+      maxRounds: 3,
+    })).rejects.toMatchObject({ code: "invalid-review-round" });
 
     const verdict = (await collab("plugin.collab.reviewLoop", {
       sourceThreadId: reviewer,
