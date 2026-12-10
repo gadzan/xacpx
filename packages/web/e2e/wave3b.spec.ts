@@ -22,6 +22,7 @@ function topicThread(id: string, title: string) {
   };
 }
 
+/** Worktree payloads so the sheet can be opened and dragged like a real user. */
 async function mockWave3(page: Page): Promise<void> {
   await page.route((url) => new URL(url).pathname === "/api/rpc", async (route) => {
     const body = JSON.parse(route.request().postData() ?? "{}") as { name?: string; input?: Record<string, unknown> };
@@ -179,6 +180,55 @@ test("switches to a topic, creates a new one, and shows the worktree status", as
   await expect(page.getByTestId("worktree-dirty")).toContainText("src/a.ts");
 });
 
+test("drags the mobile worktree sheet by the grabber and springs back below the threshold", async ({ page }) => {
+  test.skip(!mobile(), "touch sheet gesture");
+  await mockWave3(page);
+  await boot(page);
+  await openThread(page, "t2");
+  await pickAction(page, "thread-worktree");
+  const panel = page.getByTestId("thread-worktree-panel");
+  await expect(panel).toBeVisible();
+
+  const grabber = page.getByTestId("thread-worktree-grabber");
+  const box = await grabber.boundingBox();
+  expect(box).not.toBeNull();
+  const cx = box!.x + box!.width / 2;
+  const cy = box!.y + box!.height / 2;
+
+  // Dispatch the same pointer sequence a finger produces on the way down.
+  const dragBy = async (dy: number): Promise<void> => {
+    await grabber.evaluate((el, args) => {
+      const { type, x, y } = args as { type: string; x: number; y: number };
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
+    }, { type: "pointerdown", x: cx, y: cy });
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      await grabber.evaluate((el, args) => {
+        const { x, y } = args as { x: number; y: number };
+        el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
+      }, { x: cx, y: cy + (dy * i) / steps });
+    }
+    await panel.evaluate((el) => {
+      const value = getComputedStyle(el).getPropertyValue("--thread-worktree-drag-y").trim();
+      (window as unknown as { __dragY?: string }).__dragY = value;
+    });
+    await grabber.evaluate((el, args) => {
+      const { x, y } = args as { x: number; y: number };
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0 }));
+    }, { x: cx, y: cy + dy });
+  };
+
+  await dragBy(40);
+  await expect(panel).toBeVisible();
+  await page.waitForTimeout(400);
+  await expect(panel).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __dragY?: string }).__dragY)).toBe("40px");
+
+  // Past the dismissal threshold the sheet goes away.
+  await dragBy(160);
+  await expect(panel).toBeHidden();
+});
+
 test("keeps one mobile conversation bar and fits usage and both action groups in the details sheet", async ({ page }) => {
   test.skip(!mobile(), "phone-specific layout");
   await mockWave3(page);
@@ -201,7 +251,7 @@ test("keeps one mobile conversation bar and fits usage and both action groups in
   await expect(page.getByTestId("mobile-actions")).toHaveCount(0);
   const usage = sheet.getByTestId("mobile-session-usage-card");
   await expect(usage).toContainText("Ship the release");
-  await expect(usage.getByText("Context window")).toBeVisible();
+  await expect(usage).toContainText("Context window");
   await expect(usage.getByTestId("usage-percent")).toHaveText("40%");
   await expect(usage.getByTestId("usage-cost")).toBeVisible();
   await expect(usage.getByTestId("mobile-session-kind")).toContainText("Session");

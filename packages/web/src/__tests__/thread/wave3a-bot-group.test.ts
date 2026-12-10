@@ -527,13 +527,21 @@ describe("ThreadPane Bot empty state", () => {
       makeMember("t1", { id: "m1", profileId: "pf-1" }),
       makeMember("t1", { id: "m2", profileId: "pf-2" }),
     ];
-    const { store } = engineWith({ "participants.list": () => ({ members }) });
+    const parent = makeThread({ id: "group-1", kind: "group", title: "Review crew", workspaceId: "w1" });
+    const { store } = engineWith({
+      "threads.get": (input: unknown) => {
+        const threadId = (input as { threadId?: string }).threadId;
+        return { thread: threadId === "group-1" ? parent : makeThread({ id: "t1", kind: "topic", title: "Topic", workspaceId: "w1", profileId: "pf-1", parentThreadId: "group-1" }) };
+      },
+      "participants.list": () => ({ members }),
+    });
     const pane = store.ensurePane(scope);
-    pane.thread = makeThread({ id: "t1", kind: "topic", title: "Topic", workspaceId: "w1", profileId: "pf-1" });
+    pane.thread = makeThread({ id: "t1", kind: "topic", title: "Topic", workspaceId: "w1", profileId: "pf-1", parentThreadId: "group-1" });
     pane.members = members;
     pane.timelineLoaded = true;
     pane.nextSeq = 0;
     const wrapper = track(mount(ThreadPane, { props: { scope, store, autoLoad: false } }));
+    await flushPromises();
     await flushPromises();
     await wrapper.get('[data-test="thread-members"]').trigger("click");
     await flushPromises();

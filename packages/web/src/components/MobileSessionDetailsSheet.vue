@@ -41,6 +41,8 @@ const props = defineProps<{
   locale?: string;
   /** Only a Topic whose parent is a Group carries group members / roundtable. */
   groupTopic?: boolean;
+  /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
+  groupUnknown?: boolean;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -64,6 +66,9 @@ const model = computed(() => {
 });
 const kind = computed(() => props.thread?.kind ?? props.adapter.kind);
 const groupLike = computed(() => kind.value === "group" || (kind.value === "topic" && props.groupTopic === true));
+/** While a Topic's parent kind is being resolved, its group entry points stay
+ *  hidden instead of flashing Members/Roundtable for a Bot sub-topic. */
+const groupEntryVisible = computed(() => groupLike.value && !props.groupUnknown);
 const kindLabel = computed(() => {
   const names = zh.value
     ? { session: "会话", direct: "伙伴", group: "群组", topic: "话题" }
@@ -165,11 +170,11 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
       { testId: "workbench-new", label: t("newThread"), icon: Plus, run: workbench("create"), show: props.canCreate === true },
     ].filter((row) => row.show !== false) },
     { id: "conversation", label: zh.value ? "会话" : "Conversation", rows: [
-      { testId: "thread-members", label: t("participants"), icon: Users, run: conversation("members"), show: capabilities.participants && groupLike.value },
-      { testId: "thread-policy", label: t("policy"), icon: Shield, run: conversation("policy"), show: capabilities.policies && groupLike.value },
+      { testId: "thread-members", label: t("participants"), icon: Users, run: conversation("members"), show: capabilities.participants && groupEntryVisible.value },
+      { testId: "thread-policy", label: t("policy"), icon: Shield, run: conversation("policy"), show: capabilities.policies && groupEntryVisible.value },
       { testId: "thread-persona", label: t("persona"), hint: kind.value === "direct" ? (zh.value ? "人设 · 模型 · 记忆 · 自动化" : "Profile · Model · Memory · Automations") : undefined, icon: Sparkles, run: conversation("persona"), show: capabilities.persona },
       { testId: "thread-worktree", label: t("worktree"), icon: GitBranch, run: conversation("worktree"), show: capabilities.worktree },
-      { testId: "thread-roundtable", label: t("collaborationRoundtable"), icon: MessagesSquare, run: conversation("roundtable"), show: capabilities.roundtable && groupLike.value },
+      { testId: "thread-roundtable", label: t("collaborationRoundtable"), icon: MessagesSquare, run: conversation("roundtable"), show: capabilities.roundtable && groupEntryVisible.value },
       { testId: "thread-fork", label: t("forkThread"), icon: GitFork, run: conversation("fork"), show: capabilities.fork },
       { testId: "thread-clear", label: t("clearContext"), icon: RotateCcw, run: conversation("clear") },
       { testId: "thread-archive", label: t(archived.value ? "unarchiveThread" : "archiveThread"), icon: archived.value ? ArchiveRestore : Archive, run: conversation("archive") },
@@ -369,12 +374,16 @@ function openScope(scope: ThreadScope): void {
 /* The avatar preview teleports to body and must sit above the mobile sheet (81). */
 :global([data-test="bot-avatar-quick-view-overlay"]) { z-index: 90; }
 /* MobileSheet owns the drawer chrome; unify its arrival/departure curve with every
-   other sheet in the app without editing that shared component. */
-:global(.mobile-sheet-panel),
-:global(.mobile-sheet-backdrop) { animation-timing-function: var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)); animation-duration: var(--dur-sheet, 260ms); }
+   other sheet in the app. Scoped to this sheet's own test id so the rule can
+   never restyle a different MobileSheet. */
+:global([data-test="mobile-session-details-sheet"] .mobile-sheet-panel),
+:global([data-test="mobile-session-details-sheet"] .mobile-sheet-backdrop) {
+  animation-timing-function: var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
+  animation-duration: var(--dur-sheet, 260ms);
+}
 @media (prefers-reduced-motion: reduce) {
   .details-outputs-toggle svg { transition: none; }
-  :global(.mobile-sheet-panel),
-  :global(.mobile-sheet-backdrop) { animation: none; transition: none; }
+  :global([data-test="mobile-session-details-sheet"] .mobile-sheet-panel),
+  :global([data-test="mobile-session-details-sheet"] .mobile-sheet-backdrop) { animation: none; transition: none; }
 }
 </style>

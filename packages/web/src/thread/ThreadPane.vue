@@ -3,7 +3,7 @@ import { computed, defineComponent, inject, nextTick, onBeforeUnmount, onMounted
 import { Lock, Monitor, X } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import type { ThreadScope, ThreadEngine, ThreadSendDraft, ThreadSwitchTarget } from "./store";
-import type { JsonValue } from "@ganglion/xacpx-relay-protocol";
+import type { JsonValue, Thread, ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import { useThreadStore } from "./store";
 import { adapterFor } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
@@ -122,21 +122,40 @@ const composerMembers = computed(() => (pane.value?.members ?? []).map((member) 
   };
 }));
 const timelineEvents = computed(() => pane.value?.events ?? []);
+/** Real parent kind for a Topic, resolved once per parent. The sidebar lists
+ *  are paginated, so a Group parent outside the loaded page must not be
+ *  guessed from the topic's own members. */
+const resolvedParentKind = shallowRef<ThreadKind | null>(null);
+const resolvedParentId = shallowRef<string | null>(null);
 const parentThread = computed(() => {
   const parentId = pane.value?.thread?.kind === "topic" ? pane.value.thread.parentThreadId : undefined;
   if (!parentId) return null;
-  return store.threadsForKinds(props.scope.instanceId, ["direct", "group"])
-    .find((thread) => thread.id === parentId) ?? null;
+  const listed = store.threadsForKinds(props.scope.instanceId, ["direct", "group"])
+    .find((thread) => thread.id === parentId);
+  if (listed) return listed;
+  const cached = store.pane({ instanceId: props.scope.instanceId, threadId: parentId })?.thread;
+  if (cached) return cached;
+  return resolvedParentKind.value && resolvedParentId.value === parentId
+    ? ({ id: parentId, kind: resolvedParentKind.value } as Thread)
+    : null;
 });
 /** A Topic inherits the group surface only when it really belongs to a Group:
- *  a Bot sub-topic has no members, no roundtable and no routing policy. */
+ *  a Bot sub-topic has no members, no roundtable and no routing policy. While
+ *  the parent kind is still unknown the Topic is treated as group-like so the
+ *  parent resolves and its members load — the header only offers the entry
+ *  once the parent is known to be a Group. */
 const groupLike = computed(() => {
   if (kind.value === "group") return true;
   if (kind.value !== "topic") return false;
   if (parentThread.value) return parentThread.value.kind === "group";
-  return (pane.value?.members?.length ?? 0) > 1;
+  return true;
 });
-const isGroupTopic = computed(() => kind.value === "topic" && groupLike.value);
+const parentResolved = computed(() => kind.value !== "topic"
+  || !pane.value?.thread?.parentThreadId
+  || parentThread.value !== null);
+const isGroupTopic = computed(() => kind.value === "topic" && parentThread.value?.kind === "group");
+/** The shared drawer serves a plain Group too, under the same condition. */
+const groupDrawerVisible = computed(() => kind.value === "group" || isGroupTopic.value);
 const parentBotDisabled = computed(() => {
   const parent = parentThread.value;
   if (!parent) return false;
@@ -315,6 +334,9 @@ async function refresh(): Promise<void> {
   store.ensurePane(props.scope);
   if (props.autoLoad === false) return;
   await Promise.allSettled([store.loadThread(props.scope), store.loadTimeline(props.scope)]);
+  // A Topic's parent kind decides whether the group surfaces exist; resolving
+  // it before the extras keeps a cold-open Group Topic from losing them.
+  await resolveParentKind();
   if (pane.value?.thread) {
     const resolvedAvatar = avatarForThread(pane.value.thread, pane.value.events);
     rememberThreadAvatar(pane.value.thread.id, resolvedAvatar, pane.value.thread.revision);
@@ -324,6 +346,39 @@ async function refresh(): Promise<void> {
   if (adapter.value.capabilities.policies && groupLike.value) extras.push(store.loadPolicy(props.scope));
   await Promise.allSettled(extras);
 }
+
+const parentResolution = shallowRef<Promise<unknown> | null>(null);
+let parentResolvedFor: string | null = null;
+const resolveParentKind = async (): Promise<void> => {
+  const thread = pane.value?.thread;
+  if (!thread || thread.kind !== "topic" || !thread.parentThreadId) return;
+  const parentId = thread.parentThreadId;
+  if (parentResolvedFor === parentId && parentThread.value) return;
+  if (parentThread.value) {
+    parentResolvedFor = parentId;
+    return;
+  }
+  if (!parentResolution.value) {
+    parentResolution.value = store.loadThread({ instanceId: props.scope.instanceId, threadId: parentId });
+  }
+  try {
+    const parent = await parentResolution.value as Thread;
+    if (pane.value?.thread?.parentThreadId !== parentId) return;
+    parentResolvedFor = parentId;
+    resolvedParentId.value = parentId;
+    resolvedParentKind.value = parent.kind;
+    // The parent is known now; load this Topic's roster and policy when it
+    // turns out to belong to a Group.
+    if (parent.kind === "group") {
+      void store.loadMembers(props.scope).catch(() => {});
+      void store.loadPolicy(props.scope).catch(() => {});
+    }
+  } catch {
+    // A missing parent simply keeps the Topic's own (group) loading path.
+  } finally {
+    parentResolution.value = null;
+  }
+};
 
 onMounted(() => {
   // The active transcript owns scrolling. Add the mobile prelude before its first
@@ -343,6 +398,7 @@ onMounted(() => {
     void store.loadQueue(props.scope).catch(() => {});
   });
   void refresh();
+  void resolveParentKind();
 });
 onBeforeUnmount(() => {
   unsubscribeEvents?.();
@@ -366,6 +422,7 @@ watch(
     permissionPending.value = null;
     permissionEpoch += 1;
     void refresh();
+    void resolveParentKind();
   },
 );
 
@@ -528,9 +585,10 @@ function togglePersona(): void {
   showPersona.value = !showPersona.value;
 }
 
-/** Group surfaces live in the shared drawer; a Bot sub-topic has none of them. */
+/** Group surfaces live in the shared drawer; they open once the parent is
+ *  known to be a Group (see resolveParentKind). */
 function openGroupView(view: "members" | "policy" | "roundtable"): void {
-  if (!groupLike.value) return;
+  if (!isGroupTopic.value && kind.value !== "group") return;
   groupSettingsView.value = groupSettingsView.value === view ? null : view;
 }
 
@@ -540,12 +598,19 @@ const worktreeDragging = ref(false);
 let worktreeStartY = 0;
 let worktreeClosed = false;
 
+/** CSS custom property the mobile sheet's inline transform is driven from. */
+const worktreeDragStyle = computed(() => worktreeDragY.value
+  ? { "--thread-worktree-drag-y": `${worktreeDragY.value}px` } as Record<string, string>
+  : undefined);
+
+/** The entrance keyframes and the sheet gesture both move the drawer; the
+ *  gesture's Y offset lives in `translate` so it can never be overridden by
+ *  the animation fill and always tracks the finger 1:1. */
+
 function openWorktree(): void {
   worktreeClosed = false;
   showWorktree.value = true;
-}
-
-function closeWorktree(): void {
+}function closeWorktree(): void {
   if (worktreeClosed) return;
   worktreeClosed = true;
   showWorktree.value = false;
@@ -648,6 +713,7 @@ function botRemoved(): void {
       :usage="usage"
       :usage-source="usageSource"
       :group-topic="isGroupTopic"
+      :group-unknown="kind === 'topic' && !parentResolved"
       @usage="toggleUsage"
       @switch="switchTo"
       @cancel-switch="cancelSwitch"
@@ -680,6 +746,7 @@ function botRemoved(): void {
       :inbox-count="inboxCount ?? 0"
       :can-create="canCreate"
       :group-topic="isGroupTopic"
+      :group-unknown="kind === 'topic' && !parentResolved"
       :locale="locale"
       @close="emit('close-mobile-details')"
       @conversation="openMobileConversationAction"
@@ -747,7 +814,7 @@ function botRemoved(): void {
     </Transition>
 
     <GroupSettingsDrawer
-      v-if="groupSettingsView && pane?.thread && groupLike"
+      v-if="groupSettingsView && pane?.thread && groupDrawerVisible"
       :scope="scope"
       :store="store"
       :thread="pane.thread"
@@ -941,7 +1008,7 @@ function botRemoved(): void {
           ref="worktreePanel"
           class="thread-worktree-drawer"
           :class="{ dragging: worktreeDragging }"
-          :style="worktreeDragY ? { transform: `translateY(${worktreeDragY}px)` } : undefined"
+          :style="worktreeDragStyle"
           data-test="thread-worktree-panel"
           role="dialog"
           aria-modal="true"
@@ -1174,10 +1241,14 @@ function botRemoved(): void {
   background: color-mix(in srgb, var(--surface) 94%, var(--bg));
   box-shadow: -1rem 0 3rem color-mix(in srgb, black 22%, transparent);
   outline: none;
-  animation: thread-worktree-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)) both;
+  transform: translateY(var(--thread-worktree-drag-y, 0px));
+  animation: thread-worktree-slide var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)) backwards;
 }
+/* The sheet gesture writes the inline transform, so it owns the position while
+   dragging — the entrance fill must not keep overriding it. */
 .thread-worktree-drawer.dragging {
   transition: none;
+  animation: none;
 }
 .thread-worktree-grabber {
   display: none;
@@ -1241,7 +1312,11 @@ function botRemoved(): void {
     border-radius: 1.25rem 1.25rem 0 0;
     box-shadow: 0 -1rem 3rem rgb(0 0 0 / 24%);
     animation-name: thread-worktree-rise;
-    transition: transform 160ms ease-out;
+    /* Entrance owns the arrival slot; the gesture's Y offset is added in
+       `translate` so it never fights the keyframed transform. */
+    translate: 0 var(--thread-worktree-drag-y, 0px);
+    /* Drop the sheet back to rest when the gesture lets go without dismissing. */
+    transition: translate var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
   }
   .thread-worktree-grabber {
     display: grid;
@@ -1288,6 +1363,9 @@ function botRemoved(): void {
   .thread-worktree-close {
     animation: none;
     transition: none;
+  }
+  .thread-worktree-drawer {
+    translate: none;
   }
 }
 </style>

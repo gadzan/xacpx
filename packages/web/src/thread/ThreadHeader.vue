@@ -12,6 +12,7 @@ import type { ThreadKindAdapter as KindAdapter } from "./kind-adapters";
 import { PLUGIN_UI_HOST_KEY, type PluginUIHost } from "./plugin-ui";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 import { displayInstanceName } from "./instance-name";
+import { modalLayers, navigateBack, pushModal } from "../lib/mobile-back";
 import { avatarForThread } from "../lib/bot-avatar-state";
 import BotAvatar from "../components/BotAvatar.vue";
 import BotGlancePopover from "../components/BotGlancePopover.vue";
@@ -39,6 +40,8 @@ const props = defineProps<{
   mobileChrome?: boolean;
   /** Only a Topic whose parent is a Group carries group members / roundtable. */
   groupTopic?: boolean;
+  /** A Topic whose parent kind is still being resolved keeps its group entries hidden. */
+  groupUnknown?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -76,9 +79,12 @@ const showTopics = computed(() => kind.value === "direct" || kind.value === "gro
 const isTopic = computed(() => kind.value === "topic");
 const kindLabel = computed(() => copy("Topic", "话题"));
 const groupLike = computed(() => kind.value === "group" || (kind.value === "topic" && props.groupTopic === true));
+/** While a Topic's parent kind is being resolved, its group entry points stay
+ *  hidden instead of flashing Members/Roundtable for a Bot sub-topic. */
+const groupEntryVisible = computed(() => groupLike.value && !props.groupUnknown);
 const memberCount = computed(() => props.members?.length ?? 0);
 const showPersona = computed(() => kind.value === "direct" && adapter.value.capabilities.persona);
-const showMembers = computed(() => groupLike.value && adapter.value.capabilities.participants);
+const showMembers = computed(() => groupEntryVisible.value && adapter.value.capabilities.participants);
 const showPolicy = computed(() => kind.value === "group" && adapter.value.capabilities.policies);
 /** A Topic leaves membership to its Group parent, so it never claims a stale count. */
 const membersLabel = computed(() => kind.value === "topic"
@@ -108,7 +114,7 @@ const toolItems = computed<MenuItem[]>(() => {
   if (adapter.value.capabilities.worktree) {
     items.push({ id: "worktree", testId: "thread-worktree", label: copy("Worktree", "工作树"), icon: GitBranch, run: () => emit("worktree") });
   }
-  if (groupLike.value && adapter.value.capabilities.roundtable) {
+  if (groupEntryVisible.value && adapter.value.capabilities.roundtable) {
     items.push({ id: "roundtable", testId: "thread-roundtable", label: copy("Roundtable", "圆桌讨论"), icon: MessagesSquare, run: () => emit("roundtable") });
   }
   if (adapter.value.capabilities.fork) {
@@ -136,6 +142,7 @@ const dangerItems = computed<MenuItem[]>(() => {
 const moreTrigger = ref<HTMLElement | null>(null);
 const moreMenu = ref<HTMLElement | null>(null);
 const moreOpen = ref(false);
+let unregisterMore: (() => void) | null = null;
 const moreStyle = reactive({ top: "0px", left: "0px", width: "240px" });
 
 function placeMore(): void {
@@ -176,7 +183,11 @@ function toggleMore(): void {
 }
 
 function runMore(item: MenuItem): void {
+  // Hand focus back to the toggle first: overlays opened from here capture
+  // document.activeElement as their restore target, and the menu row that
+  // would otherwise be captured is about to unmount.
   closeMore();
+  moreTrigger.value?.focus();
   item.run();
 }
 
@@ -190,9 +201,15 @@ function onMoreOutside(event: PointerEvent): void {
 
 function onMoreKeydown(event: KeyboardEvent): void {
   if (!moreOpen.value || event.key !== "Escape" || event.isComposing) return;
+  // A floating layer above this menu (command palette, a dialog) owns
+  // Escape first; only claim it when this menu is the topmost surface.
+  const top = modalLayers.value[modalLayers.value.length - 1];
+  if (top && top.id !== "thread-more-menu") return;
   event.preventDefault();
   event.stopPropagation();
-  closeMore(true);
+  const layer = modalLayers.value[modalLayers.value.length - 1];
+  if (layer?.id === "thread-more-menu") navigateBack();
+  else closeMore(true);
 }
 
 function onMoreViewport(event?: Event): void {
@@ -200,6 +217,17 @@ function onMoreViewport(event?: Event): void {
   if (event?.type === "scroll" && event.target instanceof Node && moreMenu.value?.contains(event.target)) return;
   placeMore();
 }
+
+/** Registers this menu in the shared layer stack so Escape ordering stays
+ *  honest: a layer above the menu receives Escape before the menu does. */
+watch(moreOpen, (open) => {
+  if (open) {
+    unregisterMore = pushModal({ id: "thread-more-menu", close: () => closeMore(true) });
+  } else {
+    unregisterMore?.();
+    unregisterMore = null;
+  }
+}, { flush: "post" });
 
 watch(() => props.scope.threadId, () => closeMore());
 
@@ -210,6 +238,8 @@ onMounted(() => {
   window.addEventListener("scroll", onMoreViewport, true);
 });
 onBeforeUnmount(() => {
+  unregisterMore?.();
+  unregisterMore = null;
   document.removeEventListener("pointerdown", onMoreOutside);
   document.removeEventListener("keydown", onMoreKeydown, true);
   window.removeEventListener("resize", onMoreViewport);
@@ -234,6 +264,7 @@ const overrideContext = computed(() => ({
   archived: archived.value,
   canDelete: canDelete.value,
   groupTopic: groupLike.value,
+  groupUnknown: props.groupUnknown ?? false,
   switchTarget: (target: ThreadSwitchTarget) => emit("switch", target),
   cancelSwitch: (revision: number) => emit("cancelSwitch", revision),
   setArchived: (value: boolean) => emit("archive", value),
