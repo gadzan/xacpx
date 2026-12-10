@@ -204,6 +204,48 @@ describe("topbar declutter", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="workbench-more-menu"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="shortcut-cheatsheet-close"]').element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(toggle.element);
+  });
+
+  it("opens the cheat sheet from Ctrl+/ while the menu is open, and returns focus to ···", async () => {
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    const toggle = wrapper.get('[data-test="workbench-more-toggle"]');
+    await toggle.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-more-menu"]').exists()).toBe(true);
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", ctrlKey: true, bubbles: true }));
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-more-menu"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(true);
+    expect(document.activeElement).toBe(wrapper.get('[data-test="shortcut-cheatsheet-close"]').element);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="shortcut-cheatsheet-dialog"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(toggle.element);
+  });
+
+  it("hands focus to ··· before opening the palette, so Escape from the palette lands there", async () => {
+    const { wrapper } = await mountShell({ attachTo: document.body });
+    const toggle = wrapper.get('[data-test="workbench-more-toggle"]');
+    await toggle.trigger("click");
+    await flushPromises();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    await flushPromises();
+    expect(wrapper.find('[data-test="workbench-more-menu"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(false);
+    expect(document.activeElement).toBe(toggle.element);
   });
 
   it("groups the menu, shows state in place and keeps the shortcut keycaps honest", async () => {
@@ -281,6 +323,12 @@ describe("motion language foundation", () => {
     expect(STYLE).toContain("transform-origin: var(--ui-popover-origin, top right);");
   });
 
+  it("keeps the topbar usable at narrow desktop widths with both side panels open", () => {
+    expect(SHELL).toContain("@media (max-width: 1439px) and (min-width: 1024px)");
+    expect(SHELL).toContain("top: 3.25rem");
+    expect(SHELL).toContain(".workbench-shell.sidebar-collapsed .workbench-files { left: 0; }");
+  });
+
   it("ends both files on a reduced-motion block that covers every transition they declare", () => {
     const reduced = STYLE.lastIndexOf("@media (prefers-reduced-motion: reduce)");
     expect(reduced).toBeGreaterThan(-1);
@@ -302,14 +350,15 @@ describe("motion language foundation", () => {
       scoped: true,
     });
     expect(compiled.errors).toEqual([]);
-    expect(compiled.code).toContain(".workbench-toolbar button");
+    expect(compiled.code).toContain(".workbench-toolbar-actions button[data-v-topbar]:active:not(:disabled)");
     const shellReduced = compiled.code.lastIndexOf("@media (prefers-reduced-motion: reduce)");
     expect(shellReduced).toBeGreaterThan(-1);
     expect(compiled.code.lastIndexOf("@media (")).toBe(shellReduced);
     const shellTail = compiled.code.slice(shellReduced);
-    for (const selector of [".workbench-sidebar", ".workbench-capsule", ".workbench-more-item", ".workbench-more-menu"]) {
+    for (const selector of [".workbench-sidebar[data-v-topbar]", ".workbench-capsule[data-v-topbar]", ".workbench-more-item[data-v-topbar]", ".workbench-more-menu[data-v-topbar]", ".workbench-backdrop[data-v-topbar]", ".workbench-toolbar-actions button[data-v-topbar]:active:not(:disabled)"]) {
       expect(shellTail, selector).toContain(selector);
     }
+    expect(SHELL).toContain(".workbench-toolbar-actions button:active:not(:disabled)");
     expect(shellTail).toContain("transition: none");
     expect(shellTail).toContain("transform: none");
   });

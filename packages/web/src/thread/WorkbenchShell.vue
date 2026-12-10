@@ -225,7 +225,7 @@ const paletteBuiltinCommands = computed(() => [
     shortcut: isApplePlatform.value ? "⌘/" : "Ctrl+/",
     keywords: ["keyboard", "shortcuts", "help", "快捷键", "帮助"],
     run: () => {
-      paletteOpen.value = false;
+      closePalette();
       shortcutsOpen.value = true;
     },
   },
@@ -775,7 +775,7 @@ function syncOverlayLayers(): void {
     { id: "mobile-actions", active: mobileActionsOpen.value, mobileOnly: true, close: () => { mobileActionsOpen.value = false; } },
     { id: "plugins-panel", active: pluginsOpen.value, mobileOnly: false, close: () => { pluginsOpen.value = false; } },
     { id: "files-panel", active: filesOpen.value, mobileOnly: false, close: () => { filesOpen.value = false; } },
-    { id: "command-palette", active: paletteOpen.value, mobileOnly: false, close: () => { paletteOpen.value = false; } },
+    { id: "command-palette", active: paletteOpen.value, mobileOnly: false, close: () => closePalette() },
     { id: "needs-you", active: inboxOpen.value, mobileOnly: false, close: () => { inboxOpen.value = false; } },
     { id: "scheduled-tasks", active: tasksOpen.value, mobileOnly: false, close: () => { tasksOpen.value = false; } },
     { id: "manage-instance", active: Boolean(manageInstanceId.value), mobileOnly: false, close: () => { manageInstanceId.value = null; } },
@@ -832,7 +832,7 @@ function toggleMore(): void {
 /** Run a menu action and take the menu with it — the action owns the screen. */
 function runMore(action: () => void): void {
   moreInstant.value = true;
-  closeMore(false);
+  closeMore(true);
   action();
 }
 
@@ -931,8 +931,8 @@ function runMobileAction(action: () => void): void {
 }
 
 function openPaletteScope(scope: ThreadScope): void {
+  closePalette();
   openScope(scope);
-  paletteOpen.value = false;
 }
 
 function openManageInstance(): void {
@@ -953,6 +953,22 @@ function instanceRemoved(instanceId: string): void {
   void inbox.refresh();
 }
 
+function closePalette(): void {
+  const wasOpen = paletteOpen.value;
+  paletteOpen.value = false;
+  // Same stranded-focus trap as the cheat sheet: the palette restores to whatever
+  // was focused when it mounted, which is exactly the ··· handoff above.
+  if (wasOpen) void nextTick(() => moreToggle.value?.focus({ preventScroll: true }));
+}
+
+function closeShortcuts(): void {
+  const wasOpen = shortcutsOpen.value;
+  shortcutsOpen.value = false;
+  // The dialog mounts DialogA11y behind v-if, so useModalA11y's unmount restore never
+  // fires; hand focus back here or it strands on <body>.
+  if (wasOpen) void nextTick(() => moreToggle.value?.focus({ preventScroll: true }));
+}
+
 function onGlobalKeydown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     // Shell-managed overlays (sidebar, palette, panels) are not stricter dialogs;
@@ -962,10 +978,11 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     );
     if (strictModal) return;
     event.preventDefault();
-    // The palette replaces the menu rather than stacking on top of it.
-    closeMore(false);
+    // The palette replaces the menu rather than stacking on top of it. Restore focus to ···
+    // first, so the palette (and the sheet) records the toggle as their invoker.
+    closeMore(true);
     if (shortcutsOpen.value) {
-      shortcutsOpen.value = false;
+      closeShortcuts();
       paletteOpen.value = true;
     } else {
       paletteOpen.value = !paletteOpen.value;
@@ -978,14 +995,15 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   if (helpChord) {
     if (shortcutsOpen.value) {
       event.preventDefault();
-      shortcutsOpen.value = false;
+      closeShortcuts();
       return;
     }
     // The cheat sheet sits on the dialog rung; never stack it under another modal.
-    // CommandPalette is registered by syncOverlayLayers and closed directly below.
-    if (modalLayers.value.some((layer) => layer.id !== "command-palette")) return;
+    // The ··· menu and the command palette both give way to it directly below.
+    if (modalLayers.value.some((layer) => layer.id !== "command-palette" && layer.id !== "workbench-more")) return;
     event.preventDefault();
-    paletteOpen.value = false;
+    closeMore(true);
+    closePalette();
     shortcutsOpen.value = true;
     return;
   }
@@ -1705,8 +1723,8 @@ onBeforeUnmount(() => {
       @close="dialogOpen = false"
       @created="created"
     />
-    <CommandPalette v-if="paletteOpen" :store="store" :locale="activeLocale" :commands="paletteBuiltinCommands" @close="paletteOpen = false" @select-scope="openPaletteScope" />
-    <ShortcutCheatSheetDialog :open="shortcutsOpen" :locale="activeLocale" @close="shortcutsOpen = false" />
+    <CommandPalette v-if="paletteOpen" :store="store" :locale="activeLocale" :commands="paletteBuiltinCommands" @close="closePalette" @select-scope="openPaletteScope" />
+    <ShortcutCheatSheetDialog :open="shortcutsOpen" :locale="activeLocale" @close="closeShortcuts" />
     <NeedsYouInbox
       v-if="inboxOpen"
       :entries="inbox.entries.value"
@@ -1962,6 +1980,17 @@ onBeforeUnmount(() => {
   .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active {
     inset: 0 auto 0 0;
   }
+}
+/* Narrow desktop: both side panels would leave the conversation no room at
+   all — sidebar (232px) + files (≤347px) + plugins (≤492px) is wider than a
+   1280px window, and the toolbar's right group spills past the border.
+   There the files panel docks below the topbar instead of in flow: it owns
+   its screen edge, the main column keeps its width, and every topbar control
+   stays visible and clickable. The plugins panel has the same treatment with
+   its own rule below. Wider windows keep the three-column workbench. */
+@media (max-width: 1439px) and (min-width: 1024px) {
+  .workbench-files { position: fixed; top: 3.25rem; bottom: 0; left: 14.5rem; z-index: 34; height: auto; border-left: 1px solid var(--hairline); }
+  .workbench-shell.sidebar-collapsed .workbench-files { left: 0; }
 }
 .workbench-main {
   display: flex;
@@ -2379,6 +2408,11 @@ onBeforeUnmount(() => {
     z-index: 35;
   }
 }
+/* See the files drawer above: at narrow desktop widths the plugins panel
+   docks below the topbar instead of squeezing the conversation column. */
+@media (max-width: 1439px) and (min-width: 1024px) {
+  .workbench-plugins { position: fixed; top: 3.25rem; right: 0; bottom: 0; z-index: 35; height: auto; border-right: 1px solid var(--hairline); }
+}
 .workbench-plugins-close {
   position: absolute;
   top: 0.5rem;
@@ -2632,6 +2666,7 @@ onBeforeUnmount(() => {
   .workbench-toolbar a,
   .workbench-files,
   .workbench-files-backdrop,
+  .workbench-backdrop,
   .workbench-plugins,
   .workbench-tool-panel,
   .workbench-more-menu {
@@ -2639,6 +2674,7 @@ onBeforeUnmount(() => {
     animation: none;
   }
   .workbench-toolbar button:active,
+  .workbench-toolbar-actions button:active:not(:disabled),
   .workbench-toolbar a:active {
     transform: none;
   }
