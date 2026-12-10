@@ -135,8 +135,10 @@ function remoteLeaseId(): string {
 }
 
 /**
- * One holder per pane: the tab id keeps two panels in the same browser tab
- * from colliding, and the scope keeps different threads apart.
+ * Panel-granular holder identity for audit: the kernel keeps one lease per
+ * instance and does not release it by holderId, so this distinguishes who
+ * holds the lease (and prepares finer-grained leasing) rather than letting
+ * a second panel in the same tab acquire it concurrently.
  */
 const remoteHolderId = ((): string => {
   const piece = (value: string) => value.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 48) || "thread";
@@ -258,6 +260,7 @@ function armTakeover(): void {
   remoteTakeoverTimer = setTimeout(() => {
     remoteTakeoverArmed.value = false;
     remoteTakeoverTimer = null;
+    if (remoteNotice.value === i18nT("remoteDesktop.takeoverConfirm")) remoteNotice.value = "";
   }, 6000);
 }
 

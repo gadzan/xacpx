@@ -405,6 +405,7 @@ describe("desktop toolbar and lifecycle polish", () => {
     await flushPromises();
     expect(heartbeats).toBe(1);
     expect(wrapper.find('[data-test="thread-desktop-transport"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-desktop-clipboard-sync"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-desktop-takeover"]').exists()).toBe(true);
 

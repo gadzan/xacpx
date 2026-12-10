@@ -928,7 +928,6 @@ export default {
     pathLan: "局域网",
     pathP2p: "点对点",
     pathRelay: "中继",
-    defaultPath: "默认路径",
     globalDefaultPath: "全局默认",
     peerPath: "该节点路径",
     pathPeer: "节点",

@@ -86,6 +86,49 @@ describe("AgentNetSection", () => {
     wrapper.unmount();
   });
 
+  it("refreshes the editable path when the selected peer changes", async () => {
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 2, totalPeers: 3, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-a", name: "Peer A", online: true, platform: "macOS", preferredPath: "relay", activePath: "relay", latencyMs: 10 },
+          { instanceId: "peer-b", name: "Peer B", online: true, platform: "Linux", preferredPath: "direct-lan", activePath: "direct-lan", latencyMs: 4 },
+          { instanceId: "peer-c", name: "Peer C", online: false, platform: "Windows", activePath: "auto", latencyMs: null },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      "plugin.agent_net.peers.upsert": () => ({ ok: true }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
+    await flushPromises();
+    await flushPromises();
+
+    const peerSelect = wrapper.get('[data-test="agent-net-path-peer"]');
+    const pathSelect = wrapper.get('[data-test="agent-net-path-preference"]');
+    const choosePeer = async (id: string) => {
+      const select = peerSelect.element as HTMLSelectElement;
+      select.value = id;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushPromises();
+    };
+    await choosePeer("peer-a");
+    expect((pathSelect.element as HTMLSelectElement).value).toBe("relay");
+
+    await choosePeer("peer-b");
+    expect((pathSelect.element as HTMLSelectElement).value).toBe("direct-lan");
+    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.agent_net.peers.upsert",
+      input: { instanceId: "i1", peerInstanceId: "peer-b", preferredPath: "direct-lan" },
+    }));
+
+    await choosePeer("peer-c");
+    expect((pathSelect.element as HTMLSelectElement).value).toBe("auto");
+    wrapper.unmount();
+  });
+
   it("creates, copies and revokes invitations and sends a quick message", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText } });

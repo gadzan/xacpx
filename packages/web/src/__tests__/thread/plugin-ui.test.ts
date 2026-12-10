@@ -89,6 +89,45 @@ describe("PluginUIHost", () => {
     host.dispose();
   });
 
+  it("keeps builtin machine cards across refresh() and sync([])", async () => {
+    const { host } = setup(async () => ({ activate() {} }));
+    const shared = ensureSharedPluginUIHost({ store: createThreadEngine(fakeClient({
+      "plugins.list": () => ({ plugins: [] }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    }).client) });
+    await shared.syncBuiltInPlugins([
+      { id: "xacpx.agent-net-ui", name: "Agent Net", activate: (ui) => ui.registerSettingsSection({ id: "agent-net", group: "machines", label: "Agent Net", render: (el) => { el.textContent = "agent net"; } }) },
+      { id: "xacpx.remote-control-ui", name: "Remote control", activate: (ui) => ui.registerSettingsSection({ id: "remote-control", group: "machines", label: "Remote control", render: (el) => { el.textContent = "remote control"; } }) },
+    ]);
+    const machineIds = () => shared.visibleSettingsSections("machines", shared.getState()).map((section) => section.id).sort();
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+
+    await shared.refresh();
+    await flushPromises();
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+
+    await shared.sync([]);
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+
+    await shared.sync([manifest()]);
+    await flushPromises();
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+    shared.dispose();
+    host.dispose();
+  });
+
+  it("binds safeMode after construction so rescue-mode gates take effect", async () => {
+    const loadModule = vi.fn(async () => ({ activate() {} }));
+    const { store } = setup(loadModule);
+    const host = ensureSharedPluginUIHost({ store });
+    expect(host.safeMode).toBe(false);
+    host.bindOptions({ safeMode: true });
+    expect(host.safeMode).toBe(true);
+    await host.refresh();
+    expect(loadModule).not.toHaveBeenCalled();
+    host.dispose();
+  });
+
   it("caps the toast queue and always clears a toast whose action throws", () => {
     const { host } = setup(async () => ({ activate() {} }));
     for (let i = 0; i < 25; i += 1) host.toast(`toast-${i}`);

@@ -933,7 +933,6 @@ export default {
     pathLan: "LAN",
     pathP2p: "P2P",
     pathRelay: "Relay",
-    defaultPath: "Default path",
     globalDefaultPath: "Global default",
     peerPath: "Path for this peer",
     pathPeer: "Peer",

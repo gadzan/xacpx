@@ -192,6 +192,7 @@ export interface PluginUIHostOptions {
 
 export interface PluginUIHostBindOptions {
   store?: ThreadEngine;
+  safeMode?: boolean;
   getState?: () => WorkbenchState;
   onDisable?: (pluginId: string) => void | Promise<void>;
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
@@ -290,7 +291,7 @@ export class PluginUIHost {
   readonly kindRegistry = new KindRegistry();
   readonly completionRegistry = new CompletionRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
-  readonly safeMode: boolean;
+  safeMode: boolean;
 
   private store: ThreadEngine;
   private stateGetter: () => WorkbenchState;
@@ -323,10 +324,11 @@ export class PluginUIHost {
 
   /**
    * Bind late-arriving production wiring onto the shared instance. Only
-   * supplied fields change; `safeMode`/`loadModule` stay construction-time.
+   * supplied fields change; `loadModule` stays construction-time.
    */
   bindOptions(options: PluginUIHostBindOptions = {}): void {
     if (options.store) this.store = options.store;
+    if (options.safeMode !== undefined) this.safeMode = options.safeMode;
     if (options.getState) this.stateGetter = options.getState;
     if (options.onDisable) this.onDisable = options.onDisable;
     if (options.onRepair) this.onRepair = options.onRepair;
@@ -387,6 +389,10 @@ export class PluginUIHost {
     if (unchanged) return;
 
     for (const [id, record] of this.active) {
+      // Built-in UI records are owned by syncBuiltInPlugins, never by the
+      // remote plugin catalog: a refresh (or an authGate sync([])) must not
+      // wipe the machine settings cards.
+      if (record.manifest.builtinUi) continue;
       const next = enabled.get(id);
       const signature = next ? this.signature(next) : "";
       if (!next || signature !== record.signature) this.deactivate(id);
