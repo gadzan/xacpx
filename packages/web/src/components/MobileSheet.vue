@@ -119,7 +119,7 @@ useModalA11y(panel, close, {
 .mobile-sheet-header button:active { transform: scale(0.96); }
 .mobile-sheet-header button { transition: background-color var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
 @media (prefers-reduced-motion: reduce) {
-  .mobile-sheet-backdrop, .mobile-sheet-panel { animation: none; transition: none; }
+  .mobile-sheet-backdrop, .mobile-sheet-panel, .mobile-sheet-panel.is-desktop { animation: none; transition: none; }
   .mobile-sheet-header button { transition: none; }
   .mobile-sheet-header button:active { transform: none; }
 }

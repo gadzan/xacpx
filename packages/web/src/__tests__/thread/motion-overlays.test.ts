@@ -79,6 +79,16 @@ describe("reduced motion really wins the cascade", () => {
       expect(tail, `${name} tail`).not.toContain("animation:");
       expect(tail, `${name} tail`).not.toContain("transition:");
       expect(tail, `${name} tail`).not.toContain("@keyframes");
+
+      // Every selector declaring an animation before the guard must also be matched
+      // with equal specificity inside the reduce block (guards compound selectors like .is-desktop).
+      const beforeReduce = css.slice(0, reduce).replace(/\/\*[\s\S]*?\*\//g, "");
+      const reduceBlock = css.slice(reduce).replace(/\/\*[\s\S]*?\*\//g, "");
+      const animatedSelectors = [...beforeReduce.matchAll(/([^{}@]+)\{[^}]*animation\s*:\s*(?!none\b)[^}]*\}/g)]
+        .flatMap((m) => m[1]!.split(",").map((s) => s.trim()).filter(Boolean));
+      for (const selector of animatedSelectors) {
+        expect(reduceBlock, `${name} reduce must cover ${selector}`).toContain(selector);
+      }
     }
   });
 
