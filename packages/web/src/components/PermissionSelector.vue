@@ -319,7 +319,7 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .perm-trigger:hover:not(:disabled),
@@ -371,6 +371,8 @@ onBeforeUnmount(() => {
   background: rgb(var(--c-raised));
   box-shadow: var(--shadow-pop);
   padding: 0.5rem;
+  transform-origin: bottom left;
+  animation: perm-popover-pop var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .perm-list {
@@ -392,7 +394,11 @@ onBeforeUnmount(() => {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease;
+  transition: background-color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.perm-trigger:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .perm-option:hover,
@@ -450,10 +456,27 @@ onBeforeUnmount(() => {
   }
 }
 
+@keyframes perm-popover-pop {
+  from {
+    transform: scale(0.96) translateY(-4px);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .perm-trigger,
   .perm-option {
     transition: none;
+  }
+  .perm-popover {
+    animation: none;
+  }
+  .perm-trigger:active:not(:disabled) {
+    transform: none;
   }
 }
 </style>

@@ -227,7 +227,7 @@ onBeforeUnmount(() => { off?.(); });
   outline-offset: 1px;
 }
 .global-toast-enter-active {
-  transition: opacity var(--dur-overlay-in) var(--ease), transform var(--dur-overlay-in) var(--ease);
+  transition: opacity var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .global-toast-enter-from,
 .global-toast-leave-to {
@@ -235,11 +235,11 @@ onBeforeUnmount(() => { off?.(); });
   transform: translateY(8px) scale(.985);
 }
 .global-toast-leave-active {
-  transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit);
+  transition: opacity var(--dur-fast, 140ms) var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)), transform var(--dur-fast, 140ms) var(--ease-exit, cubic-bezier(0.4, 0, 1, 1));
   pointer-events: none;
 }
 .global-toast-move {
-  transition: transform var(--dur-overlay-in) var(--ease);
+  transition: transform var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 @media (max-width: 720px) {
   .global-toast-host {
@@ -262,7 +262,7 @@ onBeforeUnmount(() => { off?.(); });
   .global-toast-enter-active,
   .global-toast-leave-active,
   .global-toast-move {
-    transition: opacity var(--dur-fast) linear;
+    transition: opacity var(--dur-fast, 140ms) linear;
   }
   .global-toast-enter-from,
   .global-toast-leave-to {

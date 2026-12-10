@@ -314,7 +314,7 @@ defineExpose({ beginRename, closeMenu });
   min-width: 0;
   border-radius: 5px;
   color: var(--fg-muted);
-  transition: background-color var(--dur-fast) var(--ease);
+  transition: background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .files-tree-row:hover {
   background: var(--fill-hover);
@@ -338,7 +338,7 @@ defineExpose({ beginRename, closeMenu });
 }
 .files-tree-chevron {
   flex: none;
-  transition: transform var(--dur-base) var(--ease);
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .files-tree-chevron.open {
   transform: rotate(90deg);
@@ -362,7 +362,7 @@ defineExpose({ beginRename, closeMenu });
 }
 .files-tree-folder-icon {
   grid-area: 1 / 1;
-  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .files-tree-folder-icon.is-folder-hidden {
   opacity: 0;
@@ -418,7 +418,7 @@ defineExpose({ beginRename, closeMenu });
   color: var(--fg-muted);
   opacity: 0;
   cursor: pointer;
-  transition: opacity var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-micro, 100ms) linear, background-color var(--dur-micro, 100ms) linear, color var(--dur-micro, 100ms) linear;
 }
 .files-tree-row:hover .files-tree-more,
 .files-tree-more:focus-visible {
@@ -441,7 +441,7 @@ defineExpose({ beginRename, closeMenu });
   border-radius: 9px;
   background: var(--surface);
   box-shadow: var(--shadow-pop);
-  animation: files-menu-in var(--dur-overlay-in) var(--ease);
+  animation: files-menu-in var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .files-tree-menu button {
   display: flex;
@@ -506,7 +506,7 @@ defineExpose({ beginRename, closeMenu });
   font-size: 10px;
 }
 @keyframes files-menu-in {
-  from { opacity: 0; transform: translateY(-3px) scale(.98); }
+  from { opacity: 0; transform: translateY(-4px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @media (max-width: 720px), (pointer: coarse) {

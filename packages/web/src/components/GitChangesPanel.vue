@@ -696,7 +696,7 @@ onBeforeUnmount(() => { disposed = true; });
   padding: 6px 8px;
   border-bottom: 1px solid var(--hairline);
   background: var(--bg);
-  animation: git-create-in var(--dur-base) var(--ease);
+  animation: git-create-in var(--dur-base, 180ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .git-create input {
   width: 100%;
@@ -851,7 +851,7 @@ onBeforeUnmount(() => { disposed = true; });
   cursor: pointer;
 }
 .git-group-toggle svg {
-  transition: transform var(--dur-base) var(--ease);
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .git-group-toggle svg.open {
   transform: rotate(90deg);
@@ -964,7 +964,10 @@ onBeforeUnmount(() => { disposed = true; });
   font: 600 13px var(--font-mono);
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-micro, 100ms) linear, background-color var(--dur-micro, 100ms) linear, color var(--dur-micro, 100ms) linear, transform var(--dur-micro, 100ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.git-row-action:active:not(:disabled) {
+  transform: scale(0.94);
 }
 .git-file-row:hover .git-row-action,
 .git-row-action:focus-visible {
@@ -1019,7 +1022,7 @@ onBeforeUnmount(() => { disposed = true; });
   height: 9px;
   border-radius: 4px;
   background: color-mix(in srgb, var(--fg-muted) 12%, transparent);
-  animation: git-pulse 1.2s var(--ease) infinite alternate;
+  animation: git-pulse 1.2s var(--ease, cubic-bezier(0.25, 1, 0.5, 1)) infinite alternate;
 }
 .git-operation {
   display: flex;
@@ -1062,6 +1065,9 @@ onBeforeUnmount(() => { disposed = true; });
   .git-skeleton span,
   .spin {
     animation: none;
+  }
+  .git-row-action:active:not(:disabled) {
+    transform: none;
   }
 }
 </style>

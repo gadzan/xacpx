@@ -89,13 +89,19 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
 
 <style scoped>
 .work-chevron {
-  transition: transform 200ms cubic-bezier(.32, .72, 0, 1);
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .work-chevron.is-open {
   transform: rotate(90deg);
 }
 .plan-progress {
   letter-spacing: -0.01em;
+}
+.plan-status-icon {
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.plan-status-icon svg {
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .plan-text {
   overflow-wrap: anywhere;
@@ -108,7 +114,9 @@ watch(() => props.active, (active) => { if (active !== undefined) expanded.value
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .work-chevron {
+  .work-chevron,
+  .plan-status-icon,
+  .plan-status-icon svg {
     transition: none;
   }
 }

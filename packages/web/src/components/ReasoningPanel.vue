@@ -82,7 +82,7 @@ function toggle(): void {
 
 <style scoped>
 .work-chevron {
-  transition: transform 200ms cubic-bezier(.32, .72, 0, 1);
+  transition: transform var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .work-chevron.is-open {
   transform: rotate(90deg);
@@ -98,7 +98,7 @@ function toggle(): void {
 }
 .work-fold-enter-active,
 .work-fold-leave-active {
-  transition: opacity 140ms ease, transform 160ms cubic-bezier(.32, .72, 0, 1);
+  transition: opacity var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1)), transform var(--dur-base, 180ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .work-fold-enter-from,
 .work-fold-leave-to {

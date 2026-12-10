@@ -63,7 +63,7 @@ const warning = computed(() => {
       <div class="usage-popover-meter" data-test="usage-meter" role="progressbar"
            :aria-label="t('chat.usage.contextWindow')" :aria-valuenow="progress"
            :aria-valuetext="warning ? `${percent}% · ${warning}` : `${percent}%`">
-        <span :style="{ width: `${progress}%` }" />
+        <span class="usage-popover-meter-fill" :style="{ transform: `scaleX(${progress / 100})` }" />
       </div>
     </div>
     <template v-if="rows.length">
@@ -92,14 +92,14 @@ const warning = computed(() => {
 .usage-summary[data-tone="danger"] { --usage-color: var(--danger); }
 .usage-reading { display: flex; flex-wrap: wrap; justify-content: end; align-items: baseline; gap: .25rem .5rem; }
 .usage-warning { color: var(--usage-color); font-size: .6875rem; }
-.usage-reading strong { color: var(--fg); font-size: .9375rem; }
+.usage-reading strong { color: var(--fg); font-size: .9375rem; font-variant-numeric: tabular-nums; }
 .usage-popover-meter { height: .375rem; overflow: hidden; border-radius: var(--r-pill); background: color-mix(in srgb, var(--fg) 10%, transparent); }
-.usage-popover-meter span { display: block; height: 100%; border-radius: var(--r-pill); background: var(--usage-color); transition: width var(--dur-base) var(--ease), background-color var(--dur-fast) var(--ease); }
-.usage-popover-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.usage-popover-meter-fill { display: block; width: 100%; height: 100%; border-radius: var(--r-pill); background: var(--usage-color); transform-origin: left center; transition: transform var(--dur-sheet, 260ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background-color var(--dur-fast, 140ms) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)); }
+.usage-popover-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; font-variant-numeric: tabular-nums; }
 .usage-popover-row > * { min-width: 0; overflow-wrap: anywhere; }
 .usage-popover-row dt { color: var(--fg-muted); }
 .usage-popover-row dd { margin: 0; }
 .usage-popover-breakdown { display: grid; gap: .125rem; margin: 0; }
 .usage-popover-foot { margin: .5rem 0 0; color: var(--fg-muted); font-size: .6875rem; }
-@media (prefers-reduced-motion: reduce) { .usage-popover-meter span { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .usage-popover-meter-fill { transition: none; } }
 </style>
