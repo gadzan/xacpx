@@ -49,6 +49,12 @@ export {
   officialWave4PluginDefinitions,
 } from "./wave4/index.js";
 export type { OfficialWave4PluginsOptions } from "./wave4/index.js";
+export {
+  COLLAB_BUS_PLUGIN_ID,
+  OFFICIAL_WAVE17_PLUGIN_IDS,
+  officialWave17PluginDefinitions,
+} from "./wave17/index.js";
+export type { OfficialWave17PluginsOptions } from "./wave17/index.js";
 export { terminalPlugin } from "./terminal-plugin.js";
 export type { TerminalPluginOptions } from "./terminal-plugin.js";
 export { workspacesPlugin } from "./workspaces-plugin.js";
