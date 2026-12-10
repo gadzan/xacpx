@@ -31,6 +31,7 @@ import { officialWave4PluginDefinitions } from "./plugins/wave4/index";
 import { officialWave17PluginDefinitions } from "./plugins/wave17/index";
 import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-net/index";
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
+import { officialWave20SeamlessSwitchPluginDefinitions } from "./plugins/wave20-seamless-switch/index";
 import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
@@ -492,6 +493,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           stateDir,
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
         }),
+        ...officialWave20SeamlessSwitchPluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
       ];
       for (const definition of officialPlugins) ctx.plugins.register(definition);
       for (const definition of officialPlugins) {

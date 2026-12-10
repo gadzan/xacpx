@@ -397,6 +397,11 @@ export class TurnScheduler {
         ? nativePolicy.sessionId
         : undefined;
       const permissionOverride = resolveThreadPermissionOverride(recordValue(thread.policy.settings));
+      const annotatedLogicalSessionId = typeof annotations.logicalSessionId === "string" && annotations.logicalSessionId.length > 0
+        && annotations.logicalSessionId.startsWith(`${thread.id}:`)
+        ? annotations.logicalSessionId
+        : undefined;
+      const effectiveSessionId = annotatedLogicalSessionId ?? sessionId;
       return {
         thread, turn: foundTurn, attempt: foundAttempt, runtime, member,
         instanceId: this.normalizeInstance(
@@ -419,7 +424,7 @@ export class TurnScheduler {
           ...(template?.settingsPolicy ? { settingsPolicy: template.settingsPolicy } : {}),
           ...(permissionOverride ?? {}),
           cwd,
-          name: sessionId, logicalSessionId: sessionId,
+          name: effectiveSessionId, logicalSessionId: effectiveSessionId,
           ...(typeof target.model === "string" ? { model: target.model } : member.profile.model ? { model: member.profile.model } : {}),
           ...(typeof target.effort === "string" ? { effort: target.effort } : member.profile.effort ? { effort: member.profile.effort } : {}),
           ...(media.length > 0 ? { media } : {}),
@@ -523,13 +528,20 @@ export class TurnScheduler {
       createdAt: new Date().toISOString(), ...(typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : {}),
     };
   }
-  private async cancelRuntime(info: { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<void> {
+  private async cancelRuntime(info: ExecutionContext | { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string }): Promise<void> {
     if (!this.options.runtime?.cancel) return;
     try {
-      const base = info.memberId ? `${info.thread.id}:${info.memberId}` : info.thread.id;
-      const sessionId = info.thread.clearEpoch > 0 ? `${base}:clear:${info.thread.clearEpoch}` : base;
+      const exec: ExecutionContext | undefined = "input" in info ? info : undefined;
+      const plain = exec ? undefined : (info as { thread: Thread; memberId?: string; profileAgent?: string; driver?: string; cwd?: string });
+      const base = plain?.memberId ? `${info.thread.id}:${plain.memberId}` : info.thread.id;
+      const sessionId = exec?.input.logicalSessionId
+        ? exec.input.logicalSessionId
+        : info.thread.clearEpoch > 0 ? `${base}:clear:${info.thread.clearEpoch}` : base;
+      const profileAgent = exec ? exec.input.agent : plain?.profileAgent;
+      const driver = exec ? exec.input.driver : plain?.driver;
+      const cwd = exec ? exec.input.cwd : plain?.cwd;
       await this.options.runtime.cancel({
-        agent: info.profileAgent ?? "codex", driver: info.driver, cwd: info.cwd ?? process.cwd(),
+        agent: profileAgent ?? "codex", driver, cwd: cwd ?? process.cwd(),
         name: sessionId,
         logicalSessionId: sessionId,
       });
