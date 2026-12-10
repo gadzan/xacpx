@@ -1681,6 +1681,7 @@ export default {
   },
   collab: {
     title: "Collaboration hub",
+    localeHint: "en",
     unavailable: "The collaboration plugin is not enabled on this instance. Enable it to send, delegate, hand off and review across conversations.",
     compose: "New collaboration",
     modeLabel: "Collaboration mode",
@@ -1712,6 +1713,18 @@ export default {
     inbound: "Received",
     outbound: "Sent",
     cancel: "Cancel",
+    runningCount: "running",
+    partialFailure: "{count} of {total} conversations could not be reached; the rest were sent.",
+    review: {
+      approve: "Approve",
+      requestChanges: "Request changes",
+      note: "Optional note",
+      notePlaceholder: "Add a short note, or send as-is…",
+      approvePrompt: "Approved — please proceed.",
+      requestChangesPrompt: "Changes requested — please revise and resend.",
+      finalRound: "Final round — this verdict closes the review.",
+      sent: "Verdict sent.",
+    },
     status: {
       sent: "Sent",
       running: "Running",

@@ -5,8 +5,9 @@ import { createThreadEngine } from "../thread/store";
 import { adapterFor } from "../thread/kind-adapters";
 import CollabHubDrawer from "../components/CollabHubDrawer.vue";
 import BotCapabilitiesSection from "../components/BotCapabilitiesSection.vue";
+import BotEditPanel from "../components/BotEditPanel.vue";
 import ThreadHeader from "../thread/ThreadHeader.vue";
-import { fakeClient, makeThread } from "./thread/helpers";
+import { fakeClient, makeThread, deferred } from "./thread/helpers";
 import { settleConfirm, useConfirmState } from "../lib/use-confirm";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 
@@ -147,6 +148,73 @@ describe("CollabHubDrawer collaboration modes", () => {
     void wrapper;
   });
 
+  it("refreshes successful peers and reports how many fan-out targets failed", async () => {
+    let listCalls = 0;
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        if ((input as { targetThreadId?: string }).targetThreadId === "t-session") throw new Error("peer offline");
+        return { ok: true };
+      },
+      "plugin.collab.list": () => {
+        listCalls += 1;
+        return listCalls === 1 ? { envelopes: [] } : {
+          envelopes: [{
+            id: "r-ok", mode: "delegate", sourceThreadId: "t-self", sourceTitle: "Me",
+            targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "running", summary: "Delivered",
+            correlationId: "c-ok", depth: 0, autoReturn: true, createdAt: "2026-12-04T00:04:00.000Z", updatedAt: "2026-12-04T00:04:00.000Z",
+          }],
+        };
+      },
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship to both");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.delegate")).toHaveLength(2);
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+    expect(byTest("collab-record-r-ok").textContent).toContain("Delivered");
+    expect(byTest("collab-hub-notice").textContent).toContain("1 of 2");
+    expect(document.querySelector('[data-test="collab-hub-error"]')).toBeNull();
+    void wrapper;
+  });
+
+  it("switches modes with ArrowLeft, ArrowRight, Home and End", async () => {
+    const { store } = makeCollabStore();
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    const keydown = (id: string, key: string) => byTest(id).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const active = () => document.querySelector('[role="tab"][tabindex="0"]')?.getAttribute("data-test");
+
+    expect(active()).toBe("collab-mode-message");
+    keydown("collab-mode-message", "ArrowRight");
+    await flushPromises();
+    expect(active()).toBe("collab-mode-delegate");
+    expect(document.activeElement).toBe(byTest("collab-mode-delegate"));
+    keydown("collab-mode-delegate", "ArrowLeft");
+    await flushPromises();
+    expect(active()).toBe("collab-mode-message");
+    keydown("collab-mode-message", "End");
+    await flushPromises();
+    expect(active()).toBe("collab-mode-review");
+    keydown("collab-mode-review", "ArrowRight");
+    await flushPromises();
+    expect(active()).toBe("collab-mode-message");
+    keydown("collab-mode-message", "Home");
+    await flushPromises();
+    expect(active()).toBe("collab-mode-message");
+    void wrapper;
+  });
+
   it("hands off with the recent-message count attached", async () => {
     const { fake, store } = makeCollabStore({
       "plugin.collab.handoff": () => ({ ok: true }),
@@ -263,6 +331,92 @@ describe("CollabHubDrawer activity stream", () => {
     await flushPromises();
     expect(wrapper.emitted("open")).toEqual([[{ instanceId: "i1", threadId: "t-bot" }]]);
     expect(wrapper.emitted("close")).toHaveLength(1);
+  });
+
+  it("sends a review verdict back to the requesting peer", async () => {
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [{
+          id: "rv-1", mode: "review_request", sourceThreadId: "t-bot", sourceTitle: "Ada the Bot",
+          targetThreadId: "t-self", targetTitle: "Me", status: "running", summary: "Please review the release",
+          correlationId: "corr-1", depth: 0, autoReturn: false, round: 1, maxRounds: 3,
+          createdAt: "2026-12-04T00:05:00.000Z", updatedAt: "2026-12-04T00:05:00.000Z",
+        }],
+      }),
+      "plugin.collab.reviewLoop": () => ({ ok: true }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    // One-click approve uses the default approval text and advances the round.
+    await click(byTest("collab-record-approve-rv-1"));
+    await flushPromises();
+    await flushPromises();
+    let call = fake.calls.filter((entry) => entry.name === "plugin.collab.reviewLoop").at(-1)!;
+    expect(call.input).toEqual({
+      instanceId: "i1",
+      sourceThreadId: "t-self",
+      targetThreadId: "t-bot",
+      prompt: "Approved — please proceed.",
+      round: 2,
+      maxRounds: 3,
+      verdict: "approve",
+      correlationId: "corr-1",
+      parentEnvelopeId: "rv-1",
+    });
+
+    // A short note replaces the default text for a change request.
+    await setText(byTest("collab-record-note-rv-1") as HTMLInputElement, "Please tighten the rollout note");
+    await click(byTest("collab-record-request-changes-rv-1"));
+    await flushPromises();
+    await flushPromises();
+    call = fake.calls.filter((entry) => entry.name === "plugin.collab.reviewLoop").at(-1)!;
+    expect(call.input).toMatchObject({
+      prompt: "Please tighten the rollout note",
+      verdict: "request_changes",
+      round: 2,
+      parentEnvelopeId: "rv-1",
+    });
+    void wrapper;
+  });
+
+  it("marks a review request at its final round as a closing verdict", async () => {
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [{
+          id: "rv-final", mode: "review_request", sourceThreadId: "t-bot", sourceTitle: "Ada the Bot",
+          targetThreadId: "t-self", targetTitle: "Me", status: "running", summary: "Final check",
+          correlationId: "corr-final", depth: 0, autoReturn: false, round: 3, maxRounds: 3,
+          createdAt: "2026-12-04T00:06:00.000Z", updatedAt: "2026-12-04T00:06:00.000Z",
+        }],
+      }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    expect(byTest("collab-review-final").textContent).toContain("Final round");
+    void wrapper;
+  });
+
+  it("does not offer verdict buttons on outbound review records", async () => {
+    const { store } = makeCollabStore({
+      "plugin.collab.list": () => ({
+        envelopes: [{
+          id: "rv-out", mode: "review_request", sourceThreadId: "t-self", sourceTitle: "Me",
+          targetThreadId: "t-bot", targetTitle: "Ada the Bot", status: "running", summary: "Reviewing you",
+          correlationId: "corr-out", depth: 0, autoReturn: false, round: 1, maxRounds: 3,
+          createdAt: "2026-12-04T00:07:00.000Z", updatedAt: "2026-12-04T00:07:00.000Z",
+        }],
+      }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    expect(document.querySelector('[data-test="collab-record-approve-rv-out"]')).toBeNull();
+    void wrapper;
   });
 
   it("cancels a running collaboration", async () => {
@@ -593,6 +747,46 @@ describe("BotCapabilitiesSection", () => {
       enabled: true,
     });
     expect(call!.input).not.toHaveProperty("text");
+  });
+
+  it("waits for a slow capability write when the Bot settings panel leaves Automations", async () => {
+    const write = deferred<{ ok: true }>();
+    let resolveWrite!: () => void;
+    const writeStarted = new Promise<void>((resolve) => { resolveWrite = resolve; });
+    const { store } = makeCapsStore({
+      "plugin.scheduler.list": () => ({ jobs: [] }),
+      "plugin.bot_caps.todos.upsert": () => { resolveWrite(); return write.promise; },
+    });
+    const bot = makeThread({ id: "t-self", kind: "direct", title: "Ada the Bot", profileId: "pf-1", workspaceId: "w1", settings: {} });
+    store.ensurePane(scope);
+    store.pane(scope)!.thread = bot;
+    const panel = mount(BotEditPanel, {
+      props: { scope, store, thread: bot },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await flushPromises();
+
+    await panel.get('[data-test="bot-settings-nav-automations"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(panel.find('[data-test="bot-capabilities"]').exists()).toBe(true);
+
+    const status = panel.get('[data-test="bot-capability-todo-status-todo-1"]');
+    void status.setValue("done");
+    await writeStarted;
+    await flushPromises();
+
+    const leaving = panel.get('[data-test="bot-settings-back"]').trigger("click");
+    await Promise.resolve();
+    // Still on Automations: canLeave is waiting for the in-flight todo write.
+    expect(panel.find('[data-test="bot-settings-nav-automations"]').exists()).toBe(false);
+    write.resolve({ ok: true });
+    await leaving;
+    await flushPromises();
+    await flushPromises();
+    expect(panel.find('[data-test="bot-settings-nav-automations"]').exists()).toBe(true);
+    panel.unmount();
   });
 
   it("degrades quietly when the bot_caps plugin is missing", async () => {
