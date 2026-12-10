@@ -1974,6 +1974,7 @@ onBeforeUnmount(() => {
   .thread-composer-surface,
   .thread-composer-actions,
   .thread-composer-text,
+  .thread-composer-text.is-animating,
   .thread-composer-resize,
   .thread-composer-icon-button,
   .thread-composer-stop-all,
@@ -1998,11 +1999,6 @@ onBeforeUnmount(() => {
   .thread-composer-attach-icon,
   .thread-composer-send-icon {
     transition: none;
-  }
-  .thread-composer-attach-icon.is-hidden,
-  .thread-composer-send:not(.can-send) .thread-composer-send-icon {
-    opacity: 1;
-    transform: none;
   }
 }
 @keyframes composer-spin {

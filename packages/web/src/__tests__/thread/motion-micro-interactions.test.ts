@@ -43,6 +43,133 @@ function compiledCss(source: string): string {
   return compileStyle({ source: style.content, filename: "x.vue", id: "data-v-test", scoped: true }).code;
 }
 
+interface CssRule {
+  selectors: string[];
+  /** `animation` / `transition` values declared by this rule, trimmed. */
+  motion: Partial<Record<"animation" | "transition", string>>;
+}
+
+/** Split a compiled stylesheet into flat selector/declaration rules, descending into @media blocks. */
+function cssRules(css: string): CssRule[] {
+  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules: CssRule[] = [];
+  const walk = (chunk: string) => {
+    let i = 0;
+    while (i < chunk.length) {
+      const open = chunk.indexOf("{", i);
+      if (open === -1) return;
+      const prelude = chunk.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < chunk.length && depth > 0) {
+        if (chunk[j] === "{") depth += 1;
+        else if (chunk[j] === "}") depth -= 1;
+        j += 1;
+      }
+      const body = chunk.slice(open + 1, j - 1);
+      if (prelude.startsWith("@media")) {
+        walk(body);
+      } else if (prelude && !prelude.startsWith("@")) {
+        const motion: CssRule["motion"] = {};
+        for (const declaration of body.split(";")) {
+          const colon = declaration.indexOf(":");
+          if (colon === -1) continue;
+          const property = declaration.slice(0, colon).trim();
+          if (property === "animation" || property === "transition") {
+            motion[property] = declaration.slice(colon + 1).trim();
+          }
+        }
+        if (motion.animation !== undefined || motion.transition !== undefined) {
+          rules.push({ selectors: prelude.split(",").map((selector) => selector.trim()), motion });
+        }
+      }
+      i = j;
+    }
+  };
+  walk(withoutComments);
+  return rules;
+}
+
+/** CSS specificity (a, b, c) of one selector, ignoring the injected scoped attribute. */
+function specificity(selector: string): [number, number, number] {
+  let rest = selector.replace(/\[data-v-[^\]]+\]/g, "");
+  const count = (pattern: RegExp) => (rest.match(pattern) ?? []).length;
+  const ids = count(/#[\w-]+/g);
+  const classes = count(/\.[\w-]+/g);
+  rest = rest.replace(/#[\w-]+|\.[\w-]+/g, "");
+  const attributes = count(/\[[^\]]+\]/g);
+  const pseudoClasses = count(/:(?!:)[\w-]+/g);
+  rest = rest.replace(/\[[^\]]+\]|:(?!:)[\w-]+(?:\([^)]*\))?/g, "");
+  const pseudoElements = count(/::[\w-]+/g);
+  rest = rest.replace(/::[\w-]+/g, " ");
+  const elements = rest.split(/[\s>+~*]+/).filter(Boolean).length;
+  return [ids, classes + attributes + pseudoClasses, elements + pseudoElements];
+}
+
+function compareSpecificity(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+/** The rightmost compound of a selector — the element it actually styles. */
+function finalCompound(selector: string): string {
+  return selector
+    .replace(/\[data-v-[^\]]+\]/g, "")
+    .split(/\s*[>+~]\s*|\s+/)
+    .filter(Boolean)
+    .at(-1) ?? "";
+}
+
+/**
+ * True when every element the reduced selector can match is also matched by the
+ * base selector: same final compound, and every ancestor compound of the base
+ * present in the reduced selector. A reduced selector with *extra* ancestors
+ * still matches a subset, so coverage is safe; one with fewer is not.
+ */
+function selectorCovers(base: string, reduced: string): boolean {
+  const strip = (value: string) => value.replace(/\[data-v-[^\]]+\]/g, "");
+  const compoundsOf = (value: string) => strip(value).split(/\s*[>+~]\s*|\s+/).filter(Boolean);
+  const baseCompounds = compoundsOf(base);
+  const reducedCompounds = compoundsOf(reduced);
+  if (baseCompounds.at(-1) !== reducedCompounds.at(-1)) return false;
+  const reducedAncestors = new Set(reducedCompounds.slice(0, -1));
+  return baseCompounds.slice(0, -1).every((compound) => reducedAncestors.has(compound));
+}
+
+/**
+ * Every selector that starts motion must be switched off by a reduce rule that
+ * (a) wins the cascade — specificity no lower than the base selector — and
+ * (b) actually reaches the same elements. Stopping at ≥ specificity alone would
+ * pass a *different* selector of equal weight, so both halves are required.
+ */
+function uncoveredMotion(css: string): string[] {
+  const rules = cssRules(css);
+  const guardStart = css.indexOf("@media (prefers-reduced-motion: reduce)");
+  const guards = cssRules(css.slice(guardStart === -1 ? css.length : guardStart));
+  // A reduce rule may keep a bare opacity fade (ToastHost's whole strategy):
+  // `transition: opacity … linear` moves no geometry, so it is not motion to guard.
+  const neutralised = (value: string | undefined) =>
+    value === undefined || value === "none" || /^opacity\b/.test(value);
+  const uncovered: string[] = [];
+  for (const rule of rules) {
+    const declared = (Object.keys(rule.motion) as Array<keyof CssRule["motion"]>)
+      .filter((property) => rule.motion[property] !== undefined && rule.motion[property] !== "none");
+    if (!declared.length) continue;
+    for (const selector of rule.selectors) {
+      const baseSpecificity = specificity(selector);
+      const covered = guards.some((guard) =>
+        declared.every((property) => neutralised(guard.motion[property]))
+        && guard.selectors.some((candidate) =>
+          compareSpecificity(specificity(candidate), baseSpecificity) >= 0
+          && selectorCovers(selector, candidate)));
+      if (!covered) uncovered.push(`${selector} (${declared.join(", ")})`);
+    }
+  }
+  return uncovered;
+}
+
 beforeEach(() => { setActivePinia(createPinia()); });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -93,6 +220,20 @@ describe("reduced motion really wins the cascade", () => {
       expect(tail, `${name} tail`).not.toContain("animation:");
       expect(tail, `${name} tail`).not.toContain("transition:");
     }
+  });
+
+  it("covers every animated selector with a reduce rule of equal or higher specificity", () => {
+    for (const { name, source } of COMPONENTS) {
+      const uncovered = uncoveredMotion(compiledCss(source));
+      expect(uncovered, `${name}: motion still reachable under reduced motion`).toEqual([]);
+    }
+  });
+
+  it("keeps the textarea height guard at equal specificity (the P1 regression)", () => {
+    const source = COMPONENTS.find((component) => component.name === "ThreadComposer.vue")!.source;
+    expect(source).toContain(".thread-composer-text.is-animating,");
+    const uncovered = uncoveredMotion(compiledCss(source));
+    expect(uncovered.some((entry) => entry.startsWith(".thread-composer-text.is-animating"))).toBe(false);
   });
 
   it("keeps the guard last in the source too, after every max-width block", () => {
