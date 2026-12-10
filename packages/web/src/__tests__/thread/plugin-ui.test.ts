@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
-import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
+import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, resetSharedPluginUIHostForTests, type WebPluginManifest, type WorkbenchUI } from "../../thread/plugin-ui";
 import PluginSlot from "../../thread/PluginSlot.vue";
 import ThreadPane from "../../thread/ThreadPane.vue";
 import { createThreadEngine } from "../../thread/store";
@@ -38,19 +38,103 @@ function setup(loadModule: (url: string) => Promise<{ activate?: (ui: WorkbenchU
 const state = { safeMode: false, activeScope: null, activeView: null, locale: "en", theme: "dark" as const };
 
 afterEach(() => {
+  resetSharedPluginUIHostForTests();
   document.querySelectorAll('style[data-xacpx-plugin], link[data-xacpx-plugin]').forEach((el) => el.remove());
 });
 
 describe("PluginUIHost", () => {
   it("ensureSharedPluginUIHost returns one instance with and without a store", () => {
     const fakeA = fakeClient({});
-    const shared = ensureSharedPluginUIHost({ store: createThreadEngine(fakeA.client) });
-    const sharedAgain = ensureSharedPluginUIHost();
+    const appHost = ensureSharedPluginUIHost({ store: createThreadEngine(fakeA.client) });
+    const later = ensureSharedPluginUIHost();
+    const shellStore = createThreadEngine(fakeA.client);
+    const shellState = () => ({ safeMode: false, activeScope: { instanceId: "i1", threadId: "t1" }, activeView: null, locale: "zh", theme: "dark" as const });
+    let disabled: string | null = null;
+    const bound = ensureSharedPluginUIHost({ store: shellStore, getState: shellState, onDisable: async (id) => { disabled = id; } });
+    expect(later).toBe(appHost);
+    expect(bound).toBe(appHost);
+    expect(appHost.getState().locale).toBe("zh");
+    expect(appHost.getState().activeScope).toEqual({ instanceId: "i1", threadId: "t1" });
+    void appHost.disable("plugin-x");
+    expect(disabled).toBe("plugin-x");
     const local = ensureSharedPluginUIHost({ store: createThreadEngine(fakeA.client), local: true });
-    expect(sharedAgain).toBe(shared);
-    expect(local).not.toBe(shared);
-    shared.dispose();
+    expect(local).not.toBe(appHost);
+    appHost.dispose();
     local.dispose();
+  });
+
+  it("keeps a third-party settings section visible through the shared host without double activation", async () => {
+    const { host } = setup(async () => ({ activate() {} }));
+    const shared = ensureSharedPluginUIHost({ store: createThreadEngine(fakeClient({}).client) });
+    let activations = 0;
+    const activate = (ui: WorkbenchUI) => {
+      activations += 1;
+      ui.registerSettingsSection({
+        id: "third-party-machines",
+        group: "machines",
+        label: "Third party machines",
+        render: (el) => { el.textContent = "third party machines"; },
+      });
+    };
+    await shared.syncBuiltInPlugins([{ id: "third-party-ui", name: "Third party", activate }]);
+    await shared.syncBuiltInPlugins([{ id: "third-party-ui", name: "Third party", activate }]);
+    expect(activations).toBe(1);
+    const visible = shared.visibleSettingsSections("machines", shared.getState());
+    expect(visible.map((section) => section.id)).toEqual(["third-party-machines"]);
+    const el = document.createElement("div");
+    const stop = shared.renderSettingsSection(visible[0]!, el, { state: shared.getState() });
+    expect(el.textContent).toContain("third party machines");
+    stop();
+    shared.dispose();
+    host.dispose();
+  });
+
+  it("keeps builtin machine cards across refresh() and sync([])", async () => {
+    const { host } = setup(async () => ({ activate() {} }));
+    const shared = ensureSharedPluginUIHost({ store: createThreadEngine(fakeClient({
+      "plugins.list": () => ({ plugins: [] }),
+      "plugin.market.catalog": () => ({ plugins: [] }),
+    }).client) });
+    await shared.syncBuiltInPlugins([
+      { id: "xacpx.agent-net-ui", name: "Agent Net", activate: (ui) => ui.registerSettingsSection({ id: "agent-net", group: "machines", label: "Agent Net", render: (el) => { el.textContent = "agent net"; } }) },
+      { id: "xacpx.remote-control-ui", name: "Remote control", activate: (ui) => ui.registerSettingsSection({ id: "remote-control", group: "machines", label: "Remote control", render: (el) => { el.textContent = "remote control"; } }) },
+    ]);
+    const machineIds = () => shared.visibleSettingsSections("machines", shared.getState()).map((section) => section.id).sort();
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+
+    await shared.refresh();
+    await flushPromises();
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+
+    await shared.sync([]);
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+
+    await shared.sync([manifest()]);
+    await flushPromises();
+    expect(shared.visibleSettingsSections("machines", shared.getState()).map((section) => section.id).sort()).toEqual(["agent-net", "remote-control"]);
+    const revision = shared.revision.value;
+    await shared.sync([]);
+    expect(shared.revision.value).toBe(revision);
+    expect(machineIds()).toEqual(["agent-net", "remote-control"]);
+    const afterClear = shared.revision.value;
+    await shared.sync([]);
+    expect(shared.revision.value).toBe(afterClear);
+    shared.dispose();
+    host.dispose();
+  });
+
+  it("binds safeMode after construction so rescue-mode gates take effect", async () => {
+    const loadModule = vi.fn(async () => ({ activate() {} }));
+    const { store } = setup(loadModule);
+    const host = ensureSharedPluginUIHost({ store });
+    expect(host.safeMode).toBe(false);
+    host.bindOptions({ safeMode: true });
+    expect(host.safeMode).toBe(true);
+    host.bindOptions({});
+    expect(host.safeMode).toBe(true);
+    await host.refresh();
+    expect(loadModule).not.toHaveBeenCalled();
+    host.dispose();
   });
 
   it("caps the toast queue and always clears a toast whose action throws", () => {

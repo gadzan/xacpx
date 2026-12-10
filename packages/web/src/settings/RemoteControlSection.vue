@@ -70,9 +70,20 @@ const auditOpen = ref(false);
 const auditEntries = ref<AuditEntry[]>([]);
 const auditLoading = ref(false);
 const waking = ref(false);
-const wolMac = ref("");
-const wolError = ref("");
 const MAC_PATTERN = /^([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$/;
+const WOL_MAC_STORAGE_KEY = "xacpx.remoteControl.wolMac";
+
+function readStoredMac(): string {
+  try {
+    const stored = localStorage.getItem(WOL_MAC_STORAGE_KEY) ?? "";
+    return MAC_PATTERN.test(stored.trim()) ? stored.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+const wolMac = ref(readStoredMac());
+const wolError = ref("");
 
 let disposed = false;
 let epoch = 0;
@@ -187,6 +198,7 @@ async function wake(): Promise<void> {
   try {
     await props.rpc("plugin.remote_ctrl.wol.wake", { instanceId: instanceId.value, mac });
     if (disposed || current !== epoch) return;
+    try { localStorage.setItem(WOL_MAC_STORAGE_KEY, mac); } catch { /* ignore */ }
     notice.value = t("remoteControl.wakeSent");
   } catch (cause) {
     if (disposed || current !== epoch) return;

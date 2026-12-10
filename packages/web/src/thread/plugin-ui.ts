@@ -190,15 +190,23 @@ export interface PluginUIHostOptions {
   onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
 }
 
+export interface PluginUIHostBindOptions {
+  store?: ThreadEngine;
+  safeMode?: boolean;
+  getState?: () => WorkbenchState;
+  onDisable?: (pluginId: string) => void | Promise<void>;
+  onRepair?: (pluginId: string, error: unknown) => void | Promise<void>;
+}
+
 export const PLUGIN_UI_HOST_KEY = Symbol("xacpx-plugin-ui-host");
 
 let sharedPluginUIHost: PluginUIHost | null = null;
 
 /**
- * The one host for the whole app. Production entry points call this without
- * a store and always receive the same instance; a later caller that brings
- * an engine binds it to that instance. Test mounts that inject a store get
- * an isolated host so per-test plugin state cannot leak between cases.
+ * The one host for the whole app. Every production entry point receives
+ * this same instance; a later caller binds its engine/state callbacks onto
+ * it through `bindOptions` rather than constructing a second host. The
+ * `local` escape hatch exists only for isolated unit mounts.
  */
 export function ensureSharedPluginUIHost(options?: {
   store?: ThreadEngine;
@@ -218,7 +226,7 @@ export function ensureSharedPluginUIHost(options?: {
     });
   }
   if (sharedPluginUIHost) {
-    if (options?.store) (sharedPluginUIHost as unknown as { store: ThreadEngine }).store = options.store;
+    sharedPluginUIHost.bindOptions(options);
     return sharedPluginUIHost;
   }
   sharedPluginUIHost = new PluginUIHost({
@@ -229,6 +237,12 @@ export function ensureSharedPluginUIHost(options?: {
     onRepair: options?.onRepair,
   });
   return sharedPluginUIHost;
+}
+
+/** Test-only seam: drop the shared instance so suites cannot leak into each other. */
+export function resetSharedPluginUIHostForTests(): void {
+  sharedPluginUIHost?.dispose();
+  sharedPluginUIHost = null;
 }
 
 function errorText(error: unknown): string {
@@ -277,13 +291,13 @@ export class PluginUIHost {
   readonly kindRegistry = new KindRegistry();
   readonly completionRegistry = new CompletionRegistry();
   readonly creatableKinds = computed(() => this.kindRegistry.creatableKinds());
-  readonly safeMode: boolean;
+  safeMode: boolean;
 
-  private readonly store: ThreadEngine;
-  private readonly stateGetter: () => WorkbenchState;
+  private store: ThreadEngine;
+  private stateGetter: () => WorkbenchState;
   private readonly loadModule: NonNullable<PluginUIHostOptions["loadModule"]>;
-  private readonly onDisable?: PluginUIHostOptions["onDisable"];
-  private readonly onRepair?: PluginUIHostOptions["onRepair"];
+  private onDisable?: PluginUIHostOptions["onDisable"];
+  private onRepair?: PluginUIHostOptions["onRepair"];
   private readonly active = new Map<string, ActivePlugin>();
   private readonly channels = new Map<string, Registration[]>();
   private readonly timelineCards: TimelineCardRecord[] = [];
@@ -306,6 +320,21 @@ export class PluginUIHost {
     this.loadModule = options.loadModule ?? ((url) => import(/* @vite-ignore */ url));
     this.onDisable = options.onDisable;
     this.onRepair = options.onRepair;
+  }
+
+  /**
+   * Bind late-arriving production wiring onto the shared instance. Only
+   * supplied fields change; `loadModule` stays construction-time.
+   * `safeMode` changes only when explicitly passed, so a caller that
+   * omits it can never accidentally leave rescue mode.
+   */
+  bindOptions(options: PluginUIHostBindOptions = {}): void {
+    if (options.store) this.store = options.store;
+    // Explicit-value only: omitting safeMode must never clear rescue mode.
+    if (options.safeMode !== undefined) this.safeMode = options.safeMode;
+    if (options.getState) this.stateGetter = options.getState;
+    if (options.onDisable) this.onDisable = options.onDisable;
+    if (options.onRepair) this.onRepair = options.onRepair;
   }
 
   getState(): WorkbenchState {
@@ -358,11 +387,16 @@ export class PluginUIHost {
     if (this.safeMode) return;
     const enabled = new Map(plugins.filter((plugin) => plugin.enabled).map((plugin) => [plugin.id, plugin]));
     const webEnabled = new Map([...enabled].filter(([, manifest]) => Boolean(manifest.webAssetUrl)));
-    const unchanged = webEnabled.size === this.active.size
+    const remoteActiveCount = [...this.active.values()].filter((record) => !record.manifest.builtinUi).length;
+    const unchanged = webEnabled.size === remoteActiveCount
       && [...webEnabled].every(([id, manifest]) => this.active.get(id)?.signature === this.signature(manifest));
     if (unchanged) return;
 
     for (const [id, record] of this.active) {
+      // Built-in UI records are owned by syncBuiltInPlugins, never by the
+      // remote plugin catalog: a refresh (or an authGate sync([])) must not
+      // wipe the machine settings cards.
+      if (record.manifest.builtinUi) continue;
       const next = enabled.get(id);
       const signature = next ? this.signature(next) : "";
       if (!next || signature !== record.signature) this.deactivate(id);

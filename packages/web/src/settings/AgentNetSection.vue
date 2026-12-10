@@ -107,14 +107,13 @@ async function load(): Promise<void> {
     status.value = nextStatus?.status ?? (nextStatus && typeof nextStatus === "object" ? (nextStatus as AgentNetStatus) : null);
     peers.value = Array.isArray(nextPeers?.peers) ? nextPeers.peers : [];
     invitations.value = Array.isArray(nextInvitations?.invitations) ? nextInvitations.invitations : [];
-    pathPreference.value = status.value?.defaultPathPreference ?? "auto";
     unavailable.value = false;
     if (!messagePeerId.value) messagePeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
     if (!pathPeerId.value || !peers.value.some((peer) => peer.instanceId === pathPeerId.value)) {
       pathPeerId.value = peers.value.find((peer) => peer.online)?.instanceId ?? peers.value[0]?.instanceId ?? "";
     }
     const pathPeer = peers.value.find((peer) => peer.instanceId === pathPeerId.value);
-    if (pathPeer?.preferredPath) pathPreference.value = pathPeer.preferredPath;
+    pathPreference.value = pathPeer?.preferredPath ?? "auto";
   } catch (cause) {
     if (disposed || current !== epoch) return;
     peers.value = [];
@@ -136,6 +135,9 @@ async function probe(peer: AgentNetPeer): Promise<void> {
     await props.rpc("plugin.agent_net.peers.probe", { instanceId: instanceId.value, peerInstanceId: peer.instanceId });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.probed", { name: peer.name || peer.instanceId });
+    // load() bumps epoch, so reset busy before it — the finally guard would
+    // otherwise never match and the button stays disabled forever.
+    probingId.value = "";
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -160,6 +162,7 @@ async function savePathPreference(): Promise<void> {
     });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.pathSaved");
+    pathSaving.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -189,6 +192,7 @@ async function createInvitation(): Promise<void> {
     const code = result?.invitation ? visibleInvitationCode(result.invitation) : result?.code || result?.token || "";
     if (code) lastInvitationCode.value = code;
     notice.value = t("agentNet.invitationCreated");
+    creatingInvitation.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -233,6 +237,7 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
     if (disposed || current !== epoch) return;
     if (lastInvitationCode.value && visibleInvitationCode(invitation) === lastInvitationCode.value) lastInvitationCode.value = "";
     notice.value = t("agentNet.invitationRevoked");
+    revokingId.value = "";
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -267,6 +272,13 @@ async function sendMessage(): Promise<void> {
   }
 }
 
+watch(pathPeerId, (peerId) => {
+  const peer = peers.value.find((entry) => entry.instanceId === peerId);
+  // A peer without its own preference falls back to auto, never to the
+  // read-only global default.
+  pathPreference.value = peer?.preferredPath ?? "auto";
+});
+
 watch(instanceId, () => { void load(); }, { immediate: true });
 onBeforeUnmount(() => { disposed = true; epoch += 1; });
 </script>
@@ -292,7 +304,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
       <div class="agent-net-stats" data-test="agent-net-stats">
         <span><strong>{{ onlinePeers }}</strong> {{ t("agentNet.online") }}</span>
         <span><strong>{{ peers.length }}</strong> {{ t("agentNet.total") }}</span>
-        <span>{{ pathBadge(status?.defaultPathPreference ?? pathPreference) }}</span>
+        <span>{{ t("agentNet.globalDefaultPath") }}: {{ pathBadge(status?.defaultPathPreference) }}</span>
       </div>
 
       <ul v-if="sortedPeers.length" class="agent-net-peers" data-test="agent-net-peers">
@@ -326,7 +338,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
           </select>
         </label>
         <label class="agent-net-field">
-          <span>{{ t("agentNet.defaultPath") }}</span>
+          <span>{{ t("agentNet.peerPath") }}</span>
           <select v-model="pathPreference" data-test="agent-net-path-preference" :disabled="pathSaving || !pathPeerId">
             <option value="auto">{{ t("agentNet.pathAuto") }}</option>
             <option value="direct-lan">{{ t("agentNet.pathLan") }}</option>

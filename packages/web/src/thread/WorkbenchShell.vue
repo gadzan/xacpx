@@ -441,7 +441,6 @@ const workbenchContext = computed(() => ({
 }));
 const pluginHost: PluginUIHost = ensureSharedPluginUIHost({
   store,
-  local: true,
   safeMode,
   getState: () => workbenchState.value,
   onDisable: disablePlugin,
@@ -1182,7 +1181,7 @@ onBeforeUnmount(() => {
   viewCleanup?.();
   drawerCleanup?.();
   rootCleanup?.();
-  pluginHost.dispose();
+  // The shared host outlives this surface: /settings mounts on the same instance.
 });
 </script>
 

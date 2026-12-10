@@ -6,7 +6,7 @@ import RemoteControlSection from "../settings/RemoteControlSection.vue";
 import { machineSettingsActivations } from "../settings/machine-settings";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient } from "./thread/helpers";
-import { PluginUIHost, ensureSharedPluginUIHost } from "../thread/plugin-ui";
+import { PluginUIHost, ensureSharedPluginUIHost, resetSharedPluginUIHostForTests } from "../thread/plugin-ui";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 
@@ -21,6 +21,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetSharedPluginUIHostForTests();
   vi.useRealTimers();
   document.body.innerHTML = "";
 });
@@ -73,6 +74,11 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.peers.probe",
       input: { instanceId: "i1", peerInstanceId: "peer-mac" },
     }));
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.peers.probe")).toHaveLength(2);
 
     await wrapper.get('[data-test="agent-net-path-preference"]').setValue("relay");
     await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
@@ -82,6 +88,55 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.peers.upsert",
       input: { instanceId: "i1", peerInstanceId: "peer-mac", preferredPath: "relay" },
     }));
+    expect((wrapper.get('[data-test="agent-net-save-path"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect((wrapper.get('[data-test="agent-net-path-preference"]').element as HTMLSelectElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.peers.upsert")).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("refreshes the editable path when the selected peer changes", async () => {
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 2, totalPeers: 3, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-a", name: "Peer A", online: true, platform: "macOS", preferredPath: "relay", activePath: "relay", latencyMs: 10 },
+          { instanceId: "peer-b", name: "Peer B", online: true, platform: "Linux", preferredPath: "direct-lan", activePath: "direct-lan", latencyMs: 4 },
+          { instanceId: "peer-c", name: "Peer C", online: false, platform: "Windows", activePath: "auto", latencyMs: null },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      "plugin.agent_net.peers.upsert": () => ({ ok: true }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
+    await flushPromises();
+    await flushPromises();
+
+    const peerSelect = wrapper.get('[data-test="agent-net-path-peer"]');
+    const pathSelect = wrapper.get('[data-test="agent-net-path-preference"]');
+    const choosePeer = async (id: string) => {
+      const select = peerSelect.element as HTMLSelectElement;
+      select.value = id;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await flushPromises();
+    };
+    await choosePeer("peer-a");
+    expect((pathSelect.element as HTMLSelectElement).value).toBe("relay");
+
+    await choosePeer("peer-b");
+    expect((pathSelect.element as HTMLSelectElement).value).toBe("direct-lan");
+    await wrapper.get('[data-test="agent-net-save-path"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls).toContainEqual(expect.objectContaining({
+      name: "plugin.agent_net.peers.upsert",
+      input: { instanceId: "i1", peerInstanceId: "peer-b", preferredPath: "direct-lan" },
+    }));
+
+    await choosePeer("peer-c");
+    expect((pathSelect.element as HTMLSelectElement).value).toBe("auto");
     wrapper.unmount();
   });
 
@@ -106,6 +161,11 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.invitations.create",
       input: { instanceId: "i1", scope: "message" },
     }));
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.agent_net.invitations.create")).toHaveLength(2);
 
     await wrapper.get('[data-test="agent-net-copy-latest"]').trigger("click");
     await flushPromises();
@@ -118,6 +178,7 @@ describe("AgentNetSection", () => {
       name: "plugin.agent_net.invitations.revoke",
       input: { instanceId: "i1", invitationId: "inv-1" },
     }));
+    expect((wrapper.findAll('[data-test^="agent-net-revoke-"]')[0]!.element as HTMLButtonElement).disabled).toBe(false);
 
     await wrapper.get('[data-test="agent-net-message-text"]').setValue("Hello from settings");
     await wrapper.get('[data-test="agent-net-message-form"]').trigger("submit");
@@ -231,15 +292,24 @@ describe("RemoteControlSection", () => {
       name: "plugin.remote_ctrl.wol.wake",
       input: { instanceId: "i1", mac: "AA:BB:CC:DD:EE:FF" },
     }));
+    expect(localStorage.getItem("xacpx.remoteControl.wolMac")).toBe("AA:BB:CC:DD:EE:FF");
     wrapper.unmount();
+
+    const reopened = mount(RemoteControlSection, { props: { rpc: store.rpc, workbenchState: { safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" } } });
+    await flushPromises();
+    await flushPromises();
+    expect((reopened.get('[data-test="remote-control-wol-mac"]').element as HTMLInputElement).value).toBe("AA:BB:CC:DD:EE:FF");
+    reopened.unmount();
   });
 
   it("reuses the shared plugin host instance with and without an injected store", async () => {
     const first = makeStore({});
-    const shared = ensureSharedPluginUIHost({ store: first.store });
-    const again = ensureSharedPluginUIHost();
-    expect(again).toBe(shared);
-    shared.dispose();
+    const appHost = ensureSharedPluginUIHost({ store: first.store });
+    const shellStore = makeStore({}).store;
+    const bound = ensureSharedPluginUIHost({ store: shellStore, getState: () => ({ safeMode: false, activeScope: scope, activeView: null, locale: "en", theme: "light" }) });
+    expect(bound).toBe(appHost);
+    expect(appHost.getState().activeScope).toEqual(scope);
+    appHost.dispose();
   });
 
   it("degrades quietly when the remote control plugin is missing", async () => {
