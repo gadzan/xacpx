@@ -11,6 +11,13 @@ async function boot(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-row-t1")).toBeAttached();
 }
 
+/** On desktop the topbar keeps only what the reader needs right now; the rest is in ···. */
+async function openMore(page: Page): Promise<void> {
+  if (isMobile()) return;
+  await page.getByTestId("workbench-more-toggle").click();
+  await expect(page.getByTestId("workbench-more-menu")).toBeVisible();
+}
+
 async function showSidebar(page: Page): Promise<void> {
   if (!isMobile()) return;
   const sidebar = page.getByTestId("workbench-sidebar-host");
@@ -222,6 +229,7 @@ test("opens the real desktop surface and requests a stream", async ({ page, hub 
   await boot(page);
   await openThread(page, "t1");
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-tool-desktop").click();
   await expect(page.getByTestId("workbench-tool-panel-desktop")).toBeVisible();
   await expect(page.getByTestId("thread-desktop")).toBeVisible();
@@ -231,6 +239,7 @@ test("opens the real desktop surface and requests a stream", async ({ page, hub 
 test("toggles a plugin from the workbench drawer", async ({ page, hub }) => {
   await boot(page);
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await expect(page.getByTestId("plugin-card-echo")).toBeVisible();
   await page.getByTestId("plugin-toggle-echo").click();
@@ -255,6 +264,7 @@ test("hot-loads, reloads, and uninstalls a Web UI plugin without residue", async
     await expect(page.getByTestId("mobile-session-bar")).toHaveClass(/is-home/);
   }
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugin-reload-web").click();
   await expect(page.getByTestId("plugin-topbar")).toHaveText("Plugin v2");
@@ -301,6 +311,7 @@ test("enters safe mode from an in-page query change and survives query cleanup",
 test("installs marketplace and local plugins and starts the Agent-guided flow", async ({ page, hub }) => {
   await boot(page);
   await openMobileActions(page);
+  await openMore(page);
   await page.getByTestId("workbench-plugins-toggle").click();
   await page.getByTestId("plugins-tab-market").click();
   await page.getByTestId("market-install-official").click();

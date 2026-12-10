@@ -70,6 +70,13 @@ async function mountShell(options: { slots?: Record<string, string>; attachTo?: 
   return { fake, store, wrapper };
 }
 
+/** Tools that are not needed every second live one level down in ···. */
+async function openMore(wrapper: Awaited<ReturnType<typeof mountShell>>["wrapper"]): Promise<void> {
+  await wrapper.get('[data-test="workbench-more-toggle"]').trigger("click");
+  await flushPromises();
+  expect(wrapper.find('[data-test="workbench-more-menu"]').exists()).toBe(true);
+}
+
 afterEach(() => {
   i18n.global.locale.value = "en";
   localStorage.removeItem("relay-locale");
@@ -229,6 +236,7 @@ describe("WorkbenchShell", () => {
     await wrapper.get('[data-test="workbench-sidebar-toggle"]').trigger("click");
     expect(wrapper.get(".workbench-shell").classes()).toContain("sidebar-collapsed");
 
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-plugins-toggle"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="workbench-plugins"]').exists()).toBe(true);
@@ -245,6 +253,7 @@ describe("WorkbenchShell", () => {
 
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-tool-panel-terminal"]').text()).toContain("terminal surface");
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
     expect(wrapper.get('[data-test="workbench-tool-panel-desktop"]').text()).toContain("desktop surface");
   });
@@ -280,6 +289,7 @@ describe("WorkbenchShell", () => {
     await flushPromises();
     expect(wrapper.find('[data-test="thread-terminal"]').exists()).toBe(true);
 
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
@@ -298,6 +308,7 @@ describe("WorkbenchShell", () => {
     await flushPromises();
     expect(fake.tokens).toEqual(["relay-token"]);
 
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-language-toggle"]').trigger("click");
     expect(wrapper.emitted("locale-change")?.at(-1)).toEqual(["zh"]);
   });
@@ -428,14 +439,17 @@ describe("WorkbenchShell", () => {
     expect(wrapper.find('[data-test="command-palette"]').exists()).toBe(true);
     await wrapper.get('[data-test="command-palette"]').trigger("click");
 
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-inbox-open"]').trigger("click");
     expect(wrapper.find('[data-test="needs-you-inbox"]').exists()).toBe(true);
     await wrapper.get('[data-test="needs-you-close"]').trigger("click");
 
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-tasks-open"]').trigger("click");
     expect(wrapper.find('[data-test="scheduled-tasks-panel"]').exists()).toBe(true);
     await wrapper.get('[data-test="scheduled-tasks-close"]').trigger("click");
 
+    await openMore(wrapper);
     await wrapper.get('[data-test="workbench-manage-instance"]').trigger("click");
     expect(wrapper.find('[data-test="manage-instance-dialog"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="workspaces-manager"]').exists()).toBe(true);

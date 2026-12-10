@@ -90,17 +90,22 @@
   /* The old name for the overlay shadow, kept so the components that still
      reference it pick up the new value. */
   --shadow-float: var(--shadow-pop);
-  /* Motion. Non-composer controls only; the composer keeps its own 200ms
-     ease-out (see ConversationComposer.vue). `--ease` is the shared arrival
-     curve (fast in, long settle); `--ease-exit` is its departure twin, which
-     leaves quickly instead of lingering. */
-  --ease: cubic-bezier(.23, 1, .32, 1);
-  --ease-exit: cubic-bezier(.4, 0, 1, 1);
-  --dur-fast: 120ms;
-  --dur-base: 150ms;
-  --dur-sheet: 180ms;
-  --dur-overlay-in: 160ms;
-  --dur-overlay-out: 120ms;
+  /* Motion. One vocabulary for the whole app: a shared arrival curve, its
+     departure twin, the iOS/macOS sheet curve and four durations that only ever
+     get faster as a surface gets smaller. `--dur-micro` is a press or hover,
+     `--dur-fast` a menu or an icon swap, `--dur-base` a banner or a collapse,
+     `--dur-sheet` a drawer or a sidebar. Everything animates transform and
+     opacity only, so a running transition never costs a reflow. */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-micro: 100ms;
+  --dur-fast: 140ms;
+  --dur-base: 180ms;
+  --dur-sheet: 260ms;
+  --dur-overlay-in: 180ms;
+  --dur-overlay-out: 130ms;
 
   /* Radii. */
   --r-btn: 8px;
@@ -409,30 +414,80 @@ body { @apply bg-bg text-fg font-sans antialiased; }
 
 /* Swap: one glyph replaces another in the same 14px box (Copy → Check). Quicker
    than a surface — the confirmation should land under the finger, not after it. */
-.ui-swap-enter-active { transition: opacity 120ms var(--ease), transform 120ms var(--ease); }
+.ui-swap-enter-active { transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
 .ui-swap-enter-from { opacity: 0; transform: scale(.6); }
-.ui-swap-leave-active { transition: opacity 120ms var(--ease-exit), transform 120ms var(--ease-exit); }
+.ui-swap-leave-active { transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit); }
 .ui-swap-leave-to { opacity: 0; transform: scale(.6); }
 
-/* Reduced motion keeps the fade (it explains the change) and drops every
-   offset and scale. */
-@media (prefers-reduced-motion: reduce) {
-  .ui-scrim-enter-active, .ui-scrim-leave-active,
-  .ui-scrim-enter-active .ui-panel, .ui-scrim-leave-active .ui-panel,
-  .ui-pop-enter-active, .ui-pop-leave-active,
-  .ui-toast-enter-active, .ui-toast-leave-active,
-  .ui-float-enter-active, .ui-float-leave-active,
-  .ui-fade-enter-active, .ui-fade-leave-active,
-  .ui-swap-enter-active, .ui-swap-leave-active,
-  .ui-action-toast-enter-active, .ui-action-toast-leave-active { transition: opacity var(--dur-fast) linear; }
-  .ui-scrim-enter-from .ui-panel, .ui-scrim-leave-to .ui-panel,
-  .ui-pop-enter-from, .ui-pop-leave-to,
-  .ui-toast-enter-from, .ui-toast-leave-to,
-  .ui-float-enter-from, .ui-float-leave-to,
-  .ui-swap-enter-from, .ui-swap-leave-to,
-  .ui-action-toast-enter-from, .ui-action-toast-leave-to { transform: none; }
-  .ui-toast-move { transition: none; }
+/* Popover: an anchored panel with no scrim (the topbar's ··· menu, dropdowns
+   that must keep their anchor). It grows out of the corner it hangs from, so
+   `transform-origin` is part of the recipe — override it with
+   `--ui-popover-origin` when a panel hangs from a different edge. */
+.ui-popover-enter-active {
+  transform-origin: var(--ui-popover-origin, top right);
+  transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
+.ui-popover-leave-active {
+  transform-origin: var(--ui-popover-origin, top right);
+  transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit);
+  pointer-events: none;
+}
+.ui-popover-enter-from, .ui-popover-leave-to { opacity: 0; transform: scale(.96) translateY(-4px); }
+
+/* Drawers: the two side panels. They travel the full width they own, which is
+   what says "this came from the side" without a single pixel of layout work. */
+.ui-drawer-left-enter-active {
+  transition: transform var(--dur-sheet) var(--ease-sheet), opacity var(--dur-sheet) var(--ease-sheet);
+}
+.ui-drawer-left-leave-active {
+  transition: transform var(--dur-overlay-out) var(--ease-exit), opacity var(--dur-overlay-out) var(--ease-exit);
+  pointer-events: none;
+}
+.ui-drawer-left-enter-from, .ui-drawer-left-leave-to { opacity: 0; transform: translateX(-100%); }
+
+.ui-drawer-right-enter-active {
+  transition: transform var(--dur-sheet) var(--ease-sheet), opacity var(--dur-sheet) var(--ease-sheet);
+}
+.ui-drawer-right-leave-active {
+  transition: transform var(--dur-overlay-out) var(--ease-exit), opacity var(--dur-overlay-out) var(--ease-exit);
+  pointer-events: none;
+}
+.ui-drawer-right-enter-from, .ui-drawer-right-leave-to { opacity: 0; transform: translateX(100%); }
+
+/* Bottom sheet: the phone counterpart of a drawer. Same curve, mirrored. */
+.ui-sheet-bottom-enter-active {
+  transition: transform var(--dur-sheet) var(--ease-sheet), opacity var(--dur-sheet) var(--ease-sheet);
+}
+.ui-sheet-bottom-leave-active {
+  transition: transform var(--dur-overlay-out) var(--ease-exit), opacity var(--dur-overlay-out) var(--ease-exit);
+  pointer-events: none;
+}
+.ui-sheet-bottom-enter-from, .ui-sheet-bottom-leave-to { opacity: 0; transform: translateY(100%); }
+
+/* Dialog: a centred panel. It comes forward from the page (a 6px rise plus a
+   98% scale) instead of blooming into existence. */
+.ui-dialog-enter-active {
+  transition: opacity var(--dur-overlay-in) var(--ease), transform var(--dur-overlay-in) var(--ease);
+}
+.ui-dialog-leave-active {
+  transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit);
+  pointer-events: none;
+}
+.ui-dialog-enter-from, .ui-dialog-leave-to { opacity: 0; transform: translateY(6px) scale(.98); }
+
+/* Icon swap: one glyph replaces another inside a fixed box (a theme toggle, a
+   state marker). The box never changes size, so nothing around it moves. */
+.ui-icon-swap-enter-active { transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease); }
+.ui-icon-swap-enter-from { opacity: 0; transform: scale(.6); }
+.ui-icon-swap-leave-active { transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit); }
+.ui-icon-swap-leave-to { opacity: 0; transform: scale(.6); }
+
+/* Badge pop: a count appears or changes. It overshoots by 15% and settles, so
+   the number reads as "new", not as "the layout shifted". */
+.ui-badge-pop-enter-active { transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease-spring); }
+.ui-badge-pop-enter-from { opacity: 0; transform: scale(.6); }
+.ui-badge-pop-leave-active { transition: opacity var(--dur-overlay-out) var(--ease-exit), transform var(--dur-overlay-out) var(--ease-exit); }
+.ui-badge-pop-leave-to { opacity: 0; transform: scale(.6); }
 
 /* Branded focus ring on interactive elements (gap + accent halo).
    Text fields (input/textarea/select) are intentionally excluded — see the rule below. */
@@ -599,15 +654,6 @@ select:focus-visible {
   50% { opacity: 0.45; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .pulse-dot,
-  .shimmer-text,
-  .sk-bar,
-  .stream-md.caret > :last-child::after { animation: none !important; }
-
-  .stream-md.caret:has(> hr:last-child)::after { animation: none !important; }
-}
-
 /* Code is read, not typeset: JetBrains Mono ligatures turn `!==` into a single
    glyph that reads as `≠`, and `->`/`>=`/`|>` into shapes that look like
    different operators. Every code surface (markdown fences and inline code,
@@ -642,3 +688,52 @@ code, pre, .font-mono, .cm-scroller, .cm-content {
 /* Redesign PR4 §5.4: pinch-zoom is allowed again; keep iOS from auto-zooming a
    focused field (it does so for font-size < 16px) on touch devices. */
 @media (pointer: coarse) { input, textarea, select { font-size: 16px !important; } }
+
+/* ── Reduced motion ────────────────────────────────────────────────────────
+   Last rule in the file on purpose: every transition and animation declared
+   above is restated here, so the cascade can never hand a user a moving
+   surface they asked to stop. The fade survives (it is the cheapest way to
+   still explain what changed); offsets, scales, slides and loops do not. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-scrim-enter-active, .ui-scrim-leave-active,
+  .ui-scrim-enter-active .ui-panel, .ui-scrim-leave-active .ui-panel,
+  .ui-pop-enter-active, .ui-pop-leave-active,
+  .ui-popover-enter-active, .ui-popover-leave-active,
+  .ui-toast-enter-active, .ui-toast-leave-active,
+  .ui-float-enter-active, .ui-float-leave-active,
+  .ui-fade-enter-active, .ui-fade-leave-active,
+  .ui-swap-enter-active, .ui-swap-leave-active,
+  .ui-action-toast-enter-active, .ui-action-toast-leave-active,
+  .ui-drawer-left-enter-active, .ui-drawer-left-leave-active,
+  .ui-drawer-right-enter-active, .ui-drawer-right-leave-active,
+  .ui-sheet-bottom-enter-active, .ui-sheet-bottom-leave-active,
+  .ui-dialog-enter-active, .ui-dialog-leave-active,
+  .ui-icon-swap-enter-active, .ui-icon-swap-leave-active,
+  .ui-badge-pop-enter-active, .ui-badge-pop-leave-active {
+    transition: opacity var(--dur-micro) linear;
+  }
+
+  .ui-scrim-enter-from .ui-panel, .ui-scrim-leave-to .ui-panel,
+  .ui-pop-enter-from, .ui-pop-leave-to,
+  .ui-popover-enter-from, .ui-popover-leave-to,
+  .ui-toast-enter-from, .ui-toast-leave-to,
+  .ui-float-enter-from, .ui-float-leave-to,
+  .ui-swap-enter-from, .ui-swap-leave-to,
+  .ui-action-toast-enter-from, .ui-action-toast-leave-to,
+  .ui-drawer-left-enter-from, .ui-drawer-left-leave-to,
+  .ui-drawer-right-enter-from, .ui-drawer-right-leave-to,
+  .ui-sheet-bottom-enter-from, .ui-sheet-bottom-leave-to,
+  .ui-dialog-enter-from, .ui-dialog-leave-to,
+  .ui-icon-swap-enter-from, .ui-icon-swap-leave-to,
+  .ui-badge-pop-enter-from, .ui-badge-pop-leave-to { transform: none; }
+
+  .ui-toast-move,
+  .ui-well { transition: none; }
+
+  .pulse-dot,
+  .shimmer-text,
+  .sk-bar,
+  .cm-flash-line,
+  .stream-md.caret > :last-child::after,
+  .stream-md.caret:has(> hr:last-child)::after { animation: none !important; }
+}

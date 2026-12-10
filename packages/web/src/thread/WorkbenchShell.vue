@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
-import { Blocks, CalendarClock, FolderTree, Inbox, Languages, Moon, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useSlots, watch } from "vue";
+import { Blocks, CalendarClock, FolderTree, Inbox, Keyboard, Languages, Monitor, Moon, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, ServerCog, Settings, Sun, TerminalSquare, X } from "lucide-vue-next";
 import type { ThreadKind } from "@ganglion/xacpx-relay-protocol";
 import type { ThreadScope, ThreadEngine } from "./store";
 import { scopeKey, useThreadStore } from "./store";
@@ -232,6 +232,26 @@ const paletteBuiltinCommands = computed(() => [
 ]);
 const inboxOpen = ref(false);
 const tasksOpen = ref(false);
+/** The topbar's ··· menu: every tool that is not needed right now lives here. */
+const moreOpen = ref(false);
+/** Set only when an action replaced the menu with a surface: the menu must leave
+ *  the DOM in the same tick then, or its items would briefly duplicate the
+ *  topbar pill/testid that the action just revealed. */
+const moreInstant = ref(false);
+const moreWrap = ref<HTMLElement | null>(null);
+const moreToggle = ref<HTMLButtonElement | null>(null);
+const moreMenu = ref<HTMLElement | null>(null);
+/** New chrome copy is inline (the thread catalog is frozen): one helper keeps
+ *  every new label bilingual without a second source of truth. */
+const ui = (zh: string, en: string): string => (activeLocale.value === "zh" ? zh : en);
+const commandShortcut = computed(() => (isApplePlatform.value ? "⌘K" : "Ctrl+K"));
+const helpShortcut = computed(() => (isApplePlatform.value ? "⌘/" : "Ctrl+/"));
+const commandTitle = computed(() => ui("搜索与快速跳转", "Search and quick jump"));
+const moreTitle = computed(() => ui("更多工具与偏好", "More tools & preferences"));
+const inboxTitle = computed(() => ui("待你处理", "Needs you"));
+const inboxCount = computed(() => inbox.entries.value.length);
+/** "Needs you" only earns a topbar slot while it has something to say. */
+const inboxPinned = computed(() => inboxCount.value > 0 || inboxOpen.value);
 const manageInstanceId = ref<string | null>(null);
 const manageInitialTab = ref<"general" | "workspaces">("general");
 const quickSwitchOpen = ref(false);
@@ -242,6 +262,10 @@ let touchStartX = 0;
 let touchStartY = 0;
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
+const slots = useSlots();
+/** A desktop panel is only offered when this conversation (or a host slot) can
+ *  actually show one — the menu never lists a control that would do nothing. */
+const desktopAvailable = computed(() => Boolean(activeScope.value) || Boolean(slots.desktop));
 const activeTitle = computed(() => {
   const scope = activeScope.value;
   return scope ? store.pane(scope)?.thread?.title ?? scope.threadId : "Workbench";
@@ -459,6 +483,9 @@ watch(isMobile, (mobile) => {
   if (!mobile) {
     mobileSidebarOpen.value = false;
     mobileActionsOpen.value = false;
+  } else {
+    // The desktop topbar is gone, so its menu must not linger as an invisible layer.
+    closeMore(false);
   }
 });
 // The home already shows the list; a returning home must not leave a drawer
@@ -753,6 +780,7 @@ function syncOverlayLayers(): void {
     { id: "scheduled-tasks", active: tasksOpen.value, mobileOnly: false, close: () => { tasksOpen.value = false; } },
     { id: "manage-instance", active: Boolean(manageInstanceId.value), mobileOnly: false, close: () => { manageInstanceId.value = null; } },
     { id: "thread-dialog", active: dialogOpen.value, mobileOnly: false, close: () => { dialogOpen.value = false; } },
+    { id: "workbench-more", active: moreOpen.value, mobileOnly: false, close: () => closeMore(true) },
   ].filter((layer) => layer.active);
   const ids = new Set(desired.map((layer) => layer.id));
   for (const [id, remove] of overlayRemovers) {
@@ -765,7 +793,7 @@ function syncOverlayLayers(): void {
     overlayRemovers.set(layer.id, pushModal({ id: layer.id, close: layer.close, mobileOnly: layer.mobileOnly }));
   }
 }
-watch([isMobile, mobileHomeList, mobileSidebarOpen, mobileActionsOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen], syncOverlayLayers, { flush: "post", immediate: true });
+watch([isMobile, mobileHomeList, mobileSidebarOpen, mobileActionsOpen, pluginsOpen, filesOpen, paletteOpen, inboxOpen, tasksOpen, manageInstanceId, dialogOpen, moreOpen], syncOverlayLayers, { flush: "post", immediate: true });
 onBeforeUnmount(() => {
   for (const remove of overlayRemovers.values()) remove();
   overlayRemovers.clear();
@@ -775,6 +803,70 @@ function openTool(next: ToolKind): void {
   mobileActionsOpen.value = false;
   tool.value = tool.value === next ? null : next;
 }
+
+/** Close the ··· menu. Restoring focus is what keeps Escape and an outside
+ *  click from dumping the reader on <body> with no way back. */
+function closeMore(restoreFocus = false): void {
+  if (!moreOpen.value) return;
+  moreOpen.value = false;
+  if (restoreFocus) void nextTick(() => moreToggle.value?.focus({ preventScroll: true }));
+}
+
+function toggleMore(): void {
+  if (moreOpen.value) {
+    closeMore(true);
+    return;
+  }
+  // A stricter modal (confirm, fork, a plugin dialog) owns the stack: never open
+  // a menu underneath it.
+  if (modalLayers.value.some((layer) => !overlayRemovers.has(layer.id))) return;
+  moreInstant.value = false;
+  moreOpen.value = true;
+  void nextTick(() => {
+    // Focus the menu itself, not its first row: the row is highlighted when the
+    // reader hovers or arrows onto it, never by a mouse click that opened it.
+    (moreMenu.value ?? moreToggle.value)?.focus({ preventScroll: true });
+  });
+}
+
+/** Run a menu action and take the menu with it — the action owns the screen. */
+function runMore(action: () => void): void {
+  moreInstant.value = true;
+  closeMore(false);
+  action();
+}
+
+function onMoreKeydown(event: KeyboardEvent): void {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+  const items = Array.from(moreMenu.value?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []);
+  if (items.length === 0) return;
+  const index = items.indexOf(document.activeElement as HTMLElement);
+  const next = event.key === "Home" ? 0
+    : event.key === "End" ? items.length - 1
+    : event.key === "ArrowDown" ? (index + 1 + items.length) % items.length
+    : index <= 0 ? items.length - 1 : index - 1;
+  event.preventDefault();
+  items[next]?.focus({ preventScroll: true });
+}
+
+function onMorePointerDown(event: PointerEvent): void {
+  const wrap = moreWrap.value;
+  if (!moreOpen.value || !wrap) return;
+  const target = event.target;
+  if (target instanceof Node && wrap.contains(target)) return;
+  // Focus follows the click that dismissed the menu, not the toggle: stealing it
+  // back would fight the reader's next action.
+  closeMore(false);
+}
+
+watch(moreOpen, (open) => {
+  if (typeof document === "undefined") return;
+  if (open) document.addEventListener("pointerdown", onMorePointerDown, true);
+  else document.removeEventListener("pointerdown", onMorePointerDown, true);
+});
+onBeforeUnmount(() => {
+  if (typeof document !== "undefined") document.removeEventListener("pointerdown", onMorePointerDown, true);
+});
 
 let drawerFocusObserver: MutationObserver | null = null;
 
@@ -870,6 +962,8 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     );
     if (strictModal) return;
     event.preventDefault();
+    // The palette replaces the menu rather than stacking on top of it.
+    closeMore(false);
     if (shortcutsOpen.value) {
       shortcutsOpen.value = false;
       paletteOpen.value = true;
@@ -1110,33 +1204,38 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <div
-      v-if="isMobile && filesOpen"
-      class="workbench-files-backdrop"
-      data-test="workbench-files-backdrop"
-      @click="filesOpen = false"
-    />
-    <aside v-if="filesOpen" class="workbench-files" :tabindex="isMobile ? -1 : undefined" data-test="workbench-files">
-      <FilesPanel
-        :store="store"
-        :scope="activeScope"
-        :locale="activeLocale"
-        @open-file="openPanelFile"
-        @open-diff="openPanelDiff"
-        @close="filesOpen = false"
-        @renamed-path="renameCenterPath(centerKey, $event.from, $event.to)"
-        @deleted-path="removeCenterPaths(centerKey, $event)"
+    <Transition name="ui-scrim">
+      <div
+        v-if="isMobile && filesOpen"
+        class="workbench-files-backdrop"
+        data-test="workbench-files-backdrop"
+        @click="filesOpen = false"
       />
-    </aside>
+    </Transition>
+    <Transition name="ui-drawer-left">
+      <aside v-if="filesOpen" class="workbench-files" :tabindex="isMobile ? -1 : undefined" data-test="workbench-files">
+        <FilesPanel
+          :store="store"
+          :scope="activeScope"
+          :locale="activeLocale"
+          @open-file="openPanelFile"
+          @open-diff="openPanelDiff"
+          @close="filesOpen = false"
+          @renamed-path="renameCenterPath(centerKey, $event.from, $event.to)"
+          @deleted-path="removeCenterPaths(centerKey, $event)"
+        />
+      </aside>
+    </Transition>
 
     <main class="workbench-main">
       <MobileConnStrip v-if="!isMobile" :status="connection.status.value" :locale="activeLocale" />
       <header v-if="!isMobile" class="workbench-toolbar">
-        <div class="workbench-toolbar-group">
+        <div class="workbench-toolbar-group workbench-toolbar-lead">
           <button
             type="button"
             class="workbench-icon"
             data-test="workbench-sidebar-toggle"
+            :title="sidebarVisible ? t('hideSidebar') : t('showSidebar')"
             :aria-label="sidebarVisible ? t('hideSidebar') : t('showSidebar')"
             @click="isMobile ? mobileSidebarOpen = !mobileSidebarOpen : sidebarCollapsed = !sidebarCollapsed"
           >
@@ -1164,69 +1263,212 @@ onBeforeUnmount(() => {
           </nav>
         </PluginSlot>
 
-        <div class="workbench-toolbar-group">
-          <button type="button" class="workbench-icon" data-test="workbench-command-open" :aria-label="activeLocale === 'zh' ? '快速跳转' : 'Quick jump'" @click="paletteOpen = true"><Search :size="16" /></button>
-          <button type="button" class="workbench-icon workbench-counted" :class="{ active: inboxOpen }" data-test="workbench-inbox-open" :aria-label="activeLocale === 'zh' ? '待你处理' : 'Needs you'" @click="inboxOpen = !inboxOpen">
-            <Inbox :size="16" />
-            <span v-if="inbox.entries.value.length" class="workbench-count" data-test="workbench-inbox-count">{{ inbox.entries.value.length }}</span>
+        <div class="workbench-toolbar-group workbench-toolbar-actions">
+          <!-- Search / quick jump: the one control that is never a bare glyph. -->
+          <button
+            type="button"
+            class="workbench-capsule workbench-command"
+            data-test="workbench-command-open"
+            :title="commandTitle"
+            :aria-label="commandTitle"
+            @click="paletteOpen = true"
+          >
+            <Search :size="14" />
+            <span class="workbench-capsule-label">{{ ui('跳转', 'Jump') }}</span>
+            <kbd class="workbench-kbd">{{ commandShortcut }}</kbd>
           </button>
-          <button type="button" class="workbench-icon" :class="{ active: tasksOpen }" data-test="workbench-tasks-open" :aria-label="activeLocale === 'zh' ? '定时任务' : 'Scheduled tasks'" @click="tasksOpen = !tasksOpen"><CalendarClock :size="16" /></button>
-          <button type="button" class="workbench-icon" data-test="workbench-manage-instance" :aria-label="activeLocale === 'zh' ? '管理实例与工作区' : 'Manage instance and workspaces'" @click="openManageInstance"><ServerCog :size="16" /></button>
+
+          <!-- Needs you only takes a topbar slot while it has something to say. -->
+          <button
+            v-if="inboxPinned"
+            type="button"
+            class="workbench-capsule workbench-inbox"
+            :class="{ active: inboxOpen }"
+            data-test="workbench-inbox-open"
+            :title="inboxTitle"
+            :aria-label="inboxTitle"
+            :aria-pressed="inboxOpen"
+            @click="inboxOpen = !inboxOpen"
+          >
+            <Inbox :size="14" />
+            <span class="workbench-capsule-label">{{ ui('待处理', 'Needs you') }}</span>
+            <span v-if="inboxCount" class="workbench-count" data-test="workbench-inbox-count">
+              <Transition name="ui-badge-pop" mode="out-in"><span :key="inboxCount">{{ inboxCount }}</span></Transition>
+            </span>
+          </button>
+
+          <!-- The tools this conversation needs right now, each one saying what it is. -->
           <button
             v-if="activeScope"
             type="button"
-            class="workbench-icon"
+            class="workbench-capsule"
             :class="{ active: filesOpen }"
             data-test="workbench-files-toggle"
+            :title="filesOpen ? t('hideFiles') : t('showFiles')"
             :aria-label="filesOpen ? t('hideFiles') : t('showFiles')"
+            :aria-pressed="filesOpen"
             @click="filesOpen = !filesOpen"
-          ><FolderTree :size="16" /></button>
+          ><FolderTree :size="14" /><span class="workbench-capsule-label">{{ ui('文件', 'Files') }}</span></button>
           <button
             v-if="activeScope || $slots.terminal"
             type="button"
-            class="workbench-icon"
+            class="workbench-capsule"
             :class="{ active: tool === 'terminal' }"
             data-test="workbench-tool-terminal"
+            :title="t('toggleTerminal')"
             :aria-label="t('toggleTerminal')"
+            :aria-pressed="tool === 'terminal'"
             @click="openTool('terminal')"
-          ><TerminalSquare :size="16" /></button>
+          ><TerminalSquare :size="14" /><span class="workbench-capsule-label">{{ ui('终端', 'Terminal') }}</span></button>
+          <!-- Desktop stays in the menu until it is open; then it lights up here
+               and one more press takes it back down. -->
           <button
-            v-if="activeScope || $slots.desktop"
+            v-if="tool === 'desktop'"
             type="button"
-            class="workbench-icon"
-            :class="{ active: tool === 'desktop' }"
+            class="workbench-capsule active"
             data-test="workbench-tool-desktop"
+            :title="t('toggleDesktop')"
             :aria-label="t('toggleDesktop')"
+            aria-pressed="true"
             @click="openTool('desktop')"
-          ><Blocks :size="16" /></button>
-          <button
-            type="button"
-            class="workbench-icon"
-            :class="{ active: pluginsOpen }"
-            data-test="workbench-plugins-toggle"
-            :aria-label="t('togglePlugins')"
-            @click="pluginsOpen = !pluginsOpen"
-          ><Blocks :size="16" /></button>
-          <button
-            type="button"
-            class="workbench-icon"
-            data-test="workbench-theme-toggle"
-            :aria-label="t('switchTheme')"
-            @click="toggleTheme"
-          ><Sun v-if="dark" :size="16" /><Moon v-else :size="16" /></button>
-          <button
-            type="button"
-            class="workbench-icon"
-            data-test="workbench-language-toggle"
-            :aria-label="t('switchLanguage')"
-            @click="toggleLocale"
-          ><Languages :size="16" /></button>
-          <a
-            class="workbench-icon"
-            data-test="workbench-settings"
-            href="/settings"
-            :aria-label="t('settings')"
-          ><Settings :size="16" /></a>
+          ><Monitor :size="14" /><span class="workbench-capsule-label">{{ ui('桌面', 'Desktop') }}</span></button>
+
+          <div ref="moreWrap" class="workbench-more">
+            <button
+              ref="moreToggle"
+              type="button"
+              class="workbench-icon workbench-more-toggle"
+              :class="{ active: moreOpen }"
+              data-test="workbench-more-toggle"
+              :title="moreTitle"
+              :aria-label="moreTitle"
+              aria-haspopup="menu"
+              :aria-expanded="moreOpen"
+              @click="toggleMore"
+            ><MoreHorizontal :size="16" /></button>
+
+            <Transition name="ui-popover" :css="!moreInstant">
+              <div
+                v-if="moreOpen"
+                ref="moreMenu"
+                class="workbench-more-menu"
+                data-test="workbench-more-menu"
+                role="menu"
+                tabindex="-1"
+                :aria-label="moreTitle"
+                @keydown="onMoreKeydown"
+              >
+                <p class="workbench-more-section">{{ ui('工作台', 'Workspace') }}</p>
+                <button
+                  v-if="!inboxPinned"
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-inbox-open"
+                  @click="runMore(() => { inboxOpen = true; })"
+                >
+                  <Inbox :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ inboxTitle }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  :class="{ active: tasksOpen }"
+                  data-test="workbench-tasks-open"
+                  @click="runMore(() => { tasksOpen = !tasksOpen; })"
+                >
+                  <CalendarClock :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('定时任务', 'Scheduled tasks') }}</span>
+                  <span v-if="tasksOpen" class="workbench-more-state">{{ ui('已打开', 'Open') }}</span>
+                </button>
+                <button
+                  v-if="desktopAvailable && tool !== 'desktop'"
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-tool-desktop"
+                  @click="runMore(() => openTool('desktop'))"
+                >
+                  <Monitor :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('远程桌面', 'Remote desktop') }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  :class="{ active: pluginsOpen }"
+                  data-test="workbench-plugins-toggle"
+                  @click="runMore(() => { pluginsOpen = !pluginsOpen; })"
+                >
+                  <Blocks :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('插件中心', 'Plugins') }}</span>
+                  <span v-if="pluginsOpen" class="workbench-more-state">{{ ui('已打开', 'Open') }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-manage-instance"
+                  @click="runMore(openManageInstance)"
+                >
+                  <ServerCog :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('实例与工作区', 'Instances & workspaces') }}</span>
+                </button>
+
+                <hr class="workbench-more-divider" role="separator" />
+
+                <p class="workbench-more-section">{{ ui('偏好与帮助', 'Preferences & help') }}</p>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-theme-toggle"
+                  @click="toggleTheme"
+                >
+                  <span class="workbench-more-icon">
+                    <Transition name="ui-icon-swap" mode="out-in">
+                      <Moon v-if="dark" :key="'dark'" :size="15" />
+                      <Sun v-else :key="'light'" :size="15" />
+                    </Transition>
+                  </span>
+                  <span class="workbench-more-label">{{ ui('外观', 'Appearance') }}</span>
+                  <span class="workbench-more-state">{{ dark ? ui('深色', 'Dark') : ui('浅色', 'Light') }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-language-toggle"
+                  @click="toggleLocale"
+                >
+                  <Languages :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('语言', 'Language') }}</span>
+                  <span class="workbench-more-state">{{ activeLocale === 'zh' ? '中文' : 'English' }}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-shortcuts-open"
+                  @click="runMore(() => { shortcutsOpen = true; })"
+                >
+                  <Keyboard :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('快捷键速查', 'Keyboard shortcuts') }}</span>
+                  <kbd class="workbench-kbd">{{ helpShortcut }}</kbd>
+                </button>
+                <a
+                  role="menuitem"
+                  class="workbench-more-item"
+                  data-test="workbench-settings"
+                  href="/settings"
+                >
+                  <Settings :size="15" class="workbench-more-icon" />
+                  <span class="workbench-more-label">{{ ui('系统设置', 'Settings') }}</span>
+                </a>
+              </div>
+            </Transition>
+          </div>
           <button
             v-if="pwaUpdateReady"
             type="button"
@@ -1383,49 +1625,53 @@ onBeforeUnmount(() => {
               </section>
             </div>
 
-            <section v-if="tool" class="workbench-tool-panel" :tabindex="isMobile ? -1 : undefined" :data-test="`workbench-tool-panel-${tool}`">
-              <header class="workbench-tool-panel-header">
-                <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
-                <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
-              </header>
-              <div class="workbench-tool-panel-body">
-                <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
-                <ThreadTerminal
-                  v-else-if="tool === 'terminal' && activeScope"
-                  :store="store"
-                  :scope="activeScope"
-                  :locale="activeLocale"
-                />
-                <slot v-else-if="tool === 'desktop' && $slots.desktop" name="desktop" :scope="activeScope" />
-                <ThreadDesktop
-                  v-else-if="tool === 'desktop' && activeScope"
-                  :store="store"
-                  :scope="activeScope"
-                  :locale="activeLocale"
-                />
-              </div>
-            </section>
+            <Transition name="ui-drawer-right">
+              <section v-if="tool" class="workbench-tool-panel" :tabindex="isMobile ? -1 : undefined" :data-test="`workbench-tool-panel-${tool}`">
+                <header class="workbench-tool-panel-header">
+                  <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
+                  <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
+                </header>
+                <div class="workbench-tool-panel-body">
+                  <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
+                  <ThreadTerminal
+                    v-else-if="tool === 'terminal' && activeScope"
+                    :store="store"
+                    :scope="activeScope"
+                    :locale="activeLocale"
+                  />
+                  <slot v-else-if="tool === 'desktop' && $slots.desktop" name="desktop" :scope="activeScope" />
+                  <ThreadDesktop
+                    v-else-if="tool === 'desktop' && activeScope"
+                    :store="store"
+                    :scope="activeScope"
+                    :locale="activeLocale"
+                  />
+                </div>
+              </section>
+            </Transition>
           </template>
           <PluginSlot name="panel.bottom" :context="workbenchContext" />
         </div>
       </PluginSlot>
     </main>
 
-    <aside v-if="pluginsOpen" class="workbench-plugins" data-test="workbench-plugins">
-      <button type="button" class="workbench-plugins-close" :data-test="isMobile ? 'workbench-plugins-toggle' : undefined" :aria-label="t('closePlugins')" @click="pluginsOpen = false">
-        <X :size="16" />
-      </button>
-      <PluginSlot name="drawer.right" :context="workbenchContext" />
-      <PluginsPanel
-        :store="store"
-        :instance-id="activeScope?.instanceId"
-        :web-shell-enabled="runtime?.config.capabilities.webShell ?? false"
-        :host-mode="runtime?.config.hostMode"
-        :auth-token="authToken"
-        @create-with-agent="createWithAgent"
-        @create-web-shell-with-agent="createWebShellWithAgent"
-      />
-    </aside>
+    <Transition name="ui-drawer-right">
+      <aside v-if="pluginsOpen" class="workbench-plugins" data-test="workbench-plugins">
+        <button type="button" class="workbench-plugins-close" :data-test="isMobile ? 'workbench-plugins-toggle' : undefined" :aria-label="t('closePlugins')" @click="pluginsOpen = false">
+          <X :size="16" />
+        </button>
+        <PluginSlot name="drawer.right" :context="workbenchContext" />
+        <PluginsPanel
+          :store="store"
+          :instance-id="activeScope?.instanceId"
+          :web-shell-enabled="runtime?.config.capabilities.webShell ?? false"
+          :host-mode="runtime?.config.hostMode"
+          :auth-token="authToken"
+          @create-with-agent="createWithAgent"
+          @create-web-shell-with-agent="createWebShellWithAgent"
+        />
+      </aside>
+    </Transition>
 
     <MobileSheet
       v-if="pluginHost.drawer.value"
@@ -1660,7 +1906,7 @@ onBeforeUnmount(() => {
   flex: none;
   min-height: 0;
   overflow: hidden;
-  transition: width 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: width var(--dur-sheet) var(--ease-sheet);
 }
 .workbench-shell.sidebar-collapsed .workbench-sidebar {
   width: 0;
@@ -1671,7 +1917,7 @@ onBeforeUnmount(() => {
   z-index: 30;
   background: color-mix(in srgb, var(--bg) 48%, transparent);
   backdrop-filter: blur(2px);
-  animation: workbench-fade-in var(--dur-overlay-in, 160ms) var(--ease, ease-out);
+  animation: workbench-fade-in var(--dur-overlay-in) var(--ease);
 }
 .workbench-files-backdrop {
   position: fixed;
@@ -1679,7 +1925,6 @@ onBeforeUnmount(() => {
   z-index: 33;
   background: color-mix(in srgb, var(--bg) 55%, transparent);
   backdrop-filter: blur(3px);
-  animation: workbench-fade-in var(--dur-overlay-in) var(--ease);
 }
 .workbench-files {
   position: relative;
@@ -1690,11 +1935,6 @@ onBeforeUnmount(() => {
   min-height: 0;
   border-right: 1px solid var(--hairline);
   background: var(--surface);
-  animation: workbench-files-in var(--dur-base) var(--ease);
-}
-@keyframes workbench-files-in {
-  from { opacity: 0; transform: translateX(-6px); }
-  to { opacity: 1; transform: translateX(0); }
 }
 @keyframes workbench-fade-in {
   from { opacity: 0; }
@@ -1709,13 +1949,18 @@ onBeforeUnmount(() => {
     border-right: 0;
     background: var(--surface);
     padding-top: env(safe-area-inset-top, 0px);
-    animation: none;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .workbench-files,
-  .workbench-files-backdrop {
-    animation: none;
+/* Leaving, a side panel must not keep squeezing the pane it hands back to.
+   Taking it out of flow for the exit means the layout settles while the panel
+   is still fading, so the swap never reflows under the transition. */
+@media (min-width: 1024px) {
+  .workbench-files.ui-drawer-left-leave-active {
+    position: absolute;
+    inset: 0 auto 0 14.5rem;
+  }
+  .workbench-shell.sidebar-collapsed .workbench-files.ui-drawer-left-leave-active {
+    inset: 0 auto 0 0;
   }
 }
 .workbench-main {
@@ -1750,6 +1995,14 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 0.125rem;
 }
+.workbench-toolbar-lead { flex: 0 1 auto; }
+/* The right group owns the edge. Frequent, unmistakable controls sit here;
+   everything that is not needed right now lives one level down in ···. */
+.workbench-toolbar-actions {
+  flex: none;
+  margin-left: auto;
+  gap: 0.25rem;
+}
 .workbench-title {
   max-width: 14rem;
   overflow: hidden;
@@ -1762,6 +2015,7 @@ onBeforeUnmount(() => {
 }
 .workbench-pane-tabs {
   display: flex;
+  flex: 0 1 auto;
   gap: 0.1875rem;
   min-width: 0;
   overflow-x: auto;
@@ -1780,7 +2034,10 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-micro) var(--ease);
 }
 .workbench-pane-tab:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-pane-tab.active {
@@ -1788,6 +2045,45 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-select);
   color: var(--fg);
 }
+
+/* A labelled capsule: icon + word (+ an optional shortcut). It reads as a
+   control even before you point at it, which is the whole point of the bar. */
+.workbench-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 1.875rem;
+  flex: none;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--fg-muted);
+  padding: 0 0.5625rem;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-micro) var(--ease);
+}
+.workbench-capsule:hover { background: var(--fill-hover); color: var(--fg); }
+.workbench-capsule.active { background: var(--accent-soft); color: var(--accent); }
+.workbench-capsule:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.workbench-capsule-label { line-height: 1; }
+.workbench-kbd {
+  flex: none;
+  padding: 0.0625rem 0.3125rem;
+  border-radius: 0.3125rem;
+  background: var(--fill-track);
+  color: var(--fg-muted);
+  font: 600 0.625rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: -0.02em;
+}
+.workbench-capsule.active .workbench-kbd { background: transparent; color: var(--accent); }
+
 .workbench-icon {
   display: inline-grid;
   place-items: center;
@@ -1800,7 +2096,10 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-micro) var(--ease);
 }
 .workbench-icon:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-icon.active { background: var(--accent-soft); color: var(--accent); }
@@ -1808,16 +2107,116 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
 }
-.workbench-counted { position: relative; }
-.workbench-count {
+
+/* One press language for every topbar control: 3% down, straight back up. */
+.workbench-toolbar button:active:not(:disabled),
+.workbench-toolbar a:active {
+  transform: scale(0.97);
+}
+
+.workbench-more { position: relative; }
+.workbench-more-toggle[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.workbench-more-menu {
   position: absolute;
-  top: -0.125rem;
-  right: -0.125rem;
-  display: grid;
-  min-width: 1rem;
-  height: 1rem;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 13.5rem;
+  max-width: min(18rem, 82vw);
+  max-height: min(70vh, 30rem);
+  overflow-y: auto;
+  padding: 0.375rem;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-menu);
+  /* Near-opaque glass: the blur still reads, but the toolbar icons behind can
+     never bleed through a menu label. */
+  background: color-mix(in srgb, var(--raised) 97%, transparent);
+  box-shadow: var(--shadow-pop);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+/* The menu itself takes focus (not its first row) so a mouse-opened menu does
+   not paint a keyboard ring before the reader has typed a key. */
+.workbench-more-menu:focus,
+.workbench-more-menu:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-pop);
+}
+.workbench-more-section {
+  margin: 0.25rem 0.375rem 0.125rem;
+  color: var(--fg-muted);
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.workbench-more-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: var(--r-item);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-micro) var(--ease),
+    color var(--dur-micro) var(--ease),
+    transform var(--dur-micro) var(--ease);
+}
+.workbench-more-item:hover,
+.workbench-more-item:focus-visible { background: var(--fill-hover); }
+.workbench-more-item.active { color: var(--accent); }
+.workbench-more-icon {
+  display: inline-grid;
+  flex: none;
   place-items: center;
-  padding: 0 0.25rem;
+  color: var(--fg-muted);
+}
+.workbench-more-item.active .workbench-more-icon { color: var(--accent); }
+.workbench-more-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workbench-more-state {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+.workbench-more-item.active .workbench-more-state { color: var(--accent); }
+.workbench-more-divider {
+  margin: 0.25rem;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+@media (max-width: 1220px) {
+  .workbench-title { max-width: 9rem; }
+  .workbench-command .workbench-capsule-label { display: none; }
+}
+
+.workbench-count {
+  display: inline-grid;
+  min-width: 1.125rem;
+  height: 1.125rem;
+  place-items: center;
+  padding: 0 0.3125rem;
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-accent);
@@ -1859,7 +2258,10 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-micro) var(--ease);
 }
 .workbench-new:hover {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -1881,7 +2283,9 @@ onBeforeUnmount(() => {
   padding: 0;
   box-shadow: var(--shadow-float);
   cursor: pointer;
-  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease;
+  transition:
+    transform var(--dur-fast) var(--ease-spring),
+    background-color var(--dur-fast) var(--ease);
 }
 .mobile-new-fab span { display: none; }
 .mobile-new-fab:active { transform: scale(0.94); }
@@ -1967,6 +2371,14 @@ onBeforeUnmount(() => {
   border-left: 1px solid var(--hairline);
   background: var(--surface);
 }
+/* Same as the files drawer: hand the width back while the panel is still leaving. */
+@media (min-width: 1024px) {
+  .workbench-plugins.ui-drawer-right-leave-active {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 35;
+  }
+}
 .workbench-plugins-close {
   position: absolute;
   top: 0.5rem;
@@ -2005,6 +2417,12 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+/* On the way out the panel overlays the conversation it reveals: the pane behind
+   gets its full width immediately, so the exit never squeezes it mid-animation. */
+.workbench-tool-panel.ui-drawer-right-leave-active {
+  position: absolute;
+  inset: 0;
 }
 .workbench-safe,
 .workbench-plugin-failures {
@@ -2061,7 +2479,7 @@ onBeforeUnmount(() => {
     z-index: 40;
     width: min(17rem, 86vw);
     transform: translateX(-100%);
-    transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform var(--dur-sheet) var(--ease-sheet);
     background: var(--surface);
     border-right: 1px solid transparent;
     box-shadow: none;
@@ -2185,7 +2603,7 @@ onBeforeUnmount(() => {
   text-decoration: none;
   text-align: center;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .workbench-mobile-actions button:hover,
 .workbench-mobile-actions a:hover { background: var(--fill-hover); }
@@ -2193,12 +2611,36 @@ onBeforeUnmount(() => {
 .workbench-mobile-actions a svg { flex: none; color: var(--fg-muted); }
 .workbench-mobile-actions button span,
 .workbench-mobile-actions a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Reduced motion ───────────────────────────────────────────────────────
+   Last block in this component on purpose: it re-states every transition and
+   animation declared above, so a reader who asked for stillness never gets a
+   slide, a scale or a loop. The shell's drawers already take their exit from
+   the shared `.ui-*` vocabulary, which style.css flattens the same way. */
 @media (prefers-reduced-motion: reduce) {
   .workbench-sidebar,
   .workbench-pane,
+  .workbench-pane-tab,
+  .workbench-icon,
+  .workbench-capsule,
+  .workbench-new,
+  .workbench-more-item,
+  .mobile-new-fab,
   .workbench-mobile-actions button,
-  .workbench-mobile-actions a {
+  .workbench-mobile-actions a,
+  .workbench-toolbar button,
+  .workbench-toolbar a,
+  .workbench-files,
+  .workbench-files-backdrop,
+  .workbench-plugins,
+  .workbench-tool-panel,
+  .workbench-more-menu {
     transition: none;
+    animation: none;
+  }
+  .workbench-toolbar button:active,
+  .workbench-toolbar a:active {
+    transform: none;
   }
 }
 </style>
