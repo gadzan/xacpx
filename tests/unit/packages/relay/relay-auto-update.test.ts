@@ -1,5 +1,8 @@
 // tests/unit/packages/relay/relay-auto-update.test.ts
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createSqlDriver, initSchema } from "../../../../packages/relay/src/db";
 import { RelaySettingsStore } from "../../../../packages/relay/src/stores/relay-settings";
@@ -281,6 +284,88 @@ describe("RelayAutoUpdateService gating", () => {
     expect(retry.applied).toBe(true);
     expect(signals).toEqual(["SIGTERM"]);
     expect(installedSpecs).toHaveLength(1);
+  });
+
+  it("REAL WIRING: disk version replaced by install must not strand the pending handoff", async () => {
+    // Production shape: readCurrentVersion reads the on-disk manifest
+    // (server.ts passes () => readRelayVersion()). The fake installer
+    // rewrites that manifest to the target, exactly as a real
+    // `npm install -g` would replace files under the running process.
+    // The service must still hand off: the RUNNING process is the old
+    // version until the supervisor relaunches it. Before the fix the
+    // re-evaluate saw current==latest, returned not-available, and the
+    // pending install could never hand off.
+    const dir = mkdtempSync(join(tmpdir(), "xacpx-relay-auto-update-"));
+    const manifestPath = join(dir, "package.json");
+    const writeManifest = (version: string) => {
+      writeFileSync(manifestPath, JSON.stringify({ name: "@ganglion/xacpx-relay", version }));
+    };
+    writeManifest("0.14.0");
+    const { settings } = await makeSettings();
+    enable(settings);
+    const handedOff: RelayAutoUpdateApplyInput[] = [];
+    const installedSpecs: string[] = [];
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => "0.15.0",
+      // Same production wiring as server.ts: re-reads disk every call.
+      readCurrentVersion: () => {
+        const raw = JSON.parse(require("node:fs").readFileSync(manifestPath, "utf8")) as { version?: string };
+        return raw.version ?? "unknown";
+      },
+      installUpdate: async (input) => {
+        installedSpecs.push(`${input.packageName}@${input.targetVersion}`);
+        writeManifest(input.targetVersion);
+      },
+      handOffForRelaunch: async (input) => { handedOff.push(input); },
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    const round = await service.runRound();
+    expect(installedSpecs).toEqual(["@ganglion/xacpx-relay@0.15.0"]);
+    expect(round.installed).toBe(true);
+    expect(round.applied).toBe(true);
+    expect(round.blockReason).toBeNull();
+    expect(handedOff).toHaveLength(1);
+    // A fresh service (the relaunched process) samples the NEW version.
+    const relaunched = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => "0.15.0",
+      readCurrentVersion: () => {
+        const raw = JSON.parse(require("node:fs").readFileSync(manifestPath, "utf8")) as { version?: string };
+        return raw.version ?? "unknown";
+      },
+      installUpdate: async () => { throw new Error("must not reinstall"); },
+      handOffForRelaunch: async () => { throw new Error("must not hand off"); },
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    const after = await relaunched.evaluate();
+    expect(after.currentVersion).toBe("0.15.0");
+    expect(after.blockReason).toBe("not-available");
+  });
+
+  it("running version is sampled once: later disk changes do not leak into evaluate", async () => {
+    const { settings } = await makeSettings();
+    let diskVersion = "0.14.0";
+    let reads = 0;
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => "0.15.0",
+      readCurrentVersion: () => { reads += 1; return diskVersion; },
+      installUpdate: async () => {},
+      handOffForRelaunch: async () => {},
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    expect(reads).toBe(1);
+    diskVersion = "0.15.0";
+    const snapshot = await service.evaluate();
+    expect(snapshot.currentVersion).toBe("0.14.0");
+    expect(reads).toBe(1);
   });
 
   it("config normalization: invalid window drops to all-day, defaults off/300", () => {

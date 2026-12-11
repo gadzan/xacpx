@@ -110,13 +110,6 @@ export interface RelayAutoUpdateServiceDeps {
    */
   installUpdate?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   handOffForRelaunch?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
-  /**
-   * @deprecated Single-call applier kept for callers that already wire
-   * install+exit as one function. When present it replaces BOTH halves
-   * (install then handoff in one call) — the between-install re-check
-   * then cannot run, so production must use the split pair above.
-   */
-  applyUpdate?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   now?: () => number;
   classifyInput?: RelayAutoUpdateClassifyInput;
 }
@@ -187,7 +180,16 @@ export function normalizeRelayAutoUpdateConfig(value: unknown): RelayAutoUpdateC
 export class RelayAutoUpdateService {
   private readonly activityCounts: () => RelayActivityCounts;
   private readonly fetchLatestVersion: (packageName: string) => Promise<string | null>;
-  private readonly readCurrentVersion: () => string;
+  /**
+   * Version of the RUNNING process, sampled once at construction.
+   * Deliberately NOT re-read from disk: after installUpdate replaces the
+   * on-disk package, a live re-read would report current==latest and
+   * strand the pending handoff as not-available. The running code is
+   * still the old version until the supervisor relaunches it; only the
+   * relaunched process samples the new version (its constructor runs
+   * again). Policy and snapshots both use this one value.
+   */
+  private readonly runningVersion: string;
   private readonly installUpdate: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   private readonly handOffForRelaunch: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   private readonly now: () => number;
@@ -210,11 +212,10 @@ export class RelayAutoUpdateService {
   constructor(private readonly deps: RelayAutoUpdateServiceDeps) {
     this.activityCounts = deps.activityCounts;
     this.fetchLatestVersion = deps.fetchLatestVersion ?? ((name) => getLatestNpmVersion(name));
-    this.readCurrentVersion = deps.readCurrentVersion ?? (() => readRelayVersion());
-    this.installUpdate = deps.installUpdate
-      ?? (deps.applyUpdate ? async (input) => { await deps.applyUpdate!(input); } : (input) => installRelayPackage(input));
+    this.runningVersion = (deps.readCurrentVersion ?? (() => readRelayVersion()))();
+    this.installUpdate = deps.installUpdate ?? ((input) => installRelayPackage(input));
     this.handOffForRelaunch = deps.handOffForRelaunch
-      ?? (deps.applyUpdate ? async () => {} : (input) => gracefulRelayExit({ exit: (code) => process.exit(code) }).then(() => undefined));
+      ?? ((input) => gracefulRelayExit({ exit: (code) => process.exit(code) }).then(() => undefined));
     this.now = deps.now ?? (() => Date.now());
     this.packageName = deps.packageName ?? RELAY_PACKAGE_NAME;
     // Classify once at the process boundary: entry path, container marker
@@ -247,8 +248,10 @@ export class RelayAutoUpdateService {
   }
 
   /**
-   * Evaluate the current inputs. Never calls applyUpdate; drives both the
-   * poll loop gate and the admin GET snapshot.
+   * Evaluate the current inputs. Never installs or hands off; drives
+   * both the poll loop gate and the admin GET snapshot. Reports the
+   * RUNNING process's version (sampled at construction), so a just-
+   * installed target still shows as an available update until relaunch.
    */
   async evaluate(): Promise<RelayAutoUpdateSnapshot> {
     const nowMs = this.now();
@@ -259,7 +262,7 @@ export class RelayAutoUpdateService {
     const blockReason = getAutoUpdateBlockReason({
       enabled: config.enabled,
       runtime: this.runtime,
-      currentVersion: this.readCurrentVersion(),
+      currentVersion: this.runningVersion,
       latestVersion,
       applying: this.applying,
       autoUpdateWindow: config.window,
@@ -277,7 +280,7 @@ export class RelayAutoUpdateService {
       ...config,
       runtime: this.runtime,
       blockReason,
-      currentVersion: this.readCurrentVersion(),
+      currentVersion: this.runningVersion,
       latestVersion,
       failureCount: this.failures?.version === latestVersion ? (this.failures?.count ?? 0) : 0,
     };
@@ -466,25 +469,4 @@ export async function installRelayPackage(input: RelayAutoUpdateApplyInput): Pro
   const useBun = (process.env.PACKAGE_MANAGER ?? "").trim().toLowerCase() === "bun";
   if (useBun) await runInherit("bun", ["add", "-g", spec]);
   else await runInherit("npm", ["install", "-g", spec]);
-}
-
-/**
- * @deprecated Combined install+exit applier from the first cut. It exits
- * inside the call, so the service's between-install re-check can never
- * run — kept only as a named seam for embedders that truly need a
- * single-call applier. Production uses installRelayPackage +
- * gracefulRelayExit through the service's split pair.
- */
-export async function defaultRelayApplyUpdate(
-  input: RelayAutoUpdateApplyInput,
-  deps: { gracefulExit?: typeof gracefulRelayExit; install?: (spec: string) => Promise<void> } = {},
-): Promise<never> {
-  const spec = `${input.packageName}@${input.targetVersion}`;
-  const useBun = (process.env.PACKAGE_MANAGER ?? "").trim().toLowerCase() === "bun";
-  const install = deps.install ?? (async (value: string) => {
-    if (useBun) await runInherit("bun", ["add", "-g", value]);
-    else await runInherit("npm", ["install", "-g", value]);
-  });
-  await install(spec);
-  return await (deps.gracefulExit ?? gracefulRelayExit)({ exit: (code) => process.exit(code) });
 }
