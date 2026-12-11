@@ -1913,6 +1913,10 @@ export default {
     cancel: "取消",
     runningCount: "运行中",
     partialFailure: "{total} 个对话中有 {count} 个无法送达；其余已发送。",
+    partialTargets: "未送达：",
+    partialRetryHint: "文本已保留，仅上方未送达的对话仍被选中——再点发送即可只重发给它们。",
+    partialUnconfirmed: "无法确认：",
+    partialUnconfirmedHint: "它们可能已经送达——重发前先看下方的动态列表。",
     review: {
       approve: "通过",
       requestChanges: "要求修改",
