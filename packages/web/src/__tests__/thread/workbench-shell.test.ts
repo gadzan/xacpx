@@ -307,8 +307,9 @@ describe("WorkbenchShell", () => {
 
   it("keeps each conversation's terminal mounted when switching, and releases only when the drawer closes", async () => {
     const { fake, wrapper } = await mountShell();
-    const attachesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId).length;
+    const opensFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.open" && (call.input as { threadId?: string }).threadId === threadId).length;
     const closesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.close" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`).length;
+    const resizesFor = (threadId: string) => fake.calls.filter((call) => call.name === "terminal.resize" && (call.input as { terminalId?: string }).terminalId === `term-i1-${threadId}`).length;
     const visibleTerminals = () => wrapper.findAll('[data-test="thread-terminal"]').filter((el) => {
       let node: HTMLElement | null = el.element as HTMLElement;
       while (node && node !== (wrapper.element as HTMLElement)) {
@@ -317,38 +318,64 @@ describe("WorkbenchShell", () => {
       }
       return true;
     });
+    const tabs = () => wrapper.findAll('[data-test="workbench-terminal-tab"]');
+    const tabFor = (threadId: string) => wrapper.get(`[data-test="workbench-terminal-tab"][data-scope="i1:${threadId}"]`);
 
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(attachesFor("t1")).toBe(1);
+    expect(opensFor("t1")).toBe(1);
+    expect(tabs()).toHaveLength(1);
     expect(visibleTerminals()).toHaveLength(1);
     const firstTerminal = wrapper.get('[data-test="thread-terminal"]').element;
 
-    // Switch to a second conversation with the drawer still open: only the
-    // visible terminal changes; the first one stays mounted (v-show) and its
-    // backend is untouched.
+    // Switch to a second conversation with the drawer still open: it gets its
+    // own tab, the first terminal stays mounted (v-show) and untouched.
     await wrapper.get('[data-test="thread-row-t2"] .thread-row-main').trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(attachesFor("t1")).toBe(1);
-    expect(attachesFor("t2")).toBe(1);
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(1);
+    expect(tabs()).toHaveLength(2);
     expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(2);
     expect(visibleTerminals()).toHaveLength(1);
     expect(closesFor("t1")).toBe(0);
     expect(closesFor("t2")).toBe(0);
 
-    // Back to the first conversation: still the same mounted instance, no
-    // new open/attach for it.
-    await wrapper.get('[data-test="thread-row-t1"] .thread-row-main').trigger("click");
+    // Clicking tabs only swaps which terminal is visible: no reopen, and the
+    // hidden terminal sends no resize.
+    const resizesBefore = resizesFor("t1");
+    await tabFor("t1").trigger("click");
     await flushPromises();
     await flushPromises();
-    expect(attachesFor("t1")).toBe(1);
+    expect(opensFor("t1")).toBe(1);
     expect(wrapper.findAll('[data-test="thread-terminal"]')[0]?.element).toBe(firstTerminal);
     expect(visibleTerminals()).toHaveLength(1);
+    expect(resizesFor("t1")).toBe(resizesBefore);
+    await tabFor("t2").trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t2")).toBe(1);
 
-    // Closing the drawer unmounts the whole group: only now are the backends
-    // released.
+    // Closing the tab on screen falls through to the first remaining tab:
+    // it is already mounted, so its open count must not grow, and exactly
+    // one terminal stays visible.
+    expect(tabFor("t2").attributes("aria-selected")).toBe("true");
+    const t1OpensBeforeClose = opensFor("t1");
+    await tabFor("t2").get('[data-test="workbench-terminal-tab-close"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(tabs()).toHaveLength(1);
+    expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
+    expect(closesFor("t2")).toBe(1);
+    expect(closesFor("t1")).toBe(0);
+    expect(opensFor("t1")).toBe(t1OpensBeforeClose);
+    expect(visibleTerminals()).toHaveLength(1);
+    expect(tabFor("t1").attributes("aria-selected")).toBe("true");
+    expect(tabFor("t1").get('[data-test="workbench-terminal-tab-close"]').element.tagName).toBe("BUTTON");
+
+    // Closing the drawer unmounts the rest: only now is the last one released.
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");
     await flushPromises();
     await flushPromises();

@@ -98,6 +98,10 @@ export function createTerminalViewportController(
   /** Reflow the local emulator to the host; returns the applied geometry.
    *  Null while the renderer is not yet measurable. */
   function fitLocal(): { cols: number; rows: number } | null {
+    // A hidden terminal (v-show tab, display:none) has no layout: fitting it
+    // would derive a degenerate grid and push a bogus resize. Skip entirely;
+    // the ResizeObserver fires again once it is visible with a real size.
+    if (host.clientWidth <= 0 || host.clientHeight <= 0) return null;
     // The keyboard inset is added back: the remote grid must be sized for the
     // full (pre-keyboard) host height so opening/closing the soft keyboard
     // never churns the backend pane layout - it only occludes locally.

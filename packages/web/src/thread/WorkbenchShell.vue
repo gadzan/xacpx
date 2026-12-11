@@ -284,6 +284,21 @@ const activeScope = computed(() => panes.value[focused.value] ?? null);
  * instance, and each unmount releases its own backend.
  */
 const terminalScopes = ref<ThreadScope[]>([]);
+/** Select a terminal tab's conversation. Reuses the pane opener, so an
+ *  already-open pane is only focused (the tab just swaps `v-show`); a scope
+ *  with no pane yet is added by that same opener — no second terminal is
+ *  created either way. */
+function focusScope(scope: ThreadScope): void {
+  openScope(scope);
+}
+function closeTerminalTab(scope: ThreadScope): void {
+  const wasActive = activeScope.value !== null && scopeKey(activeScope.value) === scopeKey(scope);
+  terminalScopes.value = terminalScopes.value.filter((item) => scopeKey(item) !== scopeKey(scope));
+  // Closing the tab on screen must not strand the drawer with nothing
+  // visible: fall through to the first remaining tab (already mounted, so
+  // this only swaps `v-show` — no reopen). Nothing left: stay put.
+  if (wasActive && terminalScopes.value[0]) focusScope(terminalScopes.value[0]);
+}
 watch(
   () => (tool.value === "terminal" && activeScope.value ? scopeKey(activeScope.value) : null),
   (key) => {
@@ -1721,6 +1736,34 @@ onBeforeUnmount(() => {
                   <strong>{{ tool === 'terminal' ? t('terminal') : t('desktop') }}</strong>
                   <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
                 </header>
+                <div v-if="tool === 'terminal'" class="workbench-terminal-tabs" data-test="workbench-terminal-tabs" role="tablist" :aria-label="t('terminal')">
+                  <div
+                    v-for="terminalScope in terminalScopes"
+                    :key="scopeKey(terminalScope)"
+                    class="workbench-terminal-tab"
+                    :class="{ active: activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope) }"
+                    data-test="workbench-terminal-tab"
+                    :data-scope="scopeKey(terminalScope)"
+                    role="tab"
+                    tabindex="0"
+                    :aria-selected="activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope)"
+                    :aria-pressed="activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope)"
+                    :title="`${terminalScope.instanceId} / ${terminalScope.threadId}`"
+                    @click="focusScope(terminalScope)"
+                    @keydown.enter.prevent="focusScope(terminalScope)"
+                    @keydown.space.prevent="focusScope(terminalScope)"
+                  >
+                    <span class="workbench-terminal-tab-label">{{ terminalScope.threadId }}</span>
+                    <button
+                      type="button"
+                      class="workbench-terminal-tab-close"
+                      data-test="workbench-terminal-tab-close"
+                      :aria-label="ui('关闭终端', 'Close terminal')"
+                      :title="ui('关闭终端', 'Close terminal')"
+                      @click.stop="closeTerminalTab(terminalScope)"
+                    >×</button>
+                  </div>
+                </div>
                 <div class="workbench-tool-panel-body">
                   <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
                   <ThreadTerminal
@@ -2532,6 +2575,64 @@ onBeforeUnmount(() => {
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
+.workbench-terminal-tabs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.1875rem;
+  min-height: 2rem;
+  padding: 0.1875rem 0.375rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--hairline);
+  scrollbar-width: none;
+}
+.workbench-terminal-tabs::-webkit-scrollbar { display: none; }
+.workbench-terminal-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.3125rem;
+  max-width: 10rem;
+  min-height: 1.625rem;
+  padding: 0.1875rem 0.3125rem 0.1875rem 0.5625rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-micro) var(--ease);
+}
+.workbench-terminal-tab:hover { background: var(--fill-hover); color: var(--fg); }
+.workbench-terminal-tab.active { background: var(--accent-soft); color: var(--fg); }
+.workbench-terminal-tab:active { transform: scale(0.97); }
+.workbench-terminal-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workbench-terminal-tab-close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 0.8125rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.workbench-terminal-tab-close:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-tool-panel-body {
   flex: 1;
   min-height: 0;
