@@ -140,6 +140,35 @@ export interface AdminFeaturesUpdateResult extends AdminFeaturesResult {
   updated?: boolean;
 }
 
+export type AutoUpdateRuntimeKind = "dev" | "unsupported" | "supported";
+export type AutoUpdateBlockReason =
+  | "disabled" | "dev" | "unsupported" | "not-available" | "applying"
+  | "outside-update-window" | "busy" | "recent-busy" | "backoff";
+
+export interface AutoUpdateWindow {
+  startHour: number;
+  durationHours: number;
+}
+
+export interface AutoUpdateSnapshot {
+  enabled: boolean;
+  window: AutoUpdateWindow | null;
+  quietPeriodSeconds: number;
+  runtime: AutoUpdateRuntimeKind;
+  blockReason: AutoUpdateBlockReason | null;
+  currentVersion: string;
+  latestVersion: string | null;
+}
+
+export interface AutoUpdateUpdateInput {
+  instanceId: string;
+  autoUpdate: {
+    enabled?: boolean;
+    window?: AutoUpdateWindow | null;
+    quietPeriodSeconds?: number;
+  };
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -452,4 +481,56 @@ export async function updateAdminFeatures(
   if (!result.ok) return result;
   const data = normalizeFeaturesResult(record(result.data) ?? {});
   return { ok: true, data: { ...data, updated: result.data?.updated === true } };
+}
+
+const AUTO_UPDATE_RUNTIMES: readonly AutoUpdateRuntimeKind[] = ["dev", "unsupported", "supported"];
+const AUTO_UPDATE_BLOCK_REASONS: readonly AutoUpdateBlockReason[] = [
+  "disabled", "dev", "unsupported", "not-available", "applying",
+  "outside-update-window", "busy", "recent-busy", "backoff",
+];
+
+function normalizeAutoUpdate(value: unknown): AutoUpdateSnapshot | null {
+  const item = record(value);
+  if (!item) return null;
+  const windowRaw = record(item.window);
+  const runtime = AUTO_UPDATE_RUNTIMES.find((entry) => entry === item.runtime);
+  if (!runtime) return null;
+  const blockReason = item.blockReason === null
+    ? null
+    : AUTO_UPDATE_BLOCK_REASONS.find((entry) => entry === item.blockReason) ?? null;
+  return {
+    enabled: item.enabled === true,
+    window: windowRaw && typeof windowRaw.startHour === "number" && typeof windowRaw.durationHours === "number"
+      ? { startHour: windowRaw.startHour, durationHours: windowRaw.durationHours }
+      : null,
+    quietPeriodSeconds: Math.max(0, Math.round(number(item.quietPeriodSeconds) ?? 300)),
+    runtime,
+    blockReason,
+    currentVersion: text(item.currentVersion) ?? "",
+    latestVersion: text(item.latestVersion) ?? null,
+  };
+}
+
+export async function adminAutoUpdate(
+  caller: PluginRpcCaller,
+  input: { instanceId: string },
+): Promise<PluginApiResult<AutoUpdateSnapshot>> {
+  const result = await callPlugin<Record<string, unknown>>(caller, input.instanceId, "plugin.admin.autoUpdate.get", { ...input });
+  if (!result.ok) return result;
+  const autoUpdate = normalizeAutoUpdate(record(result.data)?.autoUpdate);
+  return autoUpdate
+    ? { ok: true, data: autoUpdate }
+    : { ok: false, unavailable: false, message: "auto-update state returned no snapshot" };
+}
+
+export async function updateAdminAutoUpdate(
+  caller: PluginRpcCaller,
+  input: AutoUpdateUpdateInput,
+): Promise<PluginApiResult<{ autoUpdate: AutoUpdateSnapshot; updated: boolean }>> {
+  const result = await callPlugin<Record<string, unknown>>(caller, input.instanceId, "plugin.admin.autoUpdate.update", { ...input });
+  if (!result.ok) return result;
+  const autoUpdate = normalizeAutoUpdate(record(result.data)?.autoUpdate);
+  return autoUpdate
+    ? { ok: true, data: { autoUpdate, updated: record(result.data)?.updated === true } }
+    : { ok: false, unavailable: false, message: "auto-update update returned no snapshot" };
 }

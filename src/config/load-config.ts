@@ -7,10 +7,12 @@ import { normalizePath } from "../util/path";
 import { isLegacyPluginPackageName, normalizePluginPackageName } from "../plugins/plugin-renames";
 import { isValidAgentArgv } from "./agent-launch";
 import { resolveAgentCommand } from "./resolve-agent-command";
+import { parseAutoUpdateWindow } from "../updater/auto-update-policy";
 import { isLocale, type Locale } from "../i18n/resolve-locale";
 import type {
   AgentConfig,
   AppConfig,
+  AutoUpdateConfig,
   ChannelConfig,
   ChannelRuntimeConfig,
   TransportConfig,
@@ -324,6 +326,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
   const laterConfig = parseLaterConfig(raw.later);
   const plugins = parsePlugins(raw.plugins);
   const remoteExecution = parseRemoteExecution(raw.remoteExecution);
+  const autoUpdate = parseAutoUpdateConfig(raw.autoUpdate);
   const language = isLocale(raw.language) ? raw.language : undefined;
   return {
     transport: {
@@ -372,6 +375,7 @@ export function parseConfig(raw: unknown, options: { defaultLoggingLevel?: Loggi
     later: laterConfig,
     ...(conversations ? { conversations } : {}),
     ...(remoteExecution ? { remoteExecution } : {}),
+    ...(autoUpdate ? { autoUpdate } : {}),
     ...(language ? { language } : {}),
     ...(raw.terminal && typeof raw.terminal === "object"
       ? {
@@ -431,6 +435,30 @@ function parsePluginConfig(raw: unknown, index: number): PluginConfig {
     name,
     ...(typeof raw.version === "string" ? { version: raw.version } : {}),
     enabled: raw.enabled !== false,
+  };
+}
+function parseAutoUpdateConfig(raw: unknown): AutoUpdateConfig | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) throw new Error("autoUpdate must be an object");
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    throw new Error("autoUpdate.enabled must be a boolean");
+  }
+  if (raw.quietPeriodSeconds !== undefined
+    && (typeof raw.quietPeriodSeconds !== "number" || !Number.isFinite(raw.quietPeriodSeconds) || raw.quietPeriodSeconds < 0)) {
+    throw new Error("autoUpdate.quietPeriodSeconds must be a non-negative number");
+  }
+  // Invalid windows are dropped (treated as all-day), never fatal: a typo in
+  // the window must not brick daemon startup, and the policy's own
+  // parseAutoUpdateWindow is the single validator.
+  const window = raw.window === null || raw.window === undefined
+    ? undefined
+    : (parseAutoUpdateWindow(raw.window) ?? null);
+  return {
+    enabled: raw.enabled === true,
+    quietPeriodSeconds: typeof raw.quietPeriodSeconds === "number" && Number.isFinite(raw.quietPeriodSeconds) && raw.quietPeriodSeconds >= 0
+      ? raw.quietPeriodSeconds
+      : 300,
+    ...(window !== undefined ? { window } : {}),
   };
 }
 function parseRemoteExecution(raw: unknown): RemoteExecutionConfig | undefined {

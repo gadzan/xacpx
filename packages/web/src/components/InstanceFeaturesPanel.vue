@@ -3,9 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, LoaderCircle, RotateCw, Save } from "lucide-vue-next";
 import {
+  adminAutoUpdate,
   adminFeatures,
+  updateAdminAutoUpdate,
   updateAdminFeatures,
   type AdminFeaturesResult,
+  type AutoUpdateBlockReason,
+  type AutoUpdateSnapshot,
   type FeatureDiagnostic,
   type FeatureSnapshot,
 } from "../lib/terminal-admin-api";
@@ -37,6 +41,15 @@ const desktopEnabled = ref(false);
 const terminalEnabled = ref(false);
 const idleTimeoutSeconds = ref(900);
 const shell = ref("");
+const autoUpdate = ref<AutoUpdateSnapshot | null>(null);
+const autoUpdateAvailable = ref(false);
+const autoUpdateEnabledDraft = ref(false);
+const autoUpdateWindowStart = ref(2);
+const autoUpdateWindowHours = ref(4);
+const autoUpdateQuietSeconds = ref(300);
+const autoUpdateSaving = ref(false);
+const autoUpdateError = ref("");
+const autoUpdateNotice = ref("");
 let epoch = 0;
 let disposed = false;
 
@@ -59,6 +72,27 @@ function syncDraft(value: FeatureSnapshot): void {
   terminalEnabled.value = value.terminal.enabled;
   idleTimeoutSeconds.value = value.terminal.idleTimeoutSeconds;
   shell.value = value.terminal.shell ?? "";
+}
+
+const autoUpdateSupported = computed(() => autoUpdate.value?.runtime === "supported");
+const autoUpdateUnsupportedReason = computed(() => {
+  if (!autoUpdate.value || autoUpdateSupported.value) return "";
+  return autoUpdate.value.runtime === "dev" ? t("features.autoUpdateDev") : t("features.autoUpdateUnsupported");
+});
+
+function autoUpdateReasonLabel(reason: AutoUpdateBlockReason | null): string {
+  switch (reason) {
+    case "disabled": return t("features.autoUpdateReasonDisabled");
+    case "dev": return t("features.autoUpdateDev");
+    case "unsupported": return t("features.autoUpdateUnsupported");
+    case "not-available": return t("features.autoUpdateReasonNotAvailable");
+    case "applying": return t("features.autoUpdateReasonApplying");
+    case "outside-update-window": return t("features.autoUpdateReasonWindow");
+    case "busy": return t("features.autoUpdateReasonBusy");
+    case "recent-busy": return t("features.autoUpdateReasonRecentBusy");
+    case "backoff": return t("features.autoUpdateReasonBackoff");
+    default: return t("features.autoUpdateHint");
+  }
 }
 
 function clearRowState(): void {
@@ -91,6 +125,66 @@ function applyResult(response: AdminFeaturesResult): void {
   restartRequired.value = response.restartRequired === true;
 }
 
+async function loadAutoUpdate(current: number, account: number): Promise<void> {
+  try {
+    const response = await adminAutoUpdate(props.store, { instanceId: props.instanceId });
+    if (disposed || current !== epoch || account !== props.store.accountEpoch()) return;
+    if (response.ok) {
+      autoUpdate.value = response.data;
+      autoUpdateAvailable.value = true;
+      autoUpdateEnabledDraft.value = response.data.enabled;
+      autoUpdateWindowStart.value = response.data.window?.startHour ?? 2;
+      autoUpdateWindowHours.value = response.data.window?.durationHours ?? 4;
+      autoUpdateQuietSeconds.value = response.data.quietPeriodSeconds;
+      autoUpdateError.value = "";
+    } else if (response.unavailable) {
+      // Plugin missing: this section simply does not appear.
+      autoUpdateAvailable.value = false;
+      autoUpdate.value = null;
+    } else {
+      autoUpdateAvailable.value = false;
+      autoUpdate.value = null;
+      autoUpdateError.value = response.message;
+    }
+  } catch (cause) {
+    if (disposed || current !== epoch) return;
+    autoUpdateAvailable.value = false;
+    autoUpdateError.value = cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+async function saveAutoUpdate(): Promise<void> {
+  if (autoUpdateSaving.value || !autoUpdateSupported.value) return;
+  const current = epoch;
+  const account = props.store.accountEpoch();
+  autoUpdateSaving.value = true;
+  autoUpdateError.value = "";
+  autoUpdateNotice.value = "";
+  try {
+    const response = await updateAdminAutoUpdate(props.store, {
+      instanceId: props.instanceId,
+      autoUpdate: {
+        enabled: autoUpdateEnabledDraft.value,
+        window: {
+          startHour: Math.min(23, Math.max(0, Math.round(autoUpdateWindowStart.value))),
+          durationHours: Math.min(24, Math.max(1, Math.round(autoUpdateWindowHours.value))),
+        },
+        quietPeriodSeconds: Math.max(0, Math.round(autoUpdateQuietSeconds.value)),
+      },
+    });
+    if (disposed || current !== epoch || account !== props.store.accountEpoch()) return;
+    if (!response.ok) throw new Error(response.message);
+    autoUpdate.value = response.data.autoUpdate;
+    autoUpdateEnabledDraft.value = response.data.autoUpdate.enabled;
+    autoUpdateNotice.value = t("features.autoUpdateSaved");
+  } catch (cause) {
+    if (disposed || current !== epoch) return;
+    autoUpdateError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    if (!disposed && current === epoch) autoUpdateSaving.value = false;
+  }
+}
+
 async function load(): Promise<void> {
   const current = ++epoch;
   const account = props.store.accountEpoch();
@@ -98,6 +192,9 @@ async function load(): Promise<void> {
   error.value = "";
   notice.value = "";
   unavailable.value = false;
+  autoUpdateError.value = "";
+  autoUpdateNotice.value = "";
+  void loadAutoUpdate(current, account);
   clearRowState();
   try {
     const response = await adminFeatures(props.store, { instanceId: props.instanceId });
@@ -227,6 +324,8 @@ watch(() => props.instanceId, () => {
   // Drop the previous instance's snapshot before its late response can arrive.
   features.value = null;
   diagnostics.value = null;
+  autoUpdate.value = null;
+  autoUpdateAvailable.value = false;
   restartRequired.value = false;
   error.value = "";
   notice.value = "";
@@ -399,6 +498,56 @@ onBeforeUnmount(() => {
             <input v-model="shell" data-test="features-shell" :placeholder="t('features.shellHint')" />
           </label>
         </div>
+      </article>
+
+      <article v-if="autoUpdateAvailable && autoUpdate" class="feature-card" data-test="features-card-auto-update">
+        <header class="feature-card-head">
+          <h4>{{ t("features.autoUpdate") }}</h4>
+          <span class="feature-badge" :data-on="autoUpdateEnabledDraft ? 'true' : 'false'">{{ statusLabel(autoUpdateEnabledDraft) }}</span>
+        </header>
+        <div class="feature-row" data-test="features-row-auto-update">
+          <div class="feature-row-copy">
+            <strong>{{ t("features.autoUpdate") }}</strong>
+            <small>{{ t("features.autoUpdateHint") }}</small>
+          </div>
+          <UiSwitch
+            test-id="features-auto-update-switch"
+            :checked="autoUpdateEnabledDraft"
+            :label="t('features.autoUpdate')"
+            :busy="autoUpdateSaving"
+            :disabled="!autoUpdateSupported || autoUpdateSaving || saving || anyRowBusy"
+            @toggle="autoUpdateEnabledDraft = !autoUpdateEnabledDraft"
+          />
+        </div>
+        <p v-if="autoUpdateUnsupportedReason" class="feature-row-error" data-test="features-auto-update-unsupported-reason">
+          {{ autoUpdateUnsupportedReason }}
+        </p>
+        <p v-else-if="autoUpdate.blockReason" class="features-readonly" data-test="features-auto-update-reason">
+          {{ autoUpdateReasonLabel(autoUpdate.blockReason) }}
+        </p>
+        <div class="features-row">
+          <label>
+            <span>{{ t("features.autoUpdateWindowStart") }}</span>
+            <input v-model.number="autoUpdateWindowStart" data-test="features-auto-update-window-start" type="number" min="0" max="23" :disabled="!autoUpdateSupported || autoUpdateSaving" />
+          </label>
+          <label>
+            <span>{{ t("features.autoUpdateWindowHours") }}</span>
+            <input v-model.number="autoUpdateWindowHours" data-test="features-auto-update-window-hours" type="number" min="1" max="24" :disabled="!autoUpdateSupported || autoUpdateSaving" />
+          </label>
+        </div>
+        <label class="feature-field">
+          <span>{{ t("features.autoUpdateQuiet") }}</span>
+          <input v-model.number="autoUpdateQuietSeconds" data-test="features-auto-update-quiet" type="number" min="0" max="86400" :disabled="!autoUpdateSupported || autoUpdateSaving" />
+        </label>
+        <p class="features-readonly" data-test="features-auto-update-versions">
+          {{ t("features.autoUpdateCurrent", { version: autoUpdate.currentVersion || "—" }) }}
+          <span v-if="autoUpdate.latestVersion"> · {{ t("features.autoUpdateLatest", { version: autoUpdate.latestVersion }) }}</span>
+        </p>
+        <p v-if="autoUpdateError" class="feature-row-error" role="alert" data-test="features-auto-update-error">{{ autoUpdateError }}</p>
+        <p v-if="autoUpdateNotice" class="features-notice" data-test="features-auto-update-notice">{{ autoUpdateNotice }}</p>
+        <UiButton data-test="features-auto-update-save" :disabled="!autoUpdateSupported || autoUpdateSaving" @click="void saveAutoUpdate()">
+          <LoaderCircle v-if="autoUpdateSaving" :size="14" class="spinning" /><Save v-else :size="14" />{{ t("features.autoUpdateSave") }}
+        </UiButton>
       </article>
 
       <article class="feature-card" data-test="features-card-files">

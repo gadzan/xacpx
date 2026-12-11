@@ -6,6 +6,8 @@ import type { Context } from "./context.js";
 export interface RuntimeEngineLike {
   start(): unknown;
   dispose(): Promise<void>;
+  /** Public read-only activity snapshot; optional so test fakes stay minimal. */
+  activitySnapshot?: () => { busy: boolean };
 }
 
 export type RuntimeServiceOptions = Omit<RuntimeEngineOptions, "permissionMode"> & {

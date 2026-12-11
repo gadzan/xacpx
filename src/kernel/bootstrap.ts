@@ -16,6 +16,7 @@ import type { EngineSessionInput } from "../bridge/engine/runtime-engine-contrac
 import type { DesktopHost } from "./plugins/desktop-plugin";
 import type { SettingsStore } from "./plugins/settings-plugin";
 import type { RuntimeServiceOptions } from "./runtime-service";
+import { AutoUpdateService, autoUpdateResultFilePath, type AutoUpdateServiceDeps } from "../updater/auto-update-service.js";
 import { Context, type XacpxKernel } from "./context";
 import { createXacpxKernel } from "./index";
 import { installBuiltinBlocks } from "./plugins/index";
@@ -112,6 +113,13 @@ export interface BootXacpxKernelOptions {
   };
   /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
   marketPlugin?: false | PluginMarketPluginOptions;
+  /** Wave 29 idle auto-update seams; pass false to disable the poll loop + RPC. */
+  autoUpdate?: false | true | {
+    applyUpdate?: AutoUpdateServiceDeps["applyUpdate"];
+    fetchLatestVersion?: AutoUpdateServiceDeps["fetchLatestVersion"];
+    classifyInput?: AutoUpdateServiceDeps["classifyInput"];
+    intervalMs?: number;
+  };
   /** Mounted by default; custom shells live under `<stateDir>/web`. */
   webShellPlugin?: false | WebShellPluginOptions;
   /** Defaults to true for durable databases; pass true to persist a memory database too. */
@@ -419,6 +427,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
   let webShellOptions: WebShellPluginOptions | undefined;
   let applyInstanceId: ((instanceId: string) => void) | undefined;
   let alignLegacyThreads: ((instanceId: string) => void) | undefined;
+  let autoUpdateService: AutoUpdateService | undefined;
 
   const kernel = await createXacpxKernel({
     runtime: {
@@ -463,6 +472,7 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
           terminalService: () => terminal?.options.terminal,
           filesWriteEnabled: config?.files?.writeEnabled ?? true,
           desktopAvailable: config?.desktop?.enabled !== false && Boolean(options.desktop?.host),
+          ...(autoUpdateService ? { autoUpdateService } : {}),
         }),
         ...officialWave17PluginDefinitions({ getInstanceId: () => currentInstanceId, stateDir }),
         ...officialWave19AgentNetPluginDefinitions({
@@ -848,6 +858,44 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
       await ctx.plugin(ChannelBridge, channelOptions);
       channels = ctx.channelBridge as unknown as ChannelBridge;
       await channels.start();
+
+      // Wave 29 phase 2: idle auto-update poll loop (~30s). Config is re-read
+      // every round, so a hot config update takes effect next round. The
+      // loop only runs when this kernel has a config store (real daemon) or
+      // the host explicitly enabled it; tests pass autoUpdate:false or fake
+      // seams. Failures ledger persists under plugin-data scoped storage.
+      if (options.autoUpdate !== false && (options.configStore || options.autoUpdate)) {
+        const autoUpdateOptions = (options.autoUpdate && typeof options.autoUpdate === "object") ? options.autoUpdate : {};
+        autoUpdateService = new AutoUpdateService({
+          loadConfig: async () => options.configStore ? await options.configStore.load() : (config ?? ({} as AppConfig)),
+          activitySnapshot: () => {
+            const engine = ctx.runtimeEngine?.engine as { activitySnapshot?: () => { busy: boolean } } | undefined;
+            if (!engine?.activitySnapshot) throw new Error("runtime engine has no activity snapshot");
+            return engine.activitySnapshot();
+          },
+          cliEntryPath: process.argv[1],
+          cwd: process.cwd(),
+          // Helper outcome state file in the runtime dir; the relaunched
+          // daemon folds it into the failure ledger on startup.
+          resultFile: autoUpdateResultFilePath(stateDir),
+          ...(autoUpdateOptions.applyUpdate ? { applyUpdate: autoUpdateOptions.applyUpdate } : {}),
+          ...(autoUpdateOptions.fetchLatestVersion ? { fetchLatestVersion: autoUpdateOptions.fetchLatestVersion } : {}),
+          ...(autoUpdateOptions.classifyInput ? { classifyInput: autoUpdateOptions.classifyInput } : {}),
+          loadFailures: async () => {
+            try {
+              const record = await ctx.storage?.readJson<{ version: string; count: number; nextRetryAtMs: number | null }>("auto-update-failures.json");
+              return record && typeof record.version === "string" && typeof record.count === "number"
+                ? { version: record.version, count: record.count, nextRetryAtMs: record.nextRetryAtMs ?? null }
+                : null;
+            } catch { return null; }
+          },
+          saveFailures: async (record) => {
+            try { await ctx.storage?.writeJson("auto-update-failures.json", record); } catch {}
+          },
+        });
+        autoUpdateService.start(autoUpdateOptions.intervalMs);
+        ctx.effect(() => () => autoUpdateService?.dispose(), "kernel-auto-update");
+      }
 
       liveGateway.publish({
         type: "runtime.status",
