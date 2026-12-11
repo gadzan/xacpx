@@ -378,6 +378,60 @@ describe("single-lease store: stream/RFB mode switches reuse our own lease", () 
     await flushPromises();
     desktop.connect.mockClear();
   });
+
+  it("A held -> scope switches to B in the same mount: releases on A, acquires+heartbeats on B, never cross-wired", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const seen = { acquires: [] as string[], heartbeats: [] as string[], releases: [] as string[] };
+      const handlers = {
+        "plugin.remote_ctrl.lease.acquire": (input: unknown) => {
+          const instanceId = (input as { instanceId?: string })?.instanceId ?? "?";
+          seen.acquires.push(instanceId);
+          return { lease: { leaseId: `lease-for-${instanceId}` } };
+        },
+        "plugin.remote_ctrl.lease.heartbeat": (input: unknown) => {
+          seen.heartbeats.push((input as { instanceId?: string })?.instanceId ?? "?");
+          return { active: true };
+        },
+        "plugin.remote_ctrl.lease.release": (input: unknown) => {
+          seen.releases.push((input as { instanceId?: string })?.instanceId ?? "?");
+          return { ok: true };
+        },
+      };
+      const fake = fakeClient({
+        "desktop.open": () => ({ streamId: "rfb-1", security: "none", wsPath: "/desktop/ws" }),
+        "desktop.close": () => ({ ok: true }),
+        ...streamHandlers(),
+        ...handlers,
+      });
+      const store = createThreadEngine(fake.client);
+      const scopeA = { instanceId: "i-a", threadId: "t1" };
+      const wrapper = mount(ThreadDesktop, { props: { store, scope: scopeA, active: true } });
+      await flushPromises();
+      await flushPromises();
+      expect(seen.acquires).toEqual(["i-a"]);
+      // Same mount, still active: the watch fires open() for the new scope.
+      await wrapper.setProps({ scope: { instanceId: "i-b", threadId: "t1" } });
+      await flushPromises();
+      await flushPromises();
+      expect(seen.acquires).toEqual(["i-a", "i-b"]);
+      expect(seen.releases).toEqual(["i-a"]);
+      // Heartbeat after the switch must target B, never A again.
+      const beatsBefore = seen.heartbeats.length;
+      await vi.advanceTimersByTimeAsync(4_500);
+      await flushPromises();
+      expect(seen.heartbeats.length).toBeGreaterThan(beatsBefore);
+      expect(seen.heartbeats.slice(beatsBefore).every((id) => id === "i-b")).toBe(true);
+      // Unmount releases the B lease on B, exactly once.
+      wrapper.unmount();
+      await flushPromises();
+      expect(seen.releases).toEqual(["i-a", "i-b"]);
+    } finally {
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 0));
+      desktop.connect.mockClear();
+    }
+  });
 });
 
 describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () => {

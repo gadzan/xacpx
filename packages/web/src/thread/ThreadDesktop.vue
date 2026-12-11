@@ -112,6 +112,14 @@ interface RemoteLease {
 
 const remoteCapabilities = ref<RemoteCapabilities | null>(null);
 const remoteLease = ref<RemoteLease | null>(null);
+/**
+ * Instance the held lease belongs to, captured at acquire time. The
+ * reuse fast-path in open() and every heartbeat/release must use
+ * this binding, never the (possibly just switched) current scope:
+ * reusing instance A's lease after the scope moved to B would
+ * heartbeat/release against the wrong machine.
+ */
+let remoteLeaseInstanceId = "";
 /** Resolves when the lease acquire in flight lands (or has already landed). */
 let leaseReadyPromise: Promise<boolean> | null = null;
 let leaseReadyResolve: ((ready: boolean) => void) | null = null;
@@ -206,25 +214,29 @@ async function releaseRemoteLease(): Promise<void> {
   remoteLease.value = null;
   remoteConflict.value = false;
   const leaseId = lease?.leaseId || lease?.id;
-  if (!leaseId) return;
+  const boundInstanceId = remoteLeaseInstanceId;
+  remoteLeaseInstanceId = "";
+  if (!leaseId || !boundInstanceId) return;
   await props.store.rpc("plugin.remote_ctrl.lease.release", {
-    instanceId: props.scope.instanceId,
+    instanceId: boundInstanceId,
     leaseId,
   }).catch(() => {});
 }
 
 function startRemoteHeartbeat(epoch: number): void {
   stopRemoteHeartbeat();
+  const boundInstanceId = remoteLeaseInstanceId;
   remoteHeartbeatTimer = setInterval(() => {
-    if (epoch !== remoteEpoch || !remoteLeaseId()) return;
+    if (epoch !== remoteEpoch || !remoteLeaseId() || !boundInstanceId) return;
     void props.store.rpc<{ active?: boolean; stopReason?: string }>("plugin.remote_ctrl.lease.heartbeat", {
-      instanceId: props.scope.instanceId,
+      instanceId: boundInstanceId,
       leaseId: remoteLeaseId(),
     }).then((result) => {
       if (epoch !== remoteEpoch) return;
       if (result?.active === false) {
         stopRemoteHeartbeat();
         remoteLease.value = null;
+        remoteLeaseInstanceId = "";
         if (result.stopReason === "takeover") remoteConflict.value = true;
       }
     }).catch(() => {});
@@ -254,6 +266,7 @@ async function acquireRemoteLease(epoch: number, takeover = false): Promise<bool
     return false;
   }
   remoteLease.value = lease;
+  remoteLeaseInstanceId = props.scope.instanceId;
   remoteConflict.value = false;
   startRemoteHeartbeat(epoch);
   settleLeaseWait(true);
@@ -419,23 +432,29 @@ async function open(): Promise<void> {
   const myAttempt = ++attempt;
   const remote = ++remoteEpoch;
   armLeaseWait();
-  // Reuse our own still-valid lease across mode switches: the kernel
-  // store holds ONE lease per instance, so dropping it here and
-  // re-acquiring (stream -> RFB via useLegacyRfb -> open()) throws
-  // lease-occupied against ourselves, fakes a foreign conflict, and
-  // loses the heartbeat. Only a fresh activation (no lease held)
-  // re-probes/acquires; close() is the sole release path.
-  const ownLease = remoteLease.value && remoteLeaseId() ? remoteLease.value : null;
-  if (!ownLease) {
+  // Reuse our own still-valid lease across mode switches on the SAME
+  // instance: the kernel store holds ONE lease per instance, so
+  // dropping it here and re-acquiring (stream -> RFB via
+  // useLegacyRfb -> open()) throws lease-occupied against ourselves,
+  // fakes a foreign conflict, and loses the heartbeat. Reuse is
+  // bound to the instance the lease was acquired on: a scope switch
+  // to another instance releases on the OLD address first, then
+  // probes/acquires the new instance normally — never reusing,
+  // heartbeating, or releasing a foreign lease against current scope.
+  const sameInstanceLease = remoteLease.value && remoteLeaseId()
+    && remoteLeaseInstanceId === props.scope.instanceId;
+  if (sameInstanceLease) {
+    remoteConflict.value = false;
+    if (remoteHeartbeatTimer) startRemoteHeartbeat(remote);
+    settleLeaseWait(true);
+  } else {
+    if (remoteLease.value && remoteLeaseId()) await releaseRemoteLease();
+    if (myAttempt !== attempt) return;
     remoteCapabilities.value = null;
     remoteLease.value = null;
     remoteConflict.value = false;
     stopRemoteHeartbeat();
     void probeRemoteControl(remote);
-  } else {
-    remoteConflict.value = false;
-    if (remoteHeartbeatTimer) startRemoteHeartbeat(remote);
-    settleLeaseWait(true);
   }
   remoteNotice.value = "";
   disarmTakeover();
