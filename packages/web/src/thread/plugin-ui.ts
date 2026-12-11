@@ -155,6 +155,8 @@ interface Registration {
 interface ActivePlugin {
   manifest: WebPluginManifest;
   signature: string;
+  /** Confirmed instance this remote record was activated for; null for built-ins and local hosts. */
+  instanceId: string | null;
   scope: EffectScope;
   cleanups: Array<() => void>;
   registrations: Registration[];
@@ -322,6 +324,12 @@ export class PluginUIHost {
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;
   private disposed = false;
+  /**
+   * `undefined` means "not yet resolved". A failed `config()` never downgrades
+   * a previously confirmed relay host (mirrors the transport's own mode rule);
+   * before the first successful answer, this stays unknown instead of guessed.
+   */
+  private readonly relayScope = { value: undefined as boolean | undefined };
 
   constructor(options: PluginUIHostOptions) {
     this.store = options.store;
@@ -356,11 +364,52 @@ export class PluginUIHost {
   /**
    * A relay host multiplexes instances, so every plugin RPC needs an explicit
    * instance in its routing envelope. A local host serves exactly one daemon and
-   * keeps its existing unscoped calls.
+   * keeps its existing unscoped calls. A failed `config()` keeps the last
+   * confirmed mode: it never silently de-scopes a relay host, and before any
+   * successful answer the scope stays unknown (no unscoped calls are made).
    */
-  private async requiresInstanceScope(): Promise<boolean> {
-    const config = await this.store.client.config?.().catch(() => undefined);
-    return config?.hostMode === "relay";
+  private async requiresInstanceScope(): Promise<boolean | undefined> {
+    const configFn = this.store.client.config;
+    // No config seam at all (local/test assemblies): the host is local by
+    // construction, exactly as before this scope routing existed.
+    if (!configFn) return this.relayScope.value ?? false;
+    let config: Awaited<ReturnType<typeof configFn>> | undefined;
+    try {
+      config = await configFn();
+    } catch {
+      config = undefined;
+    }
+    // A transient config failure keeps the last confirmed mode; before the
+    // first successful answer the scope stays unknown.
+    if (!config) return this.relayScope.value;
+    this.relayScope.value = config.hostMode === "relay";
+    return this.relayScope.value;
+  }
+
+  private instanceIdAtRoundStart: string | null | undefined;
+
+  /**
+   * The confirmed instance changes underneath an in-flight refresh: invalidate
+   * the previous instance's remote records right now, so a deferred module or
+   * activation that resolves later is dropped by the record checks in
+   * `activate()` instead of landing on the new instance. Runs synchronously
+   * on the refresh entry path; built-in UI is never touched here.
+   */
+  private invalidateRemoteForScope(confirmed: string | null): void {
+    if (this.instanceIdAtRoundStart === undefined) {
+      this.instanceIdAtRoundStart = confirmed;
+      return;
+    }
+    if (confirmed === this.instanceIdAtRoundStart) return;
+    this.instanceIdAtRoundStart = confirmed;
+    for (const [id, record] of [...this.active]) {
+      if (record.manifest.builtinUi) continue;
+      if (record.instanceId !== confirmed) this.deactivate(id);
+    }
+  }
+
+  private currentScopeInstanceId(): string | null {
+    return this.confirmedInstanceGetter?.() ?? null;
   }
 
   get hasRootApp(): boolean {
@@ -373,6 +422,11 @@ export class PluginUIHost {
 
   async refresh(): Promise<void> {
     if (this.safeMode || this.disposed) return;
+    // The confirmed instance may have changed since the previous round
+    // started (pane switch, logout, fast A->B->A). Invalidate the previous
+    // instance's remote records synchronously, before any early return below,
+    // so its pending activations cannot land on the new scope.
+    this.invalidateRemoteForScope(this.currentScopeInstanceId());
     if (this.refreshing) {
       this.refreshAgain = true;
       return this.refreshing;
@@ -386,12 +440,16 @@ export class PluginUIHost {
         // requested and the first instance is never guessed. In local mode there
         // is exactly one daemon, so the unscoped call is the correct one.
         const relay = await this.requiresInstanceScope();
-        const confirmed = this.confirmedInstanceGetter?.() ?? null;
+        const confirmed = this.currentScopeInstanceId();
+        // Scope mode still unknown (config never answered): make no plugin
+        // calls at all rather than guessing an unscoped relay request.
+        if (relay === undefined) return;
+        this.invalidateRemoteForScope(confirmed);
         const routing = relay && confirmed ? { instanceId: confirmed } : undefined;
         if (relay && !routing) {
           // Nothing to show for a remote host, and stale entries from a
           // previous instance must not survive the switch.
-          await this.sync([]);
+          await this.clearRemotePlugins();
           this.ready = true;
           continue;
         }
@@ -401,14 +459,19 @@ export class PluginUIHost {
         ]);
         // The user switched instances while this round was in flight: a late
         // reply for the previous instance must not leave its plugins behind.
-        if ((this.confirmedInstanceGetter?.() ?? null) !== confirmed) {
+        if (this.currentScopeInstanceId() !== confirmed) {
           this.refreshAgain = true;
           continue;
         }
         const plugins = pluginsResult.status === "fulfilled"
           ? [...pluginsResult.value] as WebPluginManifest[]
           : [];
-        if (pluginsResult.status === "rejected") return;
+        if (pluginsResult.status === "rejected") {
+          // This instance cannot answer (offline hub, auth blip): its
+          // extensions are gone, never keep the previous instance's.
+          await this.clearRemotePlugins();
+          return;
+        }
         if (catalogResult.status === "fulfilled") {
           const catalogValue = catalogResult.value as { plugins?: WebPluginManifest[]; catalog?: WebPluginManifest[] } | undefined;
           const catalogEntries: WebPluginManifest[] = catalogValue?.plugins ?? catalogValue?.catalog ?? [];
@@ -453,6 +516,18 @@ export class PluginUIHost {
     this.revision.value += 1;
   }
 
+  /**
+   * Drop every remote (non-built-in) record but keep built-in UI registrations.
+   * Used when the confirmed instance has no answer (or none is confirmed):
+   * the previous instance's extensions must never outlive the switch.
+   */
+  private async clearRemotePlugins(): Promise<void> {
+    for (const [id, record] of [...this.active]) {
+      if (record.manifest.builtinUi) continue;
+      this.deactivate(id);
+    }
+  }
+
   async syncBuiltInPlugins(activations: BuiltInPluginActivation[]): Promise<void> {
     if (this.safeMode || this.disposed) return;
     const desired = new Map(activations.map((activation) => [activation.id, activation]));
@@ -473,6 +548,7 @@ export class PluginUIHost {
       const record: ActivePlugin = {
         manifest,
         signature: this.signature(manifest),
+        instanceId: null,
         scope: effectScope(),
         cleanups: [],
         registrations: [],
@@ -504,6 +580,7 @@ export class PluginUIHost {
     const record: ActivePlugin = {
       manifest,
       signature: this.signature(manifest),
+      instanceId: this.currentScopeInstanceId(),
       scope: effectScope(),
       cleanups: [],
       registrations: [],
@@ -576,21 +653,27 @@ export class PluginUIHost {
       try { cleanup(); } catch (error) { console.error("plugin cleanup failed", error); }
     }
     try { record.scope.stop(); } catch (error) { console.error("plugin scope stop failed", error); }
-    this.views.value = this.views.value.filter((view) => this.viewOwners.get(view.id) !== record.manifest.id);
-    for (const [id, owner] of this.viewOwners) if (owner === record.manifest.id) this.viewOwners.delete(id);
+    this.views.value = this.views.value.filter((view) => this.viewOwners.get(view.id) !== record);
+    for (const [id, owner] of this.viewOwners) if (owner === record) this.viewOwners.delete(id);
     if (this.activeView.value && !this.views.value.some((view) => view.id === this.activeView.value)) this.activeView.value = null;
-    if (this.drawer.value?.pluginId === record.manifest.id) this.drawer.value = null;
-    const removedToasts = this.toasts.value.filter((toast) => toast.pluginId === record.manifest.id);
-    this.toasts.value = this.toasts.value.filter((toast) => toast.pluginId !== record.manifest.id);
-    for (const toast of removedToasts) {
-      const timer = this.toastTimers.get(toast.id);
-      if (timer) clearTimeout(timer);
-      this.toastTimers.delete(toast.id);
+    // A superseded record (same plugin id re-activated on the new instance) must
+    // not clear the new record's drawer or toasts when it is disposed late.
+    const superseded = this.active.get(record.manifest.id) !== undefined
+      && this.active.get(record.manifest.id) !== record;
+    if (!superseded && this.drawer.value?.pluginId === record.manifest.id) this.drawer.value = null;
+    if (!superseded) {
+      const removedToasts = this.toasts.value.filter((toast) => toast.pluginId === record.manifest.id);
+      this.toasts.value = this.toasts.value.filter((toast) => toast.pluginId !== record.manifest.id);
+      for (const toast of removedToasts) {
+        const timer = this.toastTimers.get(toast.id);
+        if (timer) clearTimeout(timer);
+        this.toastTimers.delete(toast.id);
+      }
     }
     this.revision.value += 1;
   }
 
-  private readonly viewOwners = new Map<string, string>();
+  private readonly viewOwners = new Map<string, ActivePlugin>();
 
   private register(record: ActivePlugin, key: string, render: PluginRender): void {
     const registration: Registration = { pluginId: record.manifest.id, key, render, runs: new Map() };
@@ -615,7 +698,7 @@ export class PluginUIHost {
       },
       registerView: (id, view) => {
         const registered = { ...view, id };
-        this.viewOwners.set(id, record.manifest.id);
+        this.viewOwners.set(id, record);
         this.views.value = [...this.views.value.filter((entry) => entry.id !== id), registered];
         this.revision.value += 1;
       },

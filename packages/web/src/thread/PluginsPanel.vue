@@ -266,6 +266,10 @@ async function load(): Promise<void> {
   }
 }
 async function refreshHost(): Promise<void> { await host?.refresh(); }
+/** Same confirmed instance as the list/catalog reads: installs and removals are per instance. */
+function instanceRouting(): { instanceId: string } | undefined {
+  return props.instanceId ? { instanceId: props.instanceId } : undefined;
+}
 async function toggle(plugin: PluginManifest): Promise<void> {
   if (busy[plugin.id]) return;
   const token = epoch;
@@ -329,7 +333,7 @@ async function reload(plugin: PluginManifest): Promise<void> {
   const token = epoch;
   beginRow(plugin);
   try {
-    await store.rpc("plugin.market.reload", { pluginId: plugin.id });
+    await store.rpc("plugin.market.reload", { pluginId: plugin.id }, instanceRouting());
     if (stale(token)) return;
     await load();
     if (stale(token)) return;
@@ -343,7 +347,7 @@ async function uninstall(plugin: PluginManifest): Promise<void> {
   const token = epoch;
   beginRow(plugin);
   try {
-    await store.rpc("plugin.market.uninstall", { pluginId: plugin.id });
+    await store.rpc("plugin.market.uninstall", { pluginId: plugin.id }, instanceRouting());
     if (stale(token)) return;
     await load();
     if (stale(token)) return;
@@ -359,7 +363,7 @@ async function installNpm(spec: string): Promise<void> {
   busy.market = true;
   error.value = null;
   try {
-    await store.rpc("plugin.market.install", { kind: "npm", spec: value });
+    await store.rpc("plugin.market.install", { kind: "npm", spec: value }, instanceRouting());
     if (stale(token)) return;
     npmSpec.value = "";
     await load();
@@ -375,7 +379,7 @@ async function installLocal(): Promise<void> {
   busy.local = true;
   error.value = null;
   try {
-    await store.rpc("plugin.market.install", { kind: "local", path });
+    await store.rpc("plugin.market.install", { kind: "local", path }, instanceRouting());
     if (stale(token)) return;
     localPath.value = "";
     await load();
