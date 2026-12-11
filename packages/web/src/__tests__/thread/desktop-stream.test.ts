@@ -315,7 +315,45 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
     wrapper.unmount();
   });
 
-  it("says which platform cannot capture and leaves the legacy door open", async () => {
+  it("missing encoder: preflight says what to fix on the controlled machine and hides the dead-end legacy switch", async () => {
+    const { wrapper } = await mountDesktop(streamHandlers({
+      "plugin.desktop_stream.status": () => ({
+        ...status,
+        available: false,
+        encoder: { present: false, error: "spawn ffmpeg ENOENT" },
+      }),
+    }));
+    // Stay on the stream panel: no silent switch to a tunnel that needs
+    // the same missing encoder/capture on this machine.
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
+    const error = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("ffmpeg");
+    expect(wrapper.find('[data-test="desktop-stream-legacy-fallback"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("no capture source: preflight names the controlled machine fix instead of opening an empty stream", async () => {
+    const { wrapper } = await mountDesktop(streamHandlers({
+      "plugin.desktop_stream.status": () => ({
+        ...status,
+        available: false,
+        capture: { supported: false, reason: "no X display to capture (DISPLAY is unset)" },
+      }),
+    }));
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
+    const error = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("display session");
+    expect(wrapper.find('[data-test="desktop-stream-legacy-fallback"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("says which platform cannot capture and keeps the explicit legacy door in the header", async () => {
     const { wrapper } = await mountDesktop(streamHandlers({
       "plugin.desktop_stream.status": () => ({
         ...status,
@@ -324,9 +362,13 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
         capture: { supported: false, reason: "macOS capture needs ScreenCaptureKit; the legacy RFB path stays available there" },
       }),
     }));
-    // boot() falls back to the legacy tunnel instead of leaving a dead panel.
-    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(false);
+    // Preflight stays on the stream panel with the controlled-machine fix;
+    // the legacy tunnel remains an explicit header choice, not an
+    // automatic switch onto the same missing capture source.
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="desktop-stream-error"]').text()).toContain("controlled machine");
+    expect(wrapper.find('[data-test="desktop-stream-legacy"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

@@ -618,22 +618,14 @@ onMounted(() => {
 });
 
 /**
- * The encoded stream is the default picture. A machine that cannot encode (no
- * capture, no encoder, plugin not enabled) falls back to the legacy tunnel here,
- * so an embed or an old instance never lands on a panel that cannot paint.
+ * The encoded stream is the default picture. Preflight failure (no
+ * capture source, no encoder, plugin off) stays on the stream panel,
+ * whose error state names the fix on the CONTROLLED machine — silently
+ * switching to the legacy tunnel would just re-ask the same broken
+ * capture source and land on a panel that cannot paint. The RFB tunnel
+ * remains one explicit click away (`@legacy` from the stream panel).
  */
 async function boot(): Promise<void> {
-  const decision = await loadDesktopEntry(
-    (name, input) => props.store.rpc(name, input),
-    props.scope.instanceId,
-  ).catch(() => ({ mode: "stream" as const }));
-  // A machine that cannot encode goes straight to the legacy tunnel; the stream
-  // plugin being off (mode "none") also lands here, because the tunnel is the
-  // only picture left and the parent's own capability probe decides after that.
-  if (decision.mode !== "stream") {
-    mode.value = "rfb";
-    return;
-  }
   if (props.active) await open();
 }
 

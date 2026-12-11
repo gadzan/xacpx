@@ -16,7 +16,6 @@ import {
   type DesktopStillFrame,
   type DesktopTransport,
 } from "../lib/desktop-stream";
-import { loadDesktopEntry } from "../lib/desktop-stream-capability";
 
 /**
  * The default desktop picture: a peer-to-peer H.264 video track negotiated with
@@ -376,23 +375,34 @@ async function start(): Promise<void> {
   const fresh = await fetchStatus();
   if (epoch !== instanceEpoch) return;
   if (!fresh) {
-    // Status unreachable: ask the shared entry probe, which classifies the error.
-    const decision = await loadDesktopEntry((name, input) => props.store.rpc(name, input), props.scope.instanceId);
-    if (epoch !== instanceEpoch) return;
-    legacyAvailable.value = decision.mode === "legacy";
+    // Status unreachable: the stream plugin did not answer at all. Say so
+    // on the controlled machine instead of pretending a picture exists.
     phase.value = "error";
-    reason.value = decision.reason ?? tr("The desktop stream is unreachable right now.", "暂时联系不上桌面流服务。");
+    legacyAvailable.value = false;
+    reason.value = tr(
+      "The controlled machine did not answer the desktop-stream check. Make sure the instance is running on that machine and the desktop stream plugin is enabled there, then retry.",
+      "被控机器没有回应桌面流检查。请确认该机器上的实例正在运行且桌面流插件已启用，然后重试。",
+    );
     return;
   }
   stillIntervalMs.value = fresh.screenshotIntervalMs;
   capability.value = fresh;
   if (fresh.available !== true) {
-    legacyAvailable.value = true;
+    // Preflight failed on the CONTROLLED machine. Name the fix there and
+    // do not offer the legacy tunnel: it would need the same capture
+    // source / encoder this machine just reported missing.
+    legacyAvailable.value = false;
     phase.value = "error";
     reason.value = fresh.capture?.supported === false
-      ? fresh.capture.reason ?? tr("This machine cannot capture its screen; the legacy RFB tunnel is still available.", "这台机器无法采集屏幕；旧版 RFB 直通仍可用。")
+      ? tr(
+          "The controlled machine has no capturable display session. Sign in on that machine's desktop session (or run it under X11), then retry.",
+          "被控机器没有可采集的显示会话。请在该机器的桌面会话中登录（或运行于 X11 会话下），然后重试。",
+        )
       : fresh.encoder?.present === false
-        ? fresh.encoder.error ?? tr("This machine has no encoder; the legacy RFB tunnel is still available.", "这台机器没有编码器；旧版 RFB 直通仍可用。")
+        ? tr(
+            "The controlled machine has no ffmpeg encoder to stream its screen. Install ffmpeg on that machine, then retry.",
+            "被控机器缺少用于推流的 ffmpeg 编码器。请在该机器上安装 ffmpeg，然后重试。",
+          )
         : tr("Desktop streaming is off on this machine.", "这台机器没有开启桌面流。");
     return;
   }
