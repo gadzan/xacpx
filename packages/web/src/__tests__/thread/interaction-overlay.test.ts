@@ -147,6 +147,43 @@ describe("ThreadInteractionForm overlay", () => {
     expect(wrapper.find('[data-test="thread-question-submit"]').exists()).toBe(false);
   });
 
+  it("renders a settled receipt without a dialog and collapses it in place", async () => {
+    const longAnswer = "x".repeat(4000);
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: {
+        interaction: makeInteraction("t1", { id: "int-settled", kind: "question", prompt: "Long?", status: "answered", answer: longAnswer }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-interaction-receipt"]').text()).toContain("Submitted");
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Submitted");
+    expect(wrapper.get('[data-test="thread-interaction-submitted-answer"]').attributes("title")).toBe(longAnswer);
+    await wrapper.get('[data-test="thread-interaction-receipt-close"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-interaction-receipt"]').exists()).toBe(false);
+  });
+
+  it("reads a permission receipt from the kernel-confirmed answer code", async () => {
+    const wrapper = mount(ThreadInteractionForm, {
+      props: {
+        interaction: makeInteraction("t1", { id: "int-perm", kind: "permission", prompt: "Run?", status: "answered", answer: "reject_once" }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-interaction-outcome"]').text()).toBe("Reject");
+    expect(wrapper.find('[data-test="thread-permission-allow_once"]').exists()).toBe(false);
+  });
+
   it("Escape cancels a permission instead of allowing it", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,

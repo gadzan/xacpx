@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
-import { CircleHelp, ShieldAlert } from "lucide-vue-next";
+import { CircleHelp, ShieldAlert, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
@@ -25,6 +25,8 @@ const answer = ref("");
 const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
 const settled = computed(() => props.settledOutcome ?? outcome.value);
+const receiptDismissed = ref(false);
+watch(settled, (value) => { if (value) receiptDismissed.value = false; });
 const errorCode = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
@@ -49,15 +51,15 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
   { value: "cancel", label: t("permissionCancel") },
 ]);
 /** Kernel-confirmed receipt in the reader's language — the raw outcome code
- *  (`accepted`, `declined`, …) is internal state, never user copy. */
-/** The reader's own submitted answer, echoed on the receipt card so they can
- *  see exactly what landed. Permission answers are outcome codes, not copy —
- *  the outcome label above already says what happened for those. */
-const submittedAnswer = computed(() =>
-  settled.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
-);
+ *  (`accepted`, `declined`, …) is internal state, never user copy. For a
+ *  permission the kernel-confirmed answer code is the reliable source, so a
+ *  rejection still reads as a rejection instead of a generic "Submitted". */
 const outcomeLabel = computed(() => {
   if (!settled.value) return "";
+  if (isPermission.value && typeof props.interaction.answer === "string") {
+    const chosen = permissionOutcomes.value.find((option) => option.value === props.interaction.answer);
+    if (chosen) return chosen.label;
+  }
   if (zh.value) {
     switch (settled.value) {
       case "accepted": return "已提交";
@@ -75,6 +77,13 @@ const outcomeLabel = computed(() => {
     case "gone": return "No longer available";
   }
 });
+/** The reader's own submitted answer, echoed on the receipt so they can see
+ *  exactly what landed. Permission answers are outcome codes, not copy — the
+ *  outcome label above already says what happened for those. */
+const submittedAnswer = computed(() =>
+  settled.value && !isPermission.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
+);
+const receiptLabel = computed(() => zh.value ? "收起回执" : "Dismiss receipt");
 
 function requestCancel(): void {
   if (submitting.value || settled.value !== null) return;
@@ -110,6 +119,8 @@ function isActiveInsideOtherInteraction(active: Element | null, ownRoot: HTMLEle
 
 onMounted(() => {
   document.addEventListener("keydown", onOverlayKeydown, true);
+  // A settled receipt is non-modal inline status: never move focus into it.
+  if (settled.value) return;
   // Initial focus: move into the card only when the user is not typing and
   // no other interaction overlay already owns focus. Stealing focus here
   // would also silently choose which pending item Escape cancels.
@@ -193,9 +204,48 @@ defineExpose({ finish, fail });
 </script>
 
 <template>
-  <div ref="rootEl" class="thread-interaction-overlay" data-test="thread-interaction" :data-kind="interaction.kind">
+  <div
+    ref="rootEl"
+    class="thread-interaction-root"
+    :class="settled ? 'is-settled' : 'thread-interaction-overlay'"
+    :data-settled="settled ? 'true' : undefined"
+    data-test="thread-interaction"
+    :data-kind="interaction.kind"
+  >
+    <!-- Settled receipt: short inline status in the pane flow, never a
+         dialog. It must not cover the transcript or the composer, must not
+         take focus, and collapses in place. -->
     <div
-      v-if="isPermission"
+      v-if="settled && !receiptDismissed"
+      class="thread-interaction-receipt"
+      :class="{ 'is-permission': isPermission }"
+      data-test="thread-interaction-receipt"
+    >
+      <ShieldAlert v-if="isPermission" :size="14" class="thread-interaction-receipt-icon" aria-hidden="true" />
+      <CircleHelp v-else :size="14" class="thread-interaction-receipt-icon" aria-hidden="true" />
+      <div class="thread-interaction-receipt-main">
+        <span class="thread-interaction-receipt-head">
+          <strong class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</strong>
+          <span v-if="prompt" class="thread-interaction-receipt-prompt" :title="prompt">{{ prompt }}</span>
+        </span>
+        <span
+          v-if="submittedAnswer"
+          class="thread-interaction-submitted"
+          data-test="thread-interaction-submitted-answer"
+          :title="submittedAnswer"
+        >{{ submittedAnswer }}</span>
+      </div>
+      <button
+        type="button"
+        class="thread-interaction-receipt-close"
+        data-test="thread-interaction-receipt-close"
+        :aria-label="receiptLabel"
+        :title="receiptLabel"
+        @click="receiptDismissed = true"
+      ><X :size="14" aria-hidden="true" /></button>
+    </div>
+    <div
+      v-else-if="!settled && isPermission"
       ref="cardEl"
       class="thread-interaction-card is-permission"
       data-test="thread-permission"
@@ -230,7 +280,7 @@ defineExpose({ finish, fail });
     </div>
 
     <form
-      v-else
+      v-else-if="!settled"
       ref="cardEl"
       class="thread-interaction-card is-question"
       data-test="thread-question"
@@ -282,6 +332,72 @@ defineExpose({ finish, fail });
 </template>
 
 <style scoped>
+.thread-interaction-root.is-settled {
+  min-width: 0;
+  background: transparent;
+}
+.thread-interaction-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.375rem 0.75rem;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  font-size: 0.75rem;
+}
+.thread-interaction-receipt.is-permission {
+  background: color-mix(in srgb, var(--warning) 6%, var(--surface));
+}
+.thread-interaction-receipt-icon {
+  flex: none;
+  margin-top: 0.125rem;
+  color: var(--accent);
+}
+.thread-interaction-receipt.is-permission .thread-interaction-receipt-icon {
+  color: var(--warning);
+}
+.thread-interaction-receipt-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.125rem;
+}
+.thread-interaction-receipt-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.thread-interaction-receipt-head .thread-interaction-outcome {
+  flex: none;
+  color: var(--fg);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+.thread-interaction-receipt-prompt {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-interaction-receipt-close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.thread-interaction-receipt-close:hover { background: var(--fill-hover); color: var(--fg); }
+.thread-interaction-receipt-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .thread-interaction-overlay {
   position: absolute;
   inset: 0;
@@ -439,18 +555,27 @@ defineExpose({ finish, fail });
   font-size: 0.75rem;
 }
 .thread-interaction-submitted {
+  display: block;
   margin: 0;
+  overflow: hidden;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   color: var(--fg);
   font-size: 0.8125rem;
   line-height: 1.45;
+  /* Short selectable echo: a 4000-character answer shows two lines here;
+     the full text stays in the title and remains selectable in the DOM. */
+  max-height: calc(1.45em * 2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 @keyframes interaction-pop {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 @media (max-width: 480px) {
+  .thread-interaction-receipt { padding: 0.375rem 0.5rem; }
   .thread-interaction-overlay {
     padding: 0.5rem;
   }
@@ -482,5 +607,6 @@ defineExpose({ finish, fail });
   .thread-interaction-card {
     animation: none;
   }
+  .thread-interaction-receipt-close { transition: none; }
 }
 </style>
