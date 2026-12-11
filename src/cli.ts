@@ -104,9 +104,6 @@ interface CliDeps {
   updateCliDeps?: Partial<UpdateCliDeps>;
   /** Test seam for `xacpx auto-update ...`; defaults to the local CLI. */
   autoUpdate?: (args: string[]) => Promise<number>;
-  /** Test seams so auto-update status never touches the network in tests. */
-  autoUpdateFetchLatestVersion?: (packageName: string) => Promise<string | null>;
-  autoUpdateReadCurrentVersion?: () => string;
   adapterCliDeps?: Partial<AdapterCliDeps>;
   loadConfiguredPluginsForChannelCli?: () => Promise<void>;
   orphansKill?: () => Promise<{ attempted: number; killed: number; retained: number }>;
@@ -188,11 +185,12 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
       const controller = deps.controller ?? createDefaultController(deps);
       return await runAutoUpdateCli(args.slice(1), await defaultAutoUpdateCliDeps({
         print,
-        ...(deps.autoUpdateFetchLatestVersion ? { fetchLatestVersion: deps.autoUpdateFetchLatestVersion } : {}),
-        ...(deps.autoUpdateReadCurrentVersion ? { readCurrentVersion: deps.autoUpdateReadCurrentVersion } : {}),
         getDaemonState: async () => {
           const state = await controller.getStatus();
-          return state.state === "running" ? { state: state.state, pid: state.pid } : { state: state.state };
+          if (state.state === "running") return { state: "running", pid: state.pid };
+          if (state.state === "indeterminate") return { state: "indeterminate", pid: state.pid, reason: state.reason };
+          if (state.state === "already-running") return { state: "running", pid: state.pid };
+          return { state: "stopped", stale: state.stale === true };
         },
       }));
     }

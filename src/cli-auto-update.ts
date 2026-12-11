@@ -2,52 +2,50 @@
 //
 // `xacpx auto-update status|enable|disable [--window 03:00+2h]`
 //
-// The daemon service re-reads config every poll round (loadConfig), so a
-// write here is hot: the next round picks it up with no restart and no
-// second permission model — this is the same trusted local ConfigStore
-// the admin RPC writes through. `disable` always succeeds: turning the
-// policy off never depends on the runtime being supported.
+// Writes go through the ConfigStore's locked raw patch path
+// (`updateAutoUpdate`, the updateTransport shape): the patch merges
+// into the stored `autoUpdate` object under the same private file
+// lock, so unknown/custom fields and sibling sections survive and a
+// concurrent Web single-field write cannot be clobbered by a stale
+// whole-section rewrite. The daemon service re-reads config every
+// poll round, so a write here is hot with no restart and no second
+// permission model. `disable` always succeeds; runtime support is
+// never a precondition for turning the policy off.
 //
-// `status` separates what is knowable locally from daemon runtime
-// state. The saved config is always readable. Daemon liveness comes
-// from the same controller `xacpx status` uses. Only when the daemon
-// is running does status evaluate the policy gates it can decide
-// faithfully from here (disabled / dev / unsupported / window /
-// not-available, classified in the daemon's context); the remaining
-// gates (idle/busy quiet period, failure backoff) are evaluated by the
-// daemon itself each poll, and status says so instead of inventing
-// them. When the daemon is stopped, status shows the saved config and
-// states plainly that no runtime state is available.
+// `status` is read-only and never initializes a missing config. It
+// shows the saved policy from disk and daemon liveness (with PID)
+// from the same controller `xacpx status` uses. This installation
+// has no CLI-to-daemon RPC channel — the kernel RPC gateway is
+// in-process only, and booting a temporary kernel here would
+// evaluate this CLI process, not the running daemon (an older daemon
+// behind a newer CLI, or a source-tree CLI against an installed
+// daemon, would print confidently wrong runtime/version/block-reason
+// values). So status reports the daemon's running version and block
+// reason as unavailable rather than guessing them, and a controller
+// query failure is reported as indeterminate, never as stopped.
 
 import type { AppConfig } from "./config/types.js";
 import { autoUpdateEnabled, autoUpdateQuietPeriodSeconds } from "./config/types.js";
 import { resolveConfigPathForCurrentEnv } from "./config/config-path.js";
 import {
-  classifyUpdateRuntime,
-  isHourInAutoUpdateWindow,
-  isNewerRelease,
   parseAutoUpdateWindow,
   type AutoUpdateWindow,
 } from "./updater/auto-update-policy.js";
-import { isSupervisedEnv } from "./updater/auto-update-service.js";
 
 export type AutoUpdateCliCommand = "status" | "enable" | "disable";
 
-export interface AutoUpdateDaemonState {
-  state: string;
-  pid?: number;
-}
+export type AutoUpdateDaemonProbe =
+  | { state: "running"; pid: number }
+  | { state: "stopped"; stale?: boolean }
+  | { state: "indeterminate"; pid: number; reason: string };
 
 export interface AutoUpdateCliDeps {
-  /** Load persisted config (defaults to the local ConfigStore). */
+  /** Load persisted config without initializing a missing file. */
   loadConfig: () => Promise<AppConfig>;
-  /** Persist one autoUpdate patch, preserving the other stored fields. */
+  /** Atomically patch the autoUpdate section under the store lock. */
   saveAutoUpdate: (patch: { enabled?: boolean; window?: AutoUpdateWindow | null; quietPeriodSeconds?: number }) => Promise<void>;
   /** Daemon liveness via the same controller `xacpx status` uses. */
-  getDaemonState?: () => Promise<AutoUpdateDaemonState>;
-  /** Latest stable version probe; injectable so tests never touch the network. */
-  fetchLatestVersion?: (packageName: string) => Promise<string | null>;
-  readCurrentVersion?: () => string;
+  getDaemonState?: () => Promise<AutoUpdateDaemonProbe>;
   print: (line: string) => void;
 }
 
@@ -113,7 +111,10 @@ export async function runAutoUpdateCli(args: string[], deps: AutoUpdateCliDeps):
     return 0;
   }
 
-  const config = await deps.loadConfig();
+  const config = await deps.loadConfig().catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {} as AppConfig;
+    throw error;
+  });
   const section = config.autoUpdate;
   const enabled = autoUpdateEnabled(config);
   const window = parseAutoUpdateWindow(section?.window ?? null);
@@ -123,70 +124,43 @@ export async function runAutoUpdateCli(args: string[], deps: AutoUpdateCliDeps):
   deps.print(`  window: ${formatWindow(window)}`);
   deps.print(`  quiet period: ${quiet}s`);
 
-  const daemon = deps.getDaemonState ? await deps.getDaemonState().catch(() => ({ state: "stopped" as const })) : { state: "stopped" as const };
-  if (daemon.state !== "running") {
-    deps.print("  daemon: stopped — runtime state unavailable, showing saved config only");
-    return 0;
-  }
-  deps.print(`  daemon: running (pid ${daemon.pid ?? "unknown"})`);
-
-  // Daemon-context classification: the daemon runs this same CLI entry
-  // with XACPX_DAEMON_RUN=1, which is exactly the supported shape.
-  const runtime = classifyUpdateRuntime({
-    entryPath: process.argv[1],
-    daemonRun: true,
-    supervised: isSupervisedEnv(process.env),
-  });
-  deps.print(`  runtime: ${runtime}`);
-  const currentVersion = deps.readCurrentVersion?.() ?? "";
-  let latestVersion: string | null = null;
-  if (deps.fetchLatestVersion) {
-    latestVersion = await deps.fetchLatestVersion("@ganglion/xacpx").catch(() => null);
-  }
-  deps.print(`  current version: ${currentVersion || "unknown"}`);
-  deps.print(`  latest version: ${latestVersion ?? "unknown"}`);
-
-  if (!enabled) {
-    deps.print("  block reason: disabled");
-  } else if (runtime === "dev") {
-    deps.print("  block reason: dev");
-  } else if (runtime !== "supported") {
-    deps.print("  block reason: unsupported");
-  } else if (window && !isHourInAutoUpdateWindow(new Date().getHours(), window)) {
-    deps.print("  block reason: outside update window");
-  } else if (!latestVersion || !isNewerRelease(currentVersion, latestVersion)) {
-    deps.print("  block reason: not-available (no newer stable release found)");
+  const daemon = deps.getDaemonState ? await deps.getDaemonState().catch((error: unknown) => ({
+    state: "indeterminate" as const,
+    pid: 0,
+    reason: `daemon status query failed: ${error instanceof Error ? error.message : String(error)}`,
+  })) : { state: "stopped" as const };
+  if (daemon.state === "running") {
+    deps.print(`  daemon: running (pid ${daemon.pid})`);
+    // No trusted CLI->daemon channel exists in this installation, so
+    // the daemon's own version/runtime/block reason cannot be read
+    // from here without guessing. Say so plainly.
+    deps.print("  running version: unavailable (no local daemon channel; not guessed from this CLI)");
+    deps.print("  runtime: unavailable (no local daemon channel)");
+    deps.print("  block reason: unavailable (evaluated by the daemon each poll)");
+  } else if (daemon.state === "indeterminate") {
+    deps.print(`  daemon: indeterminate (pid ${daemon.pid}, ${daemon.reason}) — runtime state unavailable`);
   } else {
-    deps.print("  block reason: daemon-evaluated each poll (idle quiet period and failure backoff run in the daemon)");
+    deps.print("  daemon: stopped — runtime state unavailable, showing saved config only");
   }
   return 0;
 }
 
-/** Default local deps: ConfigStore reads/writes + the daemon controller. */
+/** Default local deps: ConfigStore reads/writes + the daemon controller probe. */
 export async function defaultAutoUpdateCliDeps(input: {
   print: (line: string) => void;
-  getDaemonState?: () => Promise<AutoUpdateDaemonState>;
-  fetchLatestVersion?: (packageName: string) => Promise<string | null>;
-  readCurrentVersion?: () => string;
+  getDaemonState?: () => Promise<AutoUpdateDaemonProbe>;
 }): Promise<AutoUpdateCliDeps> {
   const { ConfigStore } = await import("./config/config-store.js");
-  const { ensureConfigExists } = await import("./config/ensure-config.js");
-  const { getLatestNpmVersion } = await import("./cli-update.js");
-  const { readVersion } = await import("./version.js");
   const configPath = resolveConfigPathForCurrentEnv();
-  await ensureConfigExists(configPath);
   const store = new ConfigStore(configPath);
   return {
+    // Read-only: loadConfig tolerates a missing file (defaults) and
+    // must not create one — status never initializes config.
     loadConfig: () => store.load(),
     saveAutoUpdate: async (patch) => {
-      const current = await store.load().catch(() => undefined);
-      const section = current?.autoUpdate ?? {};
-      const next = { ...section, ...patch };
-      await store.setRawValue(["autoUpdate"], next);
+      await store.updateAutoUpdate(patch);
     },
     getDaemonState: input.getDaemonState,
-    fetchLatestVersion: input.fetchLatestVersion ?? ((name) => getLatestNpmVersion(name)),
-    readCurrentVersion: input.readCurrentVersion ?? (() => readVersion()),
     print: input.print,
   };
 }

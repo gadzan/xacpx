@@ -134,13 +134,11 @@ test("disable always works, including when auto-update was never configured", as
   });
 });
 
-test("status with a running daemon shows runtime without inventing busy state", async () => {
+test("status with a running daemon reports pid and honest unavailable runtime when CLI version differs", async () => {
   await withTempHome(async (home) => {
     await seedConfig(home, { autoUpdate: { enabled: true, window: null, quietPeriodSeconds: 300 } });
     const lines: string[] = [];
     const code = await runCli(["auto-update", "status"], {
-      autoUpdateFetchLatestVersion: async () => "0.15.0",
-      autoUpdateReadCurrentVersion: () => "0.14.0",
       controller: {
         getStatus: async () => ({ state: "running", pid: 4242, status: { pid: 4242, started_at: "s", heartbeat_at: "h", config_path: "c", state_path: "s", app_log: "a", stdout_log: "o", stderr_log: "e" } } as never),
         start: async () => ({ state: "started", pid: 4242 } as never),
@@ -151,9 +149,66 @@ test("status with a running daemon shows runtime without inventing busy state", 
     expect(code).toBe(0);
     const text = lines.join("\n");
     expect(text).toContain("daemon: running (pid 4242)");
-    expect(text).toContain("runtime:");
-    // Busy/backoff are daemon-evaluated; status must not claim idle.
-    expect(text).not.toContain("block reason: none");
+    expect(text).toContain("running version: unavailable");
+    expect(text).toContain("runtime: unavailable");
+    expect(text).toContain("block reason: unavailable");
+    // No guessed daemon version may be printed from this CLI's own build.
+    expect(text).not.toContain("block reason: not-available");
+  });
+});
+
+test("status reports indeterminate when the daemon query fails, never stopped", async () => {
+  await withTempHome(async (home) => {
+    await seedConfig(home);
+    const lines: string[] = [];
+    const code = await runCli(["auto-update", "status"], {
+      controller: {
+        getStatus: async () => { throw new Error("status io broke"); },
+        start: async () => ({ state: "started", pid: 1 } as never),
+        stop: async () => ({ state: "stopped", detail: "stopped" } as never),
+      },
+      print: (line) => lines.push(line),
+    });
+    expect(code).toBe(0);
+    const text = lines.join("\n");
+    expect(text).toContain("daemon: indeterminate");
+    expect(text).toContain("status io broke");
+    expect(text).not.toContain("daemon: stopped");
+  });
+});
+
+test("status is read-only and does not initialize a missing config", async () => {
+  await withTempHome(async (home) => {
+    // Deliberately no seeded config file at all.
+    const lines: string[] = [];
+    const code = await runCli(["auto-update", "status"], { print: (line) => lines.push(line) });
+    expect(code).toBe(0);
+    expect(lines.join("\n")).toContain("enabled: no");
+    const { existsSync } = await import("node:fs");
+    expect(existsSync(join(home, ".xacpx", "config.json"))).toBe(false);
+  });
+});
+
+test("enable preserves unknown raw fields inside autoUpdate through the locked patch path", async () => {
+  await withTempHome(async (home) => {
+    const configPath = await seedConfig(home, {
+      autoUpdate: { enabled: false, quietPeriodSeconds: 120, customFutureField: "keep-raw", nested: { a: 1 } },
+    });
+    expect(await runCli(["auto-update", "enable"], { print: () => {} })).toBe(0);
+    let raw = await readRawConfig(configPath);
+    expect(raw.autoUpdate.enabled).toBe(true);
+    expect(raw.autoUpdate.quietPeriodSeconds).toBe(120);
+    expect(raw.autoUpdate.customFutureField).toBe("keep-raw");
+    expect(raw.autoUpdate.nested).toEqual({ a: 1 });
+    // And the reverse: disabling must not clobber another field written between calls.
+    raw.autoUpdate.enabled = true;
+    const { writeFile: wf } = await import("node:fs/promises");
+    await wf(configPath, JSON.stringify(raw, null, 2));
+    expect(await runCli(["auto-update", "disable"], { print: () => {} })).toBe(0);
+    raw = await readRawConfig(configPath);
+    expect(raw.autoUpdate.enabled).toBe(false);
+    expect(raw.autoUpdate.customFutureField).toBe("keep-raw");
+    expect(raw.autoUpdate.quietPeriodSeconds).toBe(120);
   });
 });
 

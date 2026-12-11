@@ -272,5 +272,5 @@ xacpx auto-update disable                       # always available, including on
 Notes:
 
 - `--window` takes `HH:00+Hh` (start hour 0-23, length 1-24 hours). Without it, a previously saved window/quiet period stays as-is.
-- `status` always shows the saved config. When the daemon is stopped it says so and shows no runtime state; when it is running it adds the runtime kind and the policy block reason it can decide locally — idle/busy quiet-period and failure-backoff gates are evaluated by the daemon itself each poll.
+- `status` always shows the saved config and daemon liveness/PID, and is read-only (it never creates a missing config). The daemon's running version, runtime kind and block reason are shown as unavailable: there is no local CLI-to-daemon channel, and they are never guessed from this CLI's own build. A failed daemon query is reported as indeterminate, not stopped.
 - Enabling only flips the policy switch: the daemon still refuses to update on dev/unsupported runtimes, while busy, outside the window, or in backoff. `disable` never depends on runtime support.
