@@ -108,6 +108,8 @@ interface Harness {
   videoCommands: CaptureCommand[];
   videoSource: ReturnType<typeof manualSource>;
   peer: ReturnType<typeof fakePeer> | null;
+  /** Poll one JPEG frame; the fallback encoder starts on the first poll. */
+  frame: (streamId: string) => Promise<unknown>;
 }
 
 /** An Annex-B access unit: SPS + PPS + one IDR slice. */
@@ -156,7 +158,10 @@ function harness(options: {
   stills?: Buffer;
   refitFrame?: (frame: Buffer, budgetBytes: number) => Promise<Buffer | null>;
   peer?: ReturnType<typeof fakePeer>;
+  peers?: Array<ReturnType<typeof fakePeer>>;
   videoCaptureFails?: boolean;
+  /** Fail this many H.264 captures before one succeeds. */
+  videoCaptureFailures?: number;
 } = {}): Harness {
   const manager = new PluginStorageManager({ rootDir: rootDir() });
   const registry = new RpcRegistry();
@@ -164,6 +169,8 @@ function harness(options: {
   const videoCommands: CaptureCommand[] = [];
   const source = manualSource();
   const videoSource = manualSource();
+  let videoFailuresLeft = options.videoCaptureFailures ?? (options.videoCaptureFails ? Number.POSITIVE_INFINITY : 0);
+  const peers = [...(options.peers ?? [])];
   const now = { value: 1_700_000_000_000 };
   const stills = { count: 0 };
   const ctx = {
@@ -201,10 +208,10 @@ function harness(options: {
       return options.stills ?? jpeg(1_024, 0x30 + stills.count);
     },
     refitFrame: options.refitFrame ?? (async () => null),
-    ...(options.peer ? { createPeer: () => options.peer!.peer } : {}),
+    ...(options.peer || peers.length ? { createPeer: () => (peers.shift() ?? options.peer)!.peer } : {}),
     startVideoCapture: (command) => {
       videoCommands.push(command);
-      if (options.videoCaptureFails) throw new Error("ffmpeg has no libx264");
+      if (videoFailuresLeft-- > 0) throw new Error("ffmpeg has no libx264");
       return videoSource.source;
     },
     now: () => now.value,
@@ -218,6 +225,16 @@ function harness(options: {
     },
     now,
     dispatch: (name, input = {}) => registry.dispatch(name, input),
+    async frame(streamId: string) {
+      try {
+        return await registry.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId });
+      } catch {
+        // First poll starts the fallback encoder, so the pushed frame arrives
+        // on the next tick instead.
+        await tick();
+        return registry.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId });
+      }
+    },
     videoCommands,
     videoSource,
     peer: options.peer ?? null,
@@ -282,14 +299,14 @@ describe("desktop stream profiles", () => {
     const first = jpeg(4_096, 0x61);
     h.source.push(first);
     await tick();
-    const a = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+    const a = await h.frame(opened.streamId) as {
       dataBase64: string;
       reused: boolean;
       bytes: number;
     };
     expect(a.reused).toBe(false);
     expect(a.dataBase64.length).toBeGreaterThan(0);
-    const b = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+    const b = await h.frame(opened.streamId) as {
       dataBase64: string;
       reused: boolean;
       bytes: number;
@@ -430,6 +447,15 @@ describe("desktop stream plugin", () => {
     };
     expect(opened.mode).toBe("encoded");
     expect(opened.degraded).toBe(false);
+    // Opening starts nothing: video is negotiated on the first offer and the
+    // MJPEG fallback encoder only runs once a viewer reads its frames.
+    expect(h.commands).toHaveLength(0);
+    expect(h.videoCommands).toHaveLength(0);
+
+    h.source.push(jpeg(4_096, 0x61));
+    await tick();
+    const frame = await h.frame(opened.streamId) as { dataBase64: string };
+    expect(frame.dataBase64.length).toBeGreaterThan(0);
     expect(h.commands).toHaveLength(1);
     expect(h.commands[0].args).toContain("mjpeg");
     expect(h.commands[0].args[h.commands[0].args.indexOf("-r") + 1]).toBe(String(opened.profile.maxFps));
@@ -487,7 +513,7 @@ describe("desktop stream plugin", () => {
     };
     h.source.push(jpeg(opened.frameBudgetBytes + 4_096, 0x50));
     await tick();
-    const frame = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+    const frame = await h.frame(opened.streamId) as {
       dataBase64: string;
       bytes: number;
       dropped: number;
@@ -578,6 +604,11 @@ describe("desktop stream plugin", () => {
     const h = harness();
     await acquireLease(h);
     const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+    // The fallback encoder runs only once a frame is actually read.
+    h.source.push(jpeg(2_048, 0x63));
+    await tick();
+    await h.frame(opened.streamId);
+    expect(h.commands).toHaveLength(1);
     await h.dispatch("plugin.desktop_stream.close", { instanceId: "i1", streamId: opened.streamId });
     expect(h.source.stopped).toBe(true);
     await expect(h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }))
@@ -694,6 +725,58 @@ describe("peer-to-peer desktop video", () => {
     expect(peer.record.rtpPackets).toBeGreaterThan(0);
   });
 
+  it("never runs the MJPEG fallback encoder once video is carrying the picture", async () => {
+    const peer = fakePeer();
+    const h = harness({ peer });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+
+    // A viewer that polls frames first brings the fallback encoder up.
+    h.source.push(jpeg(2_048, 0x62));
+    await tick();
+    await h.frame(opened.streamId);
+    expect(h.commands).toHaveLength(1);
+    expect(h.source.stopped).toBe(false);
+
+    await h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: opened.streamId, signal: offer });
+    await tick();
+
+    // Negotiated: the fallback encoder is stopped, not left encoding unseen.
+    expect(h.source.stopped).toBe(true);
+    expect(h.commands).toHaveLength(1);
+    h.videoSource.push(h264AccessUnit());
+    await tick();
+    await tick();
+    expect(peer.record.rtpPackets).toBeGreaterThan(0);
+  });
+
+  it("retries video on the next open after one failed negotiation", async () => {
+    const first = fakePeer();
+    const second = fakePeer();
+    const h = harness({ peers: [first, second], videoCaptureFailures: 1 });
+    await acquireLease(h);
+
+    const failedOpen = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string; video: { available: boolean } };
+    expect(failedOpen.video.available).toBe(true);
+    await expect(h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: failedOpen.streamId, signal: offer }))
+      .rejects.toMatchObject({ code: "stream-peer-unavailable" });
+    expect(h.commands).toHaveLength(1);
+
+    // A transient failure must not disable video for everyone: the next open
+    // still advertises it and negotiates it.
+    const retried = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as {
+      streamId: string;
+      video: { available: boolean; codec: string };
+    };
+    expect(retried.video).toEqual({ available: true, codec: "video/H264" });
+    const answered = await h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: retried.streamId, signal: offer }) as {
+      signals: Array<{ kind: string }>;
+    };
+    expect(answered.signals.some((entry) => entry.kind === "answer")).toBe(true);
+    expect(h.videoCommands).toHaveLength(2);
+    expect(second.record.local).toHaveLength(1);
+  });
+
   it("keeps the JPEG picture when the video path cannot start", async () => {
     const h = harness({ peer: fakePeer(), videoCaptureFails: true });
     await acquireLease(h);
@@ -702,18 +785,19 @@ describe("peer-to-peer desktop video", () => {
     await expect(h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: opened.streamId, signal: offer }))
       .rejects.toMatchObject({ code: "stream-peer-unavailable" });
 
-    // The fallback picture still works.
+    // The fallback picture still works, and its encoder started with the failure.
+    expect(h.commands).toHaveLength(1);
     h.source.push(jpeg(4_096, 0x60));
     await tick();
-    const frame = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as { dataBase64: string };
+    const frame = await h.frame(opened.streamId) as { dataBase64: string };
     expect(frame.dataBase64.length).toBeGreaterThan(0);
 
-    // And the next status says why the video path is off, so it is not retried blindly.
+    // One failed negotiation is this stream's state only: status still offers
+    // video, so the next open tries it again instead of staying on JPEG.
     const status = await h.dispatch("plugin.desktop_stream.status", { instanceId: "i1" }) as {
-      video: { available: boolean; reason?: string };
+      video: { available: boolean; codec: string };
     };
-    expect(status.video.available).toBe(false);
-    expect(status.video.reason).toContain("libx264");
+    expect(status.video).toEqual({ available: true, codec: "video/H264" });
   });
 
   it("stops the encoder and the connection when the stream closes", async () => {

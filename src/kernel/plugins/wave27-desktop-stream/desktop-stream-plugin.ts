@@ -19,6 +19,7 @@ import {
   desktopCaptureSupport,
   startFfmpegCapture,
   buildMjpegCaptureArgs,
+  type CaptureSupport,
   type EncoderProbe,
   type FrameSource,
   refitFrameWithFfmpeg,
@@ -96,6 +97,8 @@ interface StreamSession {
   lastStillAt: number;
   /** The peer-to-peer video session, created on the first viewer offer. */
   video: DesktopVideoHost | null;
+  /** Why this stream's video negotiation failed; the next open starts clean. */
+  videoFailure: string | null;
   closed: boolean;
 }
 
@@ -255,13 +258,16 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
   const baseProfile = desktopStreamProfile(options.quality ?? DEFAULT_DESKTOP_STREAM_QUALITY);
   const refitFrame = options.refitFrame ?? refitFrameWithFfmpeg(baseProfile);
   const sessions = new Map<string, StreamSession>();
-  /** Set once the host failed to build a peer-to-peer video session. */
-  let videoFailure: string | null = null;
 
-  const videoCapability = (available: boolean) => ({
-    available: available && videoFailure === null,
+  /**
+   * What the video path can do right now. A failed negotiation is reported on
+   * that stream only — it never disables the plugin, so the next open tries
+   * the peer-to-peer picture again instead of staying on JPEG until a restart.
+   */
+  const videoCapability = (available: boolean, reason?: string) => ({
+    available,
     codec: DESKTOP_VIDEO_CODEC,
-    ...(videoFailure ? { reason: videoFailure } : {}),
+    ...(reason ? { reason } : {}),
   });
 
   const leaseActive = async (): Promise<boolean> => {
@@ -309,6 +315,22 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
         session.latest = { seq: session.seq, frame, capturedAt: new Date(now()).toISOString() };
       }
     })();
+  };
+
+  /**
+   * Start the JPEG encoder for a stream. It is the fallback picture, so it is
+   * only started when the peer-to-peer video path is not carrying the screen:
+   * running it alongside a connected video track would encode frames nobody
+   * reads.
+   */
+  const startJpegFallback = (session: StreamSession, capture: CaptureSupport): void => {
+    if (session.source || session.closed) return;
+    try {
+      session.source = startCapture(buildMjpegCaptureArgs(capture, session.profile, options.env ?? process.env));
+    } catch {
+      return;
+    }
+    pump(session);
   };
 
   const stopSession = (session: StreamSession): void => {
@@ -386,11 +408,10 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       droppedStills: 0,
       lastStillAt: 0,
       video: null,
+      videoFailure: null,
       closed: false,
     };
-    session.source = startCapture(buildMjpegCaptureArgs(capture, profile, options.env ?? process.env));
     sessions.set(session.streamId, session);
-    pump(session);
     return {
       streamId: session.streamId,
       mode: session.mode,
@@ -414,9 +435,11 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       if (!(await leaseActive())) {
         throw new RpcError("stream-lease-required", "open a remote-control lease before negotiating the desktop video");
       }
-      // One viewer per stream: a fresh offer replaces whatever peer was there.
+      // One viewer per stream: a fresh offer replaces whatever peer was there,
+      // and the JPEG fallback starts again if that negotiation fails.
       await session.video?.close().catch(() => {});
       session.video = null;
+      session.videoFailure = null;
       try {
         session.video = createDesktopVideoHost({
           support,
@@ -427,6 +450,11 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
           ...(options.gatherTimeoutMs !== undefined ? { gatherTimeoutMs: options.gatherTimeoutMs } : {}),
         });
         const answered = await session.video.acceptOffer(signal.payload as DesktopSignalDescription);
+        // Video is carrying the picture now: stop the fallback encoder rather
+        // than leaving it encoding frames nobody reads.
+        session.source?.stop();
+        session.source = null;
+        session.latest = null;
         return {
           ok: true as const,
           signals: [
@@ -436,11 +464,12 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // The viewer falls back to the JPEG picture; say why the video path
-        // cannot work on this host so the next attempt skips it.
-        videoFailure = message;
+        session.videoFailure = message;
         await session.video?.close().catch(() => {});
         session.video = null;
+        // The viewer falls back to the JPEG picture, so start its encoder now.
+        // The failure is this stream's alone: the next open tries video again.
+        startJpegFallback(session, support);
         throw new RpcError("stream-peer-unavailable", `peer-to-peer video is unavailable on this host: ${message}`);
       }
     }
@@ -457,6 +486,9 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
   ctx.rpc.register(frameRpc, async (input) => {
     assertLocalInstance(input.instanceId, localInstanceId());
     const session = sessionFor(input.streamId);
+    // A viewer that never negotiated video (or whose negotiation failed) is
+    // polling the fallback picture: start its encoder on first use.
+    if (!session.video) startJpegFallback(session, support);
     const latest = session.latest;
     if (!latest) throw new RpcError("stream-frame-unavailable", "the encoder has not produced a frame yet");
     const reused = latest.seq === session.lastServedSeq;
