@@ -269,6 +269,41 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "direct" });
   });
 
+  it("keeps a visible machine's header create buttons during search, drops them when its bots are filtered out, and restores after clearing", async () => {
+    const { wrapper } = await mountSidebar();
+    // Unfiltered today: i1 bots section header has create buttons for i1.
+    const headerDirect = () => wrapper.find('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="thread-create-direct"][data-instance-id="i1"]');
+    const headerGroup = () => wrapper.find('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="thread-create-group"][data-instance-id="i1"]');
+    expect(headerDirect().exists()).toBe(true);
+
+    // Search still shows an i1 bot (Helper Bot): header buttons stay, on i1.
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Helper");
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
+    expect(headerDirect().exists()).toBe(true);
+    expect(headerGroup().exists()).toBe(true);
+    await headerDirect().trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "direct" });
+    await headerGroup().trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "group" });
+
+    // Search filters all i1 bots out: no header create buttons remain.
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Older");
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
+    expect(wrapper.find('[data-sidebar-section="bots"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-create-direct"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-create-group"]').exists()).toBe(false);
+
+    // Clearing restores the header buttons on i1.
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("");
+    await nextTick();
+    expect(headerDirect().exists()).toBe(true);
+    expect(headerGroup().exists()).toBe(true);
+    await headerDirect().trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "direct" });
+  });
+
   it("keeps Bots and Sessions expansion independent per instance", async () => {
     const { wrapper } = await mountSidebar();
     const botsSection = wrapper.get('[data-sidebar-section="bots"][data-instance-id="i1"]');
