@@ -90,6 +90,17 @@ export interface MockHub {
 
 const NOW = "2026-12-04T00:00:00.000Z";
 const LOCAL = "local";
+
+/** 1x1 JPEG: enough for the encoded desktop stream to paint a frame in E2E. */
+const TINY_JPEG_BASE64 =
+  "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==";
+const E2E_DESKTOP_STREAM_PROFILE = {
+  quality: "relay" as const,
+  maxBitrateKbps: 1_500,
+  maxFps: 15,
+  maxEdge: 1_280,
+  jpegQuality: 7,
+};
 const REMOTE = "remote-1";
 const sockets: Array<{ send(data: string): void }> = [];
 
@@ -652,6 +663,50 @@ export const test = base.extend<{ hub: MockHub }>({
             security: "none",
           };
         case "desktop.close":
+          return { ok: true };
+        case "plugin.desktop_stream.status":
+          return {
+            available: true,
+            platform: "linux",
+            capture: { supported: true, backend: "x11grab" },
+            encoder: { present: true, version: "6.1.1" },
+            codec: "image/jpeg",
+            mode: "encoded",
+            profile: E2E_DESKTOP_STREAM_PROFILE,
+            frameBudgetBytes: 18_750,
+            transports: ["direct", "relay", "screenshots"],
+            leaseRequired: true,
+            screenshotIntervalMs: 1_000,
+          };
+        case "plugin.desktop_stream.open":
+          return {
+            streamId: "ds-e2e",
+            mode: "encoded",
+            codec: "image/jpeg",
+            profile: E2E_DESKTOP_STREAM_PROFILE,
+            frameBudgetBytes: 18_750,
+            transports: ["direct", "relay", "screenshots"],
+            degraded: false,
+          };
+        case "plugin.desktop_stream.frame":
+          return {
+            seq: Number(input.seq ?? 1),
+            contentType: "image/jpeg",
+            dataBase64: TINY_JPEG_BASE64,
+            bytes: 4,
+            capturedAt: new Date().toISOString(),
+            reused: false,
+            dropped: 0,
+          };
+        case "plugin.desktop_stream.screenshot":
+          return {
+            contentType: "image/jpeg",
+            dataBase64: TINY_JPEG_BASE64,
+            bytes: 4,
+            capturedAt: new Date().toISOString(),
+            reused: false,
+          };
+        case "plugin.desktop_stream.close":
           return { ok: true };
         case "policies.get":
           return { policy: { routing: "lead", collaboration: "roundtable", memory: "on", isolation: "shared" } };

@@ -134,12 +134,19 @@ test("browses directories and administers agents and features for an instance", 
   await expect(page.getByTestId("features-restart")).toBeVisible();
 });
 
-test("keeps desktop smooth mode and macOS account credentials available", async ({ page, hub }) => {
+test("keeps the encoded desktop picture and the legacy tunnel fallback available", async ({ page, hub }) => {
   await boot(page);
   await openThread(page, "t1");
   await openMobileActions(page);
   await openMore(page);
   await page.getByTestId("workbench-tool-desktop").click();
+  await expect(page.getByTestId("desktop-stream")).toBeVisible();
+  await expect(page.getByTestId("desktop-stream-profile")).toContainText("1280px");
+  await expect.poll(() => hasCall(hub, "plugin.desktop_stream.frame")).toBe(true);
+  expect(hasCall(hub, "desktop.open")).toBe(false);
+
+  // The old tunnel is still reachable, but only when the reader asks for it.
+  await page.getByTestId("desktop-stream-legacy").click();
   await expect(page.getByTestId("thread-desktop")).toBeVisible();
   await expect.poll(() => hasCall(hub, "desktop.open")).toBe(true);
 
