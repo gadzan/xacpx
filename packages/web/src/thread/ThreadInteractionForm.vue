@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
-import { CircleHelp, ShieldAlert, X } from "lucide-vue-next";
+import { ChevronDown, CircleHelp, ShieldAlert, X } from "lucide-vue-next";
 import { modalLayers } from "../lib/mobile-back";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
 
@@ -26,11 +26,28 @@ const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
 const settled = computed(() => props.settledOutcome ?? outcome.value);
 const receiptDismissed = ref(false);
-watch(settled, (value) => { if (value) receiptDismissed.value = false; });
+const answerExpanded = ref(false);
+watch(settled, (value) => {
+  if (value) {
+    receiptDismissed.value = false;
+    answerExpanded.value = false;
+  }
+});
+/** The clamped echo only earns a disclosure when it actually truncates:
+ *  the receipt clamps at two lines, so anything that wraps past that (or
+ *  carries many lines) gets a tap-to-expand toggle; short answers do not. */
+const answerTruncated = computed(() => {
+  const text = submittedAnswer.value;
+  return text.length > 120 || text.split("\n").length > 2;
+});
+const expandLabel = computed(() => zh.value
+  ? (answerExpanded.value ? "收起全文" : "看全文")
+  : (answerExpanded.value ? "Show less" : "Show full answer"));
 const errorCode = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
 const answerEl = ref<HTMLTextAreaElement | null>(null);
+const answerFullEl = ref<HTMLElement | null>(null);
 const isPermission = computed(() => props.interaction.kind === "permission" || props.interaction.kind === "approval");
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const errorLabel = computed(() => {
@@ -79,11 +96,29 @@ const outcomeLabel = computed(() => {
 });
 /** The reader's own submitted answer, echoed on the receipt so they can see
  *  exactly what landed. Permission answers are outcome codes, not copy — the
- *  outcome label above already says what happened for those. */
+ *  outcome label above already says what happened for those, and their codes
+ *  are never echoed as an expandable "full text". */
 const submittedAnswer = computed(() =>
   settled.value && !isPermission.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
 );
 const receiptLabel = computed(() => zh.value ? "收起回执" : "Dismiss receipt");
+
+/** Dismiss the receipt without dropping keyboard focus onto <body>: hand
+ *  focus to the composer surface (the same textarea the open form would
+ *  have used) when it is present and enabled. */
+function dismissReceipt(): void {
+  receiptDismissed.value = true;
+  void nextTick(() => {
+    const composer = document.querySelector<HTMLTextAreaElement>(
+      '[data-test="thread-composer-text"], [data-test="thread-question-answer"]',
+    );
+    if (composer && !composer.disabled && composer.isConnected) composer.focus({ preventScroll: true });
+  });
+}
+watch(answerExpanded, (expanded) => {
+  if (!expanded) return;
+  void nextTick(() => answerFullEl.value?.focus({ preventScroll: true }));
+});
 
 function requestCancel(): void {
   if (submitting.value || settled.value !== null) return;
@@ -229,19 +264,36 @@ defineExpose({ finish, fail });
           <span v-if="prompt" class="thread-interaction-receipt-prompt" :title="prompt">{{ prompt }}</span>
         </span>
         <span
-          v-if="submittedAnswer"
+          v-if="submittedAnswer && !answerExpanded"
           class="thread-interaction-submitted"
           data-test="thread-interaction-submitted-answer"
           :title="submittedAnswer"
         >{{ submittedAnswer }}</span>
+        <span
+          v-if="submittedAnswer && answerExpanded"
+          ref="answerFullEl"
+          class="thread-interaction-submitted-full"
+          data-test="thread-interaction-submitted-full"
+          tabindex="0"
+        >{{ submittedAnswer }}</span>
+        <button
+          v-if="submittedAnswer && answerTruncated"
+          type="button"
+          class="thread-interaction-submitted-toggle"
+          data-test="thread-interaction-submitted-toggle"
+          :aria-expanded="answerExpanded"
+          aria-controls="thread-interaction-submitted-region"
+          @click="answerExpanded = !answerExpanded"
+        >{{ expandLabel }}<ChevronDown :size="14" class="thread-interaction-toggle-chevron" :class="{ 'is-open': answerExpanded }" aria-hidden="true" /></button>
       </div>
+      <span id="thread-interaction-submitted-region" class="thread-interaction-receipt-region" aria-hidden="true" />
       <button
         type="button"
         class="thread-interaction-receipt-close"
         data-test="thread-interaction-receipt-close"
         :aria-label="receiptLabel"
         :title="receiptLabel"
-        @click="receiptDismissed = true"
+        @click="dismissReceipt"
       ><X :size="14" aria-hidden="true" /></button>
     </div>
     <div
@@ -382,12 +434,45 @@ defineExpose({ finish, fail });
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.thread-interaction-submitted-full {
+  display: block;
+  max-height: min(38dvh, 18rem);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overscroll-behavior: contain;
+}
+.thread-interaction-submitted-full:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.thread-interaction-submitted-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2rem;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.thread-interaction-submitted-toggle:active { background: var(--fill-hover); }
+.thread-interaction-submitted-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.thread-interaction-toggle-chevron { transition: transform var(--dur-fast, 120ms) var(--ease, cubic-bezier(.23, 1, .32, 1)); }
+.thread-interaction-toggle-chevron.is-open { transform: rotate(180deg); }
+.thread-interaction-receipt-region { display: none; }
 .thread-interaction-receipt-close {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  min-width: 2.75rem;
   margin: 0;
   padding: 0;
   border: 0;
@@ -608,5 +693,6 @@ defineExpose({ finish, fail });
     animation: none;
   }
   .thread-interaction-receipt-close { transition: none; }
+  .thread-interaction-toggle-chevron { transition: none; }
 }
 </style>

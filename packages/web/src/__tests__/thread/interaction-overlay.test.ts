@@ -147,6 +147,75 @@ describe("ThreadInteractionForm overlay", () => {
     expect(wrapper.find('[data-test="thread-question-submit"]').exists()).toBe(false);
   });
 
+  it("expands a truncated submitted answer in place and collapses it again", async () => {
+    const longAnswer = "x".repeat(4000);
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: {
+        interaction: makeInteraction("t1", { id: "int-long", kind: "question", prompt: "Long?", status: "answered", answer: longAnswer }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    // Touch users cannot use the title tooltip: the clamped echo gets a
+    // real disclosure button, and the full text lives in an expanded region.
+    const toggle = wrapper.get('[data-test="thread-interaction-submitted-toggle"]');
+    expect(toggle.attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find('[data-test="thread-interaction-submitted-full"]').exists()).toBe(false);
+    await toggle.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-interaction-submitted-toggle"]').attributes("aria-expanded")).toBe("true");
+    expect(wrapper.get('[data-test="thread-interaction-submitted-full"]').text()).toBe(longAnswer);
+    await wrapper.get('[data-test="thread-interaction-submitted-toggle"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-interaction-submitted-toggle"]').attributes("aria-expanded")).toBe("false");
+    expect(wrapper.find('[data-test="thread-interaction-submitted-full"]').exists()).toBe(false);
+  });
+
+  it("offers no expand toggle for a short submitted answer", async () => {
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: {
+        interaction: makeInteraction("t1", { id: "int-short", kind: "question", prompt: "Short?", status: "answered", answer: "main" }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-interaction-submitted-toggle"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="thread-interaction-submitted-answer"]').text()).toBe("main");
+  });
+
+  it("returns focus to the composer after keyboard dismissing the receipt", async () => {
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-test", "thread-composer-text");
+    document.body.append(composer);
+    composer.focus();
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: {
+        interaction: makeInteraction("t1", { id: "int-focus", kind: "question", prompt: "Short?", status: "answered", answer: "main" }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    const close = wrapper.get('[data-test="thread-interaction-receipt-close"]').element as HTMLElement;
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    close.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    // Focus must not fall to <body>: it returns to the composer surface.
+    expect(document.activeElement).toBe(composer);
+  });
+
   it("renders a settled receipt without a dialog and collapses it in place", async () => {
     const longAnswer = "x".repeat(4000);
     const wrapper = mount(ThreadInteractionForm, {
