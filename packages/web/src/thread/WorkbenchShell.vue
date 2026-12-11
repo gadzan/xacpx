@@ -17,6 +17,7 @@ import { PluginUIHost, PLUGIN_UI_HOST_KEY, ensureSharedPluginUIHost, type Workbe
 import { applyHostMetadata } from "./host-metadata";
 import ThreadTerminal from "./ThreadTerminal.vue";
 import ThreadDesktop from "./ThreadDesktop.vue";
+import RemoteControlNotice from "../components/RemoteControlNotice.vue";
 import FilesPanel from "../components/FilesPanel.vue";
 import CenterTabStrip from "../components/CenterTabStrip.vue";
 import FileViewer from "../components/FileViewer.vue";
@@ -1269,6 +1270,12 @@ onBeforeUnmount(() => {
 
     <main class="workbench-main">
       <MobileConnStrip v-if="!isMobile" :status="connection.status.value" :locale="activeLocale" />
+      <RemoteControlNotice
+        v-if="activeScope?.instanceId"
+        :store="store"
+        :instance-id="activeScope.instanceId"
+        :locale="activeLocale"
+      />
       <header v-if="!isMobile" class="workbench-toolbar">
         <div class="workbench-toolbar-group workbench-toolbar-lead">
           <button
