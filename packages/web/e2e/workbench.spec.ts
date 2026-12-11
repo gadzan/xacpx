@@ -220,15 +220,18 @@ test("opens the real terminal surface", async ({ page, hub }) => {
   await expect(page.getByTestId("thread-terminal").getByText("Connected")).toBeVisible({ timeout: 20_000 });
 });
 
-test("opens the real desktop surface and requests a stream", async ({ page, hub }) => {
+test("opens the encoded desktop stream instead of the raw RFB tunnel", async ({ page, hub }) => {
   await boot(page);
   await openThread(page, "t1");
   await openMobileActions(page);
   await openMore(page);
   await page.getByTestId("workbench-tool-desktop").click();
   await expect(page.getByTestId("workbench-tool-panel-desktop")).toBeVisible();
-  await expect(page.getByTestId("thread-desktop")).toBeVisible();
-  await expect.poll(() => hasCall(hub, "desktop.open")).toBe(true);
+  await expect(page.getByTestId("desktop-stream")).toBeVisible();
+  await expect(page.getByTestId("desktop-stream-frame")).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => hasCall(hub, "plugin.desktop_stream.frame")).toBe(true);
+  // The legacy tunnel is not the default picture any more.
+  expect(hasCall(hub, "desktop.open")).toBe(false);
 });
 
 test("toggles a plugin from the workbench drawer", async ({ page, hub }) => {

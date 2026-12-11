@@ -50,6 +50,23 @@ function setup() {
     },
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({ plugins: [] }),
+    // The desktop entry is gated on the shared stream probe; answer available
+    // here so the built-in desktop panel tests keep their surface.
+    "plugin.desktop_stream.status": () => ({
+      available: true,
+      platform: "linux",
+      capture: { supported: true, backend: "x11grab" },
+      encoder: { present: true, version: "6.1.1" },
+      codec: "image/jpeg",
+      mode: "encoded",
+      profile: { quality: "relay", maxBitrateKbps: 1_500, maxFps: 15, maxEdge: 1_280, jpegQuality: 7 },
+      frameBudgetBytes: 12_500,
+      wireBudgetBytes: 12_500,
+      wireBytesPerSecond: 187_500,
+      transports: ["direct", "relay", "screenshots"],
+      leaseRequired: true,
+      screenshotIntervalMs: 1_000,
+    }),
   });
   return { fake, store: createThreadEngine(fake.client) };
 }
@@ -289,7 +306,10 @@ describe("WorkbenchShell", () => {
     await openMore(wrapper);
     await wrapper.get('[data-test="workbench-tool-desktop"]').trigger("click");
     await flushPromises();
-    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
+    await flushPromises();
+    // The default picture is the encoded stream; the legacy RFB panel is the
+    // fallback (its toolbar still carries smooth mode and credentials).
+    expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
   });
 
   it("forwards an auth token to the transport and toggles the workbench locale", async () => {

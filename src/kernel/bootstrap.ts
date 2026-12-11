@@ -33,6 +33,7 @@ import { officialWave19AgentNetPluginDefinitions } from "./plugins/wave19-agent-
 import { officialWave19RemoteControlPluginDefinitions } from "./plugins/wave19-remote-control/index";
 import { officialWave20SeamlessSwitchPluginDefinitions } from "./plugins/wave20-seamless-switch/index";
 import { officialWave21AgentLifecyclePluginDefinitions } from "./plugins/wave21-agent-lifecycle/index";
+import { officialWave27DesktopStreamPluginDefinitions } from "./plugins/wave27-desktop-stream/index";
 import { OFFICIAL_PLUGIN_IDS } from "./plugins/official-ids";
 import { McpPlugin } from "./plugins/mcp-plugin";
 import { pluginMarket, type PluginMarketApi, type PluginMarketPluginOptions } from "./plugins/market-plugin";
@@ -98,6 +99,16 @@ export interface BootXacpxKernelOptions {
     fetchLatestVersion?: import("./plugins/wave21-agent-lifecycle/ids.js").NpmLatestFetcher;
     probe?: import("./plugins/wave21-agent-lifecycle/detector.js").ProbeOptions;
     runCommand?: (command: readonly string[]) => Promise<{ output: string; error?: string }>;
+  };
+  /** Encoded desktop stream seams: capture/encoder overrides for tests and embeds. */
+  desktopStream?: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    probeEncoder?: import("./plugins/wave27-desktop-stream/capture.js").EncoderProbe;
+    startCapture?: import("./plugins/wave27-desktop-stream/capture.js").StartCapture;
+    captureStill?: import("./plugins/wave27-desktop-stream/capture.js").StillCapture;
+    requireLease?: boolean;
+    now?: () => number;
   };
   /** Mounted by default; registry and local plugins live under `<stateDir>/plugins`. */
   marketPlugin?: false | PluginMarketPluginOptions;
@@ -513,6 +524,18 @@ export async function bootXacpxKernel(options: BootXacpxKernelOptions = {}): Pro
             ...(options.agentLifecycle.fetchLatestVersion ? { fetchLatestVersion: options.agentLifecycle.fetchLatestVersion } : {}),
             ...(options.agentLifecycle.probe ? { probe: options.agentLifecycle.probe } : {}),
             ...(options.agentLifecycle.runCommand ? { runCommand: options.agentLifecycle.runCommand } : {}),
+          } : {}),
+        }),
+        ...officialWave27DesktopStreamPluginDefinitions({
+          getInstanceId: () => currentInstanceId,
+          ...(options.desktopStream ? {
+            ...(options.desktopStream.platform ? { platform: options.desktopStream.platform } : {}),
+            ...(options.desktopStream.env ? { env: options.desktopStream.env } : {}),
+            ...(options.desktopStream.probeEncoder ? { probeEncoder: options.desktopStream.probeEncoder } : {}),
+            ...(options.desktopStream.startCapture ? { startCapture: options.desktopStream.startCapture } : {}),
+            ...(options.desktopStream.captureStill ? { captureStill: options.desktopStream.captureStill } : {}),
+            ...(options.desktopStream.requireLease !== undefined ? { requireLease: options.desktopStream.requireLease } : {}),
+            ...(options.desktopStream.now ? { now: options.desktopStream.now } : {}),
           } : {}),
         }),
       ];

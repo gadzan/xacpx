@@ -40,6 +40,22 @@ function setup(interactions: unknown[] = []) {
     "threads.list": () => ({ items: [makeThread({ id: "t1", title: "Ship" })] }),
     "workspaces.list": () => ({ workspaces: [makeWorkspace("w1")] }),
     "plugins.list": () => ({ plugins: [] }),
+    // Desktop entry is gated on the shared stream probe; answer available.
+    "plugin.desktop_stream.status": () => ({
+      available: true,
+      platform: "linux",
+      capture: { supported: true, backend: "x11grab" },
+      encoder: { present: true, version: "6.1.1" },
+      codec: "image/jpeg",
+      mode: "encoded",
+      profile: { quality: "relay", maxBitrateKbps: 1_500, maxFps: 15, maxEdge: 1_280, jpegQuality: 7 },
+      frameBudgetBytes: 12_500,
+      wireBudgetBytes: 12_500,
+      wireBytesPerSecond: 187_500,
+      transports: ["direct", "relay", "screenshots"],
+      leaseRequired: true,
+      screenshotIntervalMs: 1_000,
+    }),
     "interactions.list": (input) => ({
       interactions: (input as { instanceId?: string }).instanceId === "i1" ? interactions : [],
     }),

@@ -31,6 +31,17 @@ function setup(withUsage = true) {
     "plugins.list": () => ({ plugins: [plugin] }),
     "plugin.market.catalog": () => ({ plugins: [] }),
     "plugin.usage.get": () => ({ usage: withUsage ? { contextTokens: 80, contextWindow: 200, cost: { amount: 0.125, currency: "USD" } } : null }),
+    // The mobile sheet shares the desktop-entry probe; answer it here so the
+    // Desktop row is present (7 Open rows + the plugin-gated Create row).
+    "plugin.desktop_stream.status": () => ({
+      available: true, platform: "linux",
+      capture: { supported: true, backend: "x11grab" },
+      encoder: { present: true, version: "6.1.1" },
+      codec: "image/jpeg", mode: "encoded",
+      profile: { quality: "relay", maxBitrateKbps: 1_500, maxFps: 15, maxEdge: 1_280, jpegQuality: 7 },
+      frameBudgetBytes: 12_500, wireBudgetBytes: 12_500, wireBytesPerSecond: 187_500,
+      transports: ["direct", "relay", "screenshots"], leaseRequired: true, screenshotIntervalMs: 1_000,
+    }),
   });
   const store = createThreadEngine(fake.client);
   store.ensurePane(scope).thread = thread;
@@ -44,6 +55,8 @@ interface DetailOptions {
   locale?: string;
   members?: Array<{ id: string; name?: string; enabled?: boolean; retired?: boolean }>;
   description?: string;
+  /** Override for `plugin.desktop_stream.status` (desktop-entry probe). */
+  desktopStatus?: () => unknown;
 }
 
 async function detailStore(thread: ReturnType<typeof makeThread>, options: DetailOptions = {}) {
@@ -52,6 +65,11 @@ async function detailStore(thread: ReturnType<typeof makeThread>, options: Detai
     "threads.list": () => ({ items: [thread] }),
     "workspaces.list": () => ({ workspaces: options.workspaces ?? [] }),
     "plugin.usage.get": () => ({ usage: null }),
+    "plugin.desktop_stream.status": options.desktopStatus ?? (() => ({
+      available: true,
+      capture: { supported: true, backend: "x11grab" },
+      encoder: { present: true, version: "6.1.1" },
+    })),
   });
   const store = createThreadEngine(fake.client);
   const pane = store.ensurePane(scope);
@@ -316,6 +334,46 @@ describe("Cindy mobile Bot details", () => {
     expect(card.querySelector(select("mobile-session-workspace-kind"))?.textContent).toContain("repo");
     expect(card.querySelector(select("mobile-session-workspace"))?.textContent).toBe("/repo");
     expect(card.querySelector(select("mobile-session-linked-workspaces"))).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("hides the mobile Desktop entry and drops one Open row when the desktop-stream plugin is off", async () => {
+    const store = await detailStore(privateBot(), {
+      desktopStatus: () => {
+        throw Object.assign(new Error("unknown-rpc: plugin.desktop_stream.status"), { code: "unknown-rpc" });
+      },
+    });
+    const wrapper = mountDetails(store, privateBot());
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    const sheet = document.querySelector(sheetSelector)!;
+    expect(sheet.querySelector(select("workbench-tool-desktop"))).toBeNull();
+    // The stream-capable baseline carries Desktop; off means 7 Open rows
+    // (trace/files/terminal/sidebar/search/inbox/split) with no Create row.
+    expect(sheet.querySelectorAll(`${select("mobile-session-open")} button`)).toHaveLength(7);
+    wrapper.unmount();
+  });
+
+  it("keeps the mobile Desktop entry on a machine that cannot capture, and emits the desktop tool action", async () => {
+    const store = await detailStore(privateBot(), {
+      desktopStatus: () => ({
+        available: false,
+        platform: "darwin",
+        capture: { supported: false, reason: "macOS capture needs ScreenCaptureKit; the legacy RFB path stays available there" },
+        encoder: { present: true, version: "6.1.1" },
+      }),
+    });
+    const wrapper = mountDetails(store, privateBot());
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    const sheet = document.querySelector(sheetSelector)!;
+    const entry = sheet.querySelector(select("workbench-tool-desktop")) as HTMLButtonElement | null;
+    expect(entry).not.toBeNull();
+    entry!.click();
+    await flushPromises();
+    // The legacy decision still raises the same tool action; ThreadDesktop.boot()
+    // routes a non-stream decision straight to the legacy RFB panel.
+    expect(wrapper.emitted("workbench")).toEqual([["desktop"]]);
     wrapper.unmount();
   });
 

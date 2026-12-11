@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, ClipboardCopy, Expand, Gauge, LoaderCircle, Maximize, Minimize, Monitor, RotateCw, Unplug } from "lucide-vue-next";
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
 import PluginSlot from "./PluginSlot.vue";
+import DesktopStreamView from "./DesktopStreamView.vue";
+import { loadDesktopEntry } from "../lib/desktop-stream-capability";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
@@ -15,6 +17,8 @@ const props = withDefaults(defineProps<{
 }>(), { active: true });
 
 const host = ref<HTMLDivElement | null>(null);
+/** The encoded stream is the default picture; RFB is an explicit fallback only. */
+const mode = ref<"stream" | "rfb">("stream");
 const status = ref<"idle" | "opening" | "auth" | "connecting" | "open" | "closed" | "error">("idle");
 const error = ref("");
 const password = ref("");
@@ -109,6 +113,39 @@ interface RemoteLease {
 
 const remoteCapabilities = ref<RemoteCapabilities | null>(null);
 const remoteLease = ref<RemoteLease | null>(null);
+/** Resolves when the lease acquire in flight lands (or has already landed). */
+let leaseReadyPromise: Promise<boolean> | null = null;
+let leaseReadyResolve: ((ready: boolean) => void) | null = null;
+let leaseReadyValue: boolean | null = null;
+let leaseEpoch = 0;
+
+function armLeaseWait(): void {
+  leaseEpoch += 1;
+  // A child that asked before open() ran is already waiting on this deferred;
+  // reuse it instead of replacing the promise underneath it.
+  if (leaseReadyPromise && leaseReadyResolve) return;
+  leaseReadyValue = null;
+  leaseReadyPromise = new Promise<boolean>((resolve) => { leaseReadyResolve = resolve; });
+}
+
+function settleLeaseWait(ready: boolean): void {
+  leaseReadyValue = ready;
+  leaseReadyResolve?.(ready);
+  leaseReadyResolve = null;
+}
+
+/** Lease readiness for the encoded stream: true once our own acquire landed. */
+async function ensureStreamLease(): Promise<boolean> {
+  if (remoteLease.value?.leaseId || remoteLease.value?.id) return true;
+  if (leaseReadyValue === false) return false;
+  // Nobody armed a wait yet (the stream view mounted before open() ran): arm
+  // one now so open()'s acquire settles this same promise when it lands.
+  if (!leaseReadyPromise) armLeaseWait();
+  if (leaseReadyValue !== null) return leaseReadyValue && Boolean(remoteLease.value?.leaseId || remoteLease.value?.id);
+  const ready = await leaseReadyPromise!;
+  return ready && Boolean(remoteLease.value?.leaseId || remoteLease.value?.id);
+}
+
 const remoteConflict = ref(false);
 const remoteBusy = ref(false);
 const remoteNotice = ref("");
@@ -209,13 +246,18 @@ async function acquireRemoteLease(epoch: number, takeover = false): Promise<bool
   if (epoch !== remoteEpoch) return false;
   if (result?.conflict || result?.inUse) {
     remoteConflict.value = true;
+    settleLeaseWait(false);
     return false;
   }
   const lease = result?.lease ?? result;
-  if (!lease || !(lease.leaseId || lease.id)) return false;
+  if (!lease || !(lease.leaseId || lease.id)) {
+    settleLeaseWait(false);
+    return false;
+  }
   remoteLease.value = lease;
   remoteConflict.value = false;
   startRemoteHeartbeat(epoch);
+  settleLeaseWait(true);
   return true;
 }
 
@@ -227,14 +269,23 @@ async function probeRemoteControl(epoch: number): Promise<boolean> {
     );
     if (epoch !== remoteEpoch) return false;
     const capabilities = result?.capabilities ?? result;
-    if (!capabilities || typeof capabilities !== "object") return false;
+    if (!capabilities || typeof capabilities !== "object") {
+      settleLeaseWait(false);
+      return false;
+    }
     const hasTransport = Boolean(capabilities.rfbAvailable || capabilities.webrtcSignalingReady || (Array.isArray(capabilities.transports) && capabilities.transports.length > 0));
-    if (!hasTransport) return false;
+    if (!hasTransport) {
+      // No lease will be acquired on this path; a stream view waiting on
+      // ensureStreamLease() must be released with `false`, not left pending.
+      settleLeaseWait(false);
+      return false;
+    }
     remoteCapabilities.value = capabilities;
     if (!selectedDisplayId.value && Array.isArray(capabilities.displays) && capabilities.displays[0]) selectedDisplayId.value = capabilities.displays[0].id;
     return await acquireRemoteLease(epoch);
   } catch (cause) {
     if (epoch === remoteEpoch) {
+      settleLeaseWait(false);
       if (isLeaseOccupied(cause)) {
         // Keep the probed capabilities/policy so the takeover affordance can show.
         remoteConflict.value = true;
@@ -365,9 +416,10 @@ function absoluteWebSocketPath(path: string): string {
 }
 
 async function open(): Promise<void> {
-  if (!props.active || !host.value) return;
+  if (!props.active) return;
   const myAttempt = ++attempt;
   const remote = ++remoteEpoch;
+  armLeaseWait();
   remoteCapabilities.value = null;
   remoteLease.value = null;
   remoteConflict.value = false;
@@ -375,6 +427,10 @@ async function open(): Promise<void> {
   disarmTakeover();
   stopRemoteHeartbeat();
   void probeRemoteControl(remote);
+  // The lease and the policy probe are mode-independent; only the picture path
+  // below belongs to the legacy RFB tunnel, which is no longer the default.
+  if (mode.value !== "rfb") return;
+  if (!host.value) return;
   const instanceId = props.scope.instanceId;
   const ended = stopConnection();
   if (ended) await closeStream(ended);
@@ -481,6 +537,19 @@ async function reconnect(): Promise<void> {
   }
 }
 
+async function useLegacyRfb(): Promise<void> {
+  if (mode.value === "rfb") return;
+  mode.value = "rfb";
+  await nextTick();
+  await open();
+}
+
+async function useEncodedStream(): Promise<void> {
+  if (mode.value === "stream") return;
+  mode.value = "stream";
+  await close();
+}
+
 function submitCredentials(passwordValue: string, usernameValue?: string): void {
   if (status.value !== "auth" || !connection || !passwordValue || (macosAuth.value && !usernameValue?.trim())) return;
   if (macosAuth.value) connection.sendCredentials(passwordValue, usernameValue!.trim());
@@ -536,7 +605,7 @@ watch(host, (element) => {
   if (!mounted || element === lastHost) return;
   lastHost = element;
   if (element) void open();
-  else void close();
+  else if (mode.value === "rfb") void close();
 });
 
 onMounted(() => {
@@ -545,8 +614,28 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", syncFullscreenState);
   syncFullscreenState();
   unsubscribeReconnect = props.store.client.onReconnect(() => { void open(); });
-  if (props.active) void open();
+  void boot();
 });
+
+/**
+ * The encoded stream is the default picture. A machine that cannot encode (no
+ * capture, no encoder, plugin not enabled) falls back to the legacy tunnel here,
+ * so an embed or an old instance never lands on a panel that cannot paint.
+ */
+async function boot(): Promise<void> {
+  const decision = await loadDesktopEntry(
+    (name, input) => props.store.rpc(name, input),
+    props.scope.instanceId,
+  ).catch(() => ({ mode: "stream" as const }));
+  // A machine that cannot encode goes straight to the legacy tunnel; the stream
+  // plugin being off (mode "none") also lands here, because the tunnel is the
+  // only picture left and the parent's own capability probe decides after that.
+  if (decision.mode !== "stream") {
+    mode.value = "rfb";
+    return;
+  }
+  if (props.active) await open();
+}
 
 onBeforeUnmount(() => {
   mounted = false;
@@ -565,7 +654,16 @@ onBeforeUnmount(() => {
 
 <template>
   <PluginSlot name="desktop.view" replace :context="overrideContext" :context-key="overrideContextKey">
-  <section class="thread-desktop" data-test="thread-desktop">
+  <DesktopStreamView
+    v-if="mode === 'stream'"
+    :store="store"
+    :scope="scope"
+    :active="active"
+    :locale="locale"
+    :lease-ready="ensureStreamLease"
+    @legacy="useLegacyRfb"
+  />
+  <section v-else class="thread-desktop" data-test="thread-desktop">
     <header class="thread-desktop-bar">
       <div class="thread-desktop-identity">
         <Monitor :size="14" class="thread-desktop-icon" aria-hidden="true" />
@@ -621,6 +719,15 @@ onBeforeUnmount(() => {
           :context-key="slotKey"
           :context="{ scope, status, fit, smooth, security }"
         />
+        <button
+          type="button"
+          data-test="thread-desktop-use-stream"
+          :title="tr('Use the encoded stream', '改用编码画面')"
+          :aria-label="tr('Use the encoded stream', '改用编码画面')"
+          @click="void useEncodedStream()"
+        >
+          <Monitor :size="14" />
+        </button>
         <button
           type="button"
           data-test="thread-desktop-reconnect"
