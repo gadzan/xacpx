@@ -56,14 +56,14 @@ async function remove() {
 </template>
 
 <style scoped>
-.memory-detail { display:grid; gap:1rem; min-width:0; color:var(--fg); }
+.memory-detail { display:grid; gap:1rem; min-width:0; color:var(--fg); font-size:.8125rem; }
 header,footer { display:flex; align-items:center; gap:.75rem; }
 header { justify-content:space-between; } footer { margin-top:.5rem; }
-h2,p { margin:0; } h2 { overflow-wrap:anywhere; }
-time,header span { color:var(--fg-muted); font-size:.8rem; }
-button { font:inherit; min-height:36px; border:1px solid var(--border); border-radius:.6rem; background:var(--surface); color:var(--fg); padding:.4rem .75rem; cursor:pointer; }
+h2,p { margin:0; } h2 { overflow-wrap:anywhere; font-size:.9375rem; }
+time,header span { color:var(--fg-muted); font-size:.75rem; }
+button { font:inherit; font-size:.75rem; min-height:36px; border:1px solid var(--border); border-radius:.6rem; background:var(--surface); color:var(--fg); padding:.4rem .75rem; cursor:pointer; }
 footer button:last-child { color:var(--danger); }
-.memory-body { user-select:text; -webkit-user-select:text; min-width:0; overflow-wrap:anywhere; }
+.memory-body { user-select:text; -webkit-user-select:text; min-width:0; overflow-wrap:anywhere; font-size:.8125rem; }
 [role=alert] { color:var(--danger); }
 @media (pointer:coarse) { button { min-height:44px; } }
 </style>
