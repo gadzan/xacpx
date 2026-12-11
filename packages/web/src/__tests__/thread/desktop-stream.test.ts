@@ -379,6 +379,58 @@ describe("single-lease store: stream/RFB mode switches reuse our own lease", () 
     desktop.connect.mockClear();
   });
 
+  it("one Legacy click opens the RFB tunnel exactly once; after eviction a mode switch acquires exactly once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let evicted = false;
+      let desktopOpens = 0;
+      const strict = strictLeaseHandlers();
+      const handlers = {
+        ...strict.handlers,
+        "plugin.remote_ctrl.lease.heartbeat": () => {
+          strict.stats.heartbeats += 1;
+          return evicted ? { active: false, stopReason: "takeover" } : { active: true };
+        },
+      };
+      const fake = fakeClient({
+        "desktop.open": () => { desktopOpens += 1; return { streamId: "rfb-1", security: "none", wsPath: "/desktop/ws" }; },
+        "desktop.close": () => ({ ok: true }),
+        ...streamHandlers(),
+        ...handlers,
+      });
+      const store = createThreadEngine(fake.client);
+      const wrapper = mount(ThreadDesktop, { props: { store, scope, active: true } });
+      await flushPromises();
+      await flushPromises();
+      expect(strict.stats.acquires).toBe(1);
+      // One explicit Legacy click: exactly one RFB tunnel open.
+      await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
+      expect(desktopOpens).toBe(1);
+      expect(strict.stats.acquires).toBe(1);
+      // Eviction: next heartbeat reports takeover -> lease dropped, conflict raised.
+      evicted = true;
+      await vi.advanceTimersByTimeAsync(4_500);
+      await flushPromises();
+      expect(wrapper.find('[data-test="thread-desktop-in-use"]').exists()).toBe(true);
+      // Mode switch after eviction: exactly one fresh acquire (not two).
+      const acquiresBefore = strict.stats.acquires;
+      await wrapper.get('[data-test="thread-desktop-use-stream"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(strict.stats.acquires - acquiresBefore).toBe(1);
+      expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
+      wrapper.unmount();
+      await flushPromises();
+    } finally {
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 0));
+      desktop.connect.mockClear();
+    }
+  });
+
   it("A held -> scope switches to B in the same mount: releases on A, acquires+heartbeats on B, never cross-wired", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

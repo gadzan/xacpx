@@ -570,9 +570,11 @@ async function reconnect(): Promise<void> {
 
 async function useLegacyRfb(): Promise<void> {
   if (mode.value === "rfb") return;
+  // Single open trigger: flipping mode mounts the RFB host element,
+  // and the host watch (below) is the one place that calls open().
+  // Opening here as well fired desktop.open twice per click (and,
+  // after an eviction, acquired twice against ourselves).
   mode.value = "rfb";
-  await nextTick();
-  await open();
 }
 
 async function useEncodedStream(): Promise<void> {
@@ -581,12 +583,15 @@ async function useEncodedStream(): Promise<void> {
   // Switching pictures must not release our lease: close() would
   // free it and the stream view's next acquire could collide with
   // the just-released slot or a foreign holder. Just end the RFB
-  // connection; open() (stream watcher path) reuses the lease.
+  // connection. A still-held lease needs nothing more (the stream
+  // view's lease wait is already settled); only when we hold none
+  // (e.g. after an eviction) does this single open() re-probe and
+  // re-acquire — exactly once, with no second trigger racing it.
   attempt++;
   const ended = stopConnection();
   status.value = "idle";
   if (ended) await closeStream(ended);
-  void open();
+  if (!remoteLeaseId()) void open();
 }
 
 function submitCredentials(passwordValue: string, usernameValue?: string): void {
