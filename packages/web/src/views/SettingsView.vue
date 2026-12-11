@@ -84,6 +84,7 @@ const copy = computed(() => ({
   general: zh.value ? "通用" : "General",
   machines: zh.value ? "机器与中继" : "Machines",
   engines: zh.value ? "引擎与智能体" : "Engines",
+  usage: zh.value ? "用量与额度" : "Usage",
   plugins: zh.value ? "插件与扩展" : "Plugins",
   storage: zh.value ? "存储与缓存" : "Storage",
   extensions: zh.value ? "扩展" : "Extensions",
@@ -117,6 +118,7 @@ const visibleGroups = computed<Array<{ id: SettingsGroup; label: string }>>(() =
   { id: "general", label: copy.value.general },
   ...(canPairInstances.value || pluginSections.value.machines.length ? [{ id: "machines" as const, label: copy.value.machines }] : []),
   { id: "engines", label: copy.value.engines },
+  { id: "usage", label: copy.value.usage },
   { id: "plugins", label: copy.value.plugins },
   { id: "storage", label: copy.value.storage },
   ...(pluginSections.value.extensions.length ? [{ id: "extensions" as const, label: copy.value.extensions }] : []),
@@ -131,7 +133,7 @@ const pluginWorkbenchState = computed(() => ({
 const pluginSections = computed(() => {
   void pluginHost?.revision.value;
   const state = pluginWorkbenchState.value;
-  const groups: SettingsGroup[] = ["general", "machines", "engines", "plugins", "storage", "extensions"];
+  const groups: SettingsGroup[] = ["general", "machines", "engines", "usage", "plugins", "storage", "extensions"];
   return Object.fromEntries(groups.map((group) => [
     group,
     pluginHost ? pluginHost.visibleSettingsSections(group, state) : [],
@@ -619,6 +621,19 @@ function navItemClass(group: SettingsGroup): string {
               :context-key="settingsContextKey('engines')"
             />
           </div>
+        </main>
+
+        <main :class="panelClass('usage')" :hidden="activeGroup !== 'usage'" data-test="settings-panel-usage">
+          <div v-if="pluginSections.usage.length" class="grid gap-3">
+            <PluginSettingsCard
+              v-for="section in pluginSections.usage"
+              :key="`${section.pluginId}:${section.id}`"
+              :section="section"
+              :context="{ state: pluginWorkbenchState }"
+              :context-key="settingsContextKey('usage')"
+            />
+          </div>
+          <p v-else class="settings-note" data-test="settings-usage-empty">{{ zh ? "用量面板尚未启用。" : "The usage panel is not enabled yet." }}</p>
         </main>
 
         <main :class="panelClass('plugins')" :hidden="activeGroup !== 'plugins'" data-test="settings-panel-plugins">

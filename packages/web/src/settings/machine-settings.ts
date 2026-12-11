@@ -2,6 +2,7 @@ import type { BuiltInPluginActivation } from "../thread/plugin-ui";
 import { useThreadStore } from "../thread/store";
 import AgentNetSection from "./AgentNetSection.vue";
 import RemoteControlSection from "./RemoteControlSection.vue";
+import UsageDashboardSection from "./UsageDashboardSection.vue";
 import { vueSettingsRender } from "./machine-settings-render";
 
 /**
@@ -37,6 +38,20 @@ export function machineSettingsActivations(): BuiltInPluginActivation[] {
           description: "Transport, takeover, clipboard and privacy policy for remote desktop sessions.",
           order: 20,
           render: vueSettingsRender(ui, RemoteControlSection, store),
+        });
+      },
+    },
+    {
+      id: "xacpx.usage-dashboard-ui",
+      name: "Usage dashboard",
+      activate: (ui) => {
+        ui.registerSettingsSection({
+          id: "usage-dashboard",
+          group: "usage",
+          label: "Usage & quota",
+          description: "Token usage, estimated cost and activity dashboards.",
+          order: 10,
+          render: vueSettingsRender(ui, UsageDashboardSection, store),
         });
       },
     },

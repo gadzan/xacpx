@@ -84,7 +84,7 @@ export interface WorkbenchCommandEntry extends WorkbenchCommandRegistration {
 
 export type PluginRender = (el: HTMLElement, ctx: PluginRenderContext) => void | (() => void);
 
-export type SettingsSectionGroup = "general" | "machines" | "engines" | "plugins" | "storage" | "extensions";
+export type SettingsSectionGroup = "general" | "machines" | "engines" | "usage" | "plugins" | "storage" | "extensions";
 
 export interface SettingsSectionRegistration {
   /** Unique within the registering plugin. */
