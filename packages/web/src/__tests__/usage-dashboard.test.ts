@@ -90,6 +90,26 @@ describe("UsageDashboardSection", () => {
     wrapper.unmount();
   });
 
+  it("keeps today's cell when there is no usage today", async () => {
+    const fixture = historyFixture();
+    const quiet = {
+      ...fixture,
+      summary: { ...fixture.summary, todayTokens: 0, todayCostUsd: 0 },
+      daily: fixture.daily.filter((d) => d.day !== fixture.todayKey),
+    };
+    const { wrapper } = mountUsage({ "plugin.usage.history": () => quiet });
+    await flushPromises();
+    await flushPromises();
+    const todayCell = wrapper.find(`[data-test="usage-heat-${fixture.todayKey}"]`);
+    expect(todayCell.exists()).toBe(true);
+    expect(todayCell.attributes("data-level")).toBe("0");
+    // Today stays drillable even with zero usage.
+    await todayCell.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="usage-selected-day"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("switches ranges with exact RPC input", async () => {
     const { fake, wrapper } = mountUsage({
       "plugin.usage.history": () => historyFixture(),

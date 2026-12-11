@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, X } from "lucide-vue-next";
@@ -170,21 +170,86 @@ function dayKey(time: number): string {
 }
 
 const heatMax = computed(() => Math.max(1, ...daily.value.map((row) => row.totalTokens ?? 0)));
+/**
+ * The grid always ends on “today” from the response (todayKey), padded to a
+ * full future-dated trailing column when that day is mid-week, so today’s
+ * cell exists — and stays drillable — even with zero usage today.
+ */
 const heatWeeks = computed(() => {
   const byDay = new Map(daily.value.map((row) => [row.day, row]));
-  const endKey = daily.value.at(-1)?.day ?? history.value?.todayKey ?? dayKey(Date.now());
-  const end = dayNumber(endKey);
+  const todayKey = history.value?.todayKey && /^\d{4}-\d{2}-\d{2}$/.test(history.value.todayKey)
+    ? history.value.todayKey
+    : dayKey(Date.now());
+  const today = dayNumber(todayKey);
+  const end = today + ((6 - new Date(today).getUTCDay()) * 86_400_000);
   const startWeekDay = end - ((new Date(end).getUTCDay()) * 86_400_000) - 25 * 7 * 86_400_000;
-  const weeks: Array<Array<{ day: string; row?: UsageDay }>> = [];
+  const weeks: Array<Array<{ day: string; row?: UsageDay; future: boolean }>> = [];
   for (let w = 0; w < 26; w += 1) {
-    const week: Array<{ day: string; row?: UsageDay }> = [];
+    const week: Array<{ day: string; row?: UsageDay; future: boolean }> = [];
     for (let d = 0; d < 7; d += 1) {
-      const key = dayKey(startWeekDay + (w * 7 + d) * 86_400_000);
-      week.push({ day: key, row: byDay.get(key) });
+      const time = startWeekDay + (w * 7 + d) * 86_400_000;
+      const key = dayKey(time);
+      week.push({ day: key, row: byDay.get(key), future: time > today });
     }
     weeks.push(week);
   }
   return weeks;
+});
+/** The response's today, shared by the future guard and scroll-to-today. */
+const todayKey = computed(() => (history.value?.todayKey && /^\d{4}-\d{2}-\d{2}$/.test(history.value.todayKey))
+  ? history.value.todayKey
+  : dayKey(Date.now()));
+const heatEl = ref<HTMLElement | null>(null);
+const todayCellEl = ref<HTMLElement | null>(null);
+function setTodayCell(el: unknown): void {
+  todayCellEl.value = (el as HTMLElement | null) ?? null;
+}
+/**
+ * On coarse pointers the heat grid is wide and has no visible scrollbar, so
+ * scroll today into view inside the heat container itself (never the page).
+ * Runs when the grid first renders and whenever today changes.
+ */
+function scrollHeatToToday(): void {
+  const host = heatEl.value;
+  const cell = todayCellEl.value;
+  if (!host || !cell || typeof host.getBoundingClientRect !== "function" || typeof host.scrollTo !== "function") return;
+  const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse)").matches;
+  if (!coarse) return;
+  const hostRect = host.getBoundingClientRect();
+  const cellRect = cell.getBoundingClientRect();
+  const reduceMotion = typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  host.scrollTo({
+    left: host.scrollLeft + (cellRect.left - hostRect.left) - (hostRect.width - cellRect.width) / 2,
+    behavior: reduceMotion ? "auto" : undefined,
+  });
+}
+/**
+ * Only the first appearance of the grid and a real todayKey change may
+ * pull the view back to today. Range switches, day drills and refreshes
+ * keep whatever position the user already scrolled to.
+ */
+let heatScrolledFor: string | null = null;
+watch(heatEl, (el) => {
+  if (!el) {
+    // Grid unmounted (e.g. no data): forget, so reappearing scrolls again.
+    heatScrolledFor = null;
+    return;
+  }
+  if (heatScrolledFor === todayKey.value) return;
+  heatScrolledFor = todayKey.value;
+  void nextTick(scrollHeatToToday);
+}, { flush: "post" });
+watch(heatWeeks, () => {
+  const today = todayKey.value;
+  if (heatScrolledFor === null) {
+    // Grid first rendered: let the heatEl watcher (post-flush) do the scroll.
+    return;
+  }
+  if (heatScrolledFor === today) return;
+  heatScrolledFor = today;
+  void nextTick(scrollHeatToToday);
 });
 function heatLevel(tokens: number | undefined): number {
   const value = tokens ?? 0;
@@ -255,6 +320,8 @@ function setRange(next: UsageRange): void {
 }
 
 function drillDay(day: string): void {
+  // Future padding cells are display-only: never drill into a day that has not arrived.
+  if (day > todayKey.value) return;
   selectedDay.value = selectedDay.value === day ? "" : day;
   void load();
 }
@@ -359,15 +426,19 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
             <h4>{{ t("usage.activityTitle") }}</h4>
             <span class="usage-heat-legend" aria-hidden="true">{{ t("usage.activityLess") }} <i v-for="level in 5" :key="level" :class="`level-${level - 1}`" /> {{ t("usage.activityMore") }}</span>
           </div>
-          <div class="usage-heat" data-test="usage-heatmap" role="group" :aria-label="t('usage.activityTitle')">
+          <div ref="heatEl" class="usage-heat" data-test="usage-heatmap" role="group" :aria-label="t('usage.activityTitle')">
             <div v-for="(week, wi) in heatWeeks" :key="wi" class="usage-heat-week">
               <button
                 v-for="cell in week"
                 :key="cell.day"
+                :ref="cell.day === todayKey ? setTodayCell : undefined"
                 type="button"
                 :data-test="`usage-heat-${cell.day}`"
                 :data-level="heatLevel(cell.row?.totalTokens)"
-                :class="[`level-${heatLevel(cell.row?.totalTokens)}`, { selected: selectedDay === cell.day }]"
+                :data-future="cell.future || undefined"
+                :disabled="cell.future"
+                :aria-disabled="cell.future || undefined"
+                :class="[`level-${heatLevel(cell.row?.totalTokens)}`, { selected: selectedDay === cell.day, future: cell.future }]"
                 :title="dayLabel(cell.row, cell.day)"
                 :aria-label="dayLabel(cell.row, cell.day)"
                 @click="drillDay(cell.day)"
@@ -488,6 +559,8 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 .usage-heat-week button:hover { outline: 1px solid var(--fg-muted); }
 .usage-heat-week button:active { transform: scale(0.9); }
 .usage-heat-week button.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.usage-heat-week button.future { cursor: default; }
+.usage-heat-week button.future::before { content: ""; }
 .level-0 { background: var(--fill-track); }
 .level-1 { background: color-mix(in srgb, var(--accent) 28%, var(--fill-track)); }
 .level-2 { background: color-mix(in srgb, var(--accent) 48%, var(--fill-track)); }
@@ -523,6 +596,26 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
 }
 @media (pointer: coarse) {
   .usage-refresh, .usage-segments button, .usage-field input, .usage-field select, .usage-selected-day button, .usage-open-thread { min-width: 44px; min-height: 44px; }
+  /* Heat cells stay visually compact but gain a 44px hit area on coarse
+     pointers; the grid scrolls horizontally inside its own wrap so the
+     page never overflows at narrow widths. Only the inner chip carries a
+     hover/selected ring — the 44px frame itself stays ring-free. */
+  .usage-heat { padding-bottom: 0.5rem; }
+  .usage-heat-week { grid-template-rows: repeat(7, 44px); }
+  .usage-heat-week button { width: 44px; height: 44px; border-radius: 0.625rem; background: transparent; position: relative; }
+  .usage-heat-week button::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 0.875rem; height: 0.875rem; border-radius: 0.1875rem; transform: translate(-50%, -50%); }
+  .usage-heat-week button.level-0::after { background: var(--fill-track); }
+  .usage-heat-week button.level-1::after { background: color-mix(in srgb, var(--accent) 28%, var(--fill-track)); }
+  .usage-heat-week button.level-2::after { background: color-mix(in srgb, var(--accent) 48%, var(--fill-track)); }
+  .usage-heat-week button.level-3::after { background: color-mix(in srgb, var(--accent) 68%, var(--fill-track)); }
+  .usage-heat-week button.level-4::after { background: var(--accent); }
+  .usage-heat-week button:hover { outline: none; }
+  .usage-heat-week button:hover::after { outline: 1px solid var(--fg-muted); }
+  .usage-heat-week button.selected { outline: none; }
+  .usage-heat-week button.selected::after { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .usage-heat-week button.future { opacity: 0.45; }
+  .usage-heat-week button.future:hover::after { outline: none; }
+  .usage-thread-link { min-height: 44px; padding: 0.625rem 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spinning { animation: none; }

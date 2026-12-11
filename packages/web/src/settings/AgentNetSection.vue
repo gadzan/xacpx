@@ -113,14 +113,16 @@ async function savePathForPeer(peer: TopologyPeer, path: string): Promise<void> 
     });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.pathSaved");
-    pathSaving.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) pathSaving.value = false;
+    // Busy flag covers the whole operation including load(); only the
+    // finally below may clear it (clearing early let a second save slip in
+    // whose flag the first finally then wiped, allowing a third).
+    if (!disposed) pathSaving.value = false;
   }
 }
 
@@ -186,16 +188,17 @@ async function probe(peer: AgentNetPeer): Promise<void> {
     await props.rpc("plugin.agent_net.peers.probe", { instanceId: instanceId.value, peerInstanceId: peer.instanceId });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.probed", { name: peer.name || peer.instanceId });
-    // load() bumps epoch, so reset busy before it — the finally guard would
-    // otherwise never match and the button stays disabled forever.
-    probingId.value = "";
+    // Busy flag stays up through load() — see savePathForPeer.
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) probingId.value = "";
+    // A mid-flight refresh bumps epoch; the busy flag must still reset
+    // while mounted or the probe button stays disabled forever. Only
+    // disposed guards (and it now also covers load()).
+    if (!disposed) probingId.value = "";
   }
 }
 
@@ -213,14 +216,14 @@ async function savePathPreference(): Promise<void> {
     });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.pathSaved");
-    pathSaving.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) pathSaving.value = false;
+    // See savePathForPeer: covers load(), never strands on epoch drift.
+    if (!disposed) pathSaving.value = false;
   }
 }
 
@@ -243,14 +246,14 @@ async function createInvitation(): Promise<void> {
     const code = result?.invitation ? visibleInvitationCode(result.invitation) : result?.code || result?.token || "";
     if (code) lastInvitationCode.value = code;
     notice.value = t("agentNet.invitationCreated");
-    creatingInvitation.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) creatingInvitation.value = false;
+    // Same busy-flag reset as savePathForPeer: never strand on epoch drift.
+    if (!disposed) creatingInvitation.value = false;
   }
 }
 
@@ -288,14 +291,14 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
     if (disposed || current !== epoch) return;
     if (lastInvitationCode.value && visibleInvitationCode(invitation) === lastInvitationCode.value) lastInvitationCode.value = "";
     notice.value = t("agentNet.invitationRevoked");
-    revokingId.value = "";
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) revokingId.value = "";
+    // Same busy-flag reset as savePathForPeer: never strand on epoch drift.
+    if (!disposed) revokingId.value = "";
   }
 }
 
@@ -319,7 +322,8 @@ async function sendMessage(): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) messageSending.value = false;
+    // Same busy-flag reset as savePathForPeer: never strand on epoch drift.
+    if (!disposed) messageSending.value = false;
   }
 }
 
@@ -362,6 +366,7 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
         :peers="topologyPeers"
         :selected-id="selectedPeerId"
         :probing-id="probingId"
+        :saving-path-id="pathSaving ? pathPeerId : ''"
         :local-name="status?.instanceId"
         @select="selectPeer"
         @probe="probeTopologyPeer"

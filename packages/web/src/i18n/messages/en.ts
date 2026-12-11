@@ -982,6 +982,7 @@ export default {
     topologyTitle: "Topology",
     topologyHub: "This device",
     topologyOnlinePeers: "{count} online",
+    topologyOverflow: "{count} more device(s) outside the visible area — drag left or right to see them.",
     peerInspector: "Peer details",
     signalExcellent: "Excellent signal",
     signalGood: "Good signal",

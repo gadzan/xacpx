@@ -56,6 +56,41 @@ describe("AgentNetTopology", () => {
     expect(wrapper.emitted("select")?.at(-1)?.[0]).toMatchObject({ instanceId: "peer-win" });
     wrapper.unmount();
   });
+
+  it("draws every peer instead of silently capping at twelve", async () => {
+    const peers = Array.from({ length: 15 }, (_, index) => ({
+      instanceId: `peer-${index}`,
+      name: `Device ${index}`,
+      online: true,
+      platform: "macOS",
+      latencyMs: 20 + index,
+    }));
+    const wrapper = mount(AgentNetTopology, { props: { peers } });
+    await flushPromises();
+    for (const peer of peers) {
+      expect(wrapper.find(`[data-test="agent-net-topo-node-${peer.instanceId}"]`).exists()).toBe(true);
+    }
+    // Every peer is drawn; in jsdom (no layout) nothing is claimed hidden —
+    // exact viewport counts are covered by the followups suite.
+    expect(wrapper.find('[data-test="agent-net-topo-overflow-note"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("locks the path selector while that peer is saving", async () => {
+    const peers = [
+      { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", latencyMs: 18 },
+      { instanceId: "peer-win", name: "Windows PC", online: true, platform: "Windows", preferredPath: "relay", latencyMs: 22 },
+    ];
+    const saving = mount(AgentNetTopology, { props: { peers, selectedId: "peer-mac", savingPathId: "peer-mac" } });
+    await flushPromises();
+    expect((saving.get('[data-test="agent-net-inspector-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(true);
+    saving.unmount();
+    // A different peer saving does not lock this peer's selector.
+    const other = mount(AgentNetTopology, { props: { peers, selectedId: "peer-mac", savingPathId: "peer-win" } });
+    await flushPromises();
+    expect((other.get('[data-test="agent-net-inspector-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(false);
+    other.unmount();
+  });
 });
 
 describe("AgentNetSection device cards", () => {
@@ -90,6 +125,226 @@ describe("AgentNetSection device cards", () => {
     await flushPromises();
     expect((wrapper.get('[data-test="agent-net-message-peer"]').element as HTMLSelectElement).value).toBe("peer-mac");
     expect(fake.calls.some((c) => c.name === "plugin.agent_net.peers.list")).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("AgentNetSection path saving", () => {
+  it("clears pathSaving even when a refresh lands mid-save (epoch moves on)", async () => {
+    let releaseUpsert: (() => void) | undefined;
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 1, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      "plugin.agent_net.peers.upsert": () => new Promise((resolve) => { releaseUpsert = () => resolve({ ok: true }); }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="agent-net-topo-node-peer-mac"]').trigger("click");
+    await flushPromises();
+    const select = wrapper.get('[data-test="agent-net-inspector-path-peer-mac"]');
+    expect((select.element as HTMLSelectElement).disabled).toBe(false);
+    const saving = select.setValue("relay");
+    await flushPromises();
+    expect((select.element as HTMLSelectElement).disabled).toBe(true);
+    // A refresh bumps epoch while the save is in flight — the classic strand.
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click").catch(async () => {
+      await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    });
+    await flushPromises();
+    releaseUpsert?.();
+    await saving.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-inspector-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.peers.upsert")).toHaveLength(1);
+    wrapper.unmount();
+  });
+});
+
+describe("AgentNetSection busy flags", () => {
+  function deferred() {
+    let release: ((value: unknown) => void) | undefined;
+    const promise = new Promise((resolve) => { release = resolve; });
+    return { promise, release: (value: unknown = { ok: true }) => release?.(value) };
+  }
+
+  function mountSection(handlers: Record<string, (input: unknown) => unknown>) {
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 1, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      ...handlers,
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    return { fake, wrapper };
+  }
+
+  /**
+   * First op returns at once; the follow-up load() hangs on peers.list
+   * (deferred). While load() is still in flight a second click must NOT
+   * reach the RPC; only after load() finishes may it fire again.
+   */
+  it("invitations.create cannot stack while its follow-up load() is still in flight", async () => {
+    const gate = deferred();
+    let listCalls = 0;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.peers.list": () => {
+        listCalls += 1;
+        return listCalls <= 1
+          ? { peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] }
+          : gate.promise;
+      },
+      "plugin.agent_net.invitations.create": () => ({ invitation: { id: "inv1", code: "CODE1" } }),
+    });
+    const createCalls = () => fake.calls.filter((c) => c.name === "plugin.agent_net.invitations.create").length;
+    await flushPromises();
+    await flushPromises();
+    const first = wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(createCalls()).toBe(1);
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect(createCalls()).toBe(1);
+    gate.release({ peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] });
+    await first.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect(createCalls()).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("peers.probe cannot stack while its follow-up load() is still in flight", async () => {
+    const gate = deferred();
+    let listCalls = 0;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.peers.list": () => {
+        listCalls += 1;
+        return listCalls <= 1
+          ? { peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] }
+          : gate.promise;
+      },
+      "plugin.agent_net.peers.probe": () => ({ ok: true }),
+    });
+    const probeCalls = () => fake.calls.filter((c) => c.name === "plugin.agent_net.peers.probe").length;
+    await flushPromises();
+    await flushPromises();
+    const first = wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(probeCalls()).toBe(1);
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect(probeCalls()).toBe(1);
+    gate.release({ peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] });
+    await first.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect(probeCalls()).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("resets creatingInvitation when a refresh lands mid-create", async () => {
+    let releaseCreate: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.invitations.create": () => new Promise((resolve) => { releaseCreate = () => resolve({ invitation: { id: "inv1", code: "CODE1" } }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    const pending = wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseCreate?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.invitations.create")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets revokingId when a refresh lands mid-revoke", async () => {
+    let releaseRevoke: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.invitations.list": () => ({ invitations: [{ id: "inv1", code: "CODE1" }] }),
+      "plugin.agent_net.invitations.revoke": () => new Promise((resolve) => { releaseRevoke = () => resolve({ ok: true }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    const pending = wrapper.get('[data-test="agent-net-revoke-inv1"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-revoke-inv1"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseRevoke?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-revoke-inv1"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.invitations.revoke")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets messageSending when a refresh lands mid-send", async () => {
+    let releaseSend: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.messages.send": () => new Promise((resolve) => { releaseSend = () => resolve({ ok: true }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="agent-net-message-text"]').setValue("hello");
+    const pending = wrapper.get('[data-test="agent-net-message-form"]').trigger("submit");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-message-send"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseSend?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-message-send"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.messages.send")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets probingId when a refresh lands mid-probe", async () => {
+    let releaseProbe: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.peers.probe": () => new Promise((resolve) => { releaseProbe = () => resolve({ ok: true }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    const pending = wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseProbe?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.peers.probe")).toHaveLength(1);
     wrapper.unmount();
   });
 });
