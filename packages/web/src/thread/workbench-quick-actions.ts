@@ -17,7 +17,6 @@ export function quickActionActivations(): BuiltInPluginActivation[] {
           label: "/status",
           text: "/status",
           description: "Show the bound thread, queue and runtime health",
-          keywords: ["health", "queue", "runtime"],
           priority: 0,
         });
         ui.registerQuickAction({
@@ -25,7 +24,6 @@ export function quickActionActivations(): BuiltInPluginActivation[] {
           label: "/help",
           text: "/help",
           description: "List every command this instance accepts",
-          keywords: ["commands", "reference"],
           priority: 0,
         });
         ui.registerQuickAction({
@@ -33,7 +31,6 @@ export function quickActionActivations(): BuiltInPluginActivation[] {
           label: "/plugins list",
           text: "/plugins list",
           description: "Show installed plugins and which ones are enabled",
-          keywords: ["plugins", "extensions"],
           priority: 0,
         });
       },

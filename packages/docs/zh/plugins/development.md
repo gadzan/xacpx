@@ -685,7 +685,7 @@ export function activate(ui) {
 | `registerTimelineCard` | 用 `{ id, match, priority?, render }` 认领匹配的 trace/event；返回取消注册函数。 |
 | `registerCompletionProvider` | 用 `{ id, trigger, priority?, provide }` 增加 Composer 补全；返回取消注册函数。 |
 | `registerCommand` | 用 `{ id, label, description?, keywords?, category?, shortcut?, priority?, when?(state), run(ctx) }` 增加命令面板命令；返回取消注册函数。 |
-| `registerQuickAction` | 用 `{ id, label, text, description?, keywords?, priority?, when?(state) }` 增加一个 Composer 推荐指令；返回取消注册函数。 |
+| `registerQuickAction` | 用 `{ id, label, text, description?, priority?, when?(state) }` 增加一个 Composer 推荐指令；返回取消注册函数。 |
 
 60 个 Slot：
 
@@ -719,7 +719,7 @@ export function activate(ui) {
 
 `ui.registerCommand` 与内置命令面板合并：面板搜索 label、description、keywords、category 与快捷键文本，显示快捷键，按优先级排序，并用实时 `{ safeMode, activeScope, activeView, locale, theme }` 求值 `when(state)`。predicate 抛错只隐藏该命令；run 抛错会被捕获并显示插件失败提示。`ui.registerTimelineCard` 在内置转录渲染器之前认领匹配事件；`match` 或 `render` 抛错时回退到原生事件行。`ui.registerCompletionProvider` 增加 `/`、`@` 或插件自有前缀，按优先级排序且异步调用有超时上限；某个提供者失败只贡献零项，不阻塞内置提供者。三个 API 都返回幂等的取消注册函数，并在所属插件禁用或热重载时自动移除。
 
-`ui.registerQuickAction({ id, label, text })` 在 Composer 上方增加一枚推荐指令：点击后把 `text` 插入光标位置，不会覆盖已经写了一半的草稿。推荐指令只是数据，按钮、文案与动效都由宿主拥有，所以内置激活与第三方插件看起来、行为上完全一致。内置激活的优先级为 `0`，插件贡献默认 `10`，因此插件复用同一个 `id` 就能接管内置推荐指令；插件一禁用，内置指令就会回来。`when(state)` 抛错只隐藏那一枚，一行最多显示六枚；更长的清单属于命令面板。
+`ui.registerQuickAction({ id, label, text })` 在 Composer 上方增加一枚推荐指令：点击后把 `text` 插入光标位置，不会覆盖已经写了一半的草稿；光标任一侧不是空白时会自动补一个空格与后文分隔。推荐指令只是数据，按钮、文案与动效都由宿主拥有，所以内置激活与第三方插件看起来、行为上完全一致。内置激活的优先级为 `0`，插件贡献默认 `10`，因此插件复用同一个 `id` 就能接管内置推荐指令；插件一禁用，内置指令就会回来。排序按优先级降序、其次按注册顺序；同一 `id` 且同优先级时，后注册者胜出。一行最多六枚，其余不渲染——推荐指令目前只在 Composer 出现，**不会**进命令面板。`when(state)` 抛错只隐藏那一枚。
 
 ```js
 export function activate(ui) {

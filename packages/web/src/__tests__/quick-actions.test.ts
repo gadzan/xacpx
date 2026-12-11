@@ -116,7 +116,7 @@ describe("quick action registry", () => {
 describe("official and third-party chips share one contract", () => {
   it("registers the official recommended commands as built-in activations", async () => {
     const host = await officialHost();
-    const actions = host.visibleQuickActions();
+    const actions = host.quickActionRegistry.list(host.getState());
     expect(actions.map((entry) => entry.id)).toEqual(OFFICIAL_IDS);
     expect(actions.every((entry) => entry.pluginId === OFFICIAL)).toBe(true);
     // Every chip writes a command the kernel already knows; nothing new is invented.
@@ -129,7 +129,7 @@ describe("official and third-party chips share one contract", () => {
     await host.sync([exampleManifest()]);
     await flushPromises();
 
-    const withPlugin = host.visibleQuickActions();
+    const withPlugin = host.quickActionRegistry.list(host.getState());
     expect(withPlugin.slice(0, 3).map((entry) => entry.id)).toEqual(["team:standup", "team:review", "core:help"]);
     const takeover = withPlugin.find((entry) => entry.id === "core:help");
     expect(takeover?.pluginId).toBe(EXAMPLE);
@@ -137,7 +137,7 @@ describe("official and third-party chips share one contract", () => {
 
     // A real disable arrives as a refresh without this plugin in the catalog.
     await host.sync([]);
-    const reverted = host.visibleQuickActions();
+    const reverted = host.quickActionRegistry.list(host.getState());
     expect(reverted.map((entry) => entry.id)).toEqual(OFFICIAL_IDS);
     const restored = reverted.find((entry) => entry.id === "core:help");
     expect(restored?.pluginId).toBe(OFFICIAL);
@@ -149,12 +149,12 @@ describe("official and third-party chips share one contract", () => {
     const withThread = await officialHost({ state: workbenchState("t1") });
     await withThread.sync([exampleManifest()]);
     await flushPromises();
-    expect(withThread.visibleQuickActions().some((entry) => entry.id === "core:help" && entry.pluginId === EXAMPLE)).toBe(true);
+    expect(withThread.quickActionRegistry.list(withThread.getState()).some((entry) => entry.id === "core:help" && entry.pluginId === EXAMPLE)).toBe(true);
 
     const withoutThread = await officialHost({ state: workbenchState(null) });
     await withoutThread.sync([exampleManifest()]);
     await flushPromises();
-    const help = withoutThread.visibleQuickActions().find((entry) => entry.id === "core:help");
+    const help = withoutThread.quickActionRegistry.list(withoutThread.getState()).find((entry) => entry.id === "core:help");
     expect(help?.pluginId).toBe(OFFICIAL);
     withThread.dispose();
     withoutThread.dispose();
@@ -163,7 +163,7 @@ describe("official and third-party chips share one contract", () => {
   it("registers nothing in safe mode", async () => {
     const host = setupHost({ safeMode: true });
     await host.syncBuiltInPlugins(quickActionActivations());
-    expect(host.visibleQuickActions()).toHaveLength(0);
+    expect(host.quickActionRegistry.list(host.getState())).toHaveLength(0);
     host.dispose();
   });
 });
@@ -207,7 +207,30 @@ describe("composer quick action chips", () => {
     await chips[0]!.trigger("click");
     await nextTick();
     expect((textarea.element as HTMLTextAreaElement).value).toBe("please /status");
-    expect(host.visibleQuickActions().map((entry) => entry.id)).toEqual(OFFICIAL_IDS);
+    expect(host.quickActionRegistry.list(host.getState()).map((entry) => entry.id)).toEqual(OFFICIAL_IDS);
+    host.dispose();
+  });
+
+  it("separates the inserted command from text on both sides of the caret", async () => {
+    const host = await officialHost();
+    const wrapper = await mountComposer(host);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    const chip = wrapper.findAll('[data-test="composer-quick-action"]')[0]!;
+
+    // Reviewer repro: caret after "please ", then /status must not glue onto "review".
+    await textarea.setValue("please review");
+    (textarea.element as HTMLTextAreaElement).setSelectionRange(7, 7);
+    await chip.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("please /status review");
+    expect((textarea.element as HTMLTextAreaElement).selectionStart).toBe(15);
+
+    // No gap needed when the surrounding text already ends or starts with space.
+    await textarea.setValue("please  review");
+    (textarea.element as HTMLTextAreaElement).setSelectionRange(7, 7);
+    await chip.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("please /status review");
     host.dispose();
   });
 

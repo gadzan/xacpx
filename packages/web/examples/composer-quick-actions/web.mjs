@@ -15,7 +15,6 @@ export function activate(ui) {
     label: "Daily standup",
     text: "Summarize what changed in this workspace today and list what still needs verification.",
     description: "Ask the agent for a standup summary of today's work",
-    keywords: ["standup", "summary", "daily"],
     priority: 20,
   });
   ui.registerQuickAction({
@@ -23,7 +22,6 @@ export function activate(ui) {
     label: "Review the diff",
     text: "Review the current diff for correctness gaps and missing evidence.",
     description: "Ask the agent to review the current diff",
-    keywords: ["review", "diff", "audit"],
     priority: 20,
   });
 
@@ -35,7 +33,6 @@ export function activate(ui) {
     label: "Team handbook",
     text: "/help",
     description: "Open the command reference this team maintains",
-    keywords: ["handbook", "reference"],
     priority: 20,
     // Chip only while a Thread is open, which is the only time it can be used.
     when: (state) => state.activeScope !== null,

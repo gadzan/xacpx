@@ -794,11 +794,6 @@ export class PluginUIHost {
     return unregister;
   }
 
-  /** Chips for the current workbench state; ownership lives in the registry. */
-  visibleQuickActions(state: WorkbenchState = this.getState()): QuickActionEntry[] {
-    return this.quickActionRegistry.list(state);
-  }
-
   private removeTimelineCard(card: TimelineCardRecord): void {
     const index = this.timelineCards.indexOf(card);
     if (index < 0) return;

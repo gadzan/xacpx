@@ -106,6 +106,9 @@ function hint(action: QuickActionEntry): string {
 }
 /* Narrow screens swipe instead of stacking: the composer keeps its height. */
 @media (max-width: 600px) {
+  .composer-quick-action {
+    min-height: 2rem;
+  }
   .composer-quick-actions-title {
     display: none;
   }
@@ -129,6 +132,11 @@ function hint(action: QuickActionEntry): string {
   }
   .composer-quick-action:active:not(:disabled) {
     transform: none;
+  }
+}
+@media (pointer: coarse) {
+  .composer-quick-action {
+    min-height: 2rem;
   }
 }
 </style>

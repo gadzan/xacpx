@@ -13,7 +13,6 @@ export interface QuickActionRegistration {
   /** Exact text written into the composer when the chip is clicked. */
   text: string;
   description?: string;
-  keywords?: readonly string[];
   /** Higher values sort first; ties keep the earlier registration first. */
   priority?: number;
   /** Receives the live workbench state; a throwing predicate hides only this action. */
@@ -47,7 +46,6 @@ export class QuickActionRegistry {
     this.entries = this.entries.filter((entry) => !(entry.pluginId === ownerId && entry.id === registration.id));
     const entry: QuickActionEntry = {
       ...registration,
-      keywords: registration.keywords ? [...registration.keywords] : undefined,
       pluginId: ownerId,
       priority: registration.priority ?? priority,
       order: ++this.nextOrder,
@@ -74,10 +72,6 @@ export class QuickActionRegistry {
     return [...winners.values()]
       .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0) || left.order - right.order)
       .slice(0, QUICK_ACTION_LIMIT);
-  }
-
-  ownerOf(id: string, state: WorkbenchState): string | undefined {
-    return this.list(state).find((entry) => entry.id === id)?.pluginId;
   }
 
   /** Negative when `candidate` should replace `current`. */

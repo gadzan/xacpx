@@ -153,8 +153,10 @@ function pickQuickAction(action: QuickActionEntry): void {
   const start = element?.selectionStart ?? text.value.length;
   const end = element?.selectionEnd ?? start;
   const prefix = text.value.slice(0, start);
-  const gap = prefix.length > 0 && !/[\s\n]$/.test(prefix) ? " " : "";
-  const insertion = `${gap}${action.text}`;
+  const suffix = text.value.slice(end);
+  const lead = prefix.length > 0 && !/[\s\n]$/.test(prefix) ? " " : "";
+  const trail = suffix.length > 0 && !/^[\s\n]/.test(suffix) ? " " : "";
+  const insertion = `${lead}${action.text}${trail}`;
   text.value = prefix + insertion + text.value.slice(end);
   void nextTick(() => {
     const next = textarea.value;
