@@ -83,7 +83,6 @@ async function mountSidebar(setup: Fixture = fixture()): Promise<{ wrapper: VueW
 }
 
 async function openBots(wrapper: VueWrapper): Promise<void> {
-  await wrapper.get('[data-test="sidebar-tab-bots"]').trigger("click");
   await nextTick();
 }
 

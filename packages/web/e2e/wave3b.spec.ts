@@ -139,7 +139,6 @@ async function openThread(page: Page, id: string): Promise<void> {
   }
   const row = page.getByTestId(`thread-row-${id}`);
   if (!(await row.isVisible().catch(() => false))) {
-    await page.getByTestId("sidebar-tab-bots").click();
   }
   await expect(row).toBeVisible();
   await row.locator(".thread-row-main").click();
