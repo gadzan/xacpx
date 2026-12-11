@@ -34,6 +34,7 @@ import {
   type SettingsSectionGroup,
 } from "../thread/plugin-ui";
 import { useThreadStore } from "../thread/store";
+import { isPluginUnavailable } from "../lib/bot-group-api";
 import { clearTailCache, configureTailCache, readTailCacheConfig } from "../lib/session-tail-cache";
 
 const auth = useAuthStore();
@@ -157,6 +158,133 @@ watch(visibleGroups, (groups) => {
 function settingsContextKey(group: SettingsGroup): string {
   return pluginSections.value[group].map((section) => `${section.pluginId}:${section.id}`).join("|");
 }
+
+// --- Machine cards fold: Agent Net / Remote control / Usage each start as one
+// --- row (name + live status). Only one is open at a time; the body (the real
+// --- section) renders only while open. A card whose backend plugin answers
+// --- "unavailable" is hidden entirely instead of leaving an empty shell.
+const FOLDABLE_MACHINE_SECTION_IDS = new Set(["agent-net", "remote-control", "usage-dashboard"]);
+const openMachineSection = ref<string | null>(null);
+type MachineProbe = { state: "loading" | "ready" | "unavailable" | "error"; text?: string };
+const machineProbes = ref<Record<string, MachineProbe>>({});
+let machineProbeEpoch = 0;
+
+function isFoldableMachineSection(id: string): boolean {
+  return FOLDABLE_MACHINE_SECTION_IDS.has(id);
+}
+function machineSectionVisible(id: string): boolean {
+  return machineProbes.value[id]?.state !== "unavailable";
+}
+function onMachineSectionToggle(id: string, open: boolean): void {
+  openMachineSection.value = open ? id : (openMachineSection.value === id ? null : openMachineSection.value);
+}
+const MACHINE_SUMMARY_KEYS: Record<string, { loading: string; unavailable: string }> = {
+  "agent-net": { loading: "agentNet.summaryLoading", unavailable: "agentNet.summaryUnavailable" },
+  "remote-control": { loading: "remoteControl.summaryLoading", unavailable: "remoteControl.summaryUnavailable" },
+  "usage-dashboard": { loading: "usage.summaryLoading", unavailable: "usage.summaryUnavailable" },
+};
+function machineSummary(id: string): string | undefined {
+  const keys = MACHINE_SUMMARY_KEYS[id];
+  if (!keys) return undefined;
+  const probe = machineProbes.value[id];
+  if (!probe || probe.state === "loading") return t(keys.loading);
+  if (probe.state === "unavailable") return undefined;
+  if (probe.state === "error") return t(keys.unavailable);
+  return probe.text;
+}
+function machineProbeText(id: string, result: unknown): string {
+  const record = (value: unknown): Record<string, unknown> =>
+    (typeof value === "object" && value !== null ? value as Record<string, unknown> : {});
+  if (id === "usage-dashboard") {
+    const summary = record(record(result).summary);
+    const todayTokens = summary.todayTokens;
+    if (typeof todayTokens === "number") {
+      return t("usage.summaryToday", { tokens: Math.round(todayTokens).toLocaleString("en-US") });
+    }
+    const todayCost = summary.todayCostUsd;
+    if (typeof todayCost === "number") {
+      return t("usage.summaryTodayCost", { cost: todayCost === 0 ? "$0.00" : `$${todayCost.toFixed(2)}` });
+    }
+    return t("usage.summaryNone");
+  }
+  if (id === "agent-net") {
+    const peers = Array.isArray(record(result).peers) ? record(result).peers as Array<Record<string, unknown>> : [];
+    const status = record(record(result).status ?? result);
+    const online = peers.length > 0
+      ? peers.filter((peer) => peer.online === true).length
+      : (typeof status.onlinePeers === "number" ? status.onlinePeers : 0);
+    const total = peers.length > 0
+      ? peers.length
+      : (typeof status.totalPeers === "number" ? status.totalPeers : 0);
+    if (total <= 0) return t("agentNet.summaryNoDevices");
+    return t("agentNet.summaryOnline", { count: online, total });
+  }
+  const caps = record(record(result).capabilities ?? result);
+  const webrtc = caps.webrtcSignalingReady === true;
+  const rfb = caps.rfbAvailable === true;
+  if (webrtc && rfb) return t("remoteControl.summaryReady");
+  if (webrtc) return t("remoteControl.summaryWebrtcOnly");
+  if (rfb) return t("remoteControl.summaryRfbOnly");
+  return t("remoteControl.summaryNotReady");
+}
+async function probeOneMachineSection(id: string, epoch: number): Promise<void> {
+  machineProbes.value = { ...machineProbes.value, [id]: { state: "loading" } };
+  try {
+    let result: unknown;
+    if (id === "usage-dashboard") {
+      result = await threadStore.rpc("plugin.usage.history", { instanceId: "local", limit: 200, range: "all" });
+    } else if (id === "agent-net") {
+      const [status, peers] = await Promise.all([
+        threadStore.rpc("plugin.agent_net.status", { instanceId: "local" }).catch(() => null),
+        threadStore.rpc("plugin.agent_net.peers.list", { instanceId: "local", includeOffline: true }),
+      ]);
+      result = { status, peers: (peers as { peers?: unknown } | null)?.peers };
+      // Surface the peers list's own shape to machineProbeText via a merged record.
+      result = {
+        status,
+        peers: Array.isArray((peers as { peers?: unknown } | null)?.peers)
+          ? (peers as { peers: unknown }).peers
+          : [],
+      };
+      // If peers.list answered with a bare status-like payload, keep counts honest:
+      const statusRecord = (typeof status === "object" && status !== null ? status as Record<string, unknown> : {});
+      const nested = (typeof statusRecord.status === "object" && statusRecord.status !== null
+        ? statusRecord.status as Record<string, unknown> : statusRecord);
+      if (!Array.isArray((result as { peers: unknown }).peers) || (result as { peers: unknown[] }).peers.length === 0) {
+        result = { status: nested, peers: (result as { peers: unknown }).peers };
+      }
+      if (disposed || epoch !== machineProbeEpoch) return;
+      const text = machineProbeText(id, result);
+      machineProbes.value = { ...machineProbes.value, [id]: { state: "ready", text } };
+      return;
+    } else if (id === "remote-control") {
+      result = await threadStore.rpc("plugin.remote_ctrl.capabilities", { instanceId: "local" });
+    } else {
+      return;
+    }
+    if (disposed || epoch !== machineProbeEpoch) return;
+    machineProbes.value = { ...machineProbes.value, [id]: { state: "ready", text: machineProbeText(id, result) } };
+  } catch (cause) {
+    if (disposed || epoch !== machineProbeEpoch) return;
+    machineProbes.value = {
+      ...machineProbes.value,
+      [id]: { state: isPluginUnavailable(cause) ? "unavailable" : "error" },
+    };
+  }
+}
+async function probeMachineSections(ids: string[]): Promise<void> {
+  const epoch = ++machineProbeEpoch;
+  await Promise.all(ids.map((id) => probeOneMachineSection(id, epoch)));
+}
+const foldableMachineSectionIds = computed(() =>
+  [...pluginSections.value.machines, ...pluginSections.value.usage]
+    .map((section) => section.id)
+    .filter((id) => FOLDABLE_MACHINE_SECTION_IDS.has(id))
+    .join("|"));
+watch(foldableMachineSectionIds, (key) => {
+  if (!key) return;
+  void probeMachineSections(key.split("|"));
+}, { immediate: true });
 async function openAgentsManager(): Promise<void> { await router.push("/"); }
 
 async function loadVersion(): Promise<void> {
@@ -598,13 +726,18 @@ function navItemClass(group: SettingsGroup): string {
       </section>
           </div>
           <div v-if="pluginSections.machines.length" class="mt-3 grid gap-3">
-            <PluginSettingsCard
-              v-for="section in pluginSections.machines"
-              :key="`${section.pluginId}:${section.id}`"
-              :section="section"
-              :context="{ state: pluginWorkbenchState }"
-              :context-key="settingsContextKey('machines')"
-            />
+            <template v-for="section in pluginSections.machines" :key="`${section.pluginId}:${section.id}`">
+              <PluginSettingsCard
+                v-if="machineSectionVisible(section.id)"
+                :section="section"
+                :context="{ state: pluginWorkbenchState }"
+                :context-key="settingsContextKey('machines')"
+                :collapsible="isFoldableMachineSection(section.id)"
+                :summary="machineSummary(section.id)"
+                :open="openMachineSection === section.id"
+                @update:open="(value: boolean) => onMachineSectionToggle(section.id, value)"
+              />
+            </template>
           </div>
         </main>
 
@@ -625,13 +758,18 @@ function navItemClass(group: SettingsGroup): string {
 
         <main :class="panelClass('usage')" :hidden="activeGroup !== 'usage'" data-test="settings-panel-usage">
           <div v-if="pluginSections.usage.length" class="grid gap-3">
-            <PluginSettingsCard
-              v-for="section in pluginSections.usage"
-              :key="`${section.pluginId}:${section.id}`"
-              :section="section"
-              :context="{ state: pluginWorkbenchState }"
-              :context-key="settingsContextKey('usage')"
-            />
+            <template v-for="section in pluginSections.usage" :key="`${section.pluginId}:${section.id}`">
+              <PluginSettingsCard
+                v-if="machineSectionVisible(section.id)"
+                :section="section"
+                :context="{ state: pluginWorkbenchState }"
+                :context-key="settingsContextKey('usage')"
+                :collapsible="isFoldableMachineSection(section.id)"
+                :summary="machineSummary(section.id)"
+                :open="openMachineSection === section.id"
+                @update:open="(value: boolean) => onMachineSectionToggle(section.id, value)"
+              />
+            </template>
           </div>
           <p v-else class="settings-note" data-test="settings-usage-empty">{{ zh ? "用量面板尚未启用。" : "The usage panel is not enabled yet." }}</p>
         </main>
