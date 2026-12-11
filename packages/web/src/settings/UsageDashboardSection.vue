@@ -232,7 +232,11 @@ function scrollHeatToToday(): void {
  */
 let heatScrolledFor: string | null = null;
 watch(heatEl, (el) => {
-  if (!el) return;
+  if (!el) {
+    // Grid unmounted (e.g. no data): forget, so reappearing scrolls again.
+    heatScrolledFor = null;
+    return;
+  }
   if (heatScrolledFor === todayKey.value) return;
   heatScrolledFor = todayKey.value;
   void nextTick(scrollHeatToToday);

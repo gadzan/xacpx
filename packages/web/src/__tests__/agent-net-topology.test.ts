@@ -168,6 +168,12 @@ describe("AgentNetSection path saving", () => {
 });
 
 describe("AgentNetSection busy flags", () => {
+  function deferred() {
+    let release: ((value: unknown) => void) | undefined;
+    const promise = new Promise((resolve) => { release = resolve; });
+    return { promise, release: (value: unknown = { ok: true }) => release?.(value) };
+  }
+
   function mountSection(handlers: Record<string, (input: unknown) => unknown>) {
     const { fake, store } = makeStore({
       "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 1, defaultPathPreference: "auto" } }),
@@ -182,6 +188,79 @@ describe("AgentNetSection busy flags", () => {
     const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
     return { fake, wrapper };
   }
+
+  /**
+   * First op returns at once; the follow-up load() hangs on peers.list
+   * (deferred). While load() is still in flight a second click must NOT
+   * reach the RPC; only after load() finishes may it fire again.
+   */
+  it("invitations.create cannot stack while its follow-up load() is still in flight", async () => {
+    const gate = deferred();
+    let listCalls = 0;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.peers.list": () => {
+        listCalls += 1;
+        return listCalls <= 1
+          ? { peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] }
+          : gate.promise;
+      },
+      "plugin.agent_net.invitations.create": () => ({ invitation: { id: "inv1", code: "CODE1" } }),
+    });
+    const createCalls = () => fake.calls.filter((c) => c.name === "plugin.agent_net.invitations.create").length;
+    await flushPromises();
+    await flushPromises();
+    const first = wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(createCalls()).toBe(1);
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect(createCalls()).toBe(1);
+    gate.release({ peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] });
+    await first.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect(createCalls()).toBe(2);
+    wrapper.unmount();
+  });
+
+  it("peers.probe cannot stack while its follow-up load() is still in flight", async () => {
+    const gate = deferred();
+    let listCalls = 0;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.peers.list": () => {
+        listCalls += 1;
+        return listCalls <= 1
+          ? { peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] }
+          : gate.promise;
+      },
+      "plugin.agent_net.peers.probe": () => ({ ok: true }),
+    });
+    const probeCalls = () => fake.calls.filter((c) => c.name === "plugin.agent_net.peers.probe").length;
+    await flushPromises();
+    await flushPromises();
+    const first = wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    await flushPromises();
+    expect(probeCalls()).toBe(1);
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect(probeCalls()).toBe(1);
+    gate.release({ peers: [{ instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] }] });
+    await first.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
+    await wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect(probeCalls()).toBe(2);
+    wrapper.unmount();
+  });
 
   it("resets creatingInvitation when a refresh lands mid-create", async () => {
     let releaseCreate: (() => void) | undefined;

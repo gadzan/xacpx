@@ -345,6 +345,84 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     wrapper.unmount();
   });
 
+  it("heat scrolls to today again after the grid unmounts and remounts", async () => {
+    const withData = quietDayFixture();
+    const withoutData = {
+      ...withData,
+      summary: { ...withData.summary, totalTokens: 0, todayTokens: 0 },
+      daily: [] as typeof withData.daily,
+      byAgent: [] as typeof withData.byAgent,
+      byModel: [] as typeof withData.byModel,
+      byThread: [] as typeof withData.byThread,
+    };
+    let current = withData as typeof withData | typeof withoutData;
+    const fake = fakeClient({ "plugin.usage.history": () => current });
+    const store = createThreadEngine(fake.client);
+    const scrollTo = vi.fn();
+    // jsdom elements have no scrollTo: a spy on the prototype catches every
+    // element (initial mount, remount) without arming after the fact.
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    const originalScrollTo = proto.scrollTo;
+    proto.scrollTo = scrollTo;
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("pointer: coarse"),
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    const wrapper = mount(UsageDashboardSection, {
+      props: {
+        rpc: store.rpc, store,
+        workbenchState: { safeMode: false, activeScope: { instanceId: "i1", threadId: "t1" }, activeView: null, locale: "en", theme: "light" },
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await flushPromises();
+    try {
+      const arm = () => {
+        const heat = wrapper.find('[data-test="usage-heatmap"]').element as HTMLElement;
+        Object.defineProperty(heat, "scrollLeft", { configurable: true, writable: true, value: 0 });
+        const rect = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: width, width, height: width, x: left, y: 0, toJSON: () => undefined });
+        vi.spyOn(heat, "getBoundingClientRect").mockReturnValue(rect(0, 300) as DOMRect);
+        const todayCell = wrapper.find('[data-test="usage-heat-2026-12-10"]').element as HTMLElement;
+        vi.spyOn(todayCell, "getBoundingClientRect").mockReturnValue(rect(400, 44) as DOMRect);
+      };
+      arm();
+      scrollTo.mockClear();
+      await wrapper.get('[data-test="usage-refresh"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      // Already mounted with data: refresh must NOT re-scroll (previous-fix guard).
+      expect(scrollTo).not.toHaveBeenCalled();
+      // No data unmounts the grid; data returning must scroll today again.
+      current = withoutData;
+      await wrapper.get('[data-test="usage-refresh"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(wrapper.find('[data-test="usage-heatmap"]').exists()).toBe(false);
+      current = withData;
+      await wrapper.get('[data-test="usage-refresh"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(wrapper.find('[data-test="usage-heatmap"]').exists()).toBe(true);
+      arm();
+      await flushPromises();
+      await wrapper.vm.$nextTick();
+      await flushPromises();
+      expect(scrollTo.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      proto.scrollTo = originalScrollTo;
+    }
+    wrapper.unmount();
+  });
+
   it("coarse pointers get 44px heat cells and thread actions without page overflow", () => {
     const css = readSrc("settings/UsageDashboardSection.vue");
     expect(css).toMatch(/@media \(pointer: coarse\)[\s\S]*\.usage-heat-week button \{ width: 44px; height: 44px;/);

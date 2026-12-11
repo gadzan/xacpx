@@ -113,16 +113,15 @@ async function savePathForPeer(peer: TopologyPeer, path: string): Promise<void> 
     });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.pathSaved");
-    pathSaving.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    // A mid-save refresh bumps epoch, so the request finishing must still
-    // clear the busy flag — otherwise the selector stays locked forever.
-    // Only the disposed guard remains (no state writes after unmount).
+    // Busy flag covers the whole operation including load(); only the
+    // finally below may clear it (clearing early let a second save slip in
+    // whose flag the first finally then wiped, allowing a third).
     if (!disposed) pathSaving.value = false;
   }
 }
@@ -189,9 +188,7 @@ async function probe(peer: AgentNetPeer): Promise<void> {
     await props.rpc("plugin.agent_net.peers.probe", { instanceId: instanceId.value, peerInstanceId: peer.instanceId });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.probed", { name: peer.name || peer.instanceId });
-    // load() bumps epoch, so reset busy before it — the finally guard would
-    // otherwise never match and the button stays disabled forever.
-    probingId.value = "";
+    // Busy flag stays up through load() — see savePathForPeer.
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -199,8 +196,8 @@ async function probe(peer: AgentNetPeer): Promise<void> {
     else error.value = errorMessage(cause);
   } finally {
     // A mid-flight refresh bumps epoch; the busy flag must still reset
-    // while mounted or the probe button stays disabled forever (we already
-    // released it before load() on the happy path). Only disposed guards.
+    // while mounted or the probe button stays disabled forever. Only
+    // disposed guards (and it now also covers load()).
     if (!disposed) probingId.value = "";
   }
 }
@@ -219,14 +216,13 @@ async function savePathPreference(): Promise<void> {
     });
     if (disposed || current !== epoch) return;
     notice.value = t("agentNet.pathSaved");
-    pathSaving.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    // See savePathForPeer: a mid-save refresh must not strand pathSaving.
+    // See savePathForPeer: covers load(), never strands on epoch drift.
     if (!disposed) pathSaving.value = false;
   }
 }
@@ -250,7 +246,6 @@ async function createInvitation(): Promise<void> {
     const code = result?.invitation ? visibleInvitationCode(result.invitation) : result?.code || result?.token || "";
     if (code) lastInvitationCode.value = code;
     notice.value = t("agentNet.invitationCreated");
-    creatingInvitation.value = false;
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
@@ -296,7 +291,6 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
     if (disposed || current !== epoch) return;
     if (lastInvitationCode.value && visibleInvitationCode(invitation) === lastInvitationCode.value) lastInvitationCode.value = "";
     notice.value = t("agentNet.invitationRevoked");
-    revokingId.value = "";
     await load();
   } catch (cause) {
     if (disposed || current !== epoch) return;
