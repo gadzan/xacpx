@@ -38,6 +38,7 @@ import { SqliteDbService } from "./threads/db";
 import type { ScheduleTrigger } from "./kernel/plugins/scheduler-plugin";
 import { maybeRunFirstUseOnboarding, type FirstRunOnboardingPlan } from "./onboarding.js";
 import { handleUpdateCli, type UpdateCliDeps } from "./cli-update.js";
+import { defaultAutoUpdateCliDeps, runAutoUpdateCli } from "./cli-auto-update.js";
 import { handleAdapterCli, type AdapterCliDeps } from "./adapters/adapter-cli";
 import { getAdapterNpmVersion } from "./adapters/adapter-npm";
 import { verifyAdapterVersion } from "./adapters/adapter-verifier";
@@ -101,6 +102,11 @@ interface CliDeps {
   pluginCliDeps?: Partial<PluginCliDeps>;
   webCliDeps?: Partial<WebCliDeps>;
   updateCliDeps?: Partial<UpdateCliDeps>;
+  /** Test seam for `xacpx auto-update ...`; defaults to the local CLI. */
+  autoUpdate?: (args: string[]) => Promise<number>;
+  /** Test seams so auto-update status never touches the network in tests. */
+  autoUpdateFetchLatestVersion?: (packageName: string) => Promise<string | null>;
+  autoUpdateReadCurrentVersion?: () => string;
   adapterCliDeps?: Partial<AdapterCliDeps>;
   loadConfiguredPluginsForChannelCli?: () => Promise<void>;
   orphansKill?: () => Promise<{ attempted: number; killed: number; retained: number }>;
@@ -174,6 +180,21 @@ export async function runCli(args: string[], deps: CliDeps = {}): Promise<number
         return 1;
       }
       return result;
+    }
+    case "auto-update": {
+      if (deps.autoUpdate) {
+        return await deps.autoUpdate(args.slice(1));
+      }
+      const controller = deps.controller ?? createDefaultController(deps);
+      return await runAutoUpdateCli(args.slice(1), await defaultAutoUpdateCliDeps({
+        print,
+        ...(deps.autoUpdateFetchLatestVersion ? { fetchLatestVersion: deps.autoUpdateFetchLatestVersion } : {}),
+        ...(deps.autoUpdateReadCurrentVersion ? { readCurrentVersion: deps.autoUpdateReadCurrentVersion } : {}),
+        getDaemonState: async () => {
+          const state = await controller.getStatus();
+          return state.state === "running" ? { state: state.state, pid: state.pid } : { state: state.state };
+        },
+      }));
     }
     case "doctor": {
       const parsed = parseDoctorArgs(args.slice(1));

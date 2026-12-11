@@ -25,6 +25,7 @@ Use `XACPX_DEFAULT_WEB_PORT=<port>` for a one-process port override. Set `XACPX_
 | `xacpx stop` | Stop the background instance |
 | `xacpx restart` | Restart the background instance so channel config changes take effect |
 | `xacpx update [--all\|<name>]` | Check and update xacpx and installed plugins; when plugins are installed, it interactively lets you choose what to update |
+| `xacpx auto-update status\|enable\|disable [--window HH:00+Hh]` | Show or change the daemon's idle auto-update policy (off by default; writes hot-reload on the daemon's next poll) |
 | `xacpx channel list\|show\|add\|rm\|enable\|disable\|login\|logout [--account <id>]` | Manage channels; `--account <id>` targets one bot when several share a channel (multi-bot) |
 | `xacpx channel login weixin` | Pair the optional WeChat channel by QR code |
 | `xacpx channel logout weixin` | Clear the saved WeChat login |
@@ -256,3 +257,20 @@ Notes:
 - `update` covers the core package and channel plugins; to manage a single plugin's version directly, see `xacpx plugin update <name>` ([plugin-development.md](./plugin-development.md)).
 - After updating, run `xacpx restart` so a running daemon loads the new version.
 - The legacy `weacpx-compat` package has been removed. Install `@ganglion/xacpx` and the channel plugins you need directly.
+
+## `auto-update`
+
+`xacpx auto-update` manages the daemon's idle auto-update policy in `config.json` (`autoUpdate` section). It is off by default, and writes take effect on the daemon's next poll round — no restart needed. Other config fields in the same file are preserved.
+
+```bash
+xacpx auto-update status                          # saved policy + daemon liveness/runtime notes
+xacpx auto-update enable                        # allow idle updates (still gated by runtime/busy/window policy)
+xacpx auto-update enable --window 03:00+2h      # only between 03:00 and 05:00 local time (wraps past midnight)
+xacpx auto-update disable                       # always available, including on unsupported runtimes
+```
+
+Notes:
+
+- `--window` takes `HH:00+Hh` (start hour 0-23, length 1-24 hours). Without it, a previously saved window/quiet period stays as-is.
+- `status` always shows the saved config. When the daemon is stopped it says so and shows no runtime state; when it is running it adds the runtime kind and the policy block reason it can decide locally — idle/busy quiet-period and failure-backoff gates are evaluated by the daemon itself each poll.
+- Enabling only flips the policy switch: the daemon still refuses to update on dev/unsupported runtimes, while busy, outside the window, or in backoff. `disable` never depends on runtime support.
