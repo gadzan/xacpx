@@ -190,7 +190,8 @@ export async function runHelper(input: AutoUpdateHelperInput, deps: AutoUpdateHe
   const priorFailureCount = typeof input.priorFailureCount === "number" && Number.isFinite(input.priorFailureCount)
     ? Math.max(0, input.priorFailureCount)
     : (deps.priorFailureCount ?? 0);
-  const writeFailure = async (error: unknown): Promise<AutoUpdateHelperResult> => {
+  /** One failed-outcome write shared by the stop-failure and install-failure paths. */
+  const writeFailedOutcome = async (): Promise<AutoUpdateHelperResult> => {
     const failureCount = priorFailureCount + 1;
     return writeOutcome({
       targetVersion: input.targetVersion,
@@ -199,8 +200,6 @@ export async function runHelper(input: AutoUpdateHelperInput, deps: AutoUpdateHe
       failureCount,
       nextRetryAtMs: failureCount >= failureThreshold ? now() + backoffDelayMs : null,
       updatedAtMs: now(),
-    }).then((result) => {
-      throw Object.assign(error instanceof Error ? error : new Error(String(error)), { autoUpdateResult: result });
     });
   };
 
@@ -213,7 +212,8 @@ export async function runHelper(input: AutoUpdateHelperInput, deps: AutoUpdateHe
     // write as an install failure so repeated stop failures back off
     // instead of respawning the helper every round.
     log(`stopping daemon pid ${input.daemonPid} failed: ${error instanceof Error ? error.message : String(error)}`);
-    return await writeFailure(error);
+    const result = await writeFailedOutcome();
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { autoUpdateResult: result });
   }
 
   try {
@@ -247,14 +247,7 @@ export async function runHelper(input: AutoUpdateHelperInput, deps: AutoUpdateHe
       rollbackError = rollbackFailure;
       log(`rollback after ${spec} failure also failed: ${rollbackFailure instanceof Error ? rollbackFailure.message : String(rollbackFailure)}`);
     }
-    const result = await writeOutcome({
-      targetVersion: input.targetVersion,
-      currentVersion: input.currentVersion,
-      status: "failed",
-      failureCount: priorFailureCount + 1,
-      nextRetryAtMs: priorFailureCount + 1 >= failureThreshold ? now() + backoffDelayMs : null,
-      updatedAtMs: now(),
-    });
+    const result = await writeFailedOutcome();
     const failure = rollbackError ?? error;
     throw Object.assign(failure instanceof Error ? failure : new Error(String(failure)), { autoUpdateResult: result });
   }
