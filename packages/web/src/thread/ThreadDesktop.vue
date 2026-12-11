@@ -5,7 +5,6 @@ import { AlertTriangle, ClipboardCopy, Expand, Gauge, LoaderCircle, Maximize, Mi
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
 import PluginSlot from "./PluginSlot.vue";
 import DesktopStreamView from "./DesktopStreamView.vue";
-import { loadDesktopEntry } from "../lib/desktop-stream-capability";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
@@ -614,20 +613,8 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", syncFullscreenState);
   syncFullscreenState();
   unsubscribeReconnect = props.store.client.onReconnect(() => { void open(); });
-  void boot();
+  if (props.active) void open();
 });
-
-/**
- * The encoded stream is the default picture. Preflight failure (no
- * capture source, no encoder, plugin off) stays on the stream panel,
- * whose error state names the fix on the CONTROLLED machine — silently
- * switching to the legacy tunnel would just re-ask the same broken
- * capture source and land on a panel that cannot paint. The RFB tunnel
- * remains one explicit click away (`@legacy` from the stream panel).
- */
-async function boot(): Promise<void> {
-  if (props.active) await open();
-}
 
 onBeforeUnmount(() => {
   mounted = false;

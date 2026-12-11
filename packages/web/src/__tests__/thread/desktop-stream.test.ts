@@ -315,7 +315,7 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
     wrapper.unmount();
   });
 
-  it("missing encoder: preflight says what to fix on the controlled machine and hides the dead-end legacy switch", async () => {
+  it("missing encoder: preflight names the controlled-machine fix; legacy tunnel stays an explicit choice", async () => {
     const { wrapper } = await mountDesktop(streamHandlers({
       "plugin.desktop_stream.status": () => ({
         ...status,
@@ -323,23 +323,28 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
         encoder: { present: false, error: "spawn ffmpeg ENOENT" },
       }),
     }));
-    // Stay on the stream panel: no silent switch to a tunnel that needs
-    // the same missing encoder/capture on this machine.
+    // Stay on the stream panel (no silent switch). The legacy RFB tunnel
+    // talks to a separate VNC service, so the header button still offers
+    // it as the reader's explicit choice; the error state itself carries
+    // no fallback button.
     expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
     const error = wrapper.get('[data-test="desktop-stream-error"]');
     expect(error.text()).toContain("controlled machine");
     expect(error.text()).toContain("ffmpeg");
+    expect(error.text()).toContain("separate VNC service");
     expect(wrapper.find('[data-test="desktop-stream-legacy-fallback"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="desktop-stream-legacy"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
     wrapper.unmount();
   });
 
-  it("no capture source: preflight names the controlled machine fix instead of opening an empty stream", async () => {
+  it("Linux without a display session: X11 guidance, not an empty stream", async () => {
     const { wrapper } = await mountDesktop(streamHandlers({
       "plugin.desktop_stream.status": () => ({
         ...status,
         available: false,
+        platform: "linux",
         capture: { supported: false, reason: "no X display to capture (DISPLAY is unset)" },
       }),
     }));
@@ -347,6 +352,7 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
     expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
     const error = wrapper.get('[data-test="desktop-stream-error"]');
     expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("X11");
     expect(error.text()).toContain("display session");
     expect(wrapper.find('[data-test="desktop-stream-legacy-fallback"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="desktop-stream-retry"]').exists()).toBe(true);
@@ -363,12 +369,19 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
       }),
     }));
     // Preflight stays on the stream panel with the controlled-machine fix;
-    // the legacy tunnel remains an explicit header choice, not an
-    // automatic switch onto the same missing capture source.
+    // the legacy tunnel remains an explicit header choice. darwin capture
+    // is unsupported here — the copy must not send the reader to X11.
     expect(wrapper.find('[data-test="desktop-stream"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="desktop-stream-error"]').text()).toContain("controlled machine");
+    const error = wrapper.get('[data-test="desktop-stream-error"]');
+    expect(error.text()).toContain("controlled machine");
+    expect(error.text()).toContain("separate VNC service");
+    expect(error.text()).not.toContain("X11");
     expect(wrapper.find('[data-test="desktop-stream-legacy"]').exists()).toBe(true);
+    // Explicit choice still reaches the legacy RFB surface.
+    await wrapper.get('[data-test="desktop-stream-legacy"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="thread-desktop"]').exists()).toBe(true);
     wrapper.unmount();
   });
 });

@@ -127,7 +127,6 @@ const reason = ref("");
 const degradedReason = ref("");
 const framesSeen = ref(0);
 const dropped = ref(0);
-const legacyAvailable = ref(false);
 /** Still-frame cadence reported by the host (`screenshotIntervalMs`). */
 const stillIntervalMs = ref(1_000);
 const videoEl = ref<HTMLVideoElement | null>(null);
@@ -378,7 +377,6 @@ async function start(): Promise<void> {
     // Status unreachable: the stream plugin did not answer at all. Say so
     // on the controlled machine instead of pretending a picture exists.
     phase.value = "error";
-    legacyAvailable.value = false;
     reason.value = tr(
       "The controlled machine did not answer the desktop-stream check. Make sure the instance is running on that machine and the desktop stream plugin is enabled there, then retry.",
       "被控机器没有回应桌面流检查。请确认该机器上的实例正在运行且桌面流插件已启用，然后重试。",
@@ -388,20 +386,24 @@ async function start(): Promise<void> {
   stillIntervalMs.value = fresh.screenshotIntervalMs;
   capability.value = fresh;
   if (fresh.available !== true) {
-    // Preflight failed on the CONTROLLED machine. Name the fix there and
-    // do not offer the legacy tunnel: it would need the same capture
-    // source / encoder this machine just reported missing.
-    legacyAvailable.value = false;
+    // Preflight failed on the CONTROLLED machine. Name the fix there.
+    // The legacy RFB tunnel talks to a separate VNC service and stays
+    // reachable from the header button; it is never auto-selected here.
     phase.value = "error";
     reason.value = fresh.capture?.supported === false
-      ? tr(
-          "The controlled machine has no capturable display session. Sign in on that machine's desktop session (or run it under X11), then retry.",
-          "被控机器没有可采集的显示会话。请在该机器的桌面会话中登录（或运行于 X11 会话下），然后重试。",
-        )
+      ? fresh.platform === "linux"
+        ? tr(
+            "The controlled machine has no capturable display session. Sign in on that machine's desktop session under X11 (DISPLAY set), then retry.",
+            "被控机器没有可采集的显示会话。请在该机器上登录 X11 桌面会话（DISPLAY 已设置），然后重试。",
+          )
+        : tr(
+            "The controlled machine cannot be captured on this platform. The legacy RFB tunnel (header button) talks to its separate VNC service.",
+            "该平台的被控机器无法采集画面。旧版 RFB 直通（页眉按钮）连接的是其独立的 VNC 服务。",
+          )
       : fresh.encoder?.present === false
         ? tr(
-            "The controlled machine has no ffmpeg encoder to stream its screen. Install ffmpeg on that machine, then retry.",
-            "被控机器缺少用于推流的 ffmpeg 编码器。请在该机器上安装 ffmpeg，然后重试。",
+            "The controlled machine has no ffmpeg encoder to stream its screen. Install ffmpeg on that machine, then retry. The legacy RFB tunnel (header button) uses a separate VNC service.",
+            "被控机器缺少用于推流的 ffmpeg 编码器。请在该机器上安装 ffmpeg，然后重试。旧版 RFB 直通（页眉按钮）连接的是独立的 VNC 服务。",
           )
         : tr("Desktop streaming is off on this machine.", "这台机器没有开启桌面流。");
     return;
@@ -553,12 +555,6 @@ onBeforeUnmount(() => {
             <RotateCw :size="14" aria-hidden="true" />
             {{ tr("Retry", "重试") }}
           </button>
-          <button
-            v-if="legacyAvailable"
-            type="button"
-            data-test="desktop-stream-legacy-fallback"
-            @click="emit('legacy')"
-          >{{ tr("Use the legacy RFB tunnel", "改用旧版 RFB 直通") }}</button>
         </div>
       </div>
     </div>
