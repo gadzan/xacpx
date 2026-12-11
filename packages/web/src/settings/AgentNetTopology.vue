@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Monitor, RadioTower, Router, TabletSmartphone } from "lucide-vue-next";
 import { signalBars } from "./signal-meter";
@@ -126,27 +126,37 @@ function measureViewport(): void {
 }
 let resizeObserver: globalThis.ResizeObserver | null = null;
 function onScroll(): void { measureViewport(); }
-onMounted(() => {
-  measureViewport();
-  const el = scrollEl.value;
+/**
+ * The scroll container only exists once peers arrive (v-if), so it must be
+ * measured and observed AFTER the patch that creates it — flush: "post".
+ * onMounted alone misses first paint when peers arrive late, and a pre-flush
+ * watch would read scrollEl while it is still null. This also re-measures
+ * after later patches (peer updates, window resizes via the observer).
+ */
+watch(scrollEl, (el) => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   if (el && typeof ResizeObserver !== "undefined") {
     resizeObserver = new ResizeObserver(() => measureViewport());
     resizeObserver.observe(el);
   }
-});
+  void nextTick(measureViewport);
+}, { flush: "post" });
+watch(placed, () => { void nextTick(measureViewport); }, { flush: "post" });
 onBeforeUnmount(() => { resizeObserver?.disconnect(); });
-watch(placed, () => measureViewport());
 /**
- * Peers outside the container's current horizontal viewport. Counts only
- * nodes the user cannot see without scrolling; vertical overflow never
- * counts because the canvas is never clipped vertically.
+ * Peers whose full ring sits outside the container's current horizontal
+ * viewport. A ring counted only when the centre is in view would call a
+ * half-clipped ring "visible"; the radius is included so partially
+ * visible rings count as outside. Vertical overflow never counts.
  */
 const overflowCount = computed(() => {
   const { clientWidth, scrollLeft } = viewport.value;
   if (clientWidth <= 0) return 0;
   const left = scrollLeft;
   const right = scrollLeft + clientWidth;
-  return placed.value.filter((item) => item.x < left || item.x > right).length;
+  const radius = 17;
+  return placed.value.filter((item) => item.x - radius < left || item.x + radius > right).length;
 });
 const selected = computed(() => props.peers.find((peer) => peer.instanceId === props.selectedId));
 

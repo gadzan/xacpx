@@ -167,6 +167,109 @@ describe("AgentNetSection path saving", () => {
   });
 });
 
+describe("AgentNetSection busy flags", () => {
+  function mountSection(handlers: Record<string, (input: unknown) => unknown>) {
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 1, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      ...handlers,
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    return { fake, wrapper };
+  }
+
+  it("resets creatingInvitation when a refresh lands mid-create", async () => {
+    let releaseCreate: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.invitations.create": () => new Promise((resolve) => { releaseCreate = () => resolve({ invitation: { id: "inv1", code: "CODE1" } }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    const pending = wrapper.get('[data-test="agent-net-create-invite"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseCreate?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-create-invite"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.invitations.create")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets revokingId when a refresh lands mid-revoke", async () => {
+    let releaseRevoke: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.invitations.list": () => ({ invitations: [{ id: "inv1", code: "CODE1" }] }),
+      "plugin.agent_net.invitations.revoke": () => new Promise((resolve) => { releaseRevoke = () => resolve({ ok: true }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    const pending = wrapper.get('[data-test="agent-net-revoke-inv1"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-revoke-inv1"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseRevoke?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-revoke-inv1"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.invitations.revoke")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets messageSending when a refresh lands mid-send", async () => {
+    let releaseSend: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.messages.send": () => new Promise((resolve) => { releaseSend = () => resolve({ ok: true }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="agent-net-message-text"]').setValue("hello");
+    const pending = wrapper.get('[data-test="agent-net-message-form"]').trigger("submit");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-message-send"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseSend?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-message-send"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.messages.send")).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  it("resets probingId when a refresh lands mid-probe", async () => {
+    let releaseProbe: (() => void) | undefined;
+    const { fake, wrapper } = mountSection({
+      "plugin.agent_net.peers.probe": () => new Promise((resolve) => { releaseProbe = () => resolve({ ok: true }); }),
+    });
+    await flushPromises();
+    await flushPromises();
+    const pending = wrapper.get('[data-test="agent-net-probe-peer-mac"]').trigger("click");
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(true);
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    await flushPromises();
+    releaseProbe?.();
+    await pending.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-probe-peer-mac"]').element as HTMLButtonElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.peers.probe")).toHaveLength(1);
+    wrapper.unmount();
+  });
+});
+
 describe("RemoteControlSection readiness", () => {
   it("renders transport readiness, display thumbnails and policy summary", async () => {
     const { store } = makeStore({

@@ -198,7 +198,10 @@ async function probe(peer: AgentNetPeer): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) probingId.value = "";
+    // A mid-flight refresh bumps epoch; the busy flag must still reset
+    // while mounted or the probe button stays disabled forever (we already
+    // released it before load() on the happy path). Only disposed guards.
+    if (!disposed) probingId.value = "";
   }
 }
 
@@ -254,7 +257,8 @@ async function createInvitation(): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) creatingInvitation.value = false;
+    // Same busy-flag reset as savePathForPeer: never strand on epoch drift.
+    if (!disposed) creatingInvitation.value = false;
   }
 }
 
@@ -299,7 +303,8 @@ async function revokeInvitation(invitation: AgentNetInvitation): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) revokingId.value = "";
+    // Same busy-flag reset as savePathForPeer: never strand on epoch drift.
+    if (!disposed) revokingId.value = "";
   }
 }
 
@@ -323,7 +328,8 @@ async function sendMessage(): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) messageSending.value = false;
+    // Same busy-flag reset as savePathForPeer: never strand on epoch drift.
+    if (!disposed) messageSending.value = false;
   }
 }
 

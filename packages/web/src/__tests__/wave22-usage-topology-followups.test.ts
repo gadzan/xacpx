@@ -1,15 +1,40 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { reactive, h } from "vue";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import UsageDashboardSection from "../settings/UsageDashboardSection.vue";
 import AgentNetTopology from "../settings/AgentNetTopology.vue";
+import AgentNetSection from "../settings/AgentNetSection.vue";
 import { createThreadEngine } from "../thread/store";
 import { fakeClient } from "./thread/helpers";
 
-beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks(); });
-afterEach(() => { document.body.innerHTML = ""; });
+/** Capture ResizeObserver instances so tests can fire resizes like a real window. */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  callback: () => void;
+  targets = new Set<Element>();
+  constructor(callback: () => void) { this.callback = callback; FakeResizeObserver.instances.push(this); }
+  observe(target: Element): void { this.targets.add(target); }
+  unobserve(target: Element): void { this.targets.delete(target); }
+  disconnect(): void { this.targets.clear(); }
+  fire(): void { this.callback(); }
+}
+function fireResize(): void {
+  for (const ro of FakeResizeObserver.instances) ro.fire();
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia());
+  vi.clearAllMocks();
+  FakeResizeObserver.instances = [];
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+});
+afterEach(() => {
+  document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+});
 
 const srcDir = join(process.cwd(), "src");
 
@@ -135,6 +160,79 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     wrapper.unmount();
   });
 
+  it("peers arriving after mount measure the viewport without any manual scroll", async () => {
+    const state = reactive({
+      peers: [] as Array<{ instanceId: string; name: string; online: boolean; platform: string; latencyMs: number | null }>,
+    });
+    const wrapper = mount({
+      render: () => h(AgentNetTopology, { peers: state.peers }),
+    }, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-test="agent-net-topology"]').exists()).toBe(false);
+    expect(wrapper.find(".topo-scroll").exists()).toBe(false);
+    state.peers = Array.from({ length: 6 }, (_, index) => ({
+      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
+    }));
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const scroller = wrapper.find(".topo-scroll");
+    expect(scroller.exists()).toBe(true);
+    const el = scroller.element as HTMLElement;
+    const xsAfterMount = wrapper.findAll('[data-test^="agent-net-topo-node-"]').map((node) =>
+      Number(node.find("circle.topo-node-ring").attributes("cx")));
+    expect(xsAfterMount).toHaveLength(6);
+    // Viewport the component measures on its own (constructor's nextTick +
+    // post-flush watchers) — no scroll event is dispatched anywhere here.
+    let width = 0;
+    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => width });
+    Object.defineProperty(el, "scrollLeft", { configurable: true, get: () => 0 });
+    width = Math.max(...xsAfterMount) - 10;
+    fireResize();
+    await flushPromises();
+    const radius = 17;
+    const expected = xsAfterMount.filter((x) => x - radius < 0 || x + radius > width).length;
+    expect(expected).toBeGreaterThan(0);
+    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain(String(expected));
+    // Window grows: every ring fits now, note disappears without scrolling.
+    width = Math.max(...xsAfterMount) + radius + 40;
+    fireResize();
+    await flushPromises();
+    expect(wrapper.find('[data-test="agent-net-topo-overflow-note"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("a half-clipped ring counts as outside the viewport", async () => {
+    const peers = Array.from({ length: 6 }, (_, index) => ({
+      instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
+    }));
+    const wrapper = mount(AgentNetTopology, { props: { peers }, attachTo: document.body });
+    await flushPromises();
+    const el = wrapper.find(".topo-scroll").element as HTMLElement;
+    const xs = wrapper.findAll('[data-test^="agent-net-topo-node-"]').map((node) =>
+      Number(node.find("circle.topo-node-ring").attributes("cx")));
+    let width = 0;
+    Object.defineProperty(el, "clientWidth", { configurable: true, get: () => width });
+    Object.defineProperty(el, "scrollLeft", { configurable: true, get: () => 0 });
+    // Centre exactly 10px inside the edge: centre-only counting would say
+    // visible, ring-aware counting must say outside.
+    width = Math.max(...xs) + 10;
+    fireResize();
+    await flushPromises();
+    const radius = 17;
+    const expected = xs.filter((x) => x - radius < 0 || x + radius > width).length;
+    const centreOnly = xs.filter((x) => x < 0 || x > width).length;
+    expect(expected).toBeGreaterThan(centreOnly);
+    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
+    expect(note.exists()).toBe(true);
+    expect(note.text()).toContain(String(expected));
+    wrapper.unmount();
+  });
+
   it("overflow count equals exactly the nodes outside a narrow viewport", async () => {
     const peers = Array.from({ length: 6 }, (_, index) => ({
       instanceId: `peer-${index}`, name: `Device ${index}`, online: true, platform: "macOS", latencyMs: 20 + index,
@@ -150,7 +248,7 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
       return Number(ring.attributes("cx"));
     });
     expect(xs).toHaveLength(6);
-    const expected = xs.filter((x) => x > 300).length;
+    const expected = xs.filter((x) => x - 17 < 0 || x + 17 > 300).length;
     expect(expected).toBeGreaterThan(0);
     Object.defineProperty(el, "clientWidth", { configurable: true, get: () => 300 });
     Object.defineProperty(el, "scrollLeft", { configurable: true, get: () => 0 });
@@ -191,6 +289,60 @@ describe("Wave22 usage & Agent Net follow-ups", () => {
     expect(coarse).toMatch(/\.usage-heat-week button\.selected::after \{ outline: 2px/);
     expect(coarse).toMatch(/\.usage-heat-week button\.future:hover::after \{ outline: none; \}/);
     expect(coarse).toMatch(/\.usage-heat-week button \{ width: 44px; height: 44px;/);
+  });
+
+  it("heat scrolls to today only on first appearance, not on range/drill/refresh", async () => {
+    const fixture = quietDayFixture();
+    const calls: Array<{ input: Record<string, unknown> }> = [];
+    const fake = fakeClient({
+      "plugin.usage.history": (input) => {
+        calls.push({ input: input as Record<string, unknown> });
+        return fixture;
+      },
+    });
+    const store = createThreadEngine(fake.client);
+    const scrollTo = vi.fn();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("pointer: coarse"),
+      media: query,
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    const wrapper = mount(UsageDashboardSection, {
+      props: {
+        rpc: store.rpc, store,
+        workbenchState: { safeMode: false, activeScope: { instanceId: "i1", threadId: "t1" }, activeView: null, locale: "en", theme: "light" },
+      },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    await flushPromises();
+    try {
+      const heat = wrapper.find('[data-test="usage-heatmap"]').element as HTMLElement;
+      Object.defineProperty(heat, "scrollTo", { configurable: true, value: scrollTo });
+      Object.defineProperty(heat, "scrollLeft", { configurable: true, writable: true, value: 0 });
+      const todayCell = wrapper.find('[data-test="usage-heat-2026-12-10"]').element as HTMLElement;
+      const rect = (left: number, width: number) => ({ left, right: left + width, top: 0, bottom: width, width, height: width, x: left, y: 0, toJSON: () => undefined });
+      vi.spyOn(heat, "getBoundingClientRect").mockReturnValue(rect(0, 300) as DOMRect);
+      vi.spyOn(todayCell, "getBoundingClientRect").mockReturnValue(rect(400, 44) as DOMRect);
+      // Range switch + refresh must not drag the view back to today.
+      await wrapper.get('[data-test="usage-range-7d"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(scrollTo).not.toHaveBeenCalled();
+      await wrapper.get('[data-test="usage-refresh"]').trigger("click");
+      await flushPromises();
+      await flushPromises();
+      expect(scrollTo).not.toHaveBeenCalled();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+    wrapper.unmount();
   });
 
   it("coarse pointers get 44px heat cells and thread actions without page overflow", () => {

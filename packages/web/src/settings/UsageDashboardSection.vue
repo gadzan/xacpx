@@ -212,7 +212,7 @@ function setTodayCell(el: unknown): void {
 function scrollHeatToToday(): void {
   const host = heatEl.value;
   const cell = todayCellEl.value;
-  if (!host || !cell || typeof host.getBoundingClientRect !== "function") return;
+  if (!host || !cell || typeof host.getBoundingClientRect !== "function" || typeof host.scrollTo !== "function") return;
   const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function"
     && window.matchMedia("(pointer: coarse)").matches;
   if (!coarse) return;
@@ -225,7 +225,28 @@ function scrollHeatToToday(): void {
     behavior: reduceMotion ? "auto" : undefined,
   });
 }
-watch([heatWeeks, todayKey], () => { void nextTick(scrollHeatToToday); });
+/**
+ * Only the first appearance of the grid and a real todayKey change may
+ * pull the view back to today. Range switches, day drills and refreshes
+ * keep whatever position the user already scrolled to.
+ */
+let heatScrolledFor: string | null = null;
+watch(heatEl, (el) => {
+  if (!el) return;
+  if (heatScrolledFor === todayKey.value) return;
+  heatScrolledFor = todayKey.value;
+  void nextTick(scrollHeatToToday);
+}, { flush: "post" });
+watch(heatWeeks, () => {
+  const today = todayKey.value;
+  if (heatScrolledFor === null) {
+    // Grid first rendered: let the heatEl watcher (post-flush) do the scroll.
+    return;
+  }
+  if (heatScrolledFor === today) return;
+  heatScrolledFor = today;
+  void nextTick(scrollHeatToToday);
+});
 function heatLevel(tokens: number | undefined): number {
   const value = tokens ?? 0;
   if (value <= 0) return 0;
