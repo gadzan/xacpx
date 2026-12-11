@@ -664,6 +664,23 @@ export const test = base.extend<{ hub: MockHub }>({
           };
         case "desktop.close":
           return { ok: true };
+        case "plugin.remote_ctrl.capabilities":
+          return {
+            transports: ["rfb"],
+            preferredTransport: "rfb",
+            rfbAvailable: true,
+            webrtcSignalingReady: false,
+            displays: [{ id: "d1", label: "Main display", primary: true }],
+            policy: { clipboardSyncEnabled: false, allowTakeover: true, preferredTransport: "rfb" },
+          };
+        case "plugin.remote_ctrl.lease.acquire":
+          return { lease: { leaseId: "lease-e2e", holderId: String(input.holderId ?? "web-e2e"), transport: "rfb", displayId: "d1" } };
+        case "plugin.remote_ctrl.lease.heartbeat":
+          return { active: true };
+        case "plugin.remote_ctrl.lease.release":
+          return { ok: true };
+        case "plugin.remote_ctrl.lease.status":
+          return { active: true, lease: { leaseId: "lease-e2e", transport: "rfb", displayId: "d1" }, inputOwner: true };
         case "plugin.desktop_stream.status":
           return {
             available: true,
@@ -673,7 +690,9 @@ export const test = base.extend<{ hub: MockHub }>({
             codec: "image/jpeg",
             mode: "encoded",
             profile: E2E_DESKTOP_STREAM_PROFILE,
-            frameBudgetBytes: 18_750,
+            frameBudgetBytes: 9_183,
+            wireBudgetBytes: 12_500,
+            wireBytesPerSecond: 187_500,
             transports: ["direct", "relay", "screenshots"],
             leaseRequired: true,
             screenshotIntervalMs: 1_000,
@@ -684,7 +703,9 @@ export const test = base.extend<{ hub: MockHub }>({
             mode: "encoded",
             codec: "image/jpeg",
             profile: E2E_DESKTOP_STREAM_PROFILE,
-            frameBudgetBytes: 18_750,
+            frameBudgetBytes: 9_183,
+            wireBudgetBytes: 12_500,
+            wireBytesPerSecond: 187_500,
             transports: ["direct", "relay", "screenshots"],
             degraded: false,
           };

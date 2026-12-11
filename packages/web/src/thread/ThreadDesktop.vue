@@ -269,9 +269,17 @@ async function probeRemoteControl(epoch: number): Promise<boolean> {
     );
     if (epoch !== remoteEpoch) return false;
     const capabilities = result?.capabilities ?? result;
-    if (!capabilities || typeof capabilities !== "object") return false;
+    if (!capabilities || typeof capabilities !== "object") {
+      settleLeaseWait(false);
+      return false;
+    }
     const hasTransport = Boolean(capabilities.rfbAvailable || capabilities.webrtcSignalingReady || (Array.isArray(capabilities.transports) && capabilities.transports.length > 0));
-    if (!hasTransport) return false;
+    if (!hasTransport) {
+      // No lease will be acquired on this path; a stream view waiting on
+      // ensureStreamLease() must be released with `false`, not left pending.
+      settleLeaseWait(false);
+      return false;
+    }
     remoteCapabilities.value = capabilities;
     if (!selectedDisplayId.value && Array.isArray(capabilities.displays) && capabilities.displays[0]) selectedDisplayId.value = capabilities.displays[0].id;
     return await acquireRemoteLease(epoch);
