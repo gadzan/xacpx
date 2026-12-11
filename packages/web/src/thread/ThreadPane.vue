@@ -713,6 +713,7 @@ function openMobileConversationAction(action: MobileConversationAction): void {
       case "persona": togglePersona(); return;
       case "worktree": openWorktree(); return;
       case "roundtable": openGroupView("roundtable"); return;
+      case "collab": openCollab(); return;
     }
   });
 }

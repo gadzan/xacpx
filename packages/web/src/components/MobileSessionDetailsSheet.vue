@@ -1,12 +1,12 @@
 <script lang="ts">
 export type MobileWorkbenchAction = "files" | "terminal" | "desktop" | "sessions" | "search" | "inbox" | "split" | "create";
-export type MobileConversationAction = "trace" | "members" | "policy" | "persona" | "worktree" | "roundtable" | "fork" | "clear" | "archive" | "delete";
+export type MobileConversationAction = "trace" | "members" | "policy" | "persona" | "worktree" | "roundtable" | "fork" | "clear" | "archive" | "delete" | "collab";
 </script>
 
 <script setup lang="ts">
 import { computed, ref, watch, type Component } from "vue";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
-import { Activity, Archive, ArchiveRestore, ChevronDown, ChevronRight, Columns2, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
+import { Activity, Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, ChevronRight, Columns2, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
 import { botDisabled, botLinkedWorkspaces, threadProfileId } from "../lib/bot-group-api";
 import type { UsageSnapshot } from "../lib/turn-parts";
@@ -162,6 +162,36 @@ watch(
 );
 const desktopVisible = computed(() => desktopEntryVisible(desktopEntry.value));
 
+/** Same probe shape for the collaboration hub: the entry is offered only
+ *  after `plugin.collab.list` actually answers on this instance (the
+ *  drawer's own unavailable signal). A failed probe — plugin disabled,
+ *  unknown RPC, or a lost reply — hides the entry instead of opening a
+ *  drawer that cannot operate. */
+const collabAvailable = ref(false);
+watch(
+  () => props.scope.instanceId,
+  async (instanceId) => {
+    if (!instanceId) {
+      collabAvailable.value = false;
+      return;
+    }
+    try {
+      await props.store.rpc("plugin.collab.list", {
+        instanceId,
+        threadId: props.scope.threadId,
+        direction: "all",
+        limit: 1,
+      }, { instanceId });
+      if (instanceId !== props.scope.instanceId) return;
+      collabAvailable.value = true;
+    } catch {
+      if (instanceId !== props.scope.instanceId) return;
+      collabAvailable.value = false;
+    }
+  },
+  { immediate: true },
+);
+
 interface Row {
   testId: string;
   label: string;
@@ -194,6 +224,7 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
       { testId: "thread-persona", label: t("persona"), hint: kind.value === "direct" ? (zh.value ? "人设 · 模型 · 记忆 · 自动化" : "Profile · Model · Memory · Automations") : undefined, icon: Sparkles, run: conversation("persona"), show: capabilities.persona },
       { testId: "thread-worktree", label: t("worktree"), icon: GitBranch, run: conversation("worktree"), show: capabilities.worktree },
       { testId: "thread-roundtable", label: t("collaborationRoundtable"), icon: MessagesSquare, run: conversation("roundtable"), show: capabilities.roundtable && groupEntryVisible.value },
+      { testId: "thread-collab-open", label: zh.value ? "协作中心" : "Collaboration hub", icon: ArrowLeftRight, run: conversation("collab"), show: collabAvailable.value && Boolean(props.thread) },
       { testId: "thread-fork", label: t("forkThread"), icon: GitFork, run: conversation("fork"), show: capabilities.fork },
       { testId: "thread-clear", label: t("clearContext"), icon: RotateCcw, run: conversation("clear") },
       { testId: "thread-archive", label: t(archived.value ? "unarchiveThread" : "archiveThread"), icon: archived.value ? ArchiveRestore : Archive, run: conversation("archive") },
