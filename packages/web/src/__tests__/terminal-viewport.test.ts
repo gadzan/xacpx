@@ -132,6 +132,30 @@ describe("terminal viewport controller", () => {
     controller.dispose();
   });
 
+  it("never fits or resizes while the host has no size (hidden tab), then fits once visible", () => {
+    const { controller, adapter, fit, el, frames, sendRemoteResize } = setup();
+    Object.defineProperty(el, "clientWidth", { value: 0, configurable: true });
+    controller.start();
+    frames.flushAll();
+    expect(fit).not.toHaveBeenCalled();
+    expect(adapter.resize).not.toHaveBeenCalled();
+    expect(sendRemoteResize).not.toHaveBeenCalled();
+
+    Object.defineProperty(el, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 0, configurable: true });
+    controller.scheduleSync("still-hidden");
+    frames.flushAll();
+    expect(fit).not.toHaveBeenCalled();
+    expect(sendRemoteResize).not.toHaveBeenCalled();
+
+    Object.defineProperty(el, "clientHeight", { value: 600, configurable: true });
+    controller.scheduleSync("visible-again");
+    frames.flushAll();
+    expect(fit).toHaveBeenCalled();
+    expect(sendRemoteResize).toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it("retries on the next frame while fit() is not yet measurable, then stops", () => {
     const { controller, adapter, fit, frames } = setup();
     fit
