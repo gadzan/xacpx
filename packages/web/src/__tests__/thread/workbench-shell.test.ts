@@ -358,7 +358,11 @@ describe("WorkbenchShell", () => {
     expect(opensFor("t1")).toBe(1);
     expect(opensFor("t2")).toBe(1);
 
-    // Closing one tab releases only that terminal; the other stays mounted.
+    // Closing the tab on screen falls through to the first remaining tab:
+    // it is already mounted, so its open count must not grow, and exactly
+    // one terminal stays visible.
+    expect(tabFor("t2").attributes("aria-selected")).toBe("true");
+    const t1OpensBeforeClose = opensFor("t1");
     await tabFor("t2").get('[data-test="workbench-terminal-tab-close"]').trigger("click");
     await flushPromises();
     await flushPromises();
@@ -366,7 +370,10 @@ describe("WorkbenchShell", () => {
     expect(wrapper.findAll('[data-test="thread-terminal"]')).toHaveLength(1);
     expect(closesFor("t2")).toBe(1);
     expect(closesFor("t1")).toBe(0);
-    expect(opensFor("t1")).toBe(1);
+    expect(opensFor("t1")).toBe(t1OpensBeforeClose);
+    expect(visibleTerminals()).toHaveLength(1);
+    expect(tabFor("t1").attributes("aria-selected")).toBe("true");
+    expect(tabFor("t1").get('[data-test="workbench-terminal-tab-close"]').element.tagName).toBe("BUTTON");
 
     // Closing the drawer unmounts the rest: only now is the last one released.
     await wrapper.get('[data-test="workbench-tool-terminal"]').trigger("click");

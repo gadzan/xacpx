@@ -292,7 +292,12 @@ function focusScope(scope: ThreadScope): void {
   openScope(scope);
 }
 function closeTerminalTab(scope: ThreadScope): void {
+  const wasActive = activeScope.value !== null && scopeKey(activeScope.value) === scopeKey(scope);
   terminalScopes.value = terminalScopes.value.filter((item) => scopeKey(item) !== scopeKey(scope));
+  // Closing the tab on screen must not strand the drawer with nothing
+  // visible: fall through to the first remaining tab (already mounted, so
+  // this only swaps `v-show` — no reopen). Nothing left: stay put.
+  if (wasActive && terminalScopes.value[0]) focusScope(terminalScopes.value[0]);
 }
 watch(
   () => (tool.value === "terminal" && activeScope.value ? scopeKey(activeScope.value) : null),
@@ -1732,31 +1737,32 @@ onBeforeUnmount(() => {
                   <button type="button" class="workbench-icon" :data-test="isMobile ? `workbench-tool-${tool}` : undefined" :aria-label="t('closeTool')" @click="tool = null"><X :size="14" /></button>
                 </header>
                 <div v-if="tool === 'terminal'" class="workbench-terminal-tabs" data-test="workbench-terminal-tabs" role="tablist" :aria-label="t('terminal')">
-                  <button
+                  <div
                     v-for="terminalScope in terminalScopes"
                     :key="scopeKey(terminalScope)"
-                    type="button"
                     class="workbench-terminal-tab"
                     :class="{ active: activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope) }"
                     data-test="workbench-terminal-tab"
                     :data-scope="scopeKey(terminalScope)"
                     role="tab"
+                    tabindex="0"
                     :aria-selected="activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope)"
                     :aria-pressed="activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope)"
                     :title="`${terminalScope.instanceId} / ${terminalScope.threadId}`"
                     @click="focusScope(terminalScope)"
+                    @keydown.enter.prevent="focusScope(terminalScope)"
+                    @keydown.space.prevent="focusScope(terminalScope)"
                   >
                     <span class="workbench-terminal-tab-label">{{ terminalScope.threadId }}</span>
-                    <span
+                    <button
+                      type="button"
                       class="workbench-terminal-tab-close"
                       data-test="workbench-terminal-tab-close"
-                      role="button"
-                      tabindex="-1"
                       :aria-label="ui('关闭终端', 'Close terminal')"
                       :title="ui('关闭终端', 'Close terminal')"
                       @click.stop="closeTerminalTab(terminalScope)"
-                    >×</span>
-                  </button>
+                    >×</button>
+                  </div>
                 </div>
                 <div class="workbench-tool-panel-body">
                   <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
@@ -2615,10 +2621,16 @@ onBeforeUnmount(() => {
   place-items: center;
   width: 1.125rem;
   height: 1.125rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
+  background: transparent;
   color: var(--fg-muted);
+  font: inherit;
   font-size: 0.8125rem;
   line-height: 1;
+  cursor: pointer;
 }
 .workbench-terminal-tab-close:hover { background: var(--fill-hover); color: var(--fg); }
 .workbench-tool-panel-body {
