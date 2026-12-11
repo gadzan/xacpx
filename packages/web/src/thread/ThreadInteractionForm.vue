@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Interaction, JsonValue } from "@ganglion/xacpx-relay-protocol";
 import { CircleHelp, ShieldAlert } from "lucide-vue-next";
 import { resolveThreadLocale, threadText, type ThreadLocale, type ThreadTextKey } from "./text";
@@ -21,6 +21,9 @@ const answer = ref("");
 const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
 const errorCode = ref<string | null>(null);
+const rootEl = ref<HTMLElement | null>(null);
+const cardEl = ref<HTMLElement | null>(null);
+const answerEl = ref<HTMLTextAreaElement | null>(null);
 const isPermission = computed(() => props.interaction.kind === "permission" || props.interaction.kind === "approval");
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const errorLabel = computed(() => {
@@ -41,6 +44,34 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
   { value: "cancel", label: t("permissionCancel") },
 ]);
 
+function requestCancel(): void {
+  if (submitting.value || outcome.value !== null) return;
+  submitting.value = true;
+  errorCode.value = null;
+  emit("cancel");
+}
+
+function onOverlayKeydown(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  requestCancel();
+}
+
+onMounted(() => {
+  document.addEventListener("keydown", onOverlayKeydown, true);
+  // Initial focus: the question textarea, or the permission card itself so
+  // focus is inside the overlay without pre-selecting an outcome.
+  void nextTick(() => {
+    const question = isPermission.value ? null : (answerEl.value ?? cardEl.value?.querySelector<HTMLElement>('[data-test="thread-question-answer"]'));
+    (question ?? cardEl.value)?.focus?.({ preventScroll: true });
+  });
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener("keydown", onOverlayKeydown, true);
+});
+
 watch(
   () => [props.interaction.id, props.interaction.prompt] as const,
   () => {
@@ -48,8 +79,16 @@ watch(
     submitting.value = false;
     outcome.value = null;
     errorCode.value = null;
+    void nextTick(autoGrow);
   },
 );
+
+function autoGrow(): void {
+  const el = answerEl.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+}
 
 function submit(): void {
   const value = answer.value.trim();
@@ -60,9 +99,10 @@ function submit(): void {
 }
 
 function onAnswerKeydown(event: KeyboardEvent): void {
-  if (event.key !== "Enter" || event.isComposing) return;
-  event.preventDefault();
-  submit();
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    submit();
+  }
 }
 
 function choosePermission(value: string): void {
@@ -98,12 +138,15 @@ defineExpose({ finish, fail });
 </script>
 
 <template>
-  <div class="thread-interaction" data-test="thread-interaction" :data-kind="interaction.kind">
-    <section
+  <div ref="rootEl" class="thread-interaction-overlay" data-test="thread-interaction" :data-kind="interaction.kind">
+    <div
       v-if="isPermission"
+      ref="cardEl"
       class="thread-interaction-card is-permission"
       data-test="thread-permission"
-      role="group"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
       :aria-label="heading"
     >
       <header class="thread-interaction-head">
@@ -130,9 +173,19 @@ defineExpose({ finish, fail });
       </div>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
       <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
-    </section>
+    </div>
 
-    <form v-else class="thread-interaction-card is-question" data-test="thread-question" @submit.prevent="submit">
+    <form
+      v-else
+      ref="cardEl"
+      class="thread-interaction-card is-question"
+      data-test="thread-question"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      :aria-label="heading"
+      @submit.prevent="submit"
+    >
       <header class="thread-interaction-head">
         <span class="thread-interaction-accent" aria-hidden="true" />
         <CircleHelp :size="16" class="thread-interaction-icon" aria-hidden="true" />
@@ -144,13 +197,16 @@ defineExpose({ finish, fail });
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
       <p class="thread-agent">{{ agentName }}</p>
-      <input
+      <textarea
+        ref="answerEl"
         v-model="answer"
         class="thread-interaction-input"
         data-test="thread-question-answer"
         :aria-label="t('answer')"
         :disabled="submitting || outcome !== null"
         maxlength="4000"
+        rows="1"
+        @input="autoGrow"
         @keydown="onAnswerKeydown"
       />
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
@@ -171,22 +227,33 @@ defineExpose({ finish, fail });
 </template>
 
 <style scoped>
-.thread-interaction {
+.thread-interaction-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
   min-width: 0;
-  padding: 0.75rem 1rem;
-  border-top: 1px solid var(--border);
-  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+  padding: 0.75rem;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  pointer-events: none;
 }
 .thread-interaction-card {
   display: grid;
+  width: min(100%, 34rem);
+  max-width: 100%;
+  max-height: calc(100% - 0.25rem);
+  overflow-y: auto;
   min-width: 0;
   gap: 0.5rem;
-  overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
   border-radius: 0.75rem;
-  background: color-mix(in srgb, var(--surface) 94%, var(--accent));
+  background: color-mix(in srgb, var(--surface) 96%, var(--accent));
   padding: 0.75rem 0.75rem 0.75rem 0.875rem;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+  box-shadow: var(--shadow-select, 0 12px 32px rgb(0 0 0 / 18%));
+  pointer-events: auto;
+  animation: interaction-pop var(--dur-sheet, 260ms) var(--ease-sheet, cubic-bezier(0.32, 0.72, 0, 1));
 }
 .thread-interaction-card.is-permission {
   border-color: color-mix(in srgb, var(--warning) 28%, var(--border));
@@ -258,12 +325,16 @@ defineExpose({ finish, fail });
 .thread-interaction-input {
   min-width: 0;
   width: 100%;
+  max-height: 10rem;
+  resize: none;
+  overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--bg);
   color: var(--fg);
   padding: 0.5rem;
   font: inherit;
+  field-sizing: content;
 }
 .thread-interaction-input:focus {
   border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
@@ -314,9 +385,13 @@ defineExpose({ finish, fail });
   color: var(--fg-muted);
   font-size: 0.75rem;
 }
+@keyframes interaction-pop {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
 @media (max-width: 480px) {
-  .thread-interaction {
-    padding: 0.5rem 0.75rem;
+  .thread-interaction-overlay {
+    padding: 0.5rem;
   }
   .thread-interaction-card {
     border-radius: 0.625rem;
@@ -343,12 +418,11 @@ defineExpose({ finish, fail });
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .thread-interaction-card {
+    animation: none;
+  }
   .thread-interaction-dot {
     animation: none;
   }
-}
-@keyframes interaction-pulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.9); }
-  50% { opacity: 1; transform: scale(1.1); }
 }
 </style>

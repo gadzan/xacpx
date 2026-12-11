@@ -898,6 +898,7 @@ function botRemoved(): void {
 
     <ThreadInteractionForm
       v-if="openInteraction"
+      :key="`${scope.instanceId}:${scope.threadId}:${openInteraction.id}`"
       ref="interactionForm"
       :interaction="openInteraction"
       agent-name="Agent"
@@ -1143,6 +1144,7 @@ function botRemoved(): void {
 
 <style scoped>
 .thread-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
