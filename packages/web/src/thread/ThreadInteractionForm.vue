@@ -27,18 +27,29 @@ const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone"
 const settled = computed(() => props.settledOutcome ?? outcome.value);
 const receiptDismissed = ref(false);
 const answerExpanded = ref(false);
+const answerEchoEl = ref<HTMLElement | null>(null);
+/** Whether the two-line clamp actually hides part of the echo right now.
+ *  Measured from the rendered element (scrollHeight vs clientHeight), not
+ *  from character counts: 60 CJK characters can wrap past two lines at
+ *  320px while a longer latin string fits on a wide pane. Re-measured on
+ *  mount, when the answer changes, and whenever the echo's box resizes
+ *  (viewport/pane changes) via a single ResizeObserver. */
+const answerTruncated = ref(false);
+let answerObserver: ResizeObserver | null = null;
+function measureAnswerTruncation(): void {
+  const el = answerEchoEl.value;
+  if (!el) {
+    answerTruncated.value = false;
+    return;
+  }
+  answerTruncated.value = el.scrollHeight > el.clientHeight + 1;
+}
 watch(settled, (value) => {
   if (value) {
     receiptDismissed.value = false;
     answerExpanded.value = false;
+    answerTruncated.value = false;
   }
-});
-/** The clamped echo only earns a disclosure when it actually truncates:
- *  the receipt clamps at two lines, so anything that wraps past that (or
- *  carries many lines) gets a tap-to-expand toggle; short answers do not. */
-const answerTruncated = computed(() => {
-  const text = submittedAnswer.value;
-  return text.length > 120 || text.split("\n").length > 2;
 });
 const expandLabel = computed(() => zh.value
   ? (answerExpanded.value ? "收起全文" : "看全文")
@@ -47,7 +58,6 @@ const errorCode = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
 const answerEl = ref<HTMLTextAreaElement | null>(null);
-const answerFullEl = ref<HTMLElement | null>(null);
 const isPermission = computed(() => props.interaction.kind === "permission" || props.interaction.kind === "approval");
 const zh = computed(() => resolveThreadLocale(props.locale) === "zh");
 const errorLabel = computed(() => {
@@ -102,23 +112,41 @@ const submittedAnswer = computed(() =>
   settled.value && !isPermission.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
 );
 const receiptLabel = computed(() => zh.value ? "收起回执" : "Dismiss receipt");
+watch(
+  () => [submittedAnswer.value, answerExpanded.value, receiptDismissed.value] as const,
+  () => {
+    if (answerExpanded.value) return;
+    void nextTick(measureAnswerTruncation);
+  },
+  { flush: "post" },
+);
+watch(answerEchoEl, (el, previous) => {
+  if (previous) answerObserver?.unobserve(previous);
+  if (el && typeof ResizeObserver !== "undefined") {
+    answerObserver ??= new ResizeObserver(() => measureAnswerTruncation());
+    answerObserver.observe(el);
+  }
+  // Expanding swaps the echo for the full region (el becomes null); that
+  // must not clear the truncated verdict the toggle still depends on.
+  if (el) measureAnswerTruncation();
+});
 
 /** Dismiss the receipt without dropping keyboard focus onto <body>: hand
- *  focus to the composer surface (the same textarea the open form would
- *  have used) when it is present and enabled. */
+ *  focus to THIS pane's composer. The receipt root sits inside its pane
+ *  article (`.thread-pane`), so search from there — a document-wide query
+ *  would land in the first split pane's composer, and another pane's open
+ *  question textarea is never a valid target either. */
 function dismissReceipt(): void {
+  const pane = rootEl.value?.closest<HTMLElement>(".thread-pane");
   receiptDismissed.value = true;
   void nextTick(() => {
-    const composer = document.querySelector<HTMLTextAreaElement>(
-      '[data-test="thread-composer-text"], [data-test="thread-question-answer"]',
-    );
+    const composer = pane?.querySelector<HTMLTextAreaElement>('[data-test="thread-composer-text"]');
     if (composer && !composer.disabled && composer.isConnected) composer.focus({ preventScroll: true });
   });
 }
-watch(answerExpanded, (expanded) => {
-  if (!expanded) return;
-  void nextTick(() => answerFullEl.value?.focus({ preventScroll: true }));
-});
+// Expanding deliberately leaves focus on the toggle button, so pressing it
+// again collapses immediately; the full region itself stays Tab-reachable
+// and scrollable (tabindex=0 in the template).
 
 function requestCancel(): void {
   if (submitting.value || settled.value !== null) return;
@@ -154,6 +182,7 @@ function isActiveInsideOtherInteraction(active: Element | null, ownRoot: HTMLEle
 
 onMounted(() => {
   document.addEventListener("keydown", onOverlayKeydown, true);
+  measureAnswerTruncation();
   // A settled receipt is non-modal inline status: never move focus into it.
   if (settled.value) return;
   // Initial focus: move into the card only when the user is not typing and
@@ -171,6 +200,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("keydown", onOverlayKeydown, true);
+  answerObserver?.disconnect();
+  answerObserver = null;
 });
 
 watch(
@@ -265,13 +296,13 @@ defineExpose({ finish, fail });
         </span>
         <span
           v-if="submittedAnswer && !answerExpanded"
+          ref="answerEchoEl"
           class="thread-interaction-submitted"
           data-test="thread-interaction-submitted-answer"
           :title="submittedAnswer"
         >{{ submittedAnswer }}</span>
         <span
           v-if="submittedAnswer && answerExpanded"
-          ref="answerFullEl"
           class="thread-interaction-submitted-full"
           data-test="thread-interaction-submitted-full"
           tabindex="0"

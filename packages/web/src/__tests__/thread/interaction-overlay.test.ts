@@ -7,6 +7,20 @@ import { modalLayers, pushModal } from "../../lib/mobile-back";
 import { fakeClient, makeInteraction, makeThread } from "./helpers";
 
 const wrappers: Array<{ unmount: () => void }> = [];
+
+/** jsdom reports 0 for every box size; stub the measured clamp geometry. */
+function stubClampHeights(): () => void {
+  const previousScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  const previousClient = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get() { return 120; } });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() { return 38; } });
+  return () => {
+    if (previousScroll) Object.defineProperty(HTMLElement.prototype, "scrollHeight", previousScroll);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+    if (previousClient) Object.defineProperty(HTMLElement.prototype, "clientHeight", previousClient);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+  };
+}
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount();
   modalLayers.value = [];
@@ -148,6 +162,9 @@ describe("ThreadInteractionForm overlay", () => {
   });
 
   it("expands a truncated submitted answer in place and collapses it again", async () => {
+    // jsdom has no layout, so drive the clamp measurement by stubbing the
+    // echo's scrollHeight (the real-browser 320px case is covered in e2e).
+    const restore = stubClampHeights();
     const longAnswer = "x".repeat(4000);
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
@@ -173,6 +190,7 @@ describe("ThreadInteractionForm overlay", () => {
     await flushPromises();
     expect(wrapper.get('[data-test="thread-interaction-submitted-toggle"]').attributes("aria-expanded")).toBe("false");
     expect(wrapper.find('[data-test="thread-interaction-submitted-full"]').exists()).toBe(false);
+    restore();
   });
 
   it("offers no expand toggle for a short submitted answer", async () => {
@@ -191,15 +209,25 @@ describe("ThreadInteractionForm overlay", () => {
     expect(wrapper.get('[data-test="thread-interaction-submitted-answer"]').text()).toBe("main");
   });
 
-  it("returns focus to the composer after keyboard dismissing the receipt", async () => {
-    const composer = document.createElement("textarea");
-    composer.setAttribute("data-test", "thread-composer-text");
-    document.body.append(composer);
-    composer.focus();
+  it("returns focus to its own pane's composer after keyboard dismissing the receipt", async () => {
+    // Two split panes: dismissing the SECOND pane's receipt must land focus
+    // in that pane's composer, never the first pane's (document order).
+    function paneWithComposer(label: string): { pane: HTMLElement; composer: HTMLTextAreaElement } {
+      const pane = document.createElement("article");
+      pane.className = "thread-pane";
+      pane.setAttribute("data-thread-key", label);
+      const composer = document.createElement("textarea");
+      composer.setAttribute("data-test", "thread-composer-text");
+      pane.append(composer);
+      document.body.append(pane);
+      return { pane, composer };
+    }
+    const first = paneWithComposer("i1:t-first");
+    const second = paneWithComposer("i1:t-second");
     const wrapper = mount(ThreadInteractionForm, {
-      attachTo: document.body,
+      attachTo: second.pane,
       props: {
-        interaction: makeInteraction("t1", { id: "int-focus", kind: "question", prompt: "Short?", status: "answered", answer: "main" }),
+        interaction: makeInteraction("t-second", { id: "int-focus2", kind: "question", prompt: "Short?", status: "answered", answer: "main" }),
         agentName: "Codex",
         locale: "en",
         settledOutcome: "accepted",
@@ -212,8 +240,34 @@ describe("ThreadInteractionForm overlay", () => {
     expect(document.activeElement).toBe(close);
     close.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     await flushPromises();
-    // Focus must not fall to <body>: it returns to the composer surface.
-    expect(document.activeElement).toBe(composer);
+    expect(document.activeElement).toBe(second.composer);
+    expect(document.activeElement).not.toBe(first.composer);
+  });
+
+  it("keeps focus on the expand toggle so a second press collapses immediately", async () => {
+    const restore = stubClampHeights();
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: {
+        interaction: makeInteraction("t1", { id: "int-togglefocus", kind: "question", prompt: "Long?", status: "answered", answer: "x".repeat(4000) }),
+        agentName: "Codex",
+        locale: "en",
+        settledOutcome: "accepted",
+      },
+    });
+    wrappers.push(wrapper);
+    await flushPromises();
+    const toggle = wrapper.get('[data-test="thread-interaction-submitted-toggle"]').element as HTMLElement;
+    toggle.focus();
+    expect(document.activeElement).toBe(toggle);
+    toggle.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    expect(wrapper.get('[data-test="thread-interaction-submitted-toggle"]').attributes("aria-expanded")).toBe("true");
+    // Focus stays on the toggle (not stolen into the expanded region), so
+    // pressing it again collapses right away; the region stays Tab-reachable.
+    expect(document.activeElement).toBe(toggle);
+    expect((wrapper.get('[data-test="thread-interaction-submitted-full"]').element as HTMLElement).tabIndex).toBe(0);
+    restore();
   });
 
   it("renders a settled receipt without a dialog and collapses it in place", async () => {
