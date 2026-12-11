@@ -177,10 +177,7 @@ const heatMax = computed(() => Math.max(1, ...daily.value.map((row) => row.total
  */
 const heatWeeks = computed(() => {
   const byDay = new Map(daily.value.map((row) => [row.day, row]));
-  const todayKey = history.value?.todayKey && /^\d{4}-\d{2}-\d{2}$/.test(history.value.todayKey)
-    ? history.value.todayKey
-    : dayKey(Date.now());
-  const today = dayNumber(todayKey);
+  const today = dayNumber(todayKey.value);
   const end = today + ((6 - new Date(today).getUTCDay()) * 86_400_000);
   const startWeekDay = end - ((new Date(end).getUTCDay()) * 86_400_000) - 25 * 7 * 86_400_000;
   const weeks: Array<Array<{ day: string; row?: UsageDay; future: boolean }>> = [];
