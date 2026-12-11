@@ -26,6 +26,8 @@ import {
 import {
   DEFAULT_DESKTOP_STREAM_QUALITY,
   desktopStreamFrameBudgetBytes,
+  desktopStreamWireBudgetBytes,
+  desktopStreamWireBytesPerSecond,
   desktopStreamProfile,
 } from "./profile.js";
 
@@ -62,12 +64,16 @@ interface StreamSession {
   mode: DesktopStreamMode;
   profile: DesktopStreamProfile;
   budgetBytes: number;
+  /** Wire budget (base64 + envelope) the relay actually carries per frame. */
+  wireBudgetBytes: number;
   source: FrameSource | null;
   latest: { seq: number; frame: Buffer; capturedAt: string } | null;
   latestStill: { frame: Buffer; capturedAt: string } | null;
   seq: number;
   lastServedSeq: number;
+  stillSeq: number;
   dropped: number;
+  droppedStills: number;
   lastStillAt: number;
   closed: boolean;
 }
@@ -105,6 +111,8 @@ const statusRpc = defineRpc(
     mode: s.enum("encoded", "screenshots", "none"),
     profile: profileSchema,
     frameBudgetBytes: s.number().int().min(0),
+    wireBudgetBytes: s.number().int().min(0),
+    wireBytesPerSecond: s.number().int().min(0),
     transports: s.array(s.enum("direct", "relay", "screenshots")).max(3),
     leaseRequired: s.boolean(),
     screenshotIntervalMs: s.number().int().min(0),
@@ -121,6 +129,8 @@ const openRpc = defineRpc(
     codec: s.string(),
     profile: profileSchema,
     frameBudgetBytes: s.number().int().min(0),
+    wireBudgetBytes: s.number().int().min(0),
+    wireBytesPerSecond: s.number().int().min(0),
     transports: s.array(s.enum("direct", "relay", "screenshots")).max(3),
     degraded: s.boolean(),
     degradedReason: s.string().optional(),
@@ -134,6 +144,7 @@ const frameRpc = defineRpc(
   s.object({
     seq: s.number().int().min(0),
     contentType: s.string(),
+    /** Empty when `reused` is true — the picture did not change, send no bytes. */
     dataBase64: s.string(),
     bytes: s.number().int().min(0),
     capturedAt: s.string(),
@@ -148,11 +159,14 @@ const screenshotRpc = defineRpc(
   "desktop-stream",
   s.object({ instanceId: instanceIdField, streamId: s.string().min(1).max(200) }),
   s.object({
+    seq: s.number().int().min(0),
     contentType: s.string(),
+    /** Empty when `reused` is true — an identical still ships no bytes. */
     dataBase64: s.string(),
     bytes: s.number().int().min(0),
     capturedAt: s.string(),
     reused: s.boolean(),
+    droppedStills: s.number().int().min(0),
   }),
 );
 
@@ -250,6 +264,8 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       mode,
       profile: baseProfile,
       frameBudgetBytes: desktopStreamFrameBudgetBytes(baseProfile),
+      wireBudgetBytes: desktopStreamWireBudgetBytes(baseProfile),
+      wireBytesPerSecond: desktopStreamWireBytesPerSecond(baseProfile),
       transports: [...DESKTOP_STREAM_TRANSPORTS],
       leaseRequired: options.requireLease !== false,
       screenshotIntervalMs: DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
@@ -274,12 +290,15 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       mode: "encoded",
       profile,
       budgetBytes: desktopStreamFrameBudgetBytes(profile),
+      wireBudgetBytes: desktopStreamWireBudgetBytes(profile),
       source: null,
       latest: null,
       latestStill: null,
       seq: 0,
       lastServedSeq: 0,
+      stillSeq: 0,
       dropped: 0,
+      droppedStills: 0,
       lastStillAt: 0,
       closed: false,
     };
@@ -292,6 +311,8 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
       codec: DESKTOP_STREAM_CODEC,
       profile,
       frameBudgetBytes: session.budgetBytes,
+      wireBudgetBytes: session.wireBudgetBytes,
+      wireBytesPerSecond: desktopStreamWireBytesPerSecond(profile),
       transports: [...DESKTOP_STREAM_TRANSPORTS],
       degraded: false,
     };
@@ -304,11 +325,13 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
     if (!latest) throw new RpcError("stream-frame-unavailable", "the encoder has not produced a frame yet");
     const reused = latest.seq === session.lastServedSeq;
     session.lastServedSeq = latest.seq;
+    // A static picture is answered without bytes: re-sending the same JPEG
+    // every poll is what turned a still screen into 375 KB/s of base64.
     return {
       seq: latest.seq,
       contentType: DESKTOP_STREAM_CODEC,
-      dataBase64: latest.frame.toString("base64"),
-      bytes: latest.frame.length,
+      dataBase64: reused ? "" : latest.frame.toString("base64"),
+      bytes: reused ? 0 : latest.frame.length,
       capturedAt: latest.capturedAt,
       reused,
       dropped: session.dropped,
@@ -320,23 +343,40 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
     const session = sessionFor(input.streamId);
     const at = now();
     if (session.latestStill && at - session.lastStillAt < DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS) {
+      const stillSeq = session.stillSeq;
       return {
+        seq: stillSeq,
         contentType: DESKTOP_STREAM_CODEC,
-        dataBase64: session.latestStill.frame.toString("base64"),
-        bytes: session.latestStill.frame.length,
+        dataBase64: "",
+        bytes: 0,
         capturedAt: session.latestStill.capturedAt,
         reused: true,
+        droppedStills: session.droppedStills,
       };
     }
     const still = await captureStill(support, session.profile);
+    // The still path obeys the same wire budget as the live path. An oversize
+    // still is rejected (and counted) instead of shipped whole.
+    if (still.length > session.budgetBytes) {
+      session.droppedStills += 1;
+      session.lastStillAt = at;
+      throw new RpcError(
+        "stream-frame-unavailable",
+        `still frame of ${still.length} bytes exceeds the ${session.budgetBytes}-byte budget`,
+      );
+    }
     session.lastStillAt = at;
+    session.stillSeq += 1;
+    const identical = session.latestStill?.frame.equals(still) ?? false;
     session.latestStill = { frame: still, capturedAt: new Date(at).toISOString() };
     return {
+      seq: session.stillSeq,
       contentType: DESKTOP_STREAM_CODEC,
-      dataBase64: still.toString("base64"),
-      bytes: still.length,
-      capturedAt: new Date(at).toISOString(),
-      reused: false,
+      dataBase64: identical ? "" : still.toString("base64"),
+      bytes: identical ? 0 : still.length,
+      capturedAt: session.latestStill.capturedAt,
+      reused: identical,
+      droppedStills: session.droppedStills,
     };
   });
 

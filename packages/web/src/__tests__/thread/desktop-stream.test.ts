@@ -41,6 +41,7 @@ vi.mock("../../lib/desktop-client", () => ({
 }));
 
 import ThreadDesktop from "../../thread/ThreadDesktop.vue";
+import DesktopStreamView from "../../thread/DesktopStreamView.vue";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
 import {
@@ -49,6 +50,8 @@ import {
   runDesktopLadder,
   type DesktopStreamProfile,
 } from "../../lib/desktop-stream";
+import { desktopEntryDecision } from "../../lib/desktop-entry";
+import { loadDesktopEntry, resetDesktopEntryCache } from "../../lib/desktop-stream-capability";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
@@ -122,6 +125,52 @@ function streamHandlers(overrides: Record<string, unknown> = {}) {
 }
 
 describe("desktop stream transport ladder", () => {
+  it("waits for the lease before opening, then opens exactly once", async () => {
+    let resolveLease: ((ready: boolean) => void) | null = null;
+    const leaseReady = vi.fn(
+      () => new Promise<boolean>((resolve) => { resolveLease = resolve; }),
+    );
+    const { wrapper } = await mountStreamOnly(leaseReady);
+    await flushPromises();
+    // Nothing opened yet: the lease acquire is still in flight.
+    expect(wrapper.find('[data-test="desktop-stream-frame"]').exists()).toBe(false);
+    resolveLease!(true);
+    await flushPromises();
+    await flushPromises();
+    expect(wrapper.find('[data-test="desktop-stream-frame"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("direct");
+    expect(leaseReady).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("retries exactly once when the lease was still acquiring at the first ask", async () => {
+    let opens = 0;
+    const fake = fakeClient({
+      "desktop.open": () => { throw new Error("rfb must not open"); },
+      "desktop.close": () => ({ ok: true }),
+      ...streamHandlers({
+        "plugin.desktop_stream.open": () => {
+          opens += 1;
+          if (opens === 1) throw Object.assign(new Error("open a remote-control lease first"), { code: "stream-lease-required" });
+          return {
+            streamId: "ds_1", mode: "encoded", codec: "image/jpeg", profile,
+            frameBudgetBytes: 12_500, wireBudgetBytes: 12_500, wireBytesPerSecond: 187_500,
+            transports: ["direct", "relay", "screenshots"], degraded: false,
+          };
+        },
+      }),
+    }, { config: async () => ({ hostMode: "local" as const }) });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(DesktopStreamView, {
+      props: { store, scope, active: true, leaseReady: async () => true },
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(opens).toBe(2);
+    expect(wrapper.find('[data-test="desktop-stream-frame"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
   it("uses the direct path and never touches the relay when it works", async () => {
     const direct = vi.fn(async () => "ok");
     const relay = vi.fn(async () => "ok");
@@ -176,6 +225,43 @@ describe("desktop stream transport ladder", () => {
     expect(desktopFrameIntervalMs({ ...profile, maxFps: 1 })).toBe(1_000);
   });
 });
+
+async function mountStreamOnly(
+  leaseReady: () => Promise<boolean> = async () => true,
+  overrides: Record<string, unknown> = {},
+  hostMode: "local" | "relay" = "local",
+) {
+  let opens = 0;
+  const fake = fakeClient({
+    "desktop.open": () => { throw new Error("rfb must not open"); },
+    "desktop.close": () => ({ ok: true }),
+    ...streamHandlers({
+      "plugin.desktop_stream.open": () => {
+        opens += 1;
+        return {
+          streamId: "ds_1",
+          mode: "encoded",
+          codec: "image/jpeg",
+          profile,
+          frameBudgetBytes: 12_500,
+          wireBudgetBytes: 12_500,
+          wireBytesPerSecond: 187_500,
+          transports: ["direct", "relay", "screenshots"],
+          degraded: false,
+        };
+      },
+      ...overrides,
+    }),
+  }, { config: async () => ({ hostMode }) });
+  const store = createThreadEngine(fake.client);
+  // Mount the stream view directly so the injected leaseReady is the waiter.
+  const wrapper = mount(DesktopStreamView, {
+    props: { store, scope, active: true, leaseReady },
+  });
+  await flushPromises();
+  await flushPromises();
+  return { fake, wrapper, opens: () => opens };
+}
 
 describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () => {
   async function mountDesktop(handlers = streamHandlers(), hostMode: "local" | "relay" = "local") {
@@ -245,6 +331,27 @@ describe("ThreadDesktop uses the encoded stream, not the RFB byte bridge", () =>
   });
 });
 
+describe("shared desktop entry decision", () => {
+  it("keeps the entry on a machine that cannot capture (legacy), hides it when the plugin is off", async () => {
+    resetDesktopEntryCache();
+    const cannotCapture = async () => ({
+      ...status,
+      available: false,
+      capture: { supported: false, reason: "macOS capture needs ScreenCaptureKit" },
+    });
+    const legacy = await loadDesktopEntry(async () => cannotCapture(), "i-mac");
+    expect(legacy.mode).toBe("legacy");
+    expect(desktopEntryDecision({ available: false, encoderPresent: false, encoderError: "ffmpeg missing" }).mode).toBe("legacy");
+    expect(desktopEntryDecision({ available: true }).mode).toBe("stream");
+
+    resetDesktopEntryCache();
+    const missing = await loadDesktopEntry(async () => {
+      throw Object.assign(new Error("unknown-rpc: plugin.desktop_stream.status"), { code: "unknown-rpc" });
+    }, "i-off");
+    expect(missing.mode).toBe("none");
+  });
+});
+
 describe("desktop entry gating", () => {
   async function mountShell(handlers: Record<string, unknown>) {
     const fake = fakeClient({
@@ -273,6 +380,19 @@ describe("desktop entry gating", () => {
       },
     });
     expect(wrapper.find('[data-test="workbench-more-menu"] [data-test="workbench-tool-desktop"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps the desktop entry on a machine that cannot capture, straight to the legacy tunnel", async () => {
+    const wrapper = await mountShell({
+      "plugin.desktop_stream.status": () => ({
+        ...status,
+        available: false,
+        platform: "darwin",
+        capture: { supported: false, reason: "macOS capture needs ScreenCaptureKit; the legacy RFB path stays available there" },
+      }),
+    });
+    expect(wrapper.find('[data-test="workbench-more-menu"] [data-test="workbench-tool-desktop"]').exists()).toBe(true);
     wrapper.unmount();
   });
 

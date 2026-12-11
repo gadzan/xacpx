@@ -24,6 +24,8 @@ import MobileSheet from "./MobileSheet.vue";
 import TopicSwitcher from "./TopicSwitcher.vue";
 import UsageBody from "./UsageBody.vue";
 import type { UsageSource } from "./usage-state";
+import { loadDesktopEntry, desktopEntryVisible } from "../lib/desktop-stream-capability";
+import type { DesktopEntryDecision } from "../lib/desktop-entry";
 
 const props = defineProps<{
   store: ThreadEngine;
@@ -143,6 +145,23 @@ watch(() => props.thread?.id, () => {
 });
 const context = computed(() => ({ scope: props.scope, thread: props.thread ?? undefined }));
 
+/** Whether this instance offers a desktop at all (stream, or the legacy tunnel). */
+const desktopEntry = ref<DesktopEntryDecision | null>(null);
+watch(
+  () => props.scope.instanceId,
+  async (instanceId) => {
+    if (!instanceId) {
+      desktopEntry.value = null;
+      return;
+    }
+    const decision = await loadDesktopEntry((name, input) => props.store.rpc(name, input), instanceId);
+    if (instanceId !== props.scope.instanceId) return;
+    desktopEntry.value = decision;
+  },
+  { immediate: true },
+);
+const desktopVisible = computed(() => desktopEntryVisible(desktopEntry.value));
+
 interface Row {
   testId: string;
   label: string;
@@ -162,7 +181,7 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
       { testId: "thread-trace-open", label: t("traceDetail"), icon: Activity, run: conversation("trace") },
       { testId: "workbench-files-toggle", label: t("showFiles"), icon: FolderTree, run: workbench("files") },
       { testId: "workbench-tool-terminal", label: zh.value ? "终端" : "Terminal", icon: TerminalSquare, run: workbench("terminal") },
-      { testId: "workbench-tool-desktop", label: zh.value ? "桌面" : "Desktop", icon: Monitor, run: workbench("desktop") },
+      { testId: "workbench-tool-desktop", label: zh.value ? "桌面" : "Desktop", icon: Monitor, run: workbench("desktop"), show: desktopVisible.value },
       { testId: "workbench-sidebar-toggle", label: zh.value ? "全部会话" : "All conversations", icon: List, run: workbench("sessions") },
       { testId: "workbench-command-open", label: zh.value ? "快速跳转" : "Quick jump", icon: Search, run: workbench("search") },
       { testId: "workbench-inbox-open", label: zh.value ? "待你处理" : "Needs you", icon: Inbox, run: workbench("inbox"), badge: props.inboxCount },

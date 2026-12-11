@@ -45,7 +45,8 @@ import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
 import { applyPwaUpdate, pwaUpdateReady } from "../lib/pwa-update";
-import { loadDesktopStreamCapability } from "../lib/desktop-stream-capability";
+import { loadDesktopEntry, desktopEntryVisible } from "../lib/desktop-stream-capability";
+import type { DesktopEntryDecision } from "../lib/desktop-entry";
 import ConnectionBadge from "../components/ConnectionBadge.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
@@ -275,23 +276,23 @@ let touchStartY = 0;
 const activeScope = computed(() => panes.value[focused.value] ?? null);
 const slots = useSlots();
 /** Whether this instance can actually produce a desktop picture right now. */
-const desktopStreamAvailable = ref(true);
+const desktopStreamDecision = ref<DesktopEntryDecision | null>(null);
 /** A desktop panel is only offered when this conversation (or a host slot) can
  *  actually show one — the menu never lists a control that would do nothing. */
-const desktopAvailable = computed(() => (Boolean(activeScope.value) || Boolean(slots.desktop)) && desktopStreamAvailable.value);
+const desktopAvailable = computed(() => (Boolean(activeScope.value) || Boolean(slots.desktop)) && desktopEntryVisible(desktopStreamDecision.value));
 
-// Only an explicit "this machine cannot stream" answer hides the desktop entry;
-// a probe that could not answer leaves it in place, because then we cannot tell.
+// One shared probe decides for the menu and the mobile sheet alike: `none`
+// hides the entry on both, `legacy` keeps it (and goes straight to the tunnel).
 watch(
   () => activeScope.value?.instanceId,
   async (instanceId) => {
     if (!instanceId) {
-      desktopStreamAvailable.value = true;
+      desktopStreamDecision.value = null;
       return;
     }
-    const capability = await loadDesktopStreamCapability((name, input) => store.rpc(name, input), instanceId);
+    const decision = await loadDesktopEntry((name, input) => store.rpc(name, input), instanceId);
     if (instanceId !== activeScope.value?.instanceId) return;
-    desktopStreamAvailable.value = capability.state !== "unavailable";
+    desktopStreamDecision.value = decision;
   },
   { immediate: true },
 );

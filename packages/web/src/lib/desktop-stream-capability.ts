@@ -1,65 +1,76 @@
+import {
+  desktopEntryDecision,
+  desktopEntryDecisionFromError,
+  type DesktopEntryDecision,
+} from "./desktop-entry";
 import type { DesktopStreamStatus } from "./desktop-stream";
 
 /**
- * Whether this instance can show a desktop at all.
+ * Shared "can this instance show a desktop, and how" probe used by both the
+ * desktop menu (`WorkbenchShell`) and the mobile details sheet
+ * (`MobileSessionDetailsSheet`, via `ThreadPane`).
  *
- * A workbench must not offer a desktop button that cannot open: the entry is
- * hidden when the instance answers that host-side capture is unavailable, and
- * only a silent/unknown answer (transport hiccup) leaves the entry in place,
- * because then we genuinely cannot tell.
+ * The cache is per instance for the session, so the two surfaces never disagree
+ * within one visit; concurrent probes share one in-flight answer. A fresh probe
+ * happens after `forgetDesktopEntry` (a retry) or a test reset.
  */
-export type DesktopStreamCapability =
-  | { state: "available"; status: DesktopStreamStatus }
-  | { state: "unavailable"; reason: string }
-  | { state: "unknown" };
 
 type Rpc = (name: string, input: unknown) => Promise<unknown>;
 
-const CAPABILITY_TTL_MS = 30_000;
-const cache = new Map<string, { at: number; capability: DesktopStreamCapability }>();
+const cache = new Map<string, DesktopEntryDecision>();
+const inFlight = new Map<string, Promise<DesktopEntryDecision>>();
 
-export function resetDesktopStreamCapabilityCache(): void {
+export function resetDesktopEntryCache(): void {
   cache.clear();
+  inFlight.clear();
 }
 
-function unavailableCodes(code: string): boolean {
-  return code === "unknown-rpc" || code === "method-not-found" || code === "invalid-rpc-name";
+export function forgetDesktopEntry(instanceId: string): void {
+  cache.delete(instanceId);
 }
 
 function errorCode(error: unknown): string {
   if (error && typeof error === "object") {
     const code = (error as { code?: unknown }).code;
-    if (typeof code === "string") return code.toLowerCase().replace(/_/g, "-");
+    if (typeof code === "string" && code.trim()) return code;
   }
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return (/^\s*([a-z][a-z0-9_.-]*)\s*:/.exec(message)?.[1] ?? "").toLowerCase();
 }
 
-export async function loadDesktopStreamCapability(
+export async function loadDesktopEntry(
   rpc: Rpc,
   instanceId: string,
-  now = Date.now(),
-): Promise<DesktopStreamCapability> {
+): Promise<DesktopEntryDecision> {
   const cached = cache.get(instanceId);
-  if (cached && now - cached.at < CAPABILITY_TTL_MS) return cached.capability;
-  let capability: DesktopStreamCapability;
-  try {
-    const status = await rpc("plugin.desktop_stream.status", { instanceId }) as DesktopStreamStatus;
-    capability = status?.available === true
-      ? { state: "available", status }
-      : {
-          state: "unavailable",
-          reason: status?.capture?.supported === false
-            ? status.capture.reason ?? "screen capture is not supported on that machine"
-            : status?.encoder?.present === false
-              ? status.encoder.error ?? "the encoder (ffmpeg) is missing on that machine"
-              : "desktop streaming is off on that machine",
-        };
-  } catch (error) {
-    capability = unavailableCodes(errorCode(error))
-      ? { state: "unavailable", reason: "the desktop stream plugin is not enabled on that instance" }
-      : { state: "unknown" };
-  }
-  cache.set(instanceId, { at: now, capability });
-  return capability;
+  if (cached) return cached;
+  const pending = inFlight.get(instanceId);
+  if (pending) return pending;
+  const work = (async (): Promise<DesktopEntryDecision> => {
+    try {
+      const status = await rpc("plugin.desktop_stream.status", { instanceId }) as DesktopStreamStatus | undefined;
+      if (!status || typeof status !== "object") {
+        return { mode: "none", unknown: true, reason: "invalid desktop stream status" };
+      }
+      return desktopEntryDecision({
+        available: status.available === true,
+        captureSupported: status.capture?.supported,
+        captureReason: status.capture?.reason,
+        encoderPresent: status.encoder?.present,
+        encoderError: status.encoder?.error,
+      });
+    } catch (error) {
+      return desktopEntryDecisionFromError(errorCode(error));
+    }
+  })();
+  inFlight.set(instanceId, work);
+  const decision = await work;
+  inFlight.delete(instanceId);
+  cache.set(instanceId, decision);
+  return decision;
+}
+
+/** True when the entry should be offered at all (stream or legacy). */
+export function desktopEntryVisible(decision: DesktopEntryDecision | null | undefined): boolean {
+  return Boolean(decision) && decision!.mode !== "none";
 }

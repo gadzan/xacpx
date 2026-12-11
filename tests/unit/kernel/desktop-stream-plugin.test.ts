@@ -23,6 +23,8 @@ import {
 } from "../../../src/kernel/plugins/wave27-desktop-stream/capture.js";
 import {
   desktopStreamFrameBudgetBytes,
+  desktopStreamWireBudgetBytes,
+  desktopStreamWireBytesPerSecond,
   desktopStreamProfile,
   desktopStreamStillProfile,
 } from "../../../src/kernel/plugins/wave27-desktop-stream/profile.js";
@@ -199,8 +201,73 @@ describe("desktop stream profiles", () => {
   it("derives a per-frame byte budget from the bitrate cap", () => {
     const profile = desktopStreamProfile();
     const budget = desktopStreamFrameBudgetBytes(profile);
-    expect(budget).toBeGreaterThan(16_000);
-    expect(budget).toBeLessThanOrEqual(DESKTOP_STREAM_HARD_CAPS.maxFrameBytes);
+    expect(budget).toBeGreaterThan(0);
+    // The budget is binary bytes; the wire (base64 + envelope) is what the
+    // relay really carries, and it must stay inside the nominal bitrate.
+    expect(desktopStreamWireBytesPerSecond(profile)).toBe(187_500);
+    const wire = desktopStreamWireBudgetBytes(profile);
+    expect(wire).toBe(12_500);
+    expect(wire * profile.maxFps).toBeLessThanOrEqual(187_500);
+    expect(Math.ceil(budget * 4 / 3) + 256).toBeLessThanOrEqual(wire);
+  });
+
+  it("keeps a static picture off the wire: a reused frame carries no bytes", async () => {
+    const h = harness();
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+    const first = jpeg(4_096, 0x61);
+    h.source.push(first);
+    await tick();
+    const a = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+      dataBase64: string;
+      reused: boolean;
+      bytes: number;
+    };
+    expect(a.reused).toBe(false);
+    expect(a.dataBase64.length).toBeGreaterThan(0);
+    const b = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+      dataBase64: string;
+      reused: boolean;
+      bytes: number;
+    };
+    expect(b.reused).toBe(true);
+    expect(b.dataBase64).toBe("");
+    expect(b.bytes).toBe(0);
+  });
+
+  it("refuses a still that exceeds the frame budget instead of shipping it whole", async () => {
+    const h = harness({ stills: jpeg(500_000, 0x77) });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as {
+      streamId: string;
+      frameBudgetBytes: number;
+    };
+    expect(opened.frameBudgetBytes).toBeLessThan(500_000);
+    await expect(h.dispatch("plugin.desktop_stream.screenshot", { instanceId: "i1", streamId: opened.streamId }))
+      .rejects.toMatchObject({ code: "stream-frame-unavailable" });
+  });
+
+  it("does not resend an identical still", async () => {
+    const same = jpeg(2_048, 0x55);
+    const h = harness({ stills: same });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+    const first = await h.dispatch("plugin.desktop_stream.screenshot", { instanceId: "i1", streamId: opened.streamId }) as {
+      dataBase64: string;
+      reused: boolean;
+      seq: number;
+    };
+    expect(first.reused).toBe(false);
+    expect(first.dataBase64.length).toBeGreaterThan(0);
+    h.now.value += DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS + 1;
+    const second = await h.dispatch("plugin.desktop_stream.screenshot", { instanceId: "i1", streamId: opened.streamId }) as {
+      dataBase64: string;
+      reused: boolean;
+      seq: number;
+    };
+    expect(second.reused).toBe(true);
+    expect(second.dataBase64).toBe("");
+    expect(second.seq).toBeGreaterThan(first.seq);
   });
 });
 

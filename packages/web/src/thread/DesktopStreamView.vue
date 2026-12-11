@@ -16,7 +16,7 @@ import {
   type DesktopStillFrame,
   type DesktopTransport,
 } from "../lib/desktop-stream";
-import { loadDesktopStreamCapability } from "../lib/desktop-stream-capability";
+import { loadDesktopEntry } from "../lib/desktop-stream-capability";
 
 /**
  * The default desktop picture: the instance encodes its own screen and this view
@@ -33,6 +33,8 @@ const props = withDefaults(defineProps<{
   scope: ThreadScope;
   active?: boolean;
   locale?: ThreadLocale | string;
+  /** Resolves once the remote-control lease is held on the parent. */
+  leaseReady?: () => Promise<boolean>;
 }>(), { active: true });
 
 const phase = ref<"idle" | "opening" | "live" | "degraded" | "error">("idle");
@@ -45,6 +47,8 @@ const degradedReason = ref("");
 const framesSeen = ref(0);
 const dropped = ref(0);
 const legacyAvailable = ref(false);
+/** Still-frame cadence reported by the host (`screenshotIntervalMs`). */
+const stillIntervalMs = ref(1_000);
 
 const emit = defineEmits<{ legacy: [] }>();
 
@@ -113,7 +117,7 @@ function startPump(): void {
   stopPump();
   const degraded = phase.value === "degraded";
   const interval = degraded
-    ? Math.max(500, capability.value?.screenshotIntervalMs ?? 1_000)
+    ? Math.max(500, stillIntervalMs.value)
     : desktopFrameIntervalMs(profile.value ?? { quality: "relay", maxBitrateKbps: 1_500, maxFps: 15, maxEdge: 1_280 });
   pumpTimer = setInterval(() => { void pumpTick(degraded); }, interval);
 }
@@ -142,6 +146,53 @@ async function hostMode(): Promise<"local" | "relay" | "unknown"> {
   }
 }
 
+function reasonFrom(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isLeaseRequired(error: unknown): boolean {
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") return code.toLowerCase() === "stream-lease-required";
+  }
+  return /stream-lease-required/.test(reasonFrom(error));
+}
+
+async function awaitLease(epoch: number): Promise<boolean> {
+  if (!props.leaseReady) return true;
+  try {
+    const ready = await props.leaseReady();
+    return ready && epoch === instanceEpoch;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Open the encoded stream, waiting on the lease first and retrying exactly once
+ * if the lease was still being acquired when the first ask went out. Never a loop:
+ * a lease that never lands is an error the reader can retry by hand.
+ */
+async function openStream(epoch: number): Promise<DesktopStreamOpen> {
+  if (!(await awaitLease(epoch))) throw new Error("lease not acquired");
+  if (epoch !== instanceEpoch) throw new Error("desktop stream superseded");
+  try {
+    return await props.store.rpc<DesktopStreamOpen>("plugin.desktop_stream.open", { instanceId: props.scope.instanceId });
+  } catch (error) {
+    if (!isLeaseRequired(error)) throw error;
+    if (!(await awaitLease(epoch))) throw error;
+    return props.store.rpc<DesktopStreamOpen>("plugin.desktop_stream.open", { instanceId: props.scope.instanceId });
+  }
+}
+
+async function fetchStatus(): Promise<DesktopStreamStatus | null> {
+  try {
+    return await props.store.rpc<DesktopStreamStatus>("plugin.desktop_stream.status", { instanceId: props.scope.instanceId });
+  } catch {
+    return null;
+  }
+}
+
 async function start(): Promise<void> {
   if (!props.active) return;
   const epoch = ++instanceEpoch;
@@ -155,29 +206,37 @@ async function start(): Promise<void> {
   await closeStream();
   if (epoch !== instanceEpoch) return;
 
-  const loaded = await loadDesktopStreamCapability(
-    (name, input) => props.store.rpc(name, input),
-    props.scope.instanceId,
-  );
+  // A cached "no" must not decide this panel: status is asked fresh here, the
+  // entry decision (cached) only gates whether the menu shows the desktop at all.
+  const fresh = await fetchStatus();
   if (epoch !== instanceEpoch) return;
-  legacyAvailable.value = loaded.state !== "available";
-  if (loaded.state === "unavailable") {
-    // The machine cannot capture or encode: say so and keep the legacy door open.
+  if (!fresh) {
+    // Status unreachable: ask the shared entry probe, which classifies the error.
+    const decision = await loadDesktopEntry((name, input) => props.store.rpc(name, input), props.scope.instanceId);
+    if (epoch !== instanceEpoch) return;
+    legacyAvailable.value = decision.mode === "legacy";
     phase.value = "error";
-    reason.value = loaded.reason;
+    reason.value = decision.reason ?? tr("The desktop stream is unreachable right now.", "暂时联系不上桌面流服务。");
     return;
   }
-  if (loaded.state === "unknown") {
+  stillIntervalMs.value = fresh.screenshotIntervalMs;
+  capability.value = fresh;
+  if (fresh.available !== true) {
+    legacyAvailable.value = true;
     phase.value = "error";
-    reason.value = tr("The desktop stream is unreachable right now.", "暂时联系不上桌面流服务。");
+    reason.value = fresh.capture?.supported === false
+      ? fresh.capture.reason ?? tr("This machine cannot capture its screen; the legacy RFB tunnel is still available.", "这台机器无法采集屏幕；旧版 RFB 直通仍可用。")
+      : fresh.encoder?.present === false
+        ? fresh.encoder.error ?? tr("This machine has no encoder; the legacy RFB tunnel is still available.", "这台机器没有编码器；旧版 RFB 直通仍可用。")
+        : tr("Desktop streaming is off on this machine.", "这台机器没有开启桌面流。");
     return;
   }
-  capability.value = loaded.status;
 
   let opened: DesktopStreamOpen;
   try {
-    opened = await props.store.rpc<DesktopStreamOpen>("plugin.desktop_stream.open", { instanceId: props.scope.instanceId });
+    opened = await openStream(epoch);
   } catch (error) {
+    if (epoch !== instanceEpoch) return;
     fail(error);
     return;
   }

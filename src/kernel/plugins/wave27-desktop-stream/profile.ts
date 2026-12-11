@@ -52,13 +52,38 @@ export function desktopStreamProfile(
 }
 
 /**
- * Bytes one frame may occupy before it is dropped instead of shipped. Derived
- * from the bitrate cap so the bandwidth ceiling holds even when a frame is
- * visually complex and the encoder overshoots the quantiser.
+ * Bytes ON THE WIRE one frame may occupy, base64 and the JSON/RPC envelope
+ * included. The profile's nominal bitrate already means *wire* bytes, so
+ * there is no 1.5x headroom to spend: a viewer polling at the profile's
+ * frame rate cannot exceed the nominal bitrate, whatever the picture does.
+ *
+ * The binary (JPEG) budget the encoder is held to is derived from this:
+ * base64 inflates by 4/3 and the envelope adds a fixed allowance.
+ */
+export function desktopStreamWireBudgetBytes(profile: DesktopStreamProfile): number {
+  const perSecond = (profile.maxBitrateKbps * 1_000) / 8;
+  const perFrame = Math.max(2_048, Math.round(perSecond / Math.max(1, profile.maxFps)));
+  // Never let a single (still) frame claim more than half a second of budget:
+  // a 1 fps still must not be allowed 8x the per-second allowance.
+  return Math.min(Math.round(perSecond / 2), perFrame, DESKTOP_STREAM_HARD_CAPS.maxFrameBytes * 4);
+}
+
+/** Envelope allowance (contentType, seq, timestamps, JSON braces) per frame. */
+export const DESKTOP_STREAM_ENVELOPE_BYTES = 256;
+
+/** Wire bytes per second the ladder actually carries at the profile's rate. */
+export function desktopStreamWireBytesPerSecond(profile: DesktopStreamProfile): number {
+  return Math.round((profile.maxBitrateKbps * 1_000) / 8);
+}
+
+/**
+ * Binary (JPEG) bytes one frame may occupy. The wire budget minus the
+ * envelope, deflated by base64's 4/3, so the total on the wire — base64
+ * included — stays inside the wire budget.
  */
 export function desktopStreamFrameBudgetBytes(profile: DesktopStreamProfile): number {
-  const perFrame = Math.round((profile.maxBitrateKbps * 1_000) / 8 / profile.maxFps);
-  return Math.min(DESKTOP_STREAM_HARD_CAPS.maxFrameBytes, Math.max(16_000, Math.round(perFrame * 1.5)));
+  const wire = desktopStreamWireBudgetBytes(profile);
+  return Math.max(1_536, Math.floor((wire - DESKTOP_STREAM_ENVELOPE_BYTES) * 3 / 4));
 }
 
 /** The still-frame path keeps one frame per second and stays inside one frame budget. */

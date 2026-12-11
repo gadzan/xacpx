@@ -18,7 +18,10 @@ export {
 } from "./ids.js";
 export {
   DEFAULT_DESKTOP_STREAM_QUALITY,
+  DESKTOP_STREAM_ENVELOPE_BYTES,
   desktopStreamFrameBudgetBytes,
+  desktopStreamWireBudgetBytes,
+  desktopStreamWireBytesPerSecond,
   desktopStreamProfile,
   desktopStreamStillProfile,
 } from "./profile.js";

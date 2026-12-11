@@ -5,7 +5,7 @@ import { AlertTriangle, ClipboardCopy, Expand, Gauge, LoaderCircle, Maximize, Mi
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
 import PluginSlot from "./PluginSlot.vue";
 import DesktopStreamView from "./DesktopStreamView.vue";
-import { loadDesktopStreamCapability } from "../lib/desktop-stream-capability";
+import { loadDesktopEntry } from "../lib/desktop-stream-capability";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
@@ -113,6 +113,39 @@ interface RemoteLease {
 
 const remoteCapabilities = ref<RemoteCapabilities | null>(null);
 const remoteLease = ref<RemoteLease | null>(null);
+/** Resolves when the lease acquire in flight lands (or has already landed). */
+let leaseReadyPromise: Promise<boolean> | null = null;
+let leaseReadyResolve: ((ready: boolean) => void) | null = null;
+let leaseReadyValue: boolean | null = null;
+let leaseEpoch = 0;
+
+function armLeaseWait(): void {
+  leaseEpoch += 1;
+  // A child that asked before open() ran is already waiting on this deferred;
+  // reuse it instead of replacing the promise underneath it.
+  if (leaseReadyPromise && leaseReadyResolve) return;
+  leaseReadyValue = null;
+  leaseReadyPromise = new Promise<boolean>((resolve) => { leaseReadyResolve = resolve; });
+}
+
+function settleLeaseWait(ready: boolean): void {
+  leaseReadyValue = ready;
+  leaseReadyResolve?.(ready);
+  leaseReadyResolve = null;
+}
+
+/** Lease readiness for the encoded stream: true once our own acquire landed. */
+async function ensureStreamLease(): Promise<boolean> {
+  if (remoteLease.value?.leaseId || remoteLease.value?.id) return true;
+  if (leaseReadyValue === false) return false;
+  // Nobody armed a wait yet (the stream view mounted before open() ran): arm
+  // one now so open()'s acquire settles this same promise when it lands.
+  if (!leaseReadyPromise) armLeaseWait();
+  if (leaseReadyValue !== null) return leaseReadyValue && Boolean(remoteLease.value?.leaseId || remoteLease.value?.id);
+  const ready = await leaseReadyPromise!;
+  return ready && Boolean(remoteLease.value?.leaseId || remoteLease.value?.id);
+}
+
 const remoteConflict = ref(false);
 const remoteBusy = ref(false);
 const remoteNotice = ref("");
@@ -213,13 +246,18 @@ async function acquireRemoteLease(epoch: number, takeover = false): Promise<bool
   if (epoch !== remoteEpoch) return false;
   if (result?.conflict || result?.inUse) {
     remoteConflict.value = true;
+    settleLeaseWait(false);
     return false;
   }
   const lease = result?.lease ?? result;
-  if (!lease || !(lease.leaseId || lease.id)) return false;
+  if (!lease || !(lease.leaseId || lease.id)) {
+    settleLeaseWait(false);
+    return false;
+  }
   remoteLease.value = lease;
   remoteConflict.value = false;
   startRemoteHeartbeat(epoch);
+  settleLeaseWait(true);
   return true;
 }
 
@@ -239,6 +277,7 @@ async function probeRemoteControl(epoch: number): Promise<boolean> {
     return await acquireRemoteLease(epoch);
   } catch (cause) {
     if (epoch === remoteEpoch) {
+      settleLeaseWait(false);
       if (isLeaseOccupied(cause)) {
         // Keep the probed capabilities/policy so the takeover affordance can show.
         remoteConflict.value = true;
@@ -372,6 +411,7 @@ async function open(): Promise<void> {
   if (!props.active) return;
   const myAttempt = ++attempt;
   const remote = ++remoteEpoch;
+  armLeaseWait();
   remoteCapabilities.value = null;
   remoteLease.value = null;
   remoteConflict.value = false;
@@ -575,12 +615,14 @@ onMounted(() => {
  * so an embed or an old instance never lands on a panel that cannot paint.
  */
 async function boot(): Promise<void> {
-  const capability = await loadDesktopStreamCapability(
+  const decision = await loadDesktopEntry(
     (name, input) => props.store.rpc(name, input),
     props.scope.instanceId,
-  );
-  if (capability.state !== "available") {
-    // The host element only exists in RFB mode; its watcher opens the tunnel.
+  ).catch(() => ({ mode: "stream" as const }));
+  // A machine that cannot encode goes straight to the legacy tunnel; the stream
+  // plugin being off (mode "none") also lands here, because the tunnel is the
+  // only picture left and the parent's own capability probe decides after that.
+  if (decision.mode !== "stream") {
     mode.value = "rfb";
     return;
   }
@@ -610,6 +652,7 @@ onBeforeUnmount(() => {
     :scope="scope"
     :active="active"
     :locale="locale"
+    :lease-ready="ensureStreamLease"
     @legacy="useLegacyRfb"
   />
   <section v-else class="thread-desktop" data-test="thread-desktop">
