@@ -9,7 +9,7 @@ import { PLUGIN_UI_HOST_KEY, PluginUIHost } from "../../thread/plugin-ui";
 import { createThreadEngine, scopeKey } from "../../thread/store";
 import { KIND_ADAPTERS } from "../../thread/kind-adapters";
 import { modalLayers } from "../../lib/mobile-back";
-import { fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import { deferred, fakeClient, makeEvent, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
 
 const scope = { instanceId: "i1", threadId: "t1" };
 const select = (id: string) => `[data-test="${id}"]`;
@@ -243,6 +243,55 @@ describe("mobile session details", () => {
     await flushPromises();
     await flushPromises();
     expect(document.querySelector(select("thread-collab-open"))).toBeNull();
+  });
+
+  it("hides the collaboration entry on instance switch until the new probe settles", async () => {
+    // A has the plugin (entry shown); switching to B must hide it while B's
+    // probe is still in flight — the previous instance's `true` must not
+    // leak into an unconfirmed instance.
+    const gate = deferred<{ envelopes: never[] }>();
+    const thread = makeThread({ id: "t1", title: "Ship", workspaceId: "w1" });
+    const store = await detailStore(thread, {
+      collabList: () => ({
+        // fakeClient handlers are sync-shaped; a returned promise is awaited
+        // by the sheet's probe, which is exactly the pending window.
+        envelopes: [],
+      }) as never,
+    });
+    // Re-wire with a deferred B probe: A answers, B hangs.
+    const fake = fakeClient({
+      "remote.instances.list": () => ({ instances: [makeRuntimeStatus("i1", { name: "A" }), makeRuntimeStatus("i2", { name: "B" })] }),
+      "threads.list": () => ({ items: [thread] }),
+      "workspaces.list": () => ({ workspaces: [] }),
+      "plugin.usage.get": () => ({ usage: null }),
+      "plugin.desktop_stream.status": () => ({ available: false, platform: "linux", capture: { supported: false }, encoder: { present: false } }),
+      "plugin.collab.list": (input) => ((input as { instanceId?: string }).instanceId === "i2" ? gate.promise : { envelopes: [] }),
+    });
+    const liveStore = createThreadEngine(fake.client);
+    liveStore.ensurePane(scope).thread = thread;
+    await liveStore.loadRemoteInstances(true);
+    void store;
+    const wrapper = mount(MobileSessionDetailsSheet, {
+      attachTo: document.body,
+      props: {
+        store: liveStore, scope, thread, adapter: KIND_ADAPTERS[thread.kind],
+        driver: "codex", description: "", members: [], usage: null, usageSource: "none", inboxCount: 0, locale: "en",
+      },
+    });
+    onTestFinished(() => wrapper.unmount());
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector(select("thread-collab-open"))).not.toBeNull();
+
+    await wrapper.setProps({ scope: { instanceId: "i2", threadId: "t1" } });
+    await flushPromises();
+    // B's probe has not settled: the entry must be hidden, not inherited.
+    expect(document.querySelector(select("thread-collab-open"))).toBeNull();
+
+    gate.resolve({ envelopes: [] });
+    await flushPromises();
+    await flushPromises();
+    expect(document.querySelector(select("thread-collab-open"))).not.toBeNull();
   });
 
   it("opens the collaboration drawer from mobile details and returns to the same session", async () => {

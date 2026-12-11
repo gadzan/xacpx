@@ -5,6 +5,7 @@ export type MobileConversationAction = "trace" | "members" | "policy" | "persona
 
 <script setup lang="ts">
 import { computed, ref, watch, type Component } from "vue";
+import { useI18n } from "vue-i18n";
 import type { Thread } from "@ganglion/xacpx-relay-protocol";
 import { Activity, Archive, ArchiveRestore, ArrowLeftRight, ChevronDown, ChevronRight, Columns2, ExternalLink, FileText, FolderGit2, FolderTree, GitBranch, GitFork, GitPullRequest, Inbox, List, MessagesSquare, Monitor, Plus, RotateCcw, Search, Shield, Sparkles, TerminalSquare, Trash2, Users } from "lucide-vue-next";
 import type { BotAvatarConfig } from "../lib/bot-avatar/types";
@@ -56,6 +57,9 @@ const emit = defineEmits<{
 const locale = computed(() => resolveThreadLocale(props.locale));
 const zh = computed(() => locale.value === "zh");
 const t = (key: ThreadTextKey) => threadText(key, locale.value);
+// The collaboration hub title lives in the app catalog (`collab.title`, the
+// drawer heading) rather than the thread-local strings above.
+const { t: appT } = useI18n();
 const title = computed(() => props.thread?.title || props.adapter.fallbackTitle);
 const machine = computed(() => props.store.executionInstanceIdFor(props.scope));
 const agent = computed(() => props.thread?.switchTarget?.agent ?? props.driver ?? props.thread?.executionDriver);
@@ -166,13 +170,23 @@ const desktopVisible = computed(() => desktopEntryVisible(desktopEntry.value));
  *  after `plugin.collab.list` actually answers on this instance (the
  *  drawer's own unavailable signal). A failed probe — plugin disabled,
  *  unknown RPC, or a lost reply — hides the entry instead of opening a
- *  drawer that cannot operate. */
-const collabAvailable = ref(false);
+ *  drawer that cannot operate. Availability is recorded per instance and
+ *  the row only renders for the CURRENT instance's confirmed answer, so
+ *  switching instances hides the entry while the new probe is in flight
+ *  instead of inheriting the previous instance's `true`. Refresh boundary:
+ *  `plugin.changed` carries no instanceId and `plugins.list` is unscoped,
+ *  so there is no trustworthy per-instance disable signal to re-probe from
+ *  — availability refreshes when the details sheet (re)opens on an
+ *  instance. */
+const collabConfirmedFor = ref<string | null>(null);
+const collabAvailable = computed(
+  () => collabConfirmedFor.value !== null && collabConfirmedFor.value === props.scope.instanceId,
+);
 watch(
   () => props.scope.instanceId,
   async (instanceId) => {
     if (!instanceId) {
-      collabAvailable.value = false;
+      collabConfirmedFor.value = null;
       return;
     }
     try {
@@ -183,10 +197,10 @@ watch(
         limit: 1,
       }, { instanceId });
       if (instanceId !== props.scope.instanceId) return;
-      collabAvailable.value = true;
+      collabConfirmedFor.value = instanceId;
     } catch {
       if (instanceId !== props.scope.instanceId) return;
-      collabAvailable.value = false;
+      collabConfirmedFor.value = null;
     }
   },
   { immediate: true },
@@ -224,7 +238,7 @@ const groups = computed((): { id: string; label: string; rows: Row[] }[] => {
       { testId: "thread-persona", label: t("persona"), hint: kind.value === "direct" ? (zh.value ? "人设 · 模型 · 记忆 · 自动化" : "Profile · Model · Memory · Automations") : undefined, icon: Sparkles, run: conversation("persona"), show: capabilities.persona },
       { testId: "thread-worktree", label: t("worktree"), icon: GitBranch, run: conversation("worktree"), show: capabilities.worktree },
       { testId: "thread-roundtable", label: t("collaborationRoundtable"), icon: MessagesSquare, run: conversation("roundtable"), show: capabilities.roundtable && groupEntryVisible.value },
-      { testId: "thread-collab-open", label: zh.value ? "协作中心" : "Collaboration hub", icon: ArrowLeftRight, run: conversation("collab"), show: collabAvailable.value && Boolean(props.thread) },
+      { testId: "thread-collab-open", label: appT("collab.title"), icon: ArrowLeftRight, run: conversation("collab"), show: collabAvailable.value && Boolean(props.thread) },
       { testId: "thread-fork", label: t("forkThread"), icon: GitFork, run: conversation("fork"), show: capabilities.fork },
       { testId: "thread-clear", label: t("clearContext"), icon: RotateCcw, run: conversation("clear") },
       { testId: "thread-archive", label: t(archived.value ? "unarchiveThread" : "archiveThread"), icon: archived.value ? ArchiveRestore : Archive, run: conversation("archive") },
