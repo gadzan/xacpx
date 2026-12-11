@@ -9,6 +9,9 @@ const props = defineProps<{
   interaction: Interaction;
   agentName: string;
   locale?: ThreadLocale | string;
+  /** Kernel-confirmed outcome when the pane keeps this card on screen after
+   *  the interaction leaves `open` (a receipt, not an actionable form). */
+  settledOutcome?: "accepted" | "declined" | "cancelled" | null;
 }>();
 
 const emit = defineEmits<{
@@ -21,6 +24,7 @@ const t = (key: ThreadTextKey) => threadText(key, resolveThreadLocale(props.loca
 const answer = ref("");
 const submitting = ref(false);
 const outcome = ref<"accepted" | "declined" | "cancelled" | "withdrawn" | "gone" | null>(null);
+const settled = computed(() => props.settledOutcome ?? outcome.value);
 const errorCode = ref<string | null>(null);
 const rootEl = ref<HTMLElement | null>(null);
 const cardEl = ref<HTMLElement | null>(null);
@@ -44,9 +48,36 @@ const permissionOutcomes = computed<Array<{ value: string; label: string }>>(() 
   { value: "reject_always", label: t("permissionRejectAlways") },
   { value: "cancel", label: t("permissionCancel") },
 ]);
+/** Kernel-confirmed receipt in the reader's language — the raw outcome code
+ *  (`accepted`, `declined`, …) is internal state, never user copy. */
+/** The reader's own submitted answer, echoed on the receipt card so they can
+ *  see exactly what landed. Permission answers are outcome codes, not copy —
+ *  the outcome label above already says what happened for those. */
+const submittedAnswer = computed(() =>
+  settled.value && typeof props.interaction.answer === "string" ? props.interaction.answer : "",
+);
+const outcomeLabel = computed(() => {
+  if (!settled.value) return "";
+  if (zh.value) {
+    switch (settled.value) {
+      case "accepted": return "已提交";
+      case "declined": return "已拒绝";
+      case "cancelled": return "已取消";
+      case "withdrawn": return "已撤回";
+      case "gone": return "已失效";
+    }
+  }
+  switch (settled.value) {
+    case "accepted": return "Submitted";
+    case "declined": return "Declined";
+    case "cancelled": return "Cancelled";
+    case "withdrawn": return "Withdrawn";
+    case "gone": return "No longer available";
+  }
+});
 
 function requestCancel(): void {
-  if (submitting.value || outcome.value !== null) return;
+  if (submitting.value || settled.value !== null) return;
   submitting.value = true;
   errorCode.value = null;
   emit("cancel");
@@ -182,7 +213,7 @@ defineExpose({ finish, fail });
         </span>
       </header>
       <p class="thread-interaction-prompt">{{ prompt }}</p>
-      <div class="thread-permission-actions">
+      <div v-if="!settled" class="thread-permission-actions">
         <button
           v-for="option in permissionOutcomes"
           :key="option.value"
@@ -190,12 +221,12 @@ defineExpose({ finish, fail });
           class="thread-permission-action"
           :class="{ allow: option.value.startsWith('allow'), reject: option.value.startsWith('reject') }"
           :data-test="`thread-permission-${option.value}`"
-          :disabled="submitting || outcome !== null"
+          :disabled="submitting || settled !== null"
           @click="choosePermission(option.value)"
         >{{ option.label }}</button>
       </div>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
-      <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
+      <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
     </div>
 
     <form
@@ -220,20 +251,22 @@ defineExpose({ finish, fail });
       <p class="thread-interaction-prompt">{{ prompt }}</p>
       <p class="thread-agent">{{ agentName }}</p>
       <textarea
+        v-if="!settled"
         ref="answerEl"
         v-model="answer"
         class="thread-interaction-input"
         data-test="thread-question-answer"
         :aria-label="t('answer')"
-        :disabled="submitting || outcome !== null"
+        :disabled="submitting || settled !== null"
         maxlength="4000"
         rows="1"
         @input="autoGrow"
         @keydown="onAnswerKeydown"
       />
+      <p v-else-if="submittedAnswer" class="thread-interaction-submitted" data-test="thread-interaction-submitted-answer">{{ submittedAnswer }}</p>
       <p v-if="errorCode" class="thread-interaction-error" role="alert" data-test="thread-interaction-error" :title="errorCode">{{ errorLabel }}</p>
-      <p v-else-if="outcome" class="thread-interaction-outcome" data-test="thread-interaction-outcome">{{ outcome }}</p>
-      <div class="thread-question-actions">
+      <p v-else-if="settled" class="thread-interaction-outcome" role="status" data-test="thread-interaction-outcome">{{ outcomeLabel }}</p>
+      <div v-if="!settled" class="thread-question-actions">
         <button type="button" class="thread-interaction-primary" data-test="thread-question-submit" :disabled="submitting || !answer.trim()" @click="submit">
           {{ t('submitAnswer') }}
         </button>
@@ -404,6 +437,14 @@ defineExpose({ finish, fail });
   margin: 0;
   color: var(--fg-muted);
   font-size: 0.75rem;
+}
+.thread-interaction-submitted {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
 }
 @keyframes interaction-pop {
   from { opacity: 0; transform: translateY(8px) scale(0.98); }
