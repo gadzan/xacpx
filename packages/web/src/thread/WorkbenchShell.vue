@@ -49,6 +49,7 @@ import { loadDesktopEntry, desktopEntryVisible } from "../lib/desktop-stream-cap
 import type { DesktopEntryDecision } from "../lib/desktop-entry";
 import ConnectionBadge from "../components/ConnectionBadge.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
+import RemoteControlNotice from "../components/RemoteControlNotice.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
 import ToastHost from "../components/ToastHost.vue";
 import MobileSessionBar from "../components/MobileSessionBar.vue";
@@ -1289,6 +1290,12 @@ onBeforeUnmount(() => {
 
     <main class="workbench-main">
       <MobileConnStrip v-if="!isMobile" :status="connection.status.value" :locale="activeLocale" />
+      <RemoteControlNotice
+        v-if="activeScope?.instanceId"
+        :store="store"
+        :instance-id="activeScope.instanceId"
+        :locale="activeLocale"
+      />
       <header v-if="!isMobile" class="workbench-toolbar">
         <div class="workbench-toolbar-group workbench-toolbar-lead">
           <button
