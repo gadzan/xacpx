@@ -419,13 +419,26 @@ async function open(): Promise<void> {
   const myAttempt = ++attempt;
   const remote = ++remoteEpoch;
   armLeaseWait();
-  remoteCapabilities.value = null;
-  remoteLease.value = null;
-  remoteConflict.value = false;
+  // Reuse our own still-valid lease across mode switches: the kernel
+  // store holds ONE lease per instance, so dropping it here and
+  // re-acquiring (stream -> RFB via useLegacyRfb -> open()) throws
+  // lease-occupied against ourselves, fakes a foreign conflict, and
+  // loses the heartbeat. Only a fresh activation (no lease held)
+  // re-probes/acquires; close() is the sole release path.
+  const ownLease = remoteLease.value && remoteLeaseId() ? remoteLease.value : null;
+  if (!ownLease) {
+    remoteCapabilities.value = null;
+    remoteLease.value = null;
+    remoteConflict.value = false;
+    stopRemoteHeartbeat();
+    void probeRemoteControl(remote);
+  } else {
+    remoteConflict.value = false;
+    if (remoteHeartbeatTimer) startRemoteHeartbeat(remote);
+    settleLeaseWait(true);
+  }
   remoteNotice.value = "";
   disarmTakeover();
-  stopRemoteHeartbeat();
-  void probeRemoteControl(remote);
   // The lease and the policy probe are mode-independent; only the picture path
   // below belongs to the legacy RFB tunnel, which is no longer the default.
   if (mode.value !== "rfb") return;
@@ -546,7 +559,15 @@ async function useLegacyRfb(): Promise<void> {
 async function useEncodedStream(): Promise<void> {
   if (mode.value === "stream") return;
   mode.value = "stream";
-  await close();
+  // Switching pictures must not release our lease: close() would
+  // free it and the stream view's next acquire could collide with
+  // the just-released slot or a foreign holder. Just end the RFB
+  // connection; open() (stream watcher path) reuses the lease.
+  attempt++;
+  const ended = stopConnection();
+  status.value = "idle";
+  if (ended) await closeStream(ended);
+  void open();
 }
 
 function submitCredentials(passwordValue: string, usernameValue?: string): void {
