@@ -461,6 +461,38 @@ describe("desktop stream plugin", () => {
     expect(frame.dropped).toBe(1);
   });
 
+  it("drops the frame when the refit returns an empty buffer", async () => {
+    let refitCalls = 0;
+    const h = harness({
+      refitFrame: async () => {
+        refitCalls += 1;
+        return Buffer.alloc(0);
+      },
+    });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as {
+      streamId: string;
+      frameBudgetBytes: number;
+    };
+    h.source.push(jpeg(opened.frameBudgetBytes + 4_096, 0x50));
+    await tick();
+    await expect(h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }))
+      .rejects.toMatchObject({ code: "stream-frame-unavailable" });
+
+    const good = jpeg(4_096, 0x60);
+    h.source.push(good);
+    await tick();
+    const frame = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as {
+      seq: number;
+      bytes: number;
+      dropped: number;
+    };
+    expect(refitCalls).toBe(1);
+    expect(frame.seq).toBe(1);
+    expect(frame.bytes).toBe(good.length);
+    expect(frame.dropped).toBe(1);
+  });
+
   it("throttles the degraded still path to one frame a second", async () => {
     const h = harness();
     await acquireLease(h);

@@ -226,7 +226,7 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
           // Over budget: try one smaller re-encode before dropping.
           const refitted = await refitFrame(frame, session.budgetBytes).catch(() => null);
           if (session.closed) return;
-          if (!refitted || refitted.length > session.budgetBytes) {
+          if (!refitted || refitted.length === 0 || refitted.length > session.budgetBytes) {
             session.dropped += 1;
             continue;
           }
