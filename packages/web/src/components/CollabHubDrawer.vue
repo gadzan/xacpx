@@ -120,34 +120,36 @@ function isProvenUndelivered(reason: unknown): boolean {
 
 /** Merge one fan-out round into drawer state (shared by delegate, handoff
  *  and reviewLoop; `message` mode is a single broadcast RPC and keeps its
- *  own path). Proven failures stay selected with the text kept, so pressing
- *  Send again retries just those; unconfirmed peers are named, unselected,
- *  and the text is kept for the user's own re-check. Returns false when
- *  every target failed — the caller then rethrows the first rejection so
- *  the generic error alert (and the untouched selection) stays the honest
- *  surface for an all-failed round. */
+ *  own path). Every non-clean round goes through here — there is no
+ *  all-failed escape hatch:
+ *  - proven-undelivered peers stay selected with the text kept, so pressing
+ *    Send again retries just those;
+ *  - unconfirmed peers are named and never auto-selected; when nothing is
+ *    proven (mixed or all-unconfirmed), the selection is cleared and Send
+ *    stays disabled (canSubmit needs a selection) until the user re-checks
+ *    a peer by hand after looking at Activity;
+ *  - an all-proven-failed round keeps every peer selected for retry.
+ *  The summary always reports the real counts (see the template). */
 function mergeFanOutFailure(
   peerThreadIds: string[],
   results: PromiseSettledResult<unknown>[],
-): boolean {
-  const failedIndexes = peerThreadIds.map((_, index) => index).filter((index) => results[index]?.status === "rejected");
-  if (failedIndexes.length === 0) {
+): void {
+  const provenIds: string[] = [];
+  const unconfirmedIds: string[] = [];
+  peerThreadIds.forEach((id, index) => {
+    const result = results[index];
+    if (result?.status !== "rejected") return;
+    (isProvenUndelivered(result.reason) ? provenIds : unconfirmedIds).push(id);
+  });
+  if (provenIds.length === 0 && unconfirmedIds.length === 0) {
     partialFailure.value = null;
     text.value = "";
     notice.value = t("collab.sent");
-    return true;
-  }
-  if (failedIndexes.length === peerThreadIds.length) return false;
-  const provenIds: string[] = [];
-  const unconfirmedIds: string[] = [];
-  for (const index of failedIndexes) {
-    const id = peerThreadIds[index]!;
-    (isProvenUndelivered((results[index] as PromiseRejectedResult).reason) ? provenIds : unconfirmedIds).push(id);
+    return;
   }
   partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length };
   selectedIds.value = new Set(provenIds);
   notice.value = "";
-  return true;
 }
 
 let closed = false;
@@ -423,12 +425,7 @@ async function submit(): Promise<void> {
       };
       const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
       if (disposed || epoch !== recordsEpoch) return;
-      // All targets failed: rethrow the first rejection untouched, so the
-      // selection is never narrowed to the failed peers — the user keeps
-      // the round exactly as picked and the error alert says what happened.
-      if (!mergeFanOutFailure(peerThreadIds, results)) {
-        throw (results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason;
-      }
+      mergeFanOutFailure(peerThreadIds, results);
       // mergeFanOutFailure already set text/notice/partial state; reset busy
       // before loadRecords bumps the epoch (same guard as the message path).
       busy.value = false;
@@ -651,7 +648,8 @@ onBeforeUnmount(() => { disposed = true; targetsEpoch += 1; recordsEpoch += 1; }
 
           <p v-if="error" class="collab-error" role="alert" data-test="collab-hub-error">{{ error }}</p>
           <div v-if="partialFailure" class="collab-partial" data-test="collab-hub-partial" role="status">
-            <p class="collab-partial-summary">{{ t("collab.partialFailure", { count: partialFailure.ids.length + partialFailure.unconfirmedIds.length, total: partialFailure.total }) }}</p>
+            <p v-if="partialFailure.ids.length + partialFailure.unconfirmedIds.length >= partialFailure.total" class="collab-partial-summary">{{ t("collab.partialAll", { total: partialFailure.total }) }}</p>
+            <p v-else class="collab-partial-summary">{{ t("collab.partialFailure", { count: partialFailure.ids.length + partialFailure.unconfirmedIds.length, total: partialFailure.total, sent: partialFailure.total - partialFailure.ids.length - partialFailure.unconfirmedIds.length }) }}</p>
             <p v-if="partialFailure.ids.length" class="collab-partial-names">{{ t("collab.partialTargets") }} {{ partialNames.join("、") }}</p>
             <p v-if="partialFailure.unconfirmedIds.length" class="collab-partial-names">{{ t("collab.partialUnconfirmed") }} {{ unconfirmedNames.join("、") }}</p>
             <p v-if="partialFailure.ids.length" class="collab-partial-hint">{{ t("collab.partialRetryHint") }}</p>
