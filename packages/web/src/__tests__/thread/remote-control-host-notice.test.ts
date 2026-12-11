@@ -28,6 +28,10 @@ import RemoteControlNotice from "../../components/RemoteControlNotice.vue";
 import WorkbenchShell from "../../thread/WorkbenchShell.vue";
 import { createThreadEngine } from "../../thread/store";
 import { fakeClient, makeRuntimeStatus, makeThread, makeWorkspace } from "./helpers";
+import {
+  REMOTE_CONTROL_NOTICE_HEIGHT_VAR,
+  remoteNoticeDockTopPx,
+} from "../../lib/remote-notice-height";
 
 function leaseHandlers(status: () => unknown, release?: (input: unknown) => unknown) {
   return {
@@ -121,5 +125,37 @@ describe("workbench host notice placement", () => {
     await nextTick();
     expect(wrapper.find('[data-test="workbench-shell"] [data-test="remote-control-notice"]').exists()).toBe(false);
     wrapper.unmount();
+  });
+
+  it("docks the side panels below the notice when a lease is active at 1280px", async () => {
+    // jsdom reports 0 heights; give the notice its real row height (41px).
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, width: 800, height: 41, top: 0, right: 800, bottom: 41, left: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      const noLease = await mountShell(leaseHandlers(() => ({ active: false, inputOwner: false })));
+      const noLeaseShell = noLease.wrapper.get('[data-test="workbench-shell"]').element as HTMLElement;
+      const noLeaseHeight = Number.parseFloat(noLeaseShell.style.getPropertyValue(REMOTE_CONTROL_NOTICE_HEIGHT_VAR) || "0");
+      const noLeaseDock = remoteNoticeDockTopPx(noLeaseHeight);
+      noLease.wrapper.unmount();
+
+      const held = await mountShell(leaseHandlers(() => ({
+        active: true,
+        lease: { leaseId: "lease-11", holderName: "Web workbench", transport: "webrtc" },
+        inputOwner: false,
+      })));
+      const heldShell = held.wrapper.get('[data-test="workbench-shell"]').element as HTMLElement;
+      const heldHeight = Number.parseFloat(heldShell.style.getPropertyValue(REMOTE_CONTROL_NOTICE_HEIGHT_VAR) || "0");
+      const heldDock = remoteNoticeDockTopPx(heldHeight);
+      // The dock the narrow side panels start at must clear the no-lease dock.
+      expect(heldHeight).toBe(41);
+      expect(noLeaseHeight).toBe(0);
+      expect(heldDock).toBeGreaterThan(noLeaseDock);
+      expect(heldDock).toBe(52 + 41);
+      held.wrapper.unmount();
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

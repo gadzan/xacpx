@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { MonitorOff } from "lucide-vue-next";
 import type { ThreadEngine } from "../thread/store";
 import { resolveThreadLocale, type ThreadLocale } from "../thread/text";
+import { publishRemoteNoticeHeight } from "../lib/remote-notice-height";
 
 /**
  * Tells the person at this machine that its desktop is held by a remote viewer
@@ -31,7 +32,10 @@ interface HostLease {
 const lease = ref<HostLease | null>(null);
 const busy = ref(false);
 const releaseError = ref("");
+const noticeEl = ref<HTMLElement | null>(null);
 let timer: ReturnType<typeof setInterval> | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let publishedTarget: HTMLElement | null = null;
 let inFlight = false;
 let mounted = false;
 
@@ -41,6 +45,23 @@ function tr(en: string, zh: string): string {
 }
 
 const holder = computed(() => lease.value?.holderName?.trim() || tr("another session", "另一处会话"));
+
+/**
+ * Publish this row's real height as a CSS variable on the workbench shell, so
+ * the narrow-desktop side panels dock below the topbar *and* below this row
+ * instead of covering its buttons. No lease (or a 0 measurement) clears it and
+ * the panels return to their plain 3.25rem dock.
+ */
+function measureAndPublish(): void {
+  const el = noticeEl.value;
+  if (!el) {
+    if (publishedTarget) publishRemoteNoticeHeight(publishedTarget, 0);
+    publishedTarget = null;
+    return;
+  }
+  publishedTarget = (el.closest(".workbench-shell") as HTMLElement | null) ?? document.documentElement;
+  publishRemoteNoticeHeight(publishedTarget, el.getBoundingClientRect().height);
+}
 const transportLabel = computed(() => (lease.value?.transport === "webrtc" ? "WebRTC" : "RFB"));
 const visible = computed(() => Boolean(props.instanceId) && Boolean(lease.value?.leaseId));
 
@@ -100,6 +121,29 @@ function startPolling(): void {
 
 watch(() => [props.instanceId, props.pollMs] as const, () => startPolling());
 
+watch(noticeEl, (el) => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  if (!el) {
+    measureAndPublish();
+    return;
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => measureAndPublish());
+    resizeObserver.observe(el);
+  }
+  measureAndPublish();
+});
+
+watch(visible, async (isVisible) => {
+  if (!isVisible) {
+    measureAndPublish();
+    return;
+  }
+  await nextTick();
+  measureAndPublish();
+});
+
 onMounted(() => {
   mounted = true;
   startPolling();
@@ -108,12 +152,17 @@ onMounted(() => {
 onBeforeUnmount(() => {
   mounted = false;
   stopPolling();
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  if (publishedTarget) publishRemoteNoticeHeight(publishedTarget, 0);
+  publishedTarget = null;
 });
 </script>
 
 <template>
   <div
     v-if="visible"
+    ref="noticeEl"
     class="remote-control-notice"
     data-test="remote-control-notice"
     role="status"
