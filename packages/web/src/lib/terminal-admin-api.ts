@@ -252,7 +252,11 @@ export async function terminalAttach(
       terminalId,
       buffer,
       replay: text(item?.replay) ?? buffer,
-      lastSeq: Math.max(0, number(item?.lastSeq) ?? 0),
+      // `lastSeq` is -1 while the PTY has produced no output yet (sequence 0
+      // is the first real event). Never clamp it up to 0 here: the client
+      // dedupes live output with `seq > lastSeq`, so 0 must stay reserved
+      // for that first event or it renders zero times instead of once.
+      lastSeq: number(item?.lastSeq) ?? -1,
       truncated: item?.truncated === true,
       viewerId: text(item?.viewerId) ?? input.viewerId,
       viewers: strings(item?.viewers),
@@ -279,7 +283,8 @@ export async function terminalReplay(
       buffer: text(item?.buffer) ?? "",
       truncated: item?.truncated === true,
       bufferBytes: Math.max(0, number(item?.bufferBytes) ?? 0),
-      lastSeq: Math.max(0, number(item?.lastSeq) ?? 0),
+      // Same empty-buffer contract as attach: -1 means "nothing emitted yet".
+      lastSeq: number(item?.lastSeq) ?? -1,
     },
   };
 }

@@ -227,6 +227,53 @@ describe("Wave 4B terminal viewer", () => {
     });
   });
 
+  it("renders the seq-0 first output exactly once after an empty-buffer attach (deferred attach, normal drawer entry)", async () => {
+    const pendingAttach = deferred<Record<string, unknown>>();
+    const fake = fakeWith({
+      "plugin.terminal.sessions": () => ({ sessions: [{ id: "term-1", sessionId: "term-1", terminalId: "term-1", cwd: "/repo", alive: true, viewerCount: 1, bufferBytes: 0 }] }),
+      "plugin.terminal.attach": () => pendingAttach.promise,
+      "plugin.terminal.detach": () => ({ detached: true }),
+      "terminal.close": () => ({ ok: true }),
+    });
+    const store = createThreadEngine(fake.client);
+    terminalAdapter.write.mockClear();
+    const wrapper = mount(ThreadTerminal, { props: { store, scope } });
+    await flushPromises();
+    // The terminal is subscribed but unpublished until attach lands: the
+    // live first frame generated during the RPC is queued, not rendered
+    // against a stale id.
+    fake.emit({
+      type: "terminal.output",
+      instanceId: "i1",
+      terminalId: "term-1",
+      generation: "g1",
+      epoch: 0,
+      sequence: 0,
+      dataBase64: btoa("first"),
+    });
+    await flushPromises();
+    expect(terminalAdapter.write).not.toHaveBeenCalled();
+
+    pendingAttach.resolve({
+      sessionId: "term-1",
+      terminalId: "term-1",
+      buffer: "",
+      replay: "",
+      lastSeq: -1,
+      truncated: false,
+      viewerId: "me",
+      viewers: ["me"],
+      viewerCount: 1,
+      canWrite: true,
+    });
+    await flushPromises();
+    await flushPromises();
+    const writes = terminalAdapter.write.mock.calls.map((call) => new TextDecoder().decode((call as unknown[])[0] as Uint8Array));
+    expect(writes).toEqual(["first"]);
+    expect(wrapper.get('[data-test="terminal-role"]').text()).toBe("Controller");
+    wrapper.unmount();
+  });
+
   it("ignores an attach response after the account changes", async () => {
     const pending = deferred<Record<string, unknown>>();
     const fake = fakeWith({
