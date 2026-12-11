@@ -341,7 +341,12 @@ describe("machine settings folding", () => {
         group: "machines",
         label: "Agent Net",
         description: "agent net description",
-        render: (el) => { el.textContent = "agent-net-body-marker"; },
+        render: (el) => {
+          el.textContent = "agent-net-body-marker";
+          const input = document.createElement("input");
+          input.setAttribute("data-test", "agent-net-draft-input");
+          el.append(input);
+        },
       });
       ui.registerSettingsSection({
         id: "remote-control",
@@ -402,14 +407,49 @@ describe("machine settings folding", () => {
     await wrapper.get('[data-test="settings-section-remote-control-toggle"]').trigger("click");
     await flushPromises();
     await wrapper.vm.$nextTick();
-    expect(wrapper.get('[data-test="settings-section-agent-net"]').text()).not.toContain("agent-net-body-marker");
+    // First card is hidden, not unmounted: its body stays in the DOM
+    // (display:none via v-show) so reopening restores its local state.
+    expect((wrapper.get('#settings-section-agent-net-body').element as HTMLElement).style.display).toBe("none");
     expect(wrapper.get('[data-test="settings-section-remote-control"]').text()).toContain("remote-body-marker");
 
     await wrapper.get('[data-test="settings-section-remote-control-toggle"]').trigger("click");
     await flushPromises();
     await wrapper.vm.$nextTick();
-    expect(wrapper.get('[data-test="settings-section-remote-control"]').text()).not.toContain("remote-body-marker");
+    expect((wrapper.get('#settings-section-remote-control-body').element as HTMLElement).style.display).toBe("none");
     expect(wrapper.get('[data-test="settings-section-remote-control-toggle"]').attributes("aria-expanded")).toBe("false");
+    host.dispose();
+  });
+
+  it("keeps unsubmitted input after folding away and reopening", async () => {
+    const { host, wrapper } = await mountMachineSettings();
+    await wrapper.get('[data-test="settings-nav-machines"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    // Never-opened block still does not render its body.
+    expect(wrapper.find('[data-test="settings-section-usage-dashboard"]').text()).not.toContain("usage-body-marker");
+
+    await wrapper.get('[data-test="settings-section-agent-net-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const draft = wrapper.get('[data-test="agent-net-draft-input"]').element as HTMLInputElement;
+    draft.value = "unsent message draft";
+
+    // Fold away by opening the other card, then fold that one too.
+    await wrapper.get('[data-test="settings-section-remote-control-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await wrapper.get('[data-test="settings-section-remote-control-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    // Reopen: the very same input element still holds the draft.
+    await wrapper.get('[data-test="settings-section-agent-net-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    const reopened = wrapper.get('[data-test="agent-net-draft-input"]').element as HTMLInputElement;
+    expect(reopened).toBe(draft);
+    expect(reopened.value).toBe("unsent message draft");
     host.dispose();
   });
 });
