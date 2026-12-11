@@ -505,7 +505,7 @@ WantedBy=multi-user.target
 Bind to `127.0.0.1` and let your reverse proxy face the internet. The DB and dashboard are auto-detected from their defaults; add `--db` only if you want a non-default path.
 
 ::: warning Idle auto-update requires `Restart=always`
-The hub's idle auto-update (`xacpx-relay auto-update set --enable`) installs a new version while the hub is quiet, then exits **0** through its normal graceful-shutdown path and expects the supervisor to relaunch it. `Restart=always` relaunches on both crashes and that clean exit-0 handoff; `Restart=on-failure` would leave the hub down after a handoff, and `Restart=on-success` would drop crash recovery. The setting is managed only from the hub machine (`xacpx-relay auto-update show|set`); the web dashboard is read-only because the hub has no admin role.
+The hub's idle auto-update (`xacpx-relay auto-update set --enable`) installs a new version while the hub is quiet, then exits **0** through its normal graceful-shutdown path and expects the supervisor to relaunch it. `Restart=always` relaunches on both crashes and that clean exit-0 handoff; `Restart=on-failure` would leave the hub down after a handoff, and `Restart=on-success` would drop crash recovery. The setting is managed only from the hub machine (`xacpx-relay auto-update show|set`); the web dashboard is read-only because the hub has no admin role. Before enabling, declare the contract explicitly in the unit environment — `Environment=XACPX_RELAY_AUTO_UPDATE_RESTART=systemd` — and only when `Restart=always` is actually configured. Without that declaration the hub classifies itself unsupported and never installs, even under systemd.
 :::
 
 ## Running under pm2 (example)

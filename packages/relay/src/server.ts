@@ -60,12 +60,16 @@ export interface CreateRuntimeOptions {
   /** Wave 29 phase 3 seams; split fake install+handoff keeps tests off the real installer. */
   relayAutoUpdate?: Pick<RelayAutoUpdateServiceDeps, "installUpdate" | "handOffForRelaunch" | "fetchLatestVersion" | "classifyInput"> | false;
   /**
-   * True only for the production serving entry (`startRelayServer`):
-   * declares this process runs under a supervisor that relaunches on a
-   * clean exit 0 (systemd Restart=always). Management CLI processes
-   * must never set it — they are not the hub runtime.
+   * Operator declaration, forwarded only by the production serving
+   * entry from `XACPX_RELAY_AUTO_UPDATE_RESTART=systemd`: this process
+   * runs under systemd Restart=always, so a clean exit 0 relaunches.
+   * Must never be hardcoded true by server code — an undeclared
+   * process classifies unsupported and never installs. Management CLI
+   * processes never set it.
    */
   relaunchDeclared?: boolean;
+  /** Real systemd presence (INVOCATION_ID), forwarded by the start entry. */
+  systemdSupervised?: boolean;
 }
 
 export async function createRelayRuntime(
@@ -141,9 +145,12 @@ export async function createRelayRuntime(
     ...(relayAutoUpdateOptions?.fetchLatestVersion ? { fetchLatestVersion: relayAutoUpdateOptions.fetchLatestVersion } : {}),
     classifyInput: {
       ...(relayAutoUpdateOptions?.classifyInput ?? {}),
+      // The real systemd marker (forwarded by the start entry) is the
+      // only supervised signal; pm2/other markers never qualify here.
+      ...(options.systemdSupervised === true ? { supervised: true } : {}),
       ...(options.relaunchDeclared === true
         ? { relaunchDeclared: true }
-        : { supervised: relayAutoUpdateOptions?.classifyInput?.supervised ?? false }),
+        : { relaunchDeclared: false }),
     },
   });
   // Only the production serving process starts the updater poll. A
@@ -196,6 +203,10 @@ export interface StartRelayOptions {
   trustProxy?: boolean;
   vapid?: VapidConfig | null;
   logger?: RelayLogger;
+  /** Operator opt-in forwarded from the CLI start entry; never hardcoded. */
+  relaunchDeclared?: boolean;
+  /** Real systemd marker forwarded from the CLI start entry. */
+  systemdSupervised?: boolean;
 }
 
 export interface RunningRelay {
@@ -210,7 +221,8 @@ export async function startRelayServer(options: StartRelayOptions): Promise<Runn
     ...(options.webRoot ? { webRoot: options.webRoot } : {}),
     ...(options.webShellBundleRoot ? { webShellBundleRoot: options.webShellBundleRoot } : {}),
     serving: true,
-    relaunchDeclared: true,
+    ...(options.relaunchDeclared === true ? { relaunchDeclared: true } : {}),
+    ...(options.systemdSupervised === true ? { systemdSupervised: true } : {}),
     ...(options.requestTimeoutMs !== undefined ? { requestTimeoutMs: options.requestTimeoutMs } : {}),
     ...(options.vapid !== undefined ? { vapid: options.vapid } : {}),
     ...(options.trustProxy !== undefined ? { trustProxy: options.trustProxy } : {}),

@@ -144,6 +144,17 @@ export function parseStartOptions(args: string[]): StartOptions {
     vapidPrivateKey: flag(args, "--vapid-private-key"),
   };
 }
+/**
+ * Operator opt-in for idle auto-update: the operator declares that
+ * this hub runs under systemd with Restart=always by setting
+ * XACPX_RELAY_AUTO_UPDATE_RESTART=systemd in the unit's environment.
+ * Only that exact value counts — markers alone never prove the
+ * relaunch contract, and no other supervisor form qualifies.
+ */
+export function relayAutoUpdateRestartOptIn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.XACPX_RELAY_AUTO_UPDATE_RESTART ?? "").trim().toLowerCase() === "systemd";
+}
+
 /** Pure arg-parser for `auto-update set` — testable without a DB. */
 export function parseAutoUpdateCliOptions(
   args: string[],
@@ -205,7 +216,15 @@ export async function runRelayCli(args: string[], io: RelayCliIo): Promise<numbe
           privateKey: startOpts.vapidPrivateKey,
         }
       : (vapidFromEnv(process.env) as VapidConfig | null);
-    const running = await startRelayServer({ ...startOpts, vapid: vapidFromFlags, logger });
+    const running = await startRelayServer({
+      ...startOpts,
+      vapid: vapidFromFlags,
+      logger,
+      // Real operator declaration only: set XACPX_RELAY_AUTO_UPDATE_RESTART=
+      // systemd in the unit environment when Restart=always is configured.
+      relaunchDeclared: relayAutoUpdateRestartOptIn(process.env),
+      systemdSupervised: Boolean(process.env.INVOCATION_ID),
+    });
     const gatewayDesc = running.wsPort !== null
       ? `instance ws :${running.wsPort}`
       : `instance gateway: merged on http :${running.httpPort} (path / or /gateway)`;
@@ -365,7 +384,10 @@ export async function runRelayCli(args: string[], io: RelayCliIo): Promise<numbe
     try {
       const current = runtime.relayAutoUpdate.getConfig();
       if (args[1] === "show") {
-        io.print(JSON.stringify({ autoUpdate: current, runtime: runtime.relayAutoUpdate.getRuntimeKind() }, null, 2));
+        // This short-lived CLI process is not the hub runtime; printing
+        // its own classified runtime here would be a fabrication. The
+        // running hub's runtime is only knowable inside that process.
+        io.print(JSON.stringify({ autoUpdate: current, runtime: "unavailable (management CLI is not the hub runtime)" }, null, 2));
         return 0;
       }
       const parsed = parseAutoUpdateCliOptions(args, current);

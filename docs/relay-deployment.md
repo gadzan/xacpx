@@ -220,7 +220,7 @@ module.exports = {
 
 升级流程：`xacpx-relay update`（或 `xacpx-relay update --check` 先比对版本）→ `pm2 restart xacpx-relay` 让新版本生效。
 
-> **闲时自动更新的支持范围**：Hub 在静默期（无在途 RPC、无远端桌面租约、无桌面画面流）可用 `xacpx-relay auto-update set --enable` 开启；它安装新版后走正常优雅关闭路径以退出码 0 退出，靠 supervisor 重拉。该契约只对 **systemd `Restart=always`** 交付（见文档站 systemd 示例；`Restart=on-failure` 不重拉退出码 0，`Restart=on-success` 丢崩溃恢复）。pm2 默认 `autorestart` 只对异常退出重拉，默认形态不在支持范围内，继续用上面的手动升级流程。设置页只读——Hub 无管理员角色，策略只能在本机用 `xacpx-relay auto-update show|set` 改。
+> **闲时自动更新的支持范围**：Hub 在静默期（无在途 RPC、无远端桌面租约、无桌面画面流）可用 `xacpx-relay auto-update set --enable` 开启；它安装新版后走正常优雅关闭路径以退出码 0 退出，靠 supervisor 重拉。该契约只对 **systemd `Restart=always`** 交付（见文档站 systemd 示例；`Restart=on-failure` 不重拉退出码 0，`Restart=on-success` 丢崩溃恢复）。启用前还须在该 unit 的环境中显式声明 `Environment=XACPX_RELAY_AUTO_UPDATE_RESTART=systemd`（仅当确已配置 `Restart=always` 时才设置）；缺少这条声明时 Hub 会判为不支持、永不安装。pm2 默认 `autorestart` 只对异常退出重拉，默认形态不在支持范围内，继续用上面的手动升级流程。设置页只读——Hub 无管理员角色，策略只能在本机用 `xacpx-relay auto-update show|set` 改。
 
 > **进阶（默认即可用，不必加）**：默认 DB（`~/.xacpx-relay/relay.db`）和默认绑定（`0.0.0.0:8787`）开箱即用。仅在需要时才往 `start` 后追加参数：`--db <path>` 自定义 DB 路径（见「端到端（自定义路径示例）」）、`--host 127.0.0.1` 仅绑定本地、`--trust-proxy` 让限速按反代转发的真实客户端 IP 统计（见「反向代理与限流」）。
 

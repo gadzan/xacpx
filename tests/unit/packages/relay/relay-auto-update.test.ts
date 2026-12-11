@@ -20,7 +20,8 @@ import { AccountStore } from "../../../../packages/relay/src/stores/accounts";
 import { InstanceStore } from "../../../../packages/relay/src/stores/instances";
 import { InstanceGateway } from "../../../../packages/relay/src/gateway/instance-gateway";
 import { DesktopStreamGateway } from "../../../../packages/relay/src/gateway/desktop-stream-gateway";
-import { parseAutoUpdateCliOptions } from "../../../../packages/relay/src/cli";
+import { parseAutoUpdateCliOptions, relayAutoUpdateRestartOptIn } from "../../../../packages/relay/src/cli";
+import { createRelayRuntime } from "../../../../packages/relay/src/server";
 import { gracefulRelayExit } from "../../../../packages/relay/src/updater/relay-auto-update-service";
 
 const NOW = 1_700_000_000_000;
@@ -486,6 +487,85 @@ describe("public activity counts", () => {
       gatewayDesktop.streamRegistry.close(reserved.record.streamId);
       expect(gatewayDesktop.streamRegistry.activeCount()).toBe(0);
     }
+  });
+});
+
+describe("production start wiring: operator opt-in + real systemd marker", () => {
+  it("opt-in parser accepts only the exact systemd value", () => {
+    expect(relayAutoUpdateRestartOptIn({ XACPX_RELAY_AUTO_UPDATE_RESTART: "systemd" })).toBe(true);
+    expect(relayAutoUpdateRestartOptIn({ XACPX_RELAY_AUTO_UPDATE_RESTART: " systemd " })).toBe(true);
+    expect(relayAutoUpdateRestartOptIn({ XACPX_RELAY_AUTO_UPDATE_RESTART: "pm2" })).toBe(false);
+    expect(relayAutoUpdateRestartOptIn({})).toBe(false);
+  });
+
+  async function makeProductionService(env: NodeJS.ProcessEnv) {
+    const runtime = await createRelayRuntime(":memory:", {
+      serving: true,
+      // Mirror the real `xacpx-relay start` wiring (cli.ts passes the
+      // operator opt-in from env through startRelayServer):
+      relaunchDeclared: relayAutoUpdateRestartOptIn(env),
+      relayAutoUpdate: {
+        // entryPath stands in for the installed dist/cli.js entry the
+        // production hub runs from (test runner is a source path = dev).
+        classifyInput: { entryPath: ENTRY, supervised: Boolean(env.INVOCATION_ID) },
+        fetchLatestVersion: async () => "0.15.0",
+        installUpdate: async () => { installed.push("install"); },
+        handOffForRelaunch: async () => { handedOff.push("handoff"); },
+      },
+    });
+    return runtime;
+  }
+  const installed: string[] = [];
+  const handedOff: string[] = [];
+
+  it("systemd marker + explicit opt-in enables the update channel", async () => {
+    installed.length = 0; handedOff.length = 0;
+    const runtime = await makeProductionService({ INVOCATION_ID: "u1", XACPX_RELAY_AUTO_UPDATE_RESTART: "systemd" });
+    try {
+      runtime.relayAutoUpdate.setConfig({ enabled: true, window: null, quietPeriodSeconds: 0 });
+      expect(runtime.relayAutoUpdate.getRuntimeKind()).toBe("supported");
+      await runtime.relayAutoUpdate.runRound();
+      expect(installed).toEqual(["install"]);
+      expect(handedOff).toEqual(["handoff"]);
+    } finally { runtime.close(); }
+  });
+
+  it("systemd marker alone (no opt-in) never installs", async () => {
+    installed.length = 0; handedOff.length = 0;
+    const runtime = await makeProductionService({ INVOCATION_ID: "u1" });
+    try {
+      runtime.relayAutoUpdate.setConfig({ enabled: true, window: null, quietPeriodSeconds: 0 });
+      expect(runtime.relayAutoUpdate.getRuntimeKind()).not.toBe("supported");
+      await runtime.relayAutoUpdate.runRound();
+      expect(installed).toEqual([]);
+      expect(handedOff).toEqual([]);
+    } finally { runtime.close(); }
+  });
+
+  it("opt-in alone (no systemd marker) never installs", async () => {
+    installed.length = 0; handedOff.length = 0;
+    const runtime = await makeProductionService({ XACPX_RELAY_AUTO_UPDATE_RESTART: "systemd" });
+    try {
+      runtime.relayAutoUpdate.setConfig({ enabled: true, window: null, quietPeriodSeconds: 0 });
+      expect(runtime.relayAutoUpdate.getRuntimeKind()).not.toBe("supported");
+      await runtime.relayAutoUpdate.runRound();
+      expect(installed).toEqual([]);
+      expect(handedOff).toEqual([]);
+    } finally { runtime.close(); }
+  });
+
+  it("PM2 marker + opt-in shaped value never installs (only systemd qualifies)", async () => {
+    installed.length = 0; handedOff.length = 0;
+    const runtime = await makeProductionService({ PM2_HOME: "/home/u/.pm2", XACPX_RELAY_AUTO_UPDATE_RESTART: "systemd" });
+    try {
+      runtime.relayAutoUpdate.setConfig({ enabled: true, window: null, quietPeriodSeconds: 0 });
+      // The production wiring only forwards a systemd marker as
+      // supervised; a lone PM2 marker must not become support.
+      expect(runtime.relayAutoUpdate.getRuntimeKind()).not.toBe("supported");
+      await runtime.relayAutoUpdate.runRound();
+      expect(installed).toEqual([]);
+      expect(handedOff).toEqual([]);
+    } finally { runtime.close(); }
   });
 });
 
