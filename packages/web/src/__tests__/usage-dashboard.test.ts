@@ -21,7 +21,7 @@ function historyFixture() {
     range: "all",
     summary: {
       totalTokens: 125000, inputTokens: 80000, outputTokens: 30000, cachedReadTokens: 12000,
-      cachedWriteTokens: 1000, thoughtTokens: 3000, cacheHitRate: 0.42, totalCostUsd: 3.25,
+      cachedWriteTokens: 1000, thoughtTokens: 3000, cacheHitRate: 42, totalCostUsd: 3.25,
       currencies: { USD: 3.25 }, turnCount: 120, threadCount: 9, todayTokens: 4200, todayCostUsd: 0.12,
     },
     daily: [

@@ -123,9 +123,8 @@ const drivers = computed(() => [...new Set([
 ].filter(Boolean))]);
 const hasData = computed(() => daily.value.length > 0 || (summary.value.totalTokens ?? 0) > 0 || byAgent.value.length > 0);
 const cacheHitPercent = computed(() => {
-  const rate = summary.value.cacheHitRate ?? 0;
-  const percent = rate <= 1 ? rate * 100 : rate;
-  return `${percent.toFixed(1)}%`;
+  const rate = Math.max(0, summary.value.cacheHitRate ?? 0);
+  return `${rate.toFixed(1)}%`;
 });
 
 function fmtNum(value: number | undefined): string {
@@ -201,10 +200,22 @@ function dayLabel(row: UsageDay | undefined, day: string): string {
 }
 
 const barDays = computed(() => daily.value.slice(-30));
-const barMax = computed(() => Math.max(1, ...barDays.value.map((row) => row.totalTokens ?? 0)));
-function barHeight(value: number | undefined): string {
-  const pct = Math.max(0, Math.min(100, ((value ?? 0) / barMax.value) * 100));
-  return `${pct}%`;
+function barSegmentTotal(row: UsageDay): number {
+  return (row.inputTokens ?? 0) + (row.outputTokens ?? 0) + (row.cachedReadTokens ?? 0) + (row.thoughtTokens ?? 0);
+}
+const barMax = computed(() => Math.max(1, ...barDays.value.map((row) => barSegmentTotal(row))));
+function barSegments(row: UsageDay): Array<{ value: number; height: string }> {
+  const total = barSegmentTotal(row);
+  const keys = ["inputTokens", "outputTokens", "cachedReadTokens", "thoughtTokens"] as const;
+  // Column height scales by the four-segment sum relative to the largest
+  // such sum, then segments share that height proportionally inside the
+  // column, so the stack can never overflow its track.
+  const column = total > 0 ? Math.min(100, (total / barMax.value) * 100) : 0;
+  return keys.map((key) => {
+    const value = row[key] ?? 0;
+    const share = total > 0 ? (value / total) * 100 : 0;
+    return { value, height: `${(column * share) / 100}%` };
+  });
 }
 function barLabel(row: UsageDay): string {
   return `${row.day} · ${t("usage.legendInput")} ${fmtNum(row.inputTokens)} · ${t("usage.legendOutput")} ${fmtNum(row.outputTokens)} · ${t("usage.legendCacheRead")} ${fmtNum(row.cachedReadTokens)} · ${t("usage.legendThinking")} ${fmtNum(row.thoughtTokens)}`;
@@ -215,7 +226,7 @@ async function load(): Promise<void> {
   loading.value = true;
   error.value = "";
   try {
-    const input: Record<string, unknown> = { instanceId: instanceId.value, limit: 500 };
+    const input: Record<string, unknown> = { instanceId: instanceId.value, limit: 200 };
     if (selectedDay.value) input.day = selectedDay.value;
     else input.range = range.value;
     if (driverFilter.value) input.driver = driverFilter.value;
@@ -387,10 +398,12 @@ onBeforeUnmount(() => { disposed = true; epoch += 1; });
               @click="drillDay(row.day)"
             >
               <span class="usage-bar-stack">
-                <i class="seg-input" :style="{ height: barHeight(row.inputTokens) }" />
-                <i class="seg-output" :style="{ height: barHeight(row.outputTokens) }" />
-                <i class="seg-cache" :style="{ height: barHeight(row.cachedReadTokens) }" />
-                <i class="seg-thinking" :style="{ height: barHeight(row.thoughtTokens) }" />
+                <i
+                  v-for="(segment, si) in barSegments(row)"
+                  :key="si"
+                  :class="['seg-input', 'seg-output', 'seg-cache', 'seg-thinking'][si]"
+                  :style="{ height: segment.height }"
+                />
               </span>
               <small>{{ row.day.slice(5) }}</small>
             </button>
