@@ -274,6 +274,29 @@ let touchStartX = 0;
 let touchStartY = 0;
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
+/**
+ * Scopes that have had a terminal in this drawer session, in first-open
+ * order. Each keeps its own `ThreadTerminal` mounted (fixed scope, shown
+ * with `v-show`), so switching conversations only swaps which one is
+ * visible — it never reopens the previous terminal's frontend. The list
+ * lives only while the terminal drawer is up: leaving it unmounts every
+ * instance, and each unmount releases its own backend.
+ */
+const terminalScopes = ref<ThreadScope[]>([]);
+watch(
+  () => (tool.value === "terminal" && activeScope.value ? scopeKey(activeScope.value) : null),
+  (key) => {
+    if (!key) {
+      terminalScopes.value = [];
+      return;
+    }
+    const scope = activeScope.value;
+    if (scope && !terminalScopes.value.some((candidate) => scopeKey(candidate) === key)) {
+      terminalScopes.value = [...terminalScopes.value, { instanceId: scope.instanceId, threadId: scope.threadId }];
+    }
+  },
+  { immediate: true },
+);
 const slots = useSlots();
 /** Whether this instance can actually produce a desktop picture right now. */
 const desktopStreamDecision = ref<DesktopEntryDecision | null>(null);
@@ -1694,9 +1717,12 @@ onBeforeUnmount(() => {
                 <div class="workbench-tool-panel-body">
                   <slot v-if="tool === 'terminal' && $slots.terminal" name="terminal" :scope="activeScope" />
                   <ThreadTerminal
-                    v-else-if="tool === 'terminal' && activeScope"
+                    v-for="terminalScope in terminalScopes"
+                    v-else-if="tool === 'terminal'"
+                    :key="scopeKey(terminalScope)"
+                    v-show="activeScope !== null && scopeKey(terminalScope) === scopeKey(activeScope)"
                     :store="store"
-                    :scope="activeScope"
+                    :scope="terminalScope"
                     :locale="activeLocale"
                   />
                   <slot v-else-if="tool === 'desktop' && $slots.desktop" name="desktop" :scope="activeScope" />
