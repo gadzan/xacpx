@@ -209,6 +209,9 @@ export const test = base.extend<{ hub: MockHub }>({
       rpcs: [],
     }];
     let settingsRevision = 1;
+    // Remote-control lease starts unheld, like a real instance: only an acquire
+    // makes the host notice visible, so layout geometry tests see no banner.
+    let e2eLeaseActive = false;
     let readme = "# xacpx\n\nLocal-first workbench.\n";
     const uploadWaiters: Array<() => void> = [];
     const fileTree = (path = "") => ({
@@ -674,13 +677,17 @@ export const test = base.extend<{ hub: MockHub }>({
             policy: { clipboardSyncEnabled: false, allowTakeover: true, preferredTransport: "rfb" },
           };
         case "plugin.remote_ctrl.lease.acquire":
+          e2eLeaseActive = true;
           return { lease: { leaseId: "lease-e2e", holderId: String(input.holderId ?? "web-e2e"), transport: "rfb", displayId: "d1" } };
         case "plugin.remote_ctrl.lease.heartbeat":
-          return { active: true };
+          return { active: e2eLeaseActive };
         case "plugin.remote_ctrl.lease.release":
+          e2eLeaseActive = false;
           return { ok: true };
         case "plugin.remote_ctrl.lease.status":
-          return { active: true, lease: { leaseId: "lease-e2e", transport: "rfb", displayId: "d1" }, inputOwner: true };
+          return e2eLeaseActive
+            ? { active: true, lease: { leaseId: "lease-e2e", transport: "rfb", displayId: "d1" }, inputOwner: true }
+            : { active: false, inputOwner: false };
         case "plugin.desktop_stream.status":
           return {
             available: true,
