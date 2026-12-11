@@ -1,4 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import UsageDashboardSection from "../settings/UsageDashboardSection.vue";
@@ -107,6 +109,47 @@ describe("UsageDashboardSection", () => {
     await todayCell.trigger("click");
     await flushPromises();
     expect(wrapper.find('[data-test="usage-selected-day"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("ends usable heat cells on a Wednesday today, with later days future-only", async () => {
+    const base = historyFixture();
+    const wednesday = {
+      ...base,
+      todayKey: "2026-12-09",
+      daily: base.daily.filter((d) => d.day <= "2026-12-09"),
+    };
+    const { fake, wrapper } = mountUsage({ "plugin.usage.history": () => wednesday });
+    await flushPromises();
+    await flushPromises();
+
+    const cells = wrapper.findAll('[data-test^="usage-heat-"]');
+    expect(cells.length).toBeGreaterThan(0);
+    const usable = cells.filter((cell) => cell.attributes("data-future") !== "true");
+    expect(usable.at(-1)?.attributes("data-test")).toBe("usage-heat-2026-12-09");
+    for (const futureDay of ["2026-12-10", "2026-12-11", "2026-12-12"]) {
+      const cell = wrapper.find(`[data-test="usage-heat-${futureDay}"]`);
+      expect(cell.exists()).toBe(true);
+      expect(cell.attributes("data-future")).toBe("true");
+      expect(cell.attributes("disabled")).toBeDefined();
+    }
+
+    const callsBefore = fake.calls.filter((c) => c.name === "plugin.usage.history").length;
+    await wrapper.get('[data-test="usage-heat-2026-12-12"]').trigger("click");
+    await flushPromises();
+    expect(fake.calls.filter((c) => c.name === "plugin.usage.history")).toHaveLength(callsBefore);
+    expect(wrapper.find('[data-test="usage-selected-day"]').exists()).toBe(false);
+
+    const today = wrapper.get('[data-test="usage-heat-2026-12-09"]');
+    expect(today.attributes("data-future")).toBeUndefined();
+    expect(today.attributes("disabled")).toBeUndefined();
+    await today.trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="usage-selected-day"]').exists()).toBe(true);
+
+    const source = readFileSync(join(process.cwd(), "src/settings/UsageDashboardSection.vue"), "utf8");
+    expect(source.match(/dayKey\(Date\.now\(\)\)/g)).toHaveLength(1);
+    expect(source).toContain("dayNumber(todayKey.value)");
     wrapper.unmount();
   });
 
