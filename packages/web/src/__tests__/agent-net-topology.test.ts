@@ -70,10 +70,9 @@ describe("AgentNetTopology", () => {
     for (const peer of peers) {
       expect(wrapper.find(`[data-test="agent-net-topo-node-${peer.instanceId}"]`).exists()).toBe(true);
     }
-    // The canvas grows and scrolls rather than dropping anyone, and says how many sit off-screen.
-    const note = wrapper.find('[data-test="agent-net-topo-overflow-note"]');
-    expect(note.exists()).toBe(true);
-    expect(note.text()).toMatch(/\d+/);
+    // Every peer is drawn; in jsdom (no layout) nothing is claimed hidden —
+    // exact viewport counts are covered by the followups suite.
+    expect(wrapper.find('[data-test="agent-net-topo-overflow-note"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -126,6 +125,44 @@ describe("AgentNetSection device cards", () => {
     await flushPromises();
     expect((wrapper.get('[data-test="agent-net-message-peer"]').element as HTMLSelectElement).value).toBe("peer-mac");
     expect(fake.calls.some((c) => c.name === "plugin.agent_net.peers.list")).toBe(true);
+    wrapper.unmount();
+  });
+});
+
+describe("AgentNetSection path saving", () => {
+  it("clears pathSaving even when a refresh lands mid-save (epoch moves on)", async () => {
+    let releaseUpsert: (() => void) | undefined;
+    const { fake, store } = makeStore({
+      "plugin.agent_net.status": () => ({ status: { instanceId: "i1", onlinePeers: 1, totalPeers: 1, defaultPathPreference: "auto" } }),
+      "plugin.agent_net.peers.list": () => ({
+        peers: [
+          { instanceId: "peer-mac", name: "MacBook Pro", online: true, platform: "macOS", preferredPath: "webrtc-p2p", activePath: "webrtc-p2p", latencyMs: 18, capabilities: ["desktop"] },
+        ],
+      }),
+      "plugin.agent_net.invitations.list": () => ({ invitations: [] }),
+      "plugin.agent_net.peers.upsert": () => new Promise((resolve) => { releaseUpsert = () => resolve({ ok: true }); }),
+    });
+    const wrapper = mount(AgentNetSection, { props: { rpc: store.rpc, store, workbenchState: state } });
+    await flushPromises();
+    await flushPromises();
+    await wrapper.get('[data-test="agent-net-topo-node-peer-mac"]').trigger("click");
+    await flushPromises();
+    const select = wrapper.get('[data-test="agent-net-inspector-path-peer-mac"]');
+    expect((select.element as HTMLSelectElement).disabled).toBe(false);
+    const saving = select.setValue("relay");
+    await flushPromises();
+    expect((select.element as HTMLSelectElement).disabled).toBe(true);
+    // A refresh bumps epoch while the save is in flight — the classic strand.
+    await wrapper.get('[data-test="agent-net-refresh"]').trigger("click").catch(async () => {
+      await wrapper.get('[data-test="agent-net-refresh"]').trigger("click");
+    });
+    await flushPromises();
+    releaseUpsert?.();
+    await saving.catch(() => undefined);
+    await flushPromises();
+    await flushPromises();
+    expect((wrapper.get('[data-test="agent-net-inspector-path-peer-mac"]').element as HTMLSelectElement).disabled).toBe(false);
+    expect(fake.calls.filter((c) => c.name === "plugin.agent_net.peers.upsert")).toHaveLength(1);
     wrapper.unmount();
   });
 });

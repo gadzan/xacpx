@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Monitor, RadioTower, Router, TabletSmartphone } from "lucide-vue-next";
 import { signalBars } from "./signal-meter";
@@ -34,10 +34,12 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const BASE_WIDTH = 520;
-const BASE_HEIGHT = 300;
 const BASE_RX = 178;
 const BASE_RY = 104;
+/** Node ring diameter (r=17) — adjacent rings must never overlap. */
+const NODE_DIAMETER = 34;
+/** Minimum centre gap between neighbouring nodes so the full ring fits. */
+const NODE_MIN_GAP = NODE_DIAMETER + 12;
 /** Nodes beyond this density push the canvas wider instead of silently dropping peers. */
 const DENSE_THRESHOLD = 6;
 
@@ -49,17 +51,48 @@ const onlinePeers = computed(() => props.peers.filter((peer) => peer.online));
  */
 const placed = computed<PlacedList>(() => {
   const peers = props.peers;
-  const extra = Math.max(0, peers.length - DENSE_THRESHOLD);
-  const width = BASE_WIDTH + extra * 64;
-  const height = BASE_HEIGHT + Math.ceil(extra / 4) * 8;
+  const count = peers.length;
+  const extra = Math.max(0, count - DENSE_THRESHOLD);
+  // Grow BOTH radii until neighbouring centres are at least NODE_MIN_GAP
+  // apart. The tightest pair on an ellipse sits near the minor-axis ends,
+  // where the chord is ~2*ry*sin(pi/n); solve ry from that, then fit rx to
+  // keep the ellipse proportion. At 40 peers this forces a wide, tall
+  // canvas rather than overlapping rings.
+  const chordFor = (radius: number): number => (count > 1 ? 2 * radius * Math.sin(Math.PI / count) : Infinity);
+  let ry = BASE_RY + extra * 6;
+  if (count > 1 && chordFor(ry) < NODE_MIN_GAP) {
+    ry = Math.ceil(NODE_MIN_GAP / (2 * Math.sin(Math.PI / count)));
+  }
+  let rx = Math.max(BASE_RX + extra * 28, Math.ceil(ry * (BASE_RX / BASE_RY)));
+  if (count > 1 && chordFor(rx) < NODE_MIN_GAP) {
+    rx = Math.ceil(NODE_MIN_GAP / (2 * Math.sin(Math.PI / count)));
+  }
+  // Verify the true minimum neighbour distance on the ellipse; widen both
+  // radii (keeping aspect) until the closest pair clears the ring diameter.
+  const distance = (a: number, b: number): number => Math.hypot(Math.cos(a) * rx - Math.cos(b) * rx, Math.sin(a) * ry - Math.sin(b) * ry);
+  for (let guard = 0; guard < 64 && count > 1; guard += 1) {
+    let minGap = Infinity;
+    for (let i = 0; i < count; i += 1) {
+      const a = (i / count) * Math.PI * 2;
+      const b = ((i + 1) / count) * Math.PI * 2;
+      minGap = Math.min(minGap, distance(a, b));
+    }
+    if (minGap >= NODE_MIN_GAP) break;
+    const scale = NODE_MIN_GAP / Math.max(minGap, 1);
+    rx = Math.ceil(rx * scale) + 2;
+    ry = Math.ceil(ry * scale) + 2;
+  }
+  const padX = NODE_DIAMETER + 8;
+  const padTop = 26;
+  const padBottom = 78;
+  const width = Math.ceil(rx * 2 + padX * 2);
+  const height = Math.ceil(ry * 2 + padTop + padBottom);
   const cx = width / 2;
-  const cy = height / 2;
-  const rx = BASE_RX + extra * 28;
-  const ry = BASE_RY + Math.ceil(extra / 4) * 6;
+  const cy = padTop + ry;
   const items = peers.map((peer, index) => {
-    const angle = peers.length <= 0 ? 0 : (index / peers.length) * Math.PI * 2 - Math.PI / 2;
-    const x = peers.length <= 0 ? cx : cx + Math.cos(angle) * rx;
-    const y = peers.length <= 0 ? cy : cy + Math.sin(angle) * ry;
+    const angle = count <= 0 ? 0 : (index / count) * Math.PI * 2 - Math.PI / 2;
+    const x = count <= 0 ? cx : cx + Math.cos(angle) * rx;
+    const y = count <= 0 ? cy : cy + Math.sin(angle) * ry;
     return {
       peer,
       x,
@@ -75,10 +108,45 @@ const canvasWidth = computed(() => placed.value.width);
 const canvasHeight = computed(() => placed.value.height);
 const canvasCx = computed(() => placed.value.cx);
 const canvasCy = computed(() => placed.value.cy);
-/** Peers that do not fit inside the visible portion of the scrolling canvas. */
+
+/**
+ * Live horizontal viewport of the scroll container, in canvas units.
+ * The SVG scales as width:100% with an intrinsic pixel width, so canvas
+ * units map 1:1 onto element pixels once laid out (scale = 1); before
+ * layout in jsdom the element rect is empty and the whole canvas counts
+ * as visible (nothing hidden, nothing claimed).
+ */
+const scrollEl = ref<HTMLElement | null>(null);
+const viewport = ref({ clientWidth: 0, scrollLeft: 0 });
+function measureViewport(): void {
+  const el = scrollEl.value;
+  if (!el) return;
+  const clientWidth = el.clientWidth || el.getBoundingClientRect?.().width || 0;
+  viewport.value = { clientWidth, scrollLeft: el.scrollLeft || 0 };
+}
+let resizeObserver: globalThis.ResizeObserver | null = null;
+function onScroll(): void { measureViewport(); }
+onMounted(() => {
+  measureViewport();
+  const el = scrollEl.value;
+  if (el && typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(() => measureViewport());
+    resizeObserver.observe(el);
+  }
+});
+onBeforeUnmount(() => { resizeObserver?.disconnect(); });
+watch(placed, () => measureViewport());
+/**
+ * Peers outside the container's current horizontal viewport. Counts only
+ * nodes the user cannot see without scrolling; vertical overflow never
+ * counts because the canvas is never clipped vertically.
+ */
 const overflowCount = computed(() => {
-  const visibleWidth = BASE_WIDTH;
-  return placed.value.filter((item) => item.x > visibleWidth - 24 || item.x < 24 || item.y > BASE_HEIGHT - 24 || item.y < 24).length;
+  const { clientWidth, scrollLeft } = viewport.value;
+  if (clientWidth <= 0) return 0;
+  const left = scrollLeft;
+  const right = scrollLeft + clientWidth;
+  return placed.value.filter((item) => item.x < left || item.x > right).length;
 });
 const selected = computed(() => props.peers.find((peer) => peer.instanceId === props.selectedId));
 
@@ -140,7 +208,7 @@ function shortName(peer: TopologyPeer): string {
 
 <template>
   <div v-if="peers.length" class="topology" data-test="agent-net-topology">
-    <div class="topo-scroll">
+    <div ref="scrollEl" class="topo-scroll" @scroll="onScroll">
       <svg class="topo-canvas" :viewBox="`0 0 ${canvasWidth} ${canvasHeight}`" :style="{ minWidth: `${canvasWidth}px` }" role="img" :aria-label="t('agentNet.topologyTitle')">
         <line
           v-for="item in placed"

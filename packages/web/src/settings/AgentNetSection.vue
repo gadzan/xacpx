@@ -120,7 +120,10 @@ async function savePathForPeer(peer: TopologyPeer, path: string): Promise<void> 
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) pathSaving.value = false;
+    // A mid-save refresh bumps epoch, so the request finishing must still
+    // clear the busy flag — otherwise the selector stays locked forever.
+    // Only the disposed guard remains (no state writes after unmount).
+    if (!disposed) pathSaving.value = false;
   }
 }
 
@@ -220,7 +223,8 @@ async function savePathPreference(): Promise<void> {
     if (isPluginUnavailable(cause)) unavailable.value = true;
     else error.value = errorMessage(cause);
   } finally {
-    if (!disposed && current === epoch) pathSaving.value = false;
+    // See savePathForPeer: a mid-save refresh must not strand pathSaving.
+    if (!disposed) pathSaving.value = false;
   }
 }
 

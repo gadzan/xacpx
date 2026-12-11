@@ -977,7 +977,7 @@ export default {
     topologyTitle: "拓扑",
     topologyHub: "本机",
     topologyOnlinePeers: "{count} 个在线",
-    topologyOverflow: "还有 {count} 台设备在画布外，滚动拓扑即可查看。",
+    topologyOverflow: "还有 {count} 台设备在可视区域外，左右拖动查看。",
     peerInspector: "节点详情",
     signalExcellent: "信号优秀",
     signalGood: "信号良好",
