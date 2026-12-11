@@ -80,27 +80,74 @@ const cancellingId = ref("");
 const verdictBusyId = ref("");
 const verdictNotes = ref<Record<string, string>>({});
 /** Peer fan-out failures from the last round, split by what the client can
- *  actually prove. `ids` are server-confirmed undelivered (the RPC came back
- *  with an error code — e.g. collab-dispatch-failed, where the kernel has
- *  already settled that envelope as failed), so resending to exactly those
- *  peers cannot duplicate a confirmed delegate/handoff/review.
- *  `unconfirmedIds` are codeless rejections (network lost mid-request): the
- *  kernel inserts a fresh envelope per attempt with no dedupe key a retry
- *  could reuse, so the client cannot tell "never arrived" from "arrived but
- *  the reply was lost". Those peers are named but never auto-selected —
- *  resending them stays the user's explicit call after checking Activity. */
+ *  actually prove. `ids` are proven undelivered (see isProvenUndelivered),
+ *  so resending to exactly those peers cannot duplicate a confirmed
+ *  delegate/handoff/review. `unconfirmedIds` covers everything else —
+ *  including a `collab-dispatch-failed` reply, which the kernel wraps
+ *  around ANY failure inside its dispatch try/catch, post-delivery
+ *  bookkeeping included (setTargetTurn after turns.send returns a turn).
+ *  Those peers are named but never auto-selected: resending stays the
+ *  user's explicit call after checking Activity. */
 const partialFailure = ref<{ ids: string[]; unconfirmedIds: string[]; total: number } | null>(null);
 
-/** A rejection carrying a server error code proves the kernel refused the
- *  send; a codeless one (fetch/network failure, garbled or 5xx gateway
- *  reply) proves nothing about delivery. */
-function isConfirmedUndelivered(reason: unknown): boolean {
+/** Only rejections the kernel proves happened BEFORE dispatch count as
+ *  proven undelivered. Reading collab-bus-plugin.ts / rpc-handlers.ts sendTurn:
+ *  the pre-delivery validation codes are not-found (thread missing),
+ *  collab-self-target, collab-loop, collab-depth-exceeded, invalid-collab,
+ *  invalid-review-round and invalid-attachment — each is thrown before
+ *  turns.send accepts (or with no turn at all), so the target provably
+ *  received nothing. Everything else stays unconfirmed, in particular:
+ *  - collab-dispatch-failed: wraps any error inside createEnvelope's try,
+ *    including setTargetTurn failing AFTER turns.send already returned a
+ *    turn — the target may hold the task while this code says failed.
+ *  - network/5xx/codeless and rpc-failed/invalid-envelope: delivery state
+ *    unknown; the kernel mints a fresh envelope per attempt with no dedupe
+ *    key a retry could reuse. */
+const PROVEN_UNDELIVERED_CODES = new Set([
+  "not-found",
+  "collab-self-target",
+  "collab-loop",
+  "collab-depth-exceeded",
+  "invalid-collab",
+  "invalid-review-round",
+  "invalid-attachment",
+]);
+function isProvenUndelivered(reason: unknown): boolean {
   if (!(reason instanceof Error)) return false;
   const code = (reason as { code?: unknown }).code;
-  const status = (reason as { status?: unknown }).status;
-  return typeof code === "string" && code.length > 0
-    && code !== "rpc-failed" && code !== "invalid-envelope"
-    && !(typeof status === "number" && status >= 500);
+  return typeof code === "string" && PROVEN_UNDELIVERED_CODES.has(code);
+}
+
+/** Merge one fan-out round into drawer state (shared by delegate, handoff
+ *  and reviewLoop; `message` mode is a single broadcast RPC and keeps its
+ *  own path). Proven failures stay selected with the text kept, so pressing
+ *  Send again retries just those; unconfirmed peers are named, unselected,
+ *  and the text is kept for the user's own re-check. Returns false when
+ *  every target failed — the caller then rethrows the first rejection so
+ *  the generic error alert (and the untouched selection) stays the honest
+ *  surface for an all-failed round. */
+function mergeFanOutFailure(
+  peerThreadIds: string[],
+  results: PromiseSettledResult<unknown>[],
+): boolean {
+  const failedIndexes = peerThreadIds.map((_, index) => index).filter((index) => results[index]?.status === "rejected");
+  if (failedIndexes.length === 0) {
+    partialFailure.value = null;
+    text.value = "";
+    notice.value = t("collab.sent");
+    return true;
+  }
+  if (failedIndexes.length === peerThreadIds.length) return false;
+  const provenIds: string[] = [];
+  const unconfirmedIds: string[] = [];
+  for (const index of failedIndexes) {
+    const id = peerThreadIds[index]!;
+    (isProvenUndelivered((results[index] as PromiseRejectedResult).reason) ? provenIds : unconfirmedIds).push(id);
+  }
+  partialFailure.value = { ids: provenIds, unconfirmedIds, total: peerThreadIds.length };
+  selectedIds.value = new Set(provenIds);
+  notice.value = "";
+  return true;
 }
 
 let closed = false;
@@ -344,95 +391,46 @@ async function submit(): Promise<void> {
         text: content,
         mode: peerThreadIds.length > 1 ? "broadcast" : "message",
       }, { instanceId });
-    } else if (mode.value === "delegate") {
-      // Delegate is one envelope per peer; settle every send so successful
-      // peers appear even when another peer fails.
-      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.delegate", {
-        instanceId,
-        sourceThreadId: threadId,
-        targetThreadId,
-        task: content,
-        autoReturn: autoReturn.value,
-      }, { instanceId })));
-      const failedIndexes = peerThreadIds.map((_, index) => index).filter((index) => results[index]?.status === "rejected");
-      if (failedIndexes.length === peerThreadIds.length) throw (results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason;
-      if (disposed || epoch !== recordsEpoch) return;
-      if (failedIndexes.length > 0) {
-        // Keep this round's text. Server-confirmed failures stay selected so
-        // pressing Send again retries just those — peers that already
-        // received this task are never re-delegated. Codeless failures are
-        // named as unconfirmed and left unselected (see partialFailure).
-        const confirmedIds: string[] = [];
-        const unconfirmedIds: string[] = [];
-        for (const index of failedIndexes) {
-          const id = peerThreadIds[index]!;
-          (isConfirmedUndelivered((results[index] as PromiseRejectedResult).reason) ? confirmedIds : unconfirmedIds).push(id);
-        }
-        partialFailure.value = { ids: confirmedIds, unconfirmedIds, total: peerThreadIds.length };
-        selectedIds.value = new Set(confirmedIds);
-        notice.value = "";
-      } else {
-        partialFailure.value = null;
-        text.value = "";
-        notice.value = t("collab.sent");
-      }
-      busy.value = false;
-      await loadRecords();
-      return;
-    } else if (mode.value === "handoff") {
-      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.handoff", {
-        instanceId,
-        sourceThreadId: threadId,
-        targetThreadId,
-        summary: content,
-        includeRecentMessages: Math.min(20, Math.max(0, Math.floor(attachCount.value) || 0)),
-      }, { instanceId })));
-      const failedIndexes = peerThreadIds.map((_, index) => index).filter((index) => results[index]?.status === "rejected");
-      if (failedIndexes.length === peerThreadIds.length) throw (results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason;
-      if (disposed || epoch !== recordsEpoch) return;
-      if (failedIndexes.length > 0) {
-        const confirmedIds: string[] = [];
-        const unconfirmedIds: string[] = [];
-        for (const index of failedIndexes) {
-          const id = peerThreadIds[index]!;
-          (isConfirmedUndelivered((results[index] as PromiseRejectedResult).reason) ? confirmedIds : unconfirmedIds).push(id);
-        }
-        partialFailure.value = { ids: confirmedIds, unconfirmedIds, total: peerThreadIds.length };
-        selectedIds.value = new Set(confirmedIds);
-        notice.value = "";
-      } else {
-        partialFailure.value = null;
-        text.value = "";
-        notice.value = t("collab.sent");
-      }
-      busy.value = false;
-      await loadRecords();
-      return;
     } else {
-      const results = await Promise.allSettled(peerThreadIds.map((targetThreadId) => props.store.rpc("plugin.collab.reviewLoop", {
-        instanceId,
-        sourceThreadId: threadId,
-        targetThreadId,
-        prompt: content,
-      }, { instanceId })));
-      const failedIndexes = peerThreadIds.map((_, index) => index).filter((index) => results[index]?.status === "rejected");
-      if (failedIndexes.length === peerThreadIds.length) throw (results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason;
-      if (disposed || epoch !== recordsEpoch) return;
-      if (failedIndexes.length > 0) {
-        const confirmedIds: string[] = [];
-        const unconfirmedIds: string[] = [];
-        for (const index of failedIndexes) {
-          const id = peerThreadIds[index]!;
-          (isConfirmedUndelivered((results[index] as PromiseRejectedResult).reason) ? confirmedIds : unconfirmedIds).push(id);
+      // One envelope per peer: settle every send so successful peers appear
+      // even when another peer fails, then merge the round through the
+      // shared failure path (each mode keeps only its own payload below).
+      const sendToPeer = (targetThreadId: string) => {
+        if (mode.value === "delegate") {
+          return props.store.rpc("plugin.collab.delegate", {
+            instanceId,
+            sourceThreadId: threadId,
+            targetThreadId,
+            task: content,
+            autoReturn: autoReturn.value,
+          }, { instanceId });
         }
-        partialFailure.value = { ids: confirmedIds, unconfirmedIds, total: peerThreadIds.length };
-        selectedIds.value = new Set(confirmedIds);
-        notice.value = "";
-      } else {
-        partialFailure.value = null;
-        text.value = "";
-        notice.value = t("collab.sent");
+        if (mode.value === "handoff") {
+          return props.store.rpc("plugin.collab.handoff", {
+            instanceId,
+            sourceThreadId: threadId,
+            targetThreadId,
+            summary: content,
+            includeRecentMessages: Math.min(20, Math.max(0, Math.floor(attachCount.value) || 0)),
+          }, { instanceId });
+        }
+        return props.store.rpc("plugin.collab.reviewLoop", {
+          instanceId,
+          sourceThreadId: threadId,
+          targetThreadId,
+          prompt: content,
+        }, { instanceId });
+      };
+      const results = await Promise.allSettled(peerThreadIds.map(sendToPeer));
+      if (disposed || epoch !== recordsEpoch) return;
+      // All targets failed: rethrow the first rejection untouched, so the
+      // selection is never narrowed to the failed peers — the user keeps
+      // the round exactly as picked and the error alert says what happened.
+      if (!mergeFanOutFailure(peerThreadIds, results)) {
+        throw (results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason;
       }
+      // mergeFanOutFailure already set text/notice/partial state; reset busy
+      // before loadRecords bumps the epoch (same guard as the message path).
       busy.value = false;
       await loadRecords();
       return;

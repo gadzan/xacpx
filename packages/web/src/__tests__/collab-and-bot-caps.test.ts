@@ -195,9 +195,9 @@ describe("CollabHubDrawer collaboration modes", () => {
       "plugin.collab.delegate": (input) => {
         if ((input as { targetThreadId?: string }).targetThreadId === "t-session") {
           sessionAttempts += 1;
-          // A server-coded rejection is confirmed undelivered (the kernel
-          // settles that envelope as failed), so it is safe to auto-retry.
-          if (sessionAttempts === 1) throw Object.assign(new Error("peer offline"), { code: "collab-dispatch-failed" });
+          // A pre-dispatch validation code (not-found: no such thread) proves
+          // nothing was delivered, so this peer is safe to auto-retry.
+          if (sessionAttempts === 1) throw Object.assign(new Error("thread not found: t-session"), { code: "not-found" });
         }
         return { ok: true };
       },
@@ -233,6 +233,90 @@ describe("CollabHubDrawer collaboration modes", () => {
     expect(byTest("collab-hub-notice").textContent).toContain("Sent");
     expect(document.querySelector('[data-test="collab-hub-partial"]')).toBeNull();
     expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("");
+    void wrapper;
+  });
+
+  it("treats collab-dispatch-failed as unconfirmed: names the peer but never auto-selects it", async () => {
+    // createEnvelope wraps ANY error in its try — including setTargetTurn
+    // failing after turns.send already delivered — in this one code. The
+    // target may already hold the task, so an automatic resend could
+    // duplicate the delegation. It must land in the unconfirmed bucket.
+    let sessionAttempts = 0;
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        if ((input as { targetThreadId?: string }).targetThreadId === "t-session") {
+          sessionAttempts += 1;
+          if (sessionAttempts === 1) throw Object.assign(new Error("setTargetTurn failed"), { code: "collab-dispatch-failed" });
+        }
+        return { ok: true };
+      },
+      "plugin.collab.list": () => ({ envelopes: [] }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship to both");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    const partial = byTest("collab-hub-partial");
+    expect(partial.textContent).toContain("1 of 2");
+    expect(partial.textContent).toContain("Couldn't confirm:");
+    expect(partial.textContent).toContain("Ship the release");
+    expect(partial.textContent).not.toContain("Not delivered:");
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("Ship to both");
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(false);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(false);
+
+    // The failed bot send is never resent either; the user re-checks the
+    // session peer (possibly already delivered) before any resend.
+    const botCallsBefore = fake.calls.filter((entry) => entry.name === "plugin.collab.delegate" && (entry.input as { targetThreadId?: string }).targetThreadId === "t-bot").length;
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.delegate" && (entry.input as { targetThreadId?: string }).targetThreadId === "t-bot")).toHaveLength(botCallsBefore);
+    expect(sessionAttempts).toBe(2);
+    expect(byTest("collab-hub-notice").textContent).toContain("Sent");
+    void wrapper;
+  });
+
+  it("keeps the whole selection untouched when every fan-out target fails", async () => {
+    // All-failed must not narrow the selection to the failed peers (that is
+    // the same mis-resend risk): the round stays exactly as picked, the
+    // generic error alert reports it, and no partial strip appears.
+    const { fake, store } = makeCollabStore({
+      "plugin.collab.delegate": (input) => {
+        const target = (input as { targetThreadId?: string }).targetThreadId;
+        if (target === "t-session") throw Object.assign(new Error("thread not found: t-session"), { code: "not-found" });
+        if (target === "t-bot") throw Object.assign(new Error("setTargetTurn failed"), { code: "collab-dispatch-failed" });
+        return { ok: true };
+      },
+      "plugin.collab.list": () => ({ envelopes: [] }),
+    });
+    const wrapper = mountDrawer(store);
+    await flushPromises();
+    await flushPromises();
+
+    await click(byTest("collab-mode-delegate"));
+    await setChecked(byTest("collab-target-t-bot") as HTMLInputElement, true);
+    await setChecked(byTest("collab-target-t-session") as HTMLInputElement, true);
+    await setText(byTest("collab-hub-text") as HTMLTextAreaElement, "Ship to both");
+    await click(byTest("collab-hub-send"));
+    await flushPromises();
+    await flushPromises();
+
+    expect(fake.calls.filter((entry) => entry.name === "plugin.collab.delegate")).toHaveLength(2);
+    expect(document.querySelector('[data-test="collab-hub-partial"]')).toBeNull();
+    expect(byTest("collab-hub-error").textContent).toMatch(/thread not found|setTargetTurn failed/);
+    expect((byTest("collab-hub-text") as HTMLTextAreaElement).value).toBe("Ship to both");
+    expect((byTest("collab-target-t-bot") as HTMLInputElement).checked).toBe(true);
+    expect((byTest("collab-target-t-session") as HTMLInputElement).checked).toBe(true);
     void wrapper;
   });
 
