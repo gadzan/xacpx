@@ -20,6 +20,8 @@ import {
   buildMjpegCaptureArgs,
   type EncoderProbe,
   type FrameSource,
+  refitFrameWithFfmpeg,
+  type RefitFrame,
   type StartCapture,
   type StillCapture,
 } from "./capture.js";
@@ -54,6 +56,7 @@ export interface DesktopStreamPluginOptions {
   probeEncoder?: EncoderProbe;
   startCapture?: StartCapture;
   captureStill?: StillCapture;
+  refitFrame?: RefitFrame;
   /** Default true: a stream only opens while the remote-control lease is active. */
   requireLease?: boolean;
   now?: () => number;
@@ -185,6 +188,7 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
   const startCapture = options.startCapture ?? startFfmpegCapture;
   const captureStill = options.captureStill ?? captureStillWithFfmpeg;
   const baseProfile = desktopStreamProfile(options.quality ?? DEFAULT_DESKTOP_STREAM_QUALITY);
+  const refitFrame = options.refitFrame ?? refitFrameWithFfmpeg(baseProfile);
   const sessions = new Map<string, StreamSession>();
 
   const leaseActive = async (): Promise<boolean> => {
@@ -219,9 +223,14 @@ export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOp
         }
         if (session.closed) return;
         if (frame.length > session.budgetBytes) {
-          // Over budget: drop rather than push a burst through the relay.
-          session.dropped += 1;
-          continue;
+          // Over budget: try one smaller re-encode before dropping.
+          const refitted = await refitFrame(frame, session.budgetBytes).catch(() => null);
+          if (session.closed) return;
+          if (!refitted || refitted.length > session.budgetBytes) {
+            session.dropped += 1;
+            continue;
+          }
+          frame = refitted;
         }
         session.seq += 1;
         session.latest = { seq: session.seq, frame, capturedAt: new Date(now()).toISOString() };
