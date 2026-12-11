@@ -30,8 +30,6 @@ async function showSidebar(page: Page): Promise<void> {
 async function revealThread(page: Page, id: string): Promise<void> {
   await showSidebar(page);
   const row = page.getByTestId(`thread-row-${id}`);
-  if (!(await row.isVisible().catch(() => false))) {
-  }
   await expect(row).toBeVisible();
 }
 

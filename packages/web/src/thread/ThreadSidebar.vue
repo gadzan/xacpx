@@ -111,9 +111,8 @@ const sidebarSignals = computed(() => {
   }
   return { unread, needsYou, running };
 });
-const compatibilityMode = ref<"sessions" | "bots">("sessions");
 const sidebarActions = {
-  setMode: (mode: "sessions" | "bots") => { compatibilityMode.value = mode; },
+  setMode: (_mode: "sessions" | "bots") => { /* The unified list has no mode switch; mode follows the open thread. */ },
   openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
   createThread: (instanceId: string, kind: ThreadKind) => chooseCreate(instanceId, kind),
   toggleGroup: (instanceId: string, groupKey: string) => toggleGroup(`${instanceId}:${groupKey}`),
@@ -125,8 +124,9 @@ const sidebarActions = {
 };
 const sidebarContext = computed(() => ({
   scope: props.activeScope ?? undefined,
-  // Compatibility for plugins built for the former tab split. The sidebar no
-  // longer has a mode switch; this value reports the active region only.
+  // Compatibility for plugins built for the former tab split. There is no
+  // mode switch anymore: this reports the open thread's region, and is
+  // absent when nothing is open rather than pretending a region is active.
   mode: compatibilityMode.value,
   sessionCount: sessionThreads.value.length,
   botCount: botThreads.value.length,
@@ -134,7 +134,7 @@ const sidebarContext = computed(() => ({
   actions: sidebarActions,
 }));
 const sidebarContextKey = computed(() => [
-  compatibilityMode.value,
+  compatibilityMode.value ?? "",
   sessionThreads.value.length,
   botThreads.value.length,
   sidebarSignals.value.unread,
@@ -150,6 +150,10 @@ const activeThread = computed(() => {
     ?? store.threadsForKinds(props.activeScope.instanceId, SIDEBAR_KINDS).find((thread) => thread.id === props.activeScope?.threadId);
 });
 const activeKind = computed(() => activeThread.value?.kind);
+const compatibilityMode = computed<"sessions" | "bots" | undefined>(() => {
+  if (!activeKind.value) return undefined;
+  return isBotKind(activeKind.value) ? "bots" : "sessions";
+});
 const activePaneSequence = computed(() => {
   if (!props.activeScope) return 0;
   return Math.max(activeThread.value?.nextSeq ?? 0, store.threadSequence(props.activeScope));
@@ -178,12 +182,12 @@ function visibleThreads(instanceId: string): Thread[] {
   return store.threadsForKinds(instanceId, SIDEBAR_KINDS).filter((thread) => matchesSearch(instanceId, thread));
 }
 
-function isExpanded(instanceId: string): boolean {
-  return expanded.value[instanceId] !== false;
+function isExpanded(key: string): boolean {
+  return expanded.value[key] !== false;
 }
 
-function toggleInstance(instanceId: string): void {
-  expanded.value = { ...expanded.value, [instanceId]: !isExpanded(instanceId) };
+function toggleInstance(key: string): void {
+  expanded.value = { ...expanded.value, [key]: !isExpanded(key) };
 }
 
 function isGroupExpanded(key: string): boolean {
@@ -224,7 +228,7 @@ function groupSlotContext(instanceId: string, group: SessionGroup) {
     archivedCount: group.archived.length,
     expanded: isGroupExpanded(key),
     actions: {
-      setMode: (mode: "sessions" | "bots") => { compatibilityMode.value = mode; },
+      setMode: (_mode: "sessions" | "bots") => { /* See sidebarActions.setMode. */ },
       toggleGroup: () => toggleGroup(key),
       openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
       createThread: (targetInstanceId: string, kind: ThreadKind) => chooseCreate(targetInstanceId, kind),
@@ -332,8 +336,8 @@ function chooseBotView(mode: SidebarBotViewMode): void {
 }
 
 function botViewLabel(mode: SidebarBotViewMode): string {
-  if (resolveThreadLocale(props.locale) === "zh") return mode === "grid" ? "网格视图" : "列表视图";
-  return mode === "grid" ? "Grid view" : "List view";
+  if (resolveThreadLocale(props.locale) === "zh") return mode === "grid" ? "切换为网格排列" : "切换为列表排列";
+  return mode === "grid" ? "Switch to grid layout" : "Switch to list layout";
 }
 
 function botSubtitle(instanceId: string, thread: Thread): string | undefined {
@@ -488,6 +492,8 @@ const visibleSessionThreads = computed(() => allThreads.value.filter((entry) => 
 const visibleBotThreads = computed(() => allThreads.value.filter((entry) => isBotKind(entry.thread.kind) && matchesSearch(entry.instanceId, entry.thread)));
 const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => botCountFor(instanceId) > 0));
 const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
+const hasSearchQuery = computed(() => search.value.trim().length > 0);
+const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
 
 function botCountFor(instanceId: string): number {
   return visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length;
@@ -552,7 +558,8 @@ function removalFinished(): void {
   if (target) emit("removed", { instanceId: target.instanceId, threadId: target.thread.id });
 }
 
-function chooseCreate(instanceId: string, kind: ThreadKind): void {
+function chooseCreate(instanceId: string | undefined, kind: ThreadKind): void {
+  if (!instanceId) return;
   emit("create", { instanceId, kind });
 }
 
@@ -713,7 +720,7 @@ defineExpose({ refresh });
       <PluginSlot name="sidebar.tabs" :context="sidebarContext" :context-key="sidebarContextKey" />
 
       <p v-if="error" class="thread-sidebar-error" role="alert">{{ error }}</p>
-      <div v-if="botThreads.length" class="thread-sidebar-view-controls" data-test="sidebar-bots-view-toggle" :aria-label="t('sidebarBotsGroups')">
+      <div v-if="visibleBotThreads.length" class="thread-sidebar-view-controls" data-test="sidebar-bots-view-toggle" :aria-label="t('sidebarBotsGroups')">
         <button
           type="button"
           data-test="sidebar-bots-view-list"
@@ -739,16 +746,17 @@ defineExpose({ refresh });
       </div>
 
       <div class="thread-sidebar-scroll">
+        <p v-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
         <div v-if="!visibleBotThreads.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
-          <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" @click="chooseCreate(instanceIds[0]!, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
-          <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" @click="chooseCreate(instanceIds[0]!, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
+          <button v-for="instanceId in instanceIds" :key="instanceId" v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
+          <button v-for="instanceId in instanceIds" :key="`group:${instanceId}`" v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
         </div>
         <template v-if="visibleBotThreads.length">
-          <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ botThreads.length }}</span></h3>
+          <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
           <section v-for="instanceId in botInstanceIds" :key="`bots:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="bots">
             <div class="thread-instance-header">
-              <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
-                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(instanceId) }" />
+              <button type="button" class="thread-instance-toggle" @click="toggleInstance(`bots:${instanceId}`)">
+                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`bots:${instanceId}`) }" />
                 <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
                 <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
                 <span class="thread-instance-count">{{ botCountFor(instanceId) }}</span>
@@ -759,7 +767,7 @@ defineExpose({ refresh });
               </div>
             </div>
 
-            <template v-if="isExpanded(instanceId)">
+            <template v-if="isExpanded(`bots:${instanceId}`)">
               <p v-if="!botEntries(instanceId).length" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
               <p v-else-if="!enabledBotEntries(instanceId).length && !disabledRootCount(instanceId)" class="thread-instance-empty">{{ t('noBotsMatch') }}</p>
               <p v-else-if="!enabledBotEntries(instanceId).length" class="thread-instance-empty" data-test="all-bots-disabled">{{ t('allBotsDisabled') }}</p>
@@ -851,11 +859,11 @@ defineExpose({ refresh });
         </template>
 
         <template v-if="visibleSessionThreads.length">
-          <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span class="thread-instance-count" data-test="sessions-tab-count">{{ sessionThreads.length }}</span></h3>
+          <h3 class="thread-sidebar-section-title" data-test="sidebar-sessions-title">{{ t('sidebarListSessions') }}<span class="thread-instance-count" data-test="sessions-tab-count">{{ visibleSessionThreads.length }}</span></h3>
           <section v-for="instanceId in sessionInstanceIds" :key="`sessions:${instanceId}`" class="thread-instance" :data-instance-id="instanceId" data-sidebar-section="sessions">
             <div class="thread-instance-header">
-              <button type="button" class="thread-instance-toggle" @click="toggleInstance(instanceId)">
-                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(instanceId) }" />
+              <button type="button" class="thread-instance-toggle" @click="toggleInstance(`sessions:${instanceId}`)">
+                <ChevronRight :size="13" class="thread-instance-chevron" :class="{ open: isExpanded(`sessions:${instanceId}`) }" />
                 <span class="thread-instance-dot" :class="{ online: onlineIds.has(instanceId) }" aria-hidden="true" />
                 <span class="thread-instance-name" :title="instanceId">{{ displayInstanceName(store, instanceId) }}</span>
                 <span class="thread-instance-count">{{ sessionCountFor(instanceId) }}</span>
@@ -871,7 +879,7 @@ defineExpose({ refresh });
               ><Plus :size="15" /></button>
             </div>
 
-            <template v-if="isExpanded(instanceId)">
+            <template v-if="isExpanded(`sessions:${instanceId}`)">
               <p v-if="!sessionGroups(instanceId).length" class="thread-instance-empty">{{ t('noThreadsMatch') }}</p>
               <section
                 v-for="group in sessionGroups(instanceId)"
@@ -1390,6 +1398,7 @@ defineExpose({ refresh });
   .thread-instance-toggle, .thread-session-group-toggle, .thread-archive-toggle, .thread-disabled-toggle {
     min-height: 44px;
   }
+  .thread-sidebar-quick-create button { min-height: 44px; padding: 0.375rem 0.625rem; }
   .thread-row-main { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {

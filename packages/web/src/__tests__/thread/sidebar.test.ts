@@ -209,6 +209,9 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
     expect(wrapper.find('[data-sidebar-section="sessions"]').exists()).toBe(false);
 
+    expect(wrapper.find('[data-test="thread-sidebar-no-results"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-bots-view-toggle"]').exists()).toBe(true);
+
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("Older");
     await nextTick();
     expect(wrapper.find('[data-test="sidebar-bots-title"]').exists()).toBe(false);
@@ -216,6 +219,33 @@ describe("ThreadSidebar navigation", () => {
     expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-bots-view-toggle"]').exists()).toBe(false);
+    expect(wrapper.get('[data-test="sessions-tab-count"]').text()).toBe("1");
+
+    await wrapper.get('[data-test="thread-sidebar-search"]').setValue("no-such-thread-xyz");
+    await nextTick();
+    expect(wrapper.get('[data-test="thread-sidebar-no-results"]').text()).toContain("No results");
+    expect(wrapper.find('[data-test="sidebar-bots-title"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(false);
+    expect(wrapper.findAll('[data-test="thread-create-direct"]').length).toBeGreaterThan(0);
+  });
+
+  it("keeps Bots and Sessions expansion independent per instance", async () => {
+    const { wrapper } = await mountSidebar();
+    const botsSection = wrapper.get('[data-sidebar-section="bots"][data-instance-id="i1"]');
+    const sessionsSection = wrapper.get('[data-sidebar-section="sessions"][data-instance-id="i1"]');
+    expect(botsSection.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
+    expect(sessionsSection.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
+
+    await botsSection.get('.thread-instance-toggle').trigger('click');
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
+
+    await wrapper.get('[data-sidebar-section="sessions"][data-instance-id="i1"] .thread-instance-toggle').trigger('click');
+    await nextTick();
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(true);
   });
 
   it("keeps every idle row free of a rename field and shows the session Agent icon without a redundant kind tag", async () => {
@@ -705,7 +735,7 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
     await flushPromises();
     await flushPromises();
 
-    expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:sessions:unread:0");
+    expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:undefined:unread:0");
     expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
 
     const rowAction = () => wrapper.get('[data-test="plugin-row-action"][data-thread-id="session-old"]');
@@ -733,8 +763,10 @@ describe("ThreadSidebar pins and badges", () => {  it("pins a session first, per
 
     await wrapper.get('[data-test="plugin-mode"]').trigger("click");
     await nextTick();
-    expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:bots:unread:0");
+    // setMode no longer switches the visible region; mode follows the open thread.
+    expect(wrapper.get('[data-test="plugin-mode"]').text()).toBe("mode:undefined:unread:0");
     expect(wrapper.find('[data-test="thread-row-direct-thread"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="thread-row-session-old"]').exists()).toBe(true);
 
     host.dispose();
   });

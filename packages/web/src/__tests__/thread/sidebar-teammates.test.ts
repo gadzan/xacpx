@@ -82,10 +82,6 @@ async function mountSidebar(setup: Fixture = fixture()): Promise<{ wrapper: VueW
   return { wrapper, setup };
 }
 
-async function openBots(wrapper: VueWrapper): Promise<void> {
-  await nextTick();
-}
-
 async function useGrid(wrapper: VueWrapper): Promise<void> {
   await wrapper.get('[data-test="sidebar-bots-view-grid"]').trigger("click");
   await nextTick();
@@ -94,7 +90,6 @@ async function useGrid(wrapper: VueWrapper): Promise<void> {
 describe("ThreadSidebar teammate view", () => {
   it("switches between list and grid, persists the choice, and boots in list by default", async () => {
     const first = await mountSidebar();
-    await openBots(first.wrapper);
 
     expect(first.wrapper.get('[data-test="sidebar-bots-view-list"]').attributes("aria-pressed")).toBe("true");
     expect(first.wrapper.find('[data-test="bots-grid"]').exists()).toBe(false);
@@ -108,14 +103,12 @@ describe("ThreadSidebar teammate view", () => {
     first.wrapper.unmount();
 
     const second = await mountSidebar();
-    await openBots(second.wrapper);
     expect(second.wrapper.get('[data-test="sidebar-bots-view-grid"]').attributes("aria-pressed")).toBe("true");
     expect(second.wrapper.find('[data-test="bots-grid"]').exists()).toBe(true);
   });
 
   it("renders only teammates in the grid, keeps search and split activation, and hides topics", async () => {
     const { wrapper } = await mountSidebar();
-    await openBots(wrapper);
     await useGrid(wrapper);
 
     const grid = wrapper.get('[data-test="bots-grid"]');
@@ -154,7 +147,6 @@ describe("ThreadSidebar teammate view", () => {
     window.innerHeight = 768;
 
     const { wrapper } = await mountSidebar();
-    await openBots(wrapper);
     await useGrid(wrapper);
 
     const card = wrapper.get('[data-test="thread-row-bot-direct"]');
@@ -182,7 +174,6 @@ describe("ThreadSidebar teammate view", () => {
   it("shows one persona/running subtitle on Bot list rows without touching Group or Session rows", async () => {
     const setup = fixture();
     const { wrapper } = await mountSidebar(setup);
-    await openBots(wrapper);
 
     const direct = wrapper.get('[data-test="thread-row-bot-direct"]');
     expect(direct.get('[data-test="thread-subtitle"]').text()).toBe("A calm reviewer who reads every diff");
@@ -239,7 +230,6 @@ describe("ThreadSidebar teammate status dots", () => {
     const wrapper = mount(ThreadSidebar, { props: { store } });
     await flushPromises();
     await flushPromises();
-    await openBots(wrapper);
 
     for (const threadId of ["bot-running", "bot-needs", "bot-queued"]) {
       await store.loadQueue({ instanceId: "i1", threadId });
@@ -317,7 +307,6 @@ describe("ThreadSidebar teammate status dots", () => {
     });
     await flushPromises();
     await flushPromises();
-    await openBots(wrapper);
     expect(wrapper.find('[data-test="thread-row-bot-ext"][data-layout="list"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="custom-plugin-badge"]').exists()).toBe(true);
 

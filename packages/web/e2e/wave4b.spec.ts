@@ -30,8 +30,6 @@ async function showSidebar(page: Page): Promise<void> {
 async function openThread(page: Page, id: string): Promise<void> {
   await showSidebar(page);
   const row = page.getByTestId(`thread-row-${id}`);
-  if (!(await row.isVisible().catch(() => false))) {
-  }
   await page.getByTestId(`thread-row-${id}`).locator(".thread-row-main").click();
   await expect(page.getByTestId("thread-title")).toHaveText(id === "t1" ? "Ship the release" : "Review the diff");
 }
