@@ -551,6 +551,46 @@ describe("PluginUIHost", () => {
     host.dispose();
   });
 
+  it("ignores a late catalog reply from the instance the user already left", async () => {
+    const pendingA = deferred<{ plugins: WebPluginManifest[] }>();
+    const pendingB = deferred<{ plugins: WebPluginManifest[] }>();
+    const scope = { current: { instanceId: "i-a", threadId: "t1" } as { instanceId: string; threadId: string } | null };
+    const loaded: string[] = [];
+    const fake = fakeClient({
+      "plugins.list": (_input, routing) => ({ plugins: [manifest({ id: `plug-${routing?.instanceId}` })] }),
+      "plugin.market.catalog": (_input, routing) => (
+        routing?.instanceId === "i-b" ? pendingB.promise : pendingA.promise
+      ),
+    }, { config: async () => ({ hostMode: "relay" as const }) });
+    const host = new PluginUIHost({
+      store: createThreadEngine(fake.client),
+      safeMode: false,
+      getState: () => ({ safeMode: false, activeScope: scope.current, activeView: null, locale: "en", theme: "dark" }),
+      loadModule: async (url) => {
+        loaded.push(url);
+        return { activate() {} };
+      },
+      confirmedInstanceId: () => scope.current?.instanceId ?? null,
+    });
+
+    const round = host.refresh();
+    await Promise.resolve();
+    // The user switches to B while A's catalog is still on the wire.
+    scope.current = { instanceId: "i-b", threadId: "t1" };
+    pendingA.resolve({
+      plugins: [manifest({ id: "plug-i-a", webAssetUrl: "/api/instances/i-a/plugins/plug-i-a/web/asset.js", webRevision: 1 })],
+    });
+    pendingB.resolve({
+      plugins: [manifest({ id: "plug-i-b", webAssetUrl: "/api/instances/i-b/plugins/plug-i-b/web/asset.js", webRevision: 1 })],
+    });
+    await round;
+    await flushPromises();
+
+    expect(loaded.some((url) => url.includes("i-a"))).toBe(false);
+    expect(loaded).toEqual(["/api/instances/i-b/plugins/plug-i-b/web/asset.js?v=1"]);
+    host.dispose();
+  });
+
   it("keeps the unscoped plugin calls on a local host", async () => {
     const fake = fakeClient({
       "plugins.list": () => ({ plugins: [manifest()] }),
