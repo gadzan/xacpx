@@ -138,7 +138,7 @@ describe("SettingsView relay auto-update (read-only)", () => {
   it("unsupported runtime explains the systemd Restart=on-success requirement", async () => {
     autoUpdateAnswer = { ...autoUpdateAnswer, runtime: "unsupported", blockReason: "unsupported" };
     const wrapper = await mountSettings();
-    expect(wrapper.get('[data-test="relay-auto-update-unsupported"]').text()).toContain("Restart=on-success");
+    expect(wrapper.get('[data-test="relay-auto-update-unsupported"]').text()).toContain("Restart=always");
   });
 
   it("enabled hub shows On without any write path", async () => {

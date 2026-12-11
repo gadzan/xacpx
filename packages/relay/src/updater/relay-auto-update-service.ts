@@ -4,10 +4,22 @@
 // ~30s poll assembling one AutoUpdateBlockInput (config from
 // relay_settings, hub runtime classification, version probe, gateway /
 // desktop activity counts, failure ledger), then
-// `getAutoUpdateBlockReason`. Only `null` hands off to the injected
-// `applyUpdate`. The production applier replaces the package in place
-// and exits; the external supervisor (systemd/pm2) relaunches it. The
-// hub itself never relaunches — and must never exit without a supervisor.
+// `getAutoUpdateBlockReason`. Only `null` starts an install, and the
+// install is split from the relaunch handoff so activity arriving
+// DURING the install can still cancel the exit:
+//
+//   evaluate == null -> installUpdate(target) -> re-evaluate with the
+//   LATEST config/activity -> handOffForRelaunch (SIGTERM, exit 0)
+//
+// A busy/disabled/out-of-window re-check defers the handoff to a later
+// round without counting an install failure; the installed target is
+// remembered in memory (`pendingInstalled`) so the next quiet round
+// hands off directly instead of reinstalling. The production applier
+// replaces the package in place, then exits through the existing
+// graceful shutdown path; the external supervisor (systemd
+// Restart=always: relaunch on crash AND on the clean exit-0 handoff)
+// relaunches it. The hub itself never relaunches —
+// and must never exit without a supervisor.
 //
 // Hosting gate: only an explicitly supervised process (systemd INVOCATION_ID
 // or pm2 markers) may auto-update. Docker containers, source/dev runs and
@@ -15,10 +27,11 @@
 //
 // Failure ledger lives in relay_settings next to the config; after
 // AUTO_UPDATE_BACKOFF_FAILURE_THRESHOLD failures for the same target the
-// policy returns `backoff` and applyUpdate is not called again until the
-// retry time (or a new version). Spawning/installing is a handoff, never
-// success — the ledger only moves on throw (this process) or on the
-// relaunched process reading its last outcome (see helper contract).
+// policy returns `backoff` and no install is attempted again until the
+// retry time (or a new version). Only install throws move the ledger —
+// a deferred handoff (busy/config changed) is not an install failure,
+// and after a successful install the relaunched process simply boots
+// the new version (its first evaluate() sees current == latest).
 
 import { existsSync } from "node:fs";
 
@@ -89,9 +102,19 @@ export interface RelayAutoUpdateServiceDeps {
   readCurrentVersion?: () => string;
   packageName?: string;
   /**
-   * The only path that touches the system: install the target version,
-   * then exit for the supervisor to relaunch. Injectable so tests never
-   * install a real package or stop the running hub.
+   * The only two paths that touch the system, split so the service can
+   * re-check policy BETWEEN them: `installUpdate` replaces the package
+   * in place and returns; `handOffForRelaunch` raises SIGTERM and exits
+   * 0 through the existing graceful shutdown. Both injectable so tests
+   * never install a real package or stop the running hub.
+   */
+  installUpdate?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
+  handOffForRelaunch?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
+  /**
+   * @deprecated Single-call applier kept for callers that already wire
+   * install+exit as one function. When present it replaces BOTH halves
+   * (install then handoff in one call) — the between-install re-check
+   * then cannot run, so production must use the split pair above.
    */
   applyUpdate?: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   now?: () => number;
@@ -102,7 +125,10 @@ export interface RelayAutoUpdateRoundResult {
   blockReason: AutoUpdateBlockReason | null;
   latestVersion: string | null;
   runtime: UpdateRuntimeKind;
+  /** True only when the relaunch handoff (SIGTERM/exit) was invoked. */
   applied: boolean;
+  /** True when this round installed the target (handoff may be deferred). */
+  installed: boolean;
 }
 
 export interface RelayAutoUpdateSnapshot extends RelayAutoUpdateConfig {
@@ -162,7 +188,8 @@ export class RelayAutoUpdateService {
   private readonly activityCounts: () => RelayActivityCounts;
   private readonly fetchLatestVersion: (packageName: string) => Promise<string | null>;
   private readonly readCurrentVersion: () => string;
-  private readonly applyUpdate: (input: RelayAutoUpdateApplyInput) => Promise<void>;
+  private readonly installUpdate: (input: RelayAutoUpdateApplyInput) => Promise<void>;
+  private readonly handOffForRelaunch: (input: RelayAutoUpdateApplyInput) => Promise<void>;
   private readonly now: () => number;
   private readonly packageName: string;
   private readonly runtime: UpdateRuntimeKind;
@@ -170,6 +197,13 @@ export class RelayAutoUpdateService {
   private failuresLoaded = false;
   private lastBusyAtMs: number | null = null;
   private applying = false;
+  /**
+   * Target already installed on disk whose relaunch handoff was deferred
+   * (busy / disabled / out-of-window after install). In-memory only: if
+   * the process dies before handoff, the next boot sees current < latest
+   * and simply evaluates again. Cleared when a different target appears.
+   */
+  private pendingInstalled: { fromVersion: string; targetVersion: string } | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
   private roundInFlight = false;
 
@@ -177,7 +211,10 @@ export class RelayAutoUpdateService {
     this.activityCounts = deps.activityCounts;
     this.fetchLatestVersion = deps.fetchLatestVersion ?? ((name) => getLatestNpmVersion(name));
     this.readCurrentVersion = deps.readCurrentVersion ?? (() => readRelayVersion());
-    this.applyUpdate = deps.applyUpdate ?? ((input) => defaultRelayApplyUpdate(input));
+    this.installUpdate = deps.installUpdate
+      ?? (deps.applyUpdate ? async (input) => { await deps.applyUpdate!(input); } : (input) => installRelayPackage(input));
+    this.handOffForRelaunch = deps.handOffForRelaunch
+      ?? (deps.applyUpdate ? async () => {} : (input) => gracefulRelayExit({ exit: (code) => process.exit(code) }).then(() => undefined));
     this.now = deps.now ?? (() => Date.now());
     this.packageName = deps.packageName ?? RELAY_PACKAGE_NAME;
     // Classify once at the process boundary: entry path, container marker
@@ -191,6 +228,11 @@ export class RelayAutoUpdateService {
 
   getRuntimeKind(): UpdateRuntimeKind {
     return this.runtime;
+  }
+
+  /** Persisted consecutive-failure count for one target version (0 if none). */
+  getFailuresFor(version: string): number {
+    return this.failures?.version === version ? this.failures.count : 0;
   }
 
   getConfig(): RelayAutoUpdateConfig {
@@ -241,58 +283,78 @@ export class RelayAutoUpdateService {
     };
   }
 
-  /** One polling round: evaluate, and only on `null` hand off to applyUpdate. */
+  /**
+   * One polling round, in two phases with a policy re-check between:
+   *
+   * 1. Evaluate. If a target is already installed on disk from an earlier
+   *    deferred handoff, evaluate the HANDOFF (no reinstall); otherwise
+   *    evaluate the INSTALL.
+   * 2. Install (only when needed), remember it as pending, then
+   *    re-evaluate with the LATEST config/activity — the operator may
+   *    have disabled auto-update or shrunk the window via the local CLI
+   *    while the install ran, and work may have arrived. Only a clean
+   *    re-check hands off to the supervisor; busy/disabled/window defer
+   *    to a later round and do NOT count as install failures.
+   */
   async runRound(): Promise<RelayAutoUpdateRoundResult> {
     const snapshot = await this.evaluate();
+    const pending = this.pendingInstalled;
+    if (pending) {
+      // A newer target supersedes the remembered install.
+      if (snapshot.latestVersion && snapshot.latestVersion !== pending.targetVersion) {
+        this.pendingInstalled = null;
+      } else if (snapshot.blockReason === null) {
+        this.applying = true;
+        try {
+          await this.handOffForRelaunch({
+            packageName: this.packageName,
+            currentVersion: pending.fromVersion,
+            targetVersion: pending.targetVersion,
+            priorFailureCount: 0,
+          });
+          return { blockReason: null, latestVersion: pending.targetVersion, runtime: snapshot.runtime, applied: true, installed: false };
+        } finally {
+          this.applying = false;
+        }
+      } else {
+        return { blockReason: snapshot.blockReason, latestVersion: snapshot.latestVersion, runtime: snapshot.runtime, applied: false, installed: false };
+      }
+    }
     if (snapshot.blockReason !== null) {
-      return { blockReason: snapshot.blockReason, latestVersion: snapshot.latestVersion, runtime: snapshot.runtime, applied: false };
+      return { blockReason: snapshot.blockReason, latestVersion: snapshot.latestVersion, runtime: snapshot.runtime, applied: false, installed: false };
     }
     const targetVersion = snapshot.latestVersion;
     if (!targetVersion) {
-      return { blockReason: snapshot.blockReason, latestVersion: snapshot.latestVersion, runtime: snapshot.runtime, applied: false };
+      return { blockReason: snapshot.blockReason, latestVersion: snapshot.latestVersion, runtime: snapshot.runtime, applied: false, installed: false };
     }
+    const input: RelayAutoUpdateApplyInput = {
+      packageName: this.packageName,
+      currentVersion: snapshot.currentVersion,
+      targetVersion,
+      priorFailureCount: this.failures?.version === targetVersion ? this.failures.count : 0,
+    };
     this.applying = true;
     try {
-      await this.applyUpdate({
-        packageName: this.packageName,
-        currentVersion: snapshot.currentVersion,
-        targetVersion,
-        priorFailureCount: this.failures?.version === targetVersion ? this.failures.count : 0,
-      });
-      // Install finished, but work may have arrived DURING the install.
-      // Exiting now (the production applier's handoff) would cut that work
-      // off mid-RPC, so re-check activity — including the quiet period —
-      // and refuse the exit when busy. The installed files stay on disk;
-      // the exit is only taken once the hub is idle again on a later round.
-      // (evaluate() cannot be reused here: it would report `applying` for
-      // this very round before it ever reaches the busy check.)
-      const nowMs = this.now();
-      const { busy, busyProbeFailed } = this.sampleBusy(nowMs);
-      const config = this.getConfig();
-      const busyReason = getAutoUpdateBlockReason({
-        enabled: true,
-        runtime: this.runtime,
-        currentVersion: snapshot.currentVersion,
-        latestVersion: targetVersion,
-        applying: false,
-        autoUpdateWindow: null,
-        nowMs,
-        busy,
-        busyProbeFailed,
-        lastBusyAtMs: this.lastBusyAtMs,
-        quietPeriodSeconds: config.quietPeriodSeconds,
-      });
-      if (busyReason === "busy" || busyReason === "recent-busy") {
+      try {
+        await this.installUpdate(input);
+      } catch {
         await this.recordFailure(targetVersion);
-        return { blockReason: busyReason, latestVersion: targetVersion, runtime: snapshot.runtime, applied: false };
+        return { blockReason: null, latestVersion: targetVersion, runtime: snapshot.runtime, applied: false, installed: false };
       }
-      // Handoff only. On success the process exits and the supervisor
-      // relaunches the new version, whose first evaluate() reads the
-      // ledger we persisted. Nothing here infers install success.
-      return { blockReason: null, latestVersion: targetVersion, runtime: snapshot.runtime, applied: true };
-    } catch {
-      await this.recordFailure(targetVersion);
-      return { blockReason: null, latestVersion: targetVersion, runtime: snapshot.runtime, applied: false };
+      this.pendingInstalled = { fromVersion: snapshot.currentVersion, targetVersion };
+      // Re-check with latest config/activity before handing off. evaluate()
+      // cannot be reused verbatim while `applying` is set (it would report
+      // `applying` for this very round), so clear the flag for the probe
+      // and restore it — the guard only exists to stop overlapping rounds,
+      // which the poll loop already serializes.
+      this.applying = false;
+      const recheck = await this.evaluate();
+      this.applying = true;
+      if (recheck.blockReason !== null) {
+        return { blockReason: recheck.blockReason, latestVersion: targetVersion, runtime: snapshot.runtime, applied: false, installed: true };
+      }
+      await this.handOffForRelaunch(input);
+      return { blockReason: null, latestVersion: targetVersion, runtime: snapshot.runtime, applied: true, installed: true };
     } finally {
       this.applying = false;
     }
@@ -392,24 +454,26 @@ export async function gracefulRelayExit(deps: {
 }
 
 /**
- * Production applier: install the target version in place, then hand the
- * process over to its supervisor WITHOUT a hard exit:
- *
- *   install succeeds -> SIGTERM to self -> the existing graceful shutdown
- *   path in `xacpx-relay start` (running.close(): stop polling, close the
- *   HTTP/WS servers, close the DB) -> exit code 0.
- *
- * Exit-0 relaunch is a supervisor contract, not a hub feature. Only a
- * supervisor configured to restart on success picks the new build up —
- * systemd with `Restart=on-success` (see docs; the default `on-failure`
- * example does NOT relaunch on exit 0). pm2's default autorestart only
- * fires on abnormal exits, so pm2-hosted hubs are outside the supported
- * scope for idle auto-update until configured otherwise. An unsupervised
- * process must never reach this code: the runtime gate classified it
- * unsupported/dev upstream and the policy blocked the round.
- *
- * Throws only when the install step fails; the caller ledgers it and the
- * hub keeps running the old version.
+ * Production installer: replace the relay package in place and RETURN.
+ * Deliberately does not exit — the service re-checks policy/activity
+ * after the install and only then calls the handoff, so work arriving
+ * during the install (or an operator disabling auto-update mid-install)
+ * can still cancel the exit. Throws only when the install step fails;
+ * the caller ledgers it and the hub keeps running the old version.
+ */
+export async function installRelayPackage(input: RelayAutoUpdateApplyInput): Promise<void> {
+  const spec = `${input.packageName}@${input.targetVersion}`;
+  const useBun = (process.env.PACKAGE_MANAGER ?? "").trim().toLowerCase() === "bun";
+  if (useBun) await runInherit("bun", ["add", "-g", spec]);
+  else await runInherit("npm", ["install", "-g", spec]);
+}
+
+/**
+ * @deprecated Combined install+exit applier from the first cut. It exits
+ * inside the call, so the service's between-install re-check can never
+ * run — kept only as a named seam for embedders that truly need a
+ * single-call applier. Production uses installRelayPackage +
+ * gracefulRelayExit through the service's split pair.
  */
 export async function defaultRelayApplyUpdate(
   input: RelayAutoUpdateApplyInput,

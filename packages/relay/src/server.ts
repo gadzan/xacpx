@@ -57,8 +57,8 @@ export interface CreateRuntimeOptions {
   vapid?: VapidConfig | null;
   logger?: RelayLogger;
   now?: () => Date;
-  /** Wave 29 phase 3 seams; a fake applyUpdate keeps tests off the real installer. */
-  relayAutoUpdate?: Pick<RelayAutoUpdateServiceDeps, "applyUpdate" | "fetchLatestVersion" | "classifyInput"> | false;
+  /** Wave 29 phase 3 seams; split fake install+handoff keeps tests off the real installer. */
+  relayAutoUpdate?: Pick<RelayAutoUpdateServiceDeps, "installUpdate" | "handOffForRelaunch" | "applyUpdate" | "fetchLatestVersion" | "classifyInput"> | false;
 }
 
 export async function createRelayRuntime(
@@ -129,6 +129,8 @@ export async function createRelayRuntime(
       };
     },
     readCurrentVersion: () => readRelayVersion(),
+    ...(relayAutoUpdateOptions?.installUpdate ? { installUpdate: relayAutoUpdateOptions.installUpdate } : {}),
+    ...(relayAutoUpdateOptions?.handOffForRelaunch ? { handOffForRelaunch: relayAutoUpdateOptions.handOffForRelaunch } : {}),
     ...(relayAutoUpdateOptions?.applyUpdate ? { applyUpdate: relayAutoUpdateOptions.applyUpdate } : {}),
     ...(relayAutoUpdateOptions?.fetchLatestVersion ? { fetchLatestVersion: relayAutoUpdateOptions.fetchLatestVersion } : {}),
     ...(relayAutoUpdateOptions?.classifyInput ? { classifyInput: relayAutoUpdateOptions.classifyInput } : {}),

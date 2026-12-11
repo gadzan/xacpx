@@ -495,7 +495,7 @@ After=network.target
 [Service]
 # 使用已安装二进制的绝对路径——用 `command -v xacpx-relay` 查出来。
 ExecStart=/usr/bin/xacpx-relay start --host 127.0.0.1
-Restart=on-success
+Restart=always
 User=xacpx
 
 [Install]
@@ -504,8 +504,8 @@ WantedBy=multi-user.target
 
 绑定到 `127.0.0.1`，让你的反向代理面向公网。DB 和看板会从默认位置自动检测；仅在需要非默认路径时才添加 `--db`。
 
-::: warning 闲时自动更新要求 `Restart=on-success`
-Hub 的闲时自动更新（`xacpx-relay auto-update set --enable`）会在 Hub 静默时装新版，然后走正常优雅关闭路径以退出码 **0** 退出并靠 supervisor 重拉。`Restart=on-failure` 不重拉退出码 0，用它 Hub 会装完就停。改为上例的 `Restart=on-success`。该设置只能在本机用 `xacpx-relay auto-update show|set` 改；看板只读，因为 Hub 没有管理员角色。
+::: warning 闲时自动更新要求 `Restart=always`
+Hub 的闲时自动更新（`xacpx-relay auto-update set --enable`）会在 Hub 静默时装新版，然后走正常优雅关闭路径以退出码 **0** 退出并靠 supervisor 重拉。`Restart=always` 对崩溃和这种干净退出都重拉；`Restart=on-failure` 会在交棒后停机，`Restart=on-success` 则丢掉崩溃恢复。该设置只能在本机用 `xacpx-relay auto-update show|set` 改；看板只读，因为 Hub 没有管理员角色。
 :::
 
 ## 在 pm2 下运行（示例）
@@ -522,7 +522,7 @@ pm2 startup     # 打印一条一次性命令，执行后即开机自启
 pm2 会从 `PATH` 解析 `xacpx-relay` 并把绝对路径存进 dump，重启后也能恢复；万一 pm2 找不到（非标准安装），改传 `command -v xacpx-relay` 的绝对路径即可。
 
 ::: warning pm2 默认形态不支持闲时自动更新
-闲时自动更新以退出码 0 正常退出并靠 supervisor 在成功时重拉。pm2 默认 `autorestart` 只对异常退出重拉，故默认 pm2 托管不在支持范围内——那边继续用 `xacpx-relay update` + `pm2 restart xacpx-relay`。要自动更新请用上文的 systemd `Restart=on-success`。
+闲时自动更新以退出码 0 正常退出并靠 supervisor 在成功时重拉。pm2 默认 `autorestart` 只对异常退出重拉，故默认 pm2 托管不在支持范围内——那边继续用 `xacpx-relay update` + `pm2 restart xacpx-relay`。要自动更新请用上文的 systemd `Restart=always`。
 :::
 
 或用 ecosystem 文件固定参数（`pm2 start ecosystem.config.js`）：

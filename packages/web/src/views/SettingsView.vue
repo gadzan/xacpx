@@ -86,7 +86,7 @@ const copy = computed(() => ({
   relayAutoQuiet: zh.value ? "静默期" : "Quiet period",
   relayAutoCliHint: zh.value ? "此页只读。在 Hub 本机用 xacpx-relay auto-update set 更改。" : "Read-only here. Change it on the hub machine with xacpx-relay auto-update set.",
   relayAutoDev: zh.value ? "开发构建不可用——此进程直接运行源码。" : "Unavailable in dev builds — this process runs from source.",
-  relayAutoUnsupported: zh.value ? "此处不可用——需要以 Restart=on-success 托管的 systemd（容器、pm2 默认形态与前台运行不支持）。" : "Unavailable here — needs systemd with Restart=on-success (containers, default pm2, and foreground runs are not supported).",
+  relayAutoUnsupported: zh.value ? "此处不可用——需要以 Restart=always 托管的 systemd（容器、pm2 默认形态与前台运行不支持）。" : "Unavailable here — needs systemd with Restart=always (containers, default pm2, and foreground runs are not supported).",
   instancesHint: zh.value ? "配对机器、修改名称或解除绑定。" : "Pair machines, rename them, or unpair.",
   cacheHint: zh.value ? "按账号隔离地保留最近会话事件，重开或换页时立即显示。" : "Keeps recent session events per account so a reopen paints instantly.",
   cleared: zh.value ? "已清理" : "Cleared",

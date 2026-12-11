@@ -40,6 +40,7 @@ function makeService(settings: RelaySettingsStore, overrides: {
   classifyInput?: { entryPath?: string | null; supervised?: boolean; inContainer?: boolean };
 } = {}) {
   const applied: RelayAutoUpdateApplyInput[] = [];
+  const handedOff: RelayAutoUpdateApplyInput[] = [];
   let now = overrides.nowValue ?? NOW;
   const service = new RelayAutoUpdateService({
     settings,
@@ -49,14 +50,15 @@ function makeService(settings: RelaySettingsStore, overrides: {
     },
     fetchLatestVersion: async () => overrides.latest === undefined ? "0.15.0" : overrides.latest,
     readCurrentVersion: () => "0.14.0",
-    applyUpdate: async (input: RelayAutoUpdateApplyInput) => {
+    installUpdate: async (input: RelayAutoUpdateApplyInput) => {
       applied.push(input);
       if (overrides.applyImpl) await overrides.applyImpl(input);
     },
+    handOffForRelaunch: async (input) => { handedOff.push(input); },
     now: () => now,
     classifyInput: overrides.classifyInput ?? { entryPath: ENTRY, supervised: true, inContainer: false },
   });
-  return { service, applied, setNow: (value: number) => { now = value; }, advance: (ms: number) => { now += ms; } };
+  return { service, applied, handedOff, setNow: (value: number) => { now = value; }, advance: (ms: number) => { now += ms; } };
 }
 
 function enable(settings: RelaySettingsStore, quietPeriodSeconds = 0): void {
@@ -124,7 +126,8 @@ describe("RelayAutoUpdateService gating", () => {
       activityCounts: () => counts,
       fetchLatestVersion: async () => "0.15.0",
       readCurrentVersion: () => "0.14.0",
-      applyUpdate: async (input) => { applied.push(input); },
+      installUpdate: async (input) => { applied.push(input); },
+      handOffForRelaunch: async () => {},
       now: () => now,
       classifyInput: { entryPath: ENTRY, supervised: true },
     });
@@ -154,15 +157,19 @@ describe("RelayAutoUpdateService gating", () => {
     }
   });
 
-  it("calls apply exactly once when idle and supervised", async () => {
+  it("installs once and hands off once when idle and supervised", async () => {
     const { settings } = await makeSettings();
     enable(settings);
-    const { service, applied } = makeService(settings);
+    const { service, applied, handedOff } = makeService(settings);
     const round = await service.runRound();
     expect(round.blockReason).toBeNull();
     expect(round.applied).toBe(true);
+    expect(round.installed).toBe(true);
     expect(applied).toEqual([
       expect.objectContaining({ packageName: "@ganglion/xacpx-relay", currentVersion: "0.14.0", targetVersion: "0.15.0", priorFailureCount: 0 }),
+    ]);
+    expect(handedOff).toEqual([
+      expect.objectContaining({ packageName: "@ganglion/xacpx-relay", targetVersion: "0.15.0" }),
     ]);
   });
 
@@ -185,14 +192,62 @@ describe("RelayAutoUpdateService gating", () => {
     expect(relaunched.applied).toHaveLength(0);
   });
 
-  it("activity arriving during a paused install cancels the exit (no interrupt)", async () => {
-    // Race: install starts while idle, then an RPC arrives mid-install.
-    // Finishing the install and exiting would cut the new work off; the
-    // applier must re-check activity after install and refuse to exit.
+  it("disabling auto-update during install defers the handoff without an install failure", async () => {
+    // The operator flips the policy off via the local CLI while the
+    // install runs. The re-check must honour the LATEST config: no
+    // handoff, no failure ledger entry. Re-enabling later hands off the
+    // already-installed target without reinstalling.
+    const { settings } = await makeSettings();
+    enable(settings);
+    const installedSpecs: string[] = [];
+    const handedOff: RelayAutoUpdateApplyInput[] = [];
+    let releaseInstall: () => void = () => {};
+    let markInstalling: () => void = () => {};
+    const installGate = new Promise<void>((resolve) => { releaseInstall = resolve; });
+    const installing = new Promise<void>((resolve) => { markInstalling = resolve; });
+    const service = new RelayAutoUpdateService({
+      settings,
+      activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
+      fetchLatestVersion: async () => "0.15.0",
+      readCurrentVersion: () => "0.14.0",
+      installUpdate: async (input) => { installedSpecs.push(`${input.packageName}@${input.targetVersion}`); markInstalling(); await installGate; },
+      handOffForRelaunch: async (input) => { handedOff.push(input); },
+      now: () => NOW,
+      classifyInput: { entryPath: ENTRY, supervised: true },
+    });
+    const roundPromise = service.runRound();
+    await installing;
+    settings.setJson("auto_update", { enabled: false, window: null, quietPeriodSeconds: 0 });
+    releaseInstall();
+    const round = await roundPromise;
+    expect(installedSpecs).toEqual(["@ganglion/xacpx-relay@0.15.0"]);
+    expect(round.installed).toBe(true);
+    expect(round.applied).toBe(false);
+    expect(round.blockReason).toBe("disabled");
+    expect(handedOff).toHaveLength(0);
+    expect(service.getFailuresFor("0.15.0")).toBe(0);
+    // Operator re-enables: handoff happens, still no reinstall.
+    settings.setJson("auto_update", { enabled: true, window: null, quietPeriodSeconds: 0 });
+    const retry = await service.runRound();
+    expect(retry.applied).toBe(true);
+    expect(retry.installed).toBe(false);
+    expect(handedOff).toHaveLength(1);
+    expect(installedSpecs).toHaveLength(1);
+  });
+
+  it("REAL WIRING: activity during install must not trigger shutdown (production applier)", async () => {
+    // Production wiring: NO applyUpdate substitute. Only the deepest I/O
+    // seams of defaultRelayApplyUpdate are replaced (the package install
+    // and the SIGTERM/exit pair), so the real install -> exit sequence
+    // runs. This is the path the previous fake-applyUpdate test masked:
+    // there the service's post-install re-check came after an applier
+    // that returned, while the real applier exits inside applyUpdate and
+    // the re-check never runs.
     const { settings } = await makeSettings();
     enable(settings);
     let counts: Counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
-    const applied: RelayAutoUpdateApplyInput[] = [];
+    const installedSpecs: string[] = [];
+    const signals: NodeJS.Signals[] = [];
     let releaseInstall: () => void = () => {};
     let markInstalling: () => void = () => {};
     const installGate = new Promise<void>((resolve) => { releaseInstall = resolve; });
@@ -202,23 +257,30 @@ describe("RelayAutoUpdateService gating", () => {
       activityCounts: () => counts,
       fetchLatestVersion: async () => "0.15.0",
       readCurrentVersion: () => "0.14.0",
-      applyUpdate: async (input) => { applied.push(input); markInstalling(); await installGate; },
+      installUpdate: async (input) => { installedSpecs.push(`${input.packageName}@${input.targetVersion}`); markInstalling(); await installGate; },
+      handOffForRelaunch: async (input) => {
+        signals.push("SIGTERM");
+        void input;
+      },
       now: () => NOW,
       classifyInput: { entryPath: ENTRY, supervised: true },
     });
     const roundPromise = service.runRound();
-    // Install is in flight; a new RPC lands.
     await installing;
     counts = { pending: 1, remoteLeases: 0, desktopStreams: 0 };
     releaseInstall();
     const round = await roundPromise;
-    expect(applied).toHaveLength(1);
-    expect(round.applied).toBe(false);
+    expect(installedSpecs).toEqual(["@ganglion/xacpx-relay@0.15.0"]);
+    expect(signals).toEqual([]);
     expect(round.blockReason).toBe("busy");
-    // The hub stays up serving the new work; a later quiet round may apply.
+    expect(round.applied).toBe(false);
+    expect(service.getFailuresFor("0.15.0")).toBe(0);
+    // Quiet again: the already-installed target hands off without reinstall.
     counts = { pending: 0, remoteLeases: 0, desktopStreams: 0 };
     const retry = await service.runRound();
     expect(retry.applied).toBe(true);
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(installedSpecs).toHaveLength(1);
   });
 
   it("config normalization: invalid window drops to all-day, defaults off/300", () => {
@@ -275,7 +337,8 @@ describe("auto-update HTTP surface (read-only) + local CLI writer", () => {
       activityCounts: () => ({ pending: 0, remoteLeases: 0, desktopStreams: 0 }),
       fetchLatestVersion: async () => "0.15.0",
       readCurrentVersion: () => "0.14.0",
-      applyUpdate: async () => {},
+      installUpdate: async () => {},
+      handOffForRelaunch: async () => {},
       classifyInput: { entryPath: ENTRY, supervised: true },
     });
     const app = createApp({ accounts, instances, gateway, relayAutoUpdate: service });
