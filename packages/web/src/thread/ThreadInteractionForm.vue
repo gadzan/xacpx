@@ -68,7 +68,7 @@ function onOverlayKeydown(event: KeyboardEvent): void {
 
 function isTypingSurface(el: Element | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
-  return Boolean(el.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"));
+  return Boolean(el.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox'], .cm-editor, .xterm"));
 }
 
 function isActiveInsideOtherInteraction(active: Element | null, ownRoot: HTMLElement | null): boolean {
