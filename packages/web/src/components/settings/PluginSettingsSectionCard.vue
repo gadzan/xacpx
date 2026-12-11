@@ -26,18 +26,20 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const host = inject<PluginUIHost | null>(PLUGIN_UI_HOST_KEY, null);
 const mountEl = shallowRef<HTMLElement | null>(null) as Ref<HTMLElement | null>;
 let stop: (() => void) | undefined;
+// Mounted-then-hidden: the body mounts on first open and is only hidden
+// (v-show) afterwards, so unsubmitted input inside it survives folding.
+// It is never rendered before the first open, keeping first paint light.
+const hasMounted = ref(false);
 
-function render(): void {
-  if (props.collapsible && !isOpen.value) {
-    stop?.();
-    stop = undefined;
-    return;
-  }
+function render(force = false): void {
+  if (props.collapsible && !hasMounted.value && !isOpen.value) return;
+  if (hasMounted.value && !force) return;
   stop?.();
   stop = undefined;
   const el = mountEl.value;
   if (!host || !el) return;
   stop = host.renderSettingsSection(props.section, el, props.context);
+  hasMounted.value = true;
 }
 
 const localOpen = ref(false);
@@ -48,13 +50,15 @@ function toggle(): void {
   emit("update:open", next);
 }
 
-onMounted(render);
+onMounted(() => render());
 
+// First open mounts; closing after that only hides (handled by v-show in
+// the template) — render() is a no-op for an already-mounted body.
 watch(isOpen, () => { void render(); });
 
 watch(
   () => [props.section, props.contextKey, host?.revision.value] as const,
-  render,
+  () => render(true),
   { flush: "post" },
 );
 
