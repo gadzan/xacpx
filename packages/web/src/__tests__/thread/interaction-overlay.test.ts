@@ -125,6 +125,29 @@ describe("ThreadInteractionForm overlay", () => {
     }
   });
 
+  it.each([
+    { name: "code editor", className: "cm-editor" },
+    { name: "terminal", className: "xterm" },
+  ])("does not steal focus from the $name when the overlay appears", async ({ className }) => {
+    const host = document.createElement("div");
+    host.className = className;
+    host.tabIndex = 0;
+    document.body.append(host);
+    host.focus();
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+    });
+    wrappers.push(wrapper);
+    try {
+      await flushPromises();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(host);
+    } finally {
+      host.remove();
+    }
+  });
+
   it("a second overlay does not steal focus from the first", async () => {
     const first = mount(ThreadInteractionForm, {
       attachTo: document.body,
