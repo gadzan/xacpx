@@ -181,15 +181,15 @@ defineExpose({ flush, savedFilename });
 </template>
 
 <style scoped>
-.memory-editor { display:grid; gap:1rem; color:var(--fg); min-width:0; }
+.memory-editor { display:grid; gap:1rem; color:var(--fg); min-width:0; font-size:.8125rem; }
 header { display:flex; justify-content:space-between; }
-.memory-field { display:grid; gap:.4rem; }
-input,textarea,select { box-sizing:border-box; width:100%; font:inherit; border:1px solid var(--border); border-radius:.6rem; padding:.65rem; background:var(--surface); color:var(--fg); }
+.memory-field { display:grid; gap:.4rem; font-size:.75rem; }
+input,textarea,select { box-sizing:border-box; width:100%; font:inherit; font-size:.8125rem; border:1px solid var(--border); border-radius:.6rem; padding:.65rem; background:var(--surface); color:var(--fg); }
 textarea { resize:vertical; min-height:12rem; }
-button { font:inherit; border:1px solid var(--border); border-radius:.6rem; background:var(--surface); color:var(--fg); padding:.45rem .8rem; min-height:36px; cursor:pointer; }
+button { font:inherit; font-size:.75rem; border:1px solid var(--border); border-radius:.6rem; background:var(--surface); color:var(--fg); padding:.45rem .8rem; min-height:36px; cursor:pointer; }
 header button:last-child { background:var(--accent); color:var(--on-accent,white); border-color:var(--accent); }
 .memory-conflict { border-left:2px solid var(--danger); padding:.4rem .8rem; }
 .memory-conflict p { margin:.2rem 0 .7rem; } .memory-conflict button { margin-right:.4rem; }
-.memory-latest { color:var(--fg-muted); } .error { color:var(--danger); }
+.memory-latest { color:var(--fg-muted); font-size:.75rem; } .error { color:var(--danger); }
 @media (pointer:coarse) { button,select,input { min-height:44px; } }
 </style>

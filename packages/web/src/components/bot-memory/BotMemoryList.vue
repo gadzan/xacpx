@@ -139,22 +139,24 @@ defineExpose({ flush, reload });
 </template>
 
 <style scoped>
-.memory-list { display:grid; gap:1rem; min-width:0; color:var(--fg); }
+.memory-list { display:grid; gap:1rem; min-width:0; color:var(--fg); font-size:.8125rem; }
 header { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
 h2,h3,p { margin:0; }
-h2 { font-size:1.2rem; } h3 { font-size:.83rem; color:var(--fg-muted); }
-button,input,textarea { font:inherit; }
+h2 { font-size:.9375rem; } h3 { font-size:.75rem; color:var(--fg-muted); }
+button { font:inherit; font-size:.75rem; }
+input,textarea { font:inherit; font-size:.8125rem; }
 button { cursor:pointer; }
 header button { border:0; border-radius:.6rem; padding:.65rem .9rem; background:var(--accent); color:var(--on-accent, white); }
-.memory-switch { display:flex; justify-content:space-between; align-items:center; min-height:44px; }
+.memory-switch { display:flex; justify-content:space-between; align-items:center; min-height:44px; font-size:.75rem; }
 .memory-switch input { width:1.25rem; height:1.25rem; accent-color:var(--accent); }
-.memory-about { display:grid; gap:.4rem; }
+.memory-about { display:grid; gap:.4rem; font-size:.75rem; }
 textarea,input[type=search] { box-sizing:border-box; width:100%; border:1px solid var(--border); border-radius:.65rem; padding:.7rem; background:var(--surface); color:var(--fg); }
 textarea { resize:vertical; min-height:5.5rem; }
-.memory-note { color:var(--fg-muted); font-size:.8rem; }
+.memory-note { color:var(--fg-muted); font-size:.75rem; }
 .memory-group { display:grid; gap:.45rem; }
 .memory-card { display:grid; gap:.2rem; width:100%; text-align:left; border:1px solid var(--border); border-radius:.7rem; padding:.75rem .85rem; background:var(--surface); color:var(--fg); min-height:60px; }
 .memory-card:hover,.memory-card:focus-visible { border-color:var(--accent); }
-.memory-card small { color:var(--fg-muted); overflow-wrap:anywhere; }
+.memory-card strong { font-size:.8125rem; }
+.memory-card small { color:var(--fg-muted); font-size:.75rem; overflow-wrap:anywhere; }
 @media (pointer:coarse) { header button,.memory-card { min-height:44px; } }
 </style>
