@@ -27,6 +27,7 @@ export interface OfficialWave4PluginsOptions {
   terminalService?: () => TerminalService | undefined;
   filesWriteEnabled?: boolean;
   desktopAvailable?: boolean;
+  autoUpdateService?: import("../../../updater/auto-update-service.js").AutoUpdateService;
 }
 
 /** Wave 4 files, Git, persistent terminal sessions and instance administration. */
@@ -61,6 +62,7 @@ export function officialWave4PluginDefinitions(options: OfficialWave4PluginsOpti
       ...(options.config ? { config: options.config } : {}),
       ...(options.configStore ? { configStore: options.configStore } : {}),
       ...(options.desktopAvailable !== undefined ? { desktopAvailable: options.desktopAvailable } : {}),
+      ...(options.autoUpdateService ? { autoUpdateService: options.autoUpdateService } : {}),
     } satisfies InstanceAdminPluginOptions),
     { inject: instanceAdminPlugin.inject },
   );

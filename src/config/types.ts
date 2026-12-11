@@ -111,6 +111,11 @@ export interface RemoteExecutionConfig {
   enabled: boolean;
   allowedAgents: string[];
 }
+export interface AutoUpdateConfig {
+  enabled?: boolean;
+  window?: { startHour: number; durationHours: number } | null;
+  quietPeriodSeconds?: number;
+}
 export interface AppConfig {
   transport: TransportConfig;
   logging: LoggingConfig;
@@ -127,6 +132,7 @@ export interface AppConfig {
   desktop?: DesktopConfig;
   files?: FilesConfig;
   remoteExecution?: RemoteExecutionConfig;
+  autoUpdate?: AutoUpdateConfig;
 }
 export function terminalEnabled(config: AppConfig): boolean {
   return config.terminal?.enabled === true;
@@ -145,4 +151,11 @@ export function terminalShell(config: AppConfig): string | undefined {
 }
 export function filesWriteEnabled(config: AppConfig): boolean {
   return config.files?.writeEnabled === true;
+}
+export function autoUpdateEnabled(config: AppConfig): boolean {
+  return config.autoUpdate?.enabled === true;
+}
+export function autoUpdateQuietPeriodSeconds(config: AppConfig): number {
+  const v = config.autoUpdate?.quietPeriodSeconds;
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 300;
 }

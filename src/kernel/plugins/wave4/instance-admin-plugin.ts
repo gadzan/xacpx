@@ -8,6 +8,17 @@ import { RpcError, defineRpc, s } from "@ganglion/xacpx-relay-protocol";
 import type { ConfigStore } from "../../../config/config-store.js";
 import { getAgentTemplate, listAgentTemplates } from "../../../config/agent-templates.js";
 import type { AgentConfig, AppConfig } from "../../../config/types.js";
+import { autoUpdateEnabled, autoUpdateQuietPeriodSeconds } from "../../../config/types.js";
+import { getLatestNpmVersion } from "../../../cli-update.js";
+import { readVersion } from "../../../version.js";
+import {
+  classifyUpdateRuntime,
+  parseAutoUpdateWindow,
+  AUTO_UPDATE_DEFAULT_QUIET_PERIOD_SECONDS,
+  type AutoUpdateBlockReason,
+  type AutoUpdateWindow,
+} from "../../../updater/auto-update-policy.js";
+import type { AutoUpdateService } from "../../../updater/auto-update-service.js";
 import { expandHome } from "../../../util/path.js";
 import { assertLocalInstance, type KernelPlugin } from "../shared.js";
 import { instanceOf, type Wave4PluginOptions } from "./shared.js";
@@ -16,6 +27,12 @@ export interface InstanceAdminPluginOptions extends Wave4PluginOptions {
   config?: AppConfig;
   configStore?: ConfigStore;
   desktopAvailable?: boolean;
+  /** Wave 29 auto-update service; when present its evaluate() drives the RPC. */
+  autoUpdateService?: AutoUpdateService;
+  autoUpdateClassifyInput?: { entryPath?: string | null; daemonRun?: boolean; supervised?: boolean };
+  currentVersion?: string;
+  fetchLatestVersion?: (packageName: string) => Promise<string | null>;
+  packageName?: string;
 }
 
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,79}$/;
@@ -160,6 +177,45 @@ const featuresUpdateRpc = defineRpc(
   s.object({ features: featureSnapshot, diagnostics, restartRequired: s.boolean(), updated: s.boolean() }),
 );
 
+const autoUpdateWindowShape = s.object({
+  startHour: s.number().int().min(0).max(23),
+  durationHours: s.number().int().min(1).max(24),
+});
+
+const autoUpdateSnapshot = s.object({
+  enabled: s.boolean(),
+  window: autoUpdateWindowShape.nullable(),
+  quietPeriodSeconds: s.number().int().min(0),
+  runtime: s.enum("dev", "unsupported", "supported"),
+  blockReason: s.enum(
+    "disabled", "dev", "unsupported", "not-available", "applying",
+    "outside-update-window", "busy", "recent-busy", "backoff",
+  ).nullable(),
+  currentVersion: s.string(),
+  latestVersion: s.string().nullable(),
+});
+
+const autoUpdateGetRpc = defineRpc(
+  "plugin.admin.autoUpdate.get",
+  "admin",
+  s.object({ instanceId: s.string().min(1).max(200) }),
+  s.object({ autoUpdate: autoUpdateSnapshot }),
+);
+
+const autoUpdateUpdateRpc = defineRpc(
+  "plugin.admin.autoUpdate.update",
+  "admin",
+  s.object({
+    instanceId: s.string().min(1).max(200),
+    autoUpdate: s.object({
+      enabled: s.boolean().optional(),
+      window: s.union(autoUpdateWindowShape, s.literal(null)).optional(),
+      quietPeriodSeconds: s.number().int().min(0).max(86_400).optional(),
+    }),
+  }),
+  s.object({ autoUpdate: autoUpdateSnapshot, updated: s.boolean() }),
+);
+
 function roots(): string[] {
   const home = homedir();
   const candidates = process.platform === "win32"
@@ -228,6 +284,51 @@ function diagnosticsOf(config: AppConfig | undefined) {
       status: "unavailable",
       detail: "JEV probe is not configured on this host.",
     },
+  };
+}
+
+function autoUpdateOf(config: AppConfig | undefined): { enabled: boolean; window: AutoUpdateWindow | null; quietPeriodSeconds: number } {
+  const section = config?.autoUpdate;
+  return {
+    enabled: autoUpdateEnabled(config ?? ({} as AppConfig)),
+    window: parseAutoUpdateWindow(section?.window ?? null),
+    quietPeriodSeconds: section?.quietPeriodSeconds !== undefined ? autoUpdateQuietPeriodSeconds(config ?? ({} as AppConfig)) : AUTO_UPDATE_DEFAULT_QUIET_PERIOD_SECONDS,
+  };
+}
+
+async function autoUpdateSnapshotOf(
+  config: AppConfig | undefined,
+  options: InstanceAdminPluginOptions,
+): Promise<{ enabled: boolean; window: AutoUpdateWindow | null; quietPeriodSeconds: number; runtime: "dev" | "unsupported" | "supported"; blockReason: AutoUpdateBlockReason | null; currentVersion: string; latestVersion: string | null }> {
+  const base = autoUpdateOf(config);
+  const currentVersion = options.currentVersion ?? readVersion();
+  if (options.autoUpdateService) {
+    const evaluation = await options.autoUpdateService.evaluate();
+    return {
+      ...base,
+      runtime: evaluation.runtime,
+      blockReason: evaluation.blockReason,
+      currentVersion,
+      latestVersion: evaluation.latestVersion,
+    };
+  }
+  const runtime = classifyUpdateRuntime({
+    entryPath: options.autoUpdateClassifyInput?.entryPath ?? process.argv[1],
+    daemonRun: options.autoUpdateClassifyInput?.daemonRun ?? (process.env.XACPX_DAEMON_RUN === "1"),
+    supervised: options.autoUpdateClassifyInput?.supervised ?? false,
+  });
+  let latestVersion: string | null = null;
+  try {
+    latestVersion = await (options.fetchLatestVersion ?? getLatestNpmVersion)(options.packageName ?? "@ganglion/xacpx");
+  } catch {
+    latestVersion = null;
+  }
+  return {
+    ...base,
+    runtime,
+    blockReason: !base.enabled ? "disabled" : runtime === "dev" ? "dev" : runtime !== "supported" ? "unsupported" : null,
+    currentVersion,
+    latestVersion,
   };
 }
 
@@ -360,6 +461,30 @@ export const instanceAdminPlugin: KernelPlugin<InstanceAdminPluginOptions> = (ct
     if (!name) throw new RpcError("invalid-agent", "agent name is required");
     await store().removeAgent(name);
     return { name, removed: true, ok: true };
+  });
+
+  ctx.rpc.register(autoUpdateGetRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const config = await loadConfig();
+    return { autoUpdate: await autoUpdateSnapshotOf(config, options) };
+  });
+
+  ctx.rpc.register(autoUpdateUpdateRpc, async (input) => {
+    assertLocalInstance(input.instanceId, local());
+    const patch = input.autoUpdate;
+    if (Object.keys(patch).length === 0) throw new RpcError("invalid-auto-update", "at least one auto-update field is required");
+    const configStore = store();
+    if (patch.enabled !== undefined) {
+      await configStore.setRawValue(["autoUpdate", "enabled"], patch.enabled);
+    }
+    if (patch.window !== undefined) {
+      await configStore.setRawValue(["autoUpdate", "window"], patch.window === null ? null : { startHour: patch.window.startHour, durationHours: patch.window.durationHours });
+    }
+    if (patch.quietPeriodSeconds !== undefined) {
+      await configStore.setRawValue(["autoUpdate", "quietPeriodSeconds"], patch.quietPeriodSeconds);
+    }
+    const config = await configStore.load();
+    return { autoUpdate: await autoUpdateSnapshotOf(config, options), updated: true };
   });
 
   ctx.rpc.register(featuresGetRpc, async (input) => {

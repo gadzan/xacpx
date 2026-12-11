@@ -1,4 +1,5 @@
 import { access, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { coreHomeDir } from "../../runtime/core-home";
@@ -431,6 +432,33 @@ export class RuntimeEngine implements RuntimeEngineContract {
   private hasActiveTurn(key: string): boolean { return (this.activeTurns.get(key) ?? 0) > 0; }
   private hasAnyActiveTurn(): boolean { for (const v of this.activeTurns.values()) if (v > 0) return true; return false; }
   private hasAnyBusinessOp(): boolean { for (const v of this.inFlightBusinessOps.values()) if (v > 0) return true; return false; }
+  /**
+   * Public read-only activity snapshot for daemon-level observers (Wave 29
+   * idle auto-update). Busy when any turn is executing, any business
+   * operation is in flight, a queue drain is running, or the durable queue
+   * still holds pending items. Suspended queues still count as pending —
+   * work is owed, not finished. Never exposes the private counters.
+   */
+  activitySnapshot(): { busy: boolean } {
+    if (this.hasAnyActiveTurn() || this.hasAnyBusinessOp()) return { busy: true };
+    if (this.draining.size > 0) return { busy: true };
+    try {
+      const store = this.queueStore;
+      if (!store) return { busy: false };
+      const dir = this.queueDir();
+      if (!existsSync(dir)) return { busy: false };
+      const files = readdirSync(dir);
+      for (const file of files) {
+        if (!file.endsWith(".json") || file.startsWith(".")) continue;
+        // A journal file exists only while items are pending (empty records
+        // are unlinked on dequeue/clear), so any listed journal means owed work.
+        return { busy: true };
+      }
+      return { busy: false };
+    } catch {
+      return { busy: true };
+    }
+  }
   private incActiveTurn(key: string): void { this.activeTurns.set(key, (this.activeTurns.get(key) ?? 0) + 1); }
   private decActiveTurn(key: string): void { const n = (this.activeTurns.get(key) ?? 0) - 1; if (n <= 0) { this.activeTurns.delete(key); this.markSessionMetadataStale(key); } else this.activeTurns.set(key, n); }
   private incBusinessOp(key: string): void { this.inFlightBusinessOps.set(key, (this.inFlightBusinessOps.get(key) ?? 0) + 1); }
