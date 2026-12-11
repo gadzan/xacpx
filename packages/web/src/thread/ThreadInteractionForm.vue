@@ -66,11 +66,27 @@ function onOverlayKeydown(event: KeyboardEvent): void {
   requestCancel();
 }
 
+function isTypingSurface(el: Element | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  return Boolean(el.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"));
+}
+
+function isActiveInsideOtherInteraction(active: Element | null, ownRoot: HTMLElement | null): boolean {
+  if (!(active instanceof Node)) return false;
+  const owner = active instanceof Element ? active.closest('[data-test="thread-interaction"]') : null;
+  return Boolean(owner && owner !== ownRoot);
+}
+
 onMounted(() => {
   document.addEventListener("keydown", onOverlayKeydown, true);
-  // Initial focus: the question textarea, or the permission card itself so
-  // focus is inside the overlay without pre-selecting an outcome.
+  // Initial focus: move into the card only when the user is not typing and
+  // no other interaction overlay already owns focus. Stealing focus here
+  // would also silently choose which pending item Escape cancels.
   void nextTick(() => {
+    const active = document.activeElement;
+    const own = rootEl.value;
+    if (isTypingSurface(active instanceof Element ? active : null)) return;
+    if (isActiveInsideOtherInteraction(active instanceof Element ? active : null, own)) return;
     const question = isPermission.value ? null : (answerEl.value ?? cardEl.value?.querySelector<HTMLElement>('[data-test="thread-question-answer"]'));
     (question ?? cardEl.value)?.focus?.({ preventScroll: true });
   });

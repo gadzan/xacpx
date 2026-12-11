@@ -106,6 +106,46 @@ describe("ThreadInteractionForm overlay", () => {
     expect(wrapper.emitted("submit")).toBeUndefined();
   });
 
+  it("does not steal focus from a composer input when the overlay appears", async () => {
+    const composer = document.createElement("input");
+    composer.setAttribute("data-test", "fake-composer");
+    document.body.append(composer);
+    composer.focus();
+    const wrapper = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: { interaction: makeInteraction("t1", { kind: "permission", prompt: "Run tests?" }), agentName: "Codex" },
+    });
+    wrappers.push(wrapper);
+    try {
+      await flushPromises();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      composer.remove();
+    }
+  });
+
+  it("a second overlay does not steal focus from the first", async () => {
+    const first = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: { interaction: makeInteraction("t1", { id: "int-a", kind: "question", prompt: "First?" }), agentName: "Codex" },
+    });
+    wrappers.push(first);
+    await flushPromises();
+    const firstAnswer = first.get('[data-test="thread-question-answer"]').element as HTMLElement;
+    firstAnswer.focus();
+    expect(document.activeElement).toBe(firstAnswer);
+
+    const second = mount(ThreadInteractionForm, {
+      attachTo: document.body,
+      props: { interaction: makeInteraction("t2", { id: "int-b", kind: "permission", prompt: "Second?" }), agentName: "Codex" },
+    });
+    wrappers.push(second);
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(firstAnswer);
+  });
+
   it("with a top-level layer open, Escape closes that layer only", async () => {
     const wrapper = mount(ThreadInteractionForm, {
       attachTo: document.body,
