@@ -111,6 +111,24 @@ const sidebarSignals = computed(() => {
   }
   return { unread, needsYou, running };
 });
+function isSessionKind(kind: ThreadKind): boolean {
+  return kind !== "direct" && kind !== "group" && kind !== "topic";
+}
+
+function isBotKind(kind: ThreadKind): boolean {
+  return kind === "direct" || kind === "group" || kind === "topic";
+}
+
+const activeThread = computed(() => {
+  if (!props.activeScope) return undefined;
+  return store.pane(props.activeScope)?.thread
+    ?? store.threadsForKinds(props.activeScope.instanceId, SIDEBAR_KINDS).find((thread) => thread.id === props.activeScope?.threadId);
+});
+const activeKind = computed(() => activeThread.value?.kind);
+const compatibilityMode = computed<"sessions" | "bots" | undefined>(() => {
+  if (!activeKind.value) return undefined;
+  return isBotKind(activeKind.value) ? "bots" : "sessions";
+});
 const sidebarActions = {
   setMode: (_mode: "sessions" | "bots") => { /* The unified list has no mode switch; mode follows the open thread. */ },
   openThread: (scope: ThreadScope, split = false) => emit("open", { scope, split }),
@@ -144,28 +162,10 @@ const sidebarContextKey = computed(() => [
   loading.value,
   error.value ?? "",
 ].join(":"));
-const activeThread = computed(() => {
-  if (!props.activeScope) return undefined;
-  return store.pane(props.activeScope)?.thread
-    ?? store.threadsForKinds(props.activeScope.instanceId, SIDEBAR_KINDS).find((thread) => thread.id === props.activeScope?.threadId);
-});
-const activeKind = computed(() => activeThread.value?.kind);
-const compatibilityMode = computed<"sessions" | "bots" | undefined>(() => {
-  if (!activeKind.value) return undefined;
-  return isBotKind(activeKind.value) ? "bots" : "sessions";
-});
 const activePaneSequence = computed(() => {
   if (!props.activeScope) return 0;
   return Math.max(activeThread.value?.nextSeq ?? 0, store.threadSequence(props.activeScope));
 });
-
-function isSessionKind(kind: ThreadKind): boolean {
-  return kind !== "direct" && kind !== "group" && kind !== "topic";
-}
-
-function isBotKind(kind: ThreadKind): boolean {
-  return kind === "direct" || kind === "group" || kind === "topic";
-}
 
 function matchesSearch(instanceId: string, thread: Thread): boolean {
   const query = search.value.trim().toLowerCase();
@@ -494,6 +494,12 @@ const botInstanceIds = computed(() => instanceIds.value.filter((instanceId) => b
 const sessionInstanceIds = computed(() => instanceIds.value.filter((instanceId) => sessionCountFor(instanceId) > 0));
 const hasSearchQuery = computed(() => search.value.trim().length > 0);
 const noSearchResults = computed(() => hasSearchQuery.value && visibleBotThreads.value.length === 0 && visibleSessionThreads.value.length === 0);
+// Actual (unfiltered) bot presence per instance: bare create entries are for
+// machines that truly have no bots, never for machines whose bots a search
+// merely filtered out.
+const emptyBotInstanceIds = computed(() => instanceIds.value.filter(
+  (instanceId) => store.threadsForKinds(instanceId, SIDEBAR_KINDS).every((thread) => !isBotKind(thread.kind)),
+));
 
 function botCountFor(instanceId: string): number {
   return visibleThreads(instanceId).filter((thread) => isBotKind(thread.kind)).length;
@@ -747,9 +753,11 @@ defineExpose({ refresh });
 
       <div class="thread-sidebar-scroll">
         <p v-if="noSearchResults" class="thread-sidebar-empty" data-test="thread-sidebar-no-results">{{ t('noSearchResults') }}</p>
-        <div v-if="!visibleBotThreads.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
-          <button v-for="instanceId in instanceIds" :key="instanceId" v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
-          <button v-for="instanceId in instanceIds" :key="`group:${instanceId}`" v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
+        <div v-if="!noSearchResults && emptyBotInstanceIds.length && (directCreateEntry || groupCreateEntry)" class="thread-sidebar-quick-create" data-sidebar-quick-create>
+          <template v-for="instanceId in emptyBotInstanceIds" :key="instanceId">
+            <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" :title="`${createActionLabel(directCreateEntry, 'newBot')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }} · {{ displayInstanceName(store, instanceId) }}</button>
+            <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" :title="`${createActionLabel(groupCreateEntry, 'newGroup')} · ${displayInstanceName(store, instanceId)}`" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }} · {{ displayInstanceName(store, instanceId) }}</button>
+          </template>
         </div>
         <template v-if="visibleBotThreads.length">
           <h3 class="thread-sidebar-section-title" data-test="sidebar-bots-title">{{ t('sidebarListBots') }}<span class="thread-instance-count" data-test="bots-tab-count">{{ visibleBotThreads.length }}</span></h3>
@@ -762,8 +770,8 @@ defineExpose({ refresh });
                 <span class="thread-instance-count">{{ botCountFor(instanceId) }}</span>
               </button>
               <div v-if="directCreateEntry || groupCreateEntry" class="thread-sidebar-quick-create">
-                <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
-                <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
+                <button v-if="directCreateEntry" type="button" data-test="thread-create-direct" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'direct')">{{ createActionLabel(directCreateEntry, 'newBot') }}</button>
+                <button v-if="groupCreateEntry" type="button" data-test="thread-create-group" :data-instance-id="instanceId" @click="chooseCreate(instanceId, 'group')">{{ createActionLabel(groupCreateEntry, 'newGroup') }}</button>
               </div>
             </div>
 

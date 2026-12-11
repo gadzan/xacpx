@@ -81,12 +81,12 @@ describe("Thread kind component wiring", () => {
     expect(wrapper.get('[data-test="thread-kind-unknown-thread"]').text()).toBe("Thread");
 
     expect(wrapper.find('[data-test="thread-sidebar-new-i1"]').exists()).toBe(false);
-    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("New bot");
+    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toContain("New bot");
     expect(wrapper.find('[data-test="thread-create-session"]').exists()).toBe(false);
 
     await host.sync([]);
     await flushPromises();
-    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toBe("New Bot");
+    expect(wrapper.get('[data-test="thread-create-direct"]').text()).toContain("New Bot");
     expect(wrapper.find('[data-test="thread-sidebar-new-i1"]').exists()).toBe(true);
     host.dispose();
   });

@@ -224,10 +224,27 @@ describe("ThreadSidebar navigation", () => {
 
     await wrapper.get('[data-test="thread-sidebar-search"]').setValue("no-such-thread-xyz");
     await nextTick();
-    expect(wrapper.get('[data-test="thread-sidebar-no-results"]').text()).toContain("No results");
+    expect(wrapper.find('[data-test="thread-sidebar-no-results"]').text()).toContain("No results");
     expect(wrapper.find('[data-test="sidebar-bots-title"]').exists()).toBe(false);
     expect(wrapper.find('[data-test="sidebar-sessions-title"]').exists()).toBe(false);
-    expect(wrapper.findAll('[data-test="thread-create-direct"]').length).toBeGreaterThan(0);
+    expect(wrapper.findAll('[data-test="thread-create-direct"]').length).toBe(0);
+  });
+
+  it("gives a bot-less machine its own create entries beside a machine with bots", async () => {
+    const { wrapper } = await mountSidebar();
+    // i1 has bots, i2 has none: i2 still gets its own labelled create buttons.
+    expect(wrapper.get('[data-sidebar-section="bots"][data-instance-id="i1"] [data-test="thread-create-direct"]').attributes("data-instance-id")).toBe("i1");
+    const emptyDirect = wrapper.find('[data-test="thread-create-direct"][data-instance-id="i2"]');
+    const emptyGroup = wrapper.find('[data-test="thread-create-group"][data-instance-id="i2"]');
+    expect(emptyDirect.exists()).toBe(true);
+    expect(emptyGroup.exists()).toBe(true);
+    expect(emptyDirect.text()).toContain("i2");
+    expect(wrapper.find('[data-sidebar-section="bots"][data-instance-id="i2"]').exists()).toBe(false);
+
+    await emptyDirect.trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "direct" });
+    await emptyGroup.trigger("click");
+    expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i2", kind: "group" });
   });
 
   it("keeps Bots and Sessions expansion independent per instance", async () => {
@@ -415,9 +432,9 @@ describe("ThreadSidebar navigation", () => {
     await wrapper.get('[data-test="thread-pin-group-thread"]').trigger("click");
     expect(botOrder()).toEqual(["thread-row-group-thread", "thread-row-direct-thread"]);
 
-    await wrapper.get('[data-test="thread-create-direct"]').trigger("click");
+    await wrapper.get('[data-test="thread-create-direct"][data-instance-id="i1"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "direct" });
-    await wrapper.get('[data-test="thread-create-group"]').trigger("click");
+    await wrapper.get('[data-test="thread-create-group"][data-instance-id="i1"]').trigger("click");
     expect(wrapper.emitted("create")?.at(-1)?.[0]).toEqual({ instanceId: "i1", kind: "group" });
   });
 });
