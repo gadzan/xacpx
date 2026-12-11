@@ -234,6 +234,96 @@ describe("composer quick action chips", () => {
     host.dispose();
   });
 
+  it("separates the inserted command from text on both sides of the caret", async () => {
+    const host = await officialHost();
+    const wrapper = await mountComposer(host);
+    const textarea = wrapper.get('[data-test="thread-composer-text"]');
+    const chip = wrapper.findAll('[data-test="composer-quick-action"]')[0]!;
+
+    await textarea.setValue("please review");
+    (textarea.element as HTMLTextAreaElement).setSelectionRange(7, 7);
+    await chip.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("please /status review");
+    expect((textarea.element as HTMLTextAreaElement).selectionStart).toBe(15);
+
+    await textarea.setValue("please  review");
+    (textarea.element as HTMLTextAreaElement).setSelectionRange(7, 7);
+    await chip.trigger("click");
+    await nextTick();
+    expect((textarea.element as HTMLTextAreaElement).value).toBe("please /status review");
+    host.dispose();
+  });
+
+  it("lets this thread pin one implementation and return to the priority winner", async () => {
+    const host = await officialHost();
+    await host.sync([exampleManifest()]);
+    await flushPromises();
+    // The example wins core:help by default (priority 20 over official 0).
+    const wrapper = await mountComposer(host, "i1:t1");
+    const helpChip = () => wrapper.find('[data-test="composer-quick-action"][data-action-id="core:help"]');
+    expect(helpChip().attributes("data-action-owner")).toBe(EXAMPLE);
+    expect(helpChip().text()).toBe("Team handbook");
+
+    // Open the chooser only for the contested action and pin the official one.
+    await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
+    await nextTick();
+    const officialOption = wrapper.find('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]');
+    expect(officialOption.exists()).toBe(true);
+    await officialOption.trigger("click");
+    await nextTick();
+    expect(helpChip().attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect(helpChip().text()).toBe("/help");
+    expect(localStorage.getItem("xacpx.composer.choice:local.i1:t1")).toContain("core:help");
+
+    // One click back to the default: the priority winner returns.
+    await wrapper.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
+    await nextTick();
+    await wrapper.find('[data-test="composer-quick-action-default"]').trigger("click");
+    await nextTick();
+    expect(helpChip().attributes("data-action-owner")).toBe(EXAMPLE);
+    host.dispose();
+  });
+
+  it("keeps choices per thread and falls back without dispatching when the owner goes away", async () => {
+    const host = await officialHost();
+    await host.sync([exampleManifest()]);
+    await flushPromises();
+    const first = await mountComposer(host, "i1:t1");
+    const second = await mountComposer(host, "i1:t2");
+    const helpIn = (wrapper: typeof first) => wrapper.find('[data-test="composer-quick-action"][data-action-id="core:help"]');
+
+    await first.find('[data-test="composer-quick-action-choose"][data-action-id="core:help"]').trigger("click");
+    await nextTick();
+    await first.find('[data-test="composer-quick-action-option"][data-action-owner="xacpx.quick-actions-ui"]').trigger("click");
+    await nextTick();
+    expect(helpIn(first).attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect(helpIn(second).attributes("data-action-owner")).toBe(EXAMPLE);
+
+    // Type a draft in the other session; disabling the plugin must not touch it
+    // and must not dispatch anything on the user's behalf.
+    const otherText = second.get('[data-test="thread-composer-text"]');
+    await otherText.setValue("do not touch");
+    const sentBefore = second.emitted("send")?.length ?? 0;
+    await host.sync([]);
+    await flushPromises();
+    expect(helpIn(first).attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect(helpIn(second).attributes("data-action-owner")).toBe("xacpx.quick-actions-ui");
+    expect((otherText.element as HTMLTextAreaElement).value).toBe("do not touch");
+    expect(second.emitted("send")?.length ?? 0).toBe(sentBefore);
+    expect(first.emitted("send")?.length ?? 0).toBe(0);
+    // The stale pin is dropped once its owner is gone.
+    expect(localStorage.getItem("xacpx.composer.choice:local.i1:t1") ?? "").not.toContain("composer-quick-actions-example");
+    host.dispose();
+  });
+
+  it("hides the chooser when only one implementation remains", async () => {
+    const host = await officialHost();
+    const wrapper = await mountComposer(host);
+    expect(wrapper.findAll('[data-test="composer-quick-action-choose"]')).toHaveLength(0);
+    host.dispose();
+  });
+
   it("sends the picked command through the normal composer submit", async () => {
     const host = await officialHost();
     const wrapper = await mountComposer(host);
