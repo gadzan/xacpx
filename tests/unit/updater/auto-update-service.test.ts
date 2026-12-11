@@ -123,40 +123,77 @@ describe("AutoUpdateService", () => {
     expect(applied).toHaveLength(4);
   });
 
-  it("reads a failed helper result file back and stops calling apply on round 4", async () => {
-    // The fake applier simulates the real helper exiting 1: it leaves a
-    // failed outcome in the result file (failureCount growing per attempt),
-    // and the relaunched daemon's next evaluate() folds it into the ledger.
-    let helperAttempt = 0;
-    const { service, applied, setHelperResult } = makeService({
-      applyImpl: async () => {
-        helperAttempt += 1;
-        setHelperResult({
-          targetVersion: "1.2.4",
-          status: "failed",
-          failureCount: helperAttempt,
-          nextRetryAtMs: helperAttempt >= 3 ? NOW + 60 * 60 * 1000 : null,
-          updatedAtMs: NOW + helperAttempt * 1000,
-        });
+  it("real helper payload记账连续失败：四轮后 backoff 且不再 apply", async () => {
+    // 用 buildHelperPayload 产生的真实 payload 跑 runHelper（安装替身始终
+    // 失败，不真 install、不停本机 daemon），把 helper 写出的结果文件喂回
+    // 同一个 service——failureCount 只能由 payload 里的 priorFailureCount
+    // 递增，测试不得伪造 failureCount。
+    let stamp = NOW;
+    const written: Array<{ failureCount: number; priorFailureCount: number }> = [];
+    let serviceRef: { setHelperResult: (value: never) => void } | undefined;
+    const harness = makeService({
+      applyImpl: async (input) => {
+        const payload = buildHelperPayload(input);
+        stamp += 1000;
+        try {
+          await runHelper(payload, {
+            stopProcess: async () => {},
+            installPackage: async () => { throw new Error("install exploded"); },
+            launchDaemon: async () => 9999,
+            writeResult: async (result) => {
+              written.push({ failureCount: result.failureCount, priorFailureCount: payload.priorFailureCount });
+              // 下一轮 daemon 启动时读到的正是 helper 写出的这份结果。
+              (serviceRef as unknown as { setHelperResult: (value: unknown) => void } | undefined)?.setHelperResult(result);
+            },
+            now: () => stamp,
+            log: () => {},
+          });
+        } catch {
+          // helper exit(1) 的替身：结果已写入 resultFile，服务下一轮读回。
+        }
       },
     });
-    await service.runRound(); // attempt 1 -> result file: failed x1
-    await service.runRound(); // attempt 2 (reads back x1, still allowed)
-    await service.runRound(); // attempt 3 (reads back x2, still allowed)
+    serviceRef = harness as never;
+    const { service, applied } = harness;
+    for (let round = 1; round <= 4; round += 1) {
+      const outcome = await service.runRound();
+      if (round === 4) {
+        expect(outcome.blockReason).toBe("backoff");
+        expect(outcome.applied).toBe(false);
+      } else {
+        expect(outcome.applied).toBe(true);
+      }
+    }
     expect(applied).toHaveLength(3);
-    const fourth = await service.runRound(); // reads back x3 -> backoff
-    expect(fourth.blockReason).toBe("backoff");
-    expect(fourth.applied).toBe(false);
-    expect(applied).toHaveLength(3);
+    expect(written).toEqual([
+      { failureCount: 1, priorFailureCount: 0 },
+      { failureCount: 2, priorFailureCount: 1 },
+      { failureCount: 3, priorFailureCount: 2 },
+    ]);
+    expect(applied.map((entry) => entry.priorFailureCount)).toEqual([0, 1, 2]);
   });
 
-  it("does not treat a spawned helper as success (no ledger clear on handoff)", async () => {
-    const { service, applied, setHelperResult } = makeService({
-      applyImpl: async () => {
-        // Handoff spawned fine, but the helper later failed: result file says so.
-        setHelperResult({ targetVersion: "1.2.4", status: "failed", failureCount: 1, nextRetryAtMs: null, updatedAtMs: NOW + 5000 });
+  it("does not treat a spawned helper as success (real payload failure kept in ledger)", async () => {
+    let stamp = NOW;
+    let serviceRef: { setHelperResult: (value: unknown) => void } | undefined;
+    const harness = makeService({
+      applyImpl: async (input) => {
+        const payload = buildHelperPayload(input);
+        stamp += 1000;
+        try {
+          await runHelper(payload, {
+            stopProcess: async () => {},
+            installPackage: async () => { throw new Error("install exploded"); },
+            launchDaemon: async () => 9999,
+            writeResult: async (result) => { serviceRef?.setHelperResult(result); },
+            now: () => stamp,
+            log: () => {},
+          });
+        } catch {}
       },
     });
+    serviceRef = harness as never;
+    const { service, applied } = harness;
     const first = await service.runRound();
     expect(first.applied).toBe(true);
     // Next round must still be allowed (1 failure < 3) but the ledger kept
@@ -210,7 +247,7 @@ describe("runHelper ordering", () => {
   });
 
   it("real payload rolls back to currentVersion on install failure and writes failed result", async () => {
-    const payload = buildHelperPayload(APPLY_INPUT);
+    const payload = buildHelperPayload({ ...APPLY_INPUT, priorFailureCount: 2 });
     const order: string[] = [];
     const results: unknown[] = [];
     let installs = 0;
@@ -223,7 +260,6 @@ describe("runHelper ordering", () => {
       },
       launchDaemon: async () => { order.push("launch"); return 9999; },
       writeResult: async (result) => { results.push(result); },
-      priorFailureCount: 2,
       log: () => {},
     })).rejects.toThrow("boom");
     expect(order).toEqual(["stop", "install:@ganglion/xacpx@1.2.4", "install:@ganglion/xacpx@1.2.3", "launch"]);

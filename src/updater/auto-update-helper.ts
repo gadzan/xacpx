@@ -47,6 +47,8 @@ export interface AutoUpdateHelperInput {
   cwd: string;
   /** State file (runtime dir) the outcome is written to for the new daemon. */
   resultFile: string;
+  /** Consecutive failures already recorded for this target (payload-driven). */
+  priorFailureCount: number;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -70,7 +72,7 @@ export interface AutoUpdateHelperDeps {
   launchDaemon?: (input: { execPath: string; cliEntryPath: string; cwd: string; env: NodeJS.ProcessEnv }) => Promise<number>;
   /** Persist the outcome state file. Default writes JSON to resultFile. */
   writeResult?: (result: AutoUpdateHelperResult) => Promise<void>;
-  /** Prior consecutive failures for this target (for the ledger bump). */
+  /** Test-only override kept for direct runHelper callers; input wins. */
   priorFailureCount?: number;
   failureThreshold?: number;
   backoffDelayMs?: number;
@@ -204,13 +206,25 @@ export async function runHelper(input: AutoUpdateHelperInput, deps: AutoUpdateHe
     });
   } catch (error) {
     log(`update to ${spec} failed: ${error instanceof Error ? error.message : String(error)}; rolling back`);
-    if (input.currentVersion && input.currentVersion !== input.targetVersion) {
-      const rollbackSpec = `${input.packageName}@${input.currentVersion}`;
-      await installPackage(rollbackSpec);
+    // Rollback (reinstall currentVersion, then relaunch) is best-effort: a
+    // rollback failure must never swallow the outcome write below, or the
+    // failure ledger would never advance.
+    let rollbackError: unknown;
+    try {
+      if (input.currentVersion && input.currentVersion !== input.targetVersion) {
+        const rollbackSpec = `${input.packageName}@${input.currentVersion}`;
+        await installPackage(rollbackSpec);
+      }
+      const pid = await launchDaemon({ execPath: input.execPath, cliEntryPath: input.cliEntryPath, cwd: input.cwd, env });
+      if (!pid) throw new Error("rollback daemon has no pid");
+    } catch (rollbackFailure) {
+      rollbackError = rollbackFailure;
+      log(`rollback after ${spec} failure also failed: ${rollbackFailure instanceof Error ? rollbackFailure.message : String(rollbackFailure)}`);
     }
-    const pid = await launchDaemon({ execPath: input.execPath, cliEntryPath: input.cliEntryPath, cwd: input.cwd, env });
-    if (!pid) throw new Error("rollback daemon has no pid");
-    const failureCount = (deps.priorFailureCount ?? 0) + 1;
+    const prior = typeof input.priorFailureCount === "number" && Number.isFinite(input.priorFailureCount)
+      ? Math.max(0, input.priorFailureCount)
+      : (deps.priorFailureCount ?? 0);
+    const failureCount = prior + 1;
     const result = await writeOutcome({
       targetVersion: input.targetVersion,
       currentVersion: input.currentVersion,
@@ -219,7 +233,8 @@ export async function runHelper(input: AutoUpdateHelperInput, deps: AutoUpdateHe
       nextRetryAtMs: failureCount >= failureThreshold ? now() + backoffDelayMs : null,
       updatedAtMs: now(),
     });
-    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { autoUpdateResult: result });
+    const failure = rollbackError ?? error;
+    throw Object.assign(failure instanceof Error ? failure : new Error(String(failure)), { autoUpdateResult: result });
   }
 }
 
