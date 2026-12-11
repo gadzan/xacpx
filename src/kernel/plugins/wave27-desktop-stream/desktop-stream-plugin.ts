@@ -1,0 +1,359 @@
+import { randomUUID } from "node:crypto";
+
+import { defineRpc, RpcError, s } from "@ganglion/xacpx-relay-protocol";
+
+import type { Context } from "../../context.js";
+import { assertLocalInstance } from "../shared.js";
+import {
+  DESKTOP_STREAM_CODEC,
+  DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
+  DESKTOP_STREAM_TRANSPORTS,
+  type DesktopStreamMode,
+  type DesktopStreamProfile,
+  type DesktopStreamQuality,
+} from "./ids.js";
+import {
+  captureStillWithFfmpeg,
+  createEncoderProbe,
+  desktopCaptureSupport,
+  startFfmpegCapture,
+  buildMjpegCaptureArgs,
+  type EncoderProbe,
+  type FrameSource,
+  type StartCapture,
+  type StillCapture,
+} from "./capture.js";
+import {
+  DEFAULT_DESKTOP_STREAM_QUALITY,
+  desktopStreamFrameBudgetBytes,
+  desktopStreamProfile,
+} from "./profile.js";
+
+/**
+ * Host-side encoded desktop stream.
+ *
+ * The machine that is being watched captures its own screen and encodes it, so
+ * what the relay carries is a bounded MJPEG stream (default 1500 kbps / 15 fps /
+ * 1280 px long edge) instead of a raw RFB framebuffer whose bitrate nobody on the
+ * viewing side can influence. Capture, the transport ladder and the degraded
+ * still-frame path all live behind this block; the viewer only picks a transport.
+ *
+ * The block never opens the legacy RFB tunnel and never takes the lease: it is
+ * gated by the existing remote-control lease, so single-viewer, takeover,
+ * disconnect, audit and wake-on-LAN keep their current semantics.
+ */
+
+export interface DesktopStreamPluginOptions {
+  getInstanceId?: () => string;
+  quality?: DesktopStreamQuality;
+  /** Test seams: platform, display environment, encoder, capture process. */
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  probeEncoder?: EncoderProbe;
+  startCapture?: StartCapture;
+  captureStill?: StillCapture;
+  /** Default true: a stream only opens while the remote-control lease is active. */
+  requireLease?: boolean;
+  now?: () => number;
+}
+
+interface StreamSession {
+  streamId: string;
+  mode: DesktopStreamMode;
+  profile: DesktopStreamProfile;
+  budgetBytes: number;
+  source: FrameSource | null;
+  latest: { seq: number; frame: Buffer; capturedAt: string } | null;
+  latestStill: { frame: Buffer; capturedAt: string } | null;
+  seq: number;
+  lastServedSeq: number;
+  dropped: number;
+  lastStillAt: number;
+  closed: boolean;
+}
+
+const instanceIdField = s.string().min(1).max(200).optional();
+const qualitySchema = s.enum("relay", "balanced", "hd");
+
+const profileSchema = s.object({
+  quality: qualitySchema,
+  maxBitrateKbps: s.number().int().min(1),
+  maxFps: s.number().int().min(1),
+  maxEdge: s.number().int().min(1),
+  jpegQuality: s.number().int().min(2).max(31),
+});
+
+const statusRpc = defineRpc(
+  "plugin.desktop_stream.status",
+  "desktop-stream",
+  s.object({ instanceId: instanceIdField }),
+  s.object({
+    instanceId: s.string(),
+    available: s.boolean(),
+    platform: s.string(),
+    capture: s.object({
+      supported: s.boolean(),
+      backend: s.string().optional(),
+      reason: s.string().optional(),
+    }),
+    encoder: s.object({
+      present: s.boolean(),
+      version: s.string().optional(),
+      error: s.string().optional(),
+    }),
+    codec: s.string(),
+    mode: s.enum("encoded", "screenshots", "none"),
+    profile: profileSchema,
+    frameBudgetBytes: s.number().int().min(0),
+    transports: s.array(s.enum("direct", "relay", "screenshots")).max(3),
+    leaseRequired: s.boolean(),
+    screenshotIntervalMs: s.number().int().min(0),
+  }),
+);
+
+const openRpc = defineRpc(
+  "plugin.desktop_stream.open",
+  "desktop-stream",
+  s.object({ instanceId: instanceIdField, quality: qualitySchema.optional() }),
+  s.object({
+    streamId: s.string(),
+    mode: s.enum("encoded", "screenshots"),
+    codec: s.string(),
+    profile: profileSchema,
+    frameBudgetBytes: s.number().int().min(0),
+    transports: s.array(s.enum("direct", "relay", "screenshots")).max(3),
+    degraded: s.boolean(),
+    degradedReason: s.string().optional(),
+  }),
+);
+
+const frameRpc = defineRpc(
+  "plugin.desktop_stream.frame",
+  "desktop-stream",
+  s.object({ instanceId: instanceIdField, streamId: s.string().min(1).max(200) }),
+  s.object({
+    seq: s.number().int().min(0),
+    contentType: s.string(),
+    dataBase64: s.string(),
+    bytes: s.number().int().min(0),
+    capturedAt: s.string(),
+    /** True when this is the frame the viewer already has. */
+    reused: s.boolean(),
+    dropped: s.number().int().min(0),
+  }),
+);
+
+const screenshotRpc = defineRpc(
+  "plugin.desktop_stream.screenshot",
+  "desktop-stream",
+  s.object({ instanceId: instanceIdField, streamId: s.string().min(1).max(200) }),
+  s.object({
+    contentType: s.string(),
+    dataBase64: s.string(),
+    bytes: s.number().int().min(0),
+    capturedAt: s.string(),
+    reused: s.boolean(),
+  }),
+);
+
+const closeRpc = defineRpc(
+  "plugin.desktop_stream.close",
+  "desktop-stream",
+  s.object({ instanceId: instanceIdField, streamId: s.string().min(1).max(200) }),
+  s.object({ ok: s.literal(true) }),
+);
+
+export function pluginDesktopStream(ctx: Context, options: DesktopStreamPluginOptions = {}): void {
+  const now = options.now ?? Date.now;
+  const localInstanceId = () => options.getInstanceId?.() ?? "local";
+  const support = desktopCaptureSupport(options.platform ?? process.platform, options.env ?? process.env);
+  const probeEncoder = options.probeEncoder ?? createEncoderProbe();
+  const startCapture = options.startCapture ?? startFfmpegCapture;
+  const captureStill = options.captureStill ?? captureStillWithFfmpeg;
+  const baseProfile = desktopStreamProfile(options.quality ?? DEFAULT_DESKTOP_STREAM_QUALITY);
+  const sessions = new Map<string, StreamSession>();
+
+  const leaseActive = async (): Promise<boolean> => {
+    if (options.requireLease === false) return true;
+    try {
+      const status = await ctx.rpc.dispatch("plugin.remote_ctrl.lease.status", { instanceId: localInstanceId() }) as { active?: boolean };
+      return status?.active === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const capability = async () => {
+    const encoder = await probeEncoder();
+    const available = support.supported && encoder.present;
+    return {
+      support,
+      encoder,
+      available,
+      mode: (available ? "encoded" : "none") as "encoded" | "screenshots" | "none",
+    };
+  };
+
+  const pump = (session: StreamSession): void => {
+    void (async () => {
+      while (!session.closed && session.source) {
+        let frame: Buffer;
+        try {
+          frame = await session.source.next();
+        } catch {
+          return;
+        }
+        if (session.closed) return;
+        if (frame.length > session.budgetBytes) {
+          // Over budget: drop rather than push a burst through the relay.
+          session.dropped += 1;
+          continue;
+        }
+        session.seq += 1;
+        session.latest = { seq: session.seq, frame, capturedAt: new Date(now()).toISOString() };
+      }
+    })();
+  };
+
+  const stopSession = (session: StreamSession): void => {
+    session.closed = true;
+    session.source?.stop();
+    session.source = null;
+    session.latest = null;
+    session.latestStill = null;
+  };
+
+  const sessionFor = (streamId: string): StreamSession => {
+    const session = sessions.get(streamId);
+    if (!session) throw new RpcError("stream-not-found", `desktop stream "${streamId}" is not open`);
+    return session;
+  };
+
+  ctx.rpc.register(statusRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    const { support: capture, encoder, available, mode } = await capability();
+    return {
+      instanceId: localInstanceId(),
+      available,
+      platform: String(capture.platform),
+      capture: {
+        supported: capture.supported,
+        ...(capture.backend ? { backend: capture.backend } : {}),
+        ...(capture.reason ? { reason: capture.reason } : {}),
+      },
+      encoder: {
+        present: encoder.present,
+        ...(encoder.version ? { version: encoder.version } : {}),
+        ...(encoder.error ? { error: encoder.error } : {}),
+      },
+      codec: DESKTOP_STREAM_CODEC,
+      mode,
+      profile: baseProfile,
+      frameBudgetBytes: desktopStreamFrameBudgetBytes(baseProfile),
+      transports: [...DESKTOP_STREAM_TRANSPORTS],
+      leaseRequired: options.requireLease !== false,
+      screenshotIntervalMs: DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
+    };
+  });
+
+  ctx.rpc.register(openRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    const { available, support: capture } = await capability();
+    if (!available) {
+      throw new RpcError(
+        "stream-unavailable",
+        capture.supported ? "ffmpeg is not available on this machine" : capture.reason ?? "capture is not supported on this platform",
+      );
+    }
+    if (!(await leaseActive())) {
+      throw new RpcError("stream-lease-required", "open a remote-control lease before starting the desktop stream");
+    }
+    const profile = desktopStreamProfile(input.quality ?? baseProfile.quality);
+    const session: StreamSession = {
+      streamId: `ds_${randomUUID()}`,
+      mode: "encoded",
+      profile,
+      budgetBytes: desktopStreamFrameBudgetBytes(profile),
+      source: null,
+      latest: null,
+      latestStill: null,
+      seq: 0,
+      lastServedSeq: 0,
+      dropped: 0,
+      lastStillAt: 0,
+      closed: false,
+    };
+    session.source = startCapture(buildMjpegCaptureArgs(capture, profile, options.env ?? process.env));
+    sessions.set(session.streamId, session);
+    pump(session);
+    return {
+      streamId: session.streamId,
+      mode: session.mode,
+      codec: DESKTOP_STREAM_CODEC,
+      profile,
+      frameBudgetBytes: session.budgetBytes,
+      transports: [...DESKTOP_STREAM_TRANSPORTS],
+      degraded: false,
+    };
+  });
+
+  ctx.rpc.register(frameRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    const session = sessionFor(input.streamId);
+    const latest = session.latest;
+    if (!latest) throw new RpcError("stream-frame-unavailable", "the encoder has not produced a frame yet");
+    const reused = latest.seq === session.lastServedSeq;
+    session.lastServedSeq = latest.seq;
+    return {
+      seq: latest.seq,
+      contentType: DESKTOP_STREAM_CODEC,
+      dataBase64: latest.frame.toString("base64"),
+      bytes: latest.frame.length,
+      capturedAt: latest.capturedAt,
+      reused,
+      dropped: session.dropped,
+    };
+  });
+
+  ctx.rpc.register(screenshotRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    const session = sessionFor(input.streamId);
+    const at = now();
+    if (session.latestStill && at - session.lastStillAt < DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS) {
+      return {
+        contentType: DESKTOP_STREAM_CODEC,
+        dataBase64: session.latestStill.frame.toString("base64"),
+        bytes: session.latestStill.frame.length,
+        capturedAt: session.latestStill.capturedAt,
+        reused: true,
+      };
+    }
+    const still = await captureStill(support, session.profile);
+    session.lastStillAt = at;
+    session.latestStill = { frame: still, capturedAt: new Date(at).toISOString() };
+    return {
+      contentType: DESKTOP_STREAM_CODEC,
+      dataBase64: still.toString("base64"),
+      bytes: still.length,
+      capturedAt: new Date(at).toISOString(),
+      reused: false,
+    };
+  });
+
+  ctx.rpc.register(closeRpc, async (input) => {
+    assertLocalInstance(input.instanceId, localInstanceId());
+    const session = sessions.get(input.streamId);
+    if (session) {
+      stopSession(session);
+      sessions.delete(input.streamId);
+    }
+    return { ok: true as const };
+  });
+
+  ctx.effect(() => () => {
+    for (const session of sessions.values()) stopSession(session);
+    sessions.clear();
+  }, "desktop-stream-sessions");
+}
+
+pluginDesktopStream.inject = ["rpc"];

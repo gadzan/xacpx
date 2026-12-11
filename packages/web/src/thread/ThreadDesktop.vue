@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, ClipboardCopy, Expand, Gauge, LoaderCircle, Maximize, Minimize, Monitor, RotateCw, Unplug } from "lucide-vue-next";
 import { connectDesktopRfb, type DesktopRfbConnection, type DesktopSecurity } from "../lib/desktop-client";
 import PluginSlot from "./PluginSlot.vue";
+import DesktopStreamView from "./DesktopStreamView.vue";
+import { loadDesktopStreamCapability } from "../lib/desktop-stream-capability";
 import type { ThreadEngine, ThreadScope } from "./store";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 
@@ -15,6 +17,8 @@ const props = withDefaults(defineProps<{
 }>(), { active: true });
 
 const host = ref<HTMLDivElement | null>(null);
+/** The encoded stream is the default picture; RFB is an explicit fallback only. */
+const mode = ref<"stream" | "rfb">("stream");
 const status = ref<"idle" | "opening" | "auth" | "connecting" | "open" | "closed" | "error">("idle");
 const error = ref("");
 const password = ref("");
@@ -365,7 +369,7 @@ function absoluteWebSocketPath(path: string): string {
 }
 
 async function open(): Promise<void> {
-  if (!props.active || !host.value) return;
+  if (!props.active) return;
   const myAttempt = ++attempt;
   const remote = ++remoteEpoch;
   remoteCapabilities.value = null;
@@ -375,6 +379,10 @@ async function open(): Promise<void> {
   disarmTakeover();
   stopRemoteHeartbeat();
   void probeRemoteControl(remote);
+  // The lease and the policy probe are mode-independent; only the picture path
+  // below belongs to the legacy RFB tunnel, which is no longer the default.
+  if (mode.value !== "rfb") return;
+  if (!host.value) return;
   const instanceId = props.scope.instanceId;
   const ended = stopConnection();
   if (ended) await closeStream(ended);
@@ -481,6 +489,19 @@ async function reconnect(): Promise<void> {
   }
 }
 
+async function useLegacyRfb(): Promise<void> {
+  if (mode.value === "rfb") return;
+  mode.value = "rfb";
+  await nextTick();
+  await open();
+}
+
+async function useEncodedStream(): Promise<void> {
+  if (mode.value === "stream") return;
+  mode.value = "stream";
+  await close();
+}
+
 function submitCredentials(passwordValue: string, usernameValue?: string): void {
   if (status.value !== "auth" || !connection || !passwordValue || (macosAuth.value && !usernameValue?.trim())) return;
   if (macosAuth.value) connection.sendCredentials(passwordValue, usernameValue!.trim());
@@ -536,7 +557,7 @@ watch(host, (element) => {
   if (!mounted || element === lastHost) return;
   lastHost = element;
   if (element) void open();
-  else void close();
+  else if (mode.value === "rfb") void close();
 });
 
 onMounted(() => {
@@ -545,8 +566,26 @@ onMounted(() => {
   document.addEventListener("fullscreenchange", syncFullscreenState);
   syncFullscreenState();
   unsubscribeReconnect = props.store.client.onReconnect(() => { void open(); });
-  if (props.active) void open();
+  void boot();
 });
+
+/**
+ * The encoded stream is the default picture. A machine that cannot encode (no
+ * capture, no encoder, plugin not enabled) falls back to the legacy tunnel here,
+ * so an embed or an old instance never lands on a panel that cannot paint.
+ */
+async function boot(): Promise<void> {
+  const capability = await loadDesktopStreamCapability(
+    (name, input) => props.store.rpc(name, input),
+    props.scope.instanceId,
+  );
+  if (capability.state !== "available") {
+    // The host element only exists in RFB mode; its watcher opens the tunnel.
+    mode.value = "rfb";
+    return;
+  }
+  if (props.active) await open();
+}
 
 onBeforeUnmount(() => {
   mounted = false;
@@ -565,7 +604,15 @@ onBeforeUnmount(() => {
 
 <template>
   <PluginSlot name="desktop.view" replace :context="overrideContext" :context-key="overrideContextKey">
-  <section class="thread-desktop" data-test="thread-desktop">
+  <DesktopStreamView
+    v-if="mode === 'stream'"
+    :store="store"
+    :scope="scope"
+    :active="active"
+    :locale="locale"
+    @legacy="useLegacyRfb"
+  />
+  <section v-else class="thread-desktop" data-test="thread-desktop">
     <header class="thread-desktop-bar">
       <div class="thread-desktop-identity">
         <Monitor :size="14" class="thread-desktop-icon" aria-hidden="true" />
@@ -621,6 +668,15 @@ onBeforeUnmount(() => {
           :context-key="slotKey"
           :context="{ scope, status, fit, smooth, security }"
         />
+        <button
+          type="button"
+          data-test="thread-desktop-use-stream"
+          :title="tr('Use the encoded stream', '改用编码画面')"
+          :aria-label="tr('Use the encoded stream', '改用编码画面')"
+          @click="void useEncodedStream()"
+        >
+          <Monitor :size="14" />
+        </button>
         <button
           type="button"
           data-test="thread-desktop-reconnect"

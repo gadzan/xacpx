@@ -7,6 +7,7 @@ import { OFFICIAL_WAVE19_AGENT_NET_PLUGIN_IDS } from "./wave19-agent-net/ids.js"
 import { OFFICIAL_WAVE19_REMOTE_CONTROL_PLUGIN_IDS } from "./wave19-remote-control/ids.js";
 import { OFFICIAL_WAVE20_SEAMLESS_SWITCH_PLUGIN_IDS } from "./wave20-seamless-switch/ids.js";
 import { OFFICIAL_WAVE21_AGENT_LIFECYCLE_PLUGIN_IDS } from "./wave21-agent-lifecycle/ids.js";
+import { OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS } from "./wave27-desktop-stream/ids.js";
 import { SCHEDULER_PLUGIN_ID } from "./scheduler-plugin.js";
 
 /** Every built-in block that is protected from market install/uninstall and persists its enabled flag. */
@@ -20,5 +21,6 @@ export const OFFICIAL_PLUGIN_IDS: ReadonlySet<string> = new Set([
   ...OFFICIAL_WAVE19_REMOTE_CONTROL_PLUGIN_IDS,
   ...OFFICIAL_WAVE20_SEAMLESS_SWITCH_PLUGIN_IDS,
   ...OFFICIAL_WAVE21_AGENT_LIFECYCLE_PLUGIN_IDS,
+  ...OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS,
   SCHEDULER_PLUGIN_ID,
 ]);

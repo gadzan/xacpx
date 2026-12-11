@@ -45,6 +45,7 @@ import { i18n } from "../i18n";
 import { resolveThreadLocale, threadText, type ThreadLocale } from "./text";
 import { createXacpxClient } from "../sdk/xacpx-client";
 import { applyPwaUpdate, pwaUpdateReady } from "../lib/pwa-update";
+import { loadDesktopStreamCapability } from "../lib/desktop-stream-capability";
 import ConnectionBadge from "../components/ConnectionBadge.vue";
 import MobileConnStrip from "../components/MobileConnStrip.vue";
 import EmptySessionState from "../components/EmptySessionState.vue";
@@ -273,9 +274,27 @@ let touchStartY = 0;
 
 const activeScope = computed(() => panes.value[focused.value] ?? null);
 const slots = useSlots();
+/** Whether this instance can actually produce a desktop picture right now. */
+const desktopStreamAvailable = ref(true);
 /** A desktop panel is only offered when this conversation (or a host slot) can
  *  actually show one — the menu never lists a control that would do nothing. */
-const desktopAvailable = computed(() => Boolean(activeScope.value) || Boolean(slots.desktop));
+const desktopAvailable = computed(() => (Boolean(activeScope.value) || Boolean(slots.desktop)) && desktopStreamAvailable.value);
+
+// Only an explicit "this machine cannot stream" answer hides the desktop entry;
+// a probe that could not answer leaves it in place, because then we cannot tell.
+watch(
+  () => activeScope.value?.instanceId,
+  async (instanceId) => {
+    if (!instanceId) {
+      desktopStreamAvailable.value = true;
+      return;
+    }
+    const capability = await loadDesktopStreamCapability((name, input) => store.rpc(name, input), instanceId);
+    if (instanceId !== activeScope.value?.instanceId) return;
+    desktopStreamAvailable.value = capability.state !== "unavailable";
+  },
+  { immediate: true },
+);
 const activeTitle = computed(() => {
   const scope = activeScope.value;
   return scope ? store.pane(scope)?.thread?.title ?? scope.threadId : "Workbench";
