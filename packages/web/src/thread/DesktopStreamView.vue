@@ -19,14 +19,16 @@ import {
 import { loadDesktopEntry } from "../lib/desktop-stream-capability";
 
 /**
- * The default desktop picture: the instance encodes its own screen and this view
- * paints the encoded frames. The transport ladder decides how those frames
- * arrive (direct, then relay, then still frames), and the picture loop is capped
- * by the profile the host reported, so the viewer cannot ask for more than the
- * caps allow.
+ * The default desktop picture: a peer-to-peer H.264 video track negotiated with
+ * the instance over `plugin.desktop_stream.signal`. Only signaling (offer,
+ * answer, candidate) travels over RPC; the media bytes go peer to peer and land
+ * on a `<video>` element.
  *
- * The legacy RFB tunnel is not used here; `@legacy` offers it as an explicit
- * fallback for platforms that cannot capture locally.
+ * When that cannot connect — no `RTCPeerConnection`, signaling refused, ICE
+ * failure — the view falls back to the encoded JPEG picture it painted before
+ * (direct, then relay, then one still frame a second). The legacy RFB tunnel is
+ * not used here; `@legacy` offers it as an explicit fallback for platforms that
+ * cannot capture locally.
  */
 const props = withDefaults(defineProps<{
   store: ThreadEngine;
@@ -35,10 +37,90 @@ const props = withDefaults(defineProps<{
   locale?: ThreadLocale | string;
   /** Resolves once the remote-control lease is held on the parent. */
   leaseReady?: () => Promise<boolean>;
+  /** Test seam: the peer connection to negotiate with. */
+  createPeer?: CreateViewerPeer;
 }>(), { active: true });
 
+type ViewerTransport = DesktopTransport | "webrtc";
+
+interface SignalCandidate {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+type InboundSignal =
+  | { kind: "offer"; payload: { type: "offer"; sdp: string } }
+  | { kind: "candidate"; payload: SignalCandidate };
+type OutboundSignal =
+  | { kind: "answer"; payload: { type: "answer"; sdp: string } }
+  | { kind: "candidate"; payload: SignalCandidate };
+interface VideoCapability {
+  available: boolean;
+  codec: string;
+  reason?: string;
+}
+
+/** The slice of `RTCPeerConnection` this view needs, so a test can stand in. */
+interface ViewerPeer {
+  addTransceiver(kind: "video", options: { direction: "recvonly" }): unknown;
+  createOffer(): Promise<{ type: "offer"; sdp: string }>;
+  setLocalDescription(description: { type: "offer"; sdp: string }): Promise<unknown>;
+  setRemoteDescription(description: { type: "answer"; sdp: string }): Promise<unknown>;
+  addIceCandidate(candidate: SignalCandidate): Promise<unknown>;
+  onTrack(listener: (track: { kind: string; attach(element: HTMLVideoElement): void }) => void): void;
+  onIceCandidate(listener: (candidate: SignalCandidate | null) => void): void;
+  /** "connected" once media can flow; anything else means the picture failed. */
+  connectionState(): string;
+  close(): void;
+}
+type CreateViewerPeer = () => ViewerPeer;
+
+/** How long the peer-to-peer attempt may take before the JPEG picture takes over. */
+const WEBRTC_CONNECT_TIMEOUT_MS = 8_000;
+
+function createBrowserPeer(): ViewerPeer {
+  if (typeof RTCPeerConnection === "undefined") throw new Error("this browser has no RTCPeerConnection");
+  const pc = new RTCPeerConnection();
+  let state = "new";
+  pc.addEventListener("connectionstatechange", () => { state = pc.connectionState; });
+  return {
+    addTransceiver: (kind, options) => pc.addTransceiver(kind, options),
+    createOffer: async () => {
+      const offer = await pc.createOffer();
+      return { type: "offer" as const, sdp: offer.sdp ?? "" };
+    },
+    setLocalDescription: (description) => pc.setLocalDescription(description),
+    setRemoteDescription: (description) => pc.setRemoteDescription(description),
+    addIceCandidate: (candidate) => pc.addIceCandidate(candidate),
+    onTrack: (listener) => {
+      pc.addEventListener("track", (event) => {
+        listener({
+          kind: event.track.kind,
+          attach: (element) => {
+            const stream = event.streams[0] ?? new MediaStream([event.track]);
+            if (element.srcObject !== stream) element.srcObject = stream;
+          },
+        });
+      });
+    },
+    onIceCandidate: (listener) => {
+      pc.addEventListener("icecandidate", (event) => {
+        listener(event.candidate ? {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex,
+          usernameFragment: event.candidate.usernameFragment,
+        } : null);
+      });
+    },
+    connectionState: () => (state === "new" ? pc.connectionState : state),
+    close: () => pc.close(),
+  };
+}
+
 const phase = ref<"idle" | "opening" | "live" | "degraded" | "error">("idle");
-const transport = ref<DesktopTransport | null>(null);
+const transport = ref<ViewerTransport | null>(null);
 const profile = ref<DesktopStreamProfile | null>(null);
 const capability = ref<DesktopStreamStatus | null>(null);
 const frameUrl = ref("");
@@ -49,6 +131,7 @@ const dropped = ref(0);
 const legacyAvailable = ref(false);
 /** Still-frame cadence reported by the host (`screenshotIntervalMs`). */
 const stillIntervalMs = ref(1_000);
+const videoEl = ref<HTMLVideoElement | null>(null);
 
 const emit = defineEmits<{ legacy: [] }>();
 
@@ -57,10 +140,12 @@ let streamId: string | null = null;
 let instanceEpoch = 0;
 let pumpFailures = 0;
 let inFlight = false;
+let peer: ViewerPeer | null = null;
 
 const tr = (en: string, zh: string): string => resolveThreadLocale(props.locale) === "zh" ? zh : en;
 
 const transportLabel = computed(() => {
+  if (transport.value === "webrtc") return tr("Peer-to-peer video", "点对点视频");
   if (transport.value === "direct") return tr("Direct", "直连");
   if (transport.value === "relay") return tr("Relay", "中继");
   if (transport.value === "screenshots") return tr("Still frames", "低频截图");
@@ -78,6 +163,11 @@ function stopPump(): void {
   pumpTimer = null;
 }
 
+function closePeer(): void {
+  try { peer?.close(); } catch { /* already closed */ }
+  peer = null;
+}
+
 function paint(frame: { contentType: string; dataBase64: string; reused?: boolean }): void {
   if (frame.reused && frameUrl.value) return;
   frameUrl.value = desktopFrameDataUrl(frame);
@@ -87,6 +177,7 @@ function paint(frame: { contentType: string; dataBase64: string; reused?: boolea
 async function closeStream(): Promise<void> {
   const id = streamId;
   streamId = null;
+  closePeer();
   if (!id) return;
   await props.store.rpc("plugin.desktop_stream.close", { instanceId: props.scope.instanceId, streamId: id }).catch(() => {});
 }
@@ -193,6 +284,80 @@ async function fetchStatus(): Promise<DesktopStreamStatus | null> {
   }
 }
 
+/**
+ * Negotiate the peer-to-peer video track. Only the offer, the answer and ICE
+ * candidates travel over `plugin.desktop_stream.signal`; the picture itself
+ * arrives on the remote track and is painted on the `<video>` element.
+ *
+ * Resolves only once the peer reports a connected link *and* a video track was
+ * attached, so a refused signal, a failed ICE pair or a silent peer throws and
+ * the caller falls back to the encoded JPEG picture.
+ */
+async function negotiateVideo(epoch: number, id: string): Promise<void> {
+  const element = videoEl.value;
+  if (!element) throw new Error("no video element to paint the remote track on");
+  const connection = (props.createPeer ?? createBrowserPeer)();
+  peer = connection;
+  let trackAttached = false;
+  let offerSent = false;
+  let remoteApplied = false;
+  const pending: SignalCandidate[] = [];
+
+  const send = (signal: InboundSignal) => props.store.rpc<{ signals?: OutboundSignal[] }>(
+    "plugin.desktop_stream.signal",
+    { instanceId: props.scope.instanceId, streamId: id, signal },
+  );
+  const apply = async (signals: OutboundSignal[] = []): Promise<void> => {
+    for (const signal of signals) {
+      // The host answers once; a repeated answer (or one after a candidate
+      // exchange) would be an invalid state change on the peer.
+      if (signal.kind === "answer") {
+        if (remoteApplied) continue;
+        remoteApplied = true;
+        await connection.setRemoteDescription(signal.payload);
+      } else {
+        await connection.addIceCandidate(signal.payload);
+      }
+    }
+  };
+
+  connection.onTrack((track) => {
+    if (track.kind !== "video") return;
+    track.attach(element);
+    trackAttached = true;
+  });
+  connection.onIceCandidate((candidate) => {
+    if (!candidate) return;
+    // Candidates gathered before the offer went out wait for it, so the host
+    // always has a remote description when they arrive.
+    if (!offerSent) { pending.push(candidate); return; }
+    void send({ kind: "candidate", payload: candidate }).then((reply) => apply(reply.signals)).catch(() => {});
+  });
+
+  connection.addTransceiver("video", { direction: "recvonly" });
+  const offer = await connection.createOffer();
+  await connection.setLocalDescription(offer);
+  const answered = await send({ kind: "offer", payload: offer });
+  offerSent = true;
+  if (!(answered.signals ?? []).some((signal) => signal.kind === "answer")) {
+    throw new Error("the host did not answer the video offer");
+  }
+  await apply(answered.signals);
+  for (const candidate of pending.splice(0)) {
+    await apply((await send({ kind: "candidate", payload: candidate })).signals);
+  }
+
+  const deadline = Date.now() + WEBRTC_CONNECT_TIMEOUT_MS;
+  for (;;) {
+    if (epoch !== instanceEpoch) throw new Error("desktop stream superseded");
+    const state = connection.connectionState();
+    if (state === "failed" || state === "closed") throw new Error(`peer-to-peer video is ${state}`);
+    if (state === "connected" && trackAttached) return;
+    if (Date.now() > deadline) throw new Error("peer-to-peer video did not connect");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 async function start(): Promise<void> {
   if (!props.active) return;
   const epoch = ++instanceEpoch;
@@ -248,6 +413,25 @@ async function start(): Promise<void> {
   profile.value = opened.profile;
   dropped.value = 0;
 
+  // The default picture is the peer-to-peer video track. Anything that stops it
+  // (no RTCPeerConnection, refused signaling, ICE failure) falls through to the
+  // encoded JPEG ladder below — never to RFB.
+  const video = (opened as DesktopStreamOpen & { video?: VideoCapability }).video;
+  let videoFailure = "";
+  if (video?.available === true) {
+    try {
+      await negotiateVideo(epoch, opened.streamId);
+      if (epoch !== instanceEpoch) return;
+      transport.value = "webrtc";
+      phase.value = "live";
+      return;
+    } catch (error) {
+      closePeer();
+      if (epoch !== instanceEpoch) return;
+      videoFailure = `webrtc: ${reasonFrom(error)}`;
+    }
+  }
+
   const mode = await hostMode();
   // A local workbench has no hub in the path, so the first rung is the direct
   // one; a relay-served workbench only has the relay rung. Stills are last.
@@ -260,7 +444,9 @@ async function start(): Promise<void> {
     const outcome = await runDesktopLadder(rungs, DESKTOP_TRANSPORT_TIMEOUT_MS);
     if (epoch !== instanceEpoch) return;
     transport.value = outcome.transport;
-    degradedReason.value = outcome.degraded ? (outcome.reason ?? tr("the live transports failed", "实时画面不可用")) : "";
+    degradedReason.value = outcome.degraded
+      ? [videoFailure, outcome.reason ?? tr("the live transports failed", "实时画面不可用")].filter(Boolean).join("; ")
+      : "";
     phase.value = outcome.degraded ? "degraded" : "live";
     startPump();
   } catch (error) {
@@ -328,6 +514,15 @@ onBeforeUnmount(() => {
     </p>
 
     <div class="desktop-stream-surface">
+      <video
+        ref="videoEl"
+        v-show="transport === 'webrtc'"
+        class="desktop-stream-frame"
+        data-test="desktop-stream-video"
+        autoplay
+        playsinline
+        muted
+      ></video>
       <img
         v-if="frameUrl"
         class="desktop-stream-frame"

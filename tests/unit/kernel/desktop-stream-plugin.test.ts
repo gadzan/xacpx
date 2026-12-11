@@ -15,12 +15,19 @@ import {
   DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
 } from "../../../src/kernel/plugins/wave27-desktop-stream/ids.js";
 import {
+  buildH264CaptureArgs,
   buildMjpegCaptureArgs,
   desktopCaptureSupport,
+  splitH264AccessUnits,
   splitMjpegFrames,
   type CaptureCommand,
   type FrameSource,
 } from "../../../src/kernel/plugins/wave27-desktop-stream/capture.js";
+import type {
+  DesktopSignalCandidate,
+  DesktopSignalDescription,
+  DesktopVideoPeer,
+} from "../../../src/kernel/plugins/wave27-desktop-stream/webrtc-host.js";
 import {
   desktopStreamFrameBudgetBytes,
   desktopStreamWireBudgetBytes,
@@ -98,6 +105,48 @@ interface Harness {
   stills: number;
   now: { value: number };
   dispatch: (name: string, input?: Record<string, unknown>) => Promise<unknown>;
+  videoCommands: CaptureCommand[];
+  videoSource: ReturnType<typeof manualSource>;
+  peer: ReturnType<typeof fakePeer> | null;
+}
+
+/** An Annex-B access unit: SPS + PPS + one IDR slice. */
+function h264AccessUnit(): Buffer {
+  return Buffer.concat([
+    Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f]),
+    Buffer.from([0, 0, 0, 1, 0x68, 0xce, 0x06, 0xe2]),
+    Buffer.from([0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21]),
+  ]);
+}
+
+/** A connection stand-in: no sockets, no ICE, no network. */
+function fakePeer() {
+  const record = {
+    remote: [] as DesktopSignalDescription[],
+    local: [] as DesktopSignalDescription[],
+    candidates: [] as DesktopSignalCandidate[],
+    rtpPackets: 0,
+    closed: false,
+  };
+  let listener: ((candidate: DesktopSignalCandidate | null) => void) | null = null;
+  const peer: DesktopVideoPeer = {
+    addTrack(track) {
+      track.onReceiveRtp.subscribe(() => { record.rtpPackets += 1; });
+      return 4_242;
+    },
+    async setRemoteDescription(description) { record.remote.push(description); },
+    async createAnswer() { return { type: "answer" as const, sdp: "v=0\r\na=setup:active\r\n" }; },
+    async setLocalDescription(description) {
+      record.local.push(description);
+      listener?.({ candidate: "candidate:1 1 udp 2122260223 10.0.0.5 5000 typ host", sdpMid: "0", sdpMLineIndex: 0 });
+      listener?.(null);
+    },
+    async addIceCandidate(candidate) { record.candidates.push(candidate); },
+    async close() { record.closed = true; },
+    onIceCandidate(next) { listener = next; },
+    iceGatheringState() { return record.local.length ? "complete" : "gathering"; },
+  };
+  return { peer, record };
 }
 
 function harness(options: {
@@ -106,11 +155,15 @@ function harness(options: {
   encoderPresent?: boolean;
   stills?: Buffer;
   refitFrame?: (frame: Buffer, budgetBytes: number) => Promise<Buffer | null>;
+  peer?: ReturnType<typeof fakePeer>;
+  videoCaptureFails?: boolean;
 } = {}): Harness {
   const manager = new PluginStorageManager({ rootDir: rootDir() });
   const registry = new RpcRegistry();
   const commands: CaptureCommand[] = [];
+  const videoCommands: CaptureCommand[] = [];
   const source = manualSource();
+  const videoSource = manualSource();
   const now = { value: 1_700_000_000_000 };
   const stills = { count: 0 };
   const ctx = {
@@ -148,6 +201,12 @@ function harness(options: {
       return options.stills ?? jpeg(1_024, 0x30 + stills.count);
     },
     refitFrame: options.refitFrame ?? (async () => null),
+    ...(options.peer ? { createPeer: () => options.peer!.peer } : {}),
+    startVideoCapture: (command) => {
+      videoCommands.push(command);
+      if (options.videoCaptureFails) throw new Error("ffmpeg has no libx264");
+      return videoSource.source;
+    },
     now: () => now.value,
   });
   return {
@@ -159,6 +218,9 @@ function harness(options: {
     },
     now,
     dispatch: (name, input = {}) => registry.dispatch(name, input),
+    videoCommands,
+    videoSource,
+    peer: options.peer ?? null,
   };
 }
 
@@ -326,7 +388,7 @@ describe("desktop stream plugin", () => {
     expect(status.available).toBe(true);
     expect(status.mode).toBe("encoded");
     expect(status.codec).toBe("image/jpeg");
-    expect(status.transports).toEqual(["direct", "relay", "screenshots"]);
+    expect(status.transports).toEqual(["webrtc", "direct", "relay", "screenshots"]);
     expect(status.transports).not.toContain("rfb");
     expect(status.profile).toMatchObject({ maxBitrateKbps: 1_500, maxFps: 15, maxEdge: 1_280 });
     expect(status.leaseRequired).toBe(true);
@@ -581,5 +643,120 @@ describe("desktop stream plugin", () => {
     await boot.plugins.set("plugin-desktop-stream", false);
     await expect(boot.rpc.dispatch("plugin.desktop_stream.status", { instanceId: boot.instanceId }))
       .rejects.toMatchObject({ code: "unknown-rpc" });
+  });
+});
+
+describe("peer-to-peer desktop video", () => {
+  const offer = { kind: "offer" as const, payload: { type: "offer" as const, sdp: "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n" } };
+
+  it("answers a viewer offer, returns host candidates and sends media on the track", async () => {
+    const peer = fakePeer();
+    const h = harness({ peer });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as {
+      streamId: string;
+      video: { available: boolean; codec: string };
+    };
+    expect(opened.video).toEqual({ available: true, codec: "video/H264" });
+
+    const answered = await h.dispatch("plugin.desktop_stream.signal", {
+      instanceId: "i1",
+      streamId: opened.streamId,
+      signal: offer,
+    }) as { ok: true; signals: Array<{ kind: string; payload: unknown }> };
+
+    expect(peer.record.remote).toEqual([offer.payload]);
+    expect(peer.record.local).toHaveLength(1);
+    expect(answered.signals[0]).toEqual({ kind: "answer", payload: { type: "answer", sdp: "v=0\r\na=setup:active\r\n" } });
+    expect(answered.signals.some((entry) => entry.kind === "candidate")).toBe(true);
+    // Signaling stays small JSON: no frame bytes ride along.
+    expect(JSON.stringify(answered).length).toBeLessThan(2_000);
+
+    await h.dispatch("plugin.desktop_stream.signal", {
+      instanceId: "i1",
+      streamId: opened.streamId,
+      signal: { kind: "candidate", payload: { candidate: "candidate:2 1 udp 1 10.0.0.9 6000 typ host", sdpMid: "0", sdpMLineIndex: 0 } },
+    });
+    expect(peer.record.candidates).toHaveLength(1);
+
+    // The default picture is H.264 at the relay tier, not an MJPEG frame.
+    expect(h.videoCommands).toHaveLength(1);
+    const args = h.videoCommands[0]!.args.join(" ");
+    expect(args).toContain("libx264");
+    expect(args).toContain("-b:v 1500k");
+    expect(args).toContain("-r 15");
+    expect(args).toContain("min(iw,1280)");
+    expect(args).not.toContain("mjpeg");
+
+    h.videoSource.push(h264AccessUnit());
+    await tick();
+    await tick();
+    expect(peer.record.rtpPackets).toBeGreaterThan(0);
+  });
+
+  it("keeps the JPEG picture when the video path cannot start", async () => {
+    const h = harness({ peer: fakePeer(), videoCaptureFails: true });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+
+    await expect(h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: opened.streamId, signal: offer }))
+      .rejects.toMatchObject({ code: "stream-peer-unavailable" });
+
+    // The fallback picture still works.
+    h.source.push(jpeg(4_096, 0x60));
+    await tick();
+    const frame = await h.dispatch("plugin.desktop_stream.frame", { instanceId: "i1", streamId: opened.streamId }) as { dataBase64: string };
+    expect(frame.dataBase64.length).toBeGreaterThan(0);
+
+    // And the next status says why the video path is off, so it is not retried blindly.
+    const status = await h.dispatch("plugin.desktop_stream.status", { instanceId: "i1" }) as {
+      video: { available: boolean; reason?: string };
+    };
+    expect(status.video.available).toBe(false);
+    expect(status.video.reason).toContain("libx264");
+  });
+
+  it("stops the encoder and the connection when the stream closes", async () => {
+    const peer = fakePeer();
+    const h = harness({ peer });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+    await h.dispatch("plugin.desktop_stream.signal", { instanceId: "i1", streamId: opened.streamId, signal: offer });
+    await h.dispatch("plugin.desktop_stream.close", { instanceId: "i1", streamId: opened.streamId });
+    await tick();
+    expect(peer.record.closed).toBe(true);
+    expect(h.videoSource.stopped).toBe(true);
+  });
+
+  it("refuses a payload too large to be signaling", async () => {
+    const h = harness({ peer: fakePeer() });
+    await acquireLease(h);
+    const opened = await h.dispatch("plugin.desktop_stream.open", { instanceId: "i1" }) as { streamId: string };
+    await expect(h.dispatch("plugin.desktop_stream.signal", {
+      instanceId: "i1",
+      streamId: opened.streamId,
+      signal: { kind: "candidate", payload: { candidate: "x".repeat(5_000) } },
+    })).rejects.toThrow();
+  });
+
+  it("splits an Annex-B stream into whole access units and keeps the unfinished tail", () => {
+    const first = h264AccessUnit();
+    const second = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0x11, 0x22]);
+    const third = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0x33, 0x44]);
+    const tail = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0x55]);
+    const { units, rest } = splitH264AccessUnits(Buffer.concat([first, second, third, tail]));
+    expect(units).toEqual([first, second, third]);
+    expect(rest).toEqual(tail);
+  });
+
+  it("builds an H.264 capture command that never asks for MJPEG or an RFB tunnel", () => {
+    const support = desktopCaptureSupport("linux", { DISPLAY: ":0" });
+    const command = buildH264CaptureArgs(support, desktopStreamProfile(), { DISPLAY: ":0" });
+    expect(command.file).toBe("ffmpeg");
+    expect(command.args).toContain("libx264");
+    expect(command.args.join(" ")).not.toContain("mjpeg");
+    expect(command.args.join(" ")).not.toContain("vnc");
+    expect(command.args[command.args.indexOf("-b:v") + 1]).toBe("1500k");
+    expect(command.args[command.args.indexOf("-r") + 1]).toBe("15");
   });
 });

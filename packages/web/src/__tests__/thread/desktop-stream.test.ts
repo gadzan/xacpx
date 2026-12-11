@@ -402,3 +402,128 @@ describe("desktop entry gating", () => {
     wrapper.unmount();
   });
 });
+
+describe("peer-to-peer desktop video", () => {
+  const videoCapability = { available: true, codec: "video/H264" };
+
+  function fakePeer() {
+    type TrackListener = (track: { kind: string; attach(element: HTMLVideoElement): void }) => void;
+    type IceListener = (candidate: { candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null } | null) => void;
+    const record = {
+      transceivers: [] as string[],
+      local: null as unknown,
+      remote: [] as unknown[],
+      candidates: [] as unknown[],
+      attached: [] as HTMLVideoElement[],
+      closed: false,
+    };
+    let onTrack: TrackListener | null = null;
+    let onIce: IceListener | null = null;
+    const peer = {
+      addTransceiver(kind: string, options: { direction: string }) { record.transceivers.push(`${kind}:${options.direction}`); },
+      async createOffer() { return { type: "offer" as const, sdp: "v=0\r\nviewer-offer" }; },
+      async setLocalDescription(description: unknown) {
+        record.local = description;
+        onIce?.({ candidate: "viewer-candidate", sdpMid: "0", sdpMLineIndex: 0 });
+      },
+      async setRemoteDescription(description: unknown) {
+        record.remote.push(description);
+        onTrack?.({ kind: "video", attach: (element: HTMLVideoElement) => { record.attached.push(element); } });
+      },
+      async addIceCandidate(candidate: unknown) { record.candidates.push(candidate); },
+      onTrack(listener: TrackListener) { onTrack = listener; },
+      onIceCandidate(listener: IceListener) { onIce = listener; },
+      connectionState() { return "connected"; },
+      close() { record.closed = true; },
+    };
+    return { peer, record };
+  }
+
+  function mountWithPeer(peer: ReturnType<typeof fakePeer>, overrides: Record<string, unknown> = {}) {
+    const signals: unknown[] = [];
+    const fake = fakeClient({
+      ...streamHandlers({
+        "plugin.desktop_stream.open": () => ({
+          streamId: "ds_1",
+          mode: "encoded",
+          codec: "image/jpeg",
+          profile,
+          frameBudgetBytes: 12_500,
+          transports: ["webrtc", "direct", "relay", "screenshots"],
+          video: videoCapability,
+          degraded: false,
+        }),
+        "plugin.desktop_stream.signal": (input: unknown) => {
+          signals.push(input);
+          const kind = (input as { signal?: { kind?: string } }).signal?.kind;
+          return kind === "offer"
+            ? {
+                ok: true,
+                signals: [
+                  { kind: "answer", payload: { type: "answer", sdp: "v=0\r\nhost-answer" } },
+                  { kind: "candidate", payload: { candidate: "host-candidate", sdpMid: "0", sdpMLineIndex: 0 } },
+                ],
+              }
+            : { ok: true, signals: [] };
+        },
+        ...overrides,
+      }),
+    }, { config: async () => ({ hostMode: "local" as const }) });
+    const store = createThreadEngine(fake.client);
+    const wrapper = mount(DesktopStreamView, {
+      props: { store, scope, active: true, leaseReady: async () => true, createPeer: () => peer.peer },
+    });
+    return { fake, wrapper, signals };
+  }
+
+  it("negotiates offer, answer and candidates and paints the remote track", async () => {
+    const peer = fakePeer();
+    const { fake, wrapper, signals } = mountWithPeer(peer);
+    await flushPromises();
+    await flushPromises();
+
+    expect(peer.record.transceivers).toEqual(["video:recvonly"]);
+    expect(peer.record.local).toEqual({ type: "offer", sdp: "v=0\r\nviewer-offer" });
+    expect(peer.record.remote).toEqual([{ type: "answer", sdp: "v=0\r\nhost-answer" }]);
+    // The host candidate was applied, and the viewer's own candidate went out.
+    expect(peer.record.candidates).toEqual([{ candidate: "host-candidate", sdpMid: "0", sdpMLineIndex: 0 }]);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toMatchObject({ signal: { kind: "offer", payload: { type: "offer", sdp: "v=0\r\nviewer-offer" } } });
+    expect(signals[1]).toMatchObject({ signal: { kind: "candidate", payload: { candidate: "viewer-candidate" } } });
+
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("webrtc");
+    expect(peer.record.attached).toHaveLength(1);
+    expect(wrapper.find('[data-test="desktop-stream-video"]').exists()).toBe(true);
+    // The picture rides the peer connection: no JPEG frame is polled.
+    expect(fake.calls.some((entry) => entry.name === "plugin.desktop_stream.frame")).toBe(false);
+    // Signaling stayed small JSON.
+    expect(JSON.stringify(signals).length).toBeLessThan(1_000);
+    wrapper.unmount();
+  });
+
+  it("falls back to the JPEG picture when signaling fails", async () => {
+    const peer = fakePeer();
+    const { wrapper } = mountWithPeer(peer, {
+      "plugin.desktop_stream.signal": () => { throw new Error("stream-peer-unavailable"); },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    expect(peer.record.closed).toBe(true);
+    expect(wrapper.get('[data-test="desktop-stream-transport"]').attributes("data-transport")).toBe("direct");
+    expect(wrapper.find('[data-test="desktop-stream-frame"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("never dials the legacy tunnel when the video path fails", async () => {
+    const peer = fakePeer();
+    const { fake, wrapper } = mountWithPeer(peer, {
+      "plugin.desktop_stream.signal": () => { throw new Error("stream-peer-unavailable"); },
+    });
+    await flushPromises();
+    await flushPromises();
+    expect(desktop.connect).not.toHaveBeenCalled();
+    expect(fake.calls.some((entry) => entry.name === "desktop.open")).toBe(false);
+    wrapper.unmount();
+  });
+});

@@ -9,6 +9,7 @@ export {
   DESKTOP_STREAM_PLUGIN_ID,
   DESKTOP_STREAM_SCREENSHOT_MIN_INTERVAL_MS,
   DESKTOP_STREAM_TRANSPORTS,
+  DESKTOP_VIDEO_CODEC,
   OFFICIAL_WAVE27_DESKTOP_STREAM_PLUGIN_IDS,
   type DesktopStreamErrorCode,
   type DesktopStreamMode,
@@ -26,13 +27,16 @@ export {
   desktopStreamStillProfile,
 } from "./profile.js";
 export {
+  buildH264CaptureArgs,
   buildMjpegCaptureArgs,
   buildStillCaptureArgs,
   captureStillWithFfmpeg,
   createEncoderProbe,
   desktopCaptureSupport,
+  splitH264AccessUnits,
   splitMjpegFrames,
   startFfmpegCapture,
+  startFfmpegH264Capture,
   type CaptureCommand,
   type CaptureSupport,
   type EncoderInfo,
@@ -41,6 +45,17 @@ export {
   type StartCapture,
   type StillCapture,
 } from "./capture.js";
+export {
+  DESKTOP_VIDEO_CLOCK_RATE,
+  createDesktopVideoHost,
+  createWeriftPeer,
+  type CreateDesktopPeer,
+  type DesktopSignalCandidate,
+  type DesktopSignalDescription,
+  type DesktopVideoAnswer,
+  type DesktopVideoHost,
+  type DesktopVideoPeer,
+} from "./webrtc-host.js";
 export { pluginDesktopStream, type DesktopStreamPluginOptions } from "./desktop-stream-plugin.js";
 
 export interface OfficialWave27DesktopStreamPluginsOptions {
