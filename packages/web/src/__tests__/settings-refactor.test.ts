@@ -49,7 +49,10 @@ function installFetch(): void {
     requests.push({ url, body });
     if (url === "/api/config") return json(CONFIG);
     if (url === "/api/version") return json({ current: "1.0.0", latest: null, updateAvailable: false });
-    if (url === "/api/rpc") {
+    const instanceRpc = /\/api\/instances\/[^/]+\/rpc$/.test(url);
+    const machineProbe = instanceRpc && typeof body?.name === "string" &&
+      (body.name.startsWith("plugin.agent_net.") || body.name.startsWith("plugin.remote_ctrl.") || body.name.startsWith("plugin.usage."));
+    if (url === "/api/rpc" || machineProbe) {
       if (body?.name === "remote.instances.list") {
         return rpcEnvelope({ instances: [{ instanceId: "studio", name: "Studio", online: true, capabilities: [] }] });
       }
@@ -327,6 +330,87 @@ describe("SettingsView refactor", () => {
     await flushPromises();
     expect(wrapper.get('[data-test="plugin-error-official-plugin"]').text()).toContain("did not apply");
     expect(wrapper.get('[data-test="plugin-row-official-plugin"]').text()).toContain("Enabled");
+  });
+});
+
+describe("machine settings folding", () => {
+  async function mountMachineSettings() {
+    const host = makeHost((ui) => {
+      ui.registerSettingsSection({
+        id: "agent-net",
+        group: "machines",
+        label: "Agent Net",
+        description: "agent net description",
+        render: (el) => { el.textContent = "agent-net-body-marker"; },
+      });
+      ui.registerSettingsSection({
+        id: "remote-control",
+        group: "machines",
+        label: "Remote control",
+        description: "remote description",
+        render: (el) => { el.textContent = "remote-body-marker"; },
+      });
+      ui.registerSettingsSection({
+        id: "usage-dashboard",
+        group: "usage",
+        label: "Usage & quota",
+        description: "usage description",
+        render: (el) => { el.textContent = "usage-body-marker"; },
+      });
+    });
+    await host.refresh();
+    const { wrapper } = await mountSettings(host);
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    await flushPromises();
+    return { host, wrapper };
+  }
+
+  it("starts folded: rows and honest summaries show, bodies do not render", async () => {
+    const { host, wrapper } = await mountMachineSettings();
+    await wrapper.get('[data-test="settings-nav-machines"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-test="settings-section-agent-net-toggle"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="settings-section-remote-control-toggle"]').exists()).toBe(true);
+    expect(wrapper.get('[data-test="settings-section-agent-net-summary"]').text()).toContain("No devices yet");
+    expect(wrapper.get('[data-test="settings-section-remote-control-summary"]').text()).toContain("No transport ready yet");
+    expect(wrapper.get('[data-test="settings-section-agent-net"]').text()).not.toContain("agent-net-body-marker");
+    expect(wrapper.get('[data-test="settings-section-remote-control"]').text()).not.toContain("remote-body-marker");
+
+    await wrapper.get('[data-test="settings-nav-usage"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="settings-section-usage-dashboard-summary"]').text()).toContain("No usage yet");
+    expect(wrapper.get('[data-test="settings-section-usage-dashboard"]').text()).not.toContain("usage-body-marker");
+    host.dispose();
+  });
+
+  it("opens one card at a time and collapses on second click", async () => {
+    const { host, wrapper } = await mountMachineSettings();
+    await wrapper.get('[data-test="settings-nav-machines"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    await wrapper.get('[data-test="settings-section-agent-net-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="settings-section-agent-net"]').text()).toContain("agent-net-body-marker");
+    expect(wrapper.get('[data-test="settings-section-agent-net-toggle"]').attributes("aria-expanded")).toBe("true");
+
+    await wrapper.get('[data-test="settings-section-remote-control-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="settings-section-agent-net"]').text()).not.toContain("agent-net-body-marker");
+    expect(wrapper.get('[data-test="settings-section-remote-control"]').text()).toContain("remote-body-marker");
+
+    await wrapper.get('[data-test="settings-section-remote-control-toggle"]').trigger("click");
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.get('[data-test="settings-section-remote-control"]').text()).not.toContain("remote-body-marker");
+    expect(wrapper.get('[data-test="settings-section-remote-control-toggle"]').attributes("aria-expanded")).toBe("false");
+    host.dispose();
   });
 });
 
